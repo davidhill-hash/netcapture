@@ -1,0 +1,109 @@
+// Helpers shared by every storage backend: name validation, the listing order,
+// paging, HAR assembly and ordered concurrent reads.
+
+import { PROTOCOL_VERSION } from '../protocol';
+import type { CaptureMeta } from './types';
+
+export const ROOT = 'captures';
+export const DEFAULT_PROJECT = 'default';
+
+export const pad = (n: number) => String(n).padStart(6, '0');
+
+/**
+ * Validates a client-supplied id or project name before it becomes part of a
+ * storage path. The character class excludes the separators needed for path
+ * traversal, on a blob key and on a real filesystem alike. A name outside it is
+ * rejected rather than rewritten: clients normalise names before sending them.
+ */
+export function safeName(raw: unknown, fallback: string | null = null): string | null {
+  const value = String(raw ?? '').trim();
+  if (!value) return fallback;
+  return /^[A-Za-z0-9._-]{1,120}$/.test(value) ? value : null;
+}
+
+/**
+ * Newest first, by plain string (byte) order on the id. Deliberately not
+ * localeCompare, which varies with the machine's locale: this order is part of
+ * the protocol, since `?before=` pages against it and other implementations
+ * must reproduce it. Ids are ASCII by construction, so code-unit order is byte
+ * order.
+ */
+export const newestFirst = (a: string, b: string): number => (a < b ? 1 : a > b ? -1 : 0);
+
+/**
+ * One page of a listing of meta.json paths: newest first, optionally only ids
+ * strictly older than `before`, at most `limit`. Sorted on the id alone, which
+ * keeps a mixed-project listing in time order rather than grouped by project.
+ */
+export function pageOf(metaPaths: string[], limit: number, before?: string | null): string[] {
+  const idOf = (path: string) => path.split('/')[2] ?? '';
+  const sorted = [...metaPaths].sort((a, b) => newestFirst(idOf(a), idOf(b)));
+  return (before ? sorted.filter((p) => idOf(p) < before) : sorted).slice(0, limit);
+}
+
+export function harHeader(meta: CaptureMeta | null, pages: unknown[]) {
+  return {
+    version: '1.2',
+    creator: { name: 'netcapture', version: '1.0.0', _protocol: PROTOCOL_VERSION },
+    browser: { name: 'Chrome', version: meta?.userAgent ?? '' },
+    pages,
+    _capture: meta ?? undefined,
+  };
+}
+
+/** A page is re-sent as its load timings arrive, so the last version wins. */
+export function dedupePages(all: Record<string, unknown>[]): unknown[] {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const page of all) byId.set(String(page.id), page);
+  return [...byId.values()].map(({ _tabId, _startTs, ...page }) => page);
+}
+
+/**
+ * Rolls a flat listing of every object under the capture root into per-project
+ * totals. A project exists exactly when something is stored under it: there is
+ * no project registry, so this derivation is part of the protocol.
+ */
+export function summariseProjects(
+  paths: { pathname: string; size: number }[],
+): { project: string; captures: number; bytes: number; newest: string | null }[] {
+  const byProject = new Map<string, { captures: Set<string>; bytes: number; newest: string | null }>();
+  for (const blob of paths) {
+    const [, project, id] = blob.pathname.split('/');
+    if (!project || !id) continue;
+    let row = byProject.get(project);
+    if (!row) byProject.set(project, (row = { captures: new Set(), bytes: 0, newest: null }));
+    row.captures.add(id);
+    row.bytes += blob.size;
+    // Ids lead with a timestamp, so the lexical maximum is the most recent.
+    if (!row.newest || id > row.newest) row.newest = id;
+  }
+  return [...byProject.entries()]
+    .map(([project, row]) => ({
+      project,
+      captures: row.captures.size,
+      bytes: row.bytes,
+      newest: row.newest,
+    }))
+    .sort((a, b) => newestFirst(a.newest ?? '', b.newest ?? ''));
+}
+
+/**
+ * Reads chunks concurrently while yielding them in order. A long capture is
+ * thousands of small objects and each read is a round trip, so reading them one
+ * at a time is slow. A fixed window of reads stays in flight, which bounds the
+ * memory a streaming caller holds to that window.
+ */
+export async function* readInOrder<T>(
+  keys: string[],
+  read: (key: string) => Promise<T>,
+  concurrency = 6,
+): AsyncGenerator<T> {
+  const window: Promise<T>[] = [];
+  let next = 0;
+  while (next < keys.length && window.length < concurrency) window.push(read(keys[next++]!));
+  while (window.length) {
+    const value = await window.shift()!;
+    if (next < keys.length) window.push(read(keys[next++]!));
+    yield value;
+  }
+}

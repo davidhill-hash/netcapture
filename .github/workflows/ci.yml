@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      NETCAPTURE_SECRET: ci-secret-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Conformance, reference server
+        run: |
+          node reference-server/server.mjs "$RUNNER_TEMP/reference" --port 8787 &
+          npx --yes wait-on -t 30000 http-get://127.0.0.1:8787/api/ingest
+          node cli/verify.mjs http://127.0.0.1:8787
+
+      - name: Conformance, application (filesystem storage)
+        env:
+          NETCAPTURE_DIR: ${{ runner.temp }}/app
+        run: |
+          npx next start -p 3000 &
+          npx --yes wait-on -t 30000 http-get://127.0.0.1:3000/api/ingest
+          node cli/verify.mjs http://127.0.0.1:3000
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      NETCAPTURE_SECRET: ci-secret-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: docker build -t netcapture:ci .
+      - name: Start the container
+        run: |
+          docker run -d --name netcapture -p 3000:3000 -e NETCAPTURE_SECRET netcapture:ci
+          npx --yes wait-on -t 60000 http-get://127.0.0.1:3000/api/ingest
+      - name: Conformance, container
+        run: node cli/verify.mjs http://127.0.0.1:3000
+      - name: The extension archive is configured for the serving address
+        run: |
+          curl -fsS -o extension.zip http://127.0.0.1:3000/netcapture-extension.zip
+          unzip -p extension.zip baked.js | grep -F '"http://127.0.0.1:3000"'
+      - name: Container logs
+        if: always()
+        run: docker logs netcapture

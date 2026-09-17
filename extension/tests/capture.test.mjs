@@ -1,0 +1,385 @@
+// Replays recorded CDP event sequences through capture.js and checks the HAR
+// entries that come out. capture.js takes its only Chrome dependency
+// (sendCommand) as an argument, so the translation layer runs in Node with no
+// browser.
+//
+//   node extension/tests/capture.test.mjs
+
+import assert from 'node:assert/strict';
+
+import { Capture } from '../capture.js';
+import { DEFAULTS } from '../config.js';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    fn();
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+function makeCapture(overrides = {}, bodies = {}) {
+  const entries = [];
+  const pages = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS, ...overrides },
+    matches: overrides.matches ?? (() => true),
+    onEntry: (e) => entries.push(e),
+    onPage: (p) => pages.push(p),
+    send: async (_target, method, params) => {
+      if (method === 'Network.getResponseBody') {
+        const body = bodies[params.requestId];
+        if (body === undefined) throw new Error('No resource with given identifier found');
+        return { body, base64Encoded: false };
+      }
+      if (method === 'Network.getRequestPostData') return { postData: '{"late":true}' };
+      return {};
+    },
+  });
+  return { capture, entries, pages };
+}
+
+const TAB = { tabId: 7 };
+
+async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/orders?open=1' } = {}) {
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: id,
+    frameId: 'F1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'XHR',
+    initiator: { type: 'script' },
+    request: {
+      url,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: 'session=abc123' },
+      postData: '{"order":"412"}',
+      hasPostData: true,
+    },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+    requestId: id,
+    headers: { 'content-type': 'application/json', cookie: 'session=abc123; csrf=zz' },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: id,
+    type: 'XHR',
+    response: {
+      status: 200,
+      statusText: 'OK',
+      mimeType: 'application/json',
+      protocol: 'h2',
+      remoteIPAddress: '203.0.113.9',
+      connectionId: 42,
+      headers: { 'content-type': 'application/json' },
+      timing: {
+        requestTime: 1000,
+        dnsStart: 1,
+        dnsEnd: 6,
+        connectStart: 6,
+        connectEnd: 26,
+        sslStart: 10,
+        sslEnd: 25,
+        sendStart: 26,
+        sendEnd: 27,
+        receiveHeadersEnd: 120,
+      },
+    },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: id,
+    statusCode: 200,
+    headers: { 'content-type': 'application/json', 'set-cookie': 'session=next; Path=/; HttpOnly' },
+  });
+  await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id, dataLength: 34, encodedDataLength: 30 });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', {
+    requestId: id,
+    timestamp: 1000.15,
+    encodedDataLength: 30,
+  });
+}
+
+// --- a plain XHR ------------------------------------------------------------
+{
+  const { capture, entries } = makeCapture({}, { '100.1': '{"orders":[{"id":9}]}' });
+  await xhr(capture);
+  const [entry] = entries;
+
+  check('one entry per request', () => assert.equal(entries.length, 1));
+  check('method and url survive', () => {
+    assert.equal(entry.request.method, 'POST');
+    assert.equal(entry.request.url, 'https://api.example.com/v1/orders?open=1');
+  });
+  check('query string is parsed', () =>
+    assert.deepEqual(entry.request.queryString, [{ name: 'open', value: '1' }]));
+  check('wire headers win over the pre-flight ones', () => {
+    const cookie = entry.request.headers.find((h) => h.name === 'cookie');
+    assert.equal(cookie.value, 'session=abc123; csrf=zz');
+  });
+  check('request cookies are split out', () =>
+    assert.deepEqual(entry.request.cookies, [
+      { name: 'session', value: 'abc123' },
+      { name: 'csrf', value: 'zz' },
+    ]));
+  check('set-cookie is parsed with its attributes', () => {
+    assert.equal(entry.response.cookies[0].name, 'session');
+    assert.equal(entry.response.cookies[0].httpOnly, true);
+    assert.equal(entry.response.cookies[0].path, '/');
+  });
+  check('post data is kept', () => assert.equal(entry.request.postData.text, '{"order":"412"}'));
+  check('response body is fetched', () =>
+    assert.equal(entry.response.content.text, '{"orders":[{"id":9}]}'));
+  check('status comes through', () => assert.equal(entry.response.status, 200));
+  check('timings are filled in', () => {
+    assert.equal(entry.timings.dns, 5);
+    assert.equal(entry.timings.connect, 20);
+    assert.equal(entry.timings.ssl, 15);
+    assert.equal(entry.timings.send, 1);
+    assert.equal(entry.timings.wait, 93);
+    assert.equal(Math.round(entry.timings.receive), 30);
+  });
+  check('startedDateTime is the wall clock, not the monotonic one', () =>
+    assert.equal(entry.startedDateTime, new Date(1_756_000_000_000).toISOString()));
+  check('additional fields are present', () => {
+    assert.equal(entry._resourceType, 'XHR');
+    assert.equal(entry._tabId, 7);
+    assert.equal(entry._initiator.type, 'script');
+    assert.equal(entry.serverIPAddress, '203.0.113.9');
+  });
+}
+
+// --- redirects: one requestId, one entry per hop ----------------------------
+{
+  const { capture, entries } = makeCapture({}, { '200.1': 'landed' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: '200.1',
+    wallTime: 1_756_000_100,
+    timestamp: 2000,
+    type: 'Document',
+    request: { url: 'https://shop.example.test/old', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: '200.1',
+    wallTime: 1_756_000_101,
+    timestamp: 2000.2,
+    type: 'Document',
+    request: { url: 'https://shop.example.test/new', method: 'GET', headers: {} },
+    redirectResponse: {
+      status: 302,
+      statusText: 'Found',
+      headers: { Location: 'https://shop.example.test/new' },
+      mimeType: 'text/html',
+    },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: '200.1',
+    response: { status: 200, statusText: 'OK', mimeType: 'text/html', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '200.1', timestamp: 2000.4 });
+
+  check('a redirect makes two entries', () => assert.equal(entries.length, 2));
+  check('the hop keeps its 302 and its Location', () => {
+    assert.equal(entries[0].response.status, 302);
+    assert.equal(entries[0].response.redirectURL, 'https://shop.example.test/new');
+    assert.equal(entries[0]._redirect, true);
+  });
+  check('the destination is its own entry', () => {
+    assert.equal(entries[1].request.url, 'https://shop.example.test/new');
+    assert.equal(entries[1].response.status, 200);
+  });
+}
+
+// --- failed requests --------------------------------------------------------
+{
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: '300.1',
+    wallTime: 1_756_000_200,
+    timestamp: 3000,
+    request: { url: 'https://blocked.example/tracker.js', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFailed', {
+    requestId: '300.1',
+    timestamp: 3000.05,
+    errorText: 'net::ERR_BLOCKED_BY_CLIENT',
+    blockedReason: 'inspector',
+  });
+  check('a failed request is kept, with its reason', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]._error, 'net::ERR_BLOCKED_BY_CLIENT');
+    assert.equal(entries[0]._blockedReason, 'inspector');
+  });
+}
+
+// --- an evicted response body -----------------------------------------------
+{
+  const { capture, entries } = makeCapture(); // no bodies registered: send throws
+  await xhr(capture, { id: '400.1' });
+  check('a body Chrome already dropped is noted, not fatal', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.content._bodyUnavailable, true);
+    assert.equal(entries[0].response.status, 200);
+  });
+}
+
+// --- body policy ------------------------------------------------------------
+{
+  const { capture, entries } = makeCapture({ bodies: 'text' }, { '500.1': 'PNGDATA' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: '500.1',
+    wallTime: 1_756_000_300,
+    timestamp: 4000,
+    request: { url: 'https://cdn.example/logo.png', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: '500.1',
+    response: { status: 200, mimeType: 'image/png', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '500.1', timestamp: 4000.1 });
+  check('bodies:text skips binary but keeps the entry', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.content.text, undefined);
+    assert.equal(entries[0].response.content._bodySkipped, 'binary');
+  });
+}
+
+{
+  const big = 'x'.repeat(100);
+  const { capture, entries } = makeCapture({ maxBodyBytes: 10 }, { '600.1': big });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: '600.1',
+    wallTime: 1_756_000_400,
+    timestamp: 5000,
+    request: { url: 'https://api.example.com/huge.json', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: '600.1',
+    response: { status: 200, mimeType: 'application/json', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.dataReceived', {
+    requestId: '600.1',
+    dataLength: 100,
+    encodedDataLength: 100,
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '600.1', timestamp: 5000.1 });
+  check('an over-cap body is skipped and says why', () =>
+    assert.equal(entries[0].response.content._bodySkipped, 'too-large'));
+}
+
+// --- redaction --------------------------------------------------------------
+{
+  const { capture, entries } = makeCapture({ redactSecrets: true }, { '100.1': '{}' });
+  await xhr(capture);
+  check('redaction hides cookies both ways', () => {
+    assert.equal(entries[0].request.headers.find((h) => h.name === 'cookie').value, '[redacted]');
+    assert.equal(entries[0].response.headers.find((h) => h.name === 'set-cookie').value, '[redacted]');
+    assert.deepEqual(entries[0].request.cookies, []);
+  });
+}
+
+// --- filters ----------------------------------------------------------------
+{
+  const { capture, entries } = makeCapture({ matches: (url) => url.includes('keepme') });
+  await xhr(capture, { id: '700.1', url: 'https://ads.example/pixel' });
+  check('a filtered-out request never becomes an entry', () => assert.equal(entries.length, 0));
+}
+
+// --- pages ------------------------------------------------------------------
+{
+  const { capture, entries, pages } = makeCapture({}, { '800.1': 'ok' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', {
+    frame: { id: 'F1', url: 'https://app.example.test/orders' },
+  });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6000 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 6001.2 });
+  await xhr(capture, { id: '800.1' });
+  check('a top-level navigation opens a page', () => {
+    assert.equal(pages[0].id, 'page_1');
+    assert.equal(pages[0].title, 'https://app.example.test/orders');
+  });
+  check('page timings land on the re-emitted page', () => {
+    const last = pages[pages.length - 1];
+    assert.equal(last.id, 'page_1');
+    assert.equal(Math.round(last.pageTimings.onLoad), 1200);
+  });
+  check('sub-frames do not open pages', async () => {
+    const before = pages.length;
+    capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F2', parentId: 'F1', url: 'x' } });
+    assert.equal(pages.length, before);
+  });
+  check('entries are tied to the page they happened on', () =>
+    assert.equal(entries[0].pageref, 'page_1'));
+}
+
+// --- websockets -------------------------------------------------------------
+{
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
+    requestId: '900.1',
+    url: 'wss://chat.example/socket',
+    timestamp: 7000,
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', {
+    requestId: '900.1',
+    timestamp: 7001,
+    response: { opcode: 1, payloadData: 'hello' },
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
+    requestId: '900.1',
+    timestamp: 7002,
+    response: { opcode: 1, payloadData: 'hi' },
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '900.1', timestamp: 7003 });
+  check('a socket becomes one entry carrying its frames', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]._resourceType, 'WebSocket');
+    assert.deepEqual(
+      entries[0]._webSocketMessages.map((m) => [m.type, m.data]),
+      [
+        ['send', 'hello'],
+        ['receive', 'hi'],
+      ],
+    );
+  });
+}
+
+// --- stopping mid-flight ----------------------------------------------------
+{
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'a00.1',
+    wallTime: 1_756_000_500,
+    timestamp: 8000,
+    request: { url: 'https://api.example.com/slow', method: 'GET', headers: {} },
+  });
+  await capture.drain();
+  check('an unfinished request is still recorded when you stop', () => {
+    assert.equal(entries.length, 1);
+    assert.match(entries[0]._error, /still in flight/);
+  });
+}
+
+// --- events arriving out of order -------------------------------------------
+{
+  const { capture, entries } = makeCapture({}, { 'b00.1': 'ok' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+    requestId: 'b00.1',
+    headers: { cookie: 'early=1' },
+  });
+  await xhr(capture, { id: 'b00.1' });
+  check('ExtraInfo arriving first is not lost', () => {
+    assert.equal(entries.length, 1);
+    const cookie = entries[0].request.headers.find((h) => h.name === 'cookie');
+    assert.equal(cookie.value, 'session=abc123; csrf=zz');
+  });
+}
+
+console.log(results.join('\n'));
+console.log(
+  process.exitCode
+    ? '\nsome checks failed'
+    : `\nall ${results.length} checks passed`,
+);

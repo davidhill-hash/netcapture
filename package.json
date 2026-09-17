@@ -1,0 +1,38 @@
+{
+  "name": "netcapture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Record all network traffic from a Chrome browser as HAR captures on a server you run.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidhill-hash/netcapture.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "netcapture": "cli/netcapture.mjs"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "node extension/tests/capture.test.mjs && node extension/tests/config.test.mjs",
+    "verify": "node cli/verify.mjs",
+    "reference-server": "node reference-server/server.mjs"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.8.0",
+    "next": "^16.3.5",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.5",
+    "@types/react": "^19.3.0",
+    "typescript": "^5.6.0"
+  }
+}

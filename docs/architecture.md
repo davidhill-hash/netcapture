@@ -1,0 +1,97 @@
+# Architecture
+
+## Components
+
+```
+Chrome extension ──(POST /api/ingest)──▶ Server ──▶ Storage (directory or Vercel Blob)
+                                           ▲
+CLI, web UI ──(GET /api/captures…)─────────┘
+```
+
+| Component | Location | Description |
+|---|---|---|
+| Extension | `extension/` | Manifest V3 extension. Plain ES modules, no build step. |
+| Server | `app/`, `lib/` | Next.js application (App Router, Node.js runtime). |
+| Web UI | `app/page.tsx`, `app/captures/` | Extension download page, and pages for browsing captures. |
+| CLI | `cli/netcapture.mjs` | Dependency-free Node.js script. |
+| Conformance suite | `cli/verify.mjs` | Tests a running server against the [protocol](protocol.md). |
+| Reference server | `reference-server/server.mjs` | Single-file protocol implementation on `node:http`. |
+
+## Recording
+
+1. On Start, the service worker attaches the Chrome debugger to the selected
+   tabs and enables auto-attach for child targets (iframes, workers, popups).
+2. `capture.js` correlates `Network.*` events per request id, merges the
+   `ExtraInfo` events that carry wire-level headers, fetches response bodies,
+   and produces one HAR entry per completed request.
+3. Each entry is written to IndexedDB (`store.js`).
+4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
+   next sequence number, and deletes the batch only after the server responds
+   with `200`. A failed upload leaves the batch in place and is retried with the
+   same sequence number.
+5. On Stop, remaining entries are flushed and `finish` is sent.
+
+The capture's project and the current sequence number are persisted, so a
+service worker restart resumes the same capture without reusing sequence
+numbers.
+
+## Server
+
+Route handlers are thin. They authenticate, validate names, and call the
+storage interface:
+
+| Route | File |
+|---|---|
+| `/api/ingest` | `app/api/ingest/route.ts` |
+| `/api/captures` | `app/api/captures/route.ts` |
+| `/api/captures/{id}` | `app/api/captures/[id]/route.ts` |
+| `/api/reveal` | `app/api/reveal/route.ts` (not part of the protocol) |
+| `/netcapture-extension.zip` | `app/netcapture-extension.zip/route.ts` |
+
+Shared constants are in `lib/protocol.ts`, authentication in `lib/auth.ts`.
+
+**Reading.** The index, entry and search views stream through a capture's
+chunks in order with a bounded number of concurrent reads
+(`readInOrder` in `lib/storage/shared.ts`). The HAR download concatenates the
+stored chunk text without parsing it, so memory use does not depend on capture
+size.
+
+**Extension download.** The archive is built on request from `extension/`. The
+server's public address is written into `baked.js` inside the archive, taken
+from `NETCAPTURE_PUBLIC_URL` or from the request's host and forwarding headers
+(`lib/extension-zip.ts`).
+
+## Storage
+
+`lib/store.ts` selects a backend: the filesystem when `NETCAPTURE_DIR` is set,
+otherwise Vercel Blob. Both implement `CaptureStore`
+(`lib/storage/types.ts`) and use the layout described in the
+[protocol reference](protocol.md#storage-layout).
+
+### Adding a storage backend
+
+1. Implement the `CaptureStore` interface. `lib/storage/fs.ts` and
+   `lib/storage/blob.ts` are complete examples.
+2. Select it in `lib/store.ts`.
+3. Run the conformance suite against a server using the new backend.
+
+A backend must provide:
+
+- replacement writes at `(project, id, seq)`;
+- chunk listing in sequence order;
+- reads that reflect completed writes immediately (disable caching);
+- writes that are never observable half-complete.
+
+Helpers for paging, project summaries, page de-duplication and the HAR header
+are in `lib/storage/shared.ts` and should be reused.
+
+## Testing
+
+| Command | Scope |
+|---|---|
+| `npm test` | Extension unit tests: event-to-HAR conversion, project name handling |
+| `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
+| `npm run verify -- <url>` | Protocol conformance against a running server |
+
+CI runs all three, and runs the conformance suite against the reference server,
+the application with filesystem storage, and the Docker image.

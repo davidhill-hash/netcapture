@@ -1,0 +1,569 @@
+#!/usr/bin/env node
+// Reference implementation of the netcapture protocol: a single file, no
+// dependencies, captures stored on the local filesystem.
+//
+//   node reference-server/server.mjs ./captures --port 8787
+//   NETCAPTURE_SECRET=$(openssl rand -hex 24) node reference-server/server.mjs ~/captures
+//
+// Environment:
+//   NETCAPTURE_SECRET           required, the shared secret
+//   NETCAPTURE_DIR              capture directory, default ./captures (the
+//                               first positional argument takes precedence)
+//   PORT                        listen port, default 8787 (--port takes
+//                               precedence)
+//   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
+//
+// A capture holds live session cookies, so it is a credential; running this
+// server keeps captures on the machine that recorded them. The implementation
+// is kept deliberately small (node:http, JSON files on disk, one shared secret)
+// so it can be read alongside docs/protocol.md.
+
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
+import { createGunzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+
+const PROTOCOL_VERSION = 1;
+const MAX_CHUNK_BYTES = Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) || 64_000_000;
+
+const args = process.argv.slice(2);
+const flag = (name, fallback) => {
+  const i = args.indexOf(`--${name}`);
+  return i === -1 ? fallback : args[i + 1];
+};
+const ROOT = resolve(args.find((a) => !a.startsWith('--')) || process.env.NETCAPTURE_DIR || './captures');
+const PORT = Number(flag('port', process.env.PORT || 8787));
+const SECRET = process.env.NETCAPTURE_SECRET;
+
+if (!SECRET) {
+  console.error(
+    'NETCAPTURE_SECRET is not set. The server does not start without a secret.\n' +
+      'Generate one with:\n\n' +
+      '  export NETCAPTURE_SECRET=$(openssl rand -hex 24)\n',
+  );
+  process.exit(1);
+}
+
+// --- storage: the same layout the main application uses ---------------------
+//
+//   <root>/captures/<project>/<id>/meta.json
+//   <root>/captures/<project>/<id>/chunks/000001.json
+//   <root>/captures/<project>/<id>/pages/000001.json
+//
+// Chunks are numbered, so re-POSTing seq 4 overwrites seq 4. That property is
+// what makes a retry after a timeout safe.
+
+const CAPTURES = join(ROOT, 'captures');
+const pad = (n) => String(n).padStart(6, '0');
+const dir = (project, id) => join(CAPTURES, project, id);
+
+/** Names become path segments, so this character class also blocks traversal. */
+const safeName = (raw, fallback = null) => {
+  const value = String(raw ?? '').trim();
+  if (!value) return fallback;
+  return /^[A-Za-z0-9._-]{1,120}$/.test(value) ? value : null;
+};
+
+// Plain string order rather than localeCompare, which varies with the machine's
+// locale. ?before= pages against this order, so every implementation has to
+// produce the same one. Names are ASCII, so this is byte order.
+const newestFirst = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
+
+const inside = (path) => {
+  const full = resolve(path);
+  return full === ROOT || full.startsWith(ROOT + sep);
+};
+
+async function readJson(path, fallback = null) {
+  if (!inside(path)) return fallback;
+  try {
+    return JSON.parse(await readFile(path, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJson(path, value) {
+  await mkdir(dirname(path), { recursive: true });
+  // Write to a temp file and rename, which is atomic within a filesystem, so a
+  // reader tailing a live capture never sees a half-written chunk.
+  const tmp = `${path}.tmp`;
+  await writeFile(tmp, JSON.stringify(value));
+  await rename(tmp, path);
+}
+
+async function walk(path) {
+  const found = [];
+  const visit = async (current) => {
+    let items;
+    try {
+      items = await readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      const child = join(current, item.name);
+      if (item.isDirectory()) await visit(child);
+      else if (!item.name.endsWith('.tmp')) {
+        const info = await stat(child).catch(() => null);
+        if (info) found.push({ path: child, rel: child.slice(ROOT.length + 1).split(sep).join('/'), size: info.size });
+      }
+    }
+  };
+  await visit(path);
+  return found.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+// --- the four routes --------------------------------------------------------
+
+const json = (res, status, body, extra = {}) => {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    'x-netcapture-protocol': String(PROTOCOL_VERSION),
+    ...extra,
+  });
+  res.end(text);
+};
+
+function authorized(req) {
+  // Header only. A secret in the query string would be written to access logs.
+  const supplied = req.headers['x-netcapture-secret'] || '';
+  // Hash both sides so neither the length nor the content of the secret is
+  // observable in how long the comparison takes.
+  const a = createHash('sha256').update(String(supplied), 'utf8').digest();
+  const b = createHash('sha256').update(SECRET, 'utf8').digest();
+  return timingSafeEqual(a, b);
+}
+
+/** Body in, JSON out, refusing anything past the advertised limit. */
+async function readPayload(req) {
+  const gzipped = req.headers['x-netcapture-encoding'] === 'gzip';
+  const chunks = [];
+  let bytes = 0;
+  const sink = async function* (source) {
+    for await (const piece of source) {
+      bytes += piece.length;
+      // Checked after decompression: maxChunkBytes is the uncompressed size a
+      // client measures its batch against, and a gzip bomb stops here rather
+      // than in memory.
+      if (bytes > MAX_CHUNK_BYTES) throw Object.assign(new Error('too big'), { tooBig: true });
+      chunks.push(piece);
+    }
+  };
+  if (gzipped) await pipeline(req, createGunzip(), sink);
+  else await pipeline(req, sink);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function ingest(req, res, url) {
+  if (req.method === 'GET') {
+    // The capabilities handshake, unauthenticated by design: it reveals nothing
+    // about what has been recorded, and a client that could not reach it before
+    // authenticating would be unable to tell a wrong secret from a server that
+    // does not speak netcapture.
+    return json(res, 200, {
+      protocol: PROTOCOL_VERSION,
+      server: 'netcapture-reference',
+      storage: `filesystem (${ROOT})`,
+      maxChunkBytes: MAX_CHUNK_BYTES,
+      encodings: ['gzip', 'identity'],
+      views: ['index', 'entry', 'search', 'projects'],
+      ui: '/captures',
+    });
+  }
+  if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+  if (!authorized(req)) return json(res, 401, { error: 'unauthorized' });
+
+  let payload;
+  try {
+    payload = await readPayload(req);
+  } catch (err) {
+    if (err?.tooBig) {
+      return json(res, 413, { error: 'chunk too large', maxChunkBytes: MAX_CHUNK_BYTES });
+    }
+    return json(res, 400, { error: `unreadable body: ${String(err.message || err)}` });
+  }
+
+  const id = safeName(payload.captureId);
+  const project = safeName(payload.project, 'default');
+  if (!id) return json(res, 400, { error: 'bad captureId' });
+  if (!project) return json(res, 400, { error: 'bad project' });
+
+  if (payload.op === 'start') {
+    const meta = {
+      id,
+      project,
+      label: String(payload.label ?? ''),
+      startedAt: String(payload.startedAt ?? new Date().toISOString()),
+      userAgent: String(payload.userAgent ?? ''),
+      scope: String(payload.scope ?? ''),
+      bodies: String(payload.bodies ?? ''),
+      redacted: Boolean(payload.redacted),
+      status: 'recording',
+    };
+    await writeJson(join(dir(project, id), 'meta.json'), meta);
+    return json(res, 200, { ok: true, capture: meta });
+  }
+
+  if (payload.op === 'chunk') {
+    const seq = Number(payload.seq);
+    if (!Number.isInteger(seq) || seq < 1) return json(res, 400, { error: 'bad seq' });
+    const entries = Array.isArray(payload.entries) ? payload.entries : [];
+    const pages = Array.isArray(payload.pages) ? payload.pages : [];
+    await writeJson(join(dir(project, id), 'chunks', `${pad(seq)}.json`), entries);
+    if (pages.length) await writeJson(join(dir(project, id), 'pages', `${pad(seq)}.json`), pages);
+    return json(res, 200, { ok: true, seq, entries: entries.length });
+  }
+
+  if (payload.op === 'finish') {
+    const path = join(dir(project, id), 'meta.json');
+    const current = await readJson(path);
+    if (!current) return json(res, 404, { error: 'no such capture' });
+    const next = {
+      ...current,
+      endedAt: String(payload.endedAt ?? new Date().toISOString()),
+      entries: Number(payload.entries) || 0,
+      chunks: Number(payload.chunks) || 0,
+      status: 'finished',
+    };
+    await writeJson(path, next);
+    return json(res, 200, { ok: true, capture: next });
+  }
+
+  return json(res, 400, { error: 'unknown op' });
+}
+
+async function chunksOf(project, id) {
+  return (await walk(join(dir(project, id), 'chunks'))).map((f) => f.path);
+}
+
+async function entriesOf(project, id) {
+  const out = [];
+  for (const path of await chunksOf(project, id)) out.push(...((await readJson(path)) ?? []));
+  return out;
+}
+
+const summarise = (entry, n) => ({
+  n,
+  at: entry.startedDateTime,
+  ms: Math.round(entry.time ?? 0),
+  method: entry.request?.method,
+  url: entry.request?.url,
+  status: entry.response?.status,
+  type: entry._resourceType,
+  mime: entry.response?.content?.mimeType,
+  size: entry.response?.content?.size ?? entry.response?.bodySize,
+  hasBody: Boolean(entry.response?.content?.text),
+  posted: Boolean(entry.request?.postData?.text),
+  tab: entry._tabId,
+  error: entry._error,
+});
+
+async function captureRoute(req, res, url, rawId) {
+  if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+  if (!authorized(req)) return json(res, 401, { error: 'unauthorized' });
+  const id = safeName(rawId);
+  const project = safeName(url.searchParams.get('project'), 'default');
+  if (!id || !project) return json(res, 400, { error: 'bad id' });
+
+  const meta = await readJson(join(dir(project, id), 'meta.json'));
+  if (!meta) return json(res, 404, { error: 'no such capture' });
+  const view = url.searchParams.get('view');
+
+  if (view === 'index') {
+    const rows = (await entriesOf(project, id)).map(summarise);
+    return json(res, 200, { capture: meta, count: rows.length, entries: rows });
+  }
+
+  if (view === 'entry') {
+    // Number(null) is 0, so a missing n would otherwise mean entry 0.
+    const raw = url.searchParams.get('n');
+    const n = Number(raw);
+    if (!raw || !Number.isInteger(n) || n < 0) return json(res, 400, { error: 'n required' });
+    const all = await entriesOf(project, id);
+    if (n >= all.length) return json(res, 404, { error: 'out of range', count: all.length });
+    return json(res, 200, { capture: id, n, entry: all[n] });
+  }
+
+  if (view === 'search') {
+    const q = url.searchParams.get('q') ?? '';
+    if (!q) return json(res, 400, { error: 'q required' });
+    const where = url.searchParams.get('in') ?? 'all';
+    const limit = Math.min(500, Number(url.searchParams.get('limit')) || 50);
+    const needle = q.toLowerCase();
+    const all = await entriesOf(project, id);
+    const hits = [];
+    all.forEach((entry, n) => {
+      const url_ = entry.request?.url ?? '';
+      const post = entry.request?.postData?.text ?? '';
+      const body = entry.response?.content?.text ?? '';
+      const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
+      if (hits.length < limit && hay.toLowerCase().includes(needle)) hits.push(summarise(entry, n));
+    });
+    return json(res, 200, { capture: id, q, in: where, scanned: all.length, hits: hits.length, entries: hits });
+  }
+
+  // The HAR itself, spliced chunk by chunk so a capture larger than this
+  // process's memory still downloads. Every chunk is already a JSON array, so
+  // the text is spliced without parsing and re-serialising it.
+  const pagesFiles = await walk(join(dir(project, id), 'pages'));
+  const byId = new Map();
+  for (const file of pagesFiles) for (const page of (await readJson(file.path)) ?? []) byId.set(page.id, page);
+  const pages = [...byId.values()].map(({ _tabId, _startTs, ...page }) => page);
+
+  const head = JSON.stringify({
+    version: '1.2',
+    creator: { name: 'netcapture-reference', version: '1.0.0', _protocol: PROTOCOL_VERSION },
+    browser: { name: 'Chrome', version: meta.userAgent ?? '' },
+    pages,
+    _capture: meta,
+  });
+
+  res.writeHead(200, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    'content-disposition': `attachment; filename="${id}.har"`,
+    'x-netcapture-protocol': String(PROTOCOL_VERSION),
+  });
+  res.write(`{"log":${head.slice(0, -1)},"entries":[`);
+  let first = true;
+  for (const path of await chunksOf(project, id)) {
+    const text = (await readFile(path, 'utf8').catch(() => '')).trim();
+    if (!text.startsWith('[')) continue;
+    const inner = text.slice(1, -1).trim();
+    if (!inner) continue;
+    res.write(first ? inner : `,${inner}`);
+    first = false;
+  }
+  res.end(']}}');
+}
+
+async function listRoute(req, res, url) {
+  if (!authorized(req)) return json(res, 401, { error: 'unauthorized' });
+
+  if (req.method === 'DELETE') {
+    const id = safeName(url.searchParams.get('id'));
+    const project = safeName(url.searchParams.get('project'), 'default');
+    if (!id || !project) return json(res, 400, { error: 'bad id' });
+    const target = dir(project, id);
+    if (!inside(target)) return json(res, 400, { error: 'bad id' });
+    const removed = (await walk(target)).length;
+    await rm(target, { recursive: true, force: true });
+    // A project exists exactly as long as it has captures; an empty directory
+    // would still appear in the listing. rmdir refuses a directory that holds
+    // anything, which is the check wanted here.
+    await rmdir(join(CAPTURES, project)).catch(() => {});
+    return json(res, 200, { ok: true, removed });
+  }
+
+  if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+
+  if (url.searchParams.get('view') === 'projects') {
+    const byProject = new Map();
+    for (const file of await walk(CAPTURES)) {
+      const [, project, id] = file.rel.split('/');
+      if (!project || !id) continue;
+      let row = byProject.get(project);
+      if (!row) byProject.set(project, (row = { captures: new Set(), bytes: 0, newest: null }));
+      row.captures.add(id);
+      row.bytes += file.size;
+      if (!row.newest || id > row.newest) row.newest = id;
+    }
+    const projects = [...byProject.entries()]
+      .map(([project, r]) => ({ project, captures: r.captures.size, bytes: r.bytes, newest: r.newest }))
+      .sort((a, b) => newestFirst(a.newest ?? '', b.newest ?? ''));
+    return json(res, 200, { projects });
+  }
+
+  const wanted = url.searchParams.get('project') ? safeName(url.searchParams.get('project')) : null;
+  if (url.searchParams.get('project') && !wanted) return json(res, 400, { error: 'bad project' });
+  const limit = Math.min(200, Number(url.searchParams.get('limit')) || 50);
+  // A cursor rather than an offset: captures arrive while a client pages, and
+  // "older than the last id seen" stays correct where "skip 50" would not.
+  const before = url.searchParams.get('before') ? safeName(url.searchParams.get('before')) : null;
+  if (url.searchParams.get('before') && !before) return json(res, 400, { error: 'bad before' });
+
+  const files = await walk(wanted ? join(CAPTURES, wanted) : CAPTURES);
+  const bytesByDir = new Map();
+  const metaFiles = [];
+  for (const file of files) {
+    const parts = file.rel.split('/');
+    if (parts.length < 4) continue;
+    bytesByDir.set(parts.slice(0, 3).join('/'), (bytesByDir.get(parts.slice(0, 3).join('/')) ?? 0) + file.size);
+    if (file.rel.endsWith('/meta.json')) metaFiles.push(file);
+  }
+  // Ids lead with a timestamp, so sorting on the id keeps a mixed-project
+  // listing in time order rather than grouped by project name.
+  const idOf = (file) => file.rel.split('/')[2] ?? '';
+  metaFiles.sort((a, b) => newestFirst(idOf(a), idOf(b)));
+  const page = (before ? metaFiles.filter((f) => idOf(f) < before) : metaFiles).slice(0, limit);
+
+  const captures = [];
+  for (const file of page) {
+    const meta = await readJson(file.path);
+    if (!meta) continue;
+    captures.push({
+      ...meta,
+      bytes: bytesByDir.get(`captures/${meta.project}/${meta.id}`) ?? 0,
+      har: `/api/captures/${meta.id}?project=${meta.project}`,
+      index: `/api/captures/${meta.id}?project=${meta.project}&view=index`,
+    });
+  }
+  return json(res, 200, { captures });
+}
+
+// --- web UI (optional; advertised as `ui` in the handshake) -----------------
+//
+// A static shell holding no data, which is why it is served without a secret.
+// The page asks for the secret, keeps it in sessionStorage for the life of the
+// tab, and reads the same JSON API as everything else with the secret in a
+// header. It never goes in a URL: URLs reach history, access logs and Referer,
+// and this secret grants access to every session cookie in the captures.
+//
+// Everything from the API reaches the DOM through textContent, never innerHTML:
+// labels and project names are arbitrary text.
+
+const BROWSE_PAGE = `<!doctype html>
+<meta charset="utf-8"><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width">
+<title>netcapture</title>
+<style>
+  body { font: 14px/1.5 ui-monospace, Menlo, monospace; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; color-scheme: light dark; }
+  table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: .3rem .8rem .3rem 0; border-bottom: 1px solid #8884; }
+  button { font: inherit; cursor: pointer; } .muted { opacity: .6; }
+</style>
+<h1>netcapture</h1><div id="app"></div>
+<script>
+  const app = document.getElementById('app');
+  let secret = sessionStorage.getItem('netcapture.secret') || '';
+  const el = (tag, text, onclick) => {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (onclick) node.onclick = onclick;
+    return node;
+  };
+  const size = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.ceil(n / 1e3) + ' KB');
+  const show = (...nodes) => app.replaceChildren(...nodes);
+
+  async function api(path, init) {
+    const res = await fetch(path, { ...init, headers: { 'x-netcapture-secret': secret } });
+    if (res.status === 401) {
+      sessionStorage.removeItem('netcapture.secret');
+      secret = '';
+      unlock('The server rejected that secret.');
+      throw new Error('unauthorized');
+    }
+    return res;
+  }
+
+  function unlock(note) {
+    const form = el('form');
+    const input = el('input');
+    input.type = 'password';
+    input.placeholder = 'NETCAPTURE_SECRET';
+    input.autocomplete = 'off';
+    form.append(input, ' ', el('button', 'Unlock'));
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      secret = input.value.trim();
+      sessionStorage.setItem('netcapture.secret', secret);
+      projects();
+    };
+    show(el('p', note || 'Enter the server secret to view captures.'), form);
+  }
+
+  async function projects() {
+    const { projects } = await (await api('/api/captures?view=projects')).json();
+    if (!projects.length) return show(el('p', 'No captures yet.'));
+    const table = el('table');
+    table.append(row('th', ['project', 'captures', 'size', 'newest']));
+    for (const p of projects) {
+      const tr = row('td', ['', p.captures, size(p.bytes), p.newest]);
+      tr.firstChild.append(el('button', p.project, () => captures(p.project)));
+      table.append(tr);
+    }
+    show(table);
+  }
+
+  async function captures(project) {
+    const { captures } = await (await api('/api/captures?limit=200&project=' + encodeURIComponent(project))).json();
+    if (!captures.length) return projects();
+    const table = el('table');
+    table.append(row('th', ['capture', 'label', 'status', 'requests', 'size', '']));
+    for (const c of captures) {
+      const tr = row('td', [c.id, c.label, c.status, c.entries ?? '', size(c.bytes), '']);
+      tr.lastChild.append(el('button', 'download', () => download(c)), ' ', el('button', 'delete', () => remove(c)));
+      table.append(tr);
+    }
+    show(el('p', null), table);
+    app.firstChild.append(el('button', '← projects', projects), ' ', el('strong', project));
+  }
+
+  function row(cell, values) {
+    const tr = el('tr');
+    for (const value of values) tr.append(el(cell, String(value)));
+    return tr;
+  }
+
+  async function download(c) {
+    // A link cannot send the secret header, so the file is fetched and saved
+    // from a Blob URL.
+    const blob = await (await api(c.har)).blob();
+    const a = el('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = c.id + '.har';
+    a.click();
+    // Revocation is delayed because some browsers read the Blob asynchronously.
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function remove(c) {
+    if (!confirm('Delete ' + c.id + ' from ' + c.project + '? This cannot be undone.')) return;
+    await api('/api/captures?id=' + encodeURIComponent(c.id) + '&project=' + encodeURIComponent(c.project), { method: 'DELETE' });
+    captures(c.project);
+  }
+
+  (secret ? projects() : Promise.resolve(unlock())).catch(() => {});
+</script>
+`;
+
+// --- wiring -----------------------------------------------------------------
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const route = async () => {
+    if (url.pathname === '/api/ingest') return ingest(req, res, url);
+    if (url.pathname === '/api/captures') return listRoute(req, res, url);
+    const one = url.pathname.match(/^\/api\/captures\/([^/]+)$/);
+    if (one) return captureRoute(req, res, url, decodeURIComponent(one[1]));
+    if (url.pathname === '/captures') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(BROWSE_PAGE);
+    }
+    if (url.pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end(
+        `netcapture reference server, protocol ${PROTOCOL_VERSION}\n` +
+          `storing captures in ${ROOT}\n\n` +
+          `point the extension here, then: netcapture --url <this url> list\n` +
+          `or browse what it recorded at /captures\n`,
+      );
+    }
+    return json(res, 404, { error: 'not found' });
+  };
+  route().catch((err) => {
+    console.error('[error]', url.pathname, err);
+    if (!res.headersSent) json(res, 500, { error: 'server error' });
+    else res.end();
+  });
+});
+
+await mkdir(CAPTURES, { recursive: true });
+server.listen(PORT, () => {
+  console.log(`netcapture reference server on http://localhost:${PORT}`);
+  console.log(`storing captures in ${ROOT}`);
+  console.log(`conformance check: node cli/verify.mjs http://localhost:${PORT}`);
+});

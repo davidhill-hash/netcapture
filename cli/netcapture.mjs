@@ -1,0 +1,429 @@
+#!/usr/bin/env node
+// netcapture command-line client. Lists, inspects, searches, downloads,
+// imports and deletes captures on a netcapture server. No dependencies.
+//
+// Usage and configuration are in USAGE below and in docs/cli.md.
+
+import { gzipSync } from 'node:zlib';
+import { createWriteStream, readFileSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PROTOCOL_VERSION = 1;
+
+function fromEnvFile(name) {
+  for (const file of ['.env.local', '.env']) {
+    try {
+      const text = readFileSync(resolve(ROOT, file), 'utf8');
+      const line = text.split('\n').find((l) => l.startsWith(`${name}=`));
+      if (line) return line.slice(name.length + 1).trim().replace(/^["']|["']$/g, '');
+    } catch {
+      /* next file */
+    }
+  }
+  return null;
+}
+
+const SECRET = process.env.NETCAPTURE_SECRET || fromEnvFile('NETCAPTURE_SECRET');
+const argv = process.argv.slice(2);
+const flag = (name, fallback = null) => {
+  const i = argv.indexOf(`--${name}`);
+  return i === -1 ? fallback : argv[i + 1];
+};
+// Every flag takes a value, so neither a flag nor the word following it counts
+// as a positional argument. The command may therefore come before or after the
+// flags: `--url … list` and `list --url …` are equivalent.
+const [command, ...positional] = argv.filter((a, i) => !a.startsWith('--') && !argv[i - 1]?.startsWith('--'));
+
+// --url overrides the environment for a single run, so one shell can reach both
+// a local reference server and a remote one.
+//
+// There is deliberately no default server: this tool sends a secret that grants
+// access to every capture, so the destination is never assumed.
+const BASE = (flag('url') || process.env.NETCAPTURE_URL || fromEnvFile('NETCAPTURE_URL') || '').replace(/\/+$/, '');
+
+const USAGE = `Usage: netcapture <command> [options]
+
+Commands:
+  projects                                  List projects
+  list [--project <name>] [--limit <n>] [--before <id>]
+                                            List captures, newest first
+  index <id> [--grep <regex>] [--limit <n>] One line per request
+  entry <id> <n>                            One request, including bodies
+  search <id> <text> [--in url|body|all] [--limit <n>]
+                                            Search URLs and bodies
+  get <id> [--out <file>]                   Download the capture as a HAR file
+  import <file.har> [--project <name>] [--label <text>]
+                                            Upload an existing HAR file
+  rm <id>                                   Delete a capture
+  status                                    Show configuration and connectivity
+  verify [<url>]                            Run the protocol conformance suite
+
+Options:
+  --url <address>      Server address (overrides NETCAPTURE_URL)
+  --project <name>     Project, when an id exists in more than one
+
+Environment:
+  NETCAPTURE_URL       Server address
+  NETCAPTURE_SECRET    Shared secret
+  NETCAPTURE_PROJECT   Default project for import
+`;
+
+if (!command || !/^(list|projects|index|entry|search|get|import|rm|status|verify)$/.test(command)) {
+  console.error(USAGE);
+  process.exit(1);
+}
+
+// `verify <url>` names its own server; everything else needs one configured.
+if (!BASE && !(command === 'verify' && positional[0])) {
+  console.error(
+    `No server configured.\n` +
+      `  --url https://your-server       for this one command\n` +
+      `  export NETCAPTURE_URL=…         or put NETCAPTURE_URL=… in ${ROOT}/.env.local`,
+  );
+  process.exit(1);
+}
+
+if (command !== 'status' && !SECRET) {
+  console.error(
+    `NETCAPTURE_SECRET is not set.\n` +
+      `  export NETCAPTURE_SECRET=…    (or put it in ${ROOT}/.env.local)\n` +
+      `It is the value of NETCAPTURE_SECRET on your netcapture server.`,
+  );
+  process.exit(1);
+}
+
+// The secret goes in a header, never in the URL. The protocol also accepts
+// ?key= so a capture can be opened by hand, but URLs are written to access
+// logs, and this secret grants access to every capture the server holds.
+const AUTH = { 'x-netcapture-secret': SECRET ?? '' };
+
+async function api(path, init = {}) {
+  const res = await fetch(`${BASE}${path}`, { ...init, headers: AUTH });
+  if (!res.ok) {
+    console.error(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
+    process.exit(1);
+  }
+  return res;
+}
+
+const fmtBytes = (n) => {
+  if (!n) return '0';
+  const units = ['B', 'K', 'M', 'G'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)}${units[i]}`;
+};
+
+const clip = (s, n) => (s && s.length > n ? `${s.slice(0, n - 1)}…` : s || '');
+
+async function captures(project, { limit = null, before = null } = {}) {
+  const query = new URLSearchParams();
+  if (project) query.set('project', project);
+  if (limit) query.set('limit', String(limit));
+  if (before) query.set('before', before);
+  const { captures: rows } = await (await api(`/api/captures${query.size ? `?${query}` : ''}`)).json();
+  return rows;
+}
+
+/** The largest page a server returns from a listing. */
+const PAGE = 200;
+
+/**
+ * Look for one id in one project, in a single request whatever the capture's
+ * age.
+ *
+ * The cursor is placed just above the id and one row is requested: if the
+ * project holds the id, it is the first row below the cursor. `-` is the lowest
+ * character a name may contain, so nothing valid sorts between `id` and `id-`.
+ */
+async function findIn(project, id) {
+  if (id.length < 120) {
+    const [first] = await captures(project, { limit: 1, before: `${id}-` });
+    return first?.id === id ? first : null;
+  }
+  // An id at the 120-character name limit has no room for the cursor suffix,
+  // so page through the project instead.
+  for (let before = null; ; ) {
+    const rows = await captures(project, { limit: PAGE, before });
+    const hit = rows.find((c) => c.id === id);
+    if (hit || rows.length < PAGE || rows[rows.length - 1].id < id) return hit ?? null;
+    before = rows[rows.length - 1].id;
+  }
+}
+
+/**
+ * Work out which project a capture id belongs to.
+ *
+ * Every read route needs the project, and the listing already records it, so it
+ * is looked up rather than required on the command line. --project skips the
+ * lookup, and settles the case of the same id in two projects.
+ *
+ * Listing the newest page answers almost every lookup in one request. For an
+ * older id this goes project by project, paging backwards with ?before= until
+ * it has passed where the id would sort. Ids lead with a timestamp, so that
+ * point is known without reading to the end.
+ */
+async function projectOf(id) {
+  const explicit = flag('project');
+  if (explicit) return explicit;
+
+  const recent = await captures(null, { limit: PAGE });
+  let matches = recent.filter((c) => c.id === id);
+  const beyondRecent = recent.length === PAGE && recent[recent.length - 1].id > id;
+
+  if (!matches.length && beyondRecent) {
+    const { projects: all } = await (await api('/api/captures?view=projects')).json();
+    for (const { project } of all) {
+      const hit = await findIn(project, id);
+      if (hit) matches.push(hit);
+    }
+  }
+
+  if (!matches.length) {
+    console.error(
+      `no capture called ${id}. \`netcapture list\` shows what there is; pass --project if you know it.`,
+    );
+    process.exit(1);
+  }
+  if (matches.length > 1) {
+    console.error(
+      `${id} exists in more than one project (${matches.map((m) => m.project).join(', ')}). Pass --project <name>.`,
+    );
+    process.exit(1);
+  }
+  return matches[0].project;
+}
+
+const withProject = (id, project, extra = '') =>
+  `/api/captures/${encodeURIComponent(id)}?project=${encodeURIComponent(project)}${extra}`;
+
+async function list() {
+  const rows = await captures(flag('project') || null, { limit: flag('limit'), before: flag('before') });
+  if (!rows.length) return console.log(flag('before') ? 'nothing older than that' : 'nothing recorded yet');
+  for (const c of rows) {
+    const when = c.startedAt ? c.startedAt.replace('T', ' ').slice(0, 16) : '';
+    const live = c.status === 'recording' ? ' ● recording' : '';
+    console.log(
+      `${c.id}  [${c.project}]\n  ${when}  ${String(c.entries ?? '?').padStart(5)} requests  ` +
+        `${fmtBytes(c.bytes).padStart(6)}${live}${c.label ? `  ${c.label}` : ''}`,
+    );
+  }
+}
+
+async function runVerify(url) {
+  const { verify } = await import('./verify.mjs');
+  const target = (url || BASE).replace(/\/+$/, '');
+  console.log(`verifying ${target}`);
+  const { checks, failures } = await verify({ base: target, secret: SECRET });
+  if (failures.length) {
+    console.log(`\n${failures.length} of ${checks} checks failed:`);
+    for (const name of failures) console.log(`  · ${name}`);
+    console.log('\nSee docs/protocol.md for the requirement behind each check.');
+    process.exit(1);
+  }
+  console.log(`\nAll ${checks} checks passed. ${target} conforms to netcapture protocol ${PROTOCOL_VERSION}.`);
+}
+
+async function projects() {
+  const res = await api('/api/captures?view=projects');
+  const { projects: rows } = await res.json();
+  if (!rows.length) return console.log('nothing recorded yet');
+  for (const p of rows) {
+    const when = p.newest ? p.newest.slice(0, 13).replace('-', '-') : '';
+    console.log(
+      `${p.project.padEnd(20)} ${String(p.captures).padStart(4)} captures  ` +
+        `${fmtBytes(p.bytes).padStart(6)}  newest ${when}`,
+    );
+  }
+}
+
+async function index(id) {
+  const project = await projectOf(id);
+  const grep = flag('grep');
+  const limit = Number(flag('limit', '0')) || 0;
+  const { count, entries } = await (await api(withProject(id, project, '&view=index'))).json();
+  let rows = entries;
+  if (grep) {
+    const re = new RegExp(grep, 'i');
+    rows = rows.filter((e) => re.test(e.url || ''));
+  }
+  if (limit) rows = rows.slice(0, limit);
+  console.log(`${rows.length} of ${count} requests`);
+  for (const e of rows) {
+    console.log(
+      `${String(e.n).padStart(5)}  ${String(e.status ?? '---').padEnd(3)} ${String(e.method).padEnd(6)}` +
+        ` ${String(e.ms).padStart(6)}ms ${fmtBytes(e.size).padStart(6)}  ${clip(e.url, 110)}` +
+        `${e.hasBody ? '' : '  (no body)'}${e.error ? `  ✗ ${e.error}` : ''}`,
+    );
+  }
+}
+
+async function entry(id, n) {
+  const project = await projectOf(id);
+  const data = await (await api(withProject(id, project, `&view=entry&n=${Number(n)}`))).json();
+  console.log(JSON.stringify(data.entry, null, 2));
+}
+
+async function search(id, q) {
+  const project = await projectOf(id);
+  const where = flag('in', 'all');
+  const limit = flag('limit', '50');
+  const path = withProject(id, project, `&view=search&q=${encodeURIComponent(q)}&in=${where}&limit=${limit}`);
+  const data = await (await api(path)).json();
+  console.log(`${data.hits} hits in ${data.scanned} requests`);
+  for (const e of data.entries) {
+    console.log(`${String(e.n).padStart(5)}  ${String(e.status ?? '---')} ${e.method} ${clip(e.url, 120)}`);
+  }
+}
+
+async function get(id) {
+  const project = await projectOf(id);
+  const out = flag('out', `${id}.har`);
+  const res = await api(withProject(id, project));
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(out));
+  console.log(`wrote ${out}`);
+}
+
+/**
+ * Uploads a HAR file produced elsewhere (for example a DevTools export) so
+ * that it can be read with the same commands as a recorded capture.
+ */
+async function importFile(file) {
+  const har = JSON.parse(readFileSync(file, 'utf8'));
+  const entries = har?.log?.entries;
+  if (!Array.isArray(entries)) {
+    console.error(`${file} does not look like a HAR (no log.entries)`);
+    process.exit(1);
+  }
+
+  const project = flag('project') || process.env.NETCAPTURE_PROJECT || 'default';
+  const label = flag('label', basename(file).replace(/\.har$/i, ''));
+  const stamp = (entries[0]?.startedDateTime || new Date().toISOString())
+    .replace(/[-:]/g, '')
+    .replace(/\..+/, '')
+    .replace('T', '-');
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+  const id = `${stamp}-imported-${slug || 'har'}`;
+
+  // Handshake before sending anything, as the recorder does, to learn the
+  // server's chunk limit. Best effort: a server that does not answer keeps the
+  // conservative default below.
+  let target = 1_500_000;
+  try {
+    const caps = await (await fetch(`${BASE}/api/ingest`)).json();
+    if (Number(caps.maxChunkBytes) > 0) target = Math.min(target, Number(caps.maxChunkBytes));
+    if (Number(caps.protocol) && Number(caps.protocol) !== PROTOCOL_VERSION) {
+      console.error(`warning: server protocol is ${caps.protocol}, this CLI implements ${PROTOCOL_VERSION}`);
+    }
+  } catch {
+    /* not fatal: the POSTs below report what is wrong */
+  }
+
+  /** Resolves to true, or to false on a 413 so the caller can send less. */
+  const post = async (payload) => {
+    const res = await fetch(`${BASE}/api/ingest`, {
+      method: 'POST',
+      headers: {
+        ...AUTH,
+        'content-type': 'application/octet-stream',
+        'x-netcapture-encoding': 'gzip',
+        'x-netcapture-protocol': String(PROTOCOL_VERSION),
+      },
+      body: gzipSync(JSON.stringify(payload)),
+    });
+    // Any 413 counts, JSON body or not: a proxy in front of the server can
+    // refuse a body itself and will not answer in the protocol's format.
+    if (res.status === 413) return false;
+    if (!res.ok) {
+      console.error(`${res.status}: ${(await res.text()).slice(0, 300)}`);
+      process.exit(1);
+    }
+    return true;
+  };
+
+  await post({
+    op: 'start',
+    captureId: id,
+    project,
+    label,
+    startedAt: entries[0]?.startedDateTime || new Date().toISOString(),
+    userAgent: har.log.browser?.name
+      ? `${har.log.browser.name} ${har.log.browser.version ?? ''}`
+      : 'imported',
+    scope: 'imported',
+    bodies: 'as-recorded',
+  });
+
+  // Same chunking rule as the extension: whole entries, about 1.5 MB of JSON at
+  // a time or the smaller maxChunkBytes the server asked for, so no single
+  // request approaches the body limit.
+  let seq = 0;
+  const pages = har.log.pages ?? [];
+  const send = async (batch) => {
+    if (!batch.length) return;
+    const ok = await post({ op: 'chunk', captureId: id, project, seq: seq + 1, entries: batch, pages: seq === 0 ? pages : [] });
+    if (!ok) {
+      // Too large for this server: split the batch and retry. A batch of one
+      // cannot be split further, so report it rather than loop.
+      if (batch.length === 1) {
+        console.error(`\nrequest ${batch[0]?.request?.url ?? '?'} is larger than this server accepts in one chunk`);
+        process.exit(1);
+      }
+      const half = Math.ceil(batch.length / 2);
+      await send(batch.slice(0, half));
+      await send(batch.slice(half));
+      return;
+    }
+    seq += 1;
+    process.stdout.write(`\r  ${seq} chunks uploaded   `);
+  };
+  let batch = [];
+  let bytes = 0;
+  for (const e of entries) {
+    batch.push(e);
+    bytes += JSON.stringify(e).length;
+    if (bytes >= target) {
+      await send(batch);
+      batch = [];
+      bytes = 0;
+    }
+  }
+  await send(batch);
+  await post({ op: 'finish', captureId: id, project, endedAt: new Date().toISOString(), entries: entries.length, chunks: seq });
+  console.log(`\n${id}  [${project}]  ${entries.length} requests`);
+}
+
+async function remove(id) {
+  const project = await projectOf(id);
+  const res = await api(`/api/captures?id=${encodeURIComponent(id)}&project=${encodeURIComponent(project)}`, {
+    method: 'DELETE',
+  });
+  console.log(await res.text());
+}
+
+async function status() {
+  console.log(`server  ${BASE}`);
+  console.log(`secret  ${SECRET ? 'set' : 'MISSING'}`);
+  if (!SECRET) return;
+  const res = await fetch(`${BASE}/api/captures?limit=1`, { headers: AUTH });
+  console.log(`reach   ${res.status} ${res.statusText}`);
+}
+
+const [a, b] = positional;
+const run = {
+  list: () => list(),
+  projects: () => projects(),
+  index: () => index(a),
+  entry: () => entry(a, b),
+  search: () => search(a, b),
+  get: () => get(a),
+  import: () => importFile(a),
+  rm: () => remove(a),
+  status: () => status(),
+  verify: () => runVerify(a),
+}[command];
+
+await run();

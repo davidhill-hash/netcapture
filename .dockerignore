@@ -1,0 +1,11 @@
+.git
+.github
+.next
+.vercel
+.env*
+node_modules
+docs
+*.md
+*.har
+Dockerfile
+docker-compose.yml

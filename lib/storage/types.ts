@@ -1,0 +1,93 @@
+// The CaptureStore interface and the record types it moves. A capture is a meta
+// record plus a numbered sequence of chunks. This is the extension point for a
+// new storage backend; two rules a backend must honour:
+//
+//   - writeChunk is idempotent on (project, id, seq). A retried chunk replaces
+//     itself and is never appended a second time.
+//   - Reads see writes immediately. A capture is read while still recording, so
+//     a cached chunk list yields a truncated HAR.
+
+export interface CaptureMeta {
+  id: string;
+  project: string;
+  label: string;
+  startedAt: string;
+  endedAt?: string | null;
+  userAgent?: string;
+  scope?: string;
+  bodies?: string;
+  redacted?: boolean;
+  entries?: number;
+  chunks?: number;
+  status: 'recording' | 'finished';
+}
+
+export interface HarEntry {
+  startedDateTime: string;
+  time?: number;
+  request?: { method?: string; url?: string; postData?: { text?: string } };
+  response?: {
+    status?: number;
+    content?: { mimeType?: string; size?: number; text?: string };
+    bodySize?: number;
+  };
+  _resourceType?: string;
+  _tabId?: number;
+  _error?: string;
+  [key: string]: unknown;
+}
+
+export interface ProjectSummary {
+  project: string;
+  captures: number;
+  bytes: number;
+  newest: string | null;
+}
+
+export interface CaptureStore {
+  /** Reported in the capabilities response, so a client can name the backend. */
+  readonly name: string;
+
+  // --- writes (the ingest route) --------------------------------------------
+  /** Creates the meta record for a new capture, in status 'recording'. */
+  startCapture(meta: Omit<CaptureMeta, 'status'>): Promise<CaptureMeta>;
+  /** Stores one batch of entries and its pages. Idempotent on (project,id,seq). */
+  writeChunk(
+    project: string,
+    id: string,
+    seq: number,
+    entries: unknown[],
+    pages: unknown[],
+  ): Promise<void>;
+  /** Marks a capture finished. Returns null if no such capture is stored. */
+  finishCapture(project: string, id: string, patch: Partial<CaptureMeta>): Promise<CaptureMeta | null>;
+
+  // --- reads ----------------------------------------------------------------
+  /**
+   * Newest first by id. `before` is a cursor: only captures whose id sorts
+   * strictly before it, which means older, since ids lead with a timestamp.
+   */
+  listCaptures(
+    project: string | null,
+    limit: number,
+    before?: string | null,
+  ): Promise<(CaptureMeta & { bytes: number })[]>;
+  /** Projects are derived from the stored objects; there is no registry. */
+  listProjects(): Promise<ProjectSummary[]>;
+  readMeta(project: string, id: string): Promise<CaptureMeta | null>;
+  /** The capture's page records, deduplicated across chunks. */
+  readPages(project: string, id: string): Promise<unknown[]>;
+
+  /**
+   * Opaque handles for a capture's chunks, in sequence order. A key means
+   * whatever the backend wants (a blob pathname, a file path, an S3 key) and
+   * only ever travels back into readChunk or readChunkText.
+   */
+  chunkKeys(project: string, id: string): Promise<string[]>;
+  readChunk(key: string): Promise<HarEntry[]>;
+  /** The raw text of a chunk, for the streaming download that never parses. */
+  readChunkText(key: string): Promise<string>;
+
+  /** Removes a capture and everything under it. Returns the objects removed. */
+  deleteCapture(project: string, id: string): Promise<number>;
+}

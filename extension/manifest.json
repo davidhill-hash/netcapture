@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "netcapture",
+  "version": "1.0.0",
+  "description": "Arm it and every network request the browser makes is recorded \u2014 bodies and all \u2014 and streamed to your netcapture server as a HAR, so agents can read it without anyone exporting a file.",
+  "permissions": [
+    "debugger",
+    "storage",
+    "tabs",
+    "alarms",
+    "offscreen",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "netcapture"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

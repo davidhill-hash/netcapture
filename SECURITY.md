@@ -1,0 +1,47 @@
+# Security
+
+## Security model
+
+netcapture stores browser traffic, including the session cookies and
+authorization headers of recorded requests. Anyone who can read a capture can
+usually act as the recorded user until those sessions expire.
+
+- **Single shared secret.** `NETCAPTURE_SECRET` grants read, write and delete
+  access to every capture on a server. There are no user accounts, and projects
+  do not restrict access. Do not share a server between people who should not
+  see each other's captures.
+- **Closed by default.** When no secret is configured, the server rejects every
+  authenticated request.
+- **Constant-time comparison.** The secret is compared using fixed-length
+  digests so that response timing reveals neither its length nor its content.
+- **Transport.** The secret is sent only in a request header. The server does
+  not accept it in the query string, so it does not appear in URLs, access logs
+  or browser history.
+- **Web UI.** The web UI is a static page that contains no data. It
+  keeps the secret in `sessionStorage` for the lifetime of the tab and sends it
+  only in a request header.
+- **Storage.** Captures are written to Vercel Blob with private access and
+  cannot be fetched by URL. With filesystem storage, restrict access to `NETCAPTURE_DIR` to the server's user.
+- **No default server.** The extension and CLI send data only to a server that
+  has been configured explicitly.
+
+## Recommendations
+
+- Serve over HTTPS.
+- Generate the secret randomly (`openssl rand -hex 24`), store it in your
+  platform's secret manager, and rotate it if it may have been exposed.
+- Leave `NETCAPTURE_REVEAL_PASSWORD` unset unless you need it, and use a strong
+  value if you do.
+- Delete captures when they are no longer needed.
+- Enable **Redact cookies and auth headers** in the extension when recorded
+  requests do not need to be replayed.
+- Do not attach captures to public issue trackers or paste their contents into
+  third-party services.
+
+## Reporting a vulnerability
+
+Report vulnerabilities privately through GitHub's
+[security advisory form](https://github.com/davidhill-hash/netcapture/security/advisories/new).
+Do not open a public issue. Include the affected version, a description of the
+issue and steps to reproduce it. You can expect an initial response within seven
+days.

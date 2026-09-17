@@ -1,0 +1,57 @@
+// Constants and types shared by every netcapture server implementation: the
+// protocol version, the header names, the chunk size limits and the shape of
+// the capabilities response. This file is the TypeScript half of docs/protocol.md.
+
+/**
+ * Bumped only for a change a v1 client cannot survive. Adding a field, a view
+ * or an op is not a bump, since clients ignore what they do not know. Renaming
+ * an op, redefining `seq` or changing chunk addressing is.
+ */
+export const PROTOCOL_VERSION = 1;
+
+/** Sent by the recorder on every ingest POST; echoed by the server. */
+export const PROTOCOL_HEADER = 'x-netcapture-protocol';
+export const SECRET_HEADER = 'x-netcapture-secret';
+export const ENCODING_HEADER = 'x-netcapture-encoding';
+
+/**
+ * Sent on every response, including errors and the HAR stream, so a client can
+ * tell a netcapture server from a proxy's 404 page without parsing a body.
+ */
+export const RESPONSE_HEADERS = {
+  'Cache-Control': 'no-store',
+  [PROTOCOL_HEADER]: String(PROTOCOL_VERSION),
+};
+
+/**
+ * Largest chunk a server accepts by default, in uncompressed bytes. Advertised
+ * at GET /api/ingest rather than hardcoded in the recorder, so each deployment
+ * can publish its own limit.
+ */
+export const DEFAULT_MAX_CHUNK_BYTES = 20_000_000;
+
+/**
+ * The limit to advertise on Vercel. Vercel rejects a request body over 4.5 MB
+ * before the function runs, so the advertised limit must hold even for a body
+ * gzip cannot shrink.
+ */
+export const VERCEL_MAX_CHUNK_BYTES = 4_000_000;
+
+export interface Capabilities {
+  protocol: number;
+  server: string;
+  storage: string;
+  maxChunkBytes: number;
+  /** Content encodings the ingest route accepts on a POST body. */
+  encodings: string[];
+  /**
+   * Every view this server supports, across routes: `index`, `entry` and
+   * `search` belong to GET /api/captures/<id>, `projects` to GET /api/captures.
+   */
+  views: string[];
+  /**
+   * Path, relative to the base, of an HTML page for browsing captures. Optional:
+   * a server without one leaves it out.
+   */
+  ui?: string;
+}
