@@ -1,0 +1,165 @@
+# Extension
+
+The netcapture extension records network traffic in Chrome through the DevTools
+protocol and uploads it to a netcapture server.
+
+- [Install](#install)
+- [Record a capture](#record-a-capture)
+- [Projects](#projects)
+- [Settings](#settings)
+- [What is recorded](#what-is-recorded)
+- [Reliability](#reliability)
+- [Permissions](#permissions)
+- [Limitations](#limitations)
+- [Source layout](#source-layout)
+
+## Install
+
+The extension is loaded unpacked; it is not distributed through the Chrome Web
+Store.
+
+**From a server (recommended).** Open the server's front page and click
+**Download the extension**. The archive is preconfigured with that server's
+address.
+
+**From source.** Use the `extension/` directory of a clone of the repository.
+No server address is preconfigured.
+
+Then:
+
+1. Unzip the archive, if you downloaded one.
+2. Open `chrome://extensions` and enable **Developer mode**.
+3. Click **Load unpacked** and select the folder.
+4. Open the extension's **Settings**. Enter the **Ingest secret** (the server's
+   `NETCAPTURE_SECRET`) and, if it is empty, the **Server base URL**.
+
+Until both a server and a secret are set, the popup shows a notice and captures
+stay in the browser. They can still be exported with **Save .har**.
+
+To update the extension, download it again, replace the folder and click the
+reload icon in `chrome://extensions`. Settings are kept.
+
+## Record a capture
+
+1. Click the netcapture toolbar button.
+2. Choose a **project**.
+3. Optionally enter a **label** describing the capture.
+4. Click **Start recording**. Chrome shows a "started debugging this browser"
+   banner on each attached tab. Dismissing the banner detaches that tab.
+5. Click **Stop recording** when done.
+
+The popup shows the number of requests recorded, uploaded and waiting, and
+links to the server's web UI. **Push now** uploads pending entries
+immediately. **Save .har** uploads pending entries and opens the web UI, or,
+when uploading is disabled, saves the locally held entries to a file.
+
+A capture id has the form `<date>-<time>-<label>` in UTC, for example
+`20260909-164200-checkout`. Ids sort chronologically.
+
+## Projects
+
+Every capture belongs to one project. Projects keep captures from different
+codebases or clients apart on a shared server.
+
+- The project list in the popup combines the projects this browser has used
+  with the projects that exist on the server.
+- To create a project, select **New project** and type a name. No server-side
+  setup is required: a project exists once a capture has been recorded in it,
+  and disappears when its last capture is deleted.
+- Names may contain letters, digits, `.`, `_` and `-`, up to 120 characters.
+  Any run of other characters is replaced with a single `-`, leading and
+  trailing dashes are removed, and an empty result becomes `default`.
+- The project is fixed when recording starts and cannot be changed during a
+  capture.
+
+## Settings
+
+| Setting | Default | Description |
+|---|---|---|
+| Server base URL | preconfigured in a server download, otherwise empty | Address of the netcapture server, without a path. |
+| Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
+| Project | `default` | Project for new captures. Also selectable in the popup. |
+| Upload while recording | on | When off, nothing is sent to the server. |
+| Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
+| Largest body to keep | 2,000,000 bytes | Larger bodies are omitted and the entry is marked. |
+| Tabs | Every tab | Record every tab, including tabs opened later, or only the tab that is active when recording starts. |
+| Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
+| Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
+| Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. |
+
+## What is recorded
+
+| | |
+|---|---|
+| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop) and WebSocket connections with their frames |
+| Targets | All tabs, including out-of-process iframes, popups and workers |
+| Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
+| Bodies | Response bodies and request POST data, subject to the settings above |
+| Timings | DNS, connect, TLS, send, wait and receive |
+
+Entries follow HAR 1.2 with additional fields, including:
+
+| Field | Description |
+|---|---|
+| `_resourceType` | Chrome's resource type (`XHR`, `Fetch`, `Document`, `WebSocket`, ...) |
+| `_tabId` | Id of the tab that made the request |
+| `_initiator` | What triggered the request, as reported by Chrome |
+| `_fromCache` | The response was served from cache |
+| `_error` | Failure reason for requests that did not complete |
+| `_webSocketMessages` | Frames sent and received on a WebSocket |
+| `response.content._bodyUnavailable` | Chrome had already discarded the response body |
+| `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
+
+## Reliability
+
+- **Store before send.** Each completed entry is written to IndexedDB and is
+  deleted only after the server acknowledges the chunk that contains it. A
+  failed upload is retried with the same sequence number, and the server
+  replaces the chunk, so retries do not duplicate entries.
+- **Chunked upload.** Entries are uploaded in gzip-compressed batches while
+  recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
+  upload and halves its batch size when the server, or a proxy in front of it,
+  responds with `413`.
+- **Service worker lifetime.** Chrome stops idle extension service workers. An
+  offscreen document keeps the worker alive while recording. If the worker is
+  stopped anyway, it resumes the capture and reattaches to open tabs when it
+  restarts.
+
+## Permissions
+
+| Permission | Use |
+|---|---|
+| `debugger` | Attach to tabs and read network events through the DevTools protocol |
+| `tabs` | Discover tabs to attach to |
+| `storage` | Settings and capture state |
+| `alarms` | Periodic upload of pending entries |
+| `offscreen` | Keep the service worker alive while recording |
+| `downloads` | **Save .har** |
+| Host access to all URLs | Upload to the configured server and record any site |
+
+## Limitations
+
+- A tab with DevTools open cannot be attached, because Chrome allows one
+  debugger per target. The popup reports how many tabs could not be attached
+  (up to ten).
+- `chrome://` pages, the Chrome Web Store and other extensions' pages cannot be
+  recorded.
+- Chrome may discard a response body under memory pressure before it can be
+  read. The entry is kept and marked `_bodyUnavailable`.
+- Request POST data larger than 1,000,000 bytes is not kept.
+- WebSocket frames are truncated to 64,000 characters.
+- Only Chromium-based browsers are supported.
+
+## Source layout
+
+| File | Responsibility |
+|---|---|
+| `background.js` | Capture lifecycle, tab attachment, upload scheduling |
+| `capture.js` | Converts DevTools protocol events to HAR entries |
+| `store.js` | IndexedDB queue of entries awaiting upload |
+| `upload.js` | Protocol client: handshake, compression, upload |
+| `config.js` | Settings, defaults and project list |
+| `baked.js` | Default server address. Empty in source; set in a server download |
+| `popup.*`, `options.*` | User interface |
+| `offscreen.*` | Keeps the service worker alive while recording |
+| `tests/` | Unit tests (`npm test`) |

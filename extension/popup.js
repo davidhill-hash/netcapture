@@ -1,0 +1,257 @@
+import { BAKED_SERVER_BASE } from './baked.js';
+
+const $ = (sel) => document.querySelector(sel);
+
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+const send = (msg) => chrome.runtime.sendMessage(msg);
+
+// What the <select> currently offers, so the 1 Hz refresh only touches the DOM
+// when the list changed. Rebuilding every tick would close an open dropdown.
+let renderedProjects = null;
+
+const NEW = '__new__';
+
+function paintProjects(projects, selected, recording) {
+  const select = $('#project');
+  const input = $('#newProject');
+  // A capture's project is fixed when it starts, so neither control may change
+  // it while recording.
+  select.disabled = recording;
+  input.disabled = recording;
+
+  // Do not rebuild while the select has focus or a new name is being typed:
+  // the server's project names arrive shortly after the popup opens, and a
+  // rebuild would close an open dropdown or reset the select away from the
+  // new-project option and orphan the input. The first paint is exempt, since
+  // the popup can open with the select already focused and the picker would
+  // otherwise stay empty.
+  const busy = document.activeElement === select || !input.classList.contains('hidden');
+  if (busy && renderedProjects !== null) return;
+
+  const key = JSON.stringify([projects, selected]);
+  if (renderedProjects !== key) {
+    renderedProjects = key;
+    select.innerHTML = '';
+    for (const name of projects) {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      select.appendChild(option);
+    }
+    const add = document.createElement('option');
+    add.value = NEW;
+    add.textContent = 'New project…';
+    select.appendChild(add);
+    select.value = selected;
+  }
+}
+
+function paint(state) {
+  const on = Boolean(state.recording);
+  $('#dot').classList.toggle('on', on);
+  $('#title').textContent = on ? `Recording: ${state.label || state.captureId}` : 'Not recording';
+  $('#toggle').textContent = on ? 'Stop recording' : 'Start recording';
+  $('#toggle').classList.toggle('stop', on);
+  $('#label').disabled = on;
+  if (!on && !$('#label').value) $('#label').value = '';
+
+  $('#entries').textContent = (state.entries || 0).toLocaleString();
+  $('#uploaded').textContent = (state.uploaded || 0).toLocaleString();
+  $('#pending').textContent = (state.pending || 0).toLocaleString();
+  $('#bytes').textContent = fmtBytes(state.bytes || 0);
+
+  const link = $('#link');
+  if (state.browseUrl) {
+    link.innerHTML = '';
+    const a = document.createElement('a');
+    a.href = state.browseUrl;
+    a.target = '_blank';
+    a.textContent = 'Browse captures on the server';
+    link.appendChild(a);
+    link.classList.remove('hidden');
+  } else {
+    link.classList.add('hidden');
+  }
+
+  const attach = $('#attach');
+  const errs = state.attachErrors || [];
+  if (errs.length) {
+    attach.textContent = `${errs.length} tab${errs.length > 1 ? 's' : ''} could not be attached (DevTools open there, or a chrome:// page).`;
+    attach.classList.remove('hidden');
+  } else {
+    attach.classList.add('hidden');
+  }
+
+  const err = $('#error');
+  if (state.lastError) {
+    err.textContent = state.lastError;
+    err.classList.remove('hidden');
+  } else {
+    err.classList.add('hidden');
+  }
+}
+
+/**
+ * Show a banner when captures will stay in this browser.
+ *
+ * A fresh clone has no server and no secret. Recording locally is supported, so
+ * Start stays enabled and this only reports the state.
+ */
+function paintSetup(settings) {
+  const missing = !settings.uploadEnabled
+    ? null
+    : !settings.serverBase
+      ? 'No server configured. Captures stay in this browser.'
+      : !settings.ingestSecret
+        ? 'No secret configured. Captures stay in this browser.'
+        : null;
+  $('#setupText').textContent = missing || '';
+  $('#setup').classList.toggle('hidden', !missing);
+}
+
+async function refresh() {
+  const [state, settings] = await Promise.all([
+    send({ type: 'status' }),
+    chrome.storage.local.get({
+      project: 'default',
+      projects: [],
+      // The defaults config.js applies, read here only to decide the banner.
+      uploadEnabled: true,
+      serverBase: BAKED_SERVER_BASE,
+      ingestSecret: '',
+    }),
+  ]);
+  paintSetup(settings);
+  const merged = state || {};
+  if (!merged.recording) merged.project = settings.project;
+  const known = settings.projects?.length ? settings.projects : [settings.project || 'default'];
+  // While recording, show the project the capture is filed under even if it is
+  // no longer in the remembered list.
+  const selected = merged.project || settings.project || 'default';
+  paintProjects([...new Set([...known, selected])], selected, Boolean(merged.recording));
+  paint(merged);
+}
+
+$('#project').addEventListener('change', async () => {
+  const select = $('#project');
+  const input = $('#newProject');
+  if (select.value === NEW) {
+    input.classList.remove('hidden');
+    input.value = '';
+    input.focus();
+    return;
+  }
+  input.classList.add('hidden');
+  await send({ type: 'setProject', project: select.value });
+  renderedProjects = null;
+  refresh();
+});
+
+/**
+ * Commit whatever is in the new-project box as the selected project.
+ *
+ * Called on Enter, on blur and from Start, so a typed name is never silently
+ * discarded in favour of the previously selected project. Resolves to the
+ * saved name, or null if there was nothing to save.
+ */
+let committing = null;
+function commitNewProject() {
+  // Enter also blurs the field, so two callers can fire for one keystroke.
+  // They share the first call's result.
+  if (committing) return committing;
+  committing = (async () => {
+    const input = $('#newProject');
+    if (input.classList.contains('hidden')) return null;
+    const name = input.value.trim();
+    input.classList.add('hidden');
+    input.value = '';
+    renderedProjects = null;
+    if (!name) {
+      await refresh();
+      return null;
+    }
+    const result = await send({ type: 'setProject', project: name });
+    if (result?.error) {
+      $('#error').textContent = result.error;
+      $('#error').classList.remove('hidden');
+    }
+    await refresh();
+    return result?.project ?? null;
+  })().finally(() => {
+    committing = null;
+  });
+  return committing;
+}
+
+$('#newProject').addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') $('#newProject').value = '';
+  if (event.key === 'Escape' || event.key === 'Enter') commitNewProject();
+});
+$('#newProject').addEventListener('blur', () => commitNewProject());
+
+$('#toggle').addEventListener('click', async () => {
+  const state = await send({ type: 'status' });
+  $('#toggle').disabled = true;
+  try {
+    if (state.recording) return paint(await send({ type: 'stop' }));
+    // Commit a name still sitting in the new-project box. Clicking Start blurs
+    // that field, so this usually awaits the commit already under way.
+    const typed = await commitNewProject();
+    const picked = $('#project').value;
+    paint(
+      await send({
+        type: 'start',
+        label: $('#label').value.trim(),
+        // Passed explicitly rather than read from storage, so the capture is
+        // filed under what the picker shows.
+        project: typed || (picked && picked !== NEW ? picked : undefined),
+      }),
+    );
+  } finally {
+    $('#toggle').disabled = false;
+  }
+});
+
+$('#download').addEventListener('click', async () => {
+  const state = await send({ type: 'status' });
+  // With uploads on, the local database holds only entries that have not been
+  // uploaded yet, so the complete capture is the server's copy.
+  if (state.uploadEnabled && state.captureId) {
+    await send({ type: 'flush' });
+    if (state.browseUrl) {
+      chrome.tabs.create({ url: state.browseUrl });
+    } else {
+      $('#error').textContent = `This server has no web UI. Download with: netcapture get ${state.captureId}`;
+      $('#error').classList.remove('hidden');
+    }
+    return;
+  }
+  const result = await send({ type: 'download' });
+  if (result?.error) {
+    $('#error').textContent = result.error;
+    $('#error').classList.remove('hidden');
+  }
+});
+
+$('#flush').addEventListener('click', async () => paint(await send({ type: 'flush' })));
+$('#options').addEventListener('click', () => chrome.runtime.openOptionsPage());
+$('#openSettings').addEventListener('click', () => chrome.runtime.openOptionsPage());
+
+// The server is authoritative about which projects exist, so merge its list
+// into the local one and a browser that has never recorded for a project can
+// still pick it. Best-effort: the picker is usable from local state alone.
+send({ type: 'projects' })
+  .then(refresh)
+  .catch(() => {});
+
+// A list change held back while the picker had focus is applied on blur.
+$('#project').addEventListener('blur', () => refresh());
+
+refresh();
+setInterval(refresh, 1000);

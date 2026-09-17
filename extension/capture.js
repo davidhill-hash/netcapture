@@ -1,0 +1,568 @@
+// Translates CDP Network events into HAR 1.2 entries. Records are keyed by the
+// target that reported them, so navigations, new tabs, popups, iframes and
+// workers all land in one timeline.
+//
+// Two CDP details this file depends on:
+//
+//   - The *ExtraInfo events carry the headers as they went on the wire,
+//     cookies included, and can arrive before or after their partner event, so
+//     every merge here is order-independent.
+//   - A redirect reuses the same requestId. Chrome reports the previous
+//     response on the next requestWillBeSent, so each hop is emitted at that
+//     point and the record starts over.
+
+const SENSITIVE = new Set([
+  'cookie',
+  'set-cookie',
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'x-auth-token',
+  'x-csrf-token',
+]);
+
+const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
+
+/** CDP returns headers as an object whose values may be "\n"-joined duplicates. */
+function headerArray(headers, redact) {
+  const out = [];
+  for (const [name, raw] of Object.entries(headers || {})) {
+    const values = String(raw).split('\n');
+    for (const value of values) {
+      out.push({
+        name,
+        value: redact && SENSITIVE.has(name.toLowerCase()) ? '[redacted]' : value,
+      });
+    }
+  }
+  return out;
+}
+
+function headersSize(headerList) {
+  // HAR wants the byte length of the header block, which CDP reports for only
+  // some requests, so reconstruct an approximation from the parsed headers.
+  return headerList.reduce((sum, h) => sum + h.name.length + h.value.length + 4, 0) + 2;
+}
+
+function parseRequestCookies(headerList) {
+  const cookieHeader = headerList.find((h) => h.name.toLowerCase() === 'cookie');
+  if (!cookieHeader || cookieHeader.value === '[redacted]') return [];
+  return cookieHeader.value
+    .split(';')
+    .map((pair) => pair.trim())
+    .filter(Boolean)
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      return eq === -1
+        ? { name: pair, value: '' }
+        : { name: pair.slice(0, eq), value: pair.slice(eq + 1) };
+    });
+}
+
+function parseResponseCookies(headerList) {
+  return headerList
+    .filter((h) => h.name.toLowerCase() === 'set-cookie' && h.value !== '[redacted]')
+    .map((h) => {
+      const [pair, ...attrs] = h.value.split(';');
+      const eq = pair.indexOf('=');
+      const cookie = {
+        name: eq === -1 ? pair.trim() : pair.slice(0, eq).trim(),
+        value: eq === -1 ? '' : pair.slice(eq + 1).trim(),
+      };
+      for (const attr of attrs) {
+        const [k, v] = attr.split('=');
+        const key = k.trim().toLowerCase();
+        if (key === 'path') cookie.path = (v || '').trim();
+        else if (key === 'domain') cookie.domain = (v || '').trim();
+        else if (key === 'expires') cookie.expires = (v || '').trim();
+        else if (key === 'httponly') cookie.httpOnly = true;
+        else if (key === 'secure') cookie.secure = true;
+      }
+      return cookie;
+    });
+}
+
+function queryString(url) {
+  try {
+    const parsed = new URL(url);
+    return [...parsed.searchParams.entries()].map(([name, value]) => ({ name, value }));
+  } catch {
+    return [];
+  }
+}
+
+function postDataObject(rec) {
+  if (rec.postData == null) return undefined;
+  const contentType =
+    (rec.requestHeaders.find((h) => h.name.toLowerCase() === 'content-type') || {}).value || '';
+  const post = { mimeType: contentType, text: rec.postData };
+  if (/x-www-form-urlencoded/i.test(contentType)) {
+    post.params = rec.postData
+      .split('&')
+      .filter(Boolean)
+      .map((pair) => {
+        const eq = pair.indexOf('=');
+        const name = eq === -1 ? pair : pair.slice(0, eq);
+        const value = eq === -1 ? '' : pair.slice(eq + 1);
+        try {
+          return { name: decodeURIComponent(name), value: decodeURIComponent(value) };
+        } catch {
+          return { name, value };
+        }
+      });
+  }
+  return post;
+}
+
+/** CDP ResourceTiming (offsets in ms from timing.requestTime) to HAR timings. */
+function harTimings(timing, totalMs) {
+  if (!timing) {
+    return {
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: Math.max(0, totalMs) },
+      time: Math.max(0, totalMs),
+    };
+  }
+  const at = (v) => (v == null || v < 0 ? -1 : v);
+  const dns = at(timing.dnsEnd) >= 0 && at(timing.dnsStart) >= 0 ? timing.dnsEnd - timing.dnsStart : -1;
+  const connect =
+    at(timing.connectEnd) >= 0 && at(timing.connectStart) >= 0 ? timing.connectEnd - timing.connectStart : -1;
+  const ssl = at(timing.sslEnd) >= 0 && at(timing.sslStart) >= 0 ? timing.sslEnd - timing.sslStart : -1;
+  const send = at(timing.sendEnd) >= 0 && at(timing.sendStart) >= 0 ? timing.sendEnd - timing.sendStart : 0;
+
+  const firstNetworkStart = [timing.dnsStart, timing.connectStart, timing.sendStart]
+    .filter((v) => v != null && v >= 0)
+    .sort((a, b) => a - b)[0];
+  const blocked = firstNetworkStart == null ? -1 : Math.max(0, firstNetworkStart);
+
+  const wait =
+    at(timing.receiveHeadersEnd) >= 0 && at(timing.sendEnd) >= 0
+      ? Math.max(0, timing.receiveHeadersEnd - timing.sendEnd)
+      : 0;
+  const receive =
+    at(timing.receiveHeadersEnd) >= 0 ? Math.max(0, totalMs - timing.receiveHeadersEnd) : Math.max(0, totalMs);
+
+  const timings = { blocked, dns, connect, ssl, send, wait, receive };
+  const time = Object.values(timings).reduce((sum, v) => sum + (v > 0 ? v : 0), 0);
+  return { timings, time: time || Math.max(0, totalMs) };
+}
+
+export class Capture {
+  /**
+   * @param {object} opts
+   * @param {object} opts.config          resolved config (see config.js)
+   * @param {(url: string) => boolean} opts.matches  URL filter
+   * @param {(entry: object) => void} opts.onEntry
+   * @param {(page: object) => void} opts.onPage
+   * @param {(target: object, method: string, params?: object) => Promise<any>} opts.send
+   */
+  constructor({ config, matches, onEntry, onPage, send }) {
+    this.config = config;
+    this.matches = matches;
+    this.onEntry = onEntry;
+    this.onPage = onPage;
+    this.send = send;
+
+    /** requestId-keyed records, namespaced by the target that reported them. */
+    this.records = new Map();
+    /** tabId to current page ref, so entries can be grouped by navigation. */
+    this.pages = new Map();
+    /** Open websockets, emitted with their frames on close or at stop. */
+    this.sockets = new Map();
+    this.pageSeq = 0;
+    this.stats = { entries: 0, dropped: 0, bytes: 0 };
+  }
+
+  key(source, requestId) {
+    return `${source.tabId}:${source.sessionId || 'root'}:${requestId}`;
+  }
+
+  target(source) {
+    return source.sessionId
+      ? { tabId: source.tabId, sessionId: source.sessionId }
+      : { tabId: source.tabId };
+  }
+
+  pageRef(tabId) {
+    const page = this.pages.get(tabId);
+    return page ? page.id : null;
+  }
+
+  async handleEvent(source, method, params) {
+    switch (method) {
+      case 'Network.requestWillBeSent':
+        return this.onRequestWillBeSent(source, params);
+      case 'Network.requestWillBeSentExtraInfo':
+        return this.onRequestExtraInfo(source, params);
+      case 'Network.responseReceived':
+        return this.onResponseReceived(source, params);
+      case 'Network.responseReceivedExtraInfo':
+        return this.onResponseExtraInfo(source, params);
+      case 'Network.dataReceived':
+        return this.onDataReceived(source, params);
+      case 'Network.loadingFinished':
+        return this.onLoadingFinished(source, params);
+      case 'Network.loadingFailed':
+        return this.onLoadingFailed(source, params);
+      case 'Network.requestServedFromCache':
+        return this.onServedFromCache(source, params);
+      case 'Network.webSocketCreated':
+      case 'Network.webSocketFrameSent':
+      case 'Network.webSocketFrameReceived':
+      case 'Network.webSocketFrameError':
+      case 'Network.webSocketClosed':
+        return this.onWebSocket(source, method, params);
+      case 'Page.frameNavigated':
+        return this.onFrameNavigated(source, params);
+      case 'Page.domContentEventFired':
+      case 'Page.loadEventFired':
+        return this.onPageTiming(source, method, params);
+      default:
+        return undefined;
+    }
+  }
+
+  // --- pages ---------------------------------------------------------------
+
+  onFrameNavigated(source, params) {
+    const frame = params.frame || {};
+    if (frame.parentId) return; // only a top-level frame starts a HAR page
+    this.pageSeq += 1;
+    const page = {
+      id: `page_${this.pageSeq}`,
+      startedDateTime: new Date().toISOString(),
+      title: frame.url || 'about:blank',
+      pageTimings: { onContentLoad: -1, onLoad: -1 },
+      _tabId: source.tabId,
+      _startTs: null,
+    };
+    this.pages.set(source.tabId, page);
+    this.onPage({ ...page });
+  }
+
+  onPageTiming(source, method, params) {
+    const page = this.pages.get(source.tabId);
+    if (!page) return;
+    if (page._startTs == null) page._startTs = params.timestamp;
+    const ms = Math.max(0, (params.timestamp - page._startTs) * 1000);
+    if (method === 'Page.domContentEventFired') page.pageTimings.onContentLoad = ms;
+    else page.pageTimings.onLoad = ms;
+    // Re-emitted under the same id. The server keeps the last version.
+    this.onPage({ ...page });
+  }
+
+  // --- requests ------------------------------------------------------------
+
+  onRequestWillBeSent(source, params) {
+    const url = params.request?.url || '';
+    if (!this.matches(url)) {
+      this.stats.dropped += 1;
+      return;
+    }
+
+    const key = this.key(source, params.requestId);
+    const existing = this.records.get(key);
+
+    // A redirect reuses the requestId, so close out the hop that just finished.
+    if (existing && params.redirectResponse) {
+      existing.response = params.redirectResponse;
+      existing.timing = params.redirectResponse.timing || existing.timing;
+      existing.endTs = params.timestamp;
+      existing.redirect = true;
+      this.emit(existing, { skipBody: true });
+    }
+
+    const record = {
+      key,
+      requestId: params.requestId,
+      target: this.target(source),
+      tabId: source.tabId,
+      pageref: this.pageRef(source.tabId),
+      url,
+      method: params.request?.method || 'GET',
+      requestHeaders: headerArray(params.request?.headers, this.config.redactSecrets),
+      postData: params.request?.postData ?? null,
+      hasPostData: Boolean(params.request?.hasPostData),
+      wallTime: params.wallTime,
+      startTs: params.timestamp,
+      resourceType: params.type,
+      initiator: params.initiator,
+      frameId: params.frameId,
+      encodedLength: 0,
+      decodedLength: 0,
+      // Carried over if the matching ExtraInfo event arrived first.
+      extraRequestHeaders: existing?.extraRequestHeaders ?? null,
+    };
+    this.records.set(key, record);
+  }
+
+  onRequestExtraInfo(source, params) {
+    const key = this.key(source, params.requestId);
+    const record = this.records.get(key);
+    const wire = headerArray(params.headers, this.config.redactSecrets);
+    if (record) record.extraRequestHeaders = wire;
+    // Arriving before the main event is normal: park the headers on a stub
+    // record so the merge still happens.
+    else this.records.set(key, { key, stub: true, extraRequestHeaders: wire });
+  }
+
+  onResponseReceived(source, params) {
+    const record = this.records.get(this.key(source, params.requestId));
+    if (!record || record.stub) return;
+    record.response = params.response;
+    record.timing = params.response?.timing || null;
+    record.resourceType = params.type || record.resourceType;
+    if (!record.pageref) record.pageref = this.pageRef(source.tabId);
+  }
+
+  onResponseExtraInfo(source, params) {
+    const key = this.key(source, params.requestId);
+    const record = this.records.get(key);
+    const wire = headerArray(params.headers, this.config.redactSecrets);
+    if (record) {
+      record.extraResponseHeaders = wire;
+      record.extraStatus = params.statusCode;
+    } else {
+      this.records.set(key, { key, stub: true, extraResponseHeaders: wire, extraStatus: params.statusCode });
+    }
+  }
+
+  onDataReceived(source, params) {
+    const record = this.records.get(this.key(source, params.requestId));
+    if (!record || record.stub) return;
+    record.encodedLength += params.encodedDataLength || 0;
+    record.decodedLength += params.dataLength || 0;
+  }
+
+  onServedFromCache(source, params) {
+    const record = this.records.get(this.key(source, params.requestId));
+    if (record && !record.stub) record.fromCache = true;
+  }
+
+  async onLoadingFinished(source, params) {
+    const key = this.key(source, params.requestId);
+    const record = this.records.get(key);
+    this.records.delete(key);
+    if (!record || record.stub) return;
+    record.endTs = params.timestamp;
+    if (params.encodedDataLength) record.encodedLength = params.encodedDataLength;
+    await this.emit(record);
+  }
+
+  async onLoadingFailed(source, params) {
+    const key = this.key(source, params.requestId);
+    const record = this.records.get(key);
+    this.records.delete(key);
+    if (!record || record.stub) return;
+    record.endTs = params.timestamp;
+    record.error = params.errorText || 'failed';
+    record.blockedReason = params.blockedReason;
+    record.canceled = params.canceled;
+    await this.emit(record, { skipBody: true });
+  }
+
+  // --- websockets ----------------------------------------------------------
+
+  onWebSocket(source, method, params) {
+    const key = this.key(source, params.requestId);
+    if (method === 'Network.webSocketCreated') {
+      if (!this.matches(params.url || '')) return;
+      this.sockets.set(key, {
+        key,
+        url: params.url,
+        tabId: source.tabId,
+        pageref: this.pageRef(source.tabId),
+        startedDateTime: new Date().toISOString(),
+        startTs: params.timestamp,
+        messages: [],
+      });
+      return;
+    }
+    const socket = this.sockets.get(key);
+    if (!socket) return;
+    if (method === 'Network.webSocketClosed') {
+      this.sockets.delete(key);
+      this.emitWebSocket(socket, params.timestamp);
+      return;
+    }
+    if (method === 'Network.webSocketFrameError') {
+      socket.messages.push({ type: 'error', time: params.timestamp, data: params.errorMessage });
+      return;
+    }
+    const payload = params.response?.payloadData ?? '';
+    socket.messages.push({
+      type: method === 'Network.webSocketFrameSent' ? 'send' : 'receive',
+      time: params.timestamp,
+      opcode: params.response?.opcode,
+      data: payload.length > 64_000 ? `${payload.slice(0, 64_000)}…[truncated]` : payload,
+    });
+  }
+
+  emitWebSocket(socket, endTs) {
+    const time = endTs ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
+    this.stats.entries += 1;
+    this.onEntry({
+      pageref: socket.pageref || undefined,
+      startedDateTime: socket.startedDateTime,
+      time,
+      request: {
+        method: 'GET',
+        url: socket.url,
+        httpVersion: 'HTTP/1.1',
+        headers: [],
+        queryString: queryString(socket.url),
+        cookies: [],
+        headersSize: -1,
+        bodySize: -1,
+      },
+      response: {
+        status: 101,
+        statusText: 'Switching Protocols',
+        httpVersion: 'HTTP/1.1',
+        headers: [],
+        cookies: [],
+        content: { size: 0, mimeType: 'x-unknown' },
+        redirectURL: '',
+        headersSize: -1,
+        bodySize: -1,
+      },
+      cache: {},
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
+      _resourceType: 'WebSocket',
+      _tabId: socket.tabId,
+      _webSocketMessages: socket.messages,
+    });
+  }
+
+  // --- entry emission ------------------------------------------------------
+
+  shouldFetchBody(record) {
+    if (this.config.bodies === 'none') return false;
+    const size = record.decodedLength || record.encodedLength || 0;
+    if (size > this.config.maxBodyBytes) return false;
+    // A cache hit reports no transferred bytes but still has a body.
+    if (record.fromCache) return true;
+    const mime = record.response?.mimeType || '';
+    return this.config.bodies !== 'text' || TEXTUAL.test(mime);
+  }
+
+  async fetchBody(record) {
+    try {
+      const result = await this.send(record.target, 'Network.getResponseBody', {
+        requestId: record.requestId,
+      });
+      if (!result) return null;
+      return { text: result.body, base64: Boolean(result.base64Encoded) };
+    } catch {
+      // Chrome evicts response bodies aggressively, so a missing body is
+      // expected rather than an error.
+      return null;
+    }
+  }
+
+  async fetchPostData(record) {
+    if (record.postData != null || !record.hasPostData) return;
+    try {
+      const result = await this.send(record.target, 'Network.getRequestPostData', {
+        requestId: record.requestId,
+      });
+      if (result?.postData != null) record.postData = result.postData;
+    } catch {
+      /* the request is gone; emit the entry without post data */
+    }
+  }
+
+  async emit(record, { skipBody = false } = {}) {
+    const response = record.response || {};
+    const requestHeaders = record.extraRequestHeaders?.length
+      ? record.extraRequestHeaders
+      : record.requestHeaders || [];
+    const responseHeaders = record.extraResponseHeaders?.length
+      ? record.extraResponseHeaders
+      : headerArray(response.headers, this.config.redactSecrets);
+
+    await this.fetchPostData(record);
+
+    let content = {
+      size: record.decodedLength || 0,
+      mimeType: response.mimeType || 'x-unknown',
+    };
+    if (record.encodedLength && record.decodedLength && record.decodedLength > record.encodedLength) {
+      content.compression = record.decodedLength - record.encodedLength;
+    }
+
+    if (!skipBody && this.shouldFetchBody(record)) {
+      const body = await this.fetchBody(record);
+      if (body) {
+        content.text = body.text;
+        if (body.base64) content.encoding = 'base64';
+        if (!content.size) content.size = body.text ? body.text.length : 0;
+      } else {
+        content._bodyUnavailable = true;
+      }
+    } else if (!skipBody && this.config.bodies !== 'none') {
+      content._bodySkipped = record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary';
+    }
+
+    const totalMs = record.endTs != null ? Math.max(0, (record.endTs - record.startTs) * 1000) : 0;
+    const { timings, time } = harTimings(record.timing, totalMs);
+
+    const entry = {
+      pageref: record.pageref || undefined,
+      startedDateTime: new Date((record.wallTime || Date.now() / 1000) * 1000).toISOString(),
+      time,
+      request: {
+        method: record.method,
+        url: record.url,
+        httpVersion: response.protocol || 'HTTP/1.1',
+        headers: requestHeaders,
+        queryString: queryString(record.url),
+        cookies: parseRequestCookies(requestHeaders),
+        headersSize: headersSize(requestHeaders),
+        bodySize: record.postData ? record.postData.length : 0,
+        postData: postDataObject({ ...record, requestHeaders }),
+      },
+      response: {
+        status: response.status ?? record.extraStatus ?? 0,
+        statusText: response.statusText || (record.error ? 'Failed' : ''),
+        httpVersion: response.protocol || 'HTTP/1.1',
+        headers: responseHeaders,
+        cookies: parseResponseCookies(responseHeaders),
+        content,
+        redirectURL: responseHeaders.find((h) => h.name.toLowerCase() === 'location')?.value || '',
+        headersSize: headersSize(responseHeaders),
+        bodySize: record.encodedLength || 0,
+        _transferSize: response.encodedDataLength ?? record.encodedLength ?? 0,
+      },
+      cache: record.fromCache ? { beforeRequest: null, afterRequest: null, _servedFromCache: true } : {},
+      timings,
+      serverIPAddress: response.remoteIPAddress,
+      connection: response.connectionId != null ? String(response.connectionId) : undefined,
+      _resourceType: record.resourceType,
+      _tabId: record.tabId,
+      _frameId: record.frameId,
+      _priority: response.priority,
+      _initiator: record.initiator,
+      _fromCache: record.fromCache || response.fromDiskCache || response.fromServiceWorker || undefined,
+      _error: record.error,
+      _blockedReason: record.blockedReason,
+      _redirect: record.redirect || undefined,
+    };
+
+    this.stats.entries += 1;
+    this.stats.bytes += record.encodedLength || 0;
+    this.onEntry(entry);
+  }
+
+  /** Emit everything still in flight, called when the capture stops. */
+  async drain() {
+    const open = [...this.records.values()].filter((r) => !r.stub);
+    this.records.clear();
+    for (const record of open) {
+      record.endTs = record.endTs ?? record.startTs;
+      record.error = record.error ?? 'still in flight when the recording stopped';
+      await this.emit(record, { skipBody: true }).catch(() => {});
+    }
+    for (const socket of this.sockets.values()) this.emitWebSocket(socket, null);
+    this.sockets.clear();
+  }
+}

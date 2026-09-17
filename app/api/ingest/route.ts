@@ -1,0 +1,152 @@
+// The recorder's upload endpoint.
+//
+//   GET  /api/ingest   capabilities handshake, unauthenticated
+//   POST /api/ingest   ops 'start', 'chunk' and 'finish', all idempotent
+//
+// The recorder discards its local copy of a batch only after a 200, so a failed
+// request costs a retry rather than a gap in the timeline.
+
+import {
+  Capabilities,
+  DEFAULT_MAX_CHUNK_BYTES,
+  ENCODING_HEADER,
+  PROTOCOL_VERSION,
+  RESPONSE_HEADERS,
+  VERCEL_MAX_CHUNK_BYTES,
+} from '../../../lib/protocol';
+import { authorized, DEFAULT_PROJECT, safeName, store } from '../../../lib/store';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+/**
+ * The largest chunk this deployment accepts, in uncompressed bytes. The
+ * recorder reads it from GET below. The default depends on the host: Vercel
+ * rejects a body over 4.5 MB before this function runs.
+ */
+const MAX_CHUNK_BYTES =
+  Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) ||
+  (process.env.VERCEL ? VERCEL_MAX_CHUNK_BYTES : DEFAULT_MAX_CHUNK_BYTES);
+
+/**
+ * Capabilities handshake, made before the first upload. Unauthenticated by
+ * design: it discloses nothing about what has been recorded, and it lets a
+ * client tell a wrong secret apart from a server that is not netcapture.
+ */
+export async function GET(): Promise<Response> {
+  const body: Capabilities = {
+    protocol: PROTOCOL_VERSION,
+    server: 'netcapture',
+    storage: store.name,
+    maxChunkBytes: MAX_CHUNK_BYTES,
+    encodings: ['gzip', 'identity'],
+    views: ['index', 'entry', 'search', 'projects'],
+    ui: '/captures',
+  };
+  return Response.json(body, { headers: RESPONSE_HEADERS });
+}
+
+class TooBig extends Error {}
+
+/**
+ * Reads a request body, gzipped or not, and parses it as JSON.
+ *
+ * `limit` is enforced on the decompressed byte count, because the advertised
+ * maxChunkBytes is the uncompressed size a client measures its batch against.
+ * Counting after decompression also bounds a decompression bomb.
+ */
+async function readPayload(req: Request, limit: number): Promise<unknown> {
+  const gzipped = req.headers.get(ENCODING_HEADER) === 'gzip';
+  if (!req.body) throw new Error('empty body');
+  const source = gzipped ? req.body.pipeThrough(new DecompressionStream('gzip')) : req.body;
+
+  let text = '';
+  let bytes = 0;
+  const decoder = new TextDecoder();
+  const reader = source.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      await reader.cancel().catch(() => {});
+      throw new TooBig(`chunk is larger than this server's ${limit} byte limit`);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  text += decoder.decode();
+  return JSON.parse(text);
+}
+
+export async function POST(req: Request): Promise<Response> {
+  if (!authorized(req)) {
+    return Response.json({ error: 'unauthorized' }, { status: 401, headers: RESPONSE_HEADERS });
+  }
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = (await readPayload(req, MAX_CHUNK_BYTES)) as Record<string, unknown>;
+  } catch (err) {
+    // 413 rather than 400, and carrying maxChunkBytes, so the recorder can
+    // reduce its batch size instead of retrying the same chunk.
+    if (err instanceof TooBig) {
+      return Response.json(
+        { error: String(err.message), maxChunkBytes: MAX_CHUNK_BYTES },
+        { status: 413, headers: RESPONSE_HEADERS },
+      );
+    }
+    return Response.json({ error: `unreadable body: ${String(err)}` }, { status: 400, headers: RESPONSE_HEADERS });
+  }
+
+  const id = safeName(payload.captureId);
+  const project = safeName(payload.project, DEFAULT_PROJECT);
+  if (!id) return Response.json({ error: 'bad captureId' }, { status: 400, headers: RESPONSE_HEADERS });
+  if (!project) return Response.json({ error: 'bad project' }, { status: 400, headers: RESPONSE_HEADERS });
+
+  try {
+    switch (payload.op) {
+      case 'start': {
+        const meta = await store.startCapture({
+          id,
+          project,
+          label: String(payload.label ?? ''),
+          startedAt: String(payload.startedAt ?? new Date().toISOString()),
+          userAgent: String(payload.userAgent ?? ''),
+          scope: String(payload.scope ?? ''),
+          bodies: String(payload.bodies ?? ''),
+          redacted: Boolean(payload.redacted),
+        });
+        return Response.json({ ok: true, capture: meta }, { headers: RESPONSE_HEADERS });
+      }
+
+      case 'chunk': {
+        const seq = Number(payload.seq);
+        if (!Number.isInteger(seq) || seq < 1) {
+          return Response.json({ error: 'bad seq' }, { status: 400, headers: RESPONSE_HEADERS });
+        }
+        const entries = Array.isArray(payload.entries) ? payload.entries : [];
+        const pages = Array.isArray(payload.pages) ? payload.pages : [];
+        await store.writeChunk(project, id, seq, entries, pages);
+        return Response.json({ ok: true, seq, entries: entries.length }, { headers: RESPONSE_HEADERS });
+      }
+
+      case 'finish': {
+        const meta = await store.finishCapture(project, id, {
+          endedAt: String(payload.endedAt ?? new Date().toISOString()),
+          entries: Number(payload.entries) || 0,
+          chunks: Number(payload.chunks) || 0,
+        });
+        // A finish for a capture this server has never seen is a 404: the
+        // start never arrived, or this finish names the wrong project.
+        if (!meta) return Response.json({ error: 'no such capture' }, { status: 404, headers: RESPONSE_HEADERS });
+        return Response.json({ ok: true, capture: meta }, { headers: RESPONSE_HEADERS });
+      }
+
+      default:
+        return Response.json({ error: 'unknown op' }, { status: 400, headers: RESPONSE_HEADERS });
+    }
+  } catch (err) {
+    console.error('[ingest]', err);
+    return Response.json({ error: 'ingest failed' }, { status: 502, headers: RESPONSE_HEADERS });
+  }
+}

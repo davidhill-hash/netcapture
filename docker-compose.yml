@@ -1,0 +1,25 @@
+# Usage:
+#   export NETCAPTURE_SECRET=$(openssl rand -hex 24)
+#   docker compose up -d
+#
+# Captures are stored in the "netcapture-data" volume.
+# To run a locally built image instead, replace `image:` with `build: .`.
+
+services:
+  netcapture:
+    image: ghcr.io/davidhill-hash/netcapture:latest
+    ports:
+      - "3000:3000"
+    environment:
+      NETCAPTURE_SECRET: ${NETCAPTURE_SECRET:?NETCAPTURE_SECRET must be set}
+      # Optional. Enables the "show secret" form on the front page.
+      NETCAPTURE_REVEAL_PASSWORD: ${NETCAPTURE_REVEAL_PASSWORD:-}
+      # Optional. Public address of this server, if it cannot be derived from
+      # the request (for example behind a proxy that rewrites the Host header).
+      NETCAPTURE_PUBLIC_URL: ${NETCAPTURE_PUBLIC_URL:-}
+    volumes:
+      - netcapture-data:/data
+    restart: unless-stopped
+
+volumes:
+  netcapture-data:

@@ -1,0 +1,147 @@
+# netcapture
+
+[![CI](https://github.com/davidhill-hash/netcapture/actions/workflows/ci.yml/badge.svg)](https://github.com/davidhill-hash/netcapture/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+netcapture records all network traffic from a Chrome browser and stores it on a
+server you run. Captures are standard HAR 1.2 files, organised by project, and
+can be browsed in a web UI, queried from a CLI, or fetched over an HTTP API.
+
+It consists of three parts:
+
+- A **Chrome extension** that records every tab, iframe and worker through the
+  DevTools protocol, across navigations, and uploads continuously while
+  recording.
+- A **server** that stores captures and serves them. It runs on Vercel, in
+  Docker, or as a plain Node.js process.
+- A **CLI** for listing, searching and downloading captures.
+
+## Features
+
+- Records the whole browser, not a single tab. Popups, iframes, service workers
+  and WebSocket frames are included.
+- A capture spans navigations and reloads. It runs from Start to Stop.
+- Request and response headers are the values sent on the wire, including
+  cookies. Response bodies and POST data are included.
+- Captures upload in compressed chunks while recording. Entries are kept in the
+  browser until the server acknowledges them, so a network failure does not
+  lose data.
+- Captures are grouped by project. The project is chosen, or created, in the
+  extension before recording starts.
+- Large captures can be inspected without downloading them: the server provides
+  a per-request index, single-entry retrieval and full-text search.
+- One shared secret protects the API. The server rejects every authenticated
+  request when no secret is configured.
+
+## Quick start
+
+### 1. Deploy the server
+
+**Vercel**
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fdavidhill-hash%2Fnetcapture&project-name=netcapture&repository-name=netcapture&env=NETCAPTURE_SECRET&envDescription=Shared%20secret%20for%20the%20extension%20and%20CLI.%20Generate%20one%20with%3A%20openssl%20rand%20-hex%2024&envLink=https%3A%2F%2Fgithub.com%2Fdavidhill-hash%2Fnetcapture%2Fblob%2Fmain%2Fdocs%2Fself-hosting.md%23configuration&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D)
+
+The button clones the repository, creates a private Vercel Blob store for
+captures, and asks for `NETCAPTURE_SECRET`.
+
+**Docker**
+
+```bash
+docker run -d --name netcapture \
+  -p 3000:3000 \
+  -v netcapture-data:/data \
+  -e NETCAPTURE_SECRET="$(openssl rand -hex 24)" \
+  ghcr.io/davidhill-hash/netcapture:latest
+```
+
+Captures are stored in the `/data` volume. A
+[`docker-compose.yml`](docker-compose.yml) is included.
+
+**Node.js**
+
+```bash
+git clone https://github.com/davidhill-hash/netcapture.git
+cd netcapture
+npm ci && npm run build
+NETCAPTURE_SECRET="$(openssl rand -hex 24)" NETCAPTURE_DIR=./data npm start
+```
+
+See [Self-hosting](docs/self-hosting.md) for configuration, reverse proxies,
+upgrades and backups.
+
+### 2. Install the extension
+
+1. Open the server's front page and click **Download the extension**. The
+   download is preconfigured with the server address.
+2. Unzip it.
+3. Open `chrome://extensions`, enable **Developer mode**, click
+   **Load unpacked** and select the unzipped folder.
+4. Open the extension's **Settings** and enter the value of
+   `NETCAPTURE_SECRET`.
+
+### 3. Record
+
+1. Click the netcapture toolbar button.
+2. Choose a project, or select **New project** and enter a name.
+3. Click **Start recording**, use the site, then click **Stop recording**.
+
+### 4. Read captures
+
+Open `/captures` on the server to browse by project, or use the CLI:
+
+```bash
+export NETCAPTURE_URL=https://netcapture.example.com
+export NETCAPTURE_SECRET=...
+
+netcapture projects
+netcapture list --project acme-shop
+netcapture index 20260909-164200-checkout
+netcapture entry 20260909-164200-checkout 214
+netcapture search 20260909-164200-checkout "order_id"
+netcapture get 20260909-164200-checkout --out checkout.har
+```
+
+## Documentation
+
+| | |
+|---|---|
+| [Self-hosting](docs/self-hosting.md) | Deployment options, configuration, reverse proxies, upgrades, backups |
+| [Extension](docs/extension.md) | Installation, settings, projects, what is recorded, limitations |
+| [CLI](docs/cli.md) | Installation, configuration and command reference |
+| [Protocol](docs/protocol.md) | HTTP API reference: endpoints, authentication, errors |
+| [Architecture](docs/architecture.md) | How the parts fit together; adding a storage backend |
+| [Implementing a server](docs/implementing-a-server.md) | Notes for writing a compatible server in another stack |
+
+## Security
+
+A capture contains the session cookies and authorization headers of every
+recorded request. Treat captures, and the secret that protects them, as
+credentials:
+
+- Serve over HTTPS.
+- Use a long random secret and keep it out of source control.
+- Delete captures that are no longer needed (`netcapture rm <id>`).
+- Enable **Redact cookies and auth headers** in the extension's settings when
+  replaying requests is not required.
+
+See [SECURITY.md](SECURITY.md) for the security model and how to report a
+vulnerability.
+
+## Development
+
+```bash
+npm ci
+cp .env.example .env.local   # set NETCAPTURE_SECRET and NETCAPTURE_DIR
+npm run dev
+
+npm run typecheck
+npm test
+NETCAPTURE_SECRET=... npm run verify -- http://localhost:3000
+```
+
+`npm run verify` runs the protocol conformance suite against a running server.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

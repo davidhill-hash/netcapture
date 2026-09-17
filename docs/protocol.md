@@ -1,0 +1,454 @@
+# Protocol
+
+This document specifies version 1 of the netcapture protocol: the HTTP API
+between a netcapture server and its clients (the browser extension, the CLI and
+the web UI).
+
+The conformance suite in [`cli/verify.mjs`](../cli/verify.mjs) tests every
+requirement in this document. Where the two differ, the suite is authoritative.
+
+- [Overview](#overview)
+- [Conventions](#conventions)
+- [Authentication](#authentication)
+- [Errors](#errors)
+- [Versioning](#versioning)
+- [`GET /api/ingest`: capabilities](#get-apiingest-capabilities)
+- [`POST /api/ingest`: upload](#post-apiingest-upload)
+- [`GET /api/captures`: list captures](#get-apicaptures-list-captures)
+- [`GET /api/captures?view=projects`: list projects](#get-apicapturesviewprojects-list-projects)
+- [`DELETE /api/captures`: delete a capture](#delete-apicaptures-delete-a-capture)
+- [`GET /api/captures/{id}`: read a capture](#get-apicapturesid-read-a-capture)
+- [Web UI (optional)](#web-ui-optional)
+- [Storage layout](#storage-layout)
+
+## Overview
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/ingest` | Report server capabilities. Unauthenticated. |
+| `POST` | `/api/ingest` | Upload: `start`, `chunk`, `finish`. |
+| `GET` | `/api/captures` | List captures, or projects with `view=projects`. |
+| `DELETE` | `/api/captures` | Delete one capture. |
+| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, or `search` it. |
+
+A **capture** is one recording session, identified by a capture id and belonging
+to one **project**. A capture is uploaded incrementally: one `start`, a sequence
+of numbered `chunk`s, and one `finish`. It can be read at any point during the
+upload.
+
+Three properties are required of every server:
+
+1. **Chunks are written by replacement.** A chunk is addressed by
+   `(project, captureId, seq)`. Writing a chunk replaces any chunk stored at
+   that address. Clients resend a chunk with the same `seq` when an
+   acknowledgement is lost; appending would duplicate its entries.
+2. **Reads reflect completed writes immediately.** Captures are read while
+   recording.
+3. **Projects are isolated.** A capture id resolves only within the project it
+   was uploaded to. The same id may exist in several projects.
+
+## Conventions
+
+### Names
+
+`captureId` and `project` must match:
+
+```
+^[A-Za-z0-9._-]{1,120}$
+```
+
+A value that does not match is rejected with `400`. Servers must not sanitise
+or rewrite names. Because names are used as storage path segments, this rule is
+also the defence against path traversal.
+
+An absent or empty `project` means `default`, for both reads and writes. An
+absent `captureId` is an error.
+
+### Ordering
+
+Capture ids begin with a UTC timestamp, so ordering by id is chronological.
+Wherever this document orders ids, it means ordinal (byte-wise) string
+comparison. Locale-aware collation must not be used, because clients page
+through listings with the `before` cursor and depend on a consistent order.
+
+### Headers
+
+Every response from an `/api/` endpoint, including errors and file downloads,
+carries:
+
+| Header | Value |
+|---|---|
+| `x-netcapture-protocol` | `1` |
+| `Cache-Control` | `no-store` |
+
+JSON responses use `Content-Type: application/json`. Clients send
+`x-netcapture-protocol: 1` on uploads; servers are not required to check it.
+
+Cross-origin access (CORS) is outside the scope of the protocol. None of the
+standard clients require it.
+
+## Authentication
+
+All endpoints except `GET /api/ingest` require the shared secret in a request
+header:
+
+```
+x-netcapture-secret: <secret>
+```
+
+A missing or incorrect secret is `401`.
+
+Requirements:
+
+- The secret is accepted only in the header. Servers must not accept it in the
+  query string, because URLs are recorded in access logs and browser history.
+
+- When no secret is configured, the server must reject every authenticated
+  request. It must never fall back to open access.
+- The comparison must not leak the secret's length or content through timing.
+  Compare fixed-length digests in constant time:
+
+```js
+const a = createHash('sha256').update(String(supplied), 'utf8').digest();
+const b = createHash('sha256').update(expected, 'utf8').digest();
+return timingSafeEqual(a, b);
+```
+
+## Errors
+
+Every response with a status other than `2xx` has a JSON body:
+
+```json
+{ "error": "human-readable description" }
+```
+
+Two errors carry an additional field: `413` includes `maxChunkBytes`, and an
+out-of-range `view=entry` includes `count`.
+
+| Status | Meaning |
+|---|---|
+| `400` | Malformed name, `seq`, `op`, cursor or body; a required parameter is missing |
+| `401` | Missing or incorrect secret |
+| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range |
+| `405` | Method not supported by the route |
+| `413` | Chunk larger than `maxChunkBytes` after decompression |
+| `5xx` | Storage or server failure. Clients retry later. |
+
+## Versioning
+
+The protocol version changes only for a change that an existing client cannot
+tolerate, such as renaming an operation or changing how chunks are addressed.
+Adding fields, views or operations does not change the version. Clients and
+servers must ignore fields they do not recognise.
+
+## `GET /api/ingest`: capabilities
+
+Unauthenticated. Returns no information about stored data. Clients call it
+before uploading to learn the chunk size limit, and to distinguish an incorrect
+secret from an address that is not a netcapture server.
+
+```json
+{
+  "protocol": 1,
+  "server": "netcapture",
+  "storage": "filesystem (/data)",
+  "maxChunkBytes": 20000000,
+  "encodings": ["gzip", "identity"],
+  "views": ["index", "entry", "search", "projects"],
+  "ui": "/captures"
+}
+```
+
+| Field | Description |
+|---|---|
+| `protocol` | `1` |
+| `server`, `storage` | Free-form descriptions for display |
+| `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
+| `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
+| `views` | Supported views: `index`, `entry` and `search` of a capture, `projects` of the listing |
+| `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
+
+`maxChunkBytes` must not exceed what the hosting platform or reverse proxy in
+front of the server accepts. A platform that rejects large bodies does so
+before the server runs, with its own error format.
+
+## `POST /api/ingest`: upload
+
+The body is a JSON object whose `op` field selects the operation. If the request
+carries `x-netcapture-encoding: gzip`, the body is gzip-compressed; otherwise it
+is plain JSON. Servers must accept both and must ignore `Content-Type`.
+
+**Size limit.** The server counts bytes after decompression and rejects a body
+larger than `maxChunkBytes`:
+
+```
+413 { "error": "...", "maxChunkBytes": 20000000 }
+```
+
+The limit applies to the decompressed size because that is what clients
+measure, and because it bounds the cost of a malicious compressed body. Clients
+respond to `413` by sending smaller chunks.
+
+A body that is not valid JSON, or an unknown `op`, is `400`.
+
+### `op: "start"`
+
+```json
+{
+  "op": "start",
+  "captureId": "20260909-164200-checkout",
+  "project": "acme-shop",
+  "label": "checkout returns 500",
+  "startedAt": "2026-09-09T16:42:00.000Z",
+  "userAgent": "Mozilla/5.0 ...",
+  "scope": "all-tabs",
+  "bodies": "text",
+  "redacted": false
+}
+```
+
+Only `captureId` is required. The server stores the fields as the capture's
+metadata, with `captureId` stored as `id` and `status` set to `"recording"`.
+
+```
+200 { "ok": true, "capture": { ...metadata... } }
+```
+
+A `start` for an existing capture replaces its metadata (so `status` returns to
+`"recording"` and `endedAt` is removed) and leaves its chunks unchanged. Clients
+resend `start` when the first response was lost.
+
+### `op: "chunk"`
+
+```json
+{
+  "op": "chunk",
+  "captureId": "20260909-164200-checkout",
+  "project": "acme-shop",
+  "seq": 1,
+  "entries": [ { "...": "HAR 1.2 entry" } ],
+  "pages": [ { "...": "HAR 1.2 page" } ]
+}
+```
+
+- `seq` is an integer ≥ 1. Any other value is `400`.
+- `entries` is stored at `(project, captureId, seq)`, replacing any existing
+  chunk at that address.
+- `pages` is optional. When non-empty it is stored at the same address. The
+  same page id can appear in several chunks; the last version is used.
+- A chunk is accepted even if no `start` was received for the capture.
+
+```
+200 { "ok": true, "seq": 1, "entries": 37 }
+```
+
+### `op: "finish"`
+
+```json
+{
+  "op": "finish",
+  "captureId": "20260909-164200-checkout",
+  "project": "acme-shop",
+  "endedAt": "2026-09-09T16:51:12.000Z",
+  "entries": 1204,
+  "chunks": 9
+}
+```
+
+Merges `endedAt`, `entries` and `chunks` into the metadata and sets `status` to
+`"finished"`. If the capture has no metadata, the response is `404`.
+
+```
+200 { "ok": true, "capture": { ...metadata... } }
+```
+
+`finish` is not guaranteed to arrive. A capture whose status remains
+`"recording"` must be fully readable.
+
+## `GET /api/captures`: list captures
+
+| Parameter | Description |
+|---|---|
+| `project` | Restrict to one project. Without it, captures from all projects are listed. |
+| `limit` | Maximum rows. Default 50, maximum 200. |
+| `before` | Return only captures whose id orders strictly before this id. |
+
+```json
+{
+  "captures": [
+    {
+      "id": "20260909-164200-checkout",
+      "project": "acme-shop",
+      "label": "checkout returns 500",
+      "startedAt": "2026-09-09T16:42:00.000Z",
+      "endedAt": "2026-09-09T16:51:12.000Z",
+      "status": "finished",
+      "entries": 1204,
+      "chunks": 9,
+      "bytes": 11534336,
+      "har": "/api/captures/20260909-164200-checkout?project=acme-shop",
+      "index": "/api/captures/20260909-164200-checkout?project=acme-shop&view=index"
+    }
+  ]
+}
+```
+
+Each row is the capture's metadata plus:
+
+| Field | Description |
+|---|---|
+| `bytes` | Total stored size of the capture |
+| `har`, `index` | Paths, relative to the server address, for downloading the capture and reading its index |
+
+Rows are ordered by id, newest first, regardless of project.
+
+`before` is a cursor. To page, pass the last id of one page as `before` for the
+next; a page shorter than `limit` is the last. Within a project, ids are unique
+and paging is exact. Across projects, two captures can share an id, and a
+cursor on that id skips the other. A `before` or `project` value that is not a
+valid name is `400`.
+
+## `GET /api/captures?view=projects`: list projects
+
+```json
+{
+  "projects": [
+    { "project": "acme-shop", "captures": 12, "bytes": 88160256, "newest": "20260909-164200-checkout" }
+  ]
+}
+```
+
+Ordered by `newest`, newest first. The list is derived from stored captures:
+a project exists while it has at least one capture. There is no operation to
+create or delete a project.
+
+## `DELETE /api/captures`: delete a capture
+
+`DELETE /api/captures?id={id}&project={project}` removes everything stored for
+the capture.
+
+```
+200 { "ok": true, "removed": 6 }
+```
+
+`removed` is the number of stored objects deleted (at least the metadata plus
+one per chunk). Deleting a capture that does not exist returns `200` with
+`"removed": 0`. A missing `id` is `400`.
+
+## `GET /api/captures/{id}`: read a capture
+
+All forms accept `project` (default `default`). An unknown capture is `404`.
+
+| Query | Response |
+|---|---|
+| none | The capture as a HAR file |
+| `view=index` | `{ "capture": {metadata}, "count": n, "entries": [row, ...] }` |
+| `view=entry&n={n}` | `{ "capture": "{id}", "n": n, "entry": {HAR entry} }` |
+| `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }` |
+
+`capture` is the metadata object in `view=index` and the id string in the other
+views.
+
+### Index rows
+
+```json
+{
+  "n": 214, "at": "2026-09-09T16:43:10.113Z", "ms": 138,
+  "method": "POST", "url": "https://shop.example.com/api/checkout", "status": 500,
+  "type": "XHR", "mime": "application/json", "size": 4211,
+  "hasBody": true, "posted": true, "tab": 7, "error": null
+}
+```
+
+| Field | Source in the HAR entry |
+|---|---|
+| `n` | Zero-based position in the capture, counting across chunks in `seq` order |
+| `at` | `startedDateTime` |
+| `ms` | `time`, rounded |
+| `method`, `url` | `request.method`, `request.url` |
+| `status` | `response.status` |
+| `type` | `_resourceType` |
+| `mime` | `response.content.mimeType` |
+| `size` | `response.content.size`, falling back to `response.bodySize` |
+| `hasBody` | `response.content.text` is non-empty |
+| `posted` | `request.postData.text` is non-empty |
+| `tab`, `error` | `_tabId`, `_error` |
+
+Index rows must never include request or response bodies.
+
+### `view=entry`
+
+`n` is required and must be an integer ≥ 0; otherwise `400`. An `n` beyond the
+last entry is `404` with the body `{ "error": "...", "count": <entries> }`.
+
+### `view=search`
+
+Case-insensitive substring match.
+
+| Parameter | Description |
+|---|---|
+| `q` | Required. Missing `q` is `400`. |
+| `in` | `url` (request URL), `body` (POST data and response body) or `all` (default) |
+| `limit` | Maximum rows. Default 50, maximum 500. |
+
+`entries` and `hits` are limited by `limit`. `scanned` is always the total
+number of entries in the capture. No match is `200` with `"hits": 0`.
+
+### HAR download
+
+```
+Content-Type: application/json
+Content-Disposition: attachment; filename="{id}.har"
+```
+
+```json
+{
+  "log": {
+    "version": "1.2",
+    "creator": { "name": "netcapture", "version": "1.0.0", "_protocol": 1 },
+    "browser": { "name": "Chrome", "version": "<userAgent from the metadata>" },
+    "pages": [],
+    "entries": [],
+    "_capture": { "...": "metadata" }
+  }
+}
+```
+
+- `entries` contains the entries of every chunk, in `seq` order.
+- `pages` contains the last received version of each page id, with the internal
+  fields `_tabId` and `_startTs` removed.
+- Fields on entries that begin with `_` are preserved.
+- `creator.name` and `creator.version` identify the server and are free-form.
+  `creator._protocol` is the protocol version.
+
+Servers should stream the file rather than assemble it in memory. Because each
+stored chunk is already a JSON array, the file can be produced by concatenating
+chunk contents without parsing them.
+
+## Web UI (optional)
+
+A server may provide a page for browsing captures and advertise its path as
+`ui` in the capabilities response.
+
+Requirements when `ui` is present:
+
+- `GET {ui}` without a secret returns `200` with `Content-Type: text/html`.
+- The response does not contain the secret or any capture data. The page obtains
+  the secret from the user, and reads data through the API with the secret in
+  the `x-netcapture-secret` header.
+- The page never places the secret in a URL.
+
+## Storage layout
+
+The protocol does not prescribe storage. Both implementations in this
+repository use the following layout, on a filesystem or an object store:
+
+```
+captures/{project}/{id}/meta.json            metadata
+captures/{project}/{id}/chunks/000001.json   entries of chunk 1, as received
+captures/{project}/{id}/pages/000001.json    pages of chunk 1, if any
+```
+
+Chunk file names are `seq` zero-padded to six digits so that lexical order is
+sequence order. Listings and project summaries are computed from this tree;
+there is no separate index.

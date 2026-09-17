@@ -1,0 +1,610 @@
+// Service worker that owns a capture: attaches chrome.debugger to tabs, enables
+// the Network domain, writes each finished request to IndexedDB as a HAR entry,
+// and POSTs accumulated chunks to /api/ingest. An entry is durable before it is
+// uploaded and is deleted only after the server acknowledges its chunk. An
+// offscreen document holds a port open so the MV3 worker is not evicted while
+// recording. Attach failures are recorded per tab and are not fatal.
+
+import { DEFAULTS, loadConfig, compileMatchers, mergeProjects, normalizeProject, selectProject } from './config.js';
+import { Capture } from './capture.js';
+import { Uploader } from './upload.js';
+import * as store from './store.js';
+
+const ATTACH_VERSION = '1.3';
+const FLUSH_ALARM = 'har-flush';
+
+/** Schemes and pages Chrome refuses to let an extension debug. */
+const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|about|view-source):|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
+
+let live = null; // { config, capture, uploader, attached:Set, inflight:Set, ... }
+let flushChain = Promise.resolve();
+let flushQueued = false;
+let keepalivePort = null;
+
+// ---------------------------------------------------------------------------
+// State, mirrored to chrome.storage so the popup can read it without waking
+// this worker.
+// ---------------------------------------------------------------------------
+
+const EMPTY_STATE = {
+  recording: false,
+  captureId: null,
+  label: '',
+  startedAt: null,
+  endedAt: null,
+  entries: 0,
+  bytes: 0,
+  uploaded: 0,
+  pending: 0,
+  seq: 0,
+  uploadEnabled: false,
+  project: 'default',
+  lastError: null,
+  attachErrors: [],
+  browseUrl: null,
+};
+
+let stateCache = null;
+let persistTimer = null;
+
+async function readState() {
+  if (!stateCache) stateCache = { ...EMPTY_STATE, attachErrors: [], ...(await store.getMeta('state', {})) };
+  return stateCache;
+}
+
+/**
+ * Update the state the popup and the resume path read.
+ *
+ * Counters move once per request, too often to write IndexedDB, chrome.storage
+ * and the toolbar badge each time, so the in-memory object is authoritative and
+ * is persisted on a short trailing timer. Pass `now` for anything a restarted
+ * worker must not get wrong, above all the chunk sequence: a stale seq on
+ * resume would overwrite a chunk that was already uploaded.
+ */
+async function writeState(patch, { now = false } = {}) {
+  stateCache = { ...(await readState()), ...patch };
+  if (now) return persistState();
+  if (!persistTimer) {
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      persistState().catch((err) => console.warn('[har] persist', String(err)));
+    }, 400);
+  }
+  return stateCache;
+}
+
+async function persistState() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const state = stateCache;
+  if (!state) return state;
+  await store.setMeta('state', state);
+  await chrome.storage.local.set({ recorderState: state });
+  await paintBadge(state);
+  return state;
+}
+
+async function paintBadge(state) {
+  if (state.recording) {
+    const n = state.entries;
+    await chrome.action.setBadgeBackgroundColor({ color: '#c0392b' });
+    await chrome.action.setBadgeText({ text: n > 9999 ? '10k+' : String(n || 'REC') });
+  } else {
+    await chrome.action.setBadgeText({ text: '' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Keeping the worker alive for the length of the capture
+// ---------------------------------------------------------------------------
+
+async function keepaliveOn() {
+  try {
+    const existing = await chrome.offscreen.hasDocument?.();
+    if (existing) return;
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['WORKERS'],
+      justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
+    });
+  } catch (err) {
+    // Not fatal. Without it a long idle gap can evict the worker and lose the
+    // requests in flight at that moment; finished entries are already durable.
+    console.warn('[har] keepalive unavailable:', String(err));
+  }
+}
+
+async function keepaliveOff() {
+  try {
+    if (await chrome.offscreen.hasDocument?.()) await chrome.offscreen.closeDocument();
+  } catch {
+    /* already gone */
+  }
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'har-keepalive') return;
+  keepalivePort = port;
+  port.onDisconnect.addListener(() => {
+    keepalivePort = null;
+  });
+  port.onMessage.addListener(() => port.postMessage({ ok: true }));
+});
+
+// ---------------------------------------------------------------------------
+// Debugger attach / detach
+// ---------------------------------------------------------------------------
+
+function sendCommand(target, method, params) {
+  return new Promise((resolve, reject) => {
+    chrome.debugger.sendCommand(target, method, params || {}, (result) => {
+      const err = chrome.runtime.lastError;
+      if (err) reject(new Error(err.message));
+      else resolve(result);
+    });
+  });
+}
+
+function attachDebugger(target) {
+  return new Promise((resolve, reject) => {
+    chrome.debugger.attach(target, ATTACH_VERSION, () => {
+      const err = chrome.runtime.lastError;
+      if (err) reject(new Error(err.message));
+      else resolve();
+    });
+  });
+}
+
+async function enableDomains(target) {
+  await sendCommand(target, 'Network.enable', {
+    maxTotalBufferSize: 200 * 1024 * 1024,
+    maxResourceBufferSize: 32 * 1024 * 1024,
+    maxPostDataSize: live?.config.maxPostBytes ?? DEFAULTS.maxPostBytes,
+  });
+  await sendCommand(target, 'Page.enable').catch(() => {});
+  // Flat auto-attach pulls in out-of-process iframes, page-opened popups and
+  // dedicated/service workers, whose traffic a plain per-tab attach misses.
+  await sendCommand(target, 'Target.setAutoAttach', {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  }).catch(() => {});
+}
+
+async function attachTab(tabId, url) {
+  if (!live || live.attached.has(tabId) || live.refused.has(tabId)) return;
+  if (url && UNATTACHABLE.test(url)) return;
+  try {
+    await attachDebugger({ tabId });
+    live.attached.add(tabId);
+    await enableDomains({ tabId });
+  } catch (err) {
+    const message = String(err.message || err);
+    live.attached.delete(tabId);
+    // "Another debugger is already attached" means DevTools is open on that
+    // tab. Report it once per tab rather than retrying in a loop.
+    if (!live.attachErrors.some((e) => e.tabId === tabId)) {
+      live.attachErrors.push({ tabId, url, message });
+      await writeState({ attachErrors: live.attachErrors.slice(-10) });
+    }
+  }
+}
+
+async function detachAll() {
+  if (!live) return;
+  for (const tabId of live.attached) {
+    await new Promise((resolve) => chrome.debugger.detach({ tabId }, () => {
+      void chrome.runtime.lastError;
+      resolve();
+    }));
+  }
+  live.attached.clear();
+}
+
+async function attachEverything() {
+  const tabs = await chrome.tabs.query({});
+  const wanted =
+    live.config.scope === 'active-tab' && live.activeTabId != null
+      ? tabs.filter((t) => t.id === live.activeTabId)
+      : tabs;
+  for (const tab of wanted) if (tab.id != null) await attachTab(tab.id, tab.url);
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!live || !live.capture || live.stopping) return;
+  // Auto-attached child targets need the Network domain enabled themselves.
+  if (method === 'Target.attachedToTarget' && params?.sessionId) {
+    enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
+    return;
+  }
+  // Not serialised: every handler that mutates the record map runs
+  // synchronously up to its first await, and a request leaves the map before
+  // its body is fetched, so events cannot race. Queueing them behind one chain
+  // would let a single slow getResponseBody stall every other request.
+  const done = live.capture
+    .handleEvent(source, method, params)
+    .catch((err) => console.warn('[har] event failed', method, String(err)));
+  live.inflight.add(done);
+  done.finally(() => live?.inflight.delete(done));
+});
+
+chrome.debugger.onDetach.addListener(async (source, reason) => {
+  // stop() detaches, so re-attaching during a stop would loop.
+  if (!live || live.stopping || source.tabId == null) return;
+  live.attached.delete(source.tabId);
+  if (reason === 'canceled_by_user') {
+    // The user dismissed the debugging banner or opened DevTools on this tab.
+    live.refused.add(source.tabId);
+    return;
+  }
+  const tab = await chrome.tabs.get(source.tabId).catch(() => null);
+  if (tab) await attachTab(tab.id, tab.url);
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (live && live.config.scope === 'all-tabs' && tab.id != null) attachTab(tab.id, tab.pendingUrl || tab.url);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (live && live.config.scope === 'all-tabs' && info.status === 'loading') attachTab(tabId, tab.url);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (!live) return;
+  live.attached.delete(tabId);
+  live.refused.delete(tabId);
+});
+
+// ---------------------------------------------------------------------------
+// Capture lifecycle
+// ---------------------------------------------------------------------------
+
+function newCaptureId(label) {
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
+  const slug = (label || 'capture')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 40) || 'capture';
+  return `${stamp}-${slug}`;
+}
+
+function urlFilter(config) {
+  const include = compileMatchers(config.includeUrls);
+  const exclude = compileMatchers(config.excludeUrls);
+  return (url) => {
+    if (!url) return false;
+    if (exclude.some((m) => m(url))) return false;
+    if (include.length && !include.some((m) => m(url))) return false;
+    return true;
+  };
+}
+
+async function start({ label, project = null, resume = null }) {
+  if (live) return readState();
+
+  const stored = await loadConfig();
+  // The project is fixed here and never re-read: chunks are addressed by
+  // (project, captureId), so switching mid-capture would strand everything
+  // already uploaded under the old name. The popup passes the picked project
+  // in rather than relying on storage having settled first.
+  const config = {
+    ...stored,
+    project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
+  };
+  if (!resume) await selectProject(config.project);
+  // A resume continues a capture after the worker was evicted, so the entries
+  // already in the database belong to it and must not be cleared.
+  if (!resume) await store.clearAll();
+
+  const captureId = resume ? resume.captureId : newCaptureId(label);
+  const uploader = new Uploader(config);
+  const activeTab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+
+  live = {
+    config,
+    uploader,
+    attached: new Set(),
+    refused: new Set(),
+    attachErrors: [],
+    activeTabId: activeTab?.id ?? null,
+    /** Handlers still resolving, so stop() can wait for them. */
+    inflight: new Set(),
+    /** Serialises IndexedDB writes, which must stay ordered. */
+    writes: Promise.resolve(),
+    pendingBytes: 0,
+    /**
+     * Largest batch this server will accept, in bytes.
+     *
+     * Starts at the configured flush size, is lowered to whatever the server
+     * advertises at handshake, and is halved again on a 413. It only shrinks
+     * within a capture; growing it back would rediscover the same limit.
+     */
+    maxBatchBytes: config.flushBytes,
+    stopping: false,
+    capture: null,
+  };
+
+  live.capture = new Capture({
+    config,
+    matches: urlFilter(config),
+    send: sendCommand,
+    onEntry: (entry) => {
+      // Estimated from the body sizes plus a fixed allowance for headers. This
+      // runs once per request, and serialising a large entry only to measure it
+      // is more expensive than the write itself.
+      live.pendingBytes +=
+        (entry.response?.content?.size || 0) + (entry.request?.postData?.text?.length || 0) + 2048;
+      live.writes = live.writes.then(async () => {
+        await store.appendEntry(entry);
+        const state = await writeState({
+          entries: live.capture.stats.entries,
+          bytes: live.capture.stats.bytes,
+        });
+        if (state.entries % config.flushEntries === 0 || live.pendingBytes >= config.flushBytes) {
+          flushSoon();
+        }
+      });
+    },
+    onPage: (page) => {
+      live.writes = live.writes.then(() => store.appendPage(page));
+    },
+  });
+
+  if (resume) {
+    live.capture.stats.entries = resume.entries || 0;
+    live.capture.stats.bytes = resume.bytes || 0;
+  }
+
+  await writeState(
+    resume
+      ? { recording: true, captureId, uploadEnabled: uploader.enabled }
+      : {
+          ...EMPTY_STATE,
+          recording: true,
+          captureId,
+          label: label || '',
+          startedAt: Date.now(),
+          uploadEnabled: uploader.enabled,
+          project: config.project,
+          attachErrors: [],
+        },
+    // Written through immediately: this is what tells the next worker that a
+    // capture is in progress if this one is evicted.
+    { now: true },
+  );
+
+  await keepaliveOn();
+  await attachEverything();
+  await chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 0.5 });
+
+  if (uploader.enabled) {
+    // Ask what this server accepts before the first chunk goes out, so a
+    // self-hosted server is not held to the conservative default limit.
+    await uploader.handshake();
+    live.maxBatchBytes = Math.min(config.flushBytes, uploader.maxChunkBytes);
+    if (uploader.protocolMismatch) await writeState({ lastError: uploader.protocolMismatch });
+    if (uploader.browseUrl) await writeState({ browseUrl: uploader.browseUrl });
+  }
+
+  if (uploader.enabled && !resume) {
+    await uploader
+      .start({
+        captureId,
+        label: label || '',
+        startedAt: new Date().toISOString(),
+        userAgent: navigator.userAgent,
+        scope: config.scope,
+        bodies: config.bodies,
+        redacted: Boolean(config.redactSecrets),
+      })
+      .catch(async (err) => {
+        await writeState({ lastError: `start: ${String(err.message || err)}` });
+      });
+  }
+
+  return readState();
+}
+
+/**
+ * Push whatever is queued, one run at a time.
+ *
+ * Chained rather than guarded by a boolean so that awaiting the returned
+ * promise waits for a run beginning no earlier than this call, which is what
+ * stop() needs. A flag would let stop() return mid-batch and orphan the
+ * entries queued behind it.
+ */
+function flush(opts = {}) {
+  flushChain = flushChain
+    .then(() => runFlush(opts))
+    .catch((err) => console.warn('[har] flush', String(err)));
+  return flushChain;
+}
+
+/** Coalescing variant for the per-entry path, to avoid queueing empty runs. */
+function flushSoon() {
+  if (flushQueued) return;
+  flushQueued = true;
+  flush().finally(() => {
+    flushQueued = false;
+  });
+}
+
+async function runFlush({ final = false } = {}) {
+  const ctx = live;
+  if (!ctx || !ctx.uploader.enabled) return;
+
+  try {
+    for (;;) {
+      const batch = await store.peekBatch({
+        maxEntries: ctx.config.flushEntries,
+        maxBytes: ctx.maxBatchBytes,
+      });
+      if (!batch.entries.length && !batch.pages.length) break;
+
+      const state = await readState();
+      const seq = state.seq + 1;
+      await ctx.uploader.chunk(state.captureId, seq, batch.entries, batch.pages);
+      // The local copy is dropped only after the server acknowledged the chunk.
+      await store.dropBatch(batch.keys, batch.pageKeys);
+      ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
+      await writeState(
+        {
+          seq,
+          uploaded: state.uploaded + batch.entries.length,
+          pending: (await store.counts()).entries,
+          lastError: null,
+        },
+        { now: true },
+      );
+      if (!final && batch.entries.length < ctx.config.flushEntries) break;
+    }
+  } catch (err) {
+    // A 413 means the batch itself is too large, so retrying it unchanged would
+    // fail forever. Halve the limit and the next tick sends a smaller batch.
+    if (err?.tooBig) {
+      ctx.maxBatchBytes = Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
+    }
+    // Nothing was deleted, so the same batch goes out again on the next tick.
+    await writeState(
+      { lastError: String(err.message || err), pending: (await store.counts()).entries },
+      { now: true },
+    );
+  }
+}
+
+async function stop() {
+  if (!live) return readState();
+  const ctx = live;
+  ctx.stopping = true;
+
+  await chrome.alarms.clear(FLUSH_ALARM);
+  await detachAll();
+  // Handlers still fetching a body when stop was requested are allowed to
+  // finish.
+  await Promise.allSettled([...ctx.inflight]);
+  await ctx.capture.drain();
+  await ctx.writes.catch(() => {});
+  await flush({ final: true });
+
+  const state = await readState();
+  if (ctx.uploader.enabled) {
+    await ctx.uploader
+      .finish(state.captureId, {
+        endedAt: new Date().toISOString(),
+        entries: state.uploaded,
+        chunks: state.seq,
+      })
+      .catch((err) => writeState({ lastError: `finish: ${String(err.message || err)}` }));
+  }
+
+  live = null;
+  await keepaliveOff();
+  const pending = (await store.counts()).entries;
+  return writeState({ recording: false, endedAt: Date.now(), pending }, { now: true });
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === FLUSH_ALARM) flush();
+});
+
+// ---------------------------------------------------------------------------
+// Local HAR, for when no server is configured or the server is unreachable
+// ---------------------------------------------------------------------------
+
+async function buildLocalHar() {
+  const state = await readState();
+  const { entries, pages } = await store.readAll();
+  const byId = new Map();
+  for (const page of pages) byId.set(page.id, page);
+  return {
+    log: {
+      version: '1.2',
+      creator: { name: 'netcapture', version: chrome.runtime.getManifest().version },
+      browser: { name: 'Chrome', version: navigator.userAgent },
+      pages: [...byId.values()].map(({ _tabId, _startTs, ...page }) => page),
+      entries: entries.sort((a, b) => String(a.startedDateTime).localeCompare(String(b.startedDateTime))),
+      _capture: {
+      id: state.captureId,
+      project: state.project,
+      label: state.label,
+      startedAt: state.startedAt,
+    },
+    },
+  };
+}
+
+async function downloadLocal() {
+  const har = await buildLocalHar();
+  const state = await readState();
+  // A data URL is the only route to chrome.downloads from an MV3 service
+  // worker: URL.createObjectURL is not available there.
+  const json = JSON.stringify(har);
+  const url = `data:application/json;base64,${bytesToBase64(new TextEncoder().encode(json))}`;
+  await chrome.downloads.download({
+    url,
+    filename: `${state.captureId || 'capture'}.har`,
+    saveAs: true,
+  });
+  return { entries: har.log.entries.length };
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+// ---------------------------------------------------------------------------
+// Messages from the popup and options page
+// ---------------------------------------------------------------------------
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  (async () => {
+    switch (msg?.type) {
+      case 'status': {
+        const state = await readState();
+        return { ...state, pending: (await store.counts()).entries };
+      }
+      case 'start':
+        return start({ label: msg.label, project: msg.project });
+      case 'setProject': {
+        // Refused while recording because start() pins the project.
+        if (live) return { error: 'stop the current capture before switching project' };
+        const project = await selectProject(msg.project);
+        await writeState({ project }, { now: true });
+        return { project };
+      }
+      case 'projects': {
+        const config = await loadConfig();
+        const known = await mergeProjects(await new Uploader(config).projects());
+        return { project: config.project, projects: known.length ? known : [config.project] };
+      }
+      case 'stop':
+        return stop();
+      case 'flush':
+        await flush({ final: true });
+        return readState();
+      case 'download':
+        return downloadLocal();
+      default:
+        return { error: 'unknown message' };
+    }
+  })()
+    .then(sendResponse)
+    .catch((err) => sendResponse({ error: String(err.message || err) }));
+  return true; // async response
+});
+
+// If the worker was evicted during a capture, resume it: the stored entries are
+// intact and the tabs are re-attached.
+(async () => {
+  const state = await readState();
+  if (state.recording && !live) await start({ label: state.label, resume: state });
+})().catch((err) => console.warn('[har] resume failed', String(err)));

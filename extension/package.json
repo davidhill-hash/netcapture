@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "comment": "Chrome ignores this file. It is here so `node tests/*.mjs` treats the extension's ES modules as modules without the repo's package.json having to.",
+  "scripts": {
+    "test": "node tests/capture.test.mjs && node tests/config.test.mjs"
+  }
+}

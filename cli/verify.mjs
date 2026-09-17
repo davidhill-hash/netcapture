@@ -1,0 +1,540 @@
+#!/usr/bin/env node
+// The netcapture protocol conformance suite.
+//
+//   netcapture verify                      # the configured server
+//   netcapture verify http://localhost:8787
+//
+// This file has no dependencies and runs on its own, so a server can be checked
+// without the rest of the repository:
+//
+//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787
+//
+// Every assertion here is something docs/protocol.md requires and the recorder
+// depends on, so a server that passes can be used by the extension.
+//
+// The run behaves like the recorder: handshake, start, two gzipped chunks, a
+// repeated chunk to show retries do not duplicate entries, finish. It then
+// reads the capture back through all four views, checks that projects stay
+// separate, and deletes what it created. The captures it makes are named
+// `zzzz-verify…` and are removed before it returns, so it is safe to run
+// against production. It exits non-zero if any check fails.
+
+import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
+
+const PROTOCOL_VERSION = 1;
+
+/** Named so anything a run leaves behind is identifiable, and sorts last in listings. */
+const ID = 'zzzz-verify-delete-me';
+const PROJECT = 'zzzz-verify';
+const OTHER_PROJECT = 'zzzz-verify-other';
+const OTHER_ID = 'zzzz-verify-other-delete-me';
+/** Started with no project at all, to prove it lands in "default". */
+const DEFAULT_ID = 'zzzz-verify-default-delete-me';
+/** Never started: finishing it has to be a 404. */
+const GHOST_ID = 'zzzz-verify-never-started';
+
+const entry = (n, url, status, body) => ({
+  pageref: 'page_1',
+  startedDateTime: new Date(1756000000000 + n * 1000).toISOString(),
+  time: 12 + n,
+  request: {
+    method: n % 2 ? 'POST' : 'GET',
+    url,
+    headers: [{ name: 'cookie', value: 'session=abc' }],
+    queryString: [],
+    cookies: [],
+    postData: n % 2 ? { mimeType: 'application/json', text: `{"n":${n}}` } : undefined,
+  },
+  response: {
+    status,
+    statusText: 'OK',
+    headers: [],
+    cookies: [],
+    content: { size: body.length, mimeType: 'application/json', text: body },
+    redirectURL: '',
+    bodySize: body.length,
+  },
+  cache: {},
+  timings: { blocked: -1, dns: 1, connect: 2, ssl: -1, send: 1, wait: 8, receive: 1 },
+  _resourceType: 'XHR',
+  _tabId: 7,
+});
+
+const page = (onLoad) => ({
+  id: 'page_1',
+  startedDateTime: new Date().toISOString(),
+  title: 'https://example.test/',
+  pageTimings: { onLoad },
+  _tabId: 7,
+});
+
+/**
+ * Run the whole suite against one server.
+ *
+ * Returns { checks, failures } instead of exiting, so a caller can run it
+ * against several servers, or from a test, without owning the process.
+ */
+export async function verify({ base, secret, log = console.log }) {
+  const BASE = base.replace(/\/+$/, '');
+  const failures = [];
+  let checks = 0;
+
+  const ok = (name, cond, extra = '') => {
+    checks += 1;
+    log(`${cond ? '  ok  ' : '  FAIL'} ${name}${cond ? '' : `: ${extra}`}`);
+    if (!cond) failures.push(name);
+  };
+  const section = (name) => log(`\n${name}`);
+
+  const post = async (payload, { gzip = true, key = secret } = {}) => {
+    const headers = {
+      'content-type': gzip ? 'application/octet-stream' : 'application/json',
+      'x-netcapture-secret': key,
+      'x-netcapture-protocol': String(PROTOCOL_VERSION),
+    };
+    if (gzip) headers['x-netcapture-encoding'] = 'gzip';
+    const res = await fetch(`${BASE}/api/ingest`, {
+      method: 'POST',
+      headers,
+      body: gzip ? gzipSync(JSON.stringify(payload)) : JSON.stringify(payload),
+    });
+    return [res.status, await res.json().catch(() => ({})), res];
+  };
+
+  const api = async (path) => {
+    const res = await fetch(`${BASE}${path}`, { headers: { 'x-netcapture-secret': secret } });
+    const isJson = res.headers.get('content-type')?.includes('json');
+    return [res, isJson ? await res.json() : await res.text()];
+  };
+
+  const CAP = `/api/captures/${ID}?project=${PROJECT}`;
+
+  // A non-conforming server can make a section throw (for example by omitting
+  // a field the next check reads). Each section is guarded so that the run
+  // continues and the cleanup section always executes.
+  const guarded = async (run) => {
+    try {
+      await run();
+    } catch (err) {
+      ok('the section completed without an exception', false, String(err?.message || err));
+    }
+  };
+
+  const hasProtocolHeader = (res) => res.headers.get('x-netcapture-protocol') === String(PROTOCOL_VERSION);
+  const isJson = (res) => (res.headers.get('content-type') || '').includes('application/json');
+
+  // --- 1. the handshake -----------------------------------------------------
+  //
+  // A client reads maxChunkBytes from here before its first upload, which is
+  // how a self-hosted server accepts bodies above a host's request cap.
+  let caps = null;
+  await guarded(async () => {
+    section('handshake');
+    const res = await fetch(`${BASE}/api/ingest`);
+    ok('GET /api/ingest returns 200', res.ok, `${res.status} ${res.statusText}`);
+    caps = await res.json().catch(() => null);
+    ok('the response body is JSON', Boolean(caps), 'body was not JSON');
+    ok('protocol is 1', caps?.protocol === PROTOCOL_VERSION, `protocol ${caps?.protocol}`);
+    ok('maxChunkBytes is a positive number', Number(caps?.maxChunkBytes) > 0, caps?.maxChunkBytes);
+    ok('encodings includes gzip', (caps?.encodings || []).includes('gzip'), JSON.stringify(caps?.encodings));
+    ok(
+      'views includes index, entry and search',
+      ['index', 'entry', 'search'].every((v) => (caps?.views || []).includes(v)),
+      JSON.stringify(caps?.views),
+    );
+    ok(
+      'the response carries x-netcapture-protocol',
+      res.headers.get('x-netcapture-protocol') === String(PROTOCOL_VERSION),
+      res.headers.get('x-netcapture-protocol'),
+    );
+    ok(
+      'ui, when present, is a path on this server',
+      caps?.ui === undefined || (typeof caps.ui === 'string' && /^\/[^/]/.test(caps.ui)),
+      JSON.stringify(caps?.ui),
+    );
+    if (caps) log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'}`);
+  });
+
+  // --- 2. access control ----------------------------------------------------
+  await guarded(async () => {
+    section('access');
+    const res = await fetch(`${BASE}/api/captures`);
+    ok('a request without a secret returns 401', res.status === 401, res.status);
+    const bad = await fetch(`${BASE}/api/captures`, { headers: { 'x-netcapture-secret': 'x'.repeat(secret.length) } });
+    ok('an incorrect secret of the correct length returns 401', bad.status === 401, bad.status);
+    const short = await fetch(`${BASE}/api/captures`, { headers: { 'x-netcapture-secret': 'x' } });
+    ok('an incorrect secret of a different length returns 401', short.status === 401, short.status);
+    const [status] = await post({ op: 'start', captureId: ID, project: PROJECT }, { key: 'nope' });
+    ok('POST /api/ingest with an incorrect secret returns 401', status === 401, status);
+    const byHeader = await fetch(`${BASE}/api/captures?limit=1`, { headers: { 'x-netcapture-secret': secret } });
+    ok('the secret is accepted in the x-netcapture-secret header', byHeader.status === 200, byHeader.status);
+    // A placeholder value is sent, not the real secret, so that the secret is
+    // never written to an access log. Any 401 here shows the parameter is not a
+    // credential the server consults.
+    const byQuery = await fetch(`${BASE}/api/captures?key=${'x'.repeat(secret.length)}&secret=${'x'.repeat(secret.length)}`);
+    ok('query string parameters are not accepted as credentials', byQuery.status === 401, byQuery.status);
+
+    // An error is still a netcapture response: the protocol header, a JSON body
+    // and a readable `error`. This is how a client distinguishes a wrong secret
+    // from a server that does not implement netcapture.
+    section('errors');
+    const denied = await fetch(`${BASE}/api/captures`);
+    const body = await denied.json().catch(() => null);
+    ok('error responses carry x-netcapture-protocol', hasProtocolHeader(denied), denied.headers.get('x-netcapture-protocol'));
+    ok('error responses are application/json', isJson(denied), denied.headers.get('content-type'));
+    ok('error bodies have a string "error" field', typeof body?.error === 'string', JSON.stringify(body));
+  });
+
+  // --- 3. record ------------------------------------------------------------
+  await guarded(async () => {
+    section('ingest');
+    // Before anything exists: finishing a capture that was never started fails.
+    const [ghost] = await post({ op: 'finish', captureId: GHOST_ID, project: PROJECT, entries: 0, chunks: 0 });
+    ok('finish for an unknown capture returns 404', ghost === 404, ghost);
+
+    const [s, sBody] = await post({
+      op: 'start',
+      captureId: ID,
+      project: PROJECT,
+      label: 'verify',
+      startedAt: new Date().toISOString(),
+      userAgent: 'node',
+      scope: 'all-tabs',
+      bodies: 'text',
+    });
+    ok('start returns 200', s === 200, s);
+    ok(
+      'start returns the metadata with status "recording"',
+      sBody.capture?.id === ID && sBody.capture?.project === PROJECT && sBody.capture?.status === 'recording',
+      JSON.stringify(sBody),
+    );
+
+    const [c1, c1Body] = await post({
+      op: 'chunk',
+      captureId: ID,
+      project: PROJECT,
+      seq: 1,
+      entries: [
+        entry(0, 'https://app.example.test/orders', 200, '{"orders":[]}'),
+        entry(1, 'https://api.example.test/v1/checkout', 201, '{"paid":true,"order":"412"}'),
+      ],
+      pages: [page(900)],
+    });
+    ok('chunk 1 returns 200', c1 === 200, c1);
+    ok('the chunk response reports seq and the number of entries', c1Body.seq === 1 && c1Body.entries === 2, JSON.stringify(c1Body));
+
+    const [c2] = await post({
+      op: 'chunk',
+      captureId: ID,
+      project: PROJECT,
+      seq: 2,
+      entries: [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')],
+      pages: [page(1200)],
+    });
+    ok('chunk 2 returns 200', c2 === 200, c2);
+
+    // The property the recorder's retry behaviour depends on: re-sending a seq
+    // overwrites it rather than appending.
+    const [c2again] = await post({
+      op: 'chunk',
+      captureId: ID,
+      project: PROJECT,
+      seq: 2,
+      entries: [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')],
+      pages: [],
+    });
+    ok('a repeated chunk returns 200', c2again === 200, c2again);
+
+    // A client that cannot gzip must still be able to upload.
+    const [plain] = await post(
+      { op: 'chunk', captureId: ID, project: PROJECT, seq: 3, entries: [], pages: [] },
+      { gzip: false },
+    );
+    ok('an uncompressed body is accepted', plain === 200, plain);
+
+    const [badSeq] = await post({ op: 'chunk', captureId: ID, project: PROJECT, seq: 0, entries: [] });
+    ok('seq 0 returns 400', badSeq === 400, badSeq);
+    const [badOp] = await post({ op: 'nonsense', captureId: ID, project: PROJECT });
+    ok('an unknown op returns 400', badOp === 400, badOp);
+    const [badName] = await post({ op: 'start', captureId: '../../etc/passwd', project: PROJECT });
+    ok('a captureId containing a path returns 400', badName === 400, badName);
+    const [badProject] = await post({ op: 'start', captureId: ID, project: '../elsewhere' });
+    ok('a project containing a path returns 400', badProject === 400, badProject);
+
+    // The limit applies to the decompressed body. This one is a few KB on the
+    // wire and one byte over the limit once decompressed, so a server that
+    // checks Content-Length accepts it. Skipped when the limit is too large to
+    // build a body for.
+    const max = Number(caps?.maxChunkBytes) || 0;
+    if (max > 0 && max <= 128_000_000) {
+      const [big, bigBody] = await post({
+        op: 'chunk',
+        captureId: ID,
+        project: PROJECT,
+        seq: 9,
+        entries: [{ padding: 'a'.repeat(max + 1) }],
+        pages: [],
+      });
+      ok('a chunk exceeding maxChunkBytes after decompression returns 413', big === 413, big);
+      ok('the 413 body includes maxChunkBytes', Number(bigBody.maxChunkBytes) === max, JSON.stringify(bigBody).slice(0, 120));
+    }
+
+    const [f, fBody] = await post({
+      op: 'finish',
+      captureId: ID,
+      project: PROJECT,
+      endedAt: new Date().toISOString(),
+      entries: 3,
+      chunks: 2,
+    });
+    ok('finish returns 200', f === 200, f);
+    ok('finish returns the metadata with status "finished"', fBody.capture?.status === 'finished', JSON.stringify(fBody).slice(0, 200));
+
+    // A recorder that never saw the answer to its start sends it again. That
+    // must reopen the capture without disturbing the chunks already stored: the
+    // index below still has to count three.
+    const [again, againBody] = await post({ op: 'start', captureId: ID, project: PROJECT, label: 'verify' });
+    ok('a repeated start returns 200 and resets status to "recording"', again === 200 && againBody.capture?.status === 'recording', again);
+    const [f2] = await post({ op: 'finish', captureId: ID, project: PROJECT, entries: 3, chunks: 2 });
+    ok('finish after a repeated start returns 200', f2 === 200, f2);
+
+    const [noProject, noProjectBody] = await post({ op: 'start', captureId: DEFAULT_ID, label: 'verify' });
+    ok(
+      'a start without a project uses "default"',
+      noProject === 200 && noProjectBody.capture?.project === 'default',
+      JSON.stringify(noProjectBody).slice(0, 200),
+    );
+  });
+
+  // --- 4. read back ---------------------------------------------------------
+  await guarded(async () => {
+    section('listing');
+    // limit=200 rather than the default page: on a busy server the newest 50
+    // rows may all be other people's captures.
+    const [listRes, data] = await api('/api/captures?limit=200');
+    ok('the listing carries x-netcapture-protocol', hasProtocolHeader(listRes), listRes.headers.get('x-netcapture-protocol'));
+    const mine = data.captures?.find((c) => c.id === ID);
+    ok('the capture is listed', Boolean(mine), JSON.stringify(data).slice(0, 200));
+    ok('the listed status is "finished"', mine?.status === 'finished', mine?.status);
+    ok('the listed project is correct', mine?.project === PROJECT, mine?.project);
+    ok('the listed size is greater than zero', mine?.bytes > 0, mine?.bytes);
+
+    const [, scoped] = await api(`/api/captures?project=${PROJECT}`);
+    ok('a listing filtered by project includes the capture', scoped.captures.some((c) => c.id === ID), scoped.captures.length);
+    const [, other] = await api('/api/captures?project=nothing-here');
+    ok('a listing for another project excludes the capture', other.captures.length === 0, other.captures.length);
+
+    ok(
+      'rows include har and index paths',
+      mine?.har === `/api/captures/${ID}?project=${PROJECT}` && mine?.index === `/api/captures/${ID}?project=${PROJECT}&view=index`,
+      JSON.stringify({ har: mine?.har, index: mine?.index }),
+    );
+    const [, one] = await api('/api/captures?limit=1');
+    ok('limit=1 returns one row', one.captures.length === 1, one.captures.length);
+
+    // ?before= is a cursor on the id: strictly older than, in plain string order.
+    const [, older] = await api(`/api/captures?project=${PROJECT}&before=${ID}`);
+    ok('before=<id> excludes that id and newer captures', older.captures.length === 0, older.captures.length);
+    const [, upTo] = await api(`/api/captures?project=${PROJECT}&before=${ID}z`);
+    ok('a cursor that orders after an id includes it', upTo.captures.some((c) => c.id === ID), upTo.captures.length);
+    const [badCursor] = await api('/api/captures?before=../x');
+    ok('an invalid before value returns 400', badCursor.status === 400, badCursor.status);
+    const [badScope] = await api('/api/captures?project=../x');
+    ok('an invalid project value returns 400', badScope.status === 400, badScope.status);
+  });
+
+  await guarded(async () => {
+    section('views');
+    const [indexRes, data] = await api(`${CAP}&view=index`);
+    ok('views carry x-netcapture-protocol and are application/json', hasProtocolHeader(indexRes) && isJson(indexRes), indexRes.headers.get('content-type'));
+    ok('the index has one row per entry after a repeated chunk and a repeated start', data.count === 3, data.count);
+    ok('index returns the capture metadata', data.capture?.id === ID && data.capture?.project === PROJECT, JSON.stringify(data.capture));
+    ok(
+      'index rows include url and status',
+      data.entries[1].n === 1 && data.entries[1].status === 201,
+      JSON.stringify(data.entries[1]),
+    );
+    ok('index rows contain no bodies', !JSON.stringify(data).includes('"paid"'), 'a body leaked into the index');
+    ok('index rows report hasBody', data.entries[0].hasBody === true);
+
+    const [, one] = await api(`${CAP}&view=entry&n=1`);
+    ok(
+      'entry 1 includes its response body',
+      one.entry.response.content.text === '{"paid":true,"order":"412"}',
+      JSON.stringify(one).slice(0, 200),
+    );
+    ok('entry 1 includes its POST data', one.entry.request.postData.text === '{"n":1}');
+    ok('entry returns the capture id and n', one.capture === ID && one.n === 1, JSON.stringify({ capture: one.capture, n: one.n }));
+    const [noN] = await api(`${CAP}&view=entry`);
+    ok('entry without n returns 400', noN.status === 400, noN.status);
+    const [res2] = await api(`${CAP}&view=entry&n=99`);
+    ok('entry with n out of range returns 404', res2.status === 404, res2.status);
+    const [, later] = await api(`${CAP}&view=entry&n=2`);
+    ok(
+      'entries in later chunks are addressable',
+      later.entry.request.url === 'https://cdn.example.test/app.js',
+      later.entry?.request?.url,
+    );
+
+    const [, byUrl] = await api(`${CAP}&view=search&q=example.test&in=url`);
+    ok('search in=url matches all three entries', byUrl.hits === 3, byUrl.hits);
+    const [, byBody] = await api(`${CAP}&view=search&q=paid&in=body`);
+    ok(
+      'search in=body matches one entry',
+      byBody.hits === 1 && byBody.entries[0].n === 1,
+      JSON.stringify(byBody).slice(0, 200),
+    );
+    const [, none] = await api(`${CAP}&view=search&q=zzzznotthere`);
+    ok('a search without matches returns 200 with no hits', none.hits === 0, none.hits);
+    const [, capped] = await api(`${CAP}&view=search&q=example.test&limit=1`);
+    ok(
+      'search applies limit to entries and reports the total scanned',
+      capped.entries.length === 1 && capped.scanned === 3,
+      JSON.stringify({ entries: capped.entries?.length, scanned: capped.scanned }),
+    );
+    const [noQ] = await api(`${CAP}&view=search`);
+    ok('search without q returns 400', noQ.status === 400, noQ.status);
+    const [badRead] = await api(`/api/captures/${ID}?project=../x&view=index`);
+    ok('a read with an invalid project returns 400', badRead.status === 400, badRead.status);
+  });
+
+  await guarded(async () => {
+    section('download');
+    const [res, text] = await api(CAP);
+    ok('the download carries x-netcapture-protocol and is application/json', hasProtocolHeader(res) && isJson(res), res.headers.get('content-type'));
+    ok(
+      'the download is an attachment named <id>.har',
+      (res.headers.get('content-disposition') || '').includes(`filename="${ID}.har"`),
+      res.headers.get('content-disposition'),
+    );
+    let har = null;
+    try {
+      har = typeof text === 'string' ? JSON.parse(text) : text;
+      ok('the download is valid JSON', true);
+    } catch (err) {
+      ok('the download is valid JSON', false, String(err.message));
+    }
+    if (har) {
+      ok('log.version is "1.2"', har.log.version === '1.2', har.log.version);
+      ok('log.creator._protocol is 1', har.log.creator?._protocol === PROTOCOL_VERSION, JSON.stringify(har.log.creator));
+      ok('the download contains every entry', har.log.entries.length === 3, har.log.entries.length);
+      ok(
+        'entries are in chunk order',
+        har.log.entries[2].request.url === 'https://cdn.example.test/app.js',
+        har.log.entries[2]?.request?.url,
+      );
+      ok('the download includes bodies', har.log.entries[1].response.content.text.includes('paid'));
+      ok(
+        'pages are de-duplicated to the last version',
+        har.log.pages.length === 1 && har.log.pages[0].pageTimings.onLoad === 1200,
+        JSON.stringify(har.log.pages),
+      );
+      ok('internal fields are removed from pages', har.log.pages[0]._tabId === undefined);
+      ok('log._capture contains the metadata', har.log._capture?.label === 'verify', JSON.stringify(har.log._capture));
+    }
+  });
+
+  // --- 5. projects stay separate -------------------------------------------
+  await guarded(async () => {
+    section('projects');
+    await post({
+      op: 'start',
+      captureId: OTHER_ID,
+      project: OTHER_PROJECT,
+      label: 'other',
+      startedAt: new Date().toISOString(),
+    });
+    await post({
+      op: 'chunk',
+      captureId: OTHER_ID,
+      project: OTHER_PROJECT,
+      seq: 1,
+      entries: [entry(0, 'https://other.example.test/x', 200, '{}')],
+      pages: [],
+    });
+    await post({ op: 'finish', captureId: OTHER_ID, project: OTHER_PROJECT, entries: 1, chunks: 1 });
+
+    const [, listed] = await api('/api/captures?view=projects');
+    const names = (listed.projects || []).map((p) => p.project);
+    ok('view=projects lists both projects', names.includes(PROJECT) && names.includes(OTHER_PROJECT), names.join(','));
+    const row = (listed.projects || []).find((p) => p.project === OTHER_PROJECT);
+    ok('a project row reports its capture count', row?.captures === 1, JSON.stringify(row));
+    ok('a project row reports bytes and newest', row?.bytes > 0 && row?.newest === OTHER_ID, JSON.stringify(row));
+
+    const [, scoped] = await api(`/api/captures?project=${OTHER_PROJECT}`);
+    ok('a listing filtered by project contains only that project', scoped.captures.length === 1 && scoped.captures[0].id === OTHER_ID, scoped.captures.length);
+
+    const [crossed] = await api(`/api/captures/${ID}?project=${OTHER_PROJECT}&view=index`);
+    ok('a capture id does not resolve in another project', crossed.status === 404, crossed.status);
+  });
+
+  // --- 6. the browse page, if there is one -----------------------------------
+  //
+  // Optional. The page is a shell anyone can load, so a server that offers one
+  // must keep the secret out of it.
+  await guarded(async () => {
+    if (typeof caps?.ui !== 'string') return;
+    section('web ui');
+    const res = await fetch(`${BASE}${caps.ui}`);
+    const html = await res.text();
+    ok('the page returns 200 without a secret', res.status === 200, res.status);
+    ok('the page is text/html', (res.headers.get('content-type') || '').includes('text/html'), res.headers.get('content-type'));
+    ok('the page does not contain the secret', !html.includes(secret));
+  });
+
+  // --- 7. cleanup ----------------------------------------------------------
+  await guarded(async () => {
+    section('cleanup');
+    const del = (project, id) =>
+      fetch(`${BASE}/api/captures?id=${id}&project=${project}`, {
+        method: 'DELETE',
+        headers: { 'x-netcapture-secret': secret },
+      });
+    for (const [project, id, expect] of [
+      [PROJECT, ID, 4],
+      [OTHER_PROJECT, OTHER_ID, 2],
+      ['default', DEFAULT_ID, 1],
+    ]) {
+      const res = await del(project, id);
+      const body = await res.json().catch(() => ({}));
+      ok(`delete removes ${id}`, body.ok && body.removed >= expect, JSON.stringify(body));
+      if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
+    }
+    const twice = await del(PROJECT, ID);
+    const twiceBody = await twice.json().catch(() => ({}));
+    ok('deleting an unknown capture returns 200 with removed: 0', twice.status === 200 && twiceBody.removed === 0, JSON.stringify(twiceBody));
+    const noId = await fetch(`${BASE}/api/captures?project=${PROJECT}`, {
+      method: 'DELETE',
+      headers: { 'x-netcapture-secret': secret },
+    });
+    ok('delete without id returns 400', noId.status === 400, noId.status);
+    const [gone] = await api(`${CAP}&view=index`);
+    ok('a deleted capture returns 404', gone.status === 404, gone.status);
+    const [, after] = await api('/api/captures?view=projects');
+    const left = (after.projects || []).map((p) => p.project).filter((p) => p.startsWith('zzzz-verify'));
+    ok('a project without captures is not listed', left.length === 0, left.join(','));
+  });
+
+  return { checks, failures, capabilities: caps };
+}
+
+// Direct run (`node verify.mjs <url>`) rather than through the CLI. False when
+// the CLI imports this file, so that path is unchanged.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const target = process.argv[2];
+  const secret = process.env.NETCAPTURE_SECRET;
+  if (!target || !secret) {
+    console.error('usage: NETCAPTURE_SECRET=<secret> node verify.mjs <server url>');
+    process.exit(2);
+  }
+  console.log(`verifying ${target.replace(/\/+$/, '')}`);
+  const { checks, failures } = await verify({ base: target, secret });
+  if (failures.length) {
+    console.log(`\n${failures.length} of ${checks} checks failed:`);
+    for (const name of failures) console.log(`  · ${name}`);
+    console.log('\nSee docs/protocol.md for the requirement behind each check.');
+    process.exit(1);
+  }
+  console.log(`\nAll ${checks} checks passed. ${target.replace(/\/+$/, '')} conforms to netcapture protocol ${PROTOCOL_VERSION}.`);
+}

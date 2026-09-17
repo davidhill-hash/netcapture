@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>netcapture settings</title>
+    <style>
+      body { max-width: 640px; margin: 40px auto; padding: 0 20px; font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d1d1f; }
+      h1 { font-size: 20px; }
+      h2 { font-size: 15px; margin: 28px 0 6px; }
+      label { display: block; margin-top: 12px; font-weight: 500; }
+      .hint { color: #6e6e73; font-weight: 400; font-size: 12.5px; margin-top: 2px; }
+      input[type='text'], input[type='password'], input[type='number'], textarea, select {
+        width: 100%; box-sizing: border-box; padding: 7px 9px; margin-top: 4px;
+        border: 1px solid #d2d2d7; border-radius: 6px; font: inherit;
+      }
+      textarea { min-height: 66px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+      .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 14px; font-weight: 500; }
+      .check input { margin-top: 3px; }
+      button { margin-top: 22px; padding: 8px 16px; border-radius: 6px; border: 1px solid #1d1d1f; background: #1d1d1f; color: #fff; font: inherit; cursor: pointer; }
+      #saved { color: #1a7f37; margin-left: 10px; }
+      [hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <h1>netcapture</h1>
+    <p class="hint">
+      Records all network traffic from Chrome, across tabs and navigations, and
+      uploads it to a netcapture server as HAR captures.
+    </p>
+
+    <h2>Server</h2>
+    <label>Server base URL
+      <div class="hint">
+        Address of the netcapture server, without a path. Preset when the
+        extension was downloaded from a server.
+      </div>
+      <input type="text" id="serverBase" placeholder="https://netcapture.example.com" />
+    </label>
+    <label>Ingest secret
+      <div class="hint">The server's NETCAPTURE_SECRET. When empty, captures are not uploaded.</div>
+      <input type="password" id="ingestSecret" />
+    </label>
+    <label>Project
+      <div class="hint">
+        Captures are grouped by project on the server. Enter an existing project
+        or a new name, for example <code>acme-shop</code>. The project can also
+        be chosen in the toolbar popup before recording.
+      </div>
+      <input type="text" id="project" placeholder="default" list="knownProjects" />
+      <datalist id="knownProjects"></datalist>
+      <div class="hint" id="projectHint"></div>
+    </label>
+    <div class="check">
+      <input type="checkbox" id="uploadEnabled" />
+      <span>Upload while recording<div class="hint">When off, nothing is sent to the server. Use “Save .har” to export a capture.</div></span>
+    </div>
+
+    <h2>Recording</h2>
+    <label>Response bodies
+      <select id="bodies">
+        <option value="text">Text only: JSON, HTML, JavaScript, XML (recommended)</option>
+        <option value="all">Everything, including images and binaries</option>
+        <option value="none">None: headers and timings only</option>
+      </select>
+    </label>
+    <label>Largest body to keep (bytes)
+      <input type="number" id="maxBodyBytes" min="0" step="100000" />
+    </label>
+    <label>Tabs
+      <select id="scope">
+        <option value="all-tabs">Every tab, including ones opened later</option>
+        <option value="active-tab">Only the tab that is active when recording starts</option>
+      </select>
+    </label>
+
+    <h2>Filters</h2>
+    <label>Only record URLs matching
+      <div class="hint">One pattern per line. Plain text matches as a substring; /pattern/ is a regular expression. When empty, everything is recorded.</div>
+      <textarea id="includeUrls" placeholder="example.com&#10;/\/api\//"></textarea>
+    </label>
+    <label>Never record URLs matching
+      <textarea id="excludeUrls" placeholder="google-analytics.com&#10;doubleclick.net"></textarea>
+    </label>
+
+    <h2>Privacy</h2>
+    <div class="check">
+      <input type="checkbox" id="redactSecrets" />
+      <span>Redact cookies and auth headers
+        <div class="hint">
+          Replaces cookie and authorization header values with [redacted].
+          Redacted requests cannot be replayed.
+        </div>
+      </span>
+    </div>
+
+    <button id="save">Save</button><span id="saved" hidden>Saved</span>
+
+    <script src="options.js" type="module"></script>
+  </body>
+</html>

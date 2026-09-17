@@ -1,0 +1,121 @@
+# Implementing a compatible server
+
+Most users should deploy the server in this repository; see
+[Self-hosting](self-hosting.md). This page is for cases where that is not
+possible, for example when captures must be stored by an existing backend
+written in another language.
+
+Any server that implements the [protocol](protocol.md) works with the
+extension, the CLI and the conformance suite. If you only need a different
+storage system, implement a storage backend for the existing server instead;
+see [Architecture](architecture.md#adding-a-storage-backend).
+
+## Approach
+
+1. Read the [protocol reference](protocol.md).
+   [`reference-server/server.mjs`](../reference-server/server.mjs) is a complete
+   implementation in a single file and is a useful model.
+2. Implement the endpoints in the order below, running the conformance suite as
+   you go. Each failing check names the behaviour that is missing.
+3. Point the extension's **Server base URL** at the server.
+
+```bash
+NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
+```
+
+`cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
+removes everything it creates.
+
+## Suggested order
+
+| Step | Endpoint | Conformance sections that should pass |
+|---|---|---|
+| 1 | Authentication, error format and response headers | `access`, `errors` |
+| 2 | `GET /api/ingest` | `handshake` |
+| 3 | `POST /api/ingest`: body decoding, size limit, name validation, `start`, `chunk`, `finish` | `ingest` |
+| 4 | `GET /api/captures`, including `limit` and `before` | `listing` |
+| 5 | `GET /api/captures?view=projects` | `projects` |
+| 6 | `GET /api/captures/{id}`: `index`, `entry`, `search` | `views` |
+| 7 | `GET /api/captures/{id}`: HAR download | `download` |
+| 8 | `DELETE /api/captures` | `cleanup` |
+| 9 | Web UI (optional) | `web ui` |
+
+## Requirements that are easy to miss
+
+**Replace chunks; never append.** Store each chunk at
+`(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
+database this is an upsert on that key. Do not assign sequence numbers on the
+server.
+
+**Enforce the size limit after decompression.** Count bytes as they leave the
+decompressor and stop when the limit is exceeded. `Content-Length` reports the
+compressed size and must not be used for this check.
+
+**Reject invalid names.** Do not strip or replace characters. The name pattern
+is the protection against path traversal.
+
+**Deny access when no secret is configured.**
+
+**Compare the secret in constant time** using fixed-length digests, as shown in
+the protocol reference.
+
+**Order listings by id using byte-wise comparison.** Do not order by storage
+path, which groups captures by project, and do not use locale-aware collation.
+
+**Pad chunk names** if your storage lists keys lexically, so that chunk 10
+sorts after chunk 2.
+
+**Check that `n` is present** before converting it to a number in `view=entry`.
+In many languages a missing value converts to `0`.
+
+**Keep bodies out of the index.** Index rows contain only the summary fields.
+
+**Stream large responses.** Concatenate stored chunk text to produce the HAR
+file, and process chunks one at a time for the index and search views.
+
+**Send the protocol header on errors** as well as on successful responses.
+
+**Advertise a chunk limit the whole path supports.** If a proxy or hosting
+platform limits request bodies, set `maxChunkBytes` below that limit.
+
+**Do not cache reads.** Captures are read while they are being written.
+
+**Allow long responses** on the download route. Large captures take time to
+transfer.
+
+## Storage model
+
+The reference layout is described in the
+[protocol reference](protocol.md#storage-layout). An equivalent relational
+model:
+
+```sql
+CREATE TABLE captures (
+  project  text NOT NULL,
+  id       text NOT NULL,
+  meta     jsonb NOT NULL,
+  PRIMARY KEY (project, id)
+);
+
+CREATE TABLE chunks (
+  project  text NOT NULL,
+  id       text NOT NULL,
+  seq      integer NOT NULL,
+  entries  text NOT NULL,   -- JSON array, stored as received
+  pages    text,            -- JSON array, or NULL
+  PRIMARY KEY (project, id, seq)
+);
+```
+
+Store `entries` as text rather than as parsed JSON so that the HAR download can
+concatenate it without re-serialising. Derive the project list from `captures`;
+do not maintain a separate projects table.
+
+## Web UI
+
+The web UI is optional. If you provide one, follow the requirements in the
+[protocol reference](protocol.md#web-ui-optional): serve a static page that
+contains no data, obtain the secret from the user, keep it in `sessionStorage`,
+and send it only in the `x-netcapture-secret` header. Download captures with
+`fetch` and a Blob URL rather than a link, because a link cannot carry the
+header. Insert API values into the page as text, not HTML.
