@@ -22,6 +22,7 @@ const tabs = [
   { id: 9, active: false, url: 'https://example.com/other' },
 ];
 const attached = []; // tab ids, in attach order
+let focusedWindow = 1; // the window chrome.tabs.query's currentWindow means in the worker
 
 // The debugger as chrome/browser/extensions/api/debugger/debugger_api.cc runs
 // it: a session belongs to the extension, not to the worker, so it survives a
@@ -70,7 +71,17 @@ globalThis.chrome = {
     onAlarm: event('alarm'),
   },
   tabs: {
-    query: async (filter) => structuredClone(filter.active ? tabs.filter((t) => t.active) : tabs),
+    // A tab without a windowId is in window 1, the last focused one unless a
+    // test says otherwise.
+    query: async (filter) =>
+      structuredClone(
+        tabs.filter(
+          (t) =>
+            (!filter.active || t.active) &&
+            (filter.windowId == null || (t.windowId ?? 1) === filter.windowId) &&
+            (!filter.currentWindow || (t.windowId ?? 1) === focusedWindow),
+        ),
+      ),
     get: async (id) => {
       const tab = tabs.find((t) => t.id === id);
       if (!tab) throw new Error(`No tab with id: ${id}.`);
@@ -1434,6 +1445,26 @@ const unblock = (tabId) => {
     assert.equal(stopped.value.recording, false);
     assert.equal(stillHeld, 0);
   });
+}
+
+// --- Start takes the active tab of the popup's window ------------------------
+{
+  // Another window took the focus after the popup was opened, as automation
+  // does: its active tab is not the one the popup was opened over.
+  const popupWindowTab = tabs.find((t) => t.active && (t.windowId ?? 1) === 1).id;
+  tabs.push({ id: 51, active: true, windowId: 2, url: 'https://example.com/other-window' });
+  focusedWindow = 2;
+  storage.scope = 'active-tab';
+  const fromPopup = await send({ type: 'start', label: 'popup-window', project: 'acme-shop', windowId: 1 });
+  await send({ type: 'stop' });
+  const unnamed = await send({ type: 'start', label: 'no-window', project: 'acme-shop' });
+  await send({ type: 'stop' });
+  storage.scope = 'all-tabs';
+  focusedWindow = 1;
+  tabs.splice(tabs.findIndex((t) => t.id === 51), 1);
+
+  check("Start takes the active tab of the window the popup names", () => assert.equal(fromPopup.activeTabId, popupWindowTab));
+  check('and of the last focused window when the request names none', () => assert.equal(unnamed.activeTabId, 51));
 }
 
 console.log('background');

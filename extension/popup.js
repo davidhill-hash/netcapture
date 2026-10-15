@@ -199,6 +199,18 @@ $('#newProject').addEventListener('keydown', (event) => {
 });
 $('#newProject').addEventListener('blur', () => commitNewProject());
 
+/**
+ * The window whose toolbar opened this popup, for Start to take its active
+ * tab. The worker can only ask for the last focused window, which is the same
+ * window when a person clicks the toolbar, but not when another window took
+ * the focus since, as automation does. Undefined when this page is open in a
+ * tab of its own rather than as the toolbar popup.
+ */
+async function toolbarWindowId() {
+  if (await chrome.tabs.getCurrent().catch(() => null)) return undefined;
+  return (await chrome.windows.getCurrent().catch(() => null))?.id;
+}
+
 $('#toggle').addEventListener('click', async () => {
   const state = await send({ type: 'status' });
   $('#toggle').disabled = true;
@@ -215,6 +227,7 @@ $('#toggle').addEventListener('click', async () => {
         // Passed explicitly rather than read from storage, so the capture is
         // filed under what the picker shows.
         project: typed || (picked && picked !== NEW ? picked : undefined),
+        windowId: await toolbarWindowId(),
       }),
     );
   } finally {
