@@ -27,7 +27,7 @@ const check = (name, fn) => {
 
 const entry = (n) => ({ request: { method: 'GET', url: `https://example.com/${n}` }, response: { status: 200 } });
 const page = (n) => ({ id: `page_x_${n}`, title: `https://example.com/${n}` });
-const batchOf = (entries) => ({ keys: entries, pageKeys: [] });
+const batchOf = (entries, seq) => ({ seq, keys: entries, pageKeys: [] });
 
 /** A fresh database, seeded as `seed` says, and a store module of its own to open it. */
 let instances = 0;
@@ -47,7 +47,7 @@ async function fresh(seed = null) {
   // Uploaded as chunk 1, then what the upload does once the server has
   // acknowledged that chunk.
   const acknowledged = idb.commits.length;
-  await store.commitBatch('c1', batchOf([1, 2]), 1);
+  await store.commitBatch('c1', batchOf([1, 2], 1));
 
   const crashes = [];
   for (let n = acknowledged; n <= idb.commits.length; n++) {
@@ -79,8 +79,8 @@ async function fresh(seed = null) {
     await store.appendEntry('second', entry(`second-${n}`));
   }
   await store.appendPage('second', page(1));
-  const first = await store.nextBatch('first', { maxEntries: 150, maxBytes: 1_000_000 });
-  const second = await store.nextBatch('second', { maxEntries: 150, maxBytes: 1_000_000 });
+  const first = await store.pinBatch('first', { maxEntries: 150, maxBytes: 1_000_000 });
+  const second = await store.pinBatch('second', { maxEntries: 150, maxBytes: 1_000_000 });
   const countsBefore = [await store.counts('first'), await store.counts('second')];
   await store.discardCapture('first');
   const countsAfter = [await store.counts('first'), await store.counts('second')];
@@ -101,6 +101,41 @@ async function fresh(seed = null) {
     assert.equal(saved.entries.length, 3);
     assert.deepEqual(saved.pages.map((p) => p.id), ['page_x_1']);
   });
+}
+
+// --- the chunk a seq carries is pinned ---------------------------------------
+{
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'p', project: 'acme-shop', settings: {}, uploadEnabled: true }));
+  for (const n of [1, 2, 3]) await store.appendEntry('p', entry(n));
+  await store.appendPage('p', page(1));
+  const first = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000 });
+  // Recorded after the first attempt at seq 1, which was not acknowledged.
+  for (const n of [4, 5]) await store.appendEntry('p', entry(n));
+  await store.appendPage('p', page(2));
+  const again = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000 });
+  const smaller = await store.pinBatch('p', { maxEntries: 1, maxBytes: 10 });
+  const pinned = (await store.getCapture('p')).pin;
+  await store.commitBatch('p', again);
+  const next = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000 });
+  const urls = (b) => b.entries.map((e) => e.request.url.split('/').pop());
+
+  check("a seq's batch is pinned before it is first sent, and is the same on every attempt", () => {
+    assert.equal(first.seq, 1);
+    assert.deepEqual([again.seq, urls(again), again.pages.map((p) => p.id)], [1, ['1', '2', '3'], ['page_x_1']]);
+    assert.deepEqual([smaller.seq, urls(smaller)], [1, ['1', '2', '3']]);
+    assert.deepEqual(pinned, { seq: 1, entryKeys: [1, 2, 3], pageKeys: [1] });
+  });
+  check('until the server acknowledges it, and the next seq takes what came after', () => {
+    assert.deepEqual([next.seq, urls(next), next.pages.map((p) => p.id)], [2, ['4', '5'], ['page_x_2']]);
+  });
+
+  // A 413 for the whole batch: the server kept nothing, so a smaller one is
+  // pinned in its place under the same seq.
+  await store.unpin('p');
+  const cut = await store.pinBatch('p', { maxEntries: 1, maxBytes: 1_000_000 });
+  check('a batch refused as too large is unpinned, and a smaller one pinned under the same seq', () =>
+    assert.deepEqual([cut.seq, urls(cut)], [2, ['4']]));
 }
 
 // --- what 1.0.0 and 1.0.1 left ------------------------------------------------
@@ -136,7 +171,7 @@ const SETTINGS = { serverBase: 'https://netcapture.example.test', uploadEnabled:
   const { store, idb } = await fresh(version1({ state, seq: 2, entries: [entry(7), entry(8), entry(9)], pages: [page(3)] }));
   const record = await store.getCapture(state.captureId);
   const queued = await store.counts(state.captureId);
-  const batch = await store.nextBatch(state.captureId, { maxEntries: 150, maxBytes: 1_000_000 });
+  const batch = await store.pinBatch(state.captureId, { maxEntries: 150, maxBytes: 1_000_000 });
   const metaSeq = await store.getMeta('seq');
   const stateAfter = await store.getMeta('state');
 
@@ -162,7 +197,8 @@ const SETTINGS = { serverBase: 'https://netcapture.example.test', uploadEnabled:
   });
   check('the state is kept as it was', () => assert.deepEqual(stateAfter, state));
   check('in one transaction, so a crash leaves version 1 or version 2 whole', () =>
-    assert.equal(idb.commits.length, 1));
+    assert.equal(idb.commits.findIndex((ops) => ops.some(([name]) => name === 'captures')), 0));
+  check('and the next chunk it sends is seq 3', () => assert.equal(batch.seq, 3));
 }
 
 {

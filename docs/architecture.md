@@ -33,11 +33,13 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 3. Each entry is written to IndexedDB (`store.js`), labelled with its
    capture. Each capture has a record there of the server and project its
    chunks go to, and of the last sequence number the server acknowledged.
-4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
-   next sequence number, and deletes the batch only after the server responds
-   with `200`, in the same transaction that records the sequence number as
-   used. A failed upload, or one the server does not answer in time, leaves
-   the batch in place and is retried with the same sequence number.
+4. The flush loop picks a batch from IndexedDB for the next sequence number,
+   measured in bytes as the server counts them, and pins it in the capture's
+   record before sending it as a chunk. It deletes the batch only after the
+   server responds with `200`, in the same transaction that records the
+   sequence number as used. A failed upload, or one the server does not
+   answer in time, leaves the batch in place and pinned, and the retry sends
+   the same entries and pages with the same sequence number.
 5. On Stop, response bodies still being read get up to five seconds to arrive
    before the debugger detaches. A Start or resume still waiting for the
    server, or for a tab that does not answer, does not hold Stop up. Remaining

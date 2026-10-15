@@ -164,8 +164,10 @@ Whatever the settings say:
 
 - **Store before send.** Each completed entry is written to IndexedDB and is
   deleted only after the server acknowledges the chunk that contains it. A
-  failed upload is retried with the same sequence number, and the server
-  replaces the chunk, so retries do not duplicate entries.
+  failed upload is retried with the same sequence number and the same
+  entries, which are fixed before the chunk is first sent, also across a
+  service worker restart, and the server replaces the chunk, so retries do not
+  duplicate entries.
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,

@@ -871,22 +871,24 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
   try {
     record = await sendStart(record, ctx);
     for (;;) {
-      const seq = record.seq + 1;
-      // maxBatchBytes is the whole chunk, as the server counts it, so the
-      // batch has what the envelope leaves.
-      batch = await store.nextBatch(captureId, {
+      // The batch pinned for the next seq, or a new one pinned now (see
+      // store.pinBatch()). maxBatchBytes is the whole chunk, as the server
+      // counts it, so the batch has what the envelope leaves.
+      batch = await store.pinBatch(captureId, {
         maxEntries: ctx.config.flushEntries,
-        maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, seq),
+        maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, record.seq + 1),
       });
+      // Discarded meanwhile.
+      if (!batch) return null;
       if (!batch.entries.length && !batch.pages.length) {
         return record.stopped ? await finishCapture(record, ctx) : null;
       }
 
-      sent = { seq };
-      await ctx.uploader.chunk(captureId, seq, batch.entries, batch.pages);
+      sent = { seq: batch.seq };
+      await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages);
       // The local copy is dropped only after the server acknowledged the chunk,
       // and in the same transaction that records its seq as used.
-      record = await store.commitBatch(captureId, batch, seq);
+      record = await store.commitBatch(captureId, batch);
       ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
       // Discarded meanwhile.
       if (!record) return null;
@@ -901,7 +903,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       const halved = () =>
         Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
       if (batch?.entries.length === 1) {
-        // A batch of one is refused for its entry's own size, and nextBatch
+        // A batch of one is refused for its entry's own size, and pinBatch
         // always takes the oldest entry, so a smaller batch cannot help: the
         // entry would be refused forever and hold up the queue. A copy cut
         // down to fit is stored in its place instead, and the batch size is
@@ -920,12 +922,14 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         }
         await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
       } else {
-        // Halve the limit, and the retry sends a smaller batch.
+        // Halve the limit, and the retry pins a smaller batch under the same
+        // seq: the server stored none of this one.
         ctx.maxBatchBytes = halved();
+        await store.unpin(captureId);
       }
     }
-    // Nothing was deleted, so the same entries go out again: at once after a
-    // 413 (see runFlush), otherwise on the next tick.
+    // Nothing was deleted, so the batch goes out again, pinned: at once after
+    // a 413 (see runFlush), otherwise on the next tick.
     await reflect(record, { lastError: String(err.message || err) });
     return err?.tooBig ? { tooLarge: true, error: err } : { error: err };
   }

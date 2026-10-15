@@ -138,7 +138,8 @@ function wrap(request) {
  * `project` and `settings` (which carry `serverBase`) are fixed at Start and
  * say where its chunks go, whatever is configured later. `seq` is the last
  * chunk the server acknowledged and `uploaded` the entries it held, both
- * committed with the deletion of that chunk's entries (see commitBatch()).
+ * committed with the deletion of that chunk's entries (see commitBatch()),
+ * and `pin` the batch being sent under the next seq (see pinBatch()).
  * `stopped` is set when recording ends; from then on what is left is sent by
  * the drain, which deletes the record once the server has it all and has
  * acknowledged `finish`. `failures`, `retryAt` and `lastError` describe the
@@ -158,6 +159,7 @@ export function newCapture({ captureId, project, label = '', startedAt = null, s
     entries: 0,
     seq: 0,
     uploaded: 0,
+    pin: null,
     failures: 0,
     retryAt: null,
     lastError: null,
@@ -235,16 +237,35 @@ export async function appendPage(captureId, page) {
 }
 
 /**
- * Read (but do not delete) a capture's next batch to upload: the oldest
- * entries and pages that selectBatch() picks for `maxBytes`, the room a chunk
- * has besides its envelope, in UTF-8 bytes as the server counts them.
+ * The batch a capture sends next, under the seq after its last acknowledged
+ * one: { seq, entries, pages, keys, pageKeys, bytes }, with no entries and no
+ * pages when nothing is queued.
  *
- * Always returns at least one entry when any exist, even if that entry is over
- * budget, so an entry larger than a batch still goes out. One larger than the
- * server accepts is cut down by runFlush() and stored with replaceEntry().
+ * Pinned in the capture's record before it is first sent, and the same on
+ * every attempt, after a timeout and across a worker restart, until the
+ * server acknowledges it (commitBatch()) or refuses it as too large
+ * (unpin()). A chunk whose answer was lost may be stored on the server, and
+ * what it holds under that seq has to be what is deleted here once the seq
+ * is acknowledged; 1.0.1 took a fresh batch from the queue on every attempt.
+ * An entry the server refused for its own size is cut down in place
+ * (replaceEntry()), so the pinned batch carries the smaller copy: the server
+ * stored nothing for that seq.
+ *
+ * A new batch is the oldest entries and pages that selectBatch() picks for
+ * `maxBytes`, the room a chunk has besides its envelope, in UTF-8 bytes as the
+ * server counts them. It always has at least one entry when any exist, even
+ * if that entry is over budget, so an entry larger than a batch still goes
+ * out, and is cut down on its 413.
  */
-export async function nextBatch(captureId, { maxEntries, maxBytes }) {
+export async function pinBatch(captureId, { maxEntries, maxBytes }) {
+  const record = await getCapture(captureId);
+  if (!record) return null;
   const db = await openDb();
+  if (record.pin) {
+    const pinned = await readPinned(db, captureId, record.pin);
+    if (pinned) return pinned;
+  }
+  const seq = record.seq + 1;
   // Each store is read only as far as the batch could reach: past the budget,
   // or to maxEntries entries.
   const entries = await readUntil(db, 'entries', captureId, (taken, bytes) => taken >= maxEntries || bytes > maxBytes);
@@ -257,13 +278,47 @@ export async function nextBatch(captureId, { maxEntries, maxBytes }) {
   });
   const chosen = entries.slice(0, pick.entries);
   const chosenPages = pages.slice(0, pick.pages);
-  return {
+  const batch = {
+    seq,
     entries: chosen.map((row) => row.value),
-    keys: chosen.map((row) => row.key),
     pages: chosenPages.map((row) => row.value),
+    keys: chosen.map((row) => row.key),
     pageKeys: chosenPages.map((row) => row.key),
     bytes: pick.bytes,
   };
+  if (batch.keys.length || batch.pageKeys.length) {
+    await updateCapture(captureId, { pin: { seq, entryKeys: batch.keys, pageKeys: batch.pageKeys } });
+  }
+  return batch;
+}
+
+/** A pinned batch read back, or null if any of its records is gone. */
+async function readPinned(db, captureId, pin) {
+  const { t } = tx(db, ['entries', 'pages'], 'readonly');
+  const [rows, pageRows] = await Promise.all([
+    Promise.all(pin.entryKeys.map((key) => wrap(t.objectStore('entries').get(key)))),
+    Promise.all(pin.pageKeys.map((key) => wrap(t.objectStore('pages').get(key)))),
+  ]);
+  if ([...rows, ...pageRows].some((row) => row?.captureId !== captureId)) return null;
+  const entries = rows.map((row) => row.entry);
+  const pages = pageRows.map((row) => row.page);
+  return {
+    seq: pin.seq,
+    entries,
+    pages,
+    keys: pin.entryKeys,
+    pageKeys: pin.pageKeys,
+    bytes: [...entries, ...pages].reduce((sum, value) => sum + byteSize(value), 0),
+  };
+}
+
+/**
+ * Let go of a capture's pinned batch, after the server refused the whole of
+ * it as too large: it stored nothing for the seq, so the next pinBatch()
+ * picks a smaller batch under the same seq.
+ */
+export async function unpin(captureId) {
+  await updateCapture(captureId, { pin: null });
 }
 
 /**
@@ -307,16 +362,16 @@ export async function replaceEntry(captureId, key, entry) {
 }
 
 /**
- * Delete an acknowledged batch and record `seq` as the capture's last chunk
- * sent, with the entries it carried counted as uploaded. Resolves to the
- * capture's record as it now is.
+ * Delete an acknowledged batch, from pinBatch(), and record its seq as the
+ * capture's last chunk sent, with the entries it carried counted as uploaded,
+ * and nothing pinned. Resolves to the capture's record as it now is.
  *
  * One transaction, so the entries and the seq that numbered them disappear and
  * advance together. Recorded separately, a restart between the two would find
  * the entries gone but the old seq, and send the next batch under a seq the
  * server already holds, replacing that chunk.
  */
-export async function commitBatch(captureId, batch, seq) {
+export async function commitBatch(captureId, batch) {
   const db = await openDb();
   const { t, done } = tx(db, ['entries', 'pages', 'captures'], 'readwrite');
   const entryStore = t.objectStore('entries');
@@ -327,7 +382,7 @@ export async function commitBatch(captureId, batch, seq) {
   const record = await wrap(captures.get(captureId));
   // The server took it, so the failures noted before are over.
   const next = record
-    ? { ...record, seq, uploaded: record.uploaded + batch.keys.length, failures: 0, retryAt: null, lastError: null }
+    ? { ...record, seq: batch.seq, uploaded: record.uploaded + batch.keys.length, pin: null, failures: 0, retryAt: null, lastError: null }
     : null;
   if (next) captures.put(next);
   await done;

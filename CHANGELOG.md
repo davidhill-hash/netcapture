@@ -22,6 +22,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - A capture is finished on the server once everything it recorded is
   uploaded. A Stop that could not upload everything sent `finish` anyway,
   and again once the rest was uploaded.
+- A chunk sent again, after a timeout or a service worker restart, carries
+  the same entries and pages as the first time. It used to take whatever was
+  queued by then.
 - The extension's IndexedDB queue is version 2, keyed by capture. What 1.0.0
   and 1.0.1 left queued is kept, and assigned to its capture, when the
   extension is updated. Going back to 1.0.1 afterwards is not supported: it

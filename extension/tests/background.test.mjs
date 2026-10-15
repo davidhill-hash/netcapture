@@ -168,6 +168,11 @@ const server = {
   requests: 0,
   /** The speed in bytes per second at which a request's body reaches it, or 0 for at once. */
   uplink: 0,
+  /**
+   * A test of a request's body, for one the server stores and then does not
+   * answer, as when the answer is lost on the way back.
+   */
+  loseAnswer: null,
 };
 /**
  * Hold a request until answer(), or `ms` have passed. One its client gives up
@@ -219,6 +224,10 @@ globalThis.fetch = async (_url, init = {}) => {
   }
   server.posts.push(body);
   if (body.op === 'finish') server.onFinish?.();
+  if (server.loseAnswer?.(body)) {
+    await stall(init);
+    throw new Error('the answer was lost');
+  }
   return Response.json({ ok: true });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
@@ -1406,6 +1415,65 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
     assert.equal(stopped.pending, 3);
     assert.equal(pushed.pending, 0);
   });
+}
+
+// --- a chunk whose answer was lost ------------------------------------------
+{
+  // The server stores chunk 1 and its answer is lost. More is recorded before
+  // the next attempt.
+  Object.assign(upload.TIMEOUTS ?? {}, { get: 50, post: 100 });
+  const awake = setInterval(() => {}, 1_000);
+  const capture = await send({ type: 'start', label: 'lost-answer', project: 'acme-shop' });
+  for (const n of [1, 2, 3]) await record(entry(`lost-${n}`));
+  server.loseAnswer = (body) => body.op === 'chunk' && body.captureId === capture.captureId && body.seq === 1;
+  const first = await send({ type: 'flush' });
+  server.loseAnswer = null;
+  for (const n of [4, 5]) await record(entry(`lost-${n}`));
+  const second = await send({ type: 'flush' });
+  await send({ type: 'stop' });
+  clearInterval(awake);
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+  const sent = chunks(capture.captureId).map((c) => [c.seq, c.entries.map((e) => e.request.url.split('/').pop())]);
+
+  check('a chunk whose answer was lost is sent again with the same entries, under the same seq', () => {
+    assert.match(first.lastError || '', /^no answer within/);
+    assert.deepEqual(sent, [
+      [1, ['lost-1', 'lost-2', 'lost-3']],
+      [1, ['lost-1', 'lost-2', 'lost-3']],
+      [2, ['lost-4', 'lost-5']],
+    ]);
+  });
+  check('and what was recorded meanwhile goes in the next chunk', () => {
+    assert.equal(second.pending, 0);
+    assert.equal(second.uploaded, 5);
+  });
+}
+
+{
+  // The same, with the worker restarted before the next attempt.
+  Object.assign(upload.TIMEOUTS ?? {}, { get: 50, post: 100 });
+  const awake = setInterval(() => {}, 1_000);
+  const capture = await send({ type: 'start', label: 'lost-restart', project: 'acme-shop' });
+  for (const n of [1, 2]) await record(entry(`lost-restart-${n}`));
+  server.loseAnswer = (body) => body.op === 'chunk' && body.captureId === capture.captureId && body.seq === 1;
+  await send({ type: 'flush' });
+  server.loseAnswer = null;
+  for (const n of [3, 4, 5]) await record(entry(`lost-restart-${n}`));
+  const handshakes = server.handshakes;
+  await import('../background.js?lost-restart');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await send({ type: 'flush' });
+  await send({ type: 'stop' });
+  clearInterval(awake);
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+  const sent = chunks(capture.captureId).map((c) => [c.seq, c.entries.map((e) => e.request.url.split('/').pop())]);
+
+  check('a restarted worker sends that chunk again with the same entries too', () =>
+    assert.deepEqual(sent, [
+      [1, ['lost-restart-1', 'lost-restart-2']],
+      [1, ['lost-restart-1', 'lost-restart-2']],
+      [2, ['lost-restart-3', 'lost-restart-4', 'lost-restart-5']],
+    ]));
 }
 
 // --- Stop while a Start or resume waits on the server -----------------------
