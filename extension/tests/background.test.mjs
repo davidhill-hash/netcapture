@@ -31,6 +31,7 @@ const attached = []; // tab ids, in attach order
 const held = new Set(); // tabs this extension holds a debugger session on
 const forbidden = new Set(); // tabs Chrome will not let the extension debug
 const failEnable = new Set(); // held tabs whose next Network.enable fails
+const slowAttach = new Set(); // tabs whose attach Chrome carries out only when it answers
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
@@ -81,10 +82,14 @@ globalThis.chrome = {
       attached.push(tabId);
       if (forbidden.has(tabId)) return setTimeout(() => reply(done, undefined, 'Cannot attach to this target.'), 0);
       // Chrome holds the session as soon as it handles the call, before the
-      // callback runs, so a second call can arrive in between.
+      // callback runs, so a second call can arrive in between. It handles the
+      // call on another thread, so a detach sent meanwhile can come first.
       const refused = held.has(tabId);
-      held.add(tabId);
-      setTimeout(() => reply(done, undefined, refused ? `Another debugger is already attached to the tab with id: ${tabId}.` : undefined), 0);
+      if (!slowAttach.has(tabId)) held.add(tabId);
+      setTimeout(() => {
+        if (slowAttach.delete(tabId)) held.add(tabId);
+        reply(done, undefined, refused ? `Another debugger is already attached to the tab with id: ${tabId}.` : undefined);
+      }, 0);
     },
     detach: ({ tabId }, done) => {
       if (!held.delete(tabId)) return reply(done, undefined, notAttached(tabId));
@@ -479,6 +484,35 @@ const entry = (path) => ({
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   check('a tab event during Stop does not attach the debugger again', () => assert.equal(held.size, 0));
+}
+
+// --- sessions Stop must detach although this worker never tracked them ------
+{
+  await send({ type: 'start', label: 'kept-session', project: 'acme-shop' });
+  // A session Chrome kept for this extension from a worker that was stopped,
+  // on a tab this worker has not reached.
+  tabs.push({ id: 21, url: 'https://example.com/kept' });
+  held.add(21);
+  await send({ type: 'stop' });
+  tabs.pop();
+
+  check('Stop detaches a session this worker had not taken over', () => assert.equal(held.has(21), false));
+}
+
+{
+  await send({ type: 'start', label: 'late-attach', project: 'acme-shop' });
+  // A tab opened just before Stop, whose attach Chrome carries out after
+  // Stop has detached everything.
+  tabs.push({ id: 23, url: 'https://example.com/late' });
+  slowAttach.add(23);
+  listeners.tabCreated({ id: 23, pendingUrl: 'https://example.com/late' });
+  const stopped = await send({ type: 'stop' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  tabs.pop();
+
+  check('a tab whose attach goes through after Stop detached everything is detached too', () =>
+    assert.equal(held.has(23), false));
+  check('and not reported as refused', () => assert.deepEqual(stopped.attachErrors, []));
 }
 
 // --- one tab attached by two tab events at once -----------------------------

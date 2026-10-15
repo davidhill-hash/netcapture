@@ -58,6 +58,9 @@ project uses [Semantic Versioning](https://semver.org/).
   tab events race, are no longer reported as attach errors and left attached
   after Stop. A tab whose attach went through is detached at Stop even if
   recording it failed.
+- Stop detaches every tab the extension holds a debugger session on. A tab a
+  restarted service worker had not taken over yet, or whose attach Chrome
+  carried out only after Stop had detached, stayed attached after Stop.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - The extension tests fail when an asynchronous check fails, and `npm test`

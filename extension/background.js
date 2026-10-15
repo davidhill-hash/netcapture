@@ -181,17 +181,32 @@ async function enableDomains(target) {
   }).catch(() => {});
 }
 
+function detachTab(tabId) {
+  return new Promise((resolve) =>
+    chrome.debugger.detach({ tabId }, () => resolve(chrome.runtime.lastError?.message ?? null)),
+  );
+}
+
 async function attachTab(tabId, url) {
+  const ctx = live;
   // Not while stopping: stop() has detached, or is about to, and nothing
   // detaches a tab attached after that, so it would stay under the debugger.
-  if (!live || live.stopping || live.attached.has(tabId) || live.refused.has(tabId)) return;
+  if (!ctx || ctx.stopping || ctx.attached.has(tabId) || ctx.refused.has(tabId)) return;
   if (url && UNATTACHABLE.test(url)) return;
+  // The same holds for an attach still under way when Stop began: Stop's
+  // detach may have come before Chrome carried it out. Undone here instead.
+  const stopped = async () => {
+    if (!ctx.stopping && live === ctx) return false;
+    await detachTab(tabId);
+    return true;
+  };
   let refusal = null;
   try {
     await attachDebugger({ tabId }).catch((err) => {
       refusal = err;
     });
-    if (!refusal) live.attached.add(tabId);
+    if (await stopped()) return;
+    if (!refusal) ctx.attached.add(tabId);
     // A refusal can still mean the tab is ours. Chrome refuses a second attach
     // from the same extension ("Another debugger is already attached"), and a
     // session belongs to the extension, not to the worker: a worker restarted
@@ -200,29 +215,33 @@ async function attachTab(tabId, url) {
     // reach only this extension's sessions, so if enabling the domains works,
     // the tab is ours and is tracked for Stop to detach.
     await enableDomains({ tabId });
-    live.attached.add(tabId);
+    if (await stopped()) return;
+    ctx.attached.add(tabId);
   } catch (err) {
-    if (!live) return;
+    if (live !== ctx) return;
     // After a refusal the domains fail as "not attached", and the refusal is
     // the reason worth showing. Reported once per tab rather than retried in
     // a loop.
     const failure = refusal || err;
     const message = String(failure.message || failure);
-    if (!live.attachErrors.some((e) => e.tabId === tabId)) {
-      live.attachErrors.push({ tabId, url, message });
-      await writeState({ attachErrors: live.attachErrors.slice(-10) });
+    if (!ctx.attachErrors.some((e) => e.tabId === tabId)) {
+      ctx.attachErrors.push({ tabId, url, message });
+      await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
     }
   }
 }
 
+/**
+ * Detach every tab this extension may hold a session on, not only those this
+ * worker tracked: sessions belong to the extension, so a worker restarted
+ * mid-capture inherits its predecessor's and adopts each only when it reaches
+ * that tab. Detaching a tab the extension does not hold just fails.
+ */
 async function detachAll() {
   if (!live) return;
-  for (const tabId of live.attached) {
-    await new Promise((resolve) => chrome.debugger.detach({ tabId }, () => {
-      void chrome.runtime.lastError;
-      resolve();
-    }));
-  }
+  const tabIds = new Set(live.attached);
+  for (const tab of await chrome.tabs.query({})) if (tab.id != null) tabIds.add(tab.id);
+  for (const tabId of tabIds) await detachTab(tabId);
   live.attached.clear();
 }
 
