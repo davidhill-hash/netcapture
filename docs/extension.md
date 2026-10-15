@@ -58,7 +58,9 @@ and still belong to that capture. **Push now** uploads them to it, **Save
 .har** saves any that still cannot be uploaded to a file, and the next
 **Start** uploads them before it begins a new capture. If they still cannot be
 uploaded, Start reports how many are waiting and discards them only when it is
-clicked again.
+clicked again. Picking the next capture's project in between does not change
+where they go. Entries left waiting by version 1.0.0 are not uploaded, because
+1.0.0 did not keep track of their project; **Save .har** keeps them.
 
 A capture id has the form `<date>-<time>-<label>` in UTC, for example
 `20260909-164200-checkout`. Ids sort chronologically.

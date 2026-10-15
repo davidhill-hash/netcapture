@@ -462,10 +462,31 @@ async function keepLeftovers() {
   await flush({ final: true });
   const left = await store.counts();
   if (!prev.uploadEnabled || !prev.captureId || (!left.entries && !left.pages)) return null;
-  const what = left.entries ? `${left.entries} request${left.entries === 1 ? '' : 's'}` : 'Page details';
-  const warning = `${what} from ${prev.captureId} could not be uploaded. Push now to retry, Save .har to keep them, or Start again to discard them.`;
+  const warning = leftoversWarning(prev, left);
   if (shown === warning) return null;
   return writeState({ lastError: warning }, { now: true });
+}
+
+/** What the popup says about a stopped capture's entries still queued. */
+function leftoversWarning(state, left) {
+  const what = left.entries ? `${left.entries} request${left.entries === 1 ? '' : 's'}` : 'Page details';
+  return keptProject(state)
+    ? `${what} from ${state.captureId} could not be uploaded. Push now to retry, Save .har to keep them, or Start again to discard them.`
+    : `${what} from ${state.captureId} cannot be uploaded, because the version that recorded them did not keep their project. Save .har to keep them, or Start again to discard them.`;
+}
+
+/**
+ * Whether the state's project is reliably the stopped capture's own.
+ *
+ * Only start() writes it now. 1.0.0 also wrote it whenever a project was
+ * picked in the popup, which is the usual thing to do between Stop and Start,
+ * so a capture 1.0.0 stopped may carry the next capture's project instead.
+ * Its leftovers sent there would be filed under a capture that does not
+ * exist, and dropped locally once the server took them. Such a capture is the
+ * one kind with no pinned settings, which 1.0.0 did not save.
+ */
+function keptProject(state) {
+  return state.settings != null;
 }
 
 /**
@@ -482,8 +503,14 @@ async function stoppedContext() {
   if (state.recording || !state.uploadEnabled || !state.captureId) return null;
   const left = await store.counts();
   if (!left.entries && !left.pages) return null;
-  // The settings it was recorded with, as for a resume, so its leftovers go
-  // to the server its other chunks went to.
+  if (!keptProject(state)) {
+    // There is no safe project to send them to. They stay queued for Save
+    // .har, or for Start to discard, and Push now says why nothing happened.
+    await writeState({ lastError: leftoversWarning(state, left) }, { now: true });
+    return null;
+  }
+  // The settings and the project it was recorded with, as for a resume, so its
+  // leftovers go to the capture its other chunks went to.
   const config = captureConfig(await loadConfig(), { resume: state });
   const uploader = new Uploader(config);
   if (!uploader.enabled) return null;
@@ -711,8 +738,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'setProject': {
         // Refused while recording because start() pins the project.
         if (live) return { error: 'stop the current capture before switching project' };
+        // Only the setting changes. state.project stays the last capture's
+        // project, which its leftovers are uploaded to and saved under (see
+        // stoppedContext()), and picking the next project between Stop and
+        // Start is the usual order. start() writes the new capture's project,
+        // and the popup shows the setting while idle.
         const project = await selectProject(msg.project);
-        await writeState({ project }, { now: true });
         return { project };
       }
       case 'projects': {

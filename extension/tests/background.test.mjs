@@ -31,6 +31,7 @@ const held = new Set(); // tabs this extension holds a debugger session on
 const forbidden = new Set(); // tabs Chrome will not let the extension debug
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
+const downloads = []; // what Save .har handed to chrome.downloads
 const reply = (done, result, error) => {
   chrome.runtime.lastError = error ? { message: error } : undefined;
   try {
@@ -102,7 +103,7 @@ globalThis.chrome = {
     onEvent: event('debuggerEvent'),
     onDetach: event('debuggerDetach'),
   },
-  downloads: { download: async () => 1 },
+  downloads: { download: async (options) => downloads.push(options) },
 };
 
 // --- a netcapture server ------------------------------------------------------
@@ -130,6 +131,12 @@ Object.assign(storage, { serverBase: 'https://netcapture.example.test', ingestSe
 const store = await import('../store.js');
 await import('../background.js');
 const send = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
+/** Save .har, read back from the data URL it hands to chrome.downloads. */
+const saveHar = async () => {
+  await send({ type: 'download' });
+  const { url } = downloads.at(-1);
+  return JSON.parse(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64').toString());
+};
 
 const results = [];
 const check = (name, fn) => {
@@ -283,6 +290,61 @@ const entry = (path) => ({
     assert.equal(warned.recording, false);
     assert.equal(discarded.recording, true);
     assert.equal(queued, 0);
+  });
+}
+
+{
+  const first = await send({ type: 'start', label: 'payment', project: 'acme-shop' });
+  for (const n of [1, 2]) await store.appendEntry(entry(`payment-${n}`));
+  server.up = false;
+  await send({ type: 'stop' });
+  server.up = true;
+  // The next capture's project is usually picked between Stop and Start.
+  await send({ type: 'setProject', project: 'blog' });
+  const saved = await saveHar();
+  const before = server.posts.length;
+  await send({ type: 'flush' });
+  const posted = server.posts.slice(before);
+
+  check('picking the next project leaves the stopped capture\'s entries in its own', () =>
+    assert.deepEqual(posted.map((p) => [p.op, p.captureId, p.project]), [
+      ['chunk', first.captureId, 'acme-shop'],
+      ['finish', first.captureId, 'acme-shop'],
+    ]));
+  check('and Save .har files them under it too', () => {
+    assert.equal(saved.log._capture.id, first.captureId);
+    assert.equal(saved.log._capture.project, 'acme-shop');
+  });
+}
+
+{
+  // A capture 1.0.0 stopped with entries queued, and a project picked since:
+  // 1.0.0 saved no settings, and wrote the picked project into the state.
+  const first = await send({ type: 'start', label: 'legacy', project: 'acme-shop' });
+  await store.appendEntry(entry('legacy-1'));
+  server.up = false;
+  await send({ type: 'stop' });
+  server.up = true;
+  await store.setMeta('state', { ...(await store.getMeta('state')), settings: null, project: 'blog' });
+  // The worker the update starts, which reads that state.
+  await import('../background.js?updated');
+  const before = server.posts.length;
+  const refused = await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  const pushed = await send({ type: 'flush' });
+  const queued = (await store.counts()).entries;
+  const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  const posted = server.posts.slice(before).filter((p) => p.captureId === first.captureId);
+  await send({ type: 'stop' });
+
+  check('entries a capture 1.0.0 stopped are not uploaded, since it did not keep their project', () => {
+    assert.deepEqual(posted, []);
+    assert.equal(queued, 1);
+  });
+  check('Start and Push now say why, and Start discards them only when the warning is showing', () => {
+    assert.equal(refused.recording, false);
+    assert.match(refused.lastError || '', /1 request from \S+-legacy cannot be uploaded/);
+    assert.equal(pushed.lastError, refused.lastError);
+    assert.equal(started.recording, true);
   });
 }
 
