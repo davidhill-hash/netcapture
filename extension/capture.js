@@ -530,9 +530,11 @@ export class Capture {
     /**
      * The targets Chrome auto-attached in recorded tabs (out-of-process
      * frames, workers, prerendering pages), by `${tabId}:${sessionId}`, as
-     * { targetId, type, subtype, url }. Their requests come on their own
-     * session, and this says what made them. Kept up to date by
-     * Target.targetInfoChanged, and dropped when Chrome detaches the target.
+     * { targetId, type, subtype, url, parent }, `parent` being the target
+     * whose session it was attached through, or null for the tab's. Their
+     * requests come on their own session, and this says what made them.
+     * Kept up to date by Target.targetInfoChanged, and dropped when Chrome
+     * detaches the target.
      */
     this.targets = new Map();
     this.pageSeq = 0;
@@ -652,7 +654,10 @@ export class Capture {
     const key = `${source.tabId}:${source.sessionId}`;
     let target = this.targets.get(key);
     if (!target) {
-      target = { targetId: undefined, type: undefined, subtype: undefined, url: '', pending: null };
+      // The session it was attached through is not known: Chrome does not
+      // say, so a worker or a frame of a prerendering page looked up this way
+      // is not marked _prerender (see prerendering).
+      target = { targetId: undefined, type: undefined, subtype: undefined, url: '', parent: null, pending: null };
       this.targets.set(key, target);
       target.pending = this.learnTarget(source, target).finally(() => {
         target.pending = null;
@@ -677,7 +682,27 @@ export class Capture {
     // A target already looked up keeps its object, which requests refer to.
     const target = this.targets.get(key) ?? { url: '', pending: null };
     describeTarget(target, params.targetInfo || {});
+    // A worker or a frame that a frame or a prerendering page started is
+    // attached through that target's session.
+    target.parent = this.sessionTarget(source);
     this.targets.set(key, target);
+  }
+
+  /**
+   * Whether `target` belongs to a page Chrome is prerendering: the nearest
+   * page target at or above it, through the sessions it was attached
+   * through, has the subtype prerender. A worker or an out-of-process frame
+   * of a prerendering page is then its traffic too, and is no longer once
+   * the page is shown, when Target.targetInfoChanged drops the subtype.
+   * Null while a target on the way is still being looked up (see
+   * sessionTarget); false for the tab's own page.
+   */
+  prerendering(target) {
+    for (let t = target; t; t = t.parent) {
+      if (t.pending) return null;
+      if (t.type === 'page') return t.subtype === 'prerender';
+    }
+    return false;
   }
 
   onTargetInfoChanged(source, params) {
@@ -856,9 +881,10 @@ export class Capture {
         // flight.
         madeBy: made,
         madeByUrl: made?.url,
-        // Made by a page Chrome is prerendering, before it was shown. For a
-        // session still being looked up, decided when the entry is emitted.
-        prerender: made?.pending ? null : made?.subtype === 'prerender',
+        // Made by a page Chrome is prerendering, or by its worker or frame,
+        // before the page was shown. For a session still being looked up,
+        // decided when the entry is emitted.
+        prerender: this.prerendering(made),
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
@@ -1042,7 +1068,7 @@ export class Capture {
         requestId: params.requestId,
         madeBy: made,
         madeByUrl: made?.url,
-        prerender: made?.pending ? null : made?.subtype === 'prerender',
+        prerender: this.prerendering(made),
         url: params.url,
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -1138,7 +1164,7 @@ export class Capture {
       _requestId: socket.requestId,
       _tabId: socket.tabId,
       _target: targetField(socket.madeBy, socket.madeByUrl),
-      _prerender: (socket.prerender ?? socket.madeBy?.subtype === 'prerender') || undefined,
+      _prerender: (socket.prerender ?? this.prerendering(socket.madeBy)) || undefined,
       _webSocketMessages: socket.messages,
     });
   }
@@ -1264,7 +1290,7 @@ export class Capture {
       _tabId: record.tabId,
       _frameId: record.frameId,
       _target: targetField(record.madeBy, record.madeByUrl),
-      _prerender: (record.prerender ?? record.madeBy?.subtype === 'prerender') || undefined,
+      _prerender: (record.prerender ?? this.prerendering(record.madeBy)) || undefined,
       _operation: operationOf(record.url, postData),
       _methodOverride: methodOverrideOf(record.method, requestHeaders, postData),
       _priority: response.priority,

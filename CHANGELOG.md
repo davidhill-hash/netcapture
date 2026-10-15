@@ -16,9 +16,10 @@ project uses [Semantic Versioning](https://semver.org/).
   `_target: {type, url}`: the frame or the dedicated, shared or service
   worker, with its URL when the request started.
 - Requests a page made while Chrome was prerendering it, before it was shown,
-  are marked `_prerender: true`, and such a page opens no page of the capture
-  while it is prerendering. Chrome 155 does not prerender in a tab that is
-  being recorded, which docs/extension.md now lists under Limitations.
+  are marked `_prerender: true`, as are those of its workers and
+  out-of-process frames, and such a page opens no page of the capture while
+  it is prerendering. Chrome 155 does not prerender in a tab that is being
+  recorded, which docs/extension.md now lists under Limitations.
 - GraphQL and JSON-RPC requests name the operation they perform, as
   `_operation`: `graphql:SearchPosts`, `graphql:A,B,C(+2)` for a batch,
   `graphql:#3f9a1c2e` for a persisted query without a name, or

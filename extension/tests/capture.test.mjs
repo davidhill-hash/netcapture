@@ -516,6 +516,68 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
 }
 
 {
+  // A prerendering page runs workers and out-of-process frames of its own,
+  // and Chrome attaches them through its session, as a worker or a frame
+  // with no subtype. What they load before the page is shown is its
+  // traffic too.
+  const { capture, entries } = makeCapture();
+  const on = (sessionId) => ({ tabId: 7, sessionId });
+  const attach = (source, sessionId, targetInfo) =>
+    capture.handleEvent(source, 'Target.attachedToTarget', { sessionId, targetInfo, waitingForDebugger: false });
+  const fetch = async (source, id) => {
+    await capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_150,
+      timestamp: 11_500,
+      type: 'Fetch',
+      request: { url: `https://blog.example.test/api/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 11_500.1 });
+  };
+  await attach(TAB, 'S-pre', { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/next' });
+  await attach(on('S-pre'), 'S-feed', { targetId: 'T-feed', type: 'worker', url: 'https://blog.example.test/feed.js' });
+  await attach(on('S-pre'), 'S-ad', { targetId: 'T-ad', type: 'iframe', url: 'https://cdn.example.test/ad' });
+  // A worker of that frame, two sessions down.
+  await attach(on('S-ad'), 'S-ad-worker', { targetId: 'T-ad-worker', type: 'worker', url: 'https://cdn.example.test/w.js' });
+  // And a worker of the page shown, for contrast.
+  await attach(TAB, 'S-own', { targetId: 'T-own', type: 'worker', url: 'https://blog.example.test/own.js' });
+  await fetch(on('S-feed'), 'feed-before');
+  await fetch(on('S-ad'), 'ad-before');
+  await fetch(on('S-ad-worker'), 'ad-worker-before');
+  await fetch(on('S-own'), 'own-before');
+  await capture.handleEvent(on('S-feed'), 'Network.webSocketCreated', { requestId: 'ws-feed', url: 'wss://blog.example.test/ws-feed' });
+  await capture.handleEvent(on('S-feed'), 'Network.webSocketClosed', { requestId: 'ws-feed', timestamp: 11_501 });
+  // Shown.
+  await capture.handleEvent(TAB, 'Target.targetInfoChanged', {
+    targetInfo: { targetId: 'T-pre', type: 'page', url: 'https://blog.example.test/next' },
+  });
+  await fetch(on('S-feed'), 'feed-after');
+  await fetch(on('S-ad-worker'), 'ad-worker-after');
+  const entry = (id) => entries.find((e) => e.request.url.endsWith(`/${id}`));
+
+  check("a prerendering page's workers and frames, and theirs, mark what they load _prerender", () => {
+    assert.deepEqual(
+      ['feed-before', 'ad-before', 'ad-worker-before', 'ws-feed'].map((id) => [id, entry(id)?._prerender]),
+      [['feed-before', true], ['ad-before', true], ['ad-worker-before', true], ['ws-feed', true]],
+    );
+  });
+  check('and still name themselves', () => {
+    assert.deepEqual(entry('feed-before')._target, { type: 'worker', url: 'https://blog.example.test/feed.js' });
+    assert.deepEqual(entry('ad-worker-before')._target, { type: 'worker', url: 'https://cdn.example.test/w.js' });
+  });
+  check('not once the page is shown, nor the shown page\'s own worker', () => {
+    assert.deepEqual(
+      ['feed-after', 'ad-worker-after', 'own-before'].map((id) => [id, entry(id)?._prerender]),
+      [['feed-after', undefined], ['ad-worker-after', undefined], ['own-before', undefined]],
+    );
+  });
+}
+
+{
   // A prerendering page and an out-of-process frame fire DOMContentLoaded and
   // load of their own, on their own sessions. The page shown keeps its own.
   const { capture, pages } = makeCapture();
