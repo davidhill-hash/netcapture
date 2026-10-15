@@ -1228,7 +1228,7 @@ The fix ships in 1.0.1, with a SECURITY.md note addressed to implementers of thi
   - keeps it on `finish`.
 - **Invalid policy.** A non-object, or one over 4 KB, is dropped silently and never causes a 400.
 - **Who receives it.** The extension sends `policy` only to servers that advertise it.
-- **Doc wording.** docs/protocol.md:210 is corrected to "stores the listed fields".
+- **Doc wording.** In docs/protocol.md, under `op: "start"`, the sentence "The server stores the fields as the capture's metadata" is corrected to say that it stores the listed fields.
 
 ### 7.5 Feature `events`
 
