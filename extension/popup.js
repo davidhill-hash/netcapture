@@ -82,9 +82,13 @@ function paint(state) {
   const attach = $('#attach');
   const errs = state.attachErrors || [];
   if (errs.length) {
-    attach.textContent = `${errs.length} tab${errs.length > 1 ? 's' : ''} could not be attached (DevTools open there, or a chrome:// page).`;
+    // Chrome's own message is the only reliable reason: DevTools does not
+    // block an attach, and chrome:// pages are never tried.
+    attach.textContent = `${errs.length} tab${errs.length > 1 ? 's' : ''} could not be attached. Hover for Chrome's reason.`;
+    attach.title = errs.map((e) => `${e.url || `tab ${e.tabId}`}: ${e.message}`).join('\n');
     attach.classList.remove('hidden');
   } else {
+    attach.title = '';
     attach.classList.add('hidden');
   }
 

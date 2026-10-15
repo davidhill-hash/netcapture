@@ -257,7 +257,8 @@ chrome.debugger.onDetach.addListener(async (source, reason) => {
   if (!live || live.stopping || source.tabId == null) return;
   live.attached.delete(source.tabId);
   if (reason === 'canceled_by_user') {
-    // The user dismissed the debugging banner or opened DevTools on this tab.
+    // The user cancelled the "started debugging this browser" banner. DevTools
+    // does not cause this: it attaches alongside the extension.
     live.refused.add(source.tabId);
     return;
   }

@@ -161,11 +161,13 @@ Entries follow HAR 1.2 with additional fields, including:
 
 ## Limitations
 
-- A tab with DevTools open cannot be attached, because Chrome allows one
-  debugger per target. The popup reports how many tabs could not be attached
-  (up to ten).
 - `chrome://` pages, the Chrome Web Store and other extensions' pages cannot be
-  recorded.
+  recorded, because Chrome does not let an extension debug them. Chrome can
+  refuse other tabs too; the popup reports how many tabs could not be attached
+  (up to ten), with Chrome's reason on hover. Having DevTools open on a tab
+  does not prevent recording it.
+- Cancelling the "started debugging this browser" banner stops recording the
+  tabs it detaches until the next capture.
 - Chrome may discard a response body under memory pressure before it can be
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
