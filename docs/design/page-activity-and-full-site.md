@@ -642,9 +642,15 @@ Storage handling rules:
 
 **Timeouts.** Chrome answers no command on a tab whose page shows a dialog or is stuck in a script. 1.0.1 keeps such a tab from holding up Start, which waits at most 5 s for attaches, and Stop, which waits at most 5 s for in-flight handlers and then detaches, failing any command still waiting. The commands added here are also sent while recording, outside those waits, so every new command goes through `sendCommandWithin(target, method, params, ms)`: 10 s by default, 3 s for screenshots. A late reply is ignored.
 
-**Never attached.** `UNATTACHABLE` is extended at runtime with the configured `serverBase` origin and the view origin. A tab showing the netcapture UI, the `/api/reveal` response, or a snapshot viewer is never recorded. The server origin is covered in 1.0.1; the view origin is added with the viewer ([step 25](#162-steps)).
+**Never recorded: netcapture itself.** A tab showing the netcapture UI, the `/api/reveal` response, or a snapshot viewer is never recorded. In 1.0.1 this does not go through `UNATTACHABLE`. That stays a fixed pattern for pages Chrome does not let an extension debug, and it is checked only before an attach, which is not enough: since 1.0.1 a tab created at `about:blank` is attached before it navigates. Instead, `Capture` keeps the origin of the configured `serverBase` as `serverOrigin`, and `onServer(url)` tests a URL against it:
+- `attachTab` lets go of a tab whose URL is on that origin (`letGo()` detaches it, and it is not listed as refused). It checks again once the attach has finished, because a tab can go there while it is being attached.
+- A recorded tab whose top-level document commits a page there is let go on `Page.frameNavigated`, before any tab event reports it.
+- An auto-attached worker or frame whose target URL is there is detached with `Target.detachFromTarget`.
+- `Capture` emits no request whose URL or document URL is there, no WebSocket to it, and no HAR page for a top-level navigation to it.
 
-Since 1.0.1, a tab created at `about:blank` is attached before it navigates, so that its first load is recorded. Checking the URL at attach time is therefore not enough: requests to these origins are never emitted, and a recorded tab whose top-level document navigates to one of them is detached.
+The `x-netcapture-secret` header is a separate rule. The value of any header whose name contains `x-netcapture-secret`, in any letter case, is replaced with `[redacted]` (`SECRET_HEADER` in capture.js), whatever the redaction setting says. It is not in `SENSITIVE`, which applies only when redaction is on.
+
+The viewer adds a second origin when `NETCAPTURE_VIEW_ORIGIN` is set ([§10.3](#103-safe-snapshot-viewer-last-step-of-13)). [Step 25](#162-steps) therefore makes the server-origin check a set of origins that includes the view origin, so every path above covers both. Adding the view origin to `UNATTACHABLE` would not: a recorded tab that navigates there, or an out-of-process frame that loads it, would still be recorded.
 
 **Never used:**
 - `DOM.enable`, `DOMSnapshot`, `Accessibility`, `Debugger`, `Input`, `Fetch`, `Emulation`, `Runtime.enable`, `ServiceWorker`, `CacheStorage`;
@@ -2551,7 +2557,7 @@ The design builds on 1.0.1, which is being finished separately.
 - The extension tests' `check()` fails a body that returns a promise, so an asynchronous failure can no longer be reported as ok. Tests await their events before `check()` is called.
 - Being added to 1.0.1:
   - dot-only name rejection and path checks bounded to the roots, with the safe conformance probes ([§7.11](#711-conformance-cliverifymjs)) and the SECURITY.md implementer note;
-  - **never recording netcapture itself:** the `serverBase` origin never attached or recorded, also when a tab attached at `about:blank` navigates there ([§4.2](#42-cdp-use-per-session)), and `x-netcapture-secret` in SENSITIVE and always redacted.
+  - **never recording netcapture itself:** the `serverBase` origin never attached or recorded, also when a tab attached at `about:blank` navigates there ([§4.2](#42-cdp-use-per-session)), and the value of any header whose name contains `x-netcapture-secret` always redacted, by a name match of its own rather than through `SENSITIVE`.
 
 **Still open.** These land first, as 1.0.2 or as the first steps of 1.1.0:
 - **Two-phase Stop**, with the drain run from alarms ([§4.10](#410-start-stop-resume-worker-restarts-extension-updates)). 1.0.1 still runs the whole Stop, the final upload and `finish` included, inside the popup's message.
@@ -2605,7 +2611,7 @@ Each step below is one PR that ships and is tested on its own.
 22. **Snapshots and screenshots.** `snapshot.js`; frame selection and stitching; the assets map and resource map; hoisting and the sheet cache; triggers and caps; CDP WebP screenshots; Reload open tabs at Start; CLI `snapshot` (folder export, `--urls original`, cross-capture fallback) and `screenshot`; the Snapshots tab with Download folder; browser Full-site walkthrough.
 23. **Background stream.** Browser log, DOMStorage, IndexedDB schema, cookie attributes; `activity.js`.
 24. **WACZ additions and bundle.** Snapshot and thumbnail records, WebSocket provisional records, blob-backed bodies through `view=blob`, the ReplayWeb.page smoke test; screens read from snapshot documents; `export --format bundle`; `coverage --resources`. The **Full site preset** appears in the popup once steps 21–24 are merged.
-25. **Snapshot viewer.** `/view-token` and the `/view` routes resolved through the snapshot event; CSP without `frame-ancestors`; the CSS rewriter shared with the CLI; View in the Snapshots tab; screenshots in the event panel.
+25. **Snapshot viewer.** `/view-token` and the `/view` routes resolved through the snapshot event; the extension's server-origin check becomes a set of origins that includes the view origin ([§4.2](#42-cdp-use-per-session)); CSP without `frame-ancestors`; the CSS rewriter shared with the CLI; View in the Snapshots tab; screenshots in the event panel.
 
     Tag 1.3.0.
 
