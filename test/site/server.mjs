@@ -1,0 +1,832 @@
+#!/usr/bin/env node
+// The fixture site the browser tests record: a few hostnames under
+// example.test, each on its own port, with the pages and endpoints the
+// scenarios in test/e2e/ load. Dependency-free (node:http, and the WebSocket
+// server in websocket.mjs).
+//
+//   node test/site/server.mjs                    blog.example.test:8790, pay :8791, cdn :8792, app :8793
+//   node test/site/server.mjs --base-port 9790   the same hosts on 9790..9793
+//
+// The hostnames resolve only in a browser started with
+//
+//   --host-resolver-rules="MAP *.example.test 127.0.0.1"
+//
+// which the test harness always passes. That gives the scenarios real
+// origins: blog.example.test and app.example.test are different origins, with
+// their own cookies, renderer and site isolation, although both are served
+// from this one process. Every listener binds 127.0.0.1 only.
+//
+// Used as a module by the harness: startSite() with no port picks free ports,
+// so a run never collides with something already listening. Each request and
+// each WebSocket frame is logged (site.requests, site.sockets) and announced
+// as an event, so a test can assert on what the site served, and await it,
+// instead of guessing from timings.
+//
+// Pages call window.e2eSignal(name, detail) when a test has exposed one
+// (puppeteer's page.exposeFunction), and set document.title to 'done' or
+// 'error: ...' when their script has finished. Every page declares an empty
+// favicon, so Chrome requests none and the requests a page makes are exactly
+// the ones its source shows.
+
+import { createCipheriv, createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { acceptWebSocket } from './websocket.mjs';
+
+export const HOSTS = ['blog', 'pay', 'cdn', 'app'];
+export const DOMAIN = 'example.test';
+export const DEFAULT_BASE_PORT = 8790;
+/** The Chrome switch that makes the hostnames resolve to this site. */
+export const HOST_RESOLVER_RULES = `MAP *.${DOMAIN} 127.0.0.1`;
+const BIND = '127.0.0.1';
+
+// ---------------------------------------------------------------------------
+// Deterministic content
+// ---------------------------------------------------------------------------
+
+/** JSON of roughly `bytes` bytes that carries `token`, so a body can be found by search. Compresses well. */
+export function bigJson(bytes, token = 'fixture-token') {
+  const rows = [];
+  let size = 0;
+  for (let i = 0; size < bytes; i++) {
+    const row = { i, token, text: `row ${i} `.padEnd(80, 'x') };
+    size += JSON.stringify(row).length + 1;
+    rows.push(row);
+  }
+  return JSON.stringify({ token, count: rows.length, rows });
+}
+
+/** `n` bytes that look random but are the same for the same seed (AES-CTR keystream). */
+export function noise(n, seed = 'noise') {
+  const key = createHash('sha256').update(String(seed)).digest().subarray(0, 16);
+  return createCipheriv('aes-128-ctr', key, Buffer.alloc(16)).update(Buffer.alloc(n));
+}
+
+/** JSON of exactly `bytes` bytes (at least about 20) whose content does not compress. */
+export function randomJson(bytes, token = 'random') {
+  const head = `{"token":${JSON.stringify(token)},"data":"`;
+  const room = Math.max(0, bytes - head.length - 2);
+  const data = noise(Math.ceil((room * 3) / 4) + 3, token)
+    .toString('base64')
+    .slice(0, room);
+  return `${head}${data}"}`;
+}
+
+/**
+ * The header values /headers-page hands out for one (tab, phase, run). The
+ * page's source holds them only base64-encoded, so finding one in a HAR means
+ * it was recorded from a header or a cookie.
+ */
+export function headerSecrets({ tab, phase, run }) {
+  return {
+    cookie: `ck-${phase}-${tab}-${run}`,
+    authorization: `auth-${phase}-${tab}-${run}`,
+    apiKey: `key-${phase}-${tab}-${run}`,
+  };
+}
+
+/** A 1x1 transparent PNG. */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+/** Helpers every page script gets: signal() to a test that listens, postJson() to an endpoint. */
+const PAGE_HELPERS = [
+  'const signal = (name, detail) => { try { window.e2eSignal?.(name, detail); } catch {} };',
+  'const postJson = (url, body) =>',
+  "  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());",
+].join('\n');
+
+function html(title, body, script = '') {
+  return (
+    `<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>${title}</title></head>` +
+    `<body>${body}${script ? `<script>${PAGE_HELPERS}\n${script}</script>` : ''}</body></html>`
+  );
+}
+
+/** Runs `body` (async code), then sets the title to 'done', or to 'error: ...' if it threw. */
+const finish = (body) =>
+  `(async () => {\n${body}\ndocument.title = 'done'; signal('done');\n})().catch((e) => { document.title = 'error: ' + e; signal('error', String(e)); });`;
+
+const pages = {
+  blank: () => html('blank', '<p>blank</p>'),
+
+  /** Fetches /api/items.json and POSTs to /api/echo: one document, one GET, one POST. */
+  fetchPage: ({ token }) =>
+    html(
+      'loading',
+      '<p id="out">loading</p>',
+      finish(`
+        const items = await (await fetch('/api/items.json?token=${token}')).json();
+        const echo = await postJson('/api/echo', { hello: '${token}' });
+        document.getElementById('out').textContent = items.items.length + ' items; echo ' + echo.received.hello;`),
+    ),
+
+  /** `n` sequential GETs of /json?bytes=200. */
+  many: ({ n, token }) =>
+    html('loading', '<p>many</p>', finish(`for (let i = 0; i < ${n}; i++) await (await fetch('/json?bytes=200&token=${token}-' + i)).text();`)),
+
+  /** Sends `n` messages over /ws and waits for every echo. */
+  wsPage: ({ n, token }) =>
+    html(
+      'loading',
+      '<p>ws</p>',
+      finish(`
+        const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}');
+        await new Promise((resolve, reject) => {
+          let got = 0;
+          ws.onopen = () => { for (let i = 0; i < ${n}; i++) ws.send('${token}-' + i); };
+          ws.onmessage = () => { if (++got === ${n}) resolve(); };
+          ws.onerror = () => reject(new Error('socket error'));
+        });`),
+    ),
+
+  /**
+   * A socket that sends `frames` messages `gap` ms apart, waits for every
+   * echo and closes with 1000. window.__ws keeps the page's clock for each step.
+   */
+  wsTimed: ({ token, frames, gap }) =>
+    html(
+      'loading',
+      '<p>ws-timed</p>',
+      `const log = (window.__ws = { sent: [], received: [] });
+       log.createdAt = Date.now();
+       const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}');
+       ws.onopen = () => {
+         log.openAt = Date.now();
+         let i = 0;
+         const tick = () => {
+           const msg = '${token}-' + i;
+           log.sent.push({ msg, at: Date.now() });
+           ws.send(msg);
+           if (++i < ${frames}) setTimeout(tick, ${gap});
+         };
+         tick();
+       };
+       ws.onmessage = (e) => {
+         log.received.push({ data: e.data, at: Date.now() });
+         if (log.received.length === ${frames}) { log.closeCalledAt = Date.now(); ws.close(1000, 'bye'); }
+       };
+       ws.onerror = () => { log.errorAt = Date.now(); };
+       ws.onclose = (e) => { log.closedAt = Date.now(); log.code = e.code; log.clean = e.wasClean; document.title = log.errorAt ? 'error: socket' : 'done'; };`,
+    ),
+
+  /** A socket to a port nothing listens on, refused before any handshake. */
+  wsRefused: ({ token, port }) =>
+    html(
+      'loading',
+      '<p>ws-refused</p>',
+      `const log = (window.__ws = {});
+       log.createdAt = Date.now();
+       const ws = new WebSocket('ws://127.0.0.1:${port}/refused?token=${token}');
+       ws.onopen = () => { log.openAt = Date.now(); };
+       ws.onerror = () => { log.errorAt = Date.now(); };
+       ws.onclose = (e) => { log.closedAt = Date.now(); log.code = e.code; document.title = 'done'; };`,
+    ),
+
+  /** An EventSource on /sse, closed by the page after `n` events. */
+  ssePage: ({ n, interval, token }) =>
+    html(
+      'loading',
+      '<p>sse</p>',
+      finish(`
+        window.__sse = [];
+        const es = new EventSource('/sse?n=${n}&interval=${interval}&token=${token}');
+        await new Promise((resolve, reject) => {
+          es.addEventListener('tick', (e) => { window.__sse.push(e.data); if (window.__sse.length === ${n}) { es.close(); resolve(); } });
+          es.onerror = () => { if (window.__sse.length < ${n}) { es.close(); reject(new Error('event stream failed')); } };
+        });`),
+    ),
+
+  /**
+   * Sets a cookie and calls an API with Authorization and X-Api-Key headers
+   * while loading, then once more after the load event with the response body
+   * held back 300 ms (split=1), so Network.loadingFinished comes after the
+   * *ExtraInfo events that carry Cookie and Set-Cookie.
+   */
+  headersPage: ({ tab, phase, run, n }) => {
+    const secrets = headerSecrets({ tab, phase, run });
+    const b64 = (s) => Buffer.from(s).toString('base64');
+    const q = `tab=${tab}&phase=${phase}&run=${run}`;
+    return html(
+      'loading',
+      '<p>headers</p>',
+      finish(`
+        await (await fetch('/set-cookie?${q}')).text();
+        const headers = { authorization: 'Bearer ' + atob('${b64(secrets.authorization)}'), 'x-api-key': atob('${b64(secrets.apiKey)}') };
+        for (let i = 0; i < ${n}; i++) await (await fetch('/api/private?${q}&i=' + i, { headers })).text();
+        if (document.readyState !== 'complete') await new Promise((r) => addEventListener('load', r, { once: true }));
+        await new Promise((r) => setTimeout(r, 300));
+        await (await fetch('/set-cookie?${q}&late=1')).text();
+        await (await fetch('/api/private?${q}&i=late', { headers })).text();`),
+    );
+  },
+
+  /**
+   * A slow response is started first, then a large one; 'big-done' and
+   * 'slow-done' are signalled with the body length as each arrives.
+   */
+  bodiesPage: ({ token, bytes, slowMs }) =>
+    html(
+      'loading',
+      '<p>bodies</p>',
+      finish(`
+        const slow = fetch('/slow?ms=${slowMs}&bytes=200&token=${token}-slow').then((r) => r.text()).then((t) => signal('slow-done', t.length));
+        const text = await (await fetch('/json?bytes=${bytes}&token=${token}')).text();
+        signal('big-done', text.length);
+        document.title = 'big-done';
+        await slow;`),
+    ),
+
+  /**
+   * Large entries: a `big`-byte incompressible body, a socket that exchanges
+   * `frames` messages of `frame` characters (each echoed) `gap` ms apart and
+   * closes, `small` GETs and a POST after both, and with ws2=1 a second such
+   * socket left open. window.__ov logs every frame the page saw.
+   */
+  heavyPage: ({ token, ws2, big, frames, frame, gap, small }) =>
+    html(
+      'loading',
+      '<p>heavy</p>',
+      `const log = (window.__ov = { one: [], two: [] });
+       const rnd = (n) => {
+         const bytes = new Uint8Array(Math.ceil(n * 3 / 4));
+         for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
+         let s = '';
+         for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+         return btoa(s).slice(0, n);
+       };
+       const socket = (name, gap, keepOpen) => new Promise((resolve, reject) => {
+         const events = log[name];
+         const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-' + name);
+         window['__ws_' + name] = ws;
+         let got = 0;
+         ws.onopen = () => {
+           log[name + 'OpenAt'] = Date.now();
+           let i = 0;
+           const tick = () => {
+             const msg = '${token}-' + name + '-' + i + ':' + rnd(${frame});
+             events.push({ type: 'send', data: msg });
+             ws.send(msg);
+             if (++i < ${frames}) setTimeout(tick, gap);
+           };
+           tick();
+         };
+         ws.onmessage = (e) => {
+           events.push({ type: 'receive', data: e.data });
+           if (++got === ${frames}) { if (keepOpen) resolve(); else ws.close(1000, 'done'); }
+         };
+         ws.onerror = () => { log[name + 'Error'] = true; };
+         ws.onclose = (e) => {
+           log[name + 'Close'] = e.code;
+           log[name + 'ClosedAt'] = Date.now();
+           if (keepOpen) reject(new Error('socket ' + name + ' closed early: ' + e.code)); else resolve();
+         };
+       });
+       ${finish(`
+         log.big = (await (await fetch('/random?bytes=${big}&token=${token}')).text()).length;
+         await socket('one', ${gap}, false);
+         for (let i = 0; i < ${small}; i++) await (await fetch('/api/items.json?token=${token}-after-' + i)).json();
+         log.echo = await postJson('/api/echo', { after: '${token}' });
+         if (${ws2}) await socket('two', 100, true);`)}`,
+    ),
+
+  /**
+   * The page a new tab opens: its first load is the document and an immediate
+   * fetch of /api/items.json; 500 ms after the load event it POSTs to
+   * /api/echo (traffic after the first load).
+   */
+  child: ({ token }) =>
+    html(
+      'loading',
+      `<p id="out">child ${token}</p>`,
+      finish(`
+        const items = await (await fetch('/api/items.json?token=${token}')).json();
+        if (document.readyState !== 'complete') await new Promise((r) => addEventListener('load', r, { once: true }));
+        await new Promise((r) => setTimeout(r, 500));
+        const echo = await postJson('/api/echo?token=${token}', { hello: '${token}' });
+        document.getElementById('out').textContent = items.token + ' ' + echo.received.hello;`),
+    ),
+
+  /**
+   * One control per way of opening a new tab on /child: a target=_blank link
+   * to another origin (`other`), window.open, window.open with popup
+   * features, and window.open('about:blank') navigated by script 300 ms later.
+   */
+  opener: ({ token, other }) => {
+    const big = 'style="display:block;font-size:28px;margin:8px"';
+    return html(
+      'opener',
+      `<a id="blank" ${big} href="${other}/child?token=${token}-blank" target="_blank">target=_blank</a>
+       <button id="open" ${big} onclick="window.open('/child?token=${token}-open')">window.open</button>
+       <button id="popup" ${big} onclick="window.open('/child?token=${token}-popup', 'pw-${token}', 'popup,width=420,height=320')">popup</button>
+       <button id="later" ${big} onclick="openLater()">later</button>`,
+      `window.openLater = () => {
+         const w = window.open('about:blank');
+         setTimeout(() => { w.location.href = '/child?token=${token}-later'; }, 300);
+       };`,
+    );
+  },
+
+  /** A page embedding another extension's web-accessible frame.html. */
+  extFrame: ({ ext, token }) =>
+    html(
+      'loading',
+      `<p>${token}</p><iframe id="f" src="chrome-extension://${ext}/frame.html"></iframe>`,
+      finish(`await (await fetch('/api/items.json?token=${token}')).text();`),
+    ),
+
+  /**
+   * A page that can be given another extension's frame later:
+   * window.addFrame(extensionId) resolves 'loaded' on the frame's load event,
+   * or after 5 s without one; window.fetchToken(t) fetches /api/items.json.
+   */
+  addFrame: ({ token }) =>
+    html(
+      'loading',
+      `<p>${token}</p>`,
+      `window.addFrame = (id) => new Promise((resolve) => {
+         const f = document.createElement('iframe');
+         const timer = setTimeout(() => resolve('no load event within 5 s'), 5000);
+         f.onload = () => { clearTimeout(timer); resolve('loaded'); };
+         f.src = 'chrome-extension://' + id + '/frame.html';
+         document.body.appendChild(f);
+       });
+       window.fetchToken = (t) => fetch('/api/items.json?token=' + t).then((r) => r.text()).then(() => true);
+       ${finish(`await (await fetch('/api/items.json?token=${token}')).text();`)}`,
+    ),
+};
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Query parameters are spliced into page scripts, so only plain characters are accepted. */
+const SAFE = /^[A-Za-z0-9._-]{0,120}$/;
+const EXTENSION_ID = /^[a-p]{32}$/;
+
+class BadRequest extends Error {}
+
+/** Reads query parameters, refusing anything a page could not safely embed. */
+function params(url) {
+  const text = (name, fallback = '') => {
+    const value = url.searchParams.get(name) ?? fallback;
+    if (!SAFE.test(value)) throw new BadRequest(`bad ${name}`);
+    return value;
+  };
+  const int = (name, fallback, { min = 0, max = 100_000_000 } = {}) => {
+    const raw = url.searchParams.get(name);
+    const value = raw == null || raw === '' ? fallback : Number(raw);
+    if (!Number.isInteger(value) || value < min || value > max) throw new BadRequest(`bad ${name}`);
+    return value;
+  };
+  return { text, int, has: (name) => url.searchParams.has(name) };
+}
+
+function send(res, status, type, body, headers = {}) {
+  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', ...headers });
+  res.end(body);
+}
+const sendHtml = (res, body) => send(res, 200, 'text/html; charset=utf-8', body);
+const sendJson = (res, value, headers = {}) => send(res, 200, 'application/json', typeof value === 'string' ? value : JSON.stringify(value), headers);
+
+async function readBody(req) {
+  const parts = [];
+  for await (const part of req) parts.push(part);
+  return Buffer.concat(parts);
+}
+
+/**
+ * The route table, shared by every host. A handler gets (req, res, url, ctx)
+ * with ctx.host the host's short name ('blog', ...) and ctx.site the site.
+ */
+function routes(site) {
+  const r = new Map();
+
+  r.set('/', (req, res, url, { host }) => {
+    const list = [...r.keys()]
+      .filter((p) => p !== '/')
+      .map((p) => `<li><a href="${p}">${p}</a></li>`)
+      .join('');
+    sendHtml(res, html(`${host}.${DOMAIN}`, `<h1>${host}.${DOMAIN}</h1><p>netcapture fixture site</p><ul>${list}</ul>`));
+  });
+  r.set('/favicon.ico', (req, res) => {
+    res.writeHead(204);
+    res.end();
+  });
+
+  // --- pages ---------------------------------------------------------------
+  r.set('/blank', (req, res) => sendHtml(res, pages.blank()));
+  r.set('/fetch-page', (req, res, url) => sendHtml(res, pages.fetchPage({ token: params(url).text('token', 'fixture-token') })));
+  r.set('/many', (req, res, url) => {
+    const p = params(url);
+    sendHtml(res, pages.many({ n: p.int('n', 10, { max: 1000 }), token: p.text('token', 'many') }));
+  });
+  r.set('/ws-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(res, pages.wsPage({ n: p.int('n', 3, { min: 1, max: 1000 }), token: p.text('token', 'ws-token') }));
+  });
+  r.set('/ws-timed', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.wsTimed({
+        token: p.text('token', 'ws-timed'),
+        frames: p.int('frames', 6, { min: 1, max: 1000 }),
+        gap: p.int('gap', 400, { max: 60_000 }),
+      }),
+    );
+  });
+  r.set('/ws-refused', (req, res, url) => {
+    const p = params(url);
+    sendHtml(res, pages.wsRefused({ token: p.text('token', 'refused'), port: p.int('port', 9, { min: 1, max: 65535 }) }));
+  });
+  r.set('/sse-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.ssePage({ n: p.int('n', 3, { min: 1, max: 1000 }), interval: p.int('interval', 100, { max: 60_000 }), token: p.text('token', 'sse') }),
+    );
+  });
+  r.set('/headers-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.headersPage({ tab: p.text('tab', 'A'), phase: p.text('phase', 'p'), run: p.text('run', 'run'), n: p.int('n', 2, { max: 100 }) }),
+    );
+  });
+  r.set('/bodies-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.bodiesPage({ token: p.text('token', 'bodies'), bytes: p.int('bytes', 5_000_000), slowMs: p.int('slowMs', 1500, { max: 60_000 }) }),
+    );
+  });
+  r.set('/heavy-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.heavyPage({
+        token: p.text('token', 'heavy'),
+        ws2: p.int('ws2', 0, { max: 1 }) === 1,
+        big: p.int('big', 600_000),
+        frames: p.int('frames', 6, { min: 1, max: 1000 }),
+        frame: p.int('frame', 50_000, { max: 10_000_000 }),
+        gap: p.int('gap', 400, { max: 60_000 }),
+        small: p.int('small', 5, { max: 1000 }),
+      }),
+    );
+  });
+  r.set('/child', (req, res, url) => sendHtml(res, pages.child({ token: params(url).text('token') })));
+  r.set('/opener', (req, res, url) => sendHtml(res, pages.opener({ token: params(url).text('token'), other: site.origin('app') })));
+  r.set('/ext-frame', (req, res, url) => {
+    const ext = url.searchParams.get('ext') || '';
+    if (!EXTENSION_ID.test(ext)) throw new BadRequest('bad ext');
+    sendHtml(res, pages.extFrame({ ext, token: params(url).text('token') }));
+  });
+  r.set('/add-frame', (req, res, url) => sendHtml(res, pages.addFrame({ token: params(url).text('token') })));
+
+  // --- endpoints -----------------------------------------------------------
+  r.set('/api/items.json', (req, res, url) => {
+    const token = params(url).text('token', 'fixture-token');
+    sendJson(res, {
+      token,
+      items: [
+        { id: 1, name: 'alpha' },
+        { id: 2, name: 'beta' },
+        { id: 3, name: 'gamma' },
+      ],
+    });
+  });
+  /** Answers any method with the method and the request body (parsed when it is JSON). */
+  r.set('/api/echo', async (req, res) => {
+    const text = (await readBody(req)).toString('utf8');
+    let received = text;
+    try {
+      received = JSON.parse(text);
+    } catch {
+      /* not JSON: echoed as text */
+    }
+    sendJson(res, { method: req.method, received });
+  });
+  /** JSON of about `bytes` bytes; compresses well. */
+  r.set('/json', (req, res, url) => {
+    const p = params(url);
+    sendJson(res, bigJson(p.int('bytes', 1000), p.text('token', 'fixture-token')));
+  });
+  /** JSON of exactly `bytes` bytes that does not compress; the same for the same token. */
+  r.set('/random', (req, res, url) => {
+    const p = params(url);
+    sendJson(res, randomJson(p.int('bytes', 1000), p.text('token', 'random')));
+  });
+  /** `bytes` bytes of application/octet-stream; the same for the same seed. */
+  r.set('/binary', (req, res, url) => {
+    const p = params(url);
+    send(res, 200, 'application/octet-stream', noise(p.int('bytes', 1024), p.text('seed', 'binary')));
+  });
+  r.set('/image.png', (req, res) => send(res, 200, 'image/png', PNG));
+  /**
+   * JSON answered after `ms`. With split=1 the headers and the first byte go
+   * out at once and the rest after `ms`, so the response is under way but
+   * not finished.
+   */
+  r.set('/slow', async (req, res, url) => {
+    const p = params(url);
+    const ms = p.int('ms', 1000, { max: 600_000 });
+    const body = bigJson(p.int('bytes', 200), p.text('token', 'slow-token'));
+    if (p.int('split', 0, { max: 1 })) {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.write(body.slice(0, 1));
+      await sleep(ms);
+      return res.end(body.slice(1));
+    }
+    await sleep(ms);
+    sendJson(res, body);
+  });
+  /**
+   * A chain of `hops` redirects (status 301, 302, 303, 307 or 308) ending at
+   * `to`, a path on this host or, with `host`, on another host of the site.
+   */
+  r.set('/redirect', (req, res, url) => {
+    const p = params(url);
+    const hops = p.int('hops', 1, { max: 20 });
+    const status = p.int('status', 302, { min: 301, max: 308 });
+    if (![301, 302, 303, 307, 308].includes(status)) throw new BadRequest('bad status');
+    const to = url.searchParams.get('to') || '/blank';
+    if (!to.startsWith('/') || to.startsWith('//')) throw new BadRequest('to must be a path');
+    const host = p.text('host', '');
+    if (host && !HOSTS.includes(host)) throw new BadRequest('bad host');
+    let location;
+    if (hops > 1) {
+      const next = new URLSearchParams(url.searchParams);
+      next.set('hops', String(hops - 1));
+      location = `/redirect?${next}`;
+    } else {
+      location = host ? `${site.origin(host)}${to}` : to;
+    }
+    res.writeHead(status, { location, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
+  /** Server-sent events: `n` 'tick' events `interval` ms apart, then the stream ends. */
+  r.set('/sse', async (req, res, url) => {
+    const p = params(url);
+    const n = p.int('n', 3, { max: 10_000 });
+    const interval = p.int('interval', 100, { max: 60_000 });
+    const token = p.text('token', 'sse');
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+    // A long retry, so a browser that sees the stream end does not come back at once.
+    res.write('retry: 60000\n\n');
+    let gone = false;
+    res.on('close', () => (gone = true));
+    for (let i = 0; i < n && !gone; i++) {
+      if (i) await sleep(interval);
+      res.write(`id: ${i}\nevent: tick\ndata: ${JSON.stringify({ i, token })}\n\n`);
+    }
+    res.end();
+  });
+  /** Sets a session cookie for the /headers-page in question. split with late=1. */
+  r.set('/set-cookie', async (req, res, url) => {
+    const p = params(url);
+    const { cookie } = headerSecrets({ tab: p.text('tab'), phase: p.text('phase'), run: p.text('run') });
+    await sendLate(res, p.has('late'), { 'set-cookie': `nc_session_${p.text('tab')}=${cookie}; Path=/; HttpOnly` }, { ok: true });
+  });
+  r.set('/api/private', async (req, res, url) => {
+    const p = params(url);
+    const i = p.text('i');
+    await sendLate(res, i === 'late', {}, { ok: true, tab: p.text('tab'), phase: p.text('phase'), i });
+  });
+
+  return r;
+}
+
+/** JSON whose body, when `late`, follows the headers 300 ms later. */
+async function sendLate(res, late, headers, body) {
+  res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
+  const text = JSON.stringify(body);
+  if (!late) return res.end(text);
+  res.write(text.slice(0, 1));
+  await sleep(300);
+  res.end(text.slice(1));
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket endpoint
+// ---------------------------------------------------------------------------
+
+/**
+ * /ws: every text message comes back as "echo:<message>" and every binary
+ * one unchanged. push=N sends N JSON messages ({ seq, token }) `interval` ms
+ * apart from the open; close=<code> then closes the socket with that code.
+ */
+function handleSocket(site, ws, { host, url, log }) {
+  const p = params(url);
+  const token = p.text('token', 'ws');
+  ws.on('message', (data, binary) => {
+    log.frames.push({ dir: 'in', at: Date.now(), binary, data: binary ? data.toString('base64') : data });
+    site.emit('ws-message', log, log.frames.at(-1));
+    const reply = binary ? data : `echo:${data}`;
+    if (ws.send(reply)) log.frames.push({ dir: 'out', at: Date.now(), binary, data: binary ? data.toString('base64') : reply });
+  });
+  ws.on('close', (code, reason) => {
+    log.closedAt = Date.now();
+    log.closeCode = code;
+    log.closeReason = reason;
+    site.emit('ws-close', log);
+  });
+  const push = p.int('push', 0, { max: 100_000 });
+  const interval = p.int('interval', 100, { max: 60_000 });
+  const closeWith = p.int('close', 0, { max: 4999 });
+  if (!push && !closeWith) return;
+  (async () => {
+    for (let seq = 0; seq < push && ws.open; seq++) {
+      if (seq) await sleep(interval);
+      const message = JSON.stringify({ seq, token, host });
+      if (ws.send(message)) log.frames.push({ dir: 'out', at: Date.now(), binary: false, data: message });
+    }
+    if (closeWith) ws.close(closeWith, 'server closed');
+  })();
+}
+
+// ---------------------------------------------------------------------------
+// The site
+// ---------------------------------------------------------------------------
+
+/**
+ * Start the site: one listener per host on 127.0.0.1.
+ *
+ * basePort: with a number, the hosts take that port and the next three, in
+ * HOSTS order (8790 when run from the command line). Without, each host
+ * takes a free port.
+ *
+ * Resolves to an EventEmitter with:
+ *   hosts         { blog: { name, port, origin }, ... }
+ *   origin(host)  'http://blog.example.test:8790'
+ *   url(path, host = 'blog')
+ *   requests      one row per HTTP request: { seq, at, finishedAt, host,
+ *                 method, path, headers, status, upgrade }; finishedAt is set
+ *                 when the last byte of the response has been handed to the
+ *                 network ('finish'), or stays null if the client went away
+ *   sockets       one row per WebSocket: { id, host, path, openedAt, frames:
+ *                 [{ dir: 'in'|'out', at, binary, data }], closedAt,
+ *                 closeCode, closeReason }
+ *   waitFor(predicate, { timeout, what })  resolves to the first request
+ *                 row (past or future) the predicate accepts once finished
+ *   route(path, handler)  adds or replaces a route on every host
+ *   stop()
+ * Events: 'request' (row) when one arrives, 'response' (row) when it is
+ * finished, 'ws-open' (socket), 'ws-message' (socket, frame), 'ws-close' (socket).
+ */
+export async function startSite({ basePort } = {}) {
+  const site = new EventEmitter();
+  site.setMaxListeners(100);
+  site.hosts = {};
+  site.requests = [];
+  site.sockets = [];
+  site.origin = (host = 'blog') => {
+    const h = site.hosts[host];
+    if (!h) throw new Error(`no host ${host}; the site has ${HOSTS.join(', ')}`);
+    return h.origin;
+  };
+  site.url = (path = '/', host = 'blog') => `${site.origin(host)}${path.startsWith('/') ? path : `/${path}`}`;
+  const table = routes(site);
+  site.route = (path, handler) => table.set(path, handler);
+
+  const servers = [];
+  let seq = 0;
+  let socketSeq = 0;
+  const live = new Set();
+
+  for (const [i, host] of HOSTS.entries()) {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, `http://${host}.${DOMAIN}`);
+      const row = {
+        seq: ++seq,
+        at: Date.now(),
+        finishedAt: null,
+        host,
+        method: req.method,
+        path: url.pathname + url.search,
+        headers: req.headers,
+        status: null,
+        upgrade: false,
+      };
+      site.requests.push(row);
+      site.emit('request', row);
+      res.on('finish', () => {
+        row.finishedAt = Date.now();
+        row.status = res.statusCode;
+        site.emit('response', row);
+      });
+      const status = url.pathname.match(/^\/status\/([2-5]\d\d)$/);
+      if (status) return send(res, Number(status[1]), 'text/plain', `status ${status[1]}`);
+      const handler = table.get(url.pathname);
+      if (!handler) return send(res, 404, 'text/plain', 'not found');
+      Promise.resolve()
+        .then(() => handler(req, res, url, { host, site }))
+        .catch((err) => {
+          if (res.headersSent) return res.destroy();
+          send(res, err instanceof BadRequest ? 400 : 500, 'text/plain', String(err.message || err));
+        });
+    });
+    server.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url, `http://${host}.${DOMAIN}`);
+      const row = {
+        seq: ++seq,
+        at: Date.now(),
+        finishedAt: Date.now(),
+        host,
+        method: req.method,
+        path: url.pathname + url.search,
+        headers: req.headers,
+        status: null,
+        upgrade: true,
+      };
+      site.requests.push(row);
+      site.emit('request', row);
+      if (url.pathname !== '/ws') {
+        row.status = 404;
+        socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+        return site.emit('response', row);
+      }
+      let ws;
+      try {
+        params(url);
+        ws = acceptWebSocket(req, socket, head);
+      } catch {
+        ws = null;
+        socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+      }
+      row.status = ws ? 101 : 400;
+      site.emit('response', row);
+      if (!ws) return;
+      const log = { id: ++socketSeq, host, path: row.path, openedAt: Date.now(), frames: [], closedAt: null, closeCode: null, closeReason: null };
+      site.sockets.push(log);
+      live.add(ws);
+      ws.on('close', () => live.delete(ws));
+      site.emit('ws-open', log);
+      handleSocket(site, ws, { host, url, log });
+    });
+    const port = basePort == null ? 0 : basePort + i;
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ port, host: BIND }, resolve);
+    });
+    const actual = server.address().port;
+    site.hosts[host] = { name: `${host}.${DOMAIN}`, port: actual, origin: `http://${host}.${DOMAIN}:${actual}` };
+    servers.push(server);
+  }
+
+  site.waitFor = (predicate, { timeout = 15_000, what = 'a request' } = {}) =>
+    new Promise((resolve, reject) => {
+      const done = site.requests.find((row) => row.finishedAt && predicate(row));
+      if (done) return resolve(done);
+      const onResponse = (row) => {
+        if (!predicate(row)) return;
+        clearTimeout(timer);
+        site.off('response', onResponse);
+        resolve(row);
+      };
+      const timer = setTimeout(() => {
+        site.off('response', onResponse);
+        reject(new Error(`the site served no ${what} within ${timeout} ms`));
+      }, timeout);
+      site.on('response', onResponse);
+    });
+
+  site.stop = async () => {
+    for (const ws of live) ws.terminate();
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise((resolve) => {
+            server.closeAllConnections();
+            server.close(() => resolve());
+          }),
+      ),
+    );
+  };
+  return site;
+}
+
+// ---------------------------------------------------------------------------
+// Command line
+// ---------------------------------------------------------------------------
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const args = process.argv.slice(2);
+  const i = args.indexOf('--base-port');
+  const basePort = Number(i === -1 ? process.env.NETCAPTURE_SITE_BASE_PORT || DEFAULT_BASE_PORT : args[i + 1]);
+  if (!Number.isInteger(basePort) || basePort < 1 || basePort > 65532) {
+    console.error('usage: node test/site/server.mjs [--base-port <port>]');
+    process.exit(2);
+  }
+  const site = await startSite({ basePort });
+  for (const host of HOSTS) console.log(`${site.origin(host)}/`);
+  console.log(`\nStart Chrome with --host-resolver-rules="${HOST_RESOLVER_RULES}" to reach these names.`);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => site.stop().then(() => process.exit(0)));
+}
