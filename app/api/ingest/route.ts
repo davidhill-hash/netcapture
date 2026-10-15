@@ -89,10 +89,17 @@ export async function POST(req: Request): Promise<Response> {
   } catch (err) {
     // 413 rather than 400, and carrying maxChunkBytes, so the recorder can
     // reduce its batch size instead of retrying the same chunk.
+    //
+    // readPayload() stops reading partway through the body. Next.js went on
+    // reading a gzipped body, but left the rest of a plain one on the
+    // connection, and the client's next request on it got no answer until
+    // the keep-alive timeout closed it, about 6 seconds later. The connection
+    // is closed instead, as the reference server does. Draining the body
+    // would mean reading what the limit exists to refuse.
     if (err instanceof TooBig) {
       return Response.json(
         { error: String(err.message), maxChunkBytes: MAX_CHUNK_BYTES },
-        { status: 413, headers: RESPONSE_HEADERS },
+        { status: 413, headers: { ...RESPONSE_HEADERS, Connection: 'close' } },
       );
     }
     return Response.json({ error: `unreadable body: ${String(err)}` }, { status: 400, headers: RESPONSE_HEADERS });

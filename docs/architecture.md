@@ -102,5 +102,5 @@ are in `lib/storage/shared.ts` and should be reused.
 
 CI runs all three, and runs the conformance suite against the reference server,
 the application with filesystem storage, and the Docker image. It also runs the
-concurrent-write test from `npm test` against the application with filesystem
-storage.
+concurrent-write and oversized-chunk tests from `npm test` against the
+application with filesystem storage.

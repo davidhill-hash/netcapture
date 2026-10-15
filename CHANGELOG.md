@@ -24,6 +24,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - The reference server closes the connection after refusing a chunk as too
   large. The rest of the refused body was left on it, so the next upload on
   that connection, the retry, was answered only after about 6 seconds.
+- So does the application. It left the rest of a chunk sent without gzip, as
+  clients other than the extension may send one, and the next request on
+  that connection was answered only after about 6 seconds.
 - Two writes of the same chunk at once, as when an extension resends a chunk
   whose acknowledgement was lost, no longer fail with `502` (application) or
   `500` (reference server), or leave a chunk that does not parse.

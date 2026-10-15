@@ -51,6 +51,11 @@ server.
 decompressor and stop when the limit is exceeded. `Content-Length` reports the
 compressed size and must not be used for this check.
 
+**Close the connection after a `413`** sent before the whole body was read,
+with `Connection: close`. The rest of the body is otherwise left on the
+connection, and the client's next request on it waits for the server's
+keep-alive timeout.
+
 **Reject invalid names.** Do not strip or replace characters. The name pattern
 is the protection against path traversal.
 
