@@ -57,35 +57,35 @@ Bodies over 2 MB are dropped. Under the default `bodies: 'text'`, fonts, images 
    - The presets are **Network only**, **Light**, **Standard** and **Full site**.
    - **Network only** is the default. Its output matches 1.0.1, apart from the fixes and the credential masking listed under "Changed" in [§15](#15-docs-changelog-and-versioning).
    - Page streams run only on pages of the sites chosen at Start. The default is the site of the active tab.
-2. **Page activity.**
+2. **Live channels as they happen, in every preset from 1.1.0.** Server-sent events and WebSocket traffic are recorded as the frames arrive: a handshake entry with the real headers, then segments of frames ([§3.1](#31-network-har-entries-every-preset)). 1.0.1 writes one entry per socket, when it closes or at Stop, and drops SSE messages. This changes Network-only output too, and is listed under "Changed" in [§15](#15-docs-changelog-and-versioning).
+3. **Page activity.**
    - Navigation, tabs and dialogs come from the debugger connection the extension already holds.
    - Clicks, typed values, submits, keys, scrolls, files and drags come from an isolated-world content script, each with an accessible description of its target.
    - Outlines are compact, accessibility-style text views of the page.
    - **Value links** record which typed value appeared in which request field.
-3. **Full-site capture.**
+4. **Full-site capture.**
    - Every response body of every type, with no configured cap. The real limits are Chrome's 32 MiB per-resource buffer and what one server request can carry.
    - DOM snapshots: the page's HTML and styles after scripts ran, with all scripts removed. Each snapshot carries a map from every resource URL it uses to the stored body for that URL.
    - Viewport screenshots.
    - Browser log messages.
    - Web Storage changes, IndexedDB schemas and cookie attributes.
-   - Server-sent events and WebSocket traffic, recorded as the frames arrive.
-4. **Store-once content addressing (`blobs`).** These are uploaded once per project, keyed by SHA-256:
+5. **Store-once content addressing (`blobs`).** These are uploaded once per project, keyed by SHA-256:
    - bodies of 64 KiB or more;
    - snapshots and screenshots;
    - the stylesheets, fonts, images and media that snapshots need.
 
    The server verifies each object before it becomes visible. A HAR download puts entry bodies back inline, so it stays a self-contained HAR and old CLIs keep working.
-5. **WACZ export.** `netcapture export <id> --format wacz` writes a WACZ 1.1.1 file that standard replay tools such as ReplayWeb.page can click through offline. netcapture writes the format itself, with no dependency.
-6. **Project reports**, computed by the CLI across all captures of a project, with a local cache:
+6. **WACZ export.** `netcapture export <id> --format wacz` writes a WACZ 1.1.1 file that standard replay tools such as ReplayWeb.page can click through offline. netcapture writes the format itself, with no dependency.
+7. **Project reports**, computed by the CLI across all captures of a project, with a local cache:
    - endpoints: method, path template, parameters and response shapes, data flows from earlier responses, and an OpenAPI 3.1 export;
    - live channels;
    - screens;
    - coverage: links, forms, buttons and clickable anchors never used, plus resources never stored;
    - a rebuild bundle that puts all of this in one folder.
-7. **Mask credentials.** This switch is on by default. It masks passwords, one-time codes, card numbers, card security codes and PINs:
+8. **Mask credentials.** This switch is on by default. It masks passwords, one-time codes, card numbers, card security codes and PINs:
    - on screen: in recorded values, outlines and snapshots;
    - in network data: every URL-bearing field, request bodies, request headers and WebSocket frames sent by the page.
-8. **netcapture never records itself.** Tabs on the netcapture server's origin are never attached, and the `x-netcapture-secret` header is always redacted. This lands in 1.0.1.
+9. **netcapture never records itself.** Tabs on the netcapture server's origin are never attached, and the `x-netcapture-secret` header is always redacted. This lands in 1.0.1.
 
 ### 1.3 Principles
 
