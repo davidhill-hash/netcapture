@@ -86,8 +86,8 @@ let tokenSeq = 0;
 export const token = (prefix) => `${prefix}-${Date.now().toString(36)}${(++tokenSeq).toString(36)}`;
 
 /**
- * The page window each browser opened last through openPage(). Start takes
- * that page's tab as the active tab (see Extension#focusPage), whatever window
- * the platform made current since.
+ * The page window each browser opened last through openPage(): the page under
+ * test, over whose tab the harness opens the toolbar popup (see
+ * Extension#openPopup) and whose tab Start therefore records.
  */
 export const lastOpenedPage = new WeakMap();

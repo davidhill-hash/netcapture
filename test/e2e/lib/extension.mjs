@@ -6,11 +6,12 @@
 // its controls. Runtime messages are sent from the "messenger", the
 // extension's icon opened as a page: it has the extension's origin, so
 // chrome.runtime.sendMessage reaches the worker, and it runs no extension
-// code. Both windows are created by the worker, unfocused, as a toolbar popup
-// is. That keeps the page under test current on macOS, but on Linux headless
-// Chrome makes each new window current whatever `focused` says, so Start
-// would take the popup's tab as the active tab. startCapture() therefore
-// focuses the page under test's window first (focusPage()).
+// code. Start goes through the real toolbar popup instead, opened on the
+// page under test's tab with CDP's Extensions.triggerAction, as a click on
+// the extension's icon in that window opens it: the popup then tells Start
+// which window it belongs to. Which window is current otherwise differs by
+// platform (on Linux headless Chrome every new window becomes current), so
+// nothing here relies on window focus.
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -276,13 +277,22 @@ export class Extension {
   // --- popup -----------------------------------------------------------------
 
   /**
-   * popup.html in a window of its own, reused while open. The real popup
-   * polls status every second, which also keeps the worker awake: close it
-   * with closePopup() when the worker has to be left alone.
+   * The popup, reused while open. Opened, it is the real toolbar popup on the
+   * tab of `page`, by default the page window last opened with openPage(), as
+   * a click on the extension's icon in that window opens it; with no such
+   * page, popup.html in a window of its own. Asked for over another page than
+   * the open one, it is closed and opened again there. It polls status every second, which also keeps the worker awake:
+   * close it with closePopup() when the worker has to be left alone.
    */
-  async openPopup() {
-    if (this.popup && !this.popup.isClosed()) return this.popup;
-    const page = await this.openExtensionWindow('popup.html', { width: 340, height: 600 });
+  async openPopup({ page: asked } = {}) {
+    if (this.popup && !this.popup.isClosed()) {
+      if (!asked || this.popupOver === asked) return this.popup;
+      await this.closePopup();
+    }
+    const over = asked ?? lastOpenedPage.get(this.browser);
+    const usable = over && !over.isClosed() ? over : null;
+    const page = usable ? await this.openToolbarPopup(usable) : await this.openExtensionWindow('popup.html', { width: 340, height: 600 });
+    this.popupOver = usable;
     await page.waitForFunction(() => document.querySelector('#project')?.options.length > 0, { polling: 50, timeout: 15_000 });
     // Counted each time the toggle is enabled again, which is the end of its
     // click handler (it disables the button before awaiting and enables it in
@@ -313,6 +323,39 @@ export class Extension {
   async closePopup() {
     if (this.popup && !this.popup.isClosed()) await this.popup.close().catch(() => {});
     this.popup = null;
+    this.popupOver = null;
+  }
+
+  /**
+   * The real toolbar popup, opened on `page`'s tab through CDP's
+   * Extensions.triggerAction, which takes the tab's own target ("tab", not
+   * the page inside it).
+   */
+  async openToolbarPopup(page) {
+    const popupUrl = this.url('popup.html');
+    const session = await this.browser.target().createCDPSession();
+    try {
+      let tabTarget = page._tabId;
+      if (!tabTarget) {
+        const { targetInfos } = await session.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+        const same = targetInfos.filter((t) => t.url === page.url());
+        if (same.length !== 1) throw new Error(`openToolbarPopup: ${same.length} tabs show ${page.url()}`);
+        tabTarget = same[0].targetId;
+      }
+      const opened = this.browser.waitForTarget((t) => t.url() === popupUrl && t.type() === 'page', { timeout: 15_000 });
+      await session.send('Extensions.triggerAction', { id: this.id, targetId: tabTarget });
+      const popup = await (await opened).asPage();
+      await popup.waitForFunction(() => document.readyState === 'complete', { polling: 50, timeout: 15_000 });
+      return popup;
+    } finally {
+      await session.detach().catch(() => {});
+    }
+  }
+
+  /** The id of the window that holds `page`'s tab. */
+  async windowIdOf(page) {
+    const tabId = await this.tabIdOf(page);
+    return (await this.evaluate((id) => chrome.tabs.get(id), tabId)).windowId;
   }
 
   /** What the popup shows now. */
@@ -364,8 +407,8 @@ export class Extension {
   }
 
   /** Click Start or Stop in the popup and wait for its click handler to finish; resolves to what the popup shows. */
-  async clickToggle({ timeout = 60_000 } = {}) {
-    const page = await this.openPopup();
+  async clickToggle({ timeout = 60_000, page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
     const before = await page.evaluate(() => window.__ncToggleDone);
     await page.click('#toggle');
     await page.waitForFunction((n) => window.__ncToggleDone > n, { polling: 50, timeout }, before);
@@ -377,9 +420,9 @@ export class Extension {
    * typing. After Stop the picker stays disabled until the popup's next
    * refresh, and a disabled box swallows the typing, so that is waited for.
    */
-  async pickProject(project) {
+  async pickProject(project, { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
     await this.waitForPopup((p) => !p.projectDisabled, { what: 'the project picker enabled' });
-    const page = await this.openPopup();
     const exists = await page.$eval('#project', (s, p) => [...s.options].some((o) => o.value === p), project);
     if (exists) {
       await page.select('#project', project);
@@ -397,26 +440,27 @@ export class Extension {
    *
    * via 'popup' (default): pick the project, type the label and click Start.
    * via 'message': send { type: 'start', label, project } as the popup's
-   * click handler does. Either way the page under test (`activePage`, by
-   * default the page window last opened with openPage()) is made the active
-   * tab first, which Start records with Tabs set to the active tab.
+   * click handler does, with the page under test's window. Either way Start
+   * takes the active tab of the window of `activePage` (by default the page
+   * window last opened with openPage()), which it records with Tabs set to
+   * the active tab.
    *
    * Resolves to { state, popup } once Start has answered. A refused Start
    * throws, unless allowRefusal, which resolves with state.recording false.
    */
   async startCapture({ label = '', project = null, via = 'popup', allowRefusal = false, timeout = 60_000, activePage = lastOpenedPage.get(this.browser) } = {}) {
     let popup = null;
+    const over = activePage && !activePage.isClosed() ? activePage : undefined;
     if (via === 'popup') {
-      if (project) await this.pickProject(project);
-      const page = await this.openPopup();
+      const page = await this.openPopup({ page: over });
+      if (project) await this.pickProject(project, { page: over });
       await page.$eval('#label', (el) => (el.value = ''));
       if (label) await page.type('#label', label);
-      if (activePage && !activePage.isClosed()) await this.focusPage(activePage);
-      popup = await this.clickToggle({ timeout });
+      popup = await this.clickToggle({ timeout, page: over });
     } else if (via === 'message') {
-      await this.messenger();
-      if (activePage && !activePage.isClosed()) await this.focusPage(activePage);
-      await this.sendMessage({ type: 'start', label, project: project ?? undefined }, { timeout });
+      // As the popup sends it, with the window of the page under test.
+      const windowId = over ? await this.windowIdOf(over) : undefined;
+      await this.sendMessage({ type: 'start', label, project: project ?? undefined, windowId }, { timeout });
     } else {
       throw new Error(`unknown via: ${via}`);
     }
@@ -708,24 +752,6 @@ export class Extension {
     const hit = (await this.debuggerTargets()).find((t) => t.id === targetId);
     if (hit?.tabId == null) throw new Error(`tabIdOf: no tab for target ${targetId} (${page.url()})`);
     return hit.tabId;
-  }
-
-  /**
-   * Make `page` the active tab of the current window, as clicking its window
-   * would: its tab is activated and its window focused, and this waits until
-   * the worker's own query agrees. Start reads the active tab of the current
-   * window, and which window is current after the harness opens its own
-   * windows differs between platforms (see the top of this file).
-   */
-  async focusPage(page) {
-    const tabId = await this.tabIdOf(page);
-    await this.evaluate(async (id) => {
-      const tab = await chrome.tabs.get(id);
-      await chrome.tabs.update(id, { active: true });
-      await chrome.windows.update(tab.windowId, { focused: true });
-    }, tabId);
-    await waitFor(async () => (await this.activeTab())?.id === tabId, { timeout: 5000, what: `tab ${tabId} to be the active tab of the current window` });
-    return tabId;
   }
 
   /** What the worker sees as the active tab of the current window: Start's activeTabId. */
