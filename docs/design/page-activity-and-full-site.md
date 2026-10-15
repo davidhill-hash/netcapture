@@ -1400,10 +1400,10 @@ Feature sections are gated on the handshake and print `skip  events: not adverti
 
 docs/implementing-a-server.md gains rows for `policy`, chunk views, `events` and `blobs` in its "Suggested order" table.
 
-**v1 clarifications** (printed under their own heading; safe against vulnerable servers):
-1. "a read with project=.. is 400". This is a read-only probe, `GET /api/captures/zzzz-verify-probe?project=..&view=index`. A vulnerable server answers 404.
-2. Only after that passes: "a start with a dot-only captureId is 400" and "a start with project=.. is 400".
-3. "a delete with project=.. is 400". The id is a random `zzzz-verify-dots-<random>`, so even a vulnerable server would resolve it to a path that does not exist. No delete ever uses a dot-only id.
+**v1 clarifications** (printed under their own heading; safe against vulnerable servers). The dot-only checks ship in 1.0.1 and this design does not change them. The `v1 clarifications` section of 1.0.1's `cli/verify.mjs`, and the paragraph under "Suggested order" in docs/implementing-a-server.md, are the reference for them. In outline, each request is one whose effect on a server that still accepts dot-only names is known:
+1. "a read with project ".." returns 400". This is a read-only probe, `GET /api/captures/zzzz-verify-probe?project=..&view=index`. A vulnerable server answers 404. The result gates nothing: a server can check names on reads and not on uploads, so a refused read says nothing about a `start`.
+2. For each pair of names, a `finish` goes first and the `start` follows only if that finish was refused: "a finish with a captureId made only of dots returns 400", then "a start with a captureId made only of dots returns 400"; "a finish with project ".." returns 400", then "a start with project ".." returns 400". A finish writes nothing for a capture that does not exist, and both pairs resolve, as a path, to a capture under the random name `zzzz-verify-dots-<random>`. When the finish is not refused, the start is not sent, because that server would write it outside the capture, and verify prints that it was skipped.
+3. "a delete with project ".." returns 400". The id is the same random name, so even a vulnerable server would resolve it to a path that does not exist. No delete ever uses a dot-only id.
 4. "a start with an unrecognised field returns 200".
 5. "a chunk with an unrecognised field returns 200".
 6. "an unrecognised chunk field does not change the index".
