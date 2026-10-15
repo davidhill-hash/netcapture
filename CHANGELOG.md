@@ -68,6 +68,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - A navigation's document is filed under the page it loads. It had no page
   for the first navigation after Start or after a service worker restart, and
   the previous page after that.
+- A navigation's page starts when its document was requested, as in DevTools
+  HAR exports, and not when Chrome committed it, after the document's
+  response, and its `onContentLoad` and `onLoad` count from then.
+  `onContentLoad` was always 0, and `onLoad` counted from it.
 - Page ids stay unique across a service worker restart, so pages recorded
   after it no longer replace earlier ones.
 - Tabs the extension already holds, after a service worker restart or when two

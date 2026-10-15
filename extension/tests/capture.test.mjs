@@ -377,6 +377,41 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     assert.equal(doc('/poll').pageref, pages[0].id));
 }
 
+{
+  // The document is requested at 9000 s, answered and committed later, and
+  // the page then fires DOMContentLoaded and load.
+  const { capture, entries, pages } = makeCapture({}, { L3: '<p>3</p>' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'L3',
+    loaderId: 'L3',
+    frameId: 'F1',
+    wallTime: 1_756_000_900,
+    timestamp: 9000,
+    type: 'Document',
+    request: { url: 'https://app.example.test/slow', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'L3',
+    type: 'Document',
+    response: { status: 200, mimeType: 'text/html', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'L3', url: 'https://app.example.test/slow' } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'L3', timestamp: 9000.5 });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 9000.6 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 9001 });
+  const page = pages.at(-1);
+
+  check("a navigation's page starts when its document was requested, not after its response", () => {
+    assert.equal(page.startedDateTime, new Date(1_756_000_900_000).toISOString());
+    assert.equal(entries[0].pageref, page.id);
+    assert.ok(entries[0].startedDateTime >= page.startedDateTime);
+  });
+  check('and its load timings count from then', () => {
+    assert.equal(Math.round(page.pageTimings.onContentLoad), 600);
+    assert.equal(Math.round(page.pageTimings.onLoad), 1000);
+  });
+}
+
 // --- page ids across a worker restart ---------------------------------------
 {
   // A restarted worker resumes the capture with a new Capture, and the server

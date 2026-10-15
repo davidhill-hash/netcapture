@@ -249,24 +249,30 @@ export class Capture {
   onFrameNavigated(source, params) {
     const frame = params.frame || {};
     if (frame.parentId) return; // only a top-level frame starts a HAR page
-    this.pageSeq += 1;
-    const page = {
-      id: `page_${this.pageTag}_${this.pageSeq}`,
-      startedDateTime: new Date().toISOString(),
-      title: frame.url || 'about:blank',
-      pageTimings: { onContentLoad: -1, onLoad: -1 },
-      _tabId: source.tabId,
-      _startTs: null,
-    };
-    this.pages.set(source.tabId, page);
-    this.onPage({ ...page });
     // The document this navigation loaded was requested, and got its
     // response, before the page existed. Its request id is the navigation's
     // loader id, and it is still in flight: the body reaches the page after
-    // the commit. File it under the page it created, as DevTools does.
+    // the commit. It is filed under the page it created, as DevTools does.
     const req = frame.loaderId != null ? this.requests.get(this.key(source, frame.loaderId)) : null;
-    const document = req?.hops.findLast((hop) => !hop.skipped);
-    if (document && !document.emitted) document.pageref = page.id;
+    const last = req?.hops.findLast((hop) => !hop.skipped);
+    const document = last && !last.emitted ? last : null;
+    this.pageSeq += 1;
+    const page = {
+      id: `page_${this.pageTag}_${this.pageSeq}`,
+      // The page starts when its document was requested, as in DevTools, and
+      // not when Chrome committed it, after the document's response: no entry
+      // filed under a page starts before it, and onContentLoad and onLoad
+      // count from the start of the navigation. Without a document to go by,
+      // the first of those events starts the count (see onPageTiming).
+      startedDateTime: new Date(document?.wallTime ? document.wallTime * 1000 : Date.now()).toISOString(),
+      title: frame.url || 'about:blank',
+      pageTimings: { onContentLoad: -1, onLoad: -1 },
+      _tabId: source.tabId,
+      _startTs: document?.startTs ?? null,
+    };
+    this.pages.set(source.tabId, page);
+    this.onPage({ ...page });
+    if (document) document.pageref = page.id;
   }
 
   onPageTiming(source, method, params) {
