@@ -102,6 +102,9 @@ project uses [Semantic Versioning](https://semver.org/).
   10 seconds, an upload after 30 seconds plus the time its body takes to send
   at 256 kbit/s. An unanswered upload held up every upload after it, and
   Push now.
+- Uploads the 30-second timer starts while one is still under way are no
+  longer queued behind it. While the server was slow or did not answer, they
+  piled up, and Stop, Push now and the next Start waited for every one.
 - Stop detaches the tabs at once while a Start, or a resume after a service
   worker restart, is still waiting for the server. It waited for them, for
   good when the server never answered, with every tab still attached.

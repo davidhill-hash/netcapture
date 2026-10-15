@@ -150,6 +150,8 @@ const server = {
   delay: 0,
   /** Requests accepted and not answered yet. */
   unanswered: new Set(),
+  /** Requests received, answered or not. */
+  requests: 0,
 };
 /**
  * Hold a request until answer(), or `ms` have passed. One its client gives up
@@ -173,6 +175,7 @@ const answer = () => {
   server.unanswered.clear();
 };
 globalThis.fetch = async (_url, init = {}) => {
+  server.requests += 1;
   if (typeof server.stalls === 'function' ? server.stalls(init) : server.stalls) await stall(init);
   if (server.delay) await stall(init, server.delay);
   if ((init.method || 'GET') === 'GET') {
@@ -1041,6 +1044,36 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
     assert.equal(small?.message, 'no answer from the server within 1 s'));
   check('which for a chunk includes the time its body takes on a slow link', () =>
     assert.deepEqual(chunk, { ok: true }));
+}
+
+{
+  // The flush alarm goes off eight times while the server takes requests and
+  // does not answer them, as over minutes of an outage.
+  Object.assign(upload.TIMEOUTS ?? {}, { get: 50, post: 100 });
+  server.stalls = true;
+  // The timeouts' timers do not keep Node running, and nothing else here does.
+  const awake = setInterval(() => {}, 1_000);
+  await send({ type: 'start', label: 'alarm-ticks', project: 'acme-shop' });
+  for (const n of [1, 2, 3]) await store.appendEntry(entry(`alarm-ticks-${n}`));
+  const before = server.requests;
+  for (let tick = 0; tick < 8; tick += 1) listeners.alarm({ name: 'har-flush' });
+  const stopped = await send({ type: 'stop' });
+  const made = server.requests - before;
+  server.stalls = false;
+  answer();
+  const pushed = await send({ type: 'flush' });
+  clearInterval(awake);
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+
+  // One upload the alarm asked for (the start, then the chunk), then Stop's
+  // own (the start, the chunk and the finish). Each upload queued besides
+  // would add two more requests, each given up in full.
+  check('uploads the alarm asks for while one is waiting are not queued behind it', () =>
+    assert.ok(made <= 5, `Stop made ${made} requests`));
+  check('and what they could not send goes with the next Push now', () => {
+    assert.equal(stopped.pending, 3);
+    assert.equal(pushed.pending, 0);
+  });
 }
 
 // --- Stop while a Start or resume waits on the server -----------------------

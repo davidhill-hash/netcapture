@@ -692,7 +692,17 @@ function flush(opts = {}) {
   return flushChain;
 }
 
-/** Coalescing variant for the per-entry path, to avoid queueing empty runs. */
+/**
+ * Coalescing variant for the per-entry path and the flush alarm: nothing is
+ * queued while a run it queued has not finished. Entries recorded meanwhile
+ * go with the next one.
+ *
+ * The alarm queued a run every 30 seconds whatever the last one was doing.
+ * Against a server that does not answer, a run takes its requests' timeouts
+ * in full, a minute or more, so the queue grew for as long as the server did
+ * not answer, and Stop's final upload, Push now and the next Start waited
+ * behind every run in it.
+ */
 function flushSoon() {
   if (flushQueued) return;
   flushQueued = true;
@@ -900,7 +910,7 @@ async function stop() {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === FLUSH_ALARM) flush();
+  if (alarm.name === FLUSH_ALARM) flushSoon();
 });
 
 // ---------------------------------------------------------------------------
