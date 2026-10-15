@@ -328,6 +328,41 @@ function operationOf(url, post) {
   return (post?.text ? operationInBody(post.text, post.mimeType || '') : undefined) ?? operationInQuery(url);
 }
 
+// --- method overrides --------------------------------------------------------
+//
+// Forms can only GET and POST, so server-rendered apps send an update or a
+// delete as a POST that names the method in a _method field, and some APIs
+// name it in an X-HTTP-Method-Override header. _methodOverride records it.
+
+const METHOD_NAME = /^[A-Za-z]{1,16}$/;
+
+/** The value of a plain field of a urlencoded or multipart form body (HAR postData), or undefined. */
+function formField(post, name) {
+  if (!post?.text) return undefined;
+  if (post.params) return post.params.find((p) => p.name === name)?.value;
+  const boundary = /^\s*multipart\/form-data\s*;.*?\bboundary=(?:"([^"]+)"|([^\s;]+))/i.exec(post.mimeType || '');
+  if (!boundary) return undefined;
+  for (const part of post.text.split(`--${boundary[1] ?? boundary[2]}`)) {
+    const headEnd = part.indexOf('\r\n\r\n');
+    if (headEnd === -1) continue;
+    const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(part.slice(0, headEnd))?.[1];
+    // A file part is no field, whatever it is called.
+    if (!disposition || /\bfilename\*?=/i.test(disposition)) continue;
+    if (/\bname="([^"]*)"/i.exec(disposition)?.[1] !== name) continue;
+    return part.slice(headEnd + 4).replace(/\r\n$/, '');
+  }
+  return undefined;
+}
+
+/** An entry's _methodOverride: the method a request asks the server to apply instead of its own, upper-cased, or undefined. */
+function methodOverrideOf(method, headers, post) {
+  const header = headers.find((h) => h.name.toLowerCase() === 'x-http-method-override')?.value;
+  const value = (header ?? formField(post, '_method'))?.trim();
+  if (!value || !METHOD_NAME.test(value)) return undefined;
+  const override = value.toUpperCase();
+  return override === String(method).toUpperCase() ? undefined : override;
+}
+
 /**
  * An entry's _target: { type, url } of the out-of-process frame or the worker
  * (dedicated, shared, service) whose session reported the request, or
@@ -1090,6 +1125,7 @@ export class Capture {
       _target: targetField(record.madeBy, record.madeByUrl),
       _prerender: record.prerender || undefined,
       _operation: operationOf(record.url, postData),
+      _methodOverride: methodOverrideOf(record.method, requestHeaders, postData),
       _priority: response.priority,
       _initiator: record.initiator,
       _fromCache: record.fromCache || response.fromDiskCache || response.fromServiceWorker || undefined,

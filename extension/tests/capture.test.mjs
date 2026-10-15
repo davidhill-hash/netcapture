@@ -571,6 +571,76 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   });
 }
 
+// --- method overrides -------------------------------------------------------
+{
+  // Server-rendered apps send PATCH and DELETE as a POST that names the
+  // method in a _method form field, and some APIs in X-HTTP-Method-Override.
+  const multipart = (fields) =>
+    `${fields.map(([name, value, file]) => `--XyZ\r\nContent-Disposition: form-data; name="${name}"${file ? `; filename="${file}"\r\nContent-Type: image/png` : ''}\r\n\r\n${value}\r\n`).join('')}--XyZ--\r\n`;
+  const cases = {
+    form: { body: '_method=PATCH&title=Hello', type: 'application/x-www-form-urlencoded' },
+    'form, lower case': { body: 'title=Hello&_method=delete', type: 'application/x-www-form-urlencoded; charset=UTF-8' },
+    header: { headers: { 'X-HTTP-Method-Override': 'DELETE' } },
+    'header, lower case name': { headers: { 'x-http-method-override': 'put' } },
+    'header over form': { headers: { 'X-HTTP-Method-Override': 'PUT' }, body: '_method=PATCH', type: 'application/x-www-form-urlencoded' },
+    multipart: { body: multipart([['authenticity_token', 'abc'], ['_method', 'PATCH'], ['cover', 'PNGDATA', 'a.png']]), type: 'multipart/form-data; boundary=XyZ' },
+    'multipart, quoted boundary': { body: multipart([['_method', 'PUT']]), type: 'multipart/form-data; boundary="XyZ"' },
+    'a file called _method': { body: multipart([['_method', 'PATCH', '_method.txt']]), type: 'multipart/form-data; boundary=XyZ' },
+    'the same method': { body: '_method=POST', type: 'application/x-www-form-urlencoded' },
+    'not a method': { body: '_method=PATCH%3Brm', type: 'application/x-www-form-urlencoded' },
+    'JSON field': { body: '{"_method":"PATCH"}', type: 'application/json' },
+    'query string': { url: 'https://blog.example.test/admin/posts/7?_method=DELETE' },
+    none: {},
+  };
+  const bodies = {};
+  const { capture, entries } = makeCapture({}, bodies);
+  for (const [name, c] of Object.entries(cases)) {
+    bodies[name] = 'ok';
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: name,
+      wallTime: 1_756_001_300,
+      timestamp: 13_000,
+      type: 'Document',
+      request: {
+        url: c.url ?? 'https://blog.example.test/admin/posts/7',
+        method: 'POST',
+        headers: { ...(c.type ? { 'Content-Type': c.type } : {}), ...c.headers },
+        ...(c.body ? { postData: c.body, hasPostData: true } : {}),
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: name,
+      response: { status: 303, mimeType: 'text/html', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: name, timestamp: 13_000.1 });
+  }
+  const got = Object.fromEntries(entries.map((e) => [e._requestId, e._methodOverride]));
+
+  check('a _method form field is the method the POST asks for', () => {
+    assert.equal(got.form, 'PATCH');
+    assert.equal(got['form, lower case'], 'DELETE');
+  });
+  check('so is X-HTTP-Method-Override, in any letter case, and it wins over a form field', () => {
+    assert.equal(got.header, 'DELETE');
+    assert.equal(got['header, lower case name'], 'PUT');
+    assert.equal(got['header over form'], 'PUT');
+  });
+  check('a _method field of a multipart form counts, a file of that name does not', () => {
+    assert.equal(got.multipart, 'PATCH');
+    assert.equal(got['multipart, quoted boundary'], 'PUT');
+    assert.equal(got['a file called _method'], undefined);
+  });
+  check('no override when it names the method sent, or is no method name', () => {
+    assert.equal(got['the same method'], undefined);
+    assert.equal(got['not a method'], undefined);
+  });
+  check('a _method anywhere but a form field or the header is not one', () => {
+    assert.equal(got['JSON field'], undefined);
+    assert.equal(got['query string'], undefined);
+    assert.equal(got.none, undefined);
+  });
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();

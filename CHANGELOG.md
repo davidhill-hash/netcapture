@@ -23,6 +23,9 @@ project uses [Semantic Versioning](https://semver.org/).
   `_operation`: `graphql:SearchPosts`, `graphql:A,B,C(+2)` for a batch,
   `graphql:#3f9a1c2e` for a persisted query without a name, or
   `jsonrpc:cart.update`. Every operation of such an API goes to one URL.
+- A POST that asks for another method, through a `_method` form field or an
+  `X-HTTP-Method-Override` header, records it as `_methodOverride`, such as
+  `PATCH` or `DELETE`.
 
 ### Changed
 
