@@ -392,6 +392,30 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
     assert.equal(entries[0].time, 0));
 }
 
+{
+  // A connection that fails before its handshake is sent: Chrome reports the
+  // failure as a frame error, then the close, on the monotonic clock alone.
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
+    requestId: '902.1',
+    url: 'wss://chat.example.test/socket',
+  });
+  const before = Date.now() / 1000;
+  await capture.handleEvent(TAB, 'Network.webSocketFrameError', {
+    requestId: '902.1',
+    timestamp: 84_512.3,
+    errorMessage: 'Error in connection establishment: net::ERR_NAME_NOT_RESOLVED',
+  });
+  const after = Date.now() / 1000;
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '902.1', timestamp: 84_512.4 });
+  check('a socket that failed before its handshake has its error at a wall-clock time', () => {
+    const [error] = entries[0]._webSocketMessages;
+    assert.equal(error.type, 'error');
+    assert.ok(error.time >= before && error.time <= after, `${error.time} is not between ${before} and ${after}`);
+  });
+  check('and still a duration of 0', () => assert.equal(entries[0].time, 0));
+}
+
 // --- stopping mid-flight ----------------------------------------------------
 {
   const { capture, entries } = makeCapture();

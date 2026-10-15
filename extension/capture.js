@@ -380,8 +380,10 @@ export class Capture {
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
         startedDateTime: new Date().toISOString(),
+        /** The handshake's monotonic time, which the duration is measured from. */
         startTs: null,
-        wallTime: null,
+        /** A monotonic time and the wall-clock time it was, to convert frame times. */
+        clock: null,
         messages: [],
       });
       return;
@@ -394,9 +396,18 @@ export class Capture {
       // event with both a monotonic and a wall-clock time, so it anchors the
       // socket: its start, its duration and the wall time of every frame.
       socket.startTs = params.timestamp;
-      socket.wallTime = params.wallTime;
+      socket.clock = { ts: params.timestamp, wall: params.wallTime };
       socket.startedDateTime = new Date(params.wallTime * 1000).toISOString();
       return;
+    }
+    if (!socket.clock && params.timestamp != null) {
+      // A socket that fails before its handshake (a refused connection, a
+      // name that does not resolve) still reports a frame error and its
+      // close, on the monotonic clock alone. Left unconverted, their times
+      // would be seconds since boot among every other socket's seconds since
+      // the epoch, so the first of them is paired with the wall clock as it
+      // is handled, which is late only by the time Chrome took to deliver it.
+      socket.clock = { ts: params.timestamp, wall: Date.now() / 1000 };
     }
     if (method === 'Network.webSocketClosed') {
       this.sockets.delete(key);
@@ -419,11 +430,12 @@ export class Capture {
   emitWebSocket(socket, endTs) {
     // A socket that never reached its handshake (blocked, or failed to
     // connect) has nothing to measure from, so it gets 0 rather than NaN.
-    const anchored = socket.startTs != null && socket.wallTime != null;
-    const time = endTs != null && anchored ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
+    const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
     // Frames were stamped on the monotonic clock. Move them to seconds since
-    // the epoch, as DevTools does in its own HAR exports.
-    if (anchored) for (const m of socket.messages) m.time = socket.wallTime + (m.time - socket.startTs);
+    // the epoch, as DevTools does in its own HAR exports. Every socket with a
+    // frame has a clock, since the first frame sets one if nothing did.
+    const { clock } = socket;
+    if (clock) for (const m of socket.messages) m.time = clock.wall + (m.time - clock.ts);
     this.stats.entries += 1;
     this.onEntry({
       pageref: socket.pageref || undefined,
