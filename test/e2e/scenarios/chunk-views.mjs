@@ -83,25 +83,33 @@ await h.scenario('chunk-views', async (t) => {
     const har = await read(server, capture(''));
     const seqs = (listed.body?.chunks ?? []).map((c) => c.seq);
     t.check(
-      'view=chunks lists chunks 1 to N, N being the chunks finish reported, each with its size',
+      'view=chunks lists chunks 1 to N, N being the chunks finish reported, each with its sizes',
       listed.status === 200 &&
         seqs.length >= BATCHES.length &&
         seqs.every((seq, i) => seq === i + 1) &&
         seqs.length === har.body?.log?._capture?.chunks &&
-        listed.body.chunks.every((c) => c.bytes > 0 && c.events === 0),
+        listed.body.chunks.every((c) => c.bytes > 0 && Number.isInteger(c.pages) && c.pages >= 0 && c.events === 0),
       `${listed.status}: ${JSON.stringify(listed.body?.chunks)}; finish reported ${har.body?.log?._capture?.chunks}`,
     );
 
     const entries = [];
     const pages = [];
     const refused = [];
-    for (const seq of seqs) {
+    const pagesSizes = [];
+    for (const [i, seq] of seqs.entries()) {
       const chunk = await read(server, capture(`&view=chunk&seq=${seq}`));
       if (chunk.status !== 200 || chunk.body?.seq !== seq) refused.push(`${seq}: ${chunk.status}`);
       entries.push(...(chunk.body?.entries ?? []));
       pages.push(...(chunk.body?.pages ?? []));
+      const listedPages = listed.body.chunks[i].pages;
+      if ((listedPages > 0) !== (chunk.body?.pages?.length > 0)) pagesSizes.push(`seq ${seq}: pages ${listedPages}, ${chunk.body?.pages?.length} records`);
     }
     t.check('view=chunk returns each listed chunk', refused.length === 0, refused.join(', ') || `${seqs.length} chunks`);
+    t.check(
+      'a chunk is listed with a pages size exactly when it has pages',
+      pagesSizes.length === 0,
+      pagesSizes.join('; ') || `${listed.body.chunks.filter((c) => c.pages > 0).length} of ${seqs.length} with pages`,
+    );
     t.check(
       'the chunks hold every request the extension uploaded, once',
       entries.length === stopped.uploaded && new Set(entries.map((e) => `${e.request.url} ${e.startedDateTime}`)).size === entries.length,

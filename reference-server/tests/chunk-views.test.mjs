@@ -1,6 +1,6 @@
-// The chunk views: view=chunks lists a capture's chunks with their stored
-// sizes, from one listing, and view=chunk returns one chunk's entries and
-// pages as stored, by its seq. A reader such as the CLI's report cache uses
+// The chunk views: view=chunks lists a capture's chunks with the stored sizes
+// of their entries and pages, from one listing, and view=chunk returns one
+// chunk's entries and pages as stored, by its seq. A reader such as the CLI's report cache uses
 // them to fetch only the chunks it has not seen, instead of the whole HAR.
 //
 //   node reference-server/tests/chunk-views.test.mjs
@@ -16,8 +16,9 @@
 //
 // The conformance suite checks what every server must do (cli/verify.mjs,
 // "chunk views"). This test adds what these two servers do besides: the
-// stored size of each chunk, chunks without pages and without entries, text
-// the stored form must keep as it is, and the seqs they refuse.
+// stored sizes of each chunk's entries and pages, chunks without pages and
+// without entries, text the stored form must keep as it is, and the seqs they
+// refuse.
 
 import assert from 'node:assert/strict';
 import { stat } from 'node:fs/promises';
@@ -134,11 +135,19 @@ try {
     assert.deepEqual(list.body.chunks.map((c) => c.events), SEQS.map(() => 0));
     assert.ok(list.body.chunks.every((c) => Number.isInteger(c.bytes) && c.bytes > 0), JSON.stringify(list.body.chunks));
   });
+  check('a seq has a pages size when it was sent pages, and 0 when it was not', () =>
+    assert.deepEqual(
+      list.body.chunks.map((c) => Number.isInteger(c.pages) && (c.pages > 0) === (bySeq.get(c.seq).pages.length > 0)),
+      SEQS.map(() => true),
+      JSON.stringify(list.body.chunks),
+    ));
+  /** The size of a stored file, 0 when there is none. */
+  const sizeOf = async (what, seq) =>
+    (await stat(join(dir, 'captures', PROJECT, ID, what, `${String(seq).padStart(6, '0')}.json`)).catch(() => ({ size: 0 }))).size;
   if (dir) {
-    const sizes = await Promise.all(
-      SEQS.map(async (seq) => (await stat(join(dir, 'captures', PROJECT, ID, 'chunks', `${String(seq).padStart(6, '0')}.json`))).size),
-    );
-    check('each listed size is the stored chunk file\'s', () => assert.deepEqual(list.body.chunks.map((c) => c.bytes), sizes));
+    const sizes = await Promise.all(SEQS.map(async (seq) => [await sizeOf('chunks', seq), await sizeOf('pages', seq)]));
+    check('each listed size is the stored chunk file\'s, and its pages file\'s', () =>
+      assert.deepEqual(list.body.chunks.map((c) => [c.bytes, c.pages]), sizes));
   }
   check('view=chunks is JSON, with the protocol header, not cached', () => {
     assert.equal(list.headers.get('x-netcapture-protocol'), '1');
@@ -185,6 +194,22 @@ try {
   check('the chunks, in seq order, are the index and the download', () => {
     assert.deepEqual(index.body.entries.map((row) => row.url), concatenated.map((e) => e.request.url));
     assert.deepEqual(har.body.log.entries, concatenated);
+  });
+
+  // Seq 2 again, with the same entries and a page, as a chunk is resent when
+  // its acknowledgement was lost: only its pages change, and its row shows it.
+  const resentPage = page('page_3', 700);
+  await ingest({ op: 'chunk', captureId: ID, project: PROJECT, seq: 2, entries: bySeq.get(2).entries, pages: [resentPage] });
+  const relisted = await read(capturePath(ID, PROJECT, '&view=chunks'));
+  const resent = await read(capturePath(ID, PROJECT, '&view=chunk&seq=2'));
+  const [before, after] = [list, relisted].map((l) => l.body.chunks.find((c) => c.seq === 2));
+  const storedPages = dir ? await sizeOf('pages', 2) : null;
+  check('a seq resent with the same entries and new pages keeps its bytes and lists its pages', () => {
+    assert.equal(after.bytes, before.bytes);
+    assert.equal(before.pages, 0);
+    assert.ok(after.pages > 0, JSON.stringify(after));
+    if (dir) assert.equal(after.pages, storedPages);
+    assert.deepEqual(resent.body.pages, [resentPage]);
   });
 
   // --- what is refused -------------------------------------------------------

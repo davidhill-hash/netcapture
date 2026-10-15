@@ -143,13 +143,15 @@ export async function GET(
     }
 
     // The chunk views read the stored form: view=chunks lists the chunks with
-    // their sizes, from one listing, and view=chunk splices one chunk's
-    // entries and pages into its response as stored, without parsing them. A
-    // reader fetches only the chunks it has not seen.
+    // the sizes of their entries and pages, from one listing, and view=chunk
+    // splices one chunk's entries and pages into its response as stored,
+    // without parsing them. A reader fetches only the chunks it has not seen,
+    // or whose sizes have changed since it read them.
     if (view === 'chunks') {
-      const chunks = (await store.listChunks(project, id)).map(({ seq, bytes }) => ({
+      const chunks = (await store.listChunks(project, id)).map(({ seq, bytes, pages }) => ({
         seq,
         bytes,
+        pages,
         // The size of the seq's events file, which a server without the
         // events feature never has.
         events: 0,

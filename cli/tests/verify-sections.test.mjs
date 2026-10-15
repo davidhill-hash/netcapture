@@ -207,6 +207,32 @@ try {
     }
   }
 
+  // --- a server whose chunk listing sizes the entries alone ---------------------
+  {
+    // A resent chunk with the same entries and new pages then lists as it was.
+    const p = await proxy(reference.base, {
+      answer: async (method, url) => {
+        if (method !== 'GET' || url.searchParams.get('view') !== 'chunks') return null;
+        const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { headers: { 'x-netcapture-secret': SECRET } });
+        const body = await res.json();
+        return [res.status, { ...body, chunks: body.chunks?.map(({ pages, ...row }) => row) }];
+      },
+    });
+    try {
+      const result = await run(p.base);
+      const chunkViews = sectionOf(result.lines, 'chunk views') ?? [];
+      check('chunk listing without pages sizes: the pages checks fail, and nothing else', () =>
+        assert.deepEqual(failing(result.lines).map((line) => line.replace(/:.*$/, '')), [
+          "  FAIL chunks gives the size of each seq's pages, 0 for one without pages",
+          '  FAIL a seq resent with the same entries and new pages changes its row',
+        ]));
+      check('chunk listing without pages sizes: under "chunk views"', () =>
+        assert.deepEqual(failing(result.lines), failing(chunkViews)));
+    } finally {
+      await p.close();
+    }
+  }
+
   // --- fields a server does not recognise --------------------------------------
   //
   // Version 1 has always required servers to ignore them; it is how the

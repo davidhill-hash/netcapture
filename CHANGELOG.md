@@ -44,9 +44,10 @@ project uses [Semantic Versioning](https://semver.org/).
   Clients, the extension's upload client included, send a policy only to
   such a server.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
-  their stored sizes, from one listing, and `view=chunk&seq=<n>` returns one
-  chunk's entries and pages as stored. A reader can fetch only the chunks it
-  has not read, instead of the whole HAR. Both are listed in the handshake's
+  the stored sizes of their entries and pages, from one listing, and
+  `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A
+  reader can fetch only the chunks it has not read, or whose sizes have
+  changed, instead of the whole HAR. Both are listed in the handshake's
   `views`, and the conformance suite checks them under `chunk views` when a
   server lists them.
 - The conformance suite checks that a server accepts a `start` and a `chunk`

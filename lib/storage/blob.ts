@@ -16,17 +16,17 @@ import { del, get, list, put } from '@vercel/blob';
 
 import {
   captureKey,
+  chunkRows,
   dedupePages,
   isStorageKey,
   pad,
   pageOf,
   projectKey,
   ROOT,
-  seqOf,
   storedArray,
   summariseProjects,
 } from './shared';
-import type { CaptureMeta, CaptureStore, ChunkInfo, HarEntry, ProjectSummary } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -172,12 +172,7 @@ export const blobStore: CaptureStore = {
   },
 
   async listChunks(project, id) {
-    const chunks: ChunkInfo[] = [];
-    for (const blob of await listUnder(`${dir(project, id)}/chunks/`)) {
-      const seq = seqOf(blob.pathname);
-      if (seq !== null) chunks.push({ seq, bytes: blob.size });
-    }
-    return chunks.sort((a, b) => a.seq - b.seq);
+    return chunkRows(await listUnder(`${dir(project, id)}/`));
   },
 
   async readStoredChunk(project, id, seq) {

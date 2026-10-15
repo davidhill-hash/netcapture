@@ -13,17 +13,17 @@ import { dirname, join, resolve, sep } from 'node:path';
 
 import {
   captureKey,
+  chunkRows,
   dedupePages,
   isStorageKey,
   pad,
   pageOf,
   projectKey,
   ROOT,
-  seqOf,
   storedArray,
   summariseProjects,
 } from './shared';
-import type { CaptureMeta, CaptureStore, ChunkInfo, HarEntry, ProjectSummary } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
 
 export function createFsStore(rootDir: string): CaptureStore {
   const base = resolve(rootDir);
@@ -210,12 +210,7 @@ export function createFsStore(rootDir: string): CaptureStore {
     },
 
     async listChunks(project, id) {
-      const chunks: ChunkInfo[] = [];
-      for (const file of await listUnder(pathOf(captureKey(project, id, 'chunks')))) {
-        const seq = seqOf(file.pathname);
-        if (seq !== null) chunks.push({ seq, bytes: file.size });
-      }
-      return chunks.sort((a, b) => a.seq - b.seq);
+      return chunkRows(await listUnder(dir(project, id)));
     },
 
     async readStoredChunk(project, id, seq) {

@@ -45,8 +45,10 @@ export interface HarEntry {
 /** One stored chunk as view=chunks lists it. */
 export interface ChunkInfo {
   seq: number;
-  /** The size of the stored chunk object, in bytes. */
+  /** The size of the stored chunk object, its entries, in bytes. */
   bytes: number;
+  /** The size of the seq's stored pages object, in bytes; 0 when it has none. */
+  pages: number;
 }
 
 /**
@@ -123,8 +125,9 @@ export interface CaptureStore {
   readChunkText(key: string): Promise<string | null>;
 
   /**
-   * A capture's chunks in seq order, with their stored sizes, from one
-   * listing: nothing is read. Empty for a capture with no chunks.
+   * A capture's chunks in seq order, with the stored sizes of their entries
+   * and pages, from one listing of the capture: nothing is read. Empty for a
+   * capture with no chunks.
    */
   listChunks(project: string, id: string): Promise<ChunkInfo[]>;
   /**

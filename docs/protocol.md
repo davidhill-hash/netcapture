@@ -451,7 +451,7 @@ All forms accept `project` (default `default`). An unknown capture is `404`.
 | `view=index` | `{ "capture": {metadata}, "count": n, "entries": [row, ...] }` |
 | `view=entry&n={n}` | `{ "capture": "{id}", "n": n, "entry": {HAR entry} }` |
 | `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }` |
-| `view=chunks` | `{ "capture": "{id}", "chunks": [{ "seq", "bytes", "events" }, ...] }` (optional) |
+| `view=chunks` | `{ "capture": "{id}", "chunks": [{ "seq", "bytes", "pages", "events" }, ...] }` (optional) |
 | `view=chunk&seq={seq}` | `{ "capture": "{id}", "seq": seq, "entries": [...], "pages": [...] }` (optional) |
 
 `capture` is the metadata object in `view=index` and the id string in the other
@@ -536,8 +536,8 @@ than the whole HAR.
 {
   "capture": "20260909-164200-checkout",
   "chunks": [
-    { "seq": 1, "bytes": 48213, "events": 0 },
-    { "seq": 2, "bytes": 51022, "events": 0 }
+    { "seq": 1, "bytes": 48213, "pages": 1204, "events": 0 },
+    { "seq": 2, "bytes": 51022, "pages": 0, "events": 0 }
   ]
 }
 ```
@@ -545,11 +545,24 @@ than the whole HAR.
 | Field | Description |
 |---|---|
 | `seq` | The chunk's `seq`, as uploaded |
-| `bytes` | The size of the stored chunk. It changes when the chunk is replaced, so a reader can use `(seq, bytes)` to tell whether a chunk it read before has changed. |
+| `bytes` | The size of the chunk's entries, as stored |
+| `pages` | The size of the pages stored with that `seq`, or `0` when it has none |
 | `events` | Reserved for page activity in a later version of this document. `0`. |
 
+`bytes` and `pages` are the sizes of what `view=chunk` returns for that `seq`,
+in whatever form the server stores it. A reader that keeps the chunks it has
+read compares them, and `events`, with the row it read a chunk at, and reads
+the chunk again when they differ: a `seq` uploaded again with the same
+entries and more pages, as when a client resends a chunk whose
+acknowledgement was lost, changes `pages` alone. They are sizes, not
+versions, so an upload that replaced a `seq`'s entries or pages with
+different ones of exactly the same size would leave its row as it was. The
+extension never sends one: when it sends a `seq` again, its entries and pages
+are the ones it sent before, or differ in number, or are cut down to fit.
+
 A capture with no chunks lists none. Producing the list must not require
-reading the chunks: one listing of the stored chunks is enough.
+reading the chunks or their pages: one listing of what is stored for the
+capture is enough.
 
 `view=chunk&seq={seq}` returns one chunk:
 

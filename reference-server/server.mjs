@@ -469,17 +469,26 @@ async function captureRoute(req, res, url, rawId) {
   }
 
   // The chunk views read the stored form: view=chunks lists the chunk files
-  // with their sizes, from one listing, and view=chunk splices one chunk's
-  // entries and pages files into its response as they are, without parsing
-  // them. A reader fetches only the chunks it has not seen.
+  // with their sizes and the sizes of their pages files, from one listing of
+  // the capture, and view=chunk splices one chunk's entries and pages files
+  // into its response as they are, without parsing them. A reader fetches
+  // only the chunks it has not seen, or whose sizes have changed since. Both
+  // sizes are listed because view=chunk returns both: a seq re-sent with the
+  // same entries and more pages changes only its pages file.
   if (view === 'chunks') {
     const chunks = [];
-    for (const file of await walk(join(capture, 'chunks'))) {
-      const seq = seqOf(file.path);
+    const pages = new Map();
+    for (const file of await walk(capture)) {
+      // captures/<project>/<id>/<chunks|pages>/<seq>.json
+      const [, , , kind, name, ...deeper] = file.rel.split('/');
+      const seq = name && !deeper.length ? seqOf(name) : null;
+      if (seq === null) continue;
       // events: the size of the seq's events file, which a server without the
       // events feature never has.
-      if (seq !== null) chunks.push({ seq, bytes: file.size, events: 0 });
+      if (kind === 'chunks') chunks.push({ seq, bytes: file.size, pages: 0, events: 0 });
+      else if (kind === 'pages') pages.set(seq, file.size);
     }
+    for (const chunk of chunks) chunk.pages = pages.get(chunk.seq) ?? 0;
     chunks.sort((a, b) => a.seq - b.seq);
     return json(res, 200, { capture: id, chunks });
   }

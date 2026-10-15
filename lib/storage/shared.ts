@@ -2,7 +2,7 @@
 // paging, HAR assembly and ordered concurrent reads.
 
 import { PROTOCOL_VERSION } from '../protocol';
-import type { CaptureMeta } from './types';
+import type { CaptureMeta, ChunkInfo } from './types';
 
 export const ROOT = 'captures';
 export const DEFAULT_PROJECT = 'default';
@@ -103,6 +103,27 @@ export function pageOf(metaPaths: string[], limit: number, before?: string | nul
   const idOf = (path: string) => path.split('/')[2] ?? '';
   const sorted = [...metaPaths].sort((a, b) => newestFirst(idOf(a), idOf(b)));
   return (before ? sorted.filter((p) => idOf(p) < before) : sorted).slice(0, limit);
+}
+
+/**
+ * The rows of view=chunks, from one listing of a capture's objects (keys as
+ * captureKey() builds them, with their sizes): each seq that has a chunk, in
+ * seq order, with the size of its chunk and of its pages, 0 when it has none.
+ * Both sizes are listed because view=chunk returns both: a seq re-sent with
+ * the same entries and more pages changes only its pages object.
+ */
+export function chunkRows(objects: { pathname: string; size: number }[]): ChunkInfo[] {
+  const chunks: ChunkInfo[] = [];
+  const pages = new Map<number, number>();
+  for (const { pathname, size } of objects) {
+    // captures/<project>/<id>/<chunks|pages>/<seq>.json
+    const parts = pathname.split('/');
+    const seq = parts.length === 5 ? seqOf(pathname) : null;
+    if (seq === null) continue;
+    if (parts[3] === 'chunks') chunks.push({ seq, bytes: size, pages: 0 });
+    else if (parts[3] === 'pages') pages.set(seq, size);
+  }
+  return chunks.map((chunk) => ({ ...chunk, pages: pages.get(chunk.seq) ?? 0 })).sort((a, b) => a.seq - b.seq);
 }
 
 export function harHeader(meta: CaptureMeta | null, pages: unknown[]) {

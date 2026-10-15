@@ -122,9 +122,12 @@ In many languages a missing value converts to `0`.
 **Keep bodies out of the index.** Index rows contain only the summary fields.
 
 **Answer the chunk views from storage as it is.** `view=chunks` needs only a
-listing of the chunks and their sizes; `view=chunk` returns the stored text of
-one chunk and its pages without parsing it. In a relational database, `bytes`
-is the length of the stored `entries` text. Advertise `chunks` and `chunk` in
+listing of the chunks and their pages, with their sizes; `view=chunk` returns
+the stored text of one chunk and its pages without parsing it. In a relational
+database, `bytes` and `pages` are the lengths of the stored `entries` and
+`pages` text, `pages` 0 when there are none. Both are listed because a reader
+rereads a chunk when either changes: a resent chunk can change its pages
+alone. Advertise `chunks` and `chunk` in
 `views` only once both work: a client that finds them there uses them instead
 of the HAR download.
 

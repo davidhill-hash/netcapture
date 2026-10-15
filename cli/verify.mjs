@@ -549,10 +549,12 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
 
   // --- chunk views (optional) -----------------------------------------------
   //
-  // view=chunks lists a capture's chunks with their stored sizes, and
-  // view=chunk returns one chunk as stored. A reader uses them to fetch only
-  // the chunks it has not seen. The main capture holds seq 1 (two entries),
-  // seq 2 (one, sent twice) and seq 3 (none, sent uncompressed).
+  // view=chunks lists a capture's chunks with the stored sizes of their
+  // entries and pages, and view=chunk returns one chunk as stored. A reader
+  // uses them to fetch only the chunks it has not seen, or whose sizes have
+  // changed. The main capture holds seq 1 (two entries, one page), seq 2
+  // (one entry, sent twice, the second time without pages) and seq 3 (none,
+  // sent uncompressed).
   await guarded(async () => {
     if (!runs('chunk views', views().includes('chunks'), 'chunks', { views: ['chunks', 'chunk'] })) return;
     if (views().includes('chunks')) ok('views includes chunk with chunks', views().includes('chunk'), JSON.stringify(caps?.views));
@@ -570,6 +572,12 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
         seqs.includes(2) &&
         rows.every((c) => Number.isInteger(c.bytes) && c.bytes > 0),
       JSON.stringify(listed).slice(0, 200),
+    );
+    const rowOf = (list, seq) => (Array.isArray(list?.chunks) ? list.chunks : []).find((c) => c.seq === seq);
+    ok(
+      "chunks gives the size of each seq's pages, 0 for one without pages",
+      rows.every((c) => Number.isInteger(c.pages) && c.pages >= 0) && rowOf(listed, 1)?.pages > 0 && rowOf(listed, 3)?.pages === 0,
+      JSON.stringify(rows).slice(0, 200),
     );
 
     const [oneRes, one] = await api(`${CAP}&view=chunk&seq=1`);
@@ -591,6 +599,23 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       'concatenated chunks equal view=index in count and order',
       all.length === index.count && all.every((e, i) => e.request?.url === index.entries[i]?.url && e.startedDateTime === index.entries[i]?.at),
       `${all.length} entries in chunks, ${index.count} in the index`,
+    );
+
+    // A client resends a chunk whose acknowledgement was lost, with the same
+    // entries and the pages recorded since: only the seq's pages change, and
+    // its row has to show it, or a reader keeps the pages it read before.
+    const before = rowOf(listed, 1);
+    await post({ op: 'chunk', captureId: ID, project: PROJECT, seq: 1, entries: SEQ1, pages: [page(900), { ...page(1500), id: 'page_2' }] });
+    const [, relisted] = await api(`${CAP}&view=chunks`);
+    const after = rowOf(relisted, 1);
+    const [, resent] = await api(`${CAP}&view=chunk&seq=1`);
+    ok(
+      'a seq resent with the same entries and new pages changes its row',
+      Boolean(before && after) &&
+        ['bytes', 'pages', 'events'].some((field) => after[field] !== before[field]) &&
+        sameJson(resent?.entries, SEQ1) &&
+        resent?.pages?.length === 2,
+      JSON.stringify({ before, after, pages: resent?.pages?.length }),
     );
 
     const [missing] = await api(`${CAP}&view=chunk&seq=99`);
