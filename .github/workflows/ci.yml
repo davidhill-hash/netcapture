@@ -39,6 +39,76 @@ jobs:
           node reference-server/tests/too-large.test.mjs http://127.0.0.1:3000
           node reference-server/tests/dot-names.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
 
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The v1.0.0 tag, for the upgrade and compatibility scenarios.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # So that compat-old-extension records to the application too.
+      - run: npm run build
+      - id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: stable
+          install-dependencies: true
+      - name: Let Chrome's sandbox start
+        # Ubuntu 23.10 and later restrict unprivileged user namespaces through
+        # AppArmor, and Chrome for Testing has no AppArmor profile, so its
+        # sandbox would not start. Lifting the restriction keeps the sandbox
+        # on, rather than running Chrome with --no-sandbox. Headless Chrome
+        # needs no display, and the harness launches it with
+        # --disable-dev-shm-usage, so /dev/shm's size does not matter.
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Browser tests
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          E2E_OUT: ${{ runner.temp }}/browser-tests
+        run: npm run test:browser
+      - name: Logs of the browser tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-tests
+          path: ${{ runner.temp }}/browser-tests
+          retention-days: 14
+
+  compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The v1.0.0 tag, whose conformance suite and CLI are run.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Release 1.0.0's conformance suite and CLI against this checkout's servers
+        env:
+          E2E_OUT: ${{ runner.temp }}/compat-tests
+        run: npm run test:compat
+      - name: Logs of the compatibility tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-tests
+          path: ${{ runner.temp }}/compat-tests
+          retention-days: 14
+
   docker:
     runs-on: ubuntu-latest
     env:
