@@ -832,6 +832,7 @@ const entry = (path) => ({
   for (const n of [1, 2, 3]) await record(entry(`two-phase-${n}`));
   // The server takes its time over the chunk Stop leaves.
   server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === capture.captureId;
+  const handshakes = server.handshakes;
   const stopped = await within(send({ type: 'stop' }), 2_000);
   const heldAtAnswer = held.size;
   await until(() => server.unanswered.size > 0, 'the chunk at the server');
@@ -856,6 +857,7 @@ const entry = (path) => ({
   });
   check('then sends what was left, and finish once it is all there', () => {
     assert.deepEqual(ops, ['start', 'chunk', 'finish']);
+    assert.equal(server.handshakes, handshakes, 'the handshake Start made was made again');
     assert.equal(after.draining, false);
     assert.equal(after.pending, 0);
     assert.equal(after.uploaded, 3);

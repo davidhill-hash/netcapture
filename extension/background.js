@@ -685,7 +685,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
   if (uploader.enabled) {
     // Ask what this server accepts before the first chunk goes out, so a
     // self-hosted server is not held to the conservative default limit.
-    ctx.handshaken = Boolean(await unlessStopped(stopSignal, () => uploader.handshake()));
+    await unlessStopped(stopSignal, async () => {
+      ctx.handshaken = Boolean(await uploader.handshake());
+    });
     ctx.maxBatchBytes = Math.min(config.flushBytes, uploader.maxChunkBytes);
     if (uploader.protocolMismatch) await writeState({ lastError: uploader.protocolMismatch });
     if (uploader.browseUrl) await writeState({ browseUrl: uploader.browseUrl });

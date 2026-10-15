@@ -197,7 +197,11 @@ async function iteration(t, { n, trigger, ref, site }) {
       !st.recording && st.pending === 0 && st.lastError == null && st.uploaded === st.entries,
       JSON.stringify({ entries: st.entries, uploaded: st.uploaded, pending: st.pending, lastError: st.lastError }),
     );
-    const popup = await ext.waitForPopup((p) => !p.recording, { what: 'the popup idle' });
+    // Stop answers before its upload is done, and the popup repaints once a
+    // second, so it may first show the requests still waiting.
+    const popup = await ext.waitForPopup((p) => !p.recording && p.pending === 0, { what: 'the popup idle, nothing waiting' }).catch(
+      () => ext.readPopup(),
+    );
     t.check(
       'the popup after Stop: not recording, no error, nothing waiting',
       popup.error == null && popup.pending === 0 && popup.toggle === 'Start recording',

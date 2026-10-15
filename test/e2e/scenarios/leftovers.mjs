@@ -107,7 +107,9 @@ await h.scenario('leftovers', async (t) => {
   );
 
   const stop1 = await ext.stopCapture();
-  const popupStop1 = await ext.waitForPopup((p) => p.title === 'Not recording' && p.pending > 0, { what: 'the popup after Stop' });
+  // The popup repaints once a second, and Stop answers before its upload
+  // fails, so what it shows is waited for.
+  const popupStop1 = await ext.waitForPopup((p) => p.title === 'Not recording' && p.pending > 0 && p.error, { what: 'the popup after Stop' });
   const queue1 = await ext.queueCounts();
   const queued1 = await ext.queuedEntries();
   const waiting1 = stop1.state.pending;
@@ -223,7 +225,7 @@ await h.scenario('leftovers', async (t) => {
   await load(tokD);
   await ext.waitForEntries(6);
   const stop2 = await ext.stopCapture();
-  const popupStop2 = await ext.waitForPopup((p) => p.title === 'Not recording' && p.pending > 0, { what: 'the popup after Stop' });
+  const popupStop2 = await ext.waitForPopup((p) => p.title === 'Not recording' && p.pending > 0 && p.error, { what: 'the popup after Stop' });
   const waiting2 = stop2.state.pending;
   const queued2 = await ext.queuedEntries();
   t.check(
