@@ -16,7 +16,9 @@ protocol and uploads it to a netcapture server.
 ## Install
 
 The extension is loaded unpacked; it is not distributed through the Chrome Web
-Store.
+Store. It needs Chrome 125 or later, or another Chromium-based browser of that
+version: it records frames and workers through the debugger's flat sessions,
+which Chrome 125 introduced. An older version refuses to load it.
 
 **From a server (recommended).** Open the server's front page and click
 **Download the extension**. The archive is preconfigured with that server's
@@ -276,7 +278,7 @@ Whatever the settings say:
   is navigated to, as an ordinary navigation (seen in Chrome 155). Recording
   therefore changes how such a page loads: a capture shows its requests at
   that navigation rather than ahead of it.
-- Only Chromium-based browsers are supported.
+- Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
 

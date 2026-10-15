@@ -63,6 +63,10 @@ project uses [Semantic Versioning](https://semver.org/).
   and 1.0.1 left queued is kept, and assigned to its capture, when the
   extension is updated. Going back to 1.0.1 afterwards is not supported: it
   cannot open the new version.
+- The extension declares that it needs Chrome 125 or later
+  (`minimum_chrome_version`), which it already needed: it records
+  out-of-process frames and workers through the debugger's flat sessions, new
+  in Chrome 125. An older Chrome now refuses to load it.
 
 ### Fixed
 
