@@ -268,6 +268,9 @@ Whatever the settings say:
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
 - Request POST data larger than 1,000,000 bytes is not kept.
+- The request body of a form submission is recorded without the contents of
+  the files it uploads: Chrome reports the body with each file's part empty.
+  A file a page uploads with `fetch()` is recorded.
 - Chrome reports no close for a WebSocket still open when its page navigates
   away or reloads, so the socket is filed at **Stop recording**, with a
   duration that runs until then.
