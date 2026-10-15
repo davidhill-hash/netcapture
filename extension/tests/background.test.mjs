@@ -757,6 +757,54 @@ const legacyLeftovers = async (label) => {
   });
 }
 
+{
+  await send({ type: 'start', label: 'chrome-page', project: 'acme-shop' });
+  // A recorded tab navigates to chrome://version. Chrome detaches the
+  // recorder while the tab still reports its old URL, with the new one
+  // pending, and refuses any attach there.
+  const calls = attached.length;
+  Object.assign(tabs[1], { pendingUrl: 'chrome://version/' });
+  forbidden.add(9);
+  held.delete(9);
+  listeners.debuggerDetach({ tabId: 9 }, 'target_closed');
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const onChromePage = await send({ type: 'status' });
+  const tried = attached.slice(calls).includes(9);
+  // And comes back.
+  delete tabs[1].pendingUrl;
+  forbidden.delete(9);
+  listeners.tabUpdated(9, { status: 'loading' }, structuredClone(tabs[1]));
+  await until(() => held.has(9), 'the attach on the way back');
+  const stopped = await send({ type: 'stop' });
+
+  check('a recorded tab navigating to a chrome:// page is not tried there, or reported', () => {
+    assert.equal(tried, false);
+    assert.deepEqual(onChromePage.attachErrors, []);
+  });
+  check('and is recorded again when it comes back', () => assert.deepEqual(stopped.attachErrors, []));
+}
+
+{
+  await send({ type: 'start', label: 'refused-then-attached', project: 'acme-shop' });
+  // Refused once, on a page Chrome would not let it debug, then attached on
+  // the next page.
+  forbidden.add(13);
+  tabs.push({ id: 13, url: 'https://example.com/locked' });
+  listeners.tabCreated({ id: 13, pendingUrl: 'https://example.com/locked' });
+  await until(() => attached.includes(13), 'the refused attach');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const refused = await send({ type: 'status' });
+  forbidden.delete(13);
+  listeners.tabUpdated(13, { status: 'loading' }, { id: 13, url: 'https://example.com/open' });
+  await until(() => held.has(13), 'the attach on the next page');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stopped = await send({ type: 'stop' });
+  tabs.pop();
+
+  check('a refused tab is listed', () => assert.deepEqual(refused.attachErrors.map((e) => e.tabId), [13]));
+  check('until it is attached on a later page', () => assert.deepEqual(stopped.attachErrors, []));
+}
+
 // --- one tab attached by two tab events at once -----------------------------
 {
   // A tab opened from a link: Chrome reports it created, then loading, before

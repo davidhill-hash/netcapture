@@ -87,6 +87,10 @@ project uses [Semantic Versioning](https://semver.org/).
   command on, losing response bodies without notice and staying attached
   after Stop. The tab is now listed with Chrome's reason, and Stop reports a
   tab it could not detach.
+- A recorded tab that visits a `chrome://` page is no longer reported as
+  "could not be attached" with Chrome's "Cannot access a chrome:// URL", and
+  a tab refused on one page drops off that list once it is recorded on a later
+  one.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - The extension tests fail when an asynchronous check fails, and `npm test`

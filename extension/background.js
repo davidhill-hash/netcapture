@@ -232,6 +232,12 @@ async function attachTab(tabId, url) {
     await enableDomains({ tabId });
     if (await stopped()) return;
     ctx.attached.add(tabId);
+    // Refused on an earlier page, recorded now: the reason no longer applies.
+    const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
+    if (listed !== -1) {
+      ctx.attachErrors.splice(listed, 1);
+      await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
+    }
   } catch (err) {
     // Stop's detach fails a command still waiting for an answer ("Detached
     // while handling command."). That is Stop at work, not a tab Chrome
@@ -326,8 +332,10 @@ chrome.debugger.onDetach.addListener((source, reason) => {
     tabId,
     setTimeout(async () => {
       ctx.reattach.delete(tabId);
+      // The page it is going to: at a detach caused by a navigation to a
+      // chrome:// page, the tab can still report the page it left as its url.
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (tab) await attachTab(tab.id, tab.url);
+      if (tab) await attachTab(tab.id, tab.pendingUrl || tab.url);
     }, REATTACH_DELAY_MS),
   );
 });
