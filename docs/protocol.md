@@ -473,7 +473,10 @@ in the server's memory.
 
 A server that fails after it has sent the status line must break off the
 response, for example by closing the connection, rather than end it, so that
-the client sees an error and not a response that only looks complete.
+the client sees an error and not a response that only looks complete. A chunk
+that cannot be read is such a failure. It must not be passed over as if it
+were empty: the response would lack its entries, and every later `n` would
+name another entry.
 
 ### Index rows
 

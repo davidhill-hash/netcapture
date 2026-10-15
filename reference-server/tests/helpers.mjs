@@ -1,5 +1,6 @@
 // Shared by the tests that start a reference server of their own: start one
-// on a free port of 127.0.0.1, in a new temporary directory, and stop it again.
+// on a free port of 127.0.0.1, in a new temporary directory, and stop it again;
+// and make a stored file unreadable, for the tests of what a server does then.
 //
 // The server calls listen(port) with no host, which binds every interface.
 // It is started with the browser tests' preload (test/e2e/lib/listen-preload.mjs),
@@ -8,7 +9,7 @@
 // is guessed.
 
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rename, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,4 +68,27 @@ export async function waitUp(base) {
     if (Date.now() > deadline) throw new Error(`no server answered at ${base}`);
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/**
+ * Makes the file at `path` unreadable, as a disk or permission fault would,
+ * while it stays listed with a size. Resolves to a function that restores it.
+ * Mode 000 does it, except for root, who reads a file whatever its mode: the
+ * file is then put aside under a name listings skip (.tmp), and a link to a
+ * directory, which a read fails on with EISDIR, takes its place.
+ */
+export async function makeUnreadable(path) {
+  const { mode } = await stat(path);
+  await chmod(path, 0o000);
+  if (!(await readFile(path).then(() => true, () => false))) return () => chmod(path, mode & 0o777);
+  await chmod(path, mode & 0o777);
+  const aside = `${path}.${process.pid}.tmp`;
+  const target = await mkdtemp(join(tmpdir(), 'netcapture-unreadable-'));
+  await rename(path, aside);
+  await symlink(target, path);
+  return async () => {
+    await rm(path);
+    await rename(aside, path);
+    await rm(target, { recursive: true, force: true });
+  };
 }

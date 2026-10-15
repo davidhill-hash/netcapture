@@ -152,22 +152,47 @@ export function summariseProjects(
 }
 
 /**
+ * The JSON array a stored object holds, given its text, or [] for `null`, which
+ * a store's read returns when there is no such object. Anything else throws,
+ * text that is not JSON or not an array included: a chunk or pages object is
+ * always written as an array, so a reader that took one it could not read for
+ * an empty one would answer with a capture that only looks complete, every
+ * later entry renumbered.
+ */
+export function storedArray(text: string | null, key: string): unknown[] {
+  if (text === null) return [];
+  const value: unknown = JSON.parse(text);
+  if (!Array.isArray(value)) throw new Error(`${key} does not hold a JSON array`);
+  return value;
+}
+
+/**
  * Reads chunks concurrently while yielding them in order. A long capture is
  * thousands of small objects and each read is a round trip, so reading them one
  * at a time is slow. A fixed window of reads stays in flight, which bounds the
  * memory a streaming caller holds to that window.
+ *
+ * A read that fails is thrown when its turn comes, and ends the generator.
  */
 export async function* readInOrder<T>(
   keys: string[],
   read: (key: string) => Promise<T>,
   concurrency = 6,
 ): AsyncGenerator<T> {
+  const start = (key: string) => {
+    const pending = read(key);
+    // A read can fail while it waits its turn, which may be long when the
+    // client reads slowly. The await below reports it; until then it must
+    // not count as an unhandled rejection, which ends the process.
+    pending.catch(() => {});
+    return pending;
+  };
   const window: Promise<T>[] = [];
   let next = 0;
-  while (next < keys.length && window.length < concurrency) window.push(read(keys[next++]!));
+  while (next < keys.length && window.length < concurrency) window.push(start(keys[next++]!));
   while (window.length) {
     const value = await window.shift()!;
-    if (next < keys.length) window.push(read(keys[next++]!));
+    if (next < keys.length) window.push(start(keys[next++]!));
     yield value;
   }
 }

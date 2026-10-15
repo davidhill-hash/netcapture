@@ -39,6 +39,7 @@ jobs:
           node reference-server/tests/too-large.test.mjs http://127.0.0.1:3000
           node reference-server/tests/dot-names.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/streaming.test.mjs http://127.0.0.1:3000
+          node reference-server/tests/read-failure.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/chunk-views.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/policy.test.mjs http://127.0.0.1:3000
 

@@ -14,7 +14,18 @@ import 'server-only';
 
 import { del, get, list, put } from '@vercel/blob';
 
-import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, seqOf, summariseProjects } from './shared';
+import {
+  captureKey,
+  dedupePages,
+  isStorageKey,
+  pad,
+  pageOf,
+  projectKey,
+  ROOT,
+  seqOf,
+  storedArray,
+  summariseProjects,
+} from './shared';
 import type { CaptureMeta, CaptureStore, ChunkInfo, HarEntry, ProjectSummary } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
@@ -143,7 +154,7 @@ export const blobStore: CaptureStore = {
     const blobs = await listUnder(`${dir(project, id)}/pages/`);
     const all: Record<string, unknown>[] = [];
     for (const blob of blobs) {
-      all.push(...((await readJson<Record<string, unknown>[]>(blob.pathname)) ?? []));
+      all.push(...(storedArray(await readText(blob.pathname), blob.pathname) as Record<string, unknown>[]));
     }
     return dedupePages(all);
   },
@@ -153,18 +164,11 @@ export const blobStore: CaptureStore = {
   },
 
   async readChunk(key) {
-    return (await readJson<HarEntry[]>(key)) ?? [];
+    return storedArray(await readText(key), key) as HarEntry[];
   },
 
   async readChunkText(key) {
-    if (!isStorageKey(key)) return '';
-    try {
-      const result = await get(key, { access: 'private', useCache: false });
-      if (!result || result.statusCode !== 200 || !result.stream) return '';
-      return await new Response(result.stream).text();
-    } catch {
-      return '';
-    }
+    return readText(key);
   },
 
   async listChunks(project, id) {

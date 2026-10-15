@@ -96,7 +96,10 @@ export interface CaptureStore {
   /** Projects are derived from the stored objects; there is no registry. */
   listProjects(): Promise<ProjectSummary[]>;
   readMeta(project: string, id: string): Promise<CaptureMeta | null>;
-  /** The capture's page records, deduplicated across chunks. */
+  /**
+   * The capture's page records, deduplicated across chunks. Throws when a
+   * pages object cannot be read.
+   */
   readPages(project: string, id: string): Promise<unknown[]>;
 
   /**
@@ -105,9 +108,19 @@ export interface CaptureStore {
    * only ever travels back into readChunk or readChunkText.
    */
   chunkKeys(project: string, id: string): Promise<string[]>;
+  /**
+   * A chunk's entries. [] when nothing is stored at the key any more, as when
+   * the capture was deleted while it was being read. Any other failure
+   * throws: the streamed views break off their response on it, where an
+   * empty chunk would end one that only looks complete, with every later
+   * entry renumbered.
+   */
   readChunk(key: string): Promise<HarEntry[]>;
-  /** The raw text of a chunk, for the streaming download that never parses. */
-  readChunkText(key: string): Promise<string>;
+  /**
+   * The raw text of a chunk, for the streaming download that never parses.
+   * Null when nothing is stored at the key; throws as readChunk does.
+   */
+  readChunkText(key: string): Promise<string | null>;
 
   /**
    * A capture's chunks in seq order, with their stored sizes, from one

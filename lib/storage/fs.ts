@@ -11,7 +11,18 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
-import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, seqOf, summariseProjects } from './shared';
+import {
+  captureKey,
+  dedupePages,
+  isStorageKey,
+  pad,
+  pageOf,
+  projectKey,
+  ROOT,
+  seqOf,
+  storedArray,
+  summariseProjects,
+} from './shared';
 import type { CaptureMeta, CaptureStore, ChunkInfo, HarEntry, ProjectSummary } from './types';
 
 export function createFsStore(rootDir: string): CaptureStore {
@@ -179,7 +190,7 @@ export function createFsStore(rootDir: string): CaptureStore {
       const files = await listUnder(pathOf(captureKey(project, id, 'pages')));
       const all: Record<string, unknown>[] = [];
       for (const file of files) {
-        all.push(...((await readJson<Record<string, unknown>[]>(pathOf(file.pathname))) ?? []));
+        all.push(...(storedArray(await readText(pathOf(file.pathname)), file.pathname) as Record<string, unknown>[]));
       }
       return dedupePages(all);
     },
@@ -190,14 +201,12 @@ export function createFsStore(rootDir: string): CaptureStore {
 
     async readChunk(key) {
       const path = keyPath(key);
-      if (!path) return [];
-      return (await readJson<HarEntry[]>(path)) ?? [];
+      return path ? (storedArray(await readText(path), key) as HarEntry[]) : [];
     },
 
     async readChunkText(key) {
       const path = keyPath(key);
-      if (!path) return '';
-      return readFile(path, 'utf8').catch(() => '');
+      return path ? readText(path) : null;
     },
 
     async listChunks(project, id) {

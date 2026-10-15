@@ -368,9 +368,23 @@ function arrayText(text, what) {
   return trimmed;
 }
 
+/**
+ * The JSON array a chunk or pages file holds, or [] when there is no such
+ * file. A file that cannot be read, or holds anything else, throws. A view
+ * that took it for an empty chunk would answer with a capture that only
+ * looks complete, every later entry renumbered.
+ */
+async function readArray(path) {
+  const text = await readText(path);
+  if (text === null) return [];
+  const value = JSON.parse(text);
+  if (!Array.isArray(value)) throw new Error(`${path} does not hold a JSON array`);
+  return value;
+}
+
 /** A capture's chunks in seq order, each an array of entries, one held at a time. */
 async function* chunkEntriesOf(capture) {
-  for (const path of await chunksOf(capture)) yield (await readJson(path)) ?? [];
+  for (const path of await chunksOf(capture)) yield await readArray(path);
 }
 
 /**
@@ -487,7 +501,9 @@ async function captureRoute(req, res, url, rawId) {
   }
 
   if (view === 'entry') {
-    // Number(null) is 0, so a missing n would otherwise mean entry 0.
+    // Number(null) is 0, so a missing n would otherwise mean entry 0. A chunk
+    // that cannot be read is a 500, never skipped, which would answer with
+    // another entry than the n asked for.
     const raw = url.searchParams.get('n');
     const n = Number(raw);
     if (!raw || !Number.isInteger(n) || n < 0) return json(res, 400, { error: 'n required' });
@@ -527,10 +543,12 @@ async function captureRoute(req, res, url, rawId) {
 
   // The HAR itself, spliced chunk by chunk so a capture larger than this
   // process's memory still downloads. Every chunk is already a JSON array, so
-  // the text is spliced without parsing and re-serialising it.
+  // the text is spliced without parsing and re-serialising it. A chunk that
+  // cannot be read, or is not an array, breaks the download off (see
+  // stream()); one deleted since it was listed is left out.
   const pagesFiles = await walk(join(capture, 'pages'));
   const byId = new Map();
-  for (const file of pagesFiles) for (const page of (await readJson(file.path)) ?? []) byId.set(page.id, page);
+  for (const file of pagesFiles) for (const page of await readArray(file.path)) byId.set(page.id, page);
   const pages = [...byId.values()].map(({ _tabId, _startTs, ...page }) => page);
 
   const head = JSON.stringify({
@@ -548,9 +566,9 @@ async function captureRoute(req, res, url, rawId) {
       yield `{"log":${head.slice(0, -1)},"entries":[`;
       let first = true;
       for (const path of paths) {
-        const text = (await readFile(path, 'utf8').catch(() => '')).trim();
-        if (!text.startsWith('[')) continue;
-        const inner = text.slice(1, -1).trim();
+        const text = await readText(path);
+        if (text === null) continue;
+        const inner = arrayText(text, 'chunk').slice(1, -1).trim();
         if (!inner) continue;
         yield first ? inner : `,${inner}`;
         first = false;

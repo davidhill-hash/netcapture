@@ -86,7 +86,9 @@ order with a bounded number of concurrent reads (`readInOrder` in
 the response as it is read, and the HAR download concatenates the stored chunk
 text without parsing it. Each of the three is a stream whose next part is
 produced only once the client has taken the last, so memory use depends
-neither on the capture's size nor on how fast the client reads.
+neither on the capture's size nor on how fast the client reads. A chunk that
+cannot be read breaks the stream off, so that the client sees an error rather
+than a capture that only looks complete.
 
 **Extension download.** The archive is built on request from `extension/`. The
 server's public address is written into `baked.js` inside the archive, taken
@@ -112,6 +114,8 @@ A backend must provide:
 - replacement writes at `(project, id, seq)`;
 - chunk listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);
+- reads that tell an object that is not stored from one that could not be
+  read, and throw for the second (`readChunk`, `readChunkText`, `readPages`);
 - writes that are never observable half-complete;
 - storage paths and keys that stay inside the capture named: build them with
   `captureKey()` and `projectKey()`, which refuse a name that is not valid,
@@ -125,7 +129,7 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, batch sizing, DevTools command time limits, upload queue and upload path, what the upload client sends for the server's features), the storage backends' path and key checks and chunk listing, and the feature switch and policy limit (`lib/tests`); a concurrent-write test, an oversized-chunk test, a dot-only-name test, a test that a capture of more than 12,000 entries streams through the index and search, and tests of the chunk views and the policy feature, each of which starts the reference server on a free local port (`reference-server/tests`); and tests of the conformance suite itself: that its "v1 clarifications" leave a server affected by dot-only names as it was, and which of its sections run, and fail, against which servers, and that `import` sends a HAR's policy only to a server that keeps it (`cli/tests`) |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, batch sizing, DevTools command time limits, upload queue and upload path, what the upload client sends for the server's features), the storage backends' path and key checks, chunk listing and failed reads, the read route's streamed views when a storage read fails, and the feature switch and policy limit (`lib/tests`); a concurrent-write test, an oversized-chunk test, a dot-only-name test, a test that a capture of more than 12,000 entries streams through the index and search, a test of every view of a capture with a chunk file that cannot be read, and tests of the chunk views and the policy feature, each of which starts the reference server on a free local port (`reference-server/tests`); and tests of the conformance suite itself: that its "v1 clarifications" leave a server affected by dot-only names as it was, and which of its sections run, and fail, against which servers, and that `import` sends a HAR's policy only to a server that keeps it (`cli/tests`) |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 | `npm run test:browser` | The extension in headless Chrome (`test/e2e/`), recording a local fixture site (`test/site/`) to the reference server: capture, upload and Stop, a capture read back through the chunk views, WebSockets, worker restarts, uploads that fail or are refused as too large, an upgrade from release 1.0.0, how tabs are attached, the server and its secret kept out of a capture. Also release 1.0.0's extension against this checkout's servers, and this checkout's extension against release 1.0.0's reference server |
@@ -133,8 +137,8 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 CI runs all of them, and runs the conformance suite against the reference
 server, the application with filesystem storage, and the Docker image. It also
-runs the concurrent-write, oversized-chunk, dot-only-name, streaming, chunk
-view and policy tests from `npm test` against the application with filesystem
-storage. The browser tests
+runs the concurrent-write, oversized-chunk, dot-only-name, streaming,
+read-failure, chunk view and policy tests from `npm test` against the
+application with filesystem storage. The browser tests
 run with Chrome for Testing, and their logs are kept when they fail.
 `test/e2e/README.md` describes the browser-test harness.

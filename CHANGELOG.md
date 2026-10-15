@@ -133,6 +133,13 @@ project uses [Semantic Versioning](https://semver.org/).
 - A page's `onContentLoad` and `onLoad` are its own. An out-of-process
   frame fires DOMContentLoaded and load of its own, and those replaced the
   page's, so a page with a cross-site iframe could report the frame's times.
+- A chunk that cannot be read breaks off the HAR download, `view=index` and
+  `view=search`, on both servers, and `view=entry` past it is an error. Such
+  a chunk was read as empty, as was a pages file, so a storage failure such
+  as a Vercel Blob 503 gave a response that looked complete: the download
+  lacked the chunk's entries, and the index had a lower count, with every
+  later row's `n` naming another entry. A chunk deleted while it is read, as
+  when its capture is deleted, is still left out.
 - The application's HAR download reads a capture's chunks only as fast as
   the client takes them. It read every chunk at once and held what the
   client had not taken yet, all of the capture for a slow one.

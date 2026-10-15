@@ -178,7 +178,9 @@ export async function GET(
 
     if (view === 'entry') {
       // `n` is checked for presence separately: Number(null) is 0, so a missing
-      // n would otherwise mean entry 0.
+      // n would otherwise mean entry 0. A chunk that cannot be read is a 502
+      // (the catch below), never skipped, which would answer with another
+      // entry than the n asked for.
       const raw = query.get('n');
       const wanted = Number(raw);
       if (!raw || !Number.isInteger(wanted) || wanted < 0) {
@@ -223,7 +225,9 @@ export async function GET(
     }
 
     // Default view: the HAR itself. Stored chunk text is spliced in without
-    // being parsed, so memory stays bounded for a capture of any size.
+    // being parsed, so memory stays bounded for a capture of any size. A
+    // chunk that cannot be read, or is not an array, breaks the download off
+    // (see streamed()); one deleted since it was listed is left out.
     const pages = await store.readPages(project, id);
     const paths = await store.chunkKeys(project, id);
     const head = JSON.stringify(harHeader(meta, pages));
@@ -233,9 +237,8 @@ export async function GET(
         yield `{"log":${head.slice(0, -1)},"entries":[`;
         let first = true;
         for await (const raw of readInOrder(paths, (k) => store.readChunkText(k))) {
-          const text = raw.trim();
-          if (!text.startsWith('[')) continue;
-          const inner = text.slice(1, -1).trim();
+          if (raw === null) continue;
+          const inner = arrayText(raw, 'chunk').slice(1, -1).trim();
           if (!inner) continue;
           yield first ? inner : `,${inner}`;
           first = false;

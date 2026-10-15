@@ -135,6 +135,8 @@ of 10,000 rows is over 4.5 MB, which some hosting platforms refuse to send.
 Totals such as `count` can follow the rows, since clients do not depend on the
 order of members. If a read fails after the response has begun, close the
 connection rather than end the response, so that the client sees the error.
+Tell a chunk that is not stored from one that could not be read: never pass
+over the second as if it were empty.
 
 **Send the protocol header on errors** as well as on successful responses.
 
