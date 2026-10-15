@@ -10,8 +10,11 @@
 
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { connect } from 'node:net';
+import { connect, createServer as createTcpServer } from 'node:net';
 import { bigJson, headerSecrets, HOSTS, randomJson, startSite } from './server.mjs';
+
+/** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
+class Skipped extends Error {}
 
 const results = [];
 async function check(name, fn) {
@@ -19,6 +22,10 @@ async function check(name, fn) {
     await fn();
     results.push(`  ok   ${name}`);
   } catch (err) {
+    if (err instanceof Skipped) {
+      results.push(`  skip ${name}: ${err.message}`);
+      return;
+    }
     results.push(
       `  FAIL ${name}\n       ${String(err?.stack || err)
         .split('\n')
@@ -52,6 +59,53 @@ const until = async (fn, what, timeout = 5000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+/** A plain TCP server listening on 127.0.0.1:`port`, or the error that stopped it. */
+function listenOn(port) {
+  return new Promise((resolve, reject) => {
+    const server = createTcpServer();
+    server.once('error', reject);
+    server.listen({ port, host: '127.0.0.1' }, () => resolve(server));
+  });
+}
+const closeAll = (servers) => Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve()))));
+/**
+ * How many servers this process has listening. A closed server leaves the
+ * active resources only when the event loop runs its close callbacks, after
+ * the callback of server.close(); a timer waits for that.
+ */
+async function listening() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return process.getActiveResourcesInfo().filter((name) => name === 'TCPServerWrap').length;
+}
+
+/**
+ * As many consecutive free ports as the site has hosts, each held by a plain
+ * TCP server until the caller closes it: a port the system picks and the ones
+ * after it, from another port when one of those is taken. Null when that
+ * failed every time.
+ */
+async function holdConsecutivePorts(attempts = 20) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const held = [await listenOn(0)];
+    const base = held[0].address().port;
+    let free = base + HOSTS.length - 1 <= 65535;
+    for (let i = 1; free && i < HOSTS.length; i++) {
+      try {
+        held.push(await listenOn(base + i));
+      } catch (err) {
+        if (err.code !== 'EADDRINUSE') {
+          await closeAll(held);
+          throw err;
+        }
+        free = false;
+      }
+    }
+    if (free) return { base, held };
+    await closeAll(held);
+  }
+  return null;
+}
 
 /** A raw TCP client that performs the handshake and then writes frames by hand. */
 async function rawSocket(path) {
@@ -263,27 +317,68 @@ try {
   });
 
   await check('a basePort puts the hosts on consecutive ports', async () => {
-    const probe = await startSite();
-    const base = probe.hosts.blog.port;
-    await probe.stop();
-    let fixed;
-    try {
-      fixed = await startSite({ basePort: base });
-    } catch (err) {
-      if (err.code === 'EADDRINUSE') return; // something took those ports meanwhile
-      throw err;
+    // Another process can take a port between finding it free and the site
+    // binding it. Then try other ports, and skip rather than pass if that
+    // keeps happening.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const ports = await holdConsecutivePorts();
+      if (!ports) break;
+      await closeAll(ports.held);
+      let fixed;
+      try {
+        fixed = await startSite({ basePort: ports.base });
+      } catch (err) {
+        if (err.code === 'EADDRINUSE') continue;
+        throw err;
+      }
+      try {
+        assert.deepEqual(
+          HOSTS.map((h) => fixed.hosts[h].port),
+          HOSTS.map((_, i) => ports.base + i),
+        );
+      } finally {
+        await fixed.stop();
+      }
+      return;
     }
+    throw new Skipped(`found no ${HOSTS.length} consecutive ports that stayed free until the site bound them`);
+  });
+
+  await check('a host that cannot bind closes the hosts bound before it', async () => {
+    const ports = await holdConsecutivePorts();
+    if (!ports) throw new Skipped(`found no ${HOSTS.length} consecutive free ports`);
+    // The third host's port stays taken; the others are freed for the site.
+    const taken = ports.held[2];
+    await closeAll(ports.held.filter((server) => server !== taken));
+    const before = await listening();
     try {
-      assert.deepEqual(
-        HOSTS.map((h) => fixed.hosts[h].port),
-        HOSTS.map((_, i) => base + i),
+      const error = await startSite({ basePort: ports.base }).then(
+        (started) => started.stop().then(() => null),
+        (err) => err,
       );
+      assert.equal(error?.code, 'EADDRINUSE', 'the site does not start');
+      assert.equal(await listening(), before, 'the site leaves nothing listening');
+      if (error.port !== ports.base + 2) throw new Skipped(`another process took port ${error.port} first`);
     } finally {
-      await fixed.stop();
+      await closeAll([taken]);
     }
+  });
+
+  await check('a basePort without room for every host is refused before anything binds', async () => {
+    const before = await listening();
+    await assert.rejects(startSite({ basePort: 65536 - HOSTS.length + 1 }), { name: 'RangeError', message: /leaves no room/ });
+    assert.equal(await listening(), before);
   });
 } finally {
   await site.stop();
 }
 
 console.log(`fixture site\n${results.join('\n')}`);
+
+// Everything the checks started has been stopped. Anything that still keeps
+// the process alive is a leak in the fixture site: name it and fail at once,
+// rather than hold the runner up until its time limit.
+setTimeout(() => {
+  const held = JSON.stringify(process.getActiveResourcesInfo());
+  process.stdout.write(`  FAIL nothing is left running at the end\n       still held 10 s later by: ${held}\n`, () => process.exit(1));
+}, 10_000).unref();

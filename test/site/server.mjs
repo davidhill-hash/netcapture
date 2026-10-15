@@ -17,7 +17,9 @@
 // from this one process. Every listener binds 127.0.0.1 only.
 //
 // Used as a module by the harness: startSite() with no port picks free ports,
-// so a run never collides with something already listening. Each request and
+// so a run never collides with something already listening. With a basePort,
+// a host whose port is taken makes it reject, after closing the hosts it had
+// already bound, so a failed start leaves nothing listening. Each request and
 // each WebSocket frame is logged (site.requests, site.sockets) and announced
 // as an event, so a test can assert on what the site served, and await it,
 // instead of guessing from timings.
@@ -682,6 +684,9 @@ function handleSocket(site, ws, { host, url, log }) {
  * finished, 'ws-open' (socket), 'ws-message' (socket, frame), 'ws-close' (socket).
  */
 export async function startSite({ basePort } = {}) {
+  if (basePort != null && !(Number.isInteger(basePort) && basePort >= 1 && basePort + HOSTS.length - 1 <= 65535)) {
+    throw new RangeError(`basePort ${basePort} leaves no room for ${HOSTS.length} consecutive ports below 65536`);
+  }
   const site = new EventEmitter();
   site.setMaxListeners(100);
   site.hosts = {};
@@ -697,6 +702,11 @@ export async function startSite({ basePort } = {}) {
   site.route = (path, handler) => table.set(path, handler);
 
   const servers = [];
+  const close = (server) =>
+    new Promise((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    });
   let seq = 0;
   let socketSeq = 0;
   const live = new Set();
@@ -772,10 +782,17 @@ export async function startSite({ basePort } = {}) {
       handleSocket(site, ws, { host, url, log });
     });
     const port = basePort == null ? 0 : basePort + i;
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen({ port, host: BIND }, resolve);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen({ port, host: BIND }, resolve);
+      });
+    } catch (err) {
+      // The hosts before this one are listening: close them, so that a site
+      // that failed to start leaves nothing open to keep the process alive.
+      await Promise.all(servers.map(close));
+      throw err;
+    }
     const actual = server.address().port;
     site.hosts[host] = { name: `${host}.${DOMAIN}`, port: actual, origin: `http://${host}.${DOMAIN}:${actual}` };
     servers.push(server);
@@ -800,15 +817,7 @@ export async function startSite({ basePort } = {}) {
 
   site.stop = async () => {
     for (const ws of live) ws.terminate();
-    await Promise.all(
-      servers.map(
-        (server) =>
-          new Promise((resolve) => {
-            server.closeAllConnections();
-            server.close(() => resolve());
-          }),
-      ),
-    );
+    await Promise.all(servers.map(close));
   };
   return site;
 }

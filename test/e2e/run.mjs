@@ -19,7 +19,8 @@
 // in which it makes a directory named after itself.
 // It ends with a `RESULT {json}` line (see lib/scenario.mjs), which gives
 // the checks and the documented Chrome limitations it reported; the fixture
-// test's own "ok"/"FAIL" lines are counted instead.
+// test's own "ok"/"FAIL" lines are counted instead, and its "skip" lines,
+// for a check that could not run on this machine, are neither.
 //
 // One at a time, because each starts its own browser and some measure time.
 // A run past its limit gets SIGTERM, on which it stops what it started, and
