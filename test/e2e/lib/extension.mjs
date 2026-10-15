@@ -1,0 +1,735 @@
+// One installed netcapture extension in one browser: its service worker, its
+// popup, its storage and its message API, driven the way a person and the
+// popup drive them.
+//
+// The popup is the real popup.html in a window of its own, operated through
+// its controls. Runtime messages are sent from the "messenger", the
+// extension's icon opened as a page: it has the extension's origin, so
+// chrome.runtime.sendMessage reaches the worker, and it runs no extension
+// code. Both windows are created by the worker, unfocused, as a toolbar popup
+// is: in headless Chrome the current window is the most recently created
+// focused one, so the page under test stays the active tab Start sees.
+
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { serverIndex } from './servers.mjs';
+import { waitFor, withTimeout } from './util.mjs';
+
+/** Errors that mean the worker went away while a call was in flight. */
+const GONE =
+  /Target closed|Session closed|detached|No target|Execution context was destroyed|context.*destroyed|Inspected target navigated or closed/i;
+
+export class Extension {
+  /** The extension `id` in `browser`, once its worker is up and the messenger open. */
+  static async attach(browser, id) {
+    const ext = new Extension(browser, id);
+    await ext.workerTarget({ timeout: 15_000 });
+    // Opened while the worker is up: restartWorker() wakes a stopped worker
+    // by messaging from it, and opening it later needs the worker.
+    await ext.messenger();
+    return ext;
+  }
+
+  constructor(browser, id) {
+    this.browser = browser;
+    this.id = id;
+    /** Console output of every worker instance: { at, worker, type, text }. background.js reports failures as console.warn('[har] ...'). */
+    this.logs = [];
+    this.worker = null; // { target, handle, generation }
+    this.generation = 0;
+    this.popup = null;
+    this.messengerPage = null;
+    this.windows = 0;
+  }
+
+  url(path = '') {
+    return `chrome-extension://${this.id}/${path.replace(/^\//, '')}`;
+  }
+
+  isWorker(target) {
+    return target.type() === 'service_worker' && target.url().startsWith(this.url());
+  }
+
+  // --- the service worker ------------------------------------------------------
+
+  /** The extension's service worker target, waiting for it if it is not running. */
+  async workerTarget({ timeout = 15_000 } = {}) {
+    const running = this.browser.targets().find((t) => this.isWorker(t));
+    if (running) return running;
+    return this.browser.waitForTarget((t) => this.isWorker(t), { timeout });
+  }
+
+  /** puppeteer's WebWorker for the current service worker, re-resolved after a restart. */
+  async workerHandle({ timeout = 15_000 } = {}) {
+    return (await this.currentWorker({ timeout })).handle;
+  }
+
+  async currentWorker({ timeout = 15_000 } = {}) {
+    const target = await this.workerTarget({ timeout });
+    if (this.worker?.target === target) return this.worker;
+    const handle = await target.worker();
+    if (!handle) throw new Error('service worker target has no worker handle');
+    const generation = ++this.generation;
+    handle.on('console', (msg) => this.logs.push({ at: Date.now(), worker: generation, type: msg.type(), text: msg.text() }));
+    this.worker = { target, handle, generation };
+    return this.worker;
+  }
+
+  /** Resolves once `target` is gone from the browser. */
+  targetGone(target, { timeout = 10_000 } = {}) {
+    return withTimeout(
+      new Promise((resolve) => {
+        const on = (t) => {
+          if (t !== target) return;
+          this.browser.off('targetdestroyed', on);
+          resolve();
+        };
+        this.browser.on('targetdestroyed', on);
+        if (!this.browser.targets().includes(target)) on(target);
+      }),
+      timeout,
+      { message: `the old worker target was still there after ${timeout} ms` },
+    );
+  }
+
+  /**
+   * Evaluate `fn` in the service worker's global scope: chrome.* and
+   * IndexedDB, not background.js's module variables. Retried on the next
+   * worker if this one goes away while the call is in flight.
+   */
+  async evaluate(fn, ...args) {
+    for (let attempt = 0; ; attempt++) {
+      const { target, handle } = await this.currentWorker();
+      try {
+        return await handle.evaluate(fn, ...args);
+      } catch (err) {
+        if (!GONE.test(String(err?.message)) || attempt >= 3) throw err;
+        this.worker = null;
+        await this.targetGone(target).catch(() => {});
+      }
+    }
+  }
+
+  async manifestVersion() {
+    return this.evaluate(() => chrome.runtime.getManifest().version);
+  }
+
+  /** The worker's console warnings from background.js ('[har] ...'). */
+  warnings() {
+    return this.logs.filter((l) => l.text.includes('[har]')).map((l) => l.text);
+  }
+
+  /**
+   * Stop the extension's service worker as Chrome's idle eviction does, and
+   * wait for a new instance.
+   *
+   * Target.closeTarget on the worker (puppeteer's WebWorker.close()) is what
+   * "Stop" in chrome://serviceworker-internals does. puppeteer's own session
+   * keeps the worker from ever going idle, so real eviction does not happen
+   * under the harness. While recording, the offscreen document reconnects
+   * about a second later and that starts the worker again (wokenBy
+   * 'offscreen'); otherwise, after `naturalMs`, it is woken with a status
+   * message (wokenBy 'message'), or with wake: false this throws. A global set
+   * beforehand must be gone in the new instance.
+   */
+  async restartWorker({ naturalMs = 5000, wake = true, timeout = 15_000 } = {}) {
+    const { target, handle, generation } = await this.currentWorker();
+    await handle.evaluate(() => {
+      globalThis.__e2eBeforeRestart = true;
+    });
+    const started = Date.now();
+    this.worker = null;
+    const gone = this.targetGone(target);
+    await handle.close();
+    await gone;
+    const isNew = (t) => this.isWorker(t) && t !== target;
+    let wokenBy = 'offscreen';
+    let next = await this.browser.waitForTarget(isNew, { timeout: naturalMs }).catch(() => null);
+    if (!next) {
+      if (!wake) throw new Error(`the worker did not start again by itself within ${naturalMs} ms`);
+      wokenBy = 'message';
+      await this.status().catch(() => {});
+      next = await this.browser.waitForTarget(isNew, { timeout });
+    }
+    const fresh = await this.evaluate(() => !globalThis.__e2eBeforeRestart);
+    if (!fresh) throw new Error('restartWorker: the worker global survived, so it was not restarted');
+    return { from: generation, to: this.worker.generation, ms: Date.now() - started, wokenBy };
+  }
+
+  // --- storage ---------------------------------------------------------------
+
+  /** Write extension settings (the keys of config.js DEFAULTS) to chrome.storage.local; resolves to them as stored. */
+  async setSettings(patch) {
+    await this.evaluate((p) => chrome.storage.local.set(p), patch);
+    return this.getSettings(Object.keys(patch));
+  }
+
+  /** chrome.storage.local: all keys, or the given ones. */
+  async getSettings(keys = null) {
+    return this.evaluate((k) => chrome.storage.local.get(k), keys);
+  }
+
+  /** The recorder state the worker mirrors to chrome.storage.local, what the popup and a restarted worker read. */
+  async recorderState() {
+    const { recorderState } = await this.getSettings(['recorderState']);
+    return recorderState ?? null;
+  }
+
+  // --- messages (the popup's API) --------------------------------------------
+
+  /** The messenger page (see the top of this file). */
+  async messenger() {
+    if (this.messengerPage && !this.messengerPage.isClosed()) return this.messengerPage;
+    this.messengerPage = await this.openExtensionWindow('icons/icon16.png', { width: 240, height: 240 });
+    return this.messengerPage;
+  }
+
+  /**
+   * Open an extension page in a window of its own, created unfocused by the
+   * worker (see the top of this file). A page in its own window stays its
+   * window's visible tab, and a hidden tab gets no rendering frames, which
+   * hangs puppeteer's click and its default waitForFunction polling. With no
+   * worker running it falls back to a puppeteer window, which does become the
+   * current window.
+   */
+  async openExtensionWindow(path, { width = 360, height = 640 } = {}) {
+    const url = `${this.url(path)}${path.includes('?') ? '&' : '?'}e2e=${++this.windows}`;
+    const viaWorker = await this.workerTarget({ timeout: 3000 }).then(
+      () => true,
+      () => false,
+    );
+    if (viaWorker) {
+      const opened = this.browser.waitForTarget((t) => t.url() === url, { timeout: 15_000 });
+      await this.evaluate((u, w, h) => chrome.windows.create({ url: u, type: 'popup', focused: false, width: w, height: h }), url, width, height);
+      const page = await (await opened).page();
+      await page.waitForFunction(() => document.readyState === 'complete', { polling: 50, timeout: 15_000 });
+      return page;
+    }
+    const page = await this.browser.newPage({ type: 'window', windowBounds: { width, height } });
+    await page.goto(url);
+    return page;
+  }
+
+  /** chrome.runtime.sendMessage(msg) from an extension page; resolves to the worker's reply. */
+  async sendMessage(msg, { timeout = 60_000 } = {}) {
+    const page = await this.messenger();
+    return withTimeout(
+      page.evaluate((m) => chrome.runtime.sendMessage(m), msg),
+      timeout,
+      { message: `no reply to ${JSON.stringify(msg)} within ${timeout} ms` },
+    );
+  }
+
+  /** The popup's own status call: the recorder state plus the live count of queued entries (`pending`). */
+  async status() {
+    return this.sendMessage({ type: 'status' });
+  }
+
+  /** Poll status() until `predicate` accepts it; resolves to that state. */
+  async waitForState(predicate, { timeout = 15_000, what = 'recorder state' } = {}) {
+    let last = null;
+    try {
+      return await waitFor(
+        async () => {
+          last = await this.status();
+          return predicate(last) ? last : null;
+        },
+        { timeout, what },
+      );
+    } catch (err) {
+      const { recording, captureId, entries, uploaded, pending, seq, lastError } = last ?? {};
+      err.message += `; last state ${JSON.stringify({ recording, captureId, entries, uploaded, pending, seq, lastError })}`;
+      throw err;
+    }
+  }
+
+  /**
+   * Wait until the capture has recorded exactly `entries` requests and every
+   * one of them is either uploaded or in the queue. The counter moves when an
+   * entry is filed, a little ahead of its write to IndexedDB, so the queue
+   * agreeing with it is what says the entries are all stored.
+   */
+  async waitForEntries(entries, { timeout = 15_000, what = `${entries} recorded requests` } = {}) {
+    return this.waitForState((s) => s.entries === entries && s.pending === s.entries - s.uploaded, { timeout, what });
+  }
+
+  /**
+   * Wait until the state mirrored to chrome.storage has caught up with the
+   * worker's live counters. They are written on a 400 ms trailing timer, and
+   * a worker stopped before it fires resumes with the older counts, as one
+   * evicted by Chrome after 30 idle seconds never does.
+   */
+  async waitForPersisted({ timeout = 5000 } = {}) {
+    return waitFor(
+      async () => {
+        const live = await this.status();
+        const stored = await this.recorderState();
+        const same = stored && ['recording', 'captureId', 'entries', 'uploaded', 'seq'].every((k) => stored[k] === live[k]);
+        return same ? { live, stored } : null;
+      },
+      { timeout, what: 'the recorder state persisted' },
+    );
+  }
+
+  // --- popup -----------------------------------------------------------------
+
+  /**
+   * popup.html in a window of its own, reused while open. The real popup
+   * polls status every second, which also keeps the worker awake: close it
+   * with closePopup() when the worker has to be left alone.
+   */
+  async openPopup() {
+    if (this.popup && !this.popup.isClosed()) return this.popup;
+    const page = await this.openExtensionWindow('popup.html', { width: 340, height: 600 });
+    await page.waitForFunction(() => document.querySelector('#project')?.options.length > 0, { polling: 50, timeout: 15_000 });
+    // Counted each time the toggle is enabled again, which is the end of its
+    // click handler (it disables the button before awaiting and enables it in
+    // finally); and every runtime message the popup sends, with whether its
+    // reply arrived, so a click on Push now or Save .har can be awaited.
+    // popup.js looks chrome.runtime.sendMessage up on each call, so wrapping
+    // it here works.
+    await page.evaluate(() => {
+      const button = document.querySelector('#toggle');
+      window.__ncToggleDone = 0;
+      new MutationObserver(() => {
+        if (!button.disabled) window.__ncToggleDone++;
+      }).observe(button, { attributes: true, attributeFilter: ['disabled'] });
+      window.__ncMessages = [];
+      const original = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (msg, ...rest) => {
+        const row = { type: msg?.type, done: false };
+        window.__ncMessages.push(row);
+        const result = original(msg, ...rest);
+        Promise.resolve(result).finally(() => (row.done = true));
+        return result;
+      };
+    });
+    this.popup = page;
+    return page;
+  }
+
+  async closePopup() {
+    if (this.popup && !this.popup.isClosed()) await this.popup.close().catch(() => {});
+    this.popup = null;
+  }
+
+  /** What the popup shows now. */
+  async readPopup() {
+    const page = await this.openPopup();
+    return page.evaluate(() => {
+      const $ = (s) => document.querySelector(s);
+      const visible = (s) => Boolean($(s)) && !$(s).classList.contains('hidden');
+      const num = (s) => Number(($(s)?.textContent || '0').replace(/[^0-9]/g, '')) || 0;
+      return {
+        title: $('#title').textContent,
+        recording: $('#dot').classList.contains('on'),
+        toggle: $('#toggle').textContent,
+        toggleDisabled: $('#toggle').disabled,
+        project: $('#project').value,
+        projects: [...$('#project').options].map((o) => o.value).filter((v) => v !== '__new__'),
+        projectDisabled: $('#project').disabled,
+        label: $('#label').value,
+        entries: num('#entries'),
+        uploaded: num('#uploaded'),
+        pending: num('#pending'),
+        transferred: $('#bytes').textContent,
+        browseUrl: $('#link a')?.href ?? null,
+        attach: visible('#attach') ? { text: $('#attach').textContent, detail: $('#attach').title } : null,
+        error: visible('#error') ? $('#error').textContent : null,
+        setup: visible('#setup') ? $('#setupText').textContent : null,
+      };
+    });
+  }
+
+  /**
+   * Wait until the popup shows what `predicate` wants. It repaints from the
+   * worker once a second, so what it shows can lag the worker by up to that.
+   */
+  async waitForPopup(predicate, { timeout = 10_000, what = 'popup state' } = {}) {
+    let last = null;
+    try {
+      return await waitFor(
+        async () => {
+          last = await this.readPopup();
+          return predicate(last) ? last : null;
+        },
+        { timeout, what },
+      );
+    } catch (err) {
+      err.message += `; popup showed ${JSON.stringify(last)}`;
+      throw err;
+    }
+  }
+
+  /** Click Start or Stop in the popup and wait for its click handler to finish; resolves to what the popup shows. */
+  async clickToggle({ timeout = 60_000 } = {}) {
+    const page = await this.openPopup();
+    const before = await page.evaluate(() => window.__ncToggleDone);
+    await page.click('#toggle');
+    await page.waitForFunction((n) => window.__ncToggleDone > n, { polling: 50, timeout }, before);
+    return this.readPopup();
+  }
+
+  /**
+   * Pick a project in the popup: an existing option, or "New project…" and
+   * typing. After Stop the picker stays disabled until the popup's next
+   * refresh, and a disabled box swallows the typing, so that is waited for.
+   */
+  async pickProject(project) {
+    await this.waitForPopup((p) => !p.projectDisabled, { what: 'the project picker enabled' });
+    const page = await this.openPopup();
+    const exists = await page.$eval('#project', (s, p) => [...s.options].some((o) => o.value === p), project);
+    if (exists) {
+      await page.select('#project', project);
+    } else {
+      await page.select('#project', '__new__');
+      await page.waitForSelector('#newProject:not(.hidden)');
+      await page.type('#newProject', project);
+      await page.keyboard.press('Enter');
+    }
+    await waitFor(async () => (await this.getSettings(['project'])).project === project, { timeout: 5000, what: `the project setting ${project}` });
+  }
+
+  /**
+   * Start a capture as the popup does.
+   *
+   * via 'popup' (default): pick the project, type the label and click Start.
+   * via 'message': send { type: 'start', label, project } as the popup's
+   * click handler does. Either way Start takes the active tab of the most
+   * recently opened page window as its active tab (see the top of this file),
+   * which is the tab recorded with Tabs set to the active tab.
+   *
+   * Resolves to { state, popup } once Start has answered. A refused Start
+   * throws, unless allowRefusal, which resolves with state.recording false.
+   */
+  async startCapture({ label = '', project = null, via = 'popup', allowRefusal = false, timeout = 60_000 } = {}) {
+    let popup = null;
+    if (via === 'popup') {
+      if (project) await this.pickProject(project);
+      const page = await this.openPopup();
+      await page.$eval('#label', (el) => (el.value = ''));
+      if (label) await page.type('#label', label);
+      popup = await this.clickToggle({ timeout });
+    } else if (via === 'message') {
+      await this.sendMessage({ type: 'start', label, project: project ?? undefined }, { timeout });
+    } else {
+      throw new Error(`unknown via: ${via}`);
+    }
+    const state = await this.status();
+    if (!state.recording && !allowRefusal) {
+      throw new Error(`Start did not begin a capture: ${state.lastError || popup?.error || 'no error shown'}`);
+    }
+    return { state, popup };
+  }
+
+  /** Stop the capture as the popup does; resolves to { state, popup } once Stop has answered. */
+  async stopCapture({ via = 'popup', timeout = 90_000 } = {}) {
+    let popup = null;
+    if (via === 'popup') {
+      if (!(await this.status()).recording) throw new Error('stopCapture: not recording');
+      popup = await this.clickToggle({ timeout });
+    } else if (via === 'message') {
+      await this.sendMessage({ type: 'stop' }, { timeout });
+    } else {
+      throw new Error(`unknown via: ${via}`);
+    }
+    const state = await this.status();
+    if (state.recording) throw new Error('Stop answered but the worker still reports recording');
+    return { state, popup };
+  }
+
+  /**
+   * The popup's "Push now": via 'popup' clicks it and waits for its flush to
+   * be answered; via 'message' sends the flush. Resolves to the state after.
+   */
+  async pushNow({ via = 'popup', timeout = 60_000 } = {}) {
+    if (via === 'popup') {
+      const page = await this.openPopup();
+      const before = await page.evaluate(() => window.__ncMessages.filter((m) => m.type === 'flush').length);
+      await page.click('#flush');
+      await page.waitForFunction(
+        (n) => {
+          const flushes = window.__ncMessages.filter((m) => m.type === 'flush');
+          return flushes.length > n && flushes[flushes.length - 1].done;
+        },
+        { polling: 50, timeout },
+        before,
+      );
+    } else {
+      await this.sendMessage({ type: 'flush' }, { timeout });
+    }
+    return this.status();
+  }
+
+  /**
+   * Let Save .har write its files into `dir` without a prompt
+   * (Browser.setDownloadBehavior on the default browser context, which the
+   * extension's chrome.downloads uses).
+   */
+  async allowDownloads(dir) {
+    const session = await this.browser.target().createCDPSession();
+    await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir, eventsEnabled: true });
+    this.downloadDir = dir;
+    return session;
+  }
+
+  /**
+   * Click Save .har in the popup and collect what came of it: the messages
+   * the popup sent, the file written (and its HAR), and what the extension
+   * asked chrome.downloads for. Under setDownloadBehavior 'allow' Chrome
+   * names the file itself and skips the Save As prompt, so the request
+   * (filename, saveAs) is observed by wrapping chrome.downloads.download in
+   * the worker. Needs allowDownloads() first.
+   */
+  async saveHar({ timeout = 30_000 } = {}) {
+    if (!this.downloadDir) throw new Error('saveHar: call allowDownloads(dir) first');
+    const page = await this.openPopup();
+    const filesBefore = new Set(await readdir(this.downloadDir));
+    const idsBefore = await this.evaluate(() => chrome.downloads.search({}).then((d) => d.map((x) => x.id)));
+    await this.evaluate(() => {
+      if (globalThis.__e2eDownloads) return;
+      globalThis.__e2eDownloads = [];
+      const original = chrome.downloads.download.bind(chrome.downloads);
+      chrome.downloads.download = (options, ...rest) => {
+        globalThis.__e2eDownloads.push({ filename: options?.filename, saveAs: options?.saveAs, url: String(options?.url ?? '') });
+        return original(options, ...rest);
+      };
+    });
+    const sent = await page.evaluate(() => window.__ncMessages.length);
+    await page.click('#download');
+    await page.waitForFunction((n) => window.__ncMessages.slice(n).some((m) => m.type === 'download' && m.done), { polling: 50, timeout }, sent);
+    const messages = await page.evaluate((n) => window.__ncMessages.slice(n).map((m) => m.type), sent);
+    const items = await waitFor(
+      async () => {
+        const fresh = (await this.evaluate(() => chrome.downloads.search({}))).filter((d) => !idsBefore.includes(d.id));
+        return fresh.length && fresh.every((d) => d.state !== 'in_progress') ? fresh : null;
+      },
+      { timeout: 15_000, what: 'the Save .har download to finish' },
+    );
+    const files = (await readdir(this.downloadDir)).filter((f) => !filesBefore.has(f) && !f.endsWith('.crdownload'));
+    const requested = await this.evaluate(() => globalThis.__e2eDownloads.splice(0));
+    const text = files.length === 1 ? await readFile(join(this.downloadDir, files[0]), 'utf8') : null;
+    const prefix = 'data:application/json;base64,';
+    const fromUrl = requested[0]?.url.startsWith(prefix) ? Buffer.from(requested[0].url.slice(prefix.length), 'base64').toString('utf8') : null;
+    return {
+      messages,
+      items,
+      files,
+      requested: requested.map(({ url, ...rest }) => ({ ...rest, urlChars: url.length })),
+      sameAsRequested: text != null && text === fromUrl,
+      har: text ? JSON.parse(text) : null,
+    };
+  }
+
+  // --- the queue and the debugger --------------------------------------------
+
+  /**
+   * Counts in the extension's IndexedDB queue ('netcapture': entries, pages,
+   * meta 'seq'). Opened without a version and with any upgrade aborted, so
+   * this never creates or changes the database.
+   */
+  async queueCounts() {
+    return this.evaluate(async () => {
+      const dbs = (await indexedDB.databases?.()) ?? [];
+      if (!dbs.some((d) => d.name === 'netcapture')) return { exists: false, entries: 0, pages: 0, seq: null };
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open('netcapture');
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      try {
+        const names = [...db.objectStoreNames];
+        const wrap = (r) =>
+          new Promise((res, rej) => {
+            r.onsuccess = () => res(r.result);
+            r.onerror = () => rej(r.error);
+          });
+        const t = db.transaction(names, 'readonly');
+        const out = { exists: true, version: db.version };
+        if (names.includes('entries')) out.entries = await wrap(t.objectStore('entries').count());
+        if (names.includes('pages')) out.pages = await wrap(t.objectStore('pages').count());
+        if (names.includes('meta')) out.seq = (await wrap(t.objectStore('meta').get('seq'))) ?? null;
+        return out;
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  /**
+   * The entries waiting in the IndexedDB queue (not yet acknowledged by the
+   * server), summarised: { url, status, type, bodyUnavailable, bodySkipped,
+   * error, bytes (of the entry as JSON), text (body length), frames, dropped }.
+   * Read-only, like queueCounts().
+   */
+  async queuedEntries() {
+    return this.evaluate(async () => {
+      const dbs = (await indexedDB.databases?.()) ?? [];
+      if (!dbs.some((d) => d.name === 'netcapture')) return [];
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open('netcapture');
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      try {
+        if (![...db.objectStoreNames].includes('entries')) return [];
+        const all = await new Promise((res, rej) => {
+          const r = db.transaction('entries', 'readonly').objectStore('entries').getAll();
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        const encoder = new TextEncoder();
+        return all.map((e) => ({
+          url: e.request?.url,
+          status: e.response?.status,
+          type: e._resourceType,
+          bodyUnavailable: Boolean(e.response?.content?._bodyUnavailable),
+          bodySkipped: e.response?.content?._bodySkipped ?? null,
+          error: e._error ?? null,
+          bytes: encoder.encode(JSON.stringify(e)).length,
+          text: e.response?.content?.text?.length ?? null,
+          frames: e._webSocketMessages?.length ?? null,
+          dropped: e._webSocketMessagesDropped ?? null,
+        }));
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  /**
+   * Wait until the current capture has recorded a request whose URL contains
+   * `urlPart`: still queued here, or already on `server` (anything with a
+   * .url). Resolves to { where: 'queue' | 'server', row }. The counters say
+   * how many requests were recorded, this says which.
+   */
+  async waitForRecorded(urlPart, { server = null, project = null, timeout = 15_000 } = {}) {
+    return waitFor(
+      async () => {
+        const queued = (await this.queuedEntries()).find((e) => e.url?.includes(urlPart));
+        if (queued) return { where: 'queue', row: queued };
+        if (!server) return null;
+        const state = await this.status();
+        if (!state.captureId) return null;
+        const rows = await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project });
+        const hit = rows.find((r) => r.url?.includes(urlPart));
+        return hit ? { where: 'server', row: hit } : null;
+      },
+      { timeout, what: `a recorded request matching ${urlPart}` },
+    );
+  }
+
+  /**
+   * Wait until a request matching each of `urlParts` is recorded, queued or
+   * on `server`, and the counters agree with the queue; resolves to the
+   * state. For a page whose request count is not fixed, such as one in a tab
+   * opened while recording: requests that finished before those are filed
+   * by then too.
+   */
+  async waitForAllRecorded(urlParts, { server = null, project = null, timeout = 15_000 } = {}) {
+    await waitFor(
+      async () => {
+        const urls = (await this.queuedEntries()).map((e) => e.url);
+        const state = await this.status();
+        if (server && state.captureId)
+          urls.push(...(await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project })).map((r) => r.url));
+        return urlParts.every((part) => urls.some((u) => u?.includes(part)));
+      },
+      { timeout, what: `requests matching ${urlParts.join(', ')} recorded` },
+    );
+    return this.waitForState((s) => s.pending === s.entries - s.uploaded, { timeout, what: 'the counters to agree with the queue' });
+  }
+
+  /** chrome.debugger.getTargets(), raw. Its `attached` is true for a debugger of any client, puppeteer's own included. */
+  async debuggerTargets() {
+    return this.evaluate(() => chrome.debugger.getTargets());
+  }
+
+  /**
+   * The tabs this extension's chrome.debugger holds a session on.
+   *
+   * getTargets() cannot tell, since puppeteer is attached to every page.
+   * Each tab is probed with a no-op command (Runtime.evaluate "0") from the
+   * worker instead: chrome.debugger commands reach only this extension's own
+   * sessions and fail with "not attached" otherwise, which is the test
+   * background.js relies on too.
+   */
+  async attachedTabs() {
+    return this.evaluate(async () => {
+      const targets = (await chrome.debugger.getTargets()).filter((t) => t.tabId != null && t.attached);
+      const mine = [];
+      for (const t of targets) {
+        const ok = await new Promise((resolve) => {
+          chrome.debugger.sendCommand({ tabId: t.tabId }, 'Runtime.evaluate', { expression: '0' }, () => resolve(!chrome.runtime.lastError));
+        });
+        if (ok) mine.push({ tabId: t.tabId, url: t.url, type: t.type });
+      }
+      return mine;
+    });
+  }
+
+  async isAttached(tabId) {
+    return (await this.attachedTabs()).some((t) => t.tabId === tabId);
+  }
+
+  /** Wait until the extension holds a session on every tab in `tabIds`; resolves to the attached tab ids. */
+  async waitForAttached(tabIds, { timeout = 10_000 } = {}) {
+    return waitFor(
+      async () => {
+        const ids = (await this.attachedTabs()).map((t) => t.tabId);
+        return tabIds.every((id) => ids.includes(id)) ? ids : null;
+      },
+      { timeout, what: `tab(s) ${tabIds.join(', ')} attached` },
+    );
+  }
+
+  /**
+   * The chrome.tabs id of a puppeteer page. A chrome.debugger target's id is
+   * the DevTools target id, so the page's own target id finds its tab even
+   * when another tab shows the same URL.
+   */
+  async tabIdOf(page) {
+    const session = await page.createCDPSession();
+    let targetId;
+    try {
+      ({
+        targetInfo: { targetId },
+      } = await session.send('Target.getTargetInfo'));
+    } finally {
+      await session.detach().catch(() => {});
+    }
+    const hit = (await this.debuggerTargets()).find((t) => t.id === targetId);
+    if (hit?.tabId == null) throw new Error(`tabIdOf: no tab for target ${targetId} (${page.url()})`);
+    return hit.tabId;
+  }
+
+  /** What the worker sees as the active tab of the current window: Start's activeTabId. */
+  async activeTab() {
+    const [tab] = await this.evaluate(() => chrome.tabs.query({ active: true, currentWindow: true }));
+    return tab ? { id: tab.id, url: tab.url, windowId: tab.windowId } : null;
+  }
+
+  /** The flush alarm ('har-flush') as chrome.alarms reports it, or null. */
+  async flushAlarm() {
+    return (await this.evaluate(() => chrome.alarms.get('har-flush'))) ?? null;
+  }
+
+  /**
+   * Make sure the 30-second flush alarm will not fire within `ms`, so a step
+   * that leaves entries queued is not raced by it: if it is due sooner, wait
+   * for it to fire (its next time moves on) and for the upload it starts.
+   */
+  async alarmClearOf(ms) {
+    const alarm = await this.flushAlarm();
+    if (!alarm || alarm.scheduledTime - Date.now() >= ms) return alarm;
+    const due = alarm.scheduledTime;
+    await waitFor(async () => ((await this.flushAlarm())?.scheduledTime ?? Infinity) > due, {
+      timeout: ms + 15_000,
+      what: 'the flush alarm to fire',
+    });
+    await this.pushNow({ via: 'message' });
+    return this.flushAlarm();
+  }
+}
