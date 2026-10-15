@@ -131,6 +131,8 @@ Entries follow HAR 1.2 with additional fields, including:
 | Field | Description |
 |---|---|
 | `_resourceType` | Chrome's resource type (`XHR`, `Fetch`, `Document`, `WebSocket`, ...) |
+| `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. A WebSocket's entry has the id of its socket |
+| `_loaderId` | Chrome's id for the document load the request belongs to. A document's request and the requests its page makes share it, and a document's own `_requestId` is the same id, which joins a navigation to its document. Absent for requests that belong to no document load, such as a worker's |
 | `_tabId` | Id of the tab that made the request |
 | `_initiator` | What triggered the request, as reported by Chrome |
 | `_fromCache` | The response was served from cache |

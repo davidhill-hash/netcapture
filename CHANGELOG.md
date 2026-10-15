@@ -6,6 +6,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Entries carry Chrome's request id (`_requestId`), which the hops of a
+  redirect share, and the id of the document load they belong to
+  (`_loaderId`), which joins a navigation to its document request. Servers
+  keep both as they keep every field that begins with `_`.
+
 ### Changed
 
 - Stop answers once the tabs are detached and what was recorded is queued.

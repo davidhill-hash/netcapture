@@ -404,6 +404,9 @@ export class Capture {
       req.hops.push({
         key,
         requestId: params.requestId,
+        // The document load the request belongs to. A navigation's request
+        // id is its own loader id; a worker's requests have none ('').
+        loaderId: params.loaderId || undefined,
         target: this.target(source),
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -596,6 +599,7 @@ export class Capture {
       if (this.onServer(params.url) || !this.matches(params.url || '')) return;
       this.sockets.set(key, {
         key,
+        requestId: params.requestId,
         url: params.url,
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -688,6 +692,7 @@ export class Capture {
       cache: {},
       timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
       _resourceType: 'WebSocket',
+      _requestId: socket.requestId,
       _tabId: socket.tabId,
       _webSocketMessages: socket.messages,
     });
@@ -802,6 +807,11 @@ export class Capture {
       serverIPAddress: response.remoteIPAddress,
       connection: response.connectionId != null ? String(response.connectionId) : undefined,
       _resourceType: record.resourceType,
+      // Chrome's id for the request, shared by the hops of a redirect
+      // (_redirect marks all but the last), and the document load it was
+      // made for, which joins a navigation to its document request.
+      _requestId: record.requestId,
+      _loaderId: record.loaderId,
       _tabId: record.tabId,
       _frameId: record.frameId,
       _priority: response.priority,

@@ -213,6 +213,63 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   });
 }
 
+// --- request and loader ids -------------------------------------------------
+{
+  // A page's document and a fetch it makes, a redirected image, and a fetch
+  // from a dedicated worker, with the ids Chrome reports for each. A
+  // navigation's request id is its loader id; a worker's requests belong to
+  // no document load, and Chrome reports an empty loader id for them.
+  const { capture, entries } = makeCapture({}, { D1: '<p>doc</p>', '910.1': '{}', '910.2': 'img', '910.3': '{}' });
+  const WORKER = { tabId: 7, sessionId: 'W1' };
+  const request = (source, requestId, loaderId, url, extra = {}) =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId,
+      loaderId,
+      wallTime: 1_756_000_900,
+      timestamp: 9000,
+      type: 'Fetch',
+      request: { url, method: 'GET', headers: {} },
+      ...extra,
+    });
+  const finish = async (source, requestId) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId,
+      response: { status: 200, mimeType: 'text/plain', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId, timestamp: 9000.1 });
+  };
+  await request(TAB, 'D1', 'D1', 'https://app.example.test/', { type: 'Document' });
+  await finish(TAB, 'D1');
+  await request(TAB, '910.1', 'D1', 'https://app.example.test/api/items');
+  await finish(TAB, '910.1');
+  await request(TAB, '910.2', 'D1', 'https://app.example.test/old.png', { type: 'Image' });
+  await request(TAB, '910.2', 'D1', 'https://cdn.example.test/new.png', {
+    type: 'Image',
+    redirectResponse: { status: 301, headers: { Location: 'https://cdn.example.test/new.png' }, mimeType: 'text/html' },
+  });
+  await finish(TAB, '910.2');
+  await request(WORKER, '910.3', '', 'https://app.example.test/api/sync');
+  await finish(WORKER, '910.3');
+  const byUrl = (part) => entries.find((e) => e.request.url.includes(part));
+
+  check('every entry carries the request id Chrome gave it', () =>
+    assert.deepEqual(
+      entries.map((e) => e._requestId),
+      ['D1', '910.1', '910.2', '910.2', '910.3'],
+    ));
+  check('the hops of a redirect share it, and _redirect tells them apart', () => {
+    assert.equal(byUrl('old.png')._redirect, true);
+    assert.equal(byUrl('new.png')._redirect, undefined);
+  });
+  check("a document's loader id is its own request id, and its subresources carry it", () => {
+    assert.equal(byUrl('test/')._loaderId, 'D1');
+    assert.equal(byUrl('/api/items')._loaderId, 'D1');
+    assert.equal(byUrl('new.png')._loaderId, 'D1');
+  });
+  check("a request of no document load, as a worker's, has no _loaderId", () =>
+    assert.equal(byUrl('/api/sync')._loaderId, undefined));
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();
@@ -643,6 +700,7 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     response: { opcode: 1, payloadData: 'hi' },
   });
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '900.1', timestamp: 7003 });
+  check("a socket's entry carries the socket's request id", () => assert.equal(entries[0]._requestId, '900.1'));
   check('a socket becomes one entry carrying its frames', () => {
     assert.equal(entries.length, 1);
     assert.equal(entries[0]._resourceType, 'WebSocket');
