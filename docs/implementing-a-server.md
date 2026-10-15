@@ -38,7 +38,15 @@ removes everything it creates.
 | 6 | `GET /api/captures/{id}`: `index`, `entry`, `search` | `views` |
 | 7 | `GET /api/captures/{id}`: HAR download | `download` |
 | 8 | `DELETE /api/captures` | `cleanup` |
-| 9 | Web UI (optional) | `web ui` |
+| 9 | Names made only of dots, refused on every route | `v1 clarifications` |
+| 10 | Web UI (optional) | `web ui` |
+
+The `v1 clarifications` section checks requirements that the protocol
+reference made explicit after servers were found not to meet them (see
+[Versioning](protocol.md#versioning)). Its requests are chosen to be safe
+against a server that still does not meet them, so the suite can be run
+against one to find out: it reads before it writes, writes only once the read
+was refused, and never deletes with a dot-only capture id.
 
 ## Requirements that are easy to miss
 
@@ -56,8 +64,19 @@ with `Connection: close`. The rest of the body is otherwise left on the
 connection, and the client's next request on it waits for the server's
 keep-alive timeout.
 
-**Reject invalid names.** Do not strip or replace characters. The name pattern
-is the protection against path traversal.
+**Reject invalid names, including names made only of dots.** Do not strip or
+replace characters. The name pattern is the protection against path traversal,
+and it admits `.`, `..` and `...`, which must be rejected separately: see
+[Names](protocol.md#names). A server that accepted them could be made to delete
+every capture it holds with a single request.
+
+**Keep every storage path inside its capture.** Where a name becomes a path or
+a key, check the result: resolve it and confirm that it lies inside the
+capture's own location, as `lib/storage/fs.ts` and
+`reference-server/server.mjs` do. For an object store, refuse a key with a `.`
+or `..` segment, including one returned by a listing, as `lib/storage/blob.ts`
+does: an object store's API usually carries the key in a URL path, which
+resolves those segments.
 
 **Deny access when no secret is configured.**
 

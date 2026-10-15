@@ -14,17 +14,27 @@ import 'server-only';
 
 import { del, get, list, put } from '@vercel/blob';
 
-import { dedupePages, pad, pageOf, ROOT, summariseProjects } from './shared';
+import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, summariseProjects } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
 
-const dir = (project: string, id: string) => `${ROOT}/${project}/${id}`;
-const metaPath = (project: string, id: string) => `${dir(project, id)}/meta.json`;
+// Every key and listing prefix is built by captureKey() or projectKey(), which
+// refuse a name that is not one. A key is a string here, not a path, but the
+// SDK puts it in a URL path to read it, and a URL resolves "." and ".."
+// segments: captures/./acme-shop/chunks/000001.json would be written under
+// one name and read as acme-shop's capture "chunks", and captures/../x read
+// from outside captures/. A key that arrives from elsewhere, from a caller
+// or a listing, is read only if it is one captureKey() could have built
+// (isStorageKey). 1.0.0 stored keys with such segments as sent, and they are
+// left out of every listing.
+const dir = (project: string, id: string) => captureKey(project, id);
+const metaPath = (project: string, id: string) => captureKey(project, id, 'meta.json');
 const chunkPath = (project: string, id: string, seq: number) =>
-  `${dir(project, id)}/chunks/${pad(seq)}.json`;
+  captureKey(project, id, 'chunks', `${pad(seq)}.json`);
 const pagePath = (project: string, id: string, seq: number) =>
-  `${dir(project, id)}/pages/${pad(seq)}.json`;
+  captureKey(project, id, 'pages', `${pad(seq)}.json`);
 
 async function readJson<T>(pathname: string): Promise<T | null> {
+  if (!isStorageKey(pathname)) return null;
   try {
     // useCache:false: a capture is read while it is still recording, so a
     // cached listing or chunk would yield a truncated HAR.
@@ -55,7 +65,9 @@ async function listUnder(prefix: string) {
   let cursor: string | undefined;
   do {
     const page = await list({ prefix, cursor, limit: 1000 });
-    for (const blob of page.blobs) found.push({ pathname: blob.pathname, size: blob.size });
+    for (const blob of page.blobs) {
+      if (isStorageKey(blob.pathname)) found.push({ pathname: blob.pathname, size: blob.size });
+    }
     cursor = page.hasMore ? page.cursor : undefined;
   } while (cursor);
   return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
@@ -84,7 +96,7 @@ export const blobStore: CaptureStore = {
   },
 
   async listCaptures(project, limit, before) {
-    const all = await listUnder(project ? `${ROOT}/${project}/` : `${ROOT}/`);
+    const all = await listUnder(project ? `${projectKey(project)}/` : `${ROOT}/`);
     const bytesByDir = new Map<string, number>();
     const metaPaths: string[] = [];
     for (const blob of all) {
@@ -97,14 +109,14 @@ export const blobStore: CaptureStore = {
     const metas = await Promise.all(pageOf(metaPaths, limit, before).map((p) => readJson<CaptureMeta>(p)));
     return metas
       .filter((m): m is CaptureMeta => Boolean(m))
-      .map((m) => ({ ...m, bytes: bytesByDir.get(dir(m.project, m.id)) ?? 0 }));
+      .map((m) => ({ ...m, bytes: bytesByDir.get(`${ROOT}/${m.project}/${m.id}`) ?? 0 }));
   },
 
   async listProjects(): Promise<ProjectSummary[]> {
     return summariseProjects(await listUnder(`${ROOT}/`));
   },
 
-  readMeta(project, id) {
+  async readMeta(project, id) {
     return readJson<CaptureMeta>(metaPath(project, id));
   },
 
@@ -126,6 +138,7 @@ export const blobStore: CaptureStore = {
   },
 
   async readChunkText(key) {
+    if (!isStorageKey(key)) return '';
     try {
       const result = await get(key, { access: 'private', useCache: false });
       if (!result || result.statusCode !== 200 || !result.stream) return '';

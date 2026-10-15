@@ -18,7 +18,12 @@
 // separate, and deletes what it created. The captures it makes are named
 // `zzzz-verify…` and are removed before it returns, so it is safe to run
 // against production. It exits non-zero if any check fails.
+//
+// The checks under "v1 clarifications" test requirements the protocol made
+// explicit after servers were found not to meet them. They are safe to run
+// against a server that still does not: see that section.
 
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
@@ -33,6 +38,10 @@ const OTHER_ID = 'zzzz-verify-other-delete-me';
 const DEFAULT_ID = 'zzzz-verify-default-delete-me';
 /** Never started: finishing it has to be a 404. */
 const GHOST_ID = 'zzzz-verify-never-started';
+/** Never stored anywhere: read with a project of "..", which has to be refused. */
+const PROBE_ID = 'zzzz-verify-probe';
+/** Never stored anywhere either, and unique to the run, so that no server holds it. */
+const DOTS_ID = `zzzz-verify-dots-${randomUUID().slice(0, 8)}`;
 
 const entry = (n, url, status, body) => ({
   pageref: 'page_1',
@@ -469,7 +478,42 @@ export async function verify({ base, secret, log = console.log }) {
     ok('a capture id does not resolve in another project', crossed.status === 404, crossed.status);
   });
 
-  // --- 6. the browse page, if there is one -----------------------------------
+  // --- 6. v1 clarifications -------------------------------------------------
+  //
+  // Names made only of dots (docs/protocol.md, Names). The name pattern admits
+  // ".", ".." and "...", and a server that takes ".." as a path segment reads,
+  // writes and deletes outside the capture it is asked for: a delete with
+  // project ".." and id "captures" removed every capture on the reference
+  // server of 1.0.0.
+  //
+  // These checks must not do that to a server that still accepts such names,
+  // so each request is one whose effect there is known. The read goes first
+  // and changes nothing: such a server looks for the capture outside the
+  // project and answers 404. The uploads, which such a server would write
+  // outside the capture, are sent only when it was refused. The delete names
+  // an id no server holds, unique to this run, so that resolved as a path it
+  // reaches nothing. A delete with a dot-only id is never sent: on such a
+  // server it removes a whole project.
+  await guarded(async () => {
+    section('v1 clarifications');
+    const [probe] = await api(`/api/captures/${PROBE_ID}?project=..&view=index`);
+    ok('a read with project ".." returns 400', probe.status === 400, probe.status);
+    if (probe.status === 400) {
+      const [dotId] = await post({ op: 'start', captureId: '..', project: PROJECT });
+      ok('a start with a captureId made only of dots returns 400', dotId === 400, dotId);
+      const [dotProject] = await post({ op: 'start', captureId: DOTS_ID, project: '..' });
+      ok('a start with project ".." returns 400', dotProject === 400, dotProject);
+    } else {
+      log('       the uploads with dot-only names were not sent: this server would write them outside the capture');
+    }
+    const del = await fetch(`${BASE}/api/captures?id=${DOTS_ID}&project=..`, {
+      method: 'DELETE',
+      headers: { 'x-netcapture-secret': secret },
+    });
+    ok('a delete with project ".." returns 400', del.status === 400, del.status);
+  });
+
+  // --- 7. the browse page, if there is one -----------------------------------
   //
   // Optional. The page is a shell anyone can load, so a server that offers one
   // must keep the secret out of it.
@@ -483,7 +527,7 @@ export async function verify({ base, secret, log = console.log }) {
     ok('the page does not contain the secret', !html.includes(secret));
   });
 
-  // --- 7. cleanup ----------------------------------------------------------
+  // --- 8. cleanup ----------------------------------------------------------
   await guarded(async () => {
     section('cleanup');
     const del = (project, id) =>

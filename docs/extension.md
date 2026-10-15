@@ -77,7 +77,8 @@ codebases or clients apart on a shared server.
   and disappears when its last capture is deleted.
 - Names may contain letters, digits, `.`, `_` and `-`, up to 120 characters.
   Any run of other characters is replaced with a single `-`, leading and
-  trailing dashes are removed, and an empty result becomes `default`.
+  trailing dashes are removed, and an empty result, or one made only of dots,
+  becomes `default`.
 - The project is fixed when recording starts and cannot be changed during a
   capture.
 

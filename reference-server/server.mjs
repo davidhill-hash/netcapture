@@ -57,13 +57,18 @@ if (!SECRET) {
 
 const CAPTURES = join(ROOT, 'captures');
 const pad = (n) => String(n).padStart(6, '0');
-const dir = (project, id) => join(CAPTURES, project, id);
 
-/** Names become path segments, so this character class also blocks traversal. */
+/**
+ * Names become path segments, so this character class also blocks traversal,
+ * except for a name made only of dots, which it admits and which is refused
+ * on its own: "." and ".." are segments a path resolves, out of the capture
+ * the name was meant to pick. A delete with project ".." and id "captures"
+ * removed every capture.
+ */
 const safeName = (raw, fallback = null) => {
   const value = String(raw ?? '').trim();
   if (!value) return fallback;
-  return /^[A-Za-z0-9._-]{1,120}$/.test(value) ? value : null;
+  return /^[A-Za-z0-9._-]{1,120}$/.test(value) && !/^\.+$/.test(value) ? value : null;
 };
 
 // Plain string order rather than localeCompare, which varies with the machine's
@@ -71,9 +76,25 @@ const safeName = (raw, fallback = null) => {
 // produce the same one. Names are ASCII, so this is byte order.
 const newestFirst = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 
+/**
+ * Whether `path` resolves to the capture directory or below it. Every path
+ * this server reads, lists, writes or removes is checked with it, behind the
+ * names checked by safeName().
+ */
 const inside = (path) => {
   const full = resolve(path);
-  return full === ROOT || full.startsWith(ROOT + sep);
+  return full === CAPTURES || full.startsWith(CAPTURES + sep);
+};
+
+/**
+ * The directory of one capture, or null unless it is exactly that: two levels
+ * below the capture directory, under the two names as given, which resolving
+ * the path did not change.
+ */
+const dir = (project, id) => {
+  if (!safeName(project) || !safeName(id)) return null;
+  const path = resolve(CAPTURES, project, id);
+  return path === `${CAPTURES}${sep}${project}${sep}${id}` ? path : null;
 };
 
 async function readJson(path, fallback = null) {
@@ -86,6 +107,7 @@ async function readJson(path, fallback = null) {
 }
 
 async function writeJson(path, value) {
+  if (!inside(path)) throw new Error(`refusing to write outside ${CAPTURES}: ${path}`);
   await mkdir(dirname(path), { recursive: true });
   // Write to a temp file and rename, which is atomic within a filesystem, so a
   // reader tailing a live capture never sees a half-written chunk. The temp
@@ -105,6 +127,7 @@ async function writeJson(path, value) {
 
 async function walk(path) {
   const found = [];
+  if (!inside(path)) return found;
   const visit = async (current) => {
     let items;
     try {
@@ -204,6 +227,8 @@ async function ingest(req, res, url) {
   const project = safeName(payload.project, 'default');
   if (!id) return json(res, 400, { error: 'bad captureId' });
   if (!project) return json(res, 400, { error: 'bad project' });
+  const capture = dir(project, id);
+  if (!capture) return json(res, 400, { error: 'bad captureId' });
 
   if (payload.op === 'start') {
     const meta = {
@@ -217,7 +242,7 @@ async function ingest(req, res, url) {
       redacted: Boolean(payload.redacted),
       status: 'recording',
     };
-    await writeJson(join(dir(project, id), 'meta.json'), meta);
+    await writeJson(join(capture, 'meta.json'), meta);
     return json(res, 200, { ok: true, capture: meta });
   }
 
@@ -226,13 +251,13 @@ async function ingest(req, res, url) {
     if (!Number.isInteger(seq) || seq < 1) return json(res, 400, { error: 'bad seq' });
     const entries = Array.isArray(payload.entries) ? payload.entries : [];
     const pages = Array.isArray(payload.pages) ? payload.pages : [];
-    await writeJson(join(dir(project, id), 'chunks', `${pad(seq)}.json`), entries);
-    if (pages.length) await writeJson(join(dir(project, id), 'pages', `${pad(seq)}.json`), pages);
+    await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
+    if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
     return json(res, 200, { ok: true, seq, entries: entries.length });
   }
 
   if (payload.op === 'finish') {
-    const path = join(dir(project, id), 'meta.json');
+    const path = join(capture, 'meta.json');
     const current = await readJson(path);
     if (!current) return json(res, 404, { error: 'no such capture' });
     const next = {
@@ -249,13 +274,13 @@ async function ingest(req, res, url) {
   return json(res, 400, { error: 'unknown op' });
 }
 
-async function chunksOf(project, id) {
-  return (await walk(join(dir(project, id), 'chunks'))).map((f) => f.path);
+async function chunksOf(capture) {
+  return (await walk(join(capture, 'chunks'))).map((f) => f.path);
 }
 
-async function entriesOf(project, id) {
+async function entriesOf(capture) {
   const out = [];
-  for (const path of await chunksOf(project, id)) out.push(...((await readJson(path)) ?? []));
+  for (const path of await chunksOf(capture)) out.push(...((await readJson(path)) ?? []));
   return out;
 }
 
@@ -280,14 +305,15 @@ async function captureRoute(req, res, url, rawId) {
   if (!authorized(req)) return json(res, 401, { error: 'unauthorized' });
   const id = safeName(rawId);
   const project = safeName(url.searchParams.get('project'), 'default');
-  if (!id || !project) return json(res, 400, { error: 'bad id' });
+  const capture = id && project && dir(project, id);
+  if (!capture) return json(res, 400, { error: 'bad id' });
 
-  const meta = await readJson(join(dir(project, id), 'meta.json'));
+  const meta = await readJson(join(capture, 'meta.json'));
   if (!meta) return json(res, 404, { error: 'no such capture' });
   const view = url.searchParams.get('view');
 
   if (view === 'index') {
-    const rows = (await entriesOf(project, id)).map(summarise);
+    const rows = (await entriesOf(capture)).map(summarise);
     return json(res, 200, { capture: meta, count: rows.length, entries: rows });
   }
 
@@ -296,7 +322,7 @@ async function captureRoute(req, res, url, rawId) {
     const raw = url.searchParams.get('n');
     const n = Number(raw);
     if (!raw || !Number.isInteger(n) || n < 0) return json(res, 400, { error: 'n required' });
-    const all = await entriesOf(project, id);
+    const all = await entriesOf(capture);
     if (n >= all.length) return json(res, 404, { error: 'out of range', count: all.length });
     return json(res, 200, { capture: id, n, entry: all[n] });
   }
@@ -307,7 +333,7 @@ async function captureRoute(req, res, url, rawId) {
     const where = url.searchParams.get('in') ?? 'all';
     const limit = Math.min(500, Number(url.searchParams.get('limit')) || 50);
     const needle = q.toLowerCase();
-    const all = await entriesOf(project, id);
+    const all = await entriesOf(capture);
     const hits = [];
     all.forEach((entry, n) => {
       const url_ = entry.request?.url ?? '';
@@ -322,7 +348,7 @@ async function captureRoute(req, res, url, rawId) {
   // The HAR itself, spliced chunk by chunk so a capture larger than this
   // process's memory still downloads. Every chunk is already a JSON array, so
   // the text is spliced without parsing and re-serialising it.
-  const pagesFiles = await walk(join(dir(project, id), 'pages'));
+  const pagesFiles = await walk(join(capture, 'pages'));
   const byId = new Map();
   for (const file of pagesFiles) for (const page of (await readJson(file.path)) ?? []) byId.set(page.id, page);
   const pages = [...byId.values()].map(({ _tabId, _startTs, ...page }) => page);
@@ -343,7 +369,7 @@ async function captureRoute(req, res, url, rawId) {
   });
   res.write(`{"log":${head.slice(0, -1)},"entries":[`);
   let first = true;
-  for (const path of await chunksOf(project, id)) {
+  for (const path of await chunksOf(capture)) {
     const text = (await readFile(path, 'utf8').catch(() => '')).trim();
     if (!text.startsWith('[')) continue;
     const inner = text.slice(1, -1).trim();
@@ -360,15 +386,15 @@ async function listRoute(req, res, url) {
   if (req.method === 'DELETE') {
     const id = safeName(url.searchParams.get('id'));
     const project = safeName(url.searchParams.get('project'), 'default');
-    if (!id || !project) return json(res, 400, { error: 'bad id' });
-    const target = dir(project, id);
-    if (!inside(target)) return json(res, 400, { error: 'bad id' });
+    // A recursive delete, so only ever of one capture's own directory.
+    const target = id && project && dir(project, id);
+    if (!target) return json(res, 400, { error: 'bad id' });
     const removed = (await walk(target)).length;
     await rm(target, { recursive: true, force: true });
     // A project exists exactly as long as it has captures; an empty directory
     // would still appear in the listing. rmdir refuses a directory that holds
     // anything, which is the check wanted here.
-    await rmdir(join(CAPTURES, project)).catch(() => {});
+    await rmdir(dirname(target)).catch(() => {});
     return json(res, 200, { ok: true, removed });
   }
 

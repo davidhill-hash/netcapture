@@ -129,6 +129,25 @@ project uses [Semantic Versioning](https://semver.org/).
   also runs the upload queue, service worker, concurrent-write and
   oversized-chunk tests. CI runs the last two against the application too.
 
+### Security
+
+- A project or capture id made only of dots, such as `..`, is refused with
+  `400` on every route, by the application and the reference server. The name
+  pattern admitted such names, and they were used as path segments: with
+  filesystem storage a request with the secret could read, write and delete
+  outside the capture it named, and
+  `DELETE /api/captures?project=..&id=captures` removed every project's
+  captures, and the data directory with them when nothing else was in it. On
+  Vercel Blob such a name could read another capture than it named. Every
+  storage path and key is now also checked to stay inside the capture it
+  names. The protocol reference states the rule as a clarification of
+  version 1, `netcapture verify` checks it under "v1 clarifications", safely
+  against a server that does not follow it yet, and `SECURITY.md` has a note
+  for the implementers of other servers. The extension turns such a project
+  name into `default`, as it does an empty one. Objects stored on Vercel Blob
+  under such a name by 1.0.0, if any, are no longer listed or read; delete
+  them from the Blob store.
+
 ## [1.0.0] - 2026-09-17
 
 Initial public release.

@@ -1,6 +1,6 @@
 // Project names become path segments on the server, so the folding rules here
-// must agree with safeName() in lib/store.ts: anything normalizeProject()
-// produces has to be accepted by the ingest route.
+// must agree with safeName() in lib/storage/shared.ts: anything
+// normalizeProject() produces has to be accepted by the ingest route.
 //
 //   node extension/tests/config.test.mjs
 
@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 
 import { DEFAULTS, captureConfig, normalizeProject, pinSettings } from '../config.js';
 
-const SAFE = /^[A-Za-z0-9._-]{1,120}$/;
+/** safeName()'s rule: the name pattern, and not a name made only of dots. */
+const SAFE = /^(?!\.+$)[A-Za-z0-9._-]{1,120}$/;
 const results = [];
 const check = (name, fn) => {
   try {
@@ -50,12 +51,20 @@ check('falls back rather than producing an empty segment', () => {
   assert.equal(normalizeProject('///', ''), '');
 });
 
+check('falls back rather than producing a name made only of dots', () => {
+  for (const raw of ['.', '..', '...', ' .. ', '-..-', '/../']) {
+    assert.equal(normalizeProject(raw), 'default', `for ${JSON.stringify(raw)}`);
+  }
+  assert.equal(normalizeProject('..', ''), '');
+  assert.equal(normalizeProject('v1.2'), 'v1.2');
+});
+
 check('clamps to the length the server accepts', () => {
   assert.equal(normalizeProject('a'.repeat(500)).length, 120);
 });
 
 check('output is always something safeName() would accept', () => {
-  const inputs = ['blog', 'Acme Fine Goods', '../../etc/passwd', 'emoji 🙂 name', 'a'.repeat(500), '%00'];
+  const inputs = ['blog', 'Acme Fine Goods', '../../etc/passwd', 'emoji 🙂 name', 'a'.repeat(500), '%00', '..', '. .'];
   for (const raw of inputs) assert.match(normalizeProject(raw), SAFE, `for ${JSON.stringify(raw)}`);
 });
 

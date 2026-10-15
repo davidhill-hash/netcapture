@@ -62,7 +62,8 @@ export const DEFAULTS = {
  * name becomes a path segment on the server.
  *
  * Invalid characters are replaced with a dash rather than rejected: this runs
- * on every keystroke of a text field.
+ * on every keystroke of a text field. A name made only of dots, which a
+ * server refuses, falls back as an empty one does.
  */
 export function normalizeProject(raw, fallback = 'default') {
   const cleaned = String(raw ?? '')
@@ -70,7 +71,7 @@ export function normalizeProject(raw, fallback = 'default') {
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 120);
-  return cleaned || fallback;
+  return cleaned && !/^\.+$/.test(cleaned) ? cleaned : fallback;
 }
 
 export async function loadConfig() {

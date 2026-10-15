@@ -38,6 +38,31 @@ usually act as the recorded user until those sessions expire.
 - Do not attach captures to public issue trackers or paste their contents into
   third-party services.
 
+## Notes for implementers of other servers
+
+**Names made only of dots.** The protocol's name pattern,
+`^[A-Za-z0-9._-]{1,120}$`, admits `.`, `..` and `...`. A server that uses
+names as path segments or object keys and relies on that pattern alone lets a
+request read, write and delete outside the capture it names. On the reference
+server and the application of version 1.0.0, both with filesystem storage,
+`DELETE /api/captures?project=..&id=captures` removed every project's
+captures, and the data directory with them when it held nothing else. The
+request needs the secret, which also grants deleting captures one by one, but
+a single mistyped command was enough. Check that your server:
+
+- rejects a `project` or `captureId` made only of dots with `400` on every
+  route, including a listing's `project` and `before` (see
+  [Names](docs/protocol.md#names), a clarification of protocol version 1);
+- checks each storage path or key where it is built: on a filesystem, that it
+  resolves inside the capture's own directory; in an object store, that it has
+  no `.` or `..` segment, since the store's API resolves those in the URL it
+  puts the key in. This includes keys returned by a listing.
+
+`netcapture verify <url>` checks the first point under **v1 clarifications**.
+Those checks are safe to run against a server that still accepts such names:
+the suite sends a read first, sends the uploads with such names only if that
+read is refused, and never sends a delete that could reach stored data.
+
 ## Reporting a vulnerability
 
 Report vulnerabilities privately through GitHub's

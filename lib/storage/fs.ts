@@ -11,32 +11,41 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
-import { dedupePages, pad, pageOf, ROOT, summariseProjects } from './shared';
+import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, summariseProjects } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
 
 export function createFsStore(rootDir: string): CaptureStore {
   const base = resolve(rootDir);
   const root = join(base, ROOT);
 
-  const dir = (project: string, id: string) => join(root, project, id);
-  const metaPath = (project: string, id: string) => join(dir(project, id), 'meta.json');
-  const chunkPath = (project: string, id: string, seq: number) =>
-    join(dir(project, id), 'chunks', `${pad(seq)}.json`);
-  const pagePath = (project: string, id: string, seq: number) =>
-    join(dir(project, id), 'pages', `${pad(seq)}.json`);
-
   /**
-   * Second line of defence behind safeName(): this backend turns names into
-   * real filesystem paths, so any path that resolves outside the root is
-   * refused rather than read.
+   * Whether `path` resolves to the capture root or below it. Every path this
+   * backend reads, lists, writes or removes is checked with it, behind the
+   * names checked by safeName() and by captureKey(): this backend turns names
+   * into real filesystem paths, so a path that resolves outside captures/ is
+   * refused rather than used.
    */
-  const inside = (path: string) => {
+  const within = (path: string) => {
     const full = resolve(path);
-    return full === base || full.startsWith(base + sep);
+    return full === root || full.startsWith(root + sep);
   };
 
+  /** The absolute path of a storage key. Throws for one that resolves outside captures/. */
+  const pathOf = (key: string) => {
+    const path = join(base, ...key.split('/'));
+    if (!within(path)) throw new Error(`storage key outside ${ROOT}/: ${JSON.stringify(key)}`);
+    return path;
+  };
+
+  const dir = (project: string, id: string) => pathOf(captureKey(project, id));
+  const metaPath = (project: string, id: string) => pathOf(captureKey(project, id, 'meta.json'));
+  const chunkPath = (project: string, id: string, seq: number) =>
+    pathOf(captureKey(project, id, 'chunks', `${pad(seq)}.json`));
+  const pagePath = (project: string, id: string, seq: number) =>
+    pathOf(captureKey(project, id, 'pages', `${pad(seq)}.json`));
+
   async function readJson<T>(path: string): Promise<T | null> {
-    if (!inside(path)) return null;
+    if (!within(path)) return null;
     try {
       return JSON.parse(await readFile(path, 'utf8')) as T;
     } catch (err) {
@@ -66,7 +75,7 @@ export function createFsStore(rootDir: string): CaptureStore {
 
   /** Every file under a prefix, as (pathname, size), pathname relative to base. */
   async function listUnder(absPrefix: string): Promise<{ pathname: string; size: number }[]> {
-    if (!inside(absPrefix)) return [];
+    if (!within(absPrefix)) return [];
     const found: { pathname: string; size: number }[] = [];
     const walk = async (path: string) => {
       let items;
@@ -93,7 +102,12 @@ export function createFsStore(rootDir: string): CaptureStore {
     return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
   }
 
-  const abs = (pathname: string) => join(base, ...pathname.split('/'));
+  /**
+   * The path of a key a caller passes back (see chunkKeys), or null for one
+   * captureKey() could not have built, which leads outside captures/ or, through
+   * a "." or ".." segment, to another capture than it names.
+   */
+  const keyPath = (key: string) => (isStorageKey(key) ? pathOf(key) : null);
 
   return {
     name: `filesystem (${base})`,
@@ -118,7 +132,7 @@ export function createFsStore(rootDir: string): CaptureStore {
     },
 
     async listCaptures(project, limit, before) {
-      const all = await listUnder(project ? join(root, project) : root);
+      const all = await listUnder(project ? pathOf(projectKey(project)) : root);
       const bytesByDir = new Map<string, number>();
       const metaPaths: string[] = [];
       for (const file of all) {
@@ -129,7 +143,7 @@ export function createFsStore(rootDir: string): CaptureStore {
         if (file.pathname.endsWith('/meta.json')) metaPaths.push(file.pathname);
       }
       const metas = await Promise.all(
-        pageOf(metaPaths, limit, before).map((p) => readJson<CaptureMeta>(abs(p))),
+        pageOf(metaPaths, limit, before).map((p) => readJson<CaptureMeta>(pathOf(p))),
       );
       return metas
         .filter((m): m is CaptureMeta => Boolean(m))
@@ -140,43 +154,47 @@ export function createFsStore(rootDir: string): CaptureStore {
       return summariseProjects(await listUnder(root));
     },
 
-    readMeta(project, id) {
+    async readMeta(project, id) {
       return readJson<CaptureMeta>(metaPath(project, id));
     },
 
     async readPages(project, id) {
-      const files = await listUnder(join(dir(project, id), 'pages'));
+      const files = await listUnder(pathOf(captureKey(project, id, 'pages')));
       const all: Record<string, unknown>[] = [];
       for (const file of files) {
-        all.push(...((await readJson<Record<string, unknown>[]>(abs(file.pathname))) ?? []));
+        all.push(...((await readJson<Record<string, unknown>[]>(pathOf(file.pathname))) ?? []));
       }
       return dedupePages(all);
     },
 
     async chunkKeys(project, id) {
-      return (await listUnder(join(dir(project, id), 'chunks'))).map((f) => f.pathname);
+      return (await listUnder(pathOf(captureKey(project, id, 'chunks')))).map((f) => f.pathname);
     },
 
     async readChunk(key) {
-      return (await readJson<HarEntry[]>(abs(key))) ?? [];
+      const path = keyPath(key);
+      if (!path) return [];
+      return (await readJson<HarEntry[]>(path)) ?? [];
     },
 
     async readChunkText(key) {
-      const path = abs(key);
-      if (!inside(path)) return '';
+      const path = keyPath(key);
+      if (!path) return '';
       return readFile(path, 'utf8').catch(() => '');
     },
 
     async deleteCapture(project, id) {
       const target = dir(project, id);
-      if (!inside(target)) return 0;
+      // Recursive, so held to exactly one capture's directory, two levels
+      // below the root, whatever the names resolved to.
+      if (dirname(dirname(resolve(target))) !== root) return 0;
       const files = await listUnder(target);
       if (!files.length) return 0;
       await rm(target, { recursive: true, force: true });
       // A project exists exactly as long as it has captures, so an empty
       // directory would list as a phantom project. rmdir rather than rm: it
       // refuses a directory that still holds another capture.
-      await rmdir(join(root, project)).catch(() => {});
+      await rmdir(dirname(target)).catch(() => {});
       return files.length;
     },
   };

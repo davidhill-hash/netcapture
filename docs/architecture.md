@@ -90,20 +90,24 @@ A backend must provide:
 - replacement writes at `(project, id, seq)`;
 - chunk listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);
-- writes that are never observable half-complete.
+- writes that are never observable half-complete;
+- storage paths and keys that stay inside the capture named: build them with
+  `captureKey()` and `projectKey()`, which refuse a name that is not valid,
+  and read a key that comes from a listing or back from a caller only when
+  `isStorageKey()` accepts it.
 
-Helpers for paging, project summaries, page de-duplication and the HAR header
-are in `lib/storage/shared.ts` and should be reused.
+Helpers for names and keys, paging, project summaries, page de-duplication and
+the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 ## Testing
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, upload queue and upload path), and a concurrent-write test and an oversized-chunk test, each of which starts the reference server on a free local port |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, upload queue and upload path), the storage backends' path and key checks (`lib/tests`), and a concurrent-write test, an oversized-chunk test and a dot-only-name test, each of which starts the reference server on a free local port |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 
 CI runs all three, and runs the conformance suite against the reference server,
 the application with filesystem storage, and the Docker image. It also runs the
-concurrent-write and oversized-chunk tests from `npm test` against the
-application with filesystem storage.
+concurrent-write, oversized-chunk and dot-only-name tests from `npm test`
+against the application with filesystem storage.
