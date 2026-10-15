@@ -148,6 +148,20 @@ const check = (name, fn) => {
   }
 };
 
+/**
+ * Wait for `cond` to hold, polling.
+ *
+ * Bounded, so that a regression which means it never holds fails the run with
+ * a message instead of leaving it spinning until CI's job timeout.
+ */
+const until = async (cond, what, ms = 5_000) => {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`${what} did not happen within ${ms / 1000} s`);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+};
+
 const entry = (path) => ({
   startedDateTime: '2026-10-14T00:00:00.000Z',
   request: { method: 'GET', url: `https://example.com/${path}`, headers: [] },
@@ -292,7 +306,7 @@ const entry = (path) => ({
     listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
   }
   // Stop is clicked while both bodies are being read. s2's never arrives.
-  while (waiting.size < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  await until(() => waiting.size >= 2, 'reading both response bodies');
   const stopped = await send({ type: 'stop' });
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
   const body = (id) => sent.find((e) => e.request.url.endsWith(`/${id}`))?.response.content;
@@ -366,7 +380,7 @@ const entry = (path) => ({
   // a capture to record into.
   const handshakes = server.handshakes;
   await import('../background.js?restarted');
-  while (server.handshakes === handshakes) await new Promise((resolve) => setTimeout(resolve, 1));
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
   listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
     requestId: 'r1',
     wallTime: 1_756_000_000,
