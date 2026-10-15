@@ -938,6 +938,42 @@ const legacyLeftovers = async (label) => {
   check('and Stop detaches them', () => assert.equal(held.size, 0));
 }
 
+{
+  await send({ type: 'start', label: 'refused-before-restart', project: 'acme-shop' });
+  // A tab Chrome refuses, as for another extension's frame.
+  const calls = attached.length;
+  forbidden.add(13);
+  tabs.push({ id: 13, url: 'https://example.com/locked' });
+  listeners.tabCreated({ id: 13, pendingUrl: 'https://example.com/locked' });
+  await until(() => attached.slice(calls).includes(13), 'the refused attach');
+  // Long enough for the state to be written through, 400 ms after a change.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const before = await send({ type: 'status' });
+  // The worker restarts, and the tab has lost what Chrome refused it for, so
+  // the resumed capture records it.
+  forbidden.delete(13);
+  const handshakes = server.handshakes;
+  await import('../background.js?refused-before-restart');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const resumed = await send({ type: 'status' });
+  // Another tab is refused after the restart.
+  forbidden.add(15);
+  tabs.push({ id: 15, url: 'https://example.com/framed' });
+  listeners.tabCreated({ id: 15, pendingUrl: 'https://example.com/framed' });
+  await until(() => attached.includes(15), 'the refused attach after the restart');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stopped = await send({ type: 'stop' });
+  forbidden.delete(15);
+  tabs.splice(-2);
+
+  check('a tab refused before a worker restart is listed', () =>
+    assert.deepEqual(before.attachErrors.map((e) => e.tabId), [13]));
+  check('and drops off the list once the resumed capture records it', () =>
+    assert.deepEqual(resumed.attachErrors, []));
+  check('a tab refused after the restart is listed', () =>
+    assert.deepEqual(stopped.attachErrors.map((e) => e.tabId), [15]));
+}
+
 // --- Stop reaching a worker that is still resuming the capture -------------
 {
   await send({ type: 'start', label: 'interrupted', project: 'acme-shop' });

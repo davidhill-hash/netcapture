@@ -93,7 +93,7 @@ project uses [Semantic Versioning](https://semver.org/).
 - A recorded tab that visits a `chrome://` page is no longer reported as
   "could not be attached" with Chrome's "Cannot access a chrome:// URL", and
   a tab refused on one page drops off that list once it is recorded on a later
-  one.
+  one, also after a service worker restart.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - A server that accepts the connection and never answers no longer holds the

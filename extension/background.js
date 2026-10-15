@@ -475,7 +475,13 @@ async function start({ label, project = null, resume = null, stopSignal = null }
     refused: new Set(),
     /** Tabs Chrome detached, by the timer that attaches them again. */
     reattach: new Map(),
-    attachErrors: [],
+    /**
+     * Tabs Chrome would not let this capture record, as the popup lists them.
+     * A resume goes on with the list its predecessor left in the state, so
+     * that a tab recorded since drops off it, and a new refusal does not
+     * replace it.
+     */
+    attachErrors: [...(resume?.attachErrors ?? [])],
     activeTabId: startTab?.id ?? activeTab?.id ?? null,
     /** Handlers still resolving, so stop() can wait for them. */
     inflight: new Set(),
