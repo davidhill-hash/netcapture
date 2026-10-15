@@ -210,7 +210,7 @@ async function attachTab(tabId, url) {
   if (url && UNATTACHABLE.test(url)) return;
   // The same holds for an attach still under way when Stop began: Stop's
   // detach may have come before Chrome carried it out. Undone here instead.
-  const stopped = async () => {
+  const undoneByStop = async () => {
     if (!ctx.stopping && live === ctx) return false;
     await detachTab(tabId);
     return true;
@@ -220,7 +220,7 @@ async function attachTab(tabId, url) {
     await attachDebugger({ tabId }).catch((err) => {
       refusal = err;
     });
-    if (await stopped()) return;
+    if (await undoneByStop()) return;
     if (!refusal) ctx.attached.add(tabId);
     // A refusal can still mean the tab is ours. Chrome refuses a second attach
     // from the same extension ("Another debugger is already attached"), and a
@@ -230,7 +230,7 @@ async function attachTab(tabId, url) {
     // reach only this extension's sessions, so if enabling the domains works,
     // the tab is ours and is tracked for Stop to detach.
     await enableDomains({ tabId });
-    if (await stopped()) return;
+    if (await undoneByStop()) return;
     ctx.attached.add(tabId);
     // Refused on an earlier page, recorded now: the reason no longer applies.
     const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
@@ -242,7 +242,7 @@ async function attachTab(tabId, url) {
     // Stop's detach fails a command still waiting for an answer ("Detached
     // while handling command."). That is Stop at work, not a tab Chrome
     // refused, so it is not reported.
-    if (await stopped()) return;
+    if (await undoneByStop()) return;
     // After a refusal the domains fail as "not attached", and the refusal is
     // the reason worth showing. Reported once per tab rather than retried in
     // a loop.
