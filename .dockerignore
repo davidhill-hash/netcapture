@@ -9,3 +9,4 @@ docs
 *.har
 Dockerfile
 docker-compose.yml
+chrome

@@ -47,11 +47,14 @@ npm run test:compat
 pages of a local fixture site and checks what reaches the reference server.
 It takes a few minutes and prints one table of results. It needs Chrome
 137 or later: the installed Google Chrome is found where it usually is, and
-`CHROME_PATH` chooses another binary, such as Chrome for Testing:
+`CHROME_PATH` chooses another binary, such as Chrome for Testing. Its
+installer puts it in the current directory unless `--path` names another, so
+give it one outside the checkout. It prints the path of the executable, which
+is what `CHROME_PATH` takes:
 
 ```bash
-npx @puppeteer/browsers install chrome@stable
-CHROME_PATH=/path/to/chrome npm run test:browser
+npx @puppeteer/browsers install chrome@stable --path "$HOME/.cache/netcapture-chrome"
+CHROME_PATH=/path/printed/above npm run test:browser
 ```
 
 Each browser starts with a new, temporary profile and runs headless, so your
