@@ -37,6 +37,22 @@ export interface HarEntry {
   [key: string]: unknown;
 }
 
+/** One stored chunk as view=chunks lists it. */
+export interface ChunkInfo {
+  seq: number;
+  /** The size of the stored chunk object, in bytes. */
+  bytes: number;
+}
+
+/**
+ * One chunk as stored, for view=chunk to splice into its response without
+ * parsing: the text of its entries, and of its pages, null when it has none.
+ */
+export interface StoredChunk {
+  entries: string;
+  pages: string | null;
+}
+
 export interface ProjectSummary {
   project: string;
   captures: number;
@@ -87,6 +103,17 @@ export interface CaptureStore {
   readChunk(key: string): Promise<HarEntry[]>;
   /** The raw text of a chunk, for the streaming download that never parses. */
   readChunkText(key: string): Promise<string>;
+
+  /**
+   * A capture's chunks in seq order, with their stored sizes, from one
+   * listing: nothing is read. Empty for a capture with no chunks.
+   */
+  listChunks(project: string, id: string): Promise<ChunkInfo[]>;
+  /**
+   * One chunk by its seq, as stored. Null when no chunk is stored at that
+   * seq. Throws on a storage failure, which is not the same as no chunk.
+   */
+  readStoredChunk(project: string, id: string, seq: number): Promise<StoredChunk | null>;
 
   /** Removes a capture and everything under it. Returns the objects removed. */
   deleteCapture(project: string, id: string): Promise<number>;

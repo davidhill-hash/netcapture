@@ -9,6 +9,16 @@ export const DEFAULT_PROJECT = 'default';
 
 export const pad = (n: number) => String(n).padStart(6, '0');
 
+/**
+ * The seq of a stored chunk, from its key or path (`.../chunks/000004.json`),
+ * or null for an object that is not one.
+ */
+export function seqOf(path: string): number | null {
+  const match = /(?:^|\/)(\d+)\.json$/.exec(path);
+  const seq = match ? Number(match[1]) : NaN;
+  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+}
+
 const NAME = /^[A-Za-z0-9._-]{1,120}$/;
 /** ".", ".." or a longer run of dots. */
 const DOTS_ONLY = /^\.+$/;

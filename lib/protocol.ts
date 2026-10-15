@@ -45,8 +45,10 @@ export interface Capabilities {
   /** Content encodings the ingest route accepts on a POST body. */
   encodings: string[];
   /**
-   * Every view this server supports, across routes: `index`, `entry` and
-   * `search` belong to GET /api/captures/<id>, `projects` to GET /api/captures.
+   * Every view this server supports, across routes: `index`, `entry`,
+   * `search`, `chunks` and `chunk` belong to GET /api/captures/<id>,
+   * `projects` to GET /api/captures. Clients check it before using a view:
+   * a server of 1.0 answers a view it does not know with the HAR download.
    */
   views: string[];
   /**

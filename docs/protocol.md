@@ -29,7 +29,7 @@ requirement in this document. Where the two differ, the suite is authoritative.
 | `POST` | `/api/ingest` | Upload: `start`, `chunk`, `finish`. |
 | `GET` | `/api/captures` | List captures, or projects with `view=projects`. |
 | `DELETE` | `/api/captures` | Delete one capture. |
-| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, or `search` it. |
+| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, its `chunks` or one `chunk`, or `search` it. |
 
 A **capture** is one recording session, identified by a capture id and belonging
 to one **project**. A capture is uploaded incrementally: one `start`, a sequence
@@ -159,7 +159,7 @@ out-of-range `view=entry` includes `count`.
 |---|---|
 | `400` | Malformed name, `seq`, `op`, cursor or body; a required parameter is missing |
 | `401` | Missing or incorrect secret |
-| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range |
+| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range; no chunk at that `seq` |
 | `405` | Method not supported by the route |
 | `413` | Chunk larger than `maxChunkBytes` after decompression |
 | `5xx` | Storage or server failure. Clients retry later. |
@@ -189,7 +189,7 @@ secret from an address that is not a netcapture server.
   "storage": "filesystem (/data)",
   "maxChunkBytes": 20000000,
   "encodings": ["gzip", "identity"],
-  "views": ["index", "entry", "search", "projects"],
+  "views": ["index", "entry", "search", "projects", "chunks", "chunk"],
   "ui": "/captures"
 }
 ```
@@ -200,7 +200,7 @@ secret from an address that is not a netcapture server.
 | `server`, `storage` | Free-form descriptions for display |
 | `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
 | `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
-| `views` | Supported views: `index`, `entry` and `search` of a capture, `projects` of the listing |
+| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional. A client checks this list before it uses an optional view. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
 
 `maxChunkBytes` must not exceed what the hosting platform or reverse proxy in
@@ -380,9 +380,15 @@ All forms accept `project` (default `default`). An unknown capture is `404`.
 | `view=index` | `{ "capture": {metadata}, "count": n, "entries": [row, ...] }` |
 | `view=entry&n={n}` | `{ "capture": "{id}", "n": n, "entry": {HAR entry} }` |
 | `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }` |
+| `view=chunks` | `{ "capture": "{id}", "chunks": [{ "seq", "bytes", "events" }, ...] }` (optional) |
+| `view=chunk&seq={seq}` | `{ "capture": "{id}", "seq": seq, "entries": [...], "pages": [...] }` (optional) |
 
 `capture` is the metadata object in `view=index` and the id string in the other
 views.
+
+A `view` that a server does not support is ignored, and the server returns the
+HAR download, as servers of 1.0 do for every view added since. A client must
+therefore find a view in the capabilities' `views` before it requests it.
 
 ### Streaming
 
@@ -442,6 +448,51 @@ Case-insensitive substring match.
 
 `entries` and `hits` are limited by `limit`. `scanned` is always the total
 number of entries in the capture. No match is `200` with `"hits": 0`.
+
+### `view=chunks` and `view=chunk`
+
+Optional; a server that offers them lists both in `views`. They return a
+capture as it is stored, chunk by chunk, so that a reader that has already
+read some of its chunks can fetch only those that are new or changed, rather
+than the whole HAR.
+
+`view=chunks` lists the capture's chunks in `seq` order:
+
+```json
+{
+  "capture": "20260909-164200-checkout",
+  "chunks": [
+    { "seq": 1, "bytes": 48213, "events": 0 },
+    { "seq": 2, "bytes": 51022, "events": 0 }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `seq` | The chunk's `seq`, as uploaded |
+| `bytes` | The size of the stored chunk. It changes when the chunk is replaced, so a reader can use `(seq, bytes)` to tell whether a chunk it read before has changed. |
+| `events` | Reserved for page activity in a later version of this document. `0`. |
+
+A capture with no chunks lists none. Producing the list must not require
+reading the chunks: one listing of the stored chunks is enough.
+
+`view=chunk&seq={seq}` returns one chunk:
+
+```json
+{ "capture": "20260909-164200-checkout", "seq": 2, "entries": [ ... ], "pages": [ ... ] }
+```
+
+- `entries` are the chunk's entries as stored: as they were uploaded with that
+  `seq`, by the last upload of it.
+- `pages` are the pages uploaded with that `seq`, as stored, including the
+  internal fields `_tabId` and `_startTs` that the HAR download removes, or
+  `[]` when it had none.
+- `seq` is required, and must be an integer of 1 or more; anything else is
+  `400`. A `seq` with no chunk stored is `404`.
+
+The entries of every chunk, in `seq` order, are the entries of `view=index`
+and of the HAR download, in the same order: entry `n` is the `n`th of them.
 
 ### HAR download
 

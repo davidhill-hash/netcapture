@@ -11,8 +11,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
-import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, summariseProjects } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
+import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, seqOf, summariseProjects } from './shared';
+import type { CaptureMeta, CaptureStore, ChunkInfo, HarEntry, ProjectSummary } from './types';
 
 export function createFsStore(rootDir: string): CaptureStore {
   const base = resolve(rootDir);
@@ -108,6 +108,17 @@ export function createFsStore(rootDir: string): CaptureStore {
     return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
   }
 
+  /** A file's text, or null when there is no such file. Any other failure throws. */
+  async function readText(path: string): Promise<string | null> {
+    if (!within(path)) return null;
+    try {
+      return await readFile(path, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
   /**
    * The path of a key a caller passes back (see chunkKeys), or null for one
    * captureKey() could not have built, which leads outside captures/ or, through
@@ -187,6 +198,23 @@ export function createFsStore(rootDir: string): CaptureStore {
       const path = keyPath(key);
       if (!path) return '';
       return readFile(path, 'utf8').catch(() => '');
+    },
+
+    async listChunks(project, id) {
+      const chunks: ChunkInfo[] = [];
+      for (const file of await listUnder(pathOf(captureKey(project, id, 'chunks')))) {
+        const seq = seqOf(file.pathname);
+        if (seq !== null) chunks.push({ seq, bytes: file.size });
+      }
+      return chunks.sort((a, b) => a.seq - b.seq);
+    },
+
+    async readStoredChunk(project, id, seq) {
+      // Routes refuse any other seq; no key is built from one.
+      if (!Number.isSafeInteger(seq) || seq < 1) return null;
+      const entries = await readText(chunkPath(project, id, seq));
+      if (entries === null) return null;
+      return { entries, pages: await readText(pagePath(project, id, seq)) };
     },
 
     async deleteCapture(project, id) {

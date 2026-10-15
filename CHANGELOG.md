@@ -30,6 +30,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - `postData._encoding: "base64"` marks a binary request body, as
   `content.encoding` marks a binary response body, and such an entry's
   `bodySize` counts the body's bytes.
+- Chunk views, on both servers: `view=chunks` lists a capture's chunks with
+  their stored sizes, from one listing, and `view=chunk&seq=<n>` returns one
+  chunk's entries and pages as stored. A reader can fetch only the chunks it
+  has not read, instead of the whole HAR. Both are listed in the handshake's
+  `views`, and the conformance suite checks them under `chunk views` when a
+  server lists them.
 
 ### Changed
 

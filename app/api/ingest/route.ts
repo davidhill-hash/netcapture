@@ -40,7 +40,7 @@ export async function GET(): Promise<Response> {
     storage: store.name,
     maxChunkBytes: MAX_CHUNK_BYTES,
     encodings: ['gzip', 'identity'],
-    views: ['index', 'entry', 'search', 'projects'],
+    views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
     ui: '/captures',
   };
   return Response.json(body, { headers: RESPONSE_HEADERS });

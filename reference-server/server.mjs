@@ -214,7 +214,7 @@ async function ingest(req, res, url) {
       storage: `filesystem (${ROOT})`,
       maxChunkBytes: MAX_CHUNK_BYTES,
       encodings: ['gzip', 'identity'],
-      views: ['index', 'entry', 'search', 'projects'],
+      views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
       ui: '/captures',
     });
   }
@@ -287,6 +287,39 @@ async function ingest(req, res, url) {
 
 async function chunksOf(capture) {
   return (await walk(join(capture, 'chunks'))).map((f) => f.path);
+}
+
+/** A file's text, or null when there is no such file. Any other failure throws. */
+async function readText(path) {
+  if (!inside(path)) return null;
+  try {
+    return await readFile(path, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** The seq of a chunk file, from its name (000004.json), or null for any other file. */
+function seqOf(path) {
+  const match = /(\d+)\.json$/.exec(path);
+  const seq = match ? Number(match[1]) : NaN;
+  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+}
+
+/**
+ * The seq a view=chunk request names: an integer of 1 or more, written as
+ * one (no sign, exponent, leading zero or space), or null for anything else.
+ */
+function seqParam(raw) {
+  return /^[1-9][0-9]*$/.test(raw ?? '') && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
+
+/** Stored chunk or pages text, checked to be a JSON array before it is spliced into a response. */
+function arrayText(text, what) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`stored ${what} is not a JSON array`);
+  return trimmed;
 }
 
 /** A capture's chunks in seq order, each an array of entries, one held at a time. */
@@ -373,6 +406,38 @@ async function captureRoute(req, res, url, rawId) {
       }
       yield `],"count":${n}}`;
     })());
+  }
+
+  // The chunk views read the stored form: view=chunks lists the chunk files
+  // with their sizes, from one listing, and view=chunk splices one chunk's
+  // entries and pages files into its response as they are, without parsing
+  // them. A reader fetches only the chunks it has not seen.
+  if (view === 'chunks') {
+    const chunks = [];
+    for (const file of await walk(join(capture, 'chunks'))) {
+      const seq = seqOf(file.path);
+      // events: the size of the seq's events file, which a server without the
+      // events feature never has.
+      if (seq !== null) chunks.push({ seq, bytes: file.size, events: 0 });
+    }
+    chunks.sort((a, b) => a.seq - b.seq);
+    return json(res, 200, { capture: id, chunks });
+  }
+
+  if (view === 'chunk') {
+    const seq = seqParam(url.searchParams.get('seq'));
+    if (seq === null) return json(res, 400, { error: 'seq must be an integer of 1 or more' });
+    const entries = await readText(join(capture, 'chunks', `${pad(seq)}.json`));
+    if (entries === null) return json(res, 404, { error: 'no such chunk' });
+    const pages = await readText(join(capture, 'pages', `${pad(seq)}.json`));
+    const parts = [
+      `{"capture":${JSON.stringify(id)},"seq":${seq},"entries":`,
+      arrayText(entries, 'chunk'),
+      ',"pages":',
+      pages === null ? '[]' : arrayText(pages, 'pages'),
+      '}',
+    ];
+    return stream(res, parts);
   }
 
   if (view === 'entry') {

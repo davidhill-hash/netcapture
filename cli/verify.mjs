@@ -14,10 +14,14 @@
 //
 // The run behaves like the recorder: handshake, start, two gzipped chunks, a
 // repeated chunk to show retries do not duplicate entries, finish. It then
-// reads the capture back through all four views, checks that projects stay
+// reads the capture back through every view, checks that projects stay
 // separate, and deletes what it created. The captures it makes are named
 // `zzzz-verify…` and are removed before it returns, so it is safe to run
 // against production. It exits non-zero if any check fails.
+//
+// A section for an optional view runs only when the handshake advertises it,
+// and is otherwise reported as skipped: a server need not offer it, and
+// clients check the handshake before they use it.
 //
 // The checks under "v1 clarifications" test requirements the protocol made
 // explicit after servers were found not to meet them. They are safe to run
@@ -70,6 +74,16 @@ const entry = (n, url, status, body) => ({
   _tabId: 7,
 });
 
+/**
+ * A value as JSON with every object's members in sorted order, so that two
+ * values compare equal whatever order a server stored their members in.
+ */
+const canonical = (value) =>
+  JSON.stringify(value, (_key, v) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+  );
+const sameJson = (a, b) => canonical(a) === canonical(b);
+
 const page = (onLoad) => ({
   id: 'page_1',
   startedDateTime: new Date().toISOString(),
@@ -118,6 +132,28 @@ export async function verify({ base, secret, log = console.log }) {
   };
 
   const CAP = `/api/captures/${ID}?project=${PROJECT}`;
+
+  // The entries of the main capture's first two chunks, as sent, for the
+  // sections that read them back as stored.
+  const SEQ1 = [
+    entry(0, 'https://app.example.test/orders', 200, '{"orders":[]}'),
+    entry(1, 'https://api.example.test/v1/checkout', 201, '{"paid":true,"order":"412"}'),
+  ];
+  const SEQ2 = [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')];
+
+  /**
+   * Whether a section for an optional view or feature runs: when the
+   * handshake advertises it. A section that does not run says so.
+   */
+  const runs = (title, advertised) => {
+    if (advertised) {
+      section(title);
+      return true;
+    }
+    log(`\nskip  ${title}: not advertised`);
+    return false;
+  };
+  const views = () => (Array.isArray(caps?.views) ? caps.views : []);
 
   // A non-conforming server can make a section throw (for example by omitting
   // a field the next check reads). Each section is guarded so that the run
@@ -224,10 +260,7 @@ export async function verify({ base, secret, log = console.log }) {
       captureId: ID,
       project: PROJECT,
       seq: 1,
-      entries: [
-        entry(0, 'https://app.example.test/orders', 200, '{"orders":[]}'),
-        entry(1, 'https://api.example.test/v1/checkout', 201, '{"paid":true,"order":"412"}'),
-      ],
+      entries: SEQ1,
       pages: [page(900)],
     });
     ok('chunk 1 returns 200', c1 === 200, c1);
@@ -238,7 +271,7 @@ export async function verify({ base, secret, log = console.log }) {
       captureId: ID,
       project: PROJECT,
       seq: 2,
-      entries: [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')],
+      entries: SEQ2,
       pages: [page(1200)],
     });
     ok('chunk 2 returns 200', c2 === 200, c2);
@@ -250,7 +283,7 @@ export async function verify({ base, secret, log = console.log }) {
       captureId: ID,
       project: PROJECT,
       seq: 2,
-      entries: [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')],
+      entries: SEQ2,
       pages: [],
     });
     ok('a repeated chunk returns 200', c2again === 200, c2again);
@@ -442,6 +475,70 @@ export async function verify({ base, secret, log = console.log }) {
       ok('internal fields are removed from pages', har.log.pages[0]._tabId === undefined);
       ok('log._capture contains the metadata', har.log._capture?.label === 'verify', JSON.stringify(har.log._capture));
     }
+  });
+
+  // --- chunk views (optional) -----------------------------------------------
+  //
+  // view=chunks lists a capture's chunks with their stored sizes, and
+  // view=chunk returns one chunk as stored. A reader uses them to fetch only
+  // the chunks it has not seen. The main capture holds seq 1 (two entries),
+  // seq 2 (one, sent twice) and seq 3 (none, sent uncompressed).
+  await guarded(async () => {
+    if (!runs('chunk views', views().includes('chunks'))) return;
+    ok('views includes chunk with chunks', views().includes('chunk'), JSON.stringify(caps?.views));
+
+    const [listRes, listed] = await api(`${CAP}&view=chunks`);
+    ok('view=chunks carries x-netcapture-protocol and is application/json', hasProtocolHeader(listRes) && isJson(listRes), listRes.headers.get('content-type'));
+    const rows = Array.isArray(listed?.chunks) ? listed.chunks : [];
+    const seqs = rows.map((c) => c.seq);
+    ok(
+      'chunks lists seqs in order with byte sizes',
+      listed?.capture === ID &&
+        rows.length > 0 &&
+        seqs.every((seq, i) => Number.isInteger(seq) && seq >= 1 && (i === 0 || seq > seqs[i - 1])) &&
+        seqs.includes(1) &&
+        seqs.includes(2) &&
+        rows.every((c) => Number.isInteger(c.bytes) && c.bytes > 0),
+      JSON.stringify(listed).slice(0, 200),
+    );
+
+    const [oneRes, one] = await api(`${CAP}&view=chunk&seq=1`);
+    ok('view=chunk carries x-netcapture-protocol and is application/json', hasProtocolHeader(oneRes) && isJson(oneRes), oneRes.headers.get('content-type'));
+    ok(
+      'chunk returns the stored entries',
+      one?.capture === ID && one?.seq === 1 && sameJson(one?.entries, SEQ1) && Array.isArray(one?.pages) && one.pages[0]?.pageTimings?.onLoad === 900,
+      JSON.stringify(one).slice(0, 200),
+    );
+
+    const all = [];
+    for (const seq of seqs) {
+      const [res, chunk] = await api(`${CAP}&view=chunk&seq=${seq}`);
+      if (res.status !== 200 || !Array.isArray(chunk?.entries)) throw new Error(`view=chunk&seq=${seq}: ${res.status}`);
+      all.push(...chunk.entries);
+    }
+    const [, index] = await api(`${CAP}&view=index`);
+    ok(
+      'concatenated chunks equal view=index in count and order',
+      all.length === index.count && all.every((e, i) => e.request?.url === index.entries[i]?.url && e.startedDateTime === index.entries[i]?.at),
+      `${all.length} entries in chunks, ${index.count} in the index`,
+    );
+
+    const [missing] = await api(`${CAP}&view=chunk&seq=99`);
+    ok('a missing seq is 404', missing.status === 404, missing.status);
+    const accepted = [];
+    for (const bad of [null, '0', '-1', '1.5', 'abc']) {
+      const [res] = await api(`${CAP}&view=chunk${bad === null ? '' : `&seq=${bad}`}`);
+      if (res.status !== 400) accepted.push(`seq=${bad}: ${res.status}`);
+    }
+    ok('a malformed seq is 400', accepted.length === 0, accepted.join(', '));
+
+    const [elsewhere] = await api(`/api/captures/${ID}?project=${OTHER_PROJECT}&view=chunk&seq=1`);
+    const [elsewhereList] = await api(`/api/captures/${ID}?project=${OTHER_PROJECT}&view=chunks`);
+    ok(
+      'a chunk does not resolve in another project',
+      elsewhere.status === 404 && elsewhereList.status === 404,
+      `${elsewhere.status}, ${elsewhereList.status}`,
+    );
   });
 
   // --- 5. projects stay separate -------------------------------------------

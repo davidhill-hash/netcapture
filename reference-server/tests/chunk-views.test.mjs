@@ -1,0 +1,230 @@
+// The chunk views: view=chunks lists a capture's chunks with their stored
+// sizes, from one listing, and view=chunk returns one chunk's entries and
+// pages as stored, by its seq. A reader such as the CLI's report cache uses
+// them to fetch only the chunks it has not seen, instead of the whole HAR.
+//
+//   node reference-server/tests/chunk-views.test.mjs
+//   node reference-server/tests/chunk-views.test.mjs <base-url> [<data-dir>]
+//
+// With no argument it starts the reference server on a free port of
+// 127.0.0.1, in a temporary directory it removes. Given the address of a
+// running server, it tests that server instead, with the secret in
+// NETCAPTURE_SECRET, and deletes the captures it wrote; given also the
+// directory it stores captures in (NETCAPTURE_DIR for the application), it
+// checks the listed sizes against the files. CI runs it against the
+// application.
+//
+// The conformance suite checks what every server must do (cli/verify.mjs,
+// "chunk views"). This test adds what these two servers do besides: the
+// stored size of each chunk, chunks without pages and without entries, text
+// the stored form must keep as it is, and the seqs they refuse.
+
+import assert from 'node:assert/strict';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+
+import { startReferenceServer, waitUp } from './helpers.mjs';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    // Bodies run synchronously: await the requests, then check. A promise
+    // here would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the requests before check()');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const [given, givenDir] = process.argv.slice(2);
+const SECRET = given ? process.env.NETCAPTURE_SECRET : 'test-secret';
+if (!SECRET) {
+  console.error('NETCAPTURE_SECRET must be set to test a running server');
+  process.exit(2);
+}
+const PROJECT = 'acme-shop';
+const OTHER = 'blog';
+const ID = '20261015T000000Z-chunk-views';
+/** Started, and never sent a chunk. */
+const EMPTY_ID = '20261015T000001Z-chunk-views-empty';
+
+const entry = (n, extra = {}) => ({
+  pageref: `page_${n < 3 ? 1 : 2}`,
+  startedDateTime: new Date(Date.UTC(2026, 9, 15, 12, 0, n)).toISOString(),
+  time: n,
+  request: { method: 'GET', url: `https://shop.example.com/api/items/${n}`, headers: [{ name: 'cookie', value: 'session=abc' }] },
+  response: { status: 200, headers: [], content: { size: 9, mimeType: 'application/json', text: `{"n":${n}}` } },
+  _resourceType: 'Fetch',
+  _tabId: 7,
+  ...extra,
+});
+const page = (id, onLoad) => ({ id, startedDateTime: '2026-10-15T12:00:00.000Z', title: 'https://shop.example.com/', pageTimings: { onLoad }, _tabId: 7, _startTs: 1 });
+
+/**
+ * What is sent, by seq. Seq 12 is sent before seq 2, so that an order taken
+ * from anything but the seq shows; it holds text whose escaping a server that
+ * re-serialised it could change. Seq 3 holds no entries.
+ */
+const SENT = [
+  [1, [entry(0), entry(1)], [page('page_1', 900)]],
+  [12, [entry(4, { _note: 'line separator, été, \u{1F600}, "quoted", back\\slash, </script>' })], [page('page_2', 1500)]],
+  [2, [entry(2)], []],
+  [3, [], []],
+];
+const SEQS = [1, 2, 3, 12];
+const bySeq = new Map(SENT.map(([seq, entries, pages]) => [seq, { entries, pages }]));
+
+let server = null;
+let base = given?.replace(/\/+$/, '');
+let dir = givenDir ?? null;
+if (!given) {
+  server = await startReferenceServer({ secret: SECRET, name: 'netcapture-chunk-views-' });
+  base = server.base;
+  dir = server.dir;
+}
+
+const ingest = async (payload) => {
+  const res = await fetch(`${base}/api/ingest`, {
+    method: 'POST',
+    headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-encoding': 'gzip', 'x-netcapture-protocol': '1' },
+    body: gzipSync(JSON.stringify(payload)),
+  });
+  if (!res.ok) throw new Error(`${payload.op} ${payload.seq ?? ''}: ${res.status} ${await res.text()}`);
+  return res.json();
+};
+const read = async (path) => {
+  const res = await fetch(`${base}${path}`, { headers: { 'x-netcapture-secret': SECRET } });
+  const text = await res.text();
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    /* checked by the caller */
+  }
+  return { status: res.status, headers: res.headers, text, body };
+};
+const capturePath = (id, project, query) => `/api/captures/${id}?project=${project}${query}`;
+
+try {
+  await waitUp(base);
+  const caps = await (await fetch(`${base}/api/ingest`)).json();
+  check('the handshake advertises the views chunks and chunk', () => {
+    assert.ok(caps.views.includes('chunks'), JSON.stringify(caps.views));
+    assert.ok(caps.views.includes('chunk'), JSON.stringify(caps.views));
+  });
+
+  await ingest({ op: 'start', captureId: ID, project: PROJECT, label: 'chunk views', startedAt: new Date().toISOString() });
+  for (const [seq, entries, pages] of SENT) await ingest({ op: 'chunk', captureId: ID, project: PROJECT, seq, entries, pages });
+  await ingest({ op: 'finish', captureId: ID, project: PROJECT, entries: 5, chunks: 4 });
+  await ingest({ op: 'start', captureId: EMPTY_ID, project: PROJECT, label: 'no chunks' });
+
+  // --- view=chunks -----------------------------------------------------------
+  const list = await read(capturePath(ID, PROJECT, '&view=chunks'));
+  check('view=chunks lists every seq once, in seq order, with no events', () => {
+    assert.equal(list.status, 200, list.text);
+    assert.equal(list.body.capture, ID);
+    assert.deepEqual(list.body.chunks.map((c) => c.seq), SEQS);
+    assert.deepEqual(list.body.chunks.map((c) => c.events), SEQS.map(() => 0));
+    assert.ok(list.body.chunks.every((c) => Number.isInteger(c.bytes) && c.bytes > 0), JSON.stringify(list.body.chunks));
+  });
+  if (dir) {
+    const sizes = await Promise.all(
+      SEQS.map(async (seq) => (await stat(join(dir, 'captures', PROJECT, ID, 'chunks', `${String(seq).padStart(6, '0')}.json`))).size),
+    );
+    check('each listed size is the stored chunk file\'s', () => assert.deepEqual(list.body.chunks.map((c) => c.bytes), sizes));
+  }
+  check('view=chunks is JSON, with the protocol header, not cached', () => {
+    assert.equal(list.headers.get('x-netcapture-protocol'), '1');
+    assert.match(list.headers.get('content-type') ?? '', /application\/json/);
+    assert.equal(list.headers.get('cache-control'), 'no-store');
+  });
+  const empty = await read(capturePath(EMPTY_ID, PROJECT, '&view=chunks'));
+  check('a capture without chunks lists none', () => {
+    assert.equal(empty.status, 200, empty.text);
+    assert.deepEqual(empty.body, { capture: EMPTY_ID, chunks: [] });
+  });
+
+  // --- view=chunk ------------------------------------------------------------
+  const chunks = new Map();
+  for (const seq of SEQS) chunks.set(seq, await read(capturePath(ID, PROJECT, `&view=chunk&seq=${seq}`)));
+  check('view=chunk returns each chunk\'s entries and pages as they were sent', () => {
+    for (const seq of SEQS) {
+      const { status, body, text } = chunks.get(seq);
+      assert.equal(status, 200, `seq ${seq}: ${text}`);
+      assert.equal(body.capture, ID);
+      assert.equal(body.seq, seq);
+      assert.deepEqual(body.entries, bySeq.get(seq).entries, `seq ${seq}`);
+      assert.deepEqual(body.pages, bySeq.get(seq).pages, `seq ${seq}`);
+    }
+  });
+  check('a chunk without pages has an empty pages array, and one without entries an empty entries array', () => {
+    assert.deepEqual(chunks.get(2).body.pages, []);
+    assert.deepEqual(chunks.get(3).body.entries, []);
+  });
+  check('a chunk carries no events member on a server without the events feature', () =>
+    assert.ok(SEQS.every((seq) => !('events' in chunks.get(seq).body))));
+  check('a chunk keeps the stored text, escapes included', () =>
+    assert.ok(chunks.get(12).text.includes(JSON.stringify(SENT[1][1]).slice(1, -1)), chunks.get(12).text.slice(0, 300)));
+  check('view=chunk is JSON, with the protocol header, not cached', () => {
+    const { headers } = chunks.get(1);
+    assert.equal(headers.get('x-netcapture-protocol'), '1');
+    assert.match(headers.get('content-type') ?? '', /application\/json/);
+    assert.equal(headers.get('cache-control'), 'no-store');
+  });
+
+  const index = await read(capturePath(ID, PROJECT, '&view=index'));
+  const har = await read(capturePath(ID, PROJECT, ''));
+  const concatenated = SEQS.flatMap((seq) => chunks.get(seq).body.entries);
+  check('the chunks, in seq order, are the index and the download', () => {
+    assert.deepEqual(index.body.entries.map((row) => row.url), concatenated.map((e) => e.request.url));
+    assert.deepEqual(har.body.log.entries, concatenated);
+  });
+
+  // --- what is refused -------------------------------------------------------
+  const notFound = [
+    ['a seq with no chunk', capturePath(ID, PROJECT, '&view=chunk&seq=4')],
+    ['a seq past the last', capturePath(ID, PROJECT, '&view=chunk&seq=13')],
+    ['a capture without chunks', capturePath(EMPTY_ID, PROJECT, '&view=chunk&seq=1')],
+    ['an unknown capture (chunks)', capturePath('20261015T000000Z-never', PROJECT, '&view=chunks')],
+    ['an unknown capture (chunk)', capturePath('20261015T000000Z-never', PROJECT, '&view=chunk&seq=1')],
+    ['another project (chunks)', capturePath(ID, OTHER, '&view=chunks')],
+    ['another project (chunk)', capturePath(ID, OTHER, '&view=chunk&seq=1')],
+  ];
+  const missing = [];
+  for (const [what, path] of notFound) {
+    const res = await read(path);
+    if (res.status !== 404 || typeof res.body?.error !== 'string' || res.headers.get('x-netcapture-protocol') !== '1') {
+      missing.push(`${what}: ${res.status} ${res.text.slice(0, 80)}`);
+    }
+  }
+  check('a seq, capture or project with no such chunk is 404, with an error', () => assert.deepEqual(missing, []));
+
+  const malformed = ['', '0', '-1', '1.5', 'abc', '1e0', '+1', '01', ' 1', '0x1', '99999999999999999999'];
+  const accepted = [];
+  for (const seq of [null, ...malformed]) {
+    const res = await read(capturePath(ID, PROJECT, seq === null ? '&view=chunk' : `&view=chunk&seq=${encodeURIComponent(seq)}`));
+    if (res.status !== 400 || typeof res.body?.error !== 'string') accepted.push(`${JSON.stringify(seq)}: ${res.status}`);
+  }
+  check('a missing seq, or one that is not an integer of 1 or more written plainly, is 400', () => assert.deepEqual(accepted, []));
+} catch (err) {
+  results.push(`  FAIL the test ran to the end\n       ${err.stack || err}`);
+  process.exitCode = 1;
+} finally {
+  if (given) {
+    for (const id of [ID, EMPTY_ID]) {
+      await fetch(`${base}/api/captures?id=${id}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).catch(() => {});
+    }
+  }
+  await server?.stop();
+}
+
+console.log(`chunk views (${given ? base : 'reference server'})`);
+console.log(results.join('\n'));
+console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

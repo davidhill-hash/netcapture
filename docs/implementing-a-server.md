@@ -40,6 +40,7 @@ removes everything it creates.
 | 8 | `DELETE /api/captures` | `cleanup` |
 | 9 | Names made only of dots, refused on every route | `v1 clarifications` |
 | 10 | Web UI (optional) | `web ui` |
+| 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` |
 
 The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see
@@ -99,6 +100,13 @@ sorts after chunk 2.
 In many languages a missing value converts to `0`.
 
 **Keep bodies out of the index.** Index rows contain only the summary fields.
+
+**Answer the chunk views from storage as it is.** `view=chunks` needs only a
+listing of the chunks and their sizes; `view=chunk` returns the stored text of
+one chunk and its pages without parsing it. In a relational database, `bytes`
+is the length of the stored `entries` text. Advertise `chunks` and `chunk` in
+`views` only once both work: a client that finds them there uses them instead
+of the HAR download.
 
 **Stream large responses.** Concatenate stored chunk text to produce the HAR
 file, and process chunks one at a time for the index and search views, writing

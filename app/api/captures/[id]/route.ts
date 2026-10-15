@@ -4,6 +4,8 @@
 //   GET /api/captures/<id>?view=index         one line per request, streamed
 //   GET /api/captures/<id>?view=entry&n=42    a single entry, bodies included
 //   GET /api/captures/<id>?view=search&q=…    entries whose url, post or body match, streamed
+//   GET /api/captures/<id>?view=chunks        the stored chunks, with their sizes
+//   GET /api/captures/<id>?view=chunk&seq=4   one chunk's entries and pages, as stored
 //
 // All take &project= (defaulting to "default") and the shared secret. The three
 // JSON views let a reader work through a capture without downloading the HAR:
@@ -75,6 +77,21 @@ function streamed(parts: AsyncGenerator<string>, headers: Record<string, string>
   return new Response(body, { headers: { ...RESPONSE_HEADERS, 'Content-Type': 'application/json', ...headers } });
 }
 
+/**
+ * The seq a view=chunk request names: an integer of 1 or more, written as one
+ * (no sign, exponent, leading zero or space), or null for anything else.
+ */
+function seqParam(raw: string | null): number | null {
+  return raw && /^[1-9][0-9]*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
+
+/** Stored chunk or pages text, checked to be a JSON array before it is spliced into a response. */
+function arrayText(text: string, what: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`stored ${what} is not a JSON array`);
+  return trimmed;
+}
+
 function haystack(entry: HarEntry, where: string): string {
   const url = entry.request?.url ?? '';
   if (where === 'url') return url;
@@ -123,6 +140,40 @@ export async function GET(
           yield `],"count":${i}}`;
         })(),
       );
+    }
+
+    // The chunk views read the stored form: view=chunks lists the chunks with
+    // their sizes, from one listing, and view=chunk splices one chunk's
+    // entries and pages into its response as stored, without parsing them. A
+    // reader fetches only the chunks it has not seen.
+    if (view === 'chunks') {
+      const chunks = (await store.listChunks(project, id)).map(({ seq, bytes }) => ({
+        seq,
+        bytes,
+        // The size of the seq's events file, which a server without the
+        // events feature never has.
+        events: 0,
+      }));
+      return Response.json({ capture: id, chunks }, { headers: RESPONSE_HEADERS });
+    }
+
+    if (view === 'chunk') {
+      const seq = seqParam(query.get('seq'));
+      if (seq === null) {
+        return Response.json({ error: 'seq must be an integer of 1 or more' }, { status: 400, headers: RESPONSE_HEADERS });
+      }
+      const stored = await store.readStoredChunk(project, id, seq);
+      if (!stored) return Response.json({ error: 'no such chunk' }, { status: 404, headers: RESPONSE_HEADERS });
+      const parts = [
+        `{"capture":${JSON.stringify(id)},"seq":${seq},"entries":`,
+        arrayText(stored.entries, 'chunk'),
+        ',"pages":',
+        stored.pages === null ? '[]' : arrayText(stored.pages, 'pages'),
+        '}',
+      ];
+      return streamed((async function* () {
+        yield* parts;
+      })());
     }
 
     if (view === 'entry') {

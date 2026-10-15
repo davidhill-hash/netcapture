@@ -14,8 +14,8 @@ import 'server-only';
 
 import { del, get, list, put } from '@vercel/blob';
 
-import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, summariseProjects } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
+import { captureKey, dedupePages, isStorageKey, pad, pageOf, projectKey, ROOT, seqOf, summariseProjects } from './shared';
+import type { CaptureMeta, CaptureStore, ChunkInfo, HarEntry, ProjectSummary } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -46,6 +46,25 @@ async function readJson<T>(pathname: string): Promise<T | null> {
     if (!/not found|404/i.test(message)) console.warn('[store] read failed:', pathname, message);
     return null;
   }
+}
+
+/**
+ * An object's text, or null when there is no such object. Unlike readJson(),
+ * any other failure throws, so that a caller can tell "not stored" from
+ * "could not be read".
+ */
+async function readText(pathname: string): Promise<string | null> {
+  if (!isStorageKey(pathname)) return null;
+  let result;
+  try {
+    result = await get(pathname, { access: 'private', useCache: false });
+  } catch (err) {
+    if (/not found|404/i.test(String(err))) return null;
+    throw err;
+  }
+  if (!result) return null;
+  if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${pathname}: status ${result.statusCode}`);
+  return new Response(result.stream).text();
 }
 
 // addRandomSuffix:false with allowOverwrite:true makes a write idempotent on
@@ -146,6 +165,23 @@ export const blobStore: CaptureStore = {
     } catch {
       return '';
     }
+  },
+
+  async listChunks(project, id) {
+    const chunks: ChunkInfo[] = [];
+    for (const blob of await listUnder(`${dir(project, id)}/chunks/`)) {
+      const seq = seqOf(blob.pathname);
+      if (seq !== null) chunks.push({ seq, bytes: blob.size });
+    }
+    return chunks.sort((a, b) => a.seq - b.seq);
+  },
+
+  async readStoredChunk(project, id, seq) {
+    // Routes refuse any other seq; no key is built from one.
+    if (!Number.isSafeInteger(seq) || seq < 1) return null;
+    const entries = await readText(chunkPath(project, id, seq));
+    if (entries === null) return null;
+    return { entries, pages: await readText(pagePath(project, id, seq)) };
   },
 
   async deleteCapture(project, id) {
