@@ -82,6 +82,9 @@ project uses [Semantic Versioning](https://semver.org/).
   carried every page detail still queued, uncounted, so with enough of them
   queued, as after a long outage of the server, every chunk was refused and
   nothing more was uploaded.
+- A page's `onContentLoad` and `onLoad` are its own. An out-of-process
+  frame fires DOMContentLoaded and load of its own, and those replaced the
+  page's, so a page with a cross-site iframe could report the frame's times.
 
 ## [1.0.1] - UNRELEASED-DATE
 

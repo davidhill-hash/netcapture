@@ -423,6 +423,36 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
 }
 
 {
+  // A prerendering page and an out-of-process frame fire DOMContentLoaded and
+  // load of their own, on their own sessions. The page shown keeps its own.
+  const { capture, pages } = makeCapture();
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://blog.example.test/' } });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 13_000 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 13_000.2 });
+  const shown = pages.at(-1);
+  const timings = { ...shown.pageTimings };
+  const emitted = pages.length;
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-pre',
+    targetInfo: { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/next' },
+  });
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-frame',
+    targetInfo: { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/checkout' },
+  });
+  for (const sessionId of ['S-pre', 'S-frame']) {
+    const source = { tabId: 7, sessionId };
+    await capture.handleEvent(source, 'Page.domContentEventFired', { timestamp: 13_002.8 });
+    await capture.handleEvent(source, 'Page.loadEventFired', { timestamp: 13_003.6 });
+  }
+  check("a prerendering page's and a frame's load events leave the shown page's timings alone", () => {
+    assert.deepEqual(pages.at(-1).pageTimings, timings);
+    assert.equal(Math.round(timings.onLoad), 200);
+    assert.equal(pages.length, emitted, 'the shown page was emitted again');
+  });
+}
+
+{
   // A WebSocket opened by a worker, and one opened by a prerendering page.
   const { capture, entries } = makeCapture();
   await capture.handleEvent(TAB, 'Target.attachedToTarget', {

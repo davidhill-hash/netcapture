@@ -701,6 +701,11 @@ export class Capture {
   }
 
   onPageTiming(source, method, params) {
+    // Only the tab's own page times its HAR page. An out-of-process frame
+    // fires DOMContentLoaded and load of its own, and so does a page Chrome
+    // is prerendering, on their sessions: taken here, they would replace the
+    // timings of the page shown with theirs.
+    if (source.sessionId) return;
     const page = this.pages.get(source.tabId);
     if (!page) return;
     if (page._startTs == null) page._startTs = params.timestamp;
