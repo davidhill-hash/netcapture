@@ -2585,11 +2585,11 @@ Each step below is one PR that ships and is tested on its own.
 
 7. **`events` feature (servers).** Chunk events (absent or `[]` means none), the echo, `view=events` (streamed, rows with `seq`) and `view=event`, the required index-row fields, `_events` in the download, the finish count, verify, docs.
 8. **CDP-only events.** `navigate`, `tab`, `dialog`, prerender activation, `session`, `gap`, `mark`; IndexedDB v2 `events` store and holding; CLI `events` and `event`.
-9. **Agent infrastructure.** Registration, arming with page sites, disarm, liveness guard, re-injection, transport; `click`, `submit`, `key`, `scroll` with descriptors; the popup Pages line.
+9. **Agent infrastructure.** Registration, arming with page sites, disarm, liveness guard, re-injection, transport; `click`, `submit`, `key`, `scroll` with descriptors; the popup Pages line; the input listener's cost measured ([§18](#18-risks), risk 3).
 10. **Inputs and on-screen masking.** `input`, `file`, `drag`; live values; composite fields; submit-time reading of masked fields; the live-value network rule.
 11. **Value links.** `links.js`, WebSocket frame leaves, `fields`.
 12. **Timeline and Light.** `cli/timeline.mjs`, `timeline`, the Light preset; browser Light walkthrough.
-13. **Outlines (Standard).** `outline.js` with the flat tree, settle and dedupe; CLI `outline`; the Standard preset; browser Standard walkthrough.
+13. **Outlines (Standard).** `outline.js` with the flat tree, settle and dedupe; CLI `outline`; the Standard preset; browser Standard walkthrough; the outline walk's cost measured ([§18](#18-risks), risk 3).
 14. **Web UI hardening, then the Timeline tab.** Headers and the `apiFetch` merge; Timeline and the event panel; the policy line; the `op` column; a channel's segments shown as one row.
 
     Tag 1.1.0.
@@ -2608,7 +2608,7 @@ Each step below is one PR that ships and is tested on its own.
 19. **Rehydration and reads.** Download, `entry` (streamed) and `search` with `blobs=on`; `view=blob`; index-row blob fields; the CLI reader follows `_blob` references in chunk views ([§12.2](#122-reading-and-cache)), in place of step 15's `view=entry` fallback.
 20. **Blob reports and sweep.** `view=blobs`, the sweep with its abort check; CLI `gc` (with `--dry-run` and `--list`) and `import` with blobs.
 21. **Extension blobs and Full-site bodies.** The IndexedDB blob store; `have` and uploads; the refs-echo repair re-pin; the in-flight byte semaphore; Save .har from parts; `unlimitedStorage`; `bodies: all` with no cap; `maxPostBytes`; `wsFrameBytes`.
-22. **Snapshots and screenshots.** `snapshot.js`; frame selection and stitching; the assets map and resource map; hoisting and the sheet cache; triggers and caps; CDP WebP screenshots; Reload open tabs at Start; CLI `snapshot` (folder export, `--urls original`, cross-capture fallback) and `screenshot`; the Snapshots tab with Download folder; browser Full-site walkthrough.
+22. **Snapshots and screenshots.** `snapshot.js`; frame selection and stitching; the assets map and resource map; hoisting and the sheet cache; triggers and caps; CDP WebP screenshots; Reload open tabs at Start; CLI `snapshot` (folder export, `--urls original`, cross-capture fallback) and `screenshot`; the Snapshots tab with Download folder; browser Full-site walkthrough; the snapshot serializer's cost measured ([§18](#18-risks), risk 3).
 23. **Background stream.** Browser log, DOMStorage, IndexedDB schema, cookie attributes; `activity.js`.
 24. **WACZ additions and bundle.** Snapshot and thumbnail records, WebSocket provisional records, blob-backed bodies through `view=blob`, the ReplayWeb.page smoke test; screens read from snapshot documents; `export --format bundle`; `coverage --resources`. The **Full site preset** appears in the popup once steps 21–24 are merged.
 25. **Snapshot viewer.** `/view-token` and the `/view` routes resolved through the snapshot event; the extension's server-origin check becomes a set of origins that includes the view origin ([§4.2](#42-cdp-use-per-session)); CSP without `frame-ancestors`; the CSS rewriter shared with the CLI; View in the Snapshots tab; screenshots in the event panel.
@@ -2700,7 +2700,9 @@ Each step below is one PR that ships and is tested on its own.
    - asynchronous canvas encoding;
    - skipping hidden and prerendering documents.
 
-   The numbers must be measured on both reference sites, and on mid-range Windows hardware, before 1.3.0.
+   The numbers must be measured on both reference sites, and on mid-range Windows hardware, before the release that ships each piece:
+   - the input listener and the outline walk before 1.1.0, as part of steps 9 and 13, because the Light and Standard presets ship there;
+   - the snapshot serializer before 1.3.0, as part of step 22.
 4. **Snapshot fidelity.** These are lost or approximate, and documented:
    - CSSOM text drops rules the browser could not parse;
    - in-place edits to linked sheets are not detected;
