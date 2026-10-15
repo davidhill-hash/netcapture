@@ -16,7 +16,11 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-import { verify } from '../verify.mjs';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { conformanceLine, parseAssume, verify } from '../verify.mjs';
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
 
 const results = [];
@@ -37,6 +41,21 @@ const check = (name, fn) => {
 };
 
 const SECRET = 'test-secret';
+const CLI = fileURLToPath(new URL('../netcapture.mjs', import.meta.url));
+const VERIFY = fileURLToPath(new URL('../verify.mjs', import.meta.url));
+
+/**
+ * Runs a script with the secret, and the server in NETCAPTURE_URL, in an
+ * otherwise empty environment, so that the CLI reads no .env file.
+ */
+const script = (file, args, url) =>
+  promisify(execFile)(process.execPath, [file, ...args], {
+    env: { PATH: process.env.PATH, NETCAPTURE_SECRET: SECRET, ...(url ? { NETCAPTURE_URL: url } : {}) },
+    timeout: 120_000,
+  }).then(
+    (r) => ({ code: 0, out: r.stdout + r.stderr }),
+    (err) => ({ code: err.code ?? 1, out: `${err.stdout ?? ''}${err.stderr ?? ''}` }),
+  );
 
 /**
  * A proxy in front of `target`. `hooks.caps(caps)` rewrites the handshake;
@@ -285,6 +304,97 @@ try {
       const result = await run(p.base);
       check('features that is not an array of strings fails the handshake, and nothing else', () =>
         assert.deepEqual(failing(result.lines).map((line) => line.replace(/:.*$/, '')), ['  FAIL features, when present, is an array of strings']));
+    } finally {
+      await p.close();
+    }
+  }
+
+  // --- --assume ----------------------------------------------------------------
+  check('--assume takes the names of the optional sections, and refuses others', () => {
+    assert.deepEqual(parseAssume('policy'), ['policy']);
+    assert.deepEqual(parseAssume(' chunks, policy ,'), ['chunks', 'policy']);
+    assert.deepEqual(parseAssume(''), []);
+    assert.throws(() => parseAssume('policy,events'), /events/);
+  });
+  {
+    // Implements the policy feature and does not list it.
+    const off = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'none' },
+      name: 'netcapture-verify-sections-',
+    });
+    try {
+      const plain = await run(off.base);
+      const assumed = await run(off.base, { assume: ['policy'] });
+      const section = sectionOf(assumed.lines, 'policy') ?? [];
+      check('--assume policy runs the section against a server that does not list the feature, and says so', () => {
+        assert.equal(sectionOf(plain.lines, 'policy'), null);
+        assert.ok(section.some((line) => /assume/.test(line) && !line.startsWith('  ok') && !line.startsWith('  FAIL')), section.join('\n'));
+      });
+      check('--assume policy: there, the checks that a policy is kept fail', () =>
+        assert.ok(failing(section).some((line) => line.startsWith('  FAIL start stores the policy object')), section.join('\n')));
+      check('the summary of a run names the features it exercised, and the views', () => {
+        assert.equal(conformanceLine(off.base, plain.exercised), `${off.base} conforms to netcapture protocol 1 (features: none; views: chunks, chunk; ui)`);
+      });
+    } finally {
+      await off.stop();
+    }
+  }
+  {
+    // Implements the chunk views and does not list them.
+    const p = await proxy(reference.base, {
+      caps: (caps) => ({ ...caps, views: caps.views.filter((v) => v !== 'chunks' && v !== 'chunk') }),
+    });
+    try {
+      const result = await run(p.base, { assume: ['chunks'] });
+      const section = sectionOf(result.lines, 'chunk views') ?? [];
+      check('--assume chunks runs the chunk views section, which passes where the views work', () => {
+        assert.ok(section.filter((line) => line.startsWith('  ok')).length >= 6, section.join('\n'));
+        assert.deepEqual(failing(result.lines), []);
+      });
+      check('the summary marks what was assumed', () =>
+        assert.equal(
+          conformanceLine(p.base, result.exercised),
+          `${p.base} conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed); ui)`,
+        ));
+    } finally {
+      await p.close();
+    }
+  }
+  {
+    const cli = await script(CLI, ['verify', '--assume', 'policy'], reference.base);
+    check('netcapture verify --assume prints the summary with what it exercised', () => {
+      assert.equal(cli.code, 0, cli.out.slice(-400));
+      assert.match(cli.out, new RegExp(`All \\d+ checks passed\\. ${reference.base.replace(/[.]/g, '\\.')} conforms to netcapture protocol 1 \\(features: policy; views: chunks, chunk; ui\\)`));
+    });
+    const direct = await script(VERIFY, [reference.base, '--assume', 'chunks,policy']);
+    check('node verify.mjs <url> --assume prints the same summary', () => {
+      assert.equal(direct.code, 0, direct.out.slice(-400));
+      assert.match(direct.out, /conforms to netcapture protocol 1 \(features: policy; views: chunks, chunk; ui\)/);
+    });
+    const bad = await script(VERIFY, [reference.base, '--assume', 'events']);
+    const badCli = await script(CLI, ['verify', '--assume', 'events'], reference.base);
+    check('an --assume name with no section is a usage error, before anything is sent', () => {
+      assert.equal(bad.code, 2, bad.out);
+      assert.match(bad.out, /--assume.*events/s);
+      assert.doesNotMatch(bad.out, /handshake/);
+      assert.equal(badCli.code, 1, badCli.out);
+      assert.match(badCli.out, /--assume.*events/s);
+    });
+  }
+
+  // --- view=projects, which is optional ---------------------------------------
+  {
+    const p = await proxy(reference.base, { caps: (caps) => ({ ...caps, views: caps.views.filter((v) => v !== 'projects') }) });
+    try {
+      const result = await run(p.base);
+      const projects = sectionOf(result.lines, 'projects') ?? [];
+      check('view=projects not advertised: its checks are skipped, and say so', () => {
+        assert.ok(projects.includes('  skip  view=projects: not advertised'), projects.join('\n'));
+        assert.ok(!result.lines.some((line) => /view=projects lists both projects|a project row reports/.test(line)), projects.join('\n'));
+        assert.ok(projects.some((line) => line.startsWith('  ok   a capture id does not resolve in another project')), projects.join('\n'));
+      });
+      check('view=projects not advertised: every other check passes', () => assert.deepEqual(failing(result.lines), []));
     } finally {
       await p.close();
     }

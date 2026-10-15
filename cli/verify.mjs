@@ -3,11 +3,12 @@
 //
 //   netcapture verify                      # the configured server
 //   netcapture verify http://localhost:8787
+//   netcapture verify http://localhost:8787 --assume policy
 //
 // This file has no dependencies and runs on its own, so a server can be checked
 // without the rest of the repository:
 //
-//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787
+//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787 [--assume policy,chunks]
 //
 // Every assertion here is something docs/protocol.md requires and the recorder
 // depends on, so a server that passes can be used by the extension.
@@ -21,7 +22,9 @@
 //
 // A section for an optional view or feature runs only when the handshake
 // advertises it, and is otherwise reported as skipped: a server need not
-// offer it, and clients check the handshake before they use it.
+// offer it, and clients check the handshake before they use it. --assume
+// runs such a section all the same, so that a server can be checked before
+// it advertises what it is building. The summary names what was exercised.
 //
 // The checks under "v1 clarifications" test requirements the protocol made
 // explicit after servers were found not to meet them. They are safe to run
@@ -94,6 +97,42 @@ const canonical = (value) =>
   );
 const sameJson = (a, b) => canonical(a) === canonical(b);
 
+/**
+ * The optional sections --assume can run, by the name it takes: a feature,
+ * or `chunks` for the chunk views.
+ */
+const ASSUMABLE = ['policy', 'chunks'];
+
+/**
+ * The names an --assume value lists, comma separated. Throws for a name
+ * this suite has no section for, so that a typo is not a section silently
+ * not run.
+ */
+export function parseAssume(text) {
+  const names = String(text ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const unknown = names.filter((name) => !ASSUMABLE.includes(name));
+  if (unknown.length) {
+    throw new Error(`--assume takes ${ASSUMABLE.join(' or ')}; this suite has no checks for ${unknown.join(', ')}`);
+  }
+  return [...new Set(names)];
+}
+
+/**
+ * The last line of a run that passed: the server, and what the run
+ * exercised beyond what every server implements (`exercised` as verify()
+ * returns it).
+ */
+export function conformanceLine(target, exercised) {
+  const unit = ({ names, assumed }) => `${names.join(', ')}${assumed ? ' (assumed)' : ''}`;
+  const parts = [`features: ${exercised.features.length ? exercised.features.map(unit).join(', ') : 'none'}`];
+  if (exercised.views.length) parts.push(`views: ${exercised.views.map(unit).join(', ')}`);
+  if (exercised.ui) parts.push('ui');
+  return `${target.replace(/\/+$/, '')} conforms to netcapture protocol ${PROTOCOL_VERSION} (${parts.join('; ')})`;
+}
+
 const page = (onLoad) => ({
   id: 'page_1',
   startedDateTime: new Date().toISOString(),
@@ -105,10 +144,12 @@ const page = (onLoad) => ({
 /**
  * Run the whole suite against one server.
  *
- * Returns { checks, failures } instead of exiting, so a caller can run it
- * against several servers, or from a test, without owning the process.
+ * Returns { checks, failures, capabilities, exercised } instead of exiting, so
+ * a caller can run it against several servers, or from a test, without owning
+ * the process. `assume` lists optional sections to run even when the server
+ * does not advertise them (see parseAssume).
  */
-export async function verify({ base, secret, log = console.log }) {
+export async function verify({ base, secret, log = console.log, assume = [] }) {
   const BASE = base.replace(/\/+$/, '');
   const failures = [];
   let checks = 0;
@@ -151,17 +192,25 @@ export async function verify({ base, secret, log = console.log }) {
   ];
   const SEQ2 = [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')];
 
+  /** What the run exercised beyond what every server implements, for the summary. */
+  const exercised = { features: [], views: [], ui: false };
+
   /**
    * Whether a section for an optional view or feature runs: when the
-   * handshake advertises it. A section that does not run says so.
+   * handshake advertises it, or --assume names it. A section that does not
+   * run says so, and one that runs only because of --assume says that.
+   * `counts` is where the summary records it: { features: [...] } or
+   * { views: [...] }.
    */
-  const runs = (title, advertised) => {
-    if (advertised) {
-      section(title);
-      return true;
+  const runs = (title, advertised, name, counts) => {
+    if (!advertised && !assume.includes(name)) {
+      log(`\nskip  ${title}: not advertised`);
+      return false;
     }
-    log(`\nskip  ${title}: not advertised`);
-    return false;
+    section(title);
+    if (!advertised) log(`       not advertised; run because of --assume ${name}`);
+    for (const [kind, names] of Object.entries(counts)) exercised[kind].push({ names, assumed: !advertised });
+    return true;
   };
   const views = () => (Array.isArray(caps?.views) ? caps.views : []);
   const features = () => (Array.isArray(caps?.features) ? caps.features : []);
@@ -505,8 +554,8 @@ export async function verify({ base, secret, log = console.log }) {
   // the chunks it has not seen. The main capture holds seq 1 (two entries),
   // seq 2 (one, sent twice) and seq 3 (none, sent uncompressed).
   await guarded(async () => {
-    if (!runs('chunk views', views().includes('chunks'))) return;
-    ok('views includes chunk with chunks', views().includes('chunk'), JSON.stringify(caps?.views));
+    if (!runs('chunk views', views().includes('chunks'), 'chunks', { views: ['chunks', 'chunk'] })) return;
+    if (views().includes('chunks')) ok('views includes chunk with chunks', views().includes('chunk'), JSON.stringify(caps?.views));
 
     const [listRes, listed] = await api(`${CAP}&view=chunks`);
     ok('view=chunks carries x-netcapture-protocol and is application/json', hasProtocolHeader(listRes) && isJson(listRes), listRes.headers.get('content-type'));
@@ -582,12 +631,17 @@ export async function verify({ base, secret, log = console.log }) {
     });
     await post({ op: 'finish', captureId: OTHER_ID, project: OTHER_PROJECT, entries: 1, chunks: 1 });
 
-    const [, listed] = await api('/api/captures?view=projects');
-    const names = (listed.projects || []).map((p) => p.project);
-    ok('view=projects lists both projects', names.includes(PROJECT) && names.includes(OTHER_PROJECT), names.join(','));
-    const row = (listed.projects || []).find((p) => p.project === OTHER_PROJECT);
-    ok('a project row reports its capture count', row?.captures === 1, JSON.stringify(row));
-    ok('a project row reports bytes and newest', row?.bytes > 0 && row?.newest === OTHER_ID, JSON.stringify(row));
+    // view=projects is optional, and tested when it is advertised.
+    if (views().includes('projects')) {
+      const [, listed] = await api('/api/captures?view=projects');
+      const names = (listed.projects || []).map((p) => p.project);
+      ok('view=projects lists both projects', names.includes(PROJECT) && names.includes(OTHER_PROJECT), names.join(','));
+      const row = (listed.projects || []).find((p) => p.project === OTHER_PROJECT);
+      ok('a project row reports its capture count', row?.captures === 1, JSON.stringify(row));
+      ok('a project row reports bytes and newest', row?.bytes > 0 && row?.newest === OTHER_ID, JSON.stringify(row));
+    } else {
+      log('  skip  view=projects: not advertised');
+    }
 
     const [, scoped] = await api(`/api/captures?project=${OTHER_PROJECT}`);
     ok('a listing filtered by project contains only that project', scoped.captures.length === 1 && scoped.captures[0].id === OTHER_ID, scoped.captures.length);
@@ -603,7 +657,7 @@ export async function verify({ base, secret, log = console.log }) {
   // returns it wherever the metadata goes, and drops, without refusing the
   // start, a policy that is not a plain object or is over 4 KB.
   await guarded(async () => {
-    if (!runs('policy', features().includes('policy'))) return;
+    if (!runs('policy', features().includes('policy'), 'policy', { features: ['policy'] })) return;
     const POLICY = {
       v: 1,
       preset: 'network',
@@ -742,6 +796,7 @@ export async function verify({ base, secret, log = console.log }) {
   await guarded(async () => {
     if (typeof caps?.ui !== 'string') return;
     section('web ui');
+    exercised.ui = true;
     const res = await fetch(`${BASE}${caps.ui}`);
     const html = await res.text();
     ok('the page returns 200 without a secret', res.status === 200, res.status);
@@ -783,30 +838,51 @@ export async function verify({ base, secret, log = console.log }) {
     ok('delete without id returns 400', noId.status === 400, noId.status);
     const [gone] = await api(`${CAP}&view=index`);
     ok('a deleted capture returns 404', gone.status === 404, gone.status);
-    const [, after] = await api('/api/captures?view=projects');
-    const left = (after.projects || []).map((p) => p.project).filter((p) => p.startsWith('zzzz-verify'));
-    ok('a project without captures is not listed', left.length === 0, left.join(','));
+    if (views().includes('projects')) {
+      const [, after] = await api('/api/captures?view=projects');
+      const left = (after.projects || []).map((p) => p.project).filter((p) => p.startsWith('zzzz-verify'));
+      ok('a project without captures is not listed', left.length === 0, left.join(','));
+    }
   });
 
-  return { checks, failures, capabilities: caps };
+  return { checks, failures, capabilities: caps, exercised };
 }
 
 // Direct run (`node verify.mjs <url>`) rather than through the CLI. False when
 // the CLI imports this file, so that path is unchanged.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const target = process.argv[2];
+  const usage = 'usage: NETCAPTURE_SECRET=<secret> node verify.mjs <server url> [--assume <section>[,...]]';
+  const args = process.argv.slice(2);
+  let target = null;
+  let assumeText = '';
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--assume') {
+      assumeText = args[++i];
+      if (assumeText === undefined) {
+        console.error(`${usage}\n--assume needs a value: ${ASSUMABLE.join(', ')}`);
+        process.exit(2);
+      }
+    } else if (!target) target = args[i];
+  }
   const secret = process.env.NETCAPTURE_SECRET;
   if (!target || !secret) {
-    console.error('usage: NETCAPTURE_SECRET=<secret> node verify.mjs <server url>');
+    console.error(usage);
+    process.exit(2);
+  }
+  let assume;
+  try {
+    assume = parseAssume(assumeText);
+  } catch (err) {
+    console.error(`${usage}\n${err.message}`);
     process.exit(2);
   }
   console.log(`verifying ${target.replace(/\/+$/, '')}`);
-  const { checks, failures } = await verify({ base: target, secret });
+  const { checks, failures, exercised } = await verify({ base: target, secret, assume });
   if (failures.length) {
     console.log(`\n${failures.length} of ${checks} checks failed:`);
     for (const name of failures) console.log(`  · ${name}`);
     console.log('\nSee docs/protocol.md for the requirement behind each check.');
     process.exit(1);
   }
-  console.log(`\nAll ${checks} checks passed. ${target.replace(/\/+$/, '')} conforms to netcapture protocol ${PROTOCOL_VERSION}.`);
+  console.log(`\nAll ${checks} checks passed. ${conformanceLine(target, exercised)}.`);
 }

@@ -50,6 +50,10 @@ project uses [Semantic Versioning](https://semver.org/).
   index, under the heading `unrecognised fields`. Version 1 has always
   required servers to ignore such fields, which is how it grows, but earlier
   versions of the suite did not test it.
+- `netcapture verify --assume <section>` runs a section for an optional
+  feature or view that the server does not list yet (`policy`, `chunks`), and
+  a run that passes names the features and views it exercised, as in
+  `(features: policy; views: chunks, chunk; ui)`.
 
 ### Changed
 
@@ -94,6 +98,8 @@ project uses [Semantic Versioning](https://semver.org/).
   (`minimum_chrome_version`), which it already needed: it records
   out-of-process frames and workers through the debugger's flat sessions, new
   in Chrome 125. An older Chrome now refuses to load it.
+- The conformance suite checks `view=projects` only when a server lists it in
+  `views`, as it is optional, and reports it as skipped otherwise.
 - `view=index` and `view=search` are streamed, on both servers: each chunk's
   rows are written into the response as it is read, rather than the whole
   result being built first. A capture of more than 12,000 entries reads

@@ -26,6 +26,11 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
 removes everything it creates.
 
+The sections for optional views and features run only when your server lists
+them in its handshake. To check one before you list it, name it with
+`--assume`: `--assume policy` for the feature, `--assume chunks` for the chunk
+views. When every check passes, the last line names what the run exercised.
+
 ## Suggested order
 
 | Step | Endpoint | Conformance sections that should pass |
@@ -34,14 +39,14 @@ removes everything it creates.
 | 2 | `GET /api/ingest` | `handshake` |
 | 3 | `POST /api/ingest`: body decoding, size limit, name validation, `start`, `chunk`, `finish`, ignoring fields it does not recognise | `ingest`, `unrecognised fields` |
 | 4 | `GET /api/captures`, including `limit` and `before` | `listing` |
-| 5 | `GET /api/captures?view=projects` | `projects` |
+| 5 | `GET /api/captures?view=projects` (optional, but the extension's project picker uses it) | `projects` |
 | 6 | `GET /api/captures/{id}`: `index`, `entry`, `search` | `views` |
 | 7 | `GET /api/captures/{id}`: HAR download | `download` |
 | 8 | `DELETE /api/captures` | `cleanup` |
 | 9 | Names made only of dots, refused on every route | `v1 clarifications` |
 | 10 | Web UI (optional) | `web ui` |
-| 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` |
-| 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` |
+| 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
+| 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 
 The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see

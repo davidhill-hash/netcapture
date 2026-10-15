@@ -60,7 +60,7 @@ Commands:
                                             Upload an existing HAR file
   rm <id>                                   Delete a capture
   status                                    Show configuration and connectivity
-  verify [<url>]                            Run the protocol conformance suite
+  verify [<url>] [--assume <section>[,...]] Run the protocol conformance suite
 
 Options:
   --url <address>      Server address (overrides NETCAPTURE_URL)
@@ -214,17 +214,26 @@ async function list() {
 }
 
 async function runVerify(url) {
-  const { verify } = await import('./verify.mjs');
+  const { conformanceLine, parseAssume, verify } = await import('./verify.mjs');
   const target = (url || BASE).replace(/\/+$/, '');
+  let assume;
+  try {
+    // An optional section to run even though the server does not advertise
+    // it, for a server whose feature is still being built.
+    assume = parseAssume(flag('assume', ''));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   console.log(`verifying ${target}`);
-  const { checks, failures } = await verify({ base: target, secret: SECRET });
+  const { checks, failures, exercised } = await verify({ base: target, secret: SECRET, assume });
   if (failures.length) {
     console.log(`\n${failures.length} of ${checks} checks failed:`);
     for (const name of failures) console.log(`  · ${name}`);
     console.log('\nSee docs/protocol.md for the requirement behind each check.');
     process.exit(1);
   }
-  console.log(`\nAll ${checks} checks passed. ${target} conforms to netcapture protocol ${PROTOCOL_VERSION}.`);
+  console.log(`\nAll ${checks} checks passed. ${conformanceLine(target, exercised)}.`);
 }
 
 async function projects() {

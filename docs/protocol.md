@@ -198,7 +198,7 @@ server lists it.
 - A server that implements a feature but does not list it, for example
   because its operator turned it off, behaves as a server without it.
 - The conformance suite checks each feature in a section of its own, run only
-  when the server lists the feature.
+  when the server lists the feature, or when `--assume` names it.
 
 | Feature | What it adds |
 |---|---|

@@ -179,7 +179,13 @@ NETCAPTURE_SECRET=... node cli/verify.mjs https://netcapture.example.com
 ```
 
 `cli/verify.mjs` has no dependencies and can be copied to another machine and
-run on its own.
+run on its own. Its last line names the optional features and views it
+checked, which are those the server offers: a feature turned off with
+`NETCAPTURE_FEATURES` is reported as skipped.
+
+```
+All 122 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy; views: chunks, chunk; ui)
+```
 
 ## Upgrades
 
