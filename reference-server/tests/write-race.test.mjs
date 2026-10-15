@@ -1,12 +1,18 @@
-// Two uploads of the same chunk at the same time, against the real reference
-// server. This happens when an acknowledgement is lost (a proxy timeout, a
-// dropped connection) while the server is still writing: the client resends
-// the seq, usually with a few more entries in it, and both writes overlap.
-// Each must store a whole file and succeed; the later one wins.
+// Two uploads of the same chunk at the same time, against a real server with
+// filesystem storage. This happens when an acknowledgement is lost (a proxy
+// timeout, a dropped connection) while the server is still writing: the
+// client resends the seq, usually with a few more entries in it, and both
+// writes overlap. Each must store a whole file and succeed; the later one wins.
 //
 //   node reference-server/tests/write-race.test.mjs
+//   node reference-server/tests/write-race.test.mjs <base-url> <data-dir>
 //
-// Starts its own server on a free port, in a temporary directory it removes.
+// With no arguments it starts the reference server on a free port, in a
+// temporary directory it removes. Given the address of a running server and
+// the directory it stores captures in (NETCAPTURE_DIR for the application),
+// it tests that server instead, with the secret in NETCAPTURE_SECRET, and
+// deletes the capture it wrote. CI runs it this way against the application,
+// whose chunk files are laid out as the reference server's are.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -35,7 +41,16 @@ const check = (name, fn) => {
 };
 
 const SERVER = fileURLToPath(new URL('../server.mjs', import.meta.url));
-const SECRET = 'test-secret';
+const [given, givenDir] = process.argv.slice(2);
+if (given && !givenDir) {
+  console.error('usage: write-race.test.mjs [<base-url> <data-dir>]');
+  process.exit(2);
+}
+const SECRET = given ? process.env.NETCAPTURE_SECRET : 'test-secret';
+if (!SECRET) {
+  console.error('NETCAPTURE_SECRET must be set to test a running server');
+  process.exit(2);
+}
 const PROJECT = 'acme-shop';
 const ID = '20261014T000000Z-race';
 const ROUNDS = 10;
@@ -54,13 +69,17 @@ const freePort = () =>
 const batch = (tag, count) =>
   Array.from({ length: count }, (_, i) => ({ i, tag, body: 'x'.repeat(1000) }));
 
-const dir = await mkdtemp(join(tmpdir(), 'netcapture-race-'));
-const port = await freePort();
-const base = `http://127.0.0.1:${port}`;
-const server = spawn(process.execPath, [SERVER, dir, '--port', String(port)], {
-  env: { ...process.env, NETCAPTURE_SECRET: SECRET },
-  stdio: 'ignore',
-});
+let dir = givenDir;
+let base = given?.replace(/\/+$/, '');
+let server = null;
+if (!given) {
+  dir = await mkdtemp(join(tmpdir(), 'netcapture-race-'));
+  base = `http://127.0.0.1:${await freePort()}`;
+  server = spawn(process.execPath, [SERVER, dir, '--port', new URL(base).port], {
+    env: { ...process.env, NETCAPTURE_SECRET: SECRET },
+    stdio: 'ignore',
+  });
+}
 
 /** POSTs an already gzipped body, so both racers leave at the same moment. */
 const post = (body) =>
@@ -85,7 +104,7 @@ try {
   for (;;) {
     const up = await fetch(`${base}/api/ingest`).then((r) => r.ok, () => false);
     if (up) break;
-    if (Date.now() > deadline) throw new Error('the reference server did not start');
+    if (Date.now() > deadline) throw new Error(`no server answered at ${base}`);
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.equal(await post(gzipped({ op: 'start', captureId: ID, project: PROJECT })), 200);
@@ -124,8 +143,15 @@ try {
     }
   });
 } finally {
-  server.kill();
-  await rm(dir, { recursive: true, force: true });
+  if (server) {
+    server.kill();
+    await rm(dir, { recursive: true, force: true });
+  } else {
+    await fetch(`${base}/api/captures?id=${ID}&project=${PROJECT}`, {
+      method: 'DELETE',
+      headers: { 'x-netcapture-secret': SECRET },
+    }).catch(() => {});
+  }
 }
 
 console.log(results.join('\n'));

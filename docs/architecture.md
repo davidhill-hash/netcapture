@@ -100,4 +100,6 @@ are in `lib/storage/shared.ts` and should be reused.
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 
 CI runs all three, and runs the conformance suite against the reference server,
-the application with filesystem storage, and the Docker image.
+the application with filesystem storage, and the Docker image. It also runs the
+concurrent-write test from `npm test` against the application with filesystem
+storage.
