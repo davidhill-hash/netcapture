@@ -2321,7 +2321,7 @@ That is why blobs are opt-in on Vercel. docs/self-hosting.md recommends Pro or f
 
 ### 14.1 Extension unit tests (plain `node:assert`, run by the root `npm test`)
 
-`check()` awaits async checks (from 1.0.1).
+Check bodies are synchronous, as in 1.0.1: `check()` reports a body that returns a promise as a FAIL, "check bodies must be synchronous; await the events before check()". A test awaits its events and any other asynchronous work first, then checks what they left. The new asynchronous cases below, such as a never-resolving command still letting Stop finish and two-phase Stop in `page.test.mjs`, are written that way.
 
 | File | Covers |
 |---|---|
@@ -2545,7 +2545,7 @@ The design builds on 1.0.1, which is being finished separately.
 - WebSocket start and frame times come from the handshake, as epoch seconds.
 - Wire headers that Chrome reports after a request finished are waited for.
 - A temporary file per write on both servers, so overlapping chunk writes cannot tear.
-- `check()` awaits async checks.
+- The extension tests' `check()` fails a body that returns a promise, so an asynchronous failure can no longer be reported as ok. Tests await their events before `check()` is called.
 - Being added to 1.0.1:
   - dot-only name rejection and path checks bounded to the roots, with the safe conformance probes ([§7.11](#711-conformance-cliverifymjs)) and the SECURITY.md implementer note;
   - **never recording netcapture itself:** the `serverBase` origin never attached or recorded, also when a tab attached at `about:blank` navigates there ([§4.2](#42-cdp-use-per-session)), and `x-netcapture-secret` in SENSITIVE and always redacted.
