@@ -1,15 +1,26 @@
-// IndexedDB storage for pending entries, pages and recorder state.
+// IndexedDB storage for pending entries and pages, the captures they belong
+// to, and the recorder state.
 //
 // A finished entry is written here before anything is uploaded and is deleted
 // only after the server has acknowledged the chunk that carried it. If the
 // service worker is torn down, the network drops or the server errors, the
 // worst outcome is a chunk uploaded twice, which the server overwrites by
 // sequence number.
+//
+// Every queued entry and page carries the id of its capture, and each capture
+// keeps a record of where its chunks go and how far they got (see
+// putCapture()). Several captures can have something queued at once: one
+// recording, and others stopped whose uploads have not finished, each sent
+// to the server and project it was recorded for.
+//
+// Version 2 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
+// entries of one capture, unlabelled, and that capture's seq in `meta`.
+// Opening it upgrades it in place, in one transaction: see upgradeFrom1().
 
 import { byteSize, selectBatch } from './batch.js';
 
 const DB_NAME = 'netcapture';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise = null;
 
@@ -17,16 +28,87 @@ function openDb() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
+      const t = req.transaction;
       if (!db.objectStoreNames.contains('entries')) db.createObjectStore('entries', { autoIncrement: true });
       if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { autoIncrement: true });
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+      if (event.oldVersion < 2) {
+        // A queued record is { captureId, entry } or { captureId, page }.
+        t.objectStore('entries').createIndex('captureId', 'captureId');
+        t.objectStore('pages').createIndex('captureId', 'captureId');
+        db.createObjectStore('captures', { keyPath: 'captureId' });
+        if (event.oldVersion === 1) upgradeFrom1(t);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
   return dbPromise;
+}
+
+/**
+ * What 1.0.0 and 1.0.1 left, labelled with its capture: the one in the
+ * recorder state, the only capture they kept anything for.
+ *
+ * Runs inside the version change, so the database is upgraded whole or not
+ * at all, and only with IndexedDB requests chained in their callbacks: an
+ * awaited promise would let the transaction commit half way.
+ *
+ * The capture gets a record, as one begun by this version does, when it has
+ * something left to send or is still recording: entries or pages queued, or a
+ * `start` the server has not acknowledged. Its chunks are numbered on from the
+ * seq 1.0.1 kept in `meta`, or the state's for 1.0.0, which kept none there.
+ * A capture 1.0.0 recorded has no pinned settings, and 1.0.0 also wrote
+ * whatever project was picked after Stop into its state, so its project is
+ * not known: its record has no settings, and nothing in it is uploaded (see
+ * uploadable() in background.js).
+ */
+function upgradeFrom1(t) {
+  const meta = t.objectStore('meta');
+  const getState = meta.get('state');
+  getState.onsuccess = () => {
+    const state = getState.result || {};
+    const getSeq = meta.get('seq');
+    getSeq.onsuccess = () => {
+      const captureId = state.captureId || 'unknown';
+      let queued = 0;
+      const label = (name, field, next) => {
+        const cursorReq = t.objectStore(name).openCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor) return next();
+          queued += 1;
+          cursor.update({ captureId, [field]: cursor.value });
+          cursor.continue();
+        };
+      };
+      label('entries', 'entry', () =>
+        label('pages', 'page', () => {
+          if (queued || state.recording || state.unsentStart) {
+            t.objectStore('captures').put({
+              ...newCapture({
+                captureId,
+                project: state.project || 'default',
+                label: state.label || '',
+                startedAt: state.startedAt ?? null,
+                settings: state.settings ?? null,
+                uploadEnabled: Boolean(state.uploadEnabled),
+                unsentStart: state.unsentStart ?? null,
+              }),
+              stopped: !state.recording,
+              endedAt: state.endedAt ?? null,
+              entries: state.entries || 0,
+              uploaded: state.uploaded || 0,
+              seq: Number(getSeq.result ?? state.seq ?? 0) || 0,
+            });
+          }
+          meta.delete('seq');
+        }),
+      );
+    };
+  };
 }
 
 function tx(db, names, mode) {
@@ -46,35 +128,127 @@ function wrap(request) {
   });
 }
 
-export async function appendEntry(record) {
+// ---------------------------------------------------------------------------
+// Captures
+// ---------------------------------------------------------------------------
+
+/**
+ * A capture's record, as Start writes it.
+ *
+ * `project` and `settings` (which carry `serverBase`) are fixed at Start and
+ * say where its chunks go, whatever is configured later. `seq` is the last
+ * chunk the server acknowledged and `uploaded` the entries it held, both
+ * committed with the deletion of that chunk's entries (see commitBatch()).
+ * `stopped` is set when recording ends; from then on what is left is sent by
+ * the drain, which deletes the record once the server has it all and has
+ * acknowledged `finish`. `failures`, `retryAt` and `lastError` describe the
+ * drain's last attempts.
+ */
+export function newCapture({ captureId, project, label = '', startedAt = null, settings, uploadEnabled, unsentStart = null }) {
+  return {
+    captureId,
+    project,
+    label,
+    startedAt,
+    endedAt: null,
+    settings,
+    uploadEnabled,
+    unsentStart,
+    stopped: false,
+    entries: 0,
+    seq: 0,
+    uploaded: 0,
+    failures: 0,
+    retryAt: null,
+    lastError: null,
+  };
+}
+
+export async function putCapture(record) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries'], 'readwrite');
-  t.objectStore('entries').add(record);
+  const { t, done } = tx(db, ['captures'], 'readwrite');
+  t.objectStore('captures').put(record);
+  await done;
+  return record;
+}
+
+export async function getCapture(captureId) {
+  if (captureId == null) return null;
+  const db = await openDb();
+  const { t } = tx(db, ['captures'], 'readonly');
+  return (await wrap(t.objectStore('captures').get(captureId))) ?? null;
+}
+
+/** Every capture with a record, oldest first. */
+export async function listCaptures() {
+  const db = await openDb();
+  const { t } = tx(db, ['captures'], 'readonly');
+  const all = await wrap(t.objectStore('captures').getAll());
+  return all.sort((a, b) => String(a.captureId).localeCompare(String(b.captureId)));
+}
+
+/**
+ * Change a capture's record: `patch` is merged in, or, as a function, maps
+ * the record to its new version. Read and written in one transaction, so a
+ * change made meanwhile elsewhere is not lost. Resolves to the new record, or
+ * null when there is none.
+ */
+export async function updateCapture(captureId, patch) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['captures'], 'readwrite');
+  const store = t.objectStore('captures');
+  const current = await wrap(store.get(captureId));
+  const next = current ? (typeof patch === 'function' ? patch(current) : { ...current, ...patch }) : null;
+  if (next) store.put(next);
+  await done;
+  return next;
+}
+
+/** Delete a capture's record and everything it has queued. */
+export async function discardCapture(captureId) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['entries', 'pages', 'captures'], 'readwrite');
+  for (const name of ['entries', 'pages']) {
+    const store = t.objectStore(name);
+    for (const key of await wrap(store.index('captureId').getAllKeys(IDBKeyRange.only(captureId)))) store.delete(key);
+  }
+  t.objectStore('captures').delete(captureId);
   await done;
 }
 
-export async function appendPage(record) {
+// ---------------------------------------------------------------------------
+// The queue
+// ---------------------------------------------------------------------------
+
+export async function appendEntry(captureId, entry) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['entries'], 'readwrite');
+  t.objectStore('entries').add({ captureId, entry });
+  await done;
+}
+
+export async function appendPage(captureId, page) {
   const db = await openDb();
   const { t, done } = tx(db, ['pages'], 'readwrite');
-  t.objectStore('pages').add(record);
+  t.objectStore('pages').add({ captureId, page });
   await done;
 }
 
 /**
- * Read (but do not delete) the next batch to upload: the oldest entries and
- * pages that selectBatch() picks for `maxBytes`, the room a chunk has besides
- * its envelope, in UTF-8 bytes as the server counts them.
+ * Read (but do not delete) a capture's next batch to upload: the oldest
+ * entries and pages that selectBatch() picks for `maxBytes`, the room a chunk
+ * has besides its envelope, in UTF-8 bytes as the server counts them.
  *
  * Always returns at least one entry when any exist, even if that entry is over
  * budget, so an entry larger than a batch still goes out. One larger than the
  * server accepts is cut down by runFlush() and stored with replaceEntry().
  */
-export async function peekBatch({ maxEntries, maxBytes }) {
+export async function nextBatch(captureId, { maxEntries, maxBytes }) {
   const db = await openDb();
   // Each store is read only as far as the batch could reach: past the budget,
   // or to maxEntries entries.
-  const entries = await readUntil(db, 'entries', (taken, bytes) => taken >= maxEntries || bytes > maxBytes);
-  const pages = await readUntil(db, 'pages', (_taken, bytes) => bytes > maxBytes);
+  const entries = await readUntil(db, 'entries', captureId, (taken, bytes) => taken >= maxEntries || bytes > maxBytes);
+  const pages = await readUntil(db, 'pages', captureId, (_taken, bytes) => bytes > maxBytes);
   const pick = selectBatch({
     entries: entries.map((row) => row.bytes),
     pages: pages.map((row) => row.bytes),
@@ -93,25 +267,27 @@ export async function peekBatch({ maxEntries, maxBytes }) {
 }
 
 /**
- * The oldest records of a store, each with its byteSize(), until `enough(taken,
- * bytes)` says no more could go into a batch.
+ * A capture's oldest entries or pages, each with its byteSize(), until
+ * `enough(taken, bytes)` says no more could go into a batch.
  *
  * One transaction per store: an IndexedDB transaction closes as soon as the
  * event loop turns with no request outstanding, so one transaction spanning
  * two awaited cursor walks would be inactive by the time the second started.
  */
-async function readUntil(db, name, enough) {
+async function readUntil(db, name, captureId, enough) {
+  const field = name === 'entries' ? 'entry' : 'page';
   const rows = [];
   let bytes = 0;
   const { t } = tx(db, [name], 'readonly');
   await new Promise((resolve, reject) => {
-    const cursorReq = t.objectStore(name).openCursor();
+    const cursorReq = t.objectStore(name).index('captureId').openCursor(IDBKeyRange.only(captureId));
     cursorReq.onerror = () => reject(cursorReq.error);
     cursorReq.onsuccess = () => {
       const cursor = cursorReq.result;
       if (!cursor || enough(rows.length, bytes)) return resolve();
-      const size = byteSize(cursor.value);
-      rows.push({ key: cursor.key, value: cursor.value, bytes: size });
+      const value = cursor.value[field];
+      const size = byteSize(value);
+      rows.push({ key: cursor.primaryKey, value, bytes: size });
       bytes += size;
       cursor.continue();
     };
@@ -123,62 +299,69 @@ async function readUntil(db, name, enough) {
  * Overwrite a pending entry under its own key, so it keeps its place in the
  * queue and a restarted worker finds the new version.
  */
-export async function replaceEntry(key, record) {
+export async function replaceEntry(captureId, key, entry) {
   const db = await openDb();
   const { t, done } = tx(db, ['entries'], 'readwrite');
-  t.objectStore('entries').put(record, key);
+  t.objectStore('entries').put({ captureId, entry }, key);
   await done;
 }
 
 /**
- * Delete an acknowledged batch and record `seq` as the last chunk sent.
+ * Delete an acknowledged batch and record `seq` as the capture's last chunk
+ * sent, with the entries it carried counted as uploaded. Resolves to the
+ * capture's record as it now is.
  *
  * One transaction, so the entries and the seq that numbered them disappear and
  * advance together. Recorded separately, a restart between the two would find
  * the entries gone but the old seq, and send the next batch under a seq the
  * server already holds, replacing that chunk.
  */
-export async function dropBatch(keys, pageKeys, seq) {
+export async function commitBatch(captureId, batch, seq) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries', 'pages', 'meta'], 'readwrite');
+  const { t, done } = tx(db, ['entries', 'pages', 'captures'], 'readwrite');
   const entryStore = t.objectStore('entries');
-  for (const key of keys) entryStore.delete(key);
+  for (const key of batch.keys) entryStore.delete(key);
   const pageStore = t.objectStore('pages');
-  for (const key of pageKeys) pageStore.delete(key);
-  t.objectStore('meta').put(seq, 'seq');
+  for (const key of batch.pageKeys) pageStore.delete(key);
+  const captures = t.objectStore('captures');
+  const record = await wrap(captures.get(captureId));
+  // The server took it, so the failures noted before are over.
+  const next = record
+    ? { ...record, seq, uploaded: record.uploaded + batch.keys.length, failures: 0, retryAt: null, lastError: null }
+    : null;
+  if (next) captures.put(next);
   await done;
+  return next;
 }
 
-export async function counts() {
+/** How many entries and pages a capture has queued. */
+export async function counts(captureId) {
+  if (captureId == null) return { entries: 0, pages: 0 };
   const db = await openDb();
   const { t } = tx(db, ['entries', 'pages'], 'readonly');
+  const only = IDBKeyRange.only(captureId);
   const [entries, pages] = await Promise.all([
-    wrap(t.objectStore('entries').count()),
-    wrap(t.objectStore('pages').count()),
+    wrap(t.objectStore('entries').index('captureId').count(only)),
+    wrap(t.objectStore('pages').index('captureId').count(only)),
   ]);
   return { entries, pages };
 }
 
-/** Everything still held locally. Used by the local-download path. */
-export async function readAll() {
+/** Everything a capture still holds locally. Used by the local-download path. */
+export async function readAll(captureId) {
   const db = await openDb();
   const { t } = tx(db, ['entries', 'pages'], 'readonly');
+  const only = IDBKeyRange.only(captureId);
   const [entries, pages] = await Promise.all([
-    wrap(t.objectStore('entries').getAll()),
-    wrap(t.objectStore('pages').getAll()),
+    wrap(t.objectStore('entries').index('captureId').getAll(only)),
+    wrap(t.objectStore('pages').index('captureId').getAll(only)),
   ]);
-  return { entries, pages };
+  return { entries: entries.map((row) => row.entry), pages: pages.map((row) => row.page) };
 }
 
-/** Empty the queue for a new capture, whose chunks are numbered from 1 again. */
-export async function clearAll() {
-  const db = await openDb();
-  const { t, done } = tx(db, ['entries', 'pages', 'meta'], 'readwrite');
-  t.objectStore('entries').clear();
-  t.objectStore('pages').clear();
-  t.objectStore('meta').delete('seq');
-  await done;
-}
+// ---------------------------------------------------------------------------
+// The recorder state
+// ---------------------------------------------------------------------------
 
 export async function getMeta(key, fallback = null) {
   const db = await openDb();

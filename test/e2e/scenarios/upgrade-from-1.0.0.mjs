@@ -13,14 +13,15 @@
 //   1.0.0 records, Push now, the reference server stops, more is recorded,
 //   Stop leaves entries waiting. After the upgrade nothing may be uploaded,
 //   since 1.0.0 did not keep the capture's project. Each popup control is
-//   then clicked and checked against docs/extension.md: Push now and Start
-//   explain that the entries cannot be uploaded, Save .har writes exactly the
-//   waiting entries and keeps them, and Start discards them only when clicked
-//   again; after that, a new capture records and uploads.
-//     A1  that preparation; Start, Push now, Save .har, Start
+//   then clicked and checked against docs/extension.md: the popup's waiting
+//   list explains that the entries cannot be uploaded, Push now uploads
+//   nothing, Save .har writes exactly the waiting entries and keeps them,
+//   Start begins a new capture and leaves them as they are, and Discard,
+//   clicked twice, drops them; after that, a capture records and uploads.
+//     A1  that preparation; Start, Push now, Save .har, Discard
 //     A2  a project picked in 1.0.0's popup after Stop (1.0.0 also wrote it
-//         into the stopped capture's state); Push now, Start, Save .har, Start
-//     A3  the same pick; Push now, Save .har, Start, Start
+//         into the stopped capture's state); Push now, Save .har, Start, Discard
+//     A3  the same pick; Push now, Save .har, Discard, Start
 // Case B, a 1.0.0 capture still recording when Chrome closes:
 //   1.0.0 uploads two chunks and holds a third part queued, Settings are
 //   changed, Chrome closes. After the upgrade the capture resumes (same id,
@@ -66,12 +67,9 @@ const exists = (p) =>
     () => true,
     () => false,
   );
-/** The explanation for entries a 1.0.0 capture left waiting. */
+/** How the popup's waiting list explains entries a 1.0.0 capture left waiting. */
 const oldLeftovers = (captureId) =>
-  new RegExp(
-    `^(\\d+) requests? from ${captureId} cannot be uploaded, ` +
-      `because the version that recorded them did not keep their project\\. Save \\.har to keep them, or Start again to discard them\\.$`,
-  );
+  new RegExp(`^(\\d+) requests? from ${captureId} cannot be uploaded, because the version that recorded them did not keep the project\\.$`);
 
 // ---------------------------------------------------------------------------
 // D, the directory both versions are loaded from
@@ -263,17 +261,28 @@ async function prepareCaseA(t, tag, site, { pickProjectAfterStop = null } = {}) 
   // Nothing may go up by itself: long enough for the new worker's start-up
   // and the popup's first refreshes, which is when it would.
   await h.observationWindow(1500);
-  const popup = await c.ext.waitForPopup((p) => p.pending === waiting, { what: 'the waiting count after the upgrade' });
+  const popup = await c.ext.waitForPopup((p) => p.pending === waiting && p.waiting.length > 0, { what: 'the waiting count after the upgrade' });
+  const queueUpgraded = await c.ext.queueCounts();
   t.check(
     'after the upgrade the popup shows them waiting, and nothing is uploaded by itself',
-    popup.title === 'Not recording' && sameFiles(filesBefore, await snapshot(serverDir)) && (await c.ext.queueCounts()).entries === waiting,
-    `popup ${popup.entries} / ${popup.uploaded} / ${popup.pending}, error ${json(popup.error)}; ` +
+    popup.title === 'Not recording' &&
+      sameFiles(filesBefore, await snapshot(serverDir)) &&
+      queueUpgraded.entries === waiting &&
+      queueUpgraded.version === 2 &&
+      queueUpgraded.byCapture[cap]?.entries === waiting,
+    `popup ${popup.entries} / ${popup.uploaded} / ${popup.pending}, error ${json(popup.error)}; queue ${json(queueUpgraded)}; ` +
       `server files unchanged ${sameFiles(filesBefore, await snapshot(serverDir))}`,
+  );
+  const row = popup.waiting.find((w) => w.captureId === cap);
+  t.check(
+    "the popup's waiting list says why they cannot be uploaded",
+    popup.waiting.length === 1 && Number(row?.text.match(oldLeftovers(cap))?.[1]) === waiting,
+    json(popup.waiting),
   );
   return { server, serverDir, c, cap, waiting, tokA, tokB, pushedUp, filesBefore };
 }
 
-const STEP_NAMES = { start: 'Start', push: 'Push now', save: 'Save .har' };
+const STEP_NAMES = { start: 'Start', push: 'Push now', save: 'Save .har', discard: 'Discard' };
 
 async function caseA(t, site, tag, { pickProjectAfterStop = null, steps }) {
   t.section(tag);
@@ -281,34 +290,33 @@ async function caseA(t, site, tag, { pickProjectAfterStop = null, steps }) {
   const { c, cap, waiting, tokA, tokB, serverDir, server } = a;
   const { ext } = c;
   const warning = oldLeftovers(cap);
-  const unchanged = async () => sameFiles(a.filesBefore, await snapshot(serverDir));
+  // The old capture's files on the server; a capture begun after the upgrade
+  // adds files of its own.
+  const ofOld = (files) => Object.fromEntries(Object.entries(files).filter(([path]) => path.includes(cap)));
+  const unchanged = async () => sameFiles(ofOld(a.filesBefore), ofOld(await snapshot(serverDir)));
   const queuedB = async () => withToken(await ext.queuedEntries(), tokB).length;
-  let starts = 0;
-  let discarded = null;
+  const listed = (p) => p.waiting.find((w) => w.captureId === cap);
+  let started = null;
+  let discarded = false;
   const done = [];
   for (const step of steps) {
     const after = done.length ? ` (after ${done.join(', ')})` : '';
     done.push(STEP_NAMES[step]);
-    if (discarded) {
-      t.note(`${STEP_NAMES[step]}${after}: not reached, Start click ${discarded.click} had already discarded the entries`);
-      continue;
-    }
     if (step === 'push') {
       const pushed = await ext.pushNow();
-      const popup = await ext
-        .waitForPopup((p) => warning.test(p.error ?? ''), { what: 'the explanation after Push now' })
-        .catch((err) => ({ error: err.message.slice(0, 160) }));
+      const popup = await ext.waitForPopup((p) => warning.test(listed(p)?.text ?? ''), { what: 'the explanation after Push now' }).catch((err) => ({
+        waiting: [],
+        error: err.message.slice(0, 160),
+      }));
       t.check(
-        `Push now${after} explains they cannot be uploaded, and uploads nothing`,
-        Number(pushed.lastError?.match(warning)?.[1]) === waiting &&
-          warning.test(popup.error ?? '') &&
-          pushed.pending === waiting &&
-          (await queuedB()) === 2 &&
-          (await unchanged()),
-        `lastError ${json(pushed.lastError)}; popup ${json(popup.error)}; server unchanged ${await unchanged()}`,
+        `Push now${after} uploads nothing, and the list still says why`,
+        warning.test(listed(popup)?.text ?? '') && pushed.waiting.some((w) => w.captureId === cap && !w.uploadable) && (await queuedB()) === 2 && (await unchanged()),
+        `list ${json(popup.waiting)}; lastError ${json(pushed.lastError)}; server unchanged ${await unchanged()}`,
       );
     } else if (step === 'save') {
-      const saved = await ext.saveHar();
+      // The popup's Save .har is the shown capture's: the old one, unless a
+      // capture began since, and then its row in the waiting list.
+      const saved = await ext.saveHar(started ? { captureId: cap } : {});
       const entries = saved.har?.log?.entries ?? [];
       const echo = entries.find((e) => e.request?.url?.endsWith('/api/echo'));
       t.check(
@@ -328,46 +336,45 @@ async function caseA(t, site, tag, { pickProjectAfterStop = null, steps }) {
           saved.har.log.creator?.version === h.EXTENSION_VERSION,
         `messages ${saved.messages.join(' > ')}; requested ${json(saved.requested)}; ${entries.length} entries, creator ${json(saved.har?.log?.creator)}`,
       );
-      const popup = await ext.waitForPopup((p) => p.pending === waiting, { what: 'the popup after Save .har' });
+      const popup = await ext.waitForPopup((p) => listed(p)?.text.match(warning)?.[1] === String(waiting), { what: 'the popup after Save .har' });
       t.check(
         `Save .har${after} keeps them waiting and uploads nothing`,
-        (await ext.queueCounts()).entries === waiting && popup.pending === waiting && (await unchanged()),
-        `queue ${(await ext.queueCounts()).entries}, popup ${popup.pending}`,
+        (await ext.queueCounts()).byCapture[cap]?.entries === waiting && Boolean(listed(popup)) && (await unchanged()),
+        `queue ${json((await ext.queueCounts()).byCapture)}, list ${json(popup.waiting)}`,
       );
       t.note(`${tag}: _capture in the saved file ${json(saved.har?.log?._capture)}`);
     } else if (step === 'start') {
-      starts += 1;
-      const res = await ext.startCapture({ label: `after-upgrade-${tag}`, allowRefusal: true });
+      const res = await ext.startCapture({ label: `after-upgrade-${tag}` });
       const left = await queuedB();
-      if (starts === 1) {
-        t.check(
-          `the first Start${after} is refused with the explanation, and keeps them`,
-          !res.state.recording &&
-            Number(res.popup?.error?.match(warning)?.[1]) === waiting &&
-            res.state.lastError === res.popup.error &&
-            res.state.captureId === cap &&
-            left === 2 &&
-            (await unchanged()),
-          `popup "${res.popup?.title}", error ${json(res.popup?.error)}; ${left} still queued`,
-        );
-      } else {
-        t.check(
-          `Start clicked again${after} discards them and begins a capture that pins its settings`,
-          res.state.recording &&
-            res.state.captureId !== cap &&
-            left === 0 &&
-            res.state.uploaded === 0 &&
-            res.state.settings?.serverBase === server.ref.url,
-          `${res.state.captureId} [${res.state.project}], ${left} queued, settings pinned ${Boolean(res.state.settings)}`,
-        );
-      }
-      if (res.state.recording) discarded = { click: starts, captureId: res.state.captureId, project: res.state.project };
+      const popup = await ext.waitForPopup((p) => p.recording, { what: 'the popup recording' });
+      t.check(
+        `Start${after} begins a capture that pins its settings, and leaves the waiting entries ${discarded ? 'gone' : 'as they are'}`,
+        res.state.recording &&
+          res.state.captureId !== cap &&
+          res.state.uploaded === 0 &&
+          res.state.settings?.serverBase === server.ref.url &&
+          left === (discarded ? 0 : 2) &&
+          Boolean(listed(popup)) === !discarded &&
+          (await unchanged()),
+        `${res.state.captureId} [${res.state.project}], ${left} queued, listed ${json(popup.waiting)}, settings pinned ${Boolean(res.state.settings)}`,
+      );
+      started = { captureId: res.state.captureId, project: res.state.project };
+    } else if (step === 'discard') {
+      const after2 = await ext.discardWaiting(cap);
+      const popup = await ext.waitForPopup((p) => !listed(p), { what: 'the popup after Discard' });
+      t.check(
+        `Discard, clicked twice${after}, drops them and uploads nothing`,
+        (await queuedB()) === 0 && !(await ext.queueCounts()).byCapture[cap] && !after2.waiting.length && !popup.waiting.length && (await unchanged()),
+        `queue ${json((await ext.queueCounts()).byCapture)}, list ${json(popup.waiting)}`,
+      );
+      discarded = true;
     }
   }
-  if (!discarded) throw new Error('no Start discarded the waiting entries');
+  if (!discarded) throw new Error('no step discarded the waiting entries');
+  if (!started) throw new Error('no step started a capture');
 
-  // After the discard, a capture records normally, and the waiting entries
-  // reached the server nowhere.
+  // A capture records normally, and the waiting entries reached the server
+  // nowhere.
   const page = await h.openPage(c.browser, site.url('/blank'));
   await ext.waitForAttached([await ext.tabIdOf(page)]);
   const tokE = h.token(`up${tag}-e`.toLowerCase());
@@ -375,19 +382,19 @@ async function caseA(t, site, tag, { pickProjectAfterStop = null, steps }) {
   // The tab was opened while recording, so its first page may be recorded too.
   await ext.waitForAllRecorded([`/fetch-page?token=${tokE}`, `/api/items.json?token=${tokE}`, '/api/echo']);
   const stopped = await ext.stopCapture();
-  const listed = h
-    .parseList(await h.cli(['list', '--project', discarded.project], { url: server.ref.url }))
-    .filter((r) => r.id === discarded.captureId);
-  const index = h.parseIndex(await h.cli(['index', discarded.captureId], { url: server.ref.url }));
+  const listedOnServer = h
+    .parseList(await h.cli(['list', '--project', started.project], { url: server.ref.url }))
+    .filter((r) => r.id === started.captureId);
+  const index = h.parseIndex(await h.cli(['index', started.captureId], { url: server.ref.url }));
   t.check(
-    'the capture begun after the discard records and uploads normally',
+    'the capture begun after the upgrade records and uploads normally',
     stopped.state.pending === 0 &&
       stopped.state.uploaded === stopped.state.entries &&
-      listed.length === 1 &&
-      !listed[0].recording &&
-      listed[0].requests === stopped.state.uploaded &&
+      listedOnServer.length === 1 &&
+      !listedOnServer[0].recording &&
+      listedOnServer[0].requests === stopped.state.uploaded &&
       withToken(index, tokE).length === 2,
-    `Stop ${json(pick(stopped.state))}; cli list ${json(listed)}; ${withToken(index, tokE).length} rows with the token`,
+    `Stop ${json(pick(stopped.state))}; cli list ${json(listedOnServer)}; ${withToken(index, tokE).length} rows with the token`,
   );
   const leaked = [];
   for (const file of Object.keys(await snapshot(serverDir)))
@@ -624,8 +631,8 @@ async function caseB(t, site) {
 
 await h.scenario('upgrade-from-1.0.0', async (t) => {
   const site = await h.startFixtureSite();
-  await caseA(t, site, 'A1', { steps: ['start', 'push', 'save', 'start'] });
-  await caseA(t, site, 'A2', { pickProjectAfterStop: P_PICKED, steps: ['push', 'start', 'save', 'start'] });
-  await caseA(t, site, 'A3', { pickProjectAfterStop: P_PICKED, steps: ['push', 'save', 'start', 'start'] });
+  await caseA(t, site, 'A1', { steps: ['start', 'push', 'save', 'discard'] });
+  await caseA(t, site, 'A2', { pickProjectAfterStop: P_PICKED, steps: ['push', 'save', 'start', 'discard'] });
+  await caseA(t, site, 'A3', { pickProjectAfterStop: P_PICKED, steps: ['push', 'save', 'discard', 'start'] });
   await caseB(t, site);
 });

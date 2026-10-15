@@ -10,11 +10,12 @@
 //
 // Round 2, the server stays down: the same up to Stop, then another project
 // is picked and Save .har clicked. The file holds exactly the waiting entries,
-// filed under the capture's own project. Start is refused once with the
-// "could not be uploaded" message; Start again discards them and begins a new
-// capture. That capture's `start` fails too, with the server down; once the
-// server is back it is sent again before the next upload, so the capture is
-// listed and readable.
+// filed under the capture's own project. Start goes ahead and begins a new
+// capture while they wait, listed in the popup apart from it; the list's
+// Save .har saves them again, and its Discard, clicked twice, drops them. The
+// new capture's `start` fails too, with the server down; once the server is
+// back it is sent again before the next upload, so the capture is listed and
+// readable.
 
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -286,32 +287,43 @@ await h.scenario('leftovers', async (t) => {
     `queue ${(await ext.queueCounts()).entries}, popup waiting ${popupSaved.pending}, pages ${pagesBefore} -> ${(await browser.pages()).length}`,
   );
 
-  // --- Start is refused once, then discards -------------------------------------
-  const refused = await ext.startCapture({ label: 'leftovers-3', project: P_THIRD, allowRefusal: true });
-  const warning = new RegExp(
-    `^(\\d+) requests? from ${cap2} could not be uploaded\\. Push now to retry, Save \\.har to keep them, or Start again to discard them\\.$`,
-  );
-  t.check(
-    'the first Start is refused with the "could not be uploaded" message',
-    !refused.state.recording && Number(refused.popup?.error?.match(warning)?.[1]) === waiting2 && refused.state.lastError === refused.popup.error,
-    `popup "${refused.popup?.title}", error ${json(refused.popup?.error)}`,
-  );
-  const afterRefusal = await ext.recorderState();
-  t.check(
-    'the refused Start changes nothing',
-    afterRefusal.captureId === cap2 &&
-      afterRefusal.project === P_OTHER &&
-      !afterRefusal.recording &&
-      (await ext.queueCounts()).entries === waiting2 &&
-      (await ext.attachedTabs()).length === 0,
-    `${afterRefusal.captureId} [${afterRefusal.project}], queue ${(await ext.queueCounts()).entries}`,
-  );
+  // --- Start goes ahead, with the waiting entries listed apart -------------------
   const started3 = await ext.startCapture({ label: 'leftovers-3', project: P_THIRD });
   const cap3 = started3.state.captureId;
   t.check(
-    'Start clicked again discards them and begins a new capture',
-    cap3 !== cap2 && started3.state.project === P_THIRD && withToken(await ext.queuedEntries(), tokD).length === 0 && started3.state.uploaded === 0,
+    'Start goes ahead while they wait, and begins a new capture',
+    started3.state.recording && cap3 !== cap2 && started3.state.project === P_THIRD && started3.state.uploaded === 0,
     `${cap3} [${started3.state.project}], popup error ${json(started3.popup.error)}`,
+  );
+  const listed = await ext.waitForPopup((p) => p.recording && p.waiting.some((w) => w.captureId === cap2), { what: `${cap2} listed as waiting` });
+  const row = listed.waiting.find((w) => w.captureId === cap2);
+  const queue3 = await ext.queueCounts();
+  t.check(
+    'the popup lists them as waiting to upload, apart from the new capture',
+    new RegExp(`^${waiting2} requests from ${cap2} waiting to upload\\. Next try at `).test(row?.text ?? '') &&
+      listed.pending === 0 &&
+      queue3.byCapture[cap2]?.entries === waiting2 &&
+      withToken(await ext.queuedEntries(), tokD).every((e) => e.captureId === cap2),
+    `row ${json(row)}; popup waiting ${listed.pending}; queue ${json(queue3.byCapture)}`,
+  );
+  const savedAgain = await ext.saveHar({ captureId: cap2 });
+  t.check(
+    "the list's Save .har saves them, under their own capture and project, while the next capture records",
+    savedAgain.har?.log?.entries?.length === waiting2 && savedAgain.har.log._capture.id === cap2 && savedAgain.har.log._capture.project === P_OTHER,
+    `${savedAgain.har?.log?.entries?.length} entries, _capture ${json(savedAgain.har?.log?._capture)}; files ${savedAgain.files.join(',')}, ` +
+      `messages ${savedAgain.messages.join(' > ')}, requested ${json(savedAgain.requested)}`,
+  );
+  const discarded = await ext.discardWaiting(cap2);
+  const queueAfterDiscard = await ext.queueCounts();
+  const popupDiscarded = await ext.waitForPopup((p) => !p.waiting.length, { what: 'the waiting list emptied' });
+  t.check(
+    'Discard, clicked twice, drops them, and nothing of the new capture',
+    !queueAfterDiscard.byCapture[cap2] &&
+      withToken(await ext.queuedEntries(), tokD).length === 0 &&
+      discarded.recording &&
+      discarded.captureId === cap3 &&
+      popupDiscarded.recording,
+    `queue ${json(queueAfterDiscard.byCapture)}, recording ${discarded.recording} ${discarded.captureId}`,
   );
 
   // --- the capture begun with the server down -------------------------------------

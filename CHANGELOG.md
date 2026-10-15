@@ -6,6 +6,27 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Start no longer waits for, or discards, what an earlier capture could not
+  upload. Each capture's entries are queued apart, with the server and
+  project it was recorded for, and go on uploading there while the next
+  capture records. Start used to upload them first and, when that failed,
+  refuse to begin until they were uploaded or Start was clicked again to
+  discard them.
+- Entries left waiting after Stop are uploaded on their own: the extension
+  tries again 30 seconds later, then twice as long after each attempt that
+  fails, up to 15 minutes apart. Only Push now and the next Start used to
+  upload them. The popup lists every capture with something waiting, with
+  **Save .har** and **Discard**, which takes a second click.
+- A capture is finished on the server once everything it recorded is
+  uploaded. A Stop that could not upload everything sent `finish` anyway,
+  and again once the rest was uploaded.
+- The extension's IndexedDB queue is version 2, keyed by capture. What 1.0.0
+  and 1.0.1 left queued is kept, and assigned to its capture, when the
+  extension is updated. Going back to 1.0.1 afterwards is not supported: it
+  cannot open the new version.
+
 ### Fixed
 
 - With **Tabs** set to the active tab, Start records the active tab of the

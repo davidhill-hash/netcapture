@@ -228,12 +228,21 @@ Object.assign(storage, { serverBase: 'https://netcapture.example.test', ingestSe
 const store = await import('../store.js');
 await import('../background.js');
 const send = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
-/** Save .har, read back from the data URL it hands to chrome.downloads. */
-const saveHar = async () => {
-  await send({ type: 'download' });
+/** Save .har, read back from the data URL it hands to chrome.downloads: the shown capture's, or `captureId`'s. */
+const saveHar = async (captureId) => {
+  await send({ type: 'download', captureId });
   const { url } = downloads.at(-1);
   return JSON.parse(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64').toString());
 };
+/** The capture the popup shows: the one recording, or the last one stopped. */
+const shown = async () => (await send({ type: 'status' })).captureId;
+/** Queue an entry for the capture being recorded, as capture.js does once it has recorded it. */
+const record = async (e) => store.appendEntry(await shown(), e);
+const recordPage = async (p) => store.appendPage(await shown(), p);
+/** How many entries a capture has queued: the shown capture's unless another is named. */
+const queuedFor = async (captureId) => (await store.counts(captureId ?? (await shown()))).entries;
+/** The flush alarm goes off, as Chrome fires it. */
+const alarmFires = () => listeners.alarm({ name: 'har-flush' });
 
 const results = [];
 const check = (name, fn) => {
@@ -278,17 +287,17 @@ const entry = (path) => ({
   server.maxChunkBytes = limit;
   const capture = await send({ type: 'start', label: 'socket', project: 'acme-shop' });
   // A socket left open for a while: 70 frames of 64,000 characters.
-  await store.appendEntry({
+  await record({
     ...entry('socket'),
     _resourceType: 'WebSocket',
     _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({ type: 'receive', time: i, opcode: 1, data: 'x'.repeat(64_000) })),
   });
-  await store.appendEntry(entry('after-1'));
-  await store.appendEntry(entry('after-2'));
+  await record(entry('after-1'));
+  await record(entry('after-2'));
   const refusals = server.tooLarge;
   const pushed = await send({ type: 'flush' });
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
-  const queued = (await store.counts()).entries;
+  const queued = (await queuedFor());
   await send({ type: 'stop' });
 
   check('the server refuses it as too large', () => assert.ok(server.tooLarge > refusals));
@@ -320,7 +329,7 @@ const entry = (path) => ({
   // frames differ: repeated characters would compress to almost nothing.
   server.proxyMaxBytes = 300_000;
   const capture = await send({ type: 'start', label: 'proxied', project: 'acme-shop' });
-  await store.appendEntry({
+  await record({
     ...entry('proxied'),
     _resourceType: 'WebSocket',
     _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({
@@ -351,8 +360,8 @@ const entry = (path) => ({
   // own upload is the first to meet the 413, with the flush alarm cleared.
   server.maxChunkBytes = 200_000;
   const capture = await send({ type: 'start', label: 'socket-at-stop', project: 'acme-shop' });
-  await store.appendEntry(entry('before-stop'));
-  await store.appendEntry({
+  await record(entry('before-stop'));
+  await record({
     ...entry('open-socket'),
     _resourceType: 'WebSocket',
     _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({ type: 'receive', time: i, opcode: 1, data: 'x'.repeat(64_000) })),
@@ -401,13 +410,13 @@ const entry = (path) => ({
   server.maxChunkBytes = limit;
   const capture = await send({ type: 'start', label: 'utf8', project: 'acme-shop' });
   for (let n = 0; n < 12; n++) {
-    await store.appendEntry({
+    await record({
       ...entry(`utf8-${n}`),
       response: { status: 200, headers: [], content: { size: 9000, mimeType: 'text/plain', text: 'é'.repeat(9000) } },
     });
   }
   for (let n = 0; n < 200; n++) {
-    await store.appendPage({
+    await recordPage({
       id: `page_utf8_${n}`,
       startedDateTime: '2026-10-15T00:00:00.000Z',
       title: `https://blog.example.com/${'中'.repeat(200)}/${n}`,
@@ -438,19 +447,24 @@ const entry = (path) => ({
 // --- entries a failed Stop left behind --------------------------------------
 {
   const first = await send({ type: 'start', label: 'checkout', project: 'acme-shop' });
-  for (const n of [1, 2, 3]) await store.appendEntry(entry(`checkout-${n}`));
+  for (const n of [1, 2, 3]) await record(entry(`checkout-${n}`));
   server.up = false;
   const stopped = await send({ type: 'stop' });
-  const waiting = (await store.counts()).entries;
+  const waiting = await queuedFor(first.captureId);
+  const alarmSet = scheduled.has('har-flush');
   server.up = true;
   const before = server.posts.length;
   const pushed = await send({ type: 'flush' });
   const posted = server.posts.slice(before);
-  const queued = (await store.counts()).entries;
 
-  check('a Stop that cannot upload leaves its entries waiting', () => {
+  check('a Stop that cannot upload leaves its entries waiting, and says when it tries again', () => {
     assert.equal(stopped.recording, false);
     assert.equal(waiting, 3);
+    assert.equal(stopped.pending, 3);
+    assert.match(stopped.lastError || '', /^ingest 503/);
+    assert.ok(stopped.retryAt > Date.now(), `retryAt ${stopped.retryAt}`);
+    assert.ok(alarmSet, 'no alarm to try again');
+    assert.deepEqual(stopped.waiting.map((w) => [w.captureId, w.entries, w.uploadable]), [[first.captureId, 3, true]]);
   });
   check('Push now after Stop uploads them to the capture that recorded them', () => {
     const sent = posted.filter((p) => p.op === 'chunk');
@@ -459,81 +473,141 @@ const entry = (path) => ({
     assert.equal(sent[0].project, 'acme-shop');
     assert.equal(sent[0].seq, 1);
     assert.equal(sent[0].entries.length, 3);
-    assert.equal(queued, 0);
     assert.equal(pushed.pending, 0);
     assert.equal(pushed.uploaded, 3);
+    assert.equal(pushed.lastError, null);
+    assert.equal(pushed.retryAt, null);
+    assert.deepEqual(pushed.waiting, []);
   });
-  check('and finishes that capture again with the counts that include them', () => {
+  check('and finishes that capture with the counts that include them', () => {
     const finish = posted.find((p) => p.op === 'finish');
     assert.equal(finish?.captureId, first.captureId);
     assert.equal(finish.entries, 3);
     assert.equal(finish.chunks, 1);
   });
+  check('after which nothing is left for the flush alarm', () => assert.equal(scheduled.has('har-flush'), false));
 }
 
 {
   const first = await send({ type: 'start', label: 'cart', project: 'acme-shop' });
-  for (const n of [1, 2, 3]) await store.appendEntry(entry(`cart-${n}`));
+  for (const n of [1, 2, 3]) await record(entry(`cart-${n}`));
   server.up = false;
   await send({ type: 'stop' });
-  const refused = await send({ type: 'start', label: 'posts', project: 'blog' });
-  const waiting = (await store.counts()).entries;
-  const projectAfterRefusal = storage.project;
+  const second = await send({ type: 'start', label: 'posts', project: 'blog' });
+  await record(entry('posts-1'));
+  const waiting = await queuedFor(first.captureId);
+  const own = await queuedFor(second.captureId);
   server.up = true;
   const before = server.posts.length;
-  const second = await send({ type: 'start', label: 'posts', project: 'blog' });
+  const pushed = await send({ type: 'flush' });
   const posted = server.posts.slice(before);
-  const queued = (await store.counts()).entries;
   await send({ type: 'stop' });
 
-  check('Start does not discard entries a stopped capture could not upload', () => {
-    assert.equal(refused.recording, false);
-    assert.match(refused.lastError || '', /3 requests from \S+-cart /);
-    assert.equal(waiting, 3);
-    assert.equal(projectAfterRefusal, 'acme-shop');
-  });
-  check('the next Start uploads them to their own capture first', () => {
-    const leftovers = posted.findIndex((p) => p.op === 'chunk' && p.captureId === first.captureId);
-    const started = posted.findIndex((p) => p.op === 'start');
-    assert.ok(leftovers >= 0 && leftovers < started, `chunk at ${leftovers}, start at ${started}`);
-    assert.equal(posted[leftovers].project, 'acme-shop');
-    assert.equal(posted[leftovers].entries.length, 3);
-    assert.equal(posted[started].project, 'blog');
+  check('Start goes ahead while a stopped capture has entries waiting', () => {
     assert.equal(second.recording, true);
-    assert.equal(queued, 0);
+    // Its own start is what fails, with the server down.
+    assert.match(second.lastError || '', /^start: ingest 503/);
+    assert.deepEqual(second.waiting.map((w) => [w.captureId, w.entries]), [[first.captureId, 3]]);
+  });
+  check('and they stay that capture\'s, apart from the new one\'s', () => {
+    assert.equal(waiting, 3);
+    assert.equal(own, 1);
+    assert.equal(second.pending, 0);
+  });
+  check('Push now uploads each capture\'s to its own project', () => {
+    const sent = posted.filter((p) => p.op === 'chunk').map((p) => [p.captureId, p.project, p.seq, p.entries.length]);
+    assert.deepEqual(sent.sort(), [
+      [first.captureId, 'acme-shop', 1, 3],
+      [second.captureId, 'blog', 1, 1],
+    ].sort());
+    assert.ok(posted.some((p) => p.op === 'finish' && p.captureId === first.captureId));
+    assert.ok(!posted.some((p) => p.op === 'finish' && p.captureId === second.captureId), 'the recording capture was finished');
+    assert.deepEqual(pushed.waiting, []);
   });
 }
 
 {
-  await send({ type: 'start', label: 'search', project: 'acme-shop' });
-  for (const n of [1, 2]) await store.appendEntry(entry(`search-${n}`));
+  // Nobody presses Push now: the alarm tries again once it is due.
+  const first = await send({ type: 'start', label: 'search', project: 'acme-shop' });
+  for (const n of [1, 2]) await record(entry(`search-${n}`));
+  server.up = false;
+  const stopped = await send({ type: 'stop' });
+  // Not due yet: the alarm going off early changes nothing.
+  const early = server.requests;
+  alarmFires();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const madeEarly = server.requests - early;
+  // Due, with the server still down: the next try is later still.
+  await store.updateCapture(first.captureId, { retryAt: Date.now() - 1 });
+  const tried = server.requests;
+  alarmFires();
+  await until(() => server.requests > tried, 'the try');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = await send({ type: 'status' });
+  // Due again, with the server back.
+  server.up = true;
+  await store.updateCapture(first.captureId, { retryAt: Date.now() - 1 });
+  const before = server.posts.length;
+  alarmFires();
+  await until(() => server.posts.slice(before).some((p) => p.op === 'finish' && p.captureId === first.captureId), 'the finish');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const drained = await send({ type: 'status' });
+
+  check('the alarm does not try a stopped capture again before it is due', () => assert.equal(madeEarly, 0));
+  check('each failed try waits twice as long before the next', () => {
+    const first = stopped.retryAt - Date.now();
+    const next = second.retryAt - Date.now();
+    assert.ok(first > 0 && first <= 30_000, `first wait ${first} ms`);
+    assert.ok(next > 30_000 && next <= 60_000, `second wait ${next} ms`);
+  });
+  check('once due, the alarm uploads what was left and finishes the capture, without Push now', () => {
+    assert.deepEqual(chunks(first.captureId).flatMap((c) => c.entries).map((e) => e.request.url.split('/').pop()), ['search-1', 'search-2']);
+    assert.equal(drained.pending, 0);
+    assert.equal(drained.lastError, null);
+    assert.deepEqual(drained.waiting, []);
+    assert.equal(scheduled.has('har-flush'), false);
+  });
+}
+
+{
+  const first = await send({ type: 'start', label: 'discarded', project: 'acme-shop' });
+  for (const n of [1, 2]) await record(entry(`discarded-${n}`));
   server.up = false;
   await send({ type: 'stop' });
-  const warned = await send({ type: 'start', label: 'again', project: 'acme-shop' });
-  const discarded = await send({ type: 'start', label: 'again', project: 'acme-shop' });
-  const queued = (await store.counts()).entries;
+  const second = await send({ type: 'start', label: 'kept', project: 'acme-shop' });
+  const refused = await send({ type: 'discard', captureId: second.captureId });
+  const discarded = await send({ type: 'discard', captureId: first.captureId });
+  const left = await queuedFor(first.captureId);
   server.up = true;
+  await send({ type: 'flush' });
   await send({ type: 'stop' });
 
-  check('Start pressed again on that warning discards them', () => {
-    assert.equal(warned.recording, false);
-    assert.equal(discarded.recording, true);
-    assert.equal(queued, 0);
+  check('Discard drops what a stopped capture left, which then never reaches the server', () => {
+    assert.equal(left, 0);
+    assert.deepEqual(discarded.waiting, []);
+    assert.deepEqual(chunks(first.captureId), []);
+  });
+  check('and is refused for the capture being recorded', () => {
+    assert.match(refused.error || '', /being recorded/);
+    assert.equal(refused.recording, true);
   });
 }
 
 {
   const first = await send({ type: 'start', label: 'payment', project: 'acme-shop' });
-  for (const n of [1, 2]) await store.appendEntry(entry(`payment-${n}`));
+  for (const n of [1, 2]) await record(entry(`payment-${n}`));
   server.up = false;
   await send({ type: 'stop' });
-  server.up = true;
   // The next capture's project is usually picked between Stop and Start.
   await send({ type: 'setProject', project: 'blog' });
   const saved = await saveHar();
+  const second = await send({ type: 'start', label: 'refund', project: 'blog' });
+  const savedLater = await saveHar(first.captureId);
+  server.up = true;
   const before = server.posts.length;
   await send({ type: 'flush' });
-  const posted = server.posts.slice(before);
+  const posted = server.posts.slice(before).filter((p) => p.captureId === first.captureId);
+  await send({ type: 'stop' });
 
   check('picking the next project leaves the stopped capture\'s entries in its own', () =>
     assert.deepEqual(posted.map((p) => [p.op, p.captureId, p.project]), [
@@ -543,59 +617,37 @@ const entry = (path) => ({
   check('and Save .har files them under it too', () => {
     assert.equal(saved.log._capture.id, first.captureId);
     assert.equal(saved.log._capture.project, 'acme-shop');
+    assert.equal(saved.log.entries.length, 2);
+  });
+  check('also once the next capture is recording', () => {
+    assert.equal(second.recording, true);
+    assert.equal(savedLater.log._capture.id, first.captureId);
+    assert.equal(savedLater.log._capture.project, 'acme-shop');
+    assert.deepEqual(savedLater.log.entries.map((e) => e.request.url.split('/').pop()), ['payment-1', 'payment-2']);
   });
 }
 
 {
   const first = await send({ type: 'start', label: 'wishlist', project: 'acme-shop' });
-  await store.appendEntry(entry('wishlist-1'));
+  await record(entry('wishlist-1'));
   server.up = false;
   await send({ type: 'stop' });
   server.up = true;
-  // The leftovers upload, but the server will not finish the capture.
+  // The leftovers upload, but the server will not finish the capture: it no
+  // longer knows it.
   server.refuseFinish = true;
-  const refused = await send({ type: 'start', label: 'next', project: 'acme-shop' });
+  const pushed = await send({ type: 'flush' });
   server.refuseFinish = false;
   const uploaded = chunks(first.captureId).flatMap((c) => c.entries).length;
-  const second = await send({ type: 'start', label: 'next', project: 'acme-shop' });
-  await send({ type: 'stop' });
 
-  check('Start shows a failed finish of the leftovers it uploaded instead of clearing it', () => {
+  check('a finish the server refuses as unknown is shown', () => {
     assert.equal(uploaded, 1);
-    assert.equal(refused.recording, false);
-    assert.match(refused.lastError || '', /from \S+-wishlist were uploaded, but finishing that capture failed: ingest 404/);
+    assert.match(pushed.lastError || '', /^finish: ingest 404/);
   });
-  check('and goes ahead when clicked again', () => assert.equal(second.recording, true));
-}
-
-{
-  // A capture 1.0.0 stopped with entries queued, and a project picked since:
-  // 1.0.0 saved no settings, and wrote the picked project into the state.
-  const first = await send({ type: 'start', label: 'legacy', project: 'acme-shop' });
-  await store.appendEntry(entry('legacy-1'));
-  server.up = false;
-  await send({ type: 'stop' });
-  server.up = true;
-  await store.setMeta('state', { ...(await store.getMeta('state')), settings: null, project: 'blog' });
-  // The worker the update starts, which reads that state.
-  await import('../background.js?updated');
-  const before = server.posts.length;
-  const refused = await send({ type: 'start', label: 'after', project: 'acme-shop' });
-  const pushed = await send({ type: 'flush' });
-  const queued = (await store.counts()).entries;
-  const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
-  const posted = server.posts.slice(before).filter((p) => p.captureId === first.captureId);
-  await send({ type: 'stop' });
-
-  check('entries a capture 1.0.0 stopped are not uploaded, since it did not keep their project', () => {
-    assert.deepEqual(posted, []);
-    assert.equal(queued, 1);
-  });
-  check('Start and Push now say why, and Start clicked again on its warning discards them', () => {
-    assert.equal(refused.recording, false);
-    assert.match(refused.lastError || '', /1 request from \S+-legacy cannot be uploaded/);
-    assert.equal(pushed.lastError, refused.lastError);
-    assert.equal(started.recording, true);
+  check('and not tried for ever: everything else was uploaded', () => {
+    assert.deepEqual(pushed.waiting, []);
+    assert.equal(pushed.pending, 0);
+    assert.equal(scheduled.has('har-flush'), false);
   });
 }
 
@@ -605,7 +657,7 @@ const entry = (path) => ({
   server.up = false;
   const capture = await send({ type: 'start', label: 'offline-start', project: 'acme-shop' });
   server.up = true;
-  await store.appendEntry(entry('offline-start-1'));
+  await record(entry('offline-start-1'));
   const stopped = await send({ type: 'stop' });
   const ops = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
 
@@ -620,7 +672,7 @@ const entry = (path) => ({
   // Down for the whole capture: Push now after Stop sends the start first.
   server.up = false;
   const capture = await send({ type: 'start', label: 'offline-capture', project: 'acme-shop' });
-  await store.appendEntry(entry('offline-capture-1'));
+  await record(entry('offline-capture-1'));
   await send({ type: 'stop' });
   server.up = true;
   const pushed = await send({ type: 'flush' });
@@ -636,62 +688,50 @@ const entry = (path) => ({
 {
   // Nothing recorded, and the server down from Start to the next Start.
   server.up = false;
-  await send({ type: 'start', label: 'offline-empty', project: 'acme-shop' });
-  await send({ type: 'stop' });
-  const refused = await send({ type: 'start', label: 'next', project: 'acme-shop' });
-  const again = await send({ type: 'start', label: 'next', project: 'acme-shop' });
+  const first = await send({ type: 'start', label: 'offline-empty', project: 'acme-shop' });
+  const stopped = await send({ type: 'stop' });
+  const second = await send({ type: 'start', label: 'next', project: 'acme-shop' });
   server.up = true;
+  await send({ type: 'flush' });
   await send({ type: 'stop' });
+  const ops = server.posts.filter((p) => p.captureId === first.captureId).map((p) => p.op);
 
-  check('a capture whose start never got through holds up the next Start only once', () => {
-    assert.equal(refused.recording, false);
-    assert.match(refused.lastError || '', /finishing that capture failed/);
-    assert.equal(again.recording, true);
-  });
+  check('a capture whose start never got through waits, with nothing queued, for its start and finish', () =>
+    assert.deepEqual(stopped.waiting.map((w) => [w.captureId, w.entries, w.pages]), [[first.captureId, 0, 0]]));
+  check('does not hold up the next Start', () => assert.equal(second.recording, true));
+  check('and is started and finished once the server is back', () => assert.deepEqual(ops, ['start', 'finish']));
 }
 
-/** Stop a capture with one entry it cannot upload, and restart the worker as 1.0.0 left it. */
-const legacyLeftovers = async (label) => {
-  await send({ type: 'start', label, project: 'acme-shop' });
-  await store.appendEntry(entry(`${label}-1`));
+// --- what release 1.0.0 left ------------------------------------------------
+{
+  // A capture 1.0.0 stopped with entries queued, and a project picked since:
+  // 1.0.0 saved no settings, and wrote the picked project into the state. Its
+  // record, as the upgrade of the database writes it, has no settings.
+  const first = await send({ type: 'start', label: 'legacy', project: 'acme-shop' });
+  await record(entry('legacy-1'));
   server.up = false;
   await send({ type: 'stop' });
   server.up = true;
+  await store.updateCapture(first.captureId, { settings: null, project: 'blog', retryAt: null });
   await store.setMeta('state', { ...(await store.getMeta('state')), settings: null, project: 'blog' });
-  await import(`../background.js?${label}`);
-};
-
-{
-  await legacyLeftovers('legacy-push');
+  // The worker the update starts, which reads that state.
+  await import('../background.js?updated');
+  const before = server.posts.length;
   const pushed = await send({ type: 'flush' });
   const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
-  const queued = (await store.counts()).entries;
-  const again = await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  const saved = await saveHar(first.captureId);
+  const discarded = await send({ type: 'discard', captureId: first.captureId });
   await send({ type: 'stop' });
+  const posted = server.posts.slice(before).filter((p) => p.captureId === first.captureId);
 
-  check('after Push now shows that warning, Start still reports the waiting entries before discarding them', () => {
-    assert.match(pushed.lastError || '', /1 request from \S+-legacy-push cannot be uploaded/);
-    assert.equal(started.recording, false);
-    assert.equal(started.lastError, pushed.lastError);
-    assert.equal(queued, 1);
-    assert.equal(again.recording, true);
+  check('entries a capture 1.0.0 stopped are not uploaded, since it did not keep their project', () => {
+    assert.deepEqual(posted, []);
+    assert.deepEqual(pushed.waiting.map((w) => [w.captureId, w.entries, w.uploadable]), [[first.captureId, 1, false]]);
   });
-}
-
-{
-  await legacyLeftovers('legacy-save');
-  // Save .har, as the popup does it: a flush first, then the file.
-  await send({ type: 'flush' });
-  const saved = await saveHar();
-  const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
-  const queued = (await store.counts()).entries;
-  await send({ type: 'start', label: 'after', project: 'acme-shop' });
-  await send({ type: 'stop' });
-
-  check('so does Start after Save .har', () => {
+  check('they do not hold up Start', () => assert.equal(started.recording, true));
+  check('Save .har keeps them, and Discard drops them', () => {
     assert.equal(saved.log.entries.length, 1);
-    assert.equal(started.recording, false);
-    assert.equal(queued, 1);
+    assert.deepEqual(discarded.waiting, []);
   });
 }
 
@@ -1106,7 +1146,7 @@ const legacyLeftovers = async (label) => {
 // --- a capture resumed after the worker restarts ----------------------------
 {
   const capture = await send({ type: 'start', label: 'numbered', project: 'acme-shop' });
-  await store.appendEntry(entry('numbered-1'));
+  await record(entry('numbered-1'));
   await send({ type: 'flush' });
   // The worker stopped after chunk 1's entries were deleted, and its seq with
   // them, but before the state recorded it.
@@ -1114,7 +1154,7 @@ const legacyLeftovers = async (label) => {
   const handshakes = server.handshakes;
   await import('../background.js?renumbered');
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
-  await store.appendEntry(entry('numbered-2'));
+  await record(entry('numbered-2'));
   await send({ type: 'flush' });
   await send({ type: 'stop' });
 
@@ -1253,10 +1293,10 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   const started = await within(starting, 2_000);
   const listing = send({ type: 'projects' });
   const listed = await within(listing, 2_000);
-  for (const n of [1, 2, 3]) await store.appendEntry(entry(`unanswered-${n}`));
+  for (const n of [1, 2, 3]) await record(entry(`unanswered-${n}`));
   const pushing = send({ type: 'flush' });
   const pushed = await within(pushing, 2_000);
-  const queued = (await store.counts()).entries;
+  const queued = (await queuedFor());
   // Answers at last, so that whatever still waits for it goes on.
   server.stalls = false;
   answer();
@@ -1311,7 +1351,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   Object.assign(upload.TIMEOUTS ?? {}, { post: 50, bytesPerSecond: 100_000 });
   storage.serverBase = 'https://slow-link.example.test';
   const capture = await send({ type: 'start', label: 'slow-link', project: 'acme-shop' });
-  await store.appendEntry({
+  await record({
     ...entry('photo'),
     response: {
       status: 200,
@@ -1346,7 +1386,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   // The timeouts' timers do not keep Node running, and nothing else here does.
   const awake = setInterval(() => {}, 1_000);
   await send({ type: 'start', label: 'alarm-ticks', project: 'acme-shop' });
-  for (const n of [1, 2, 3]) await store.appendEntry(entry(`alarm-ticks-${n}`));
+  for (const n of [1, 2, 3]) await record(entry(`alarm-ticks-${n}`));
   const before = server.requests;
   for (let tick = 0; tick < 8; tick += 1) listeners.alarm({ name: 'har-flush' });
   const stopped = await send({ type: 'stop' });

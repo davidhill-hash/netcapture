@@ -13,7 +13,7 @@
 // platform (on Linux headless Chrome every new window becomes current), so
 // nothing here relies on window focus.
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serverIndex } from './servers.mjs';
 import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
@@ -382,6 +382,13 @@ export class Extension {
         attach: visible('#attach') ? { text: $('#attach').textContent, detail: $('#attach').title } : null,
         error: visible('#error') ? $('#error').textContent : null,
         setup: visible('#setup') ? $('#setupText').textContent : null,
+        waiting: visible('#waiting')
+          ? [...document.querySelectorAll('#waiting .item')].map((el) => ({
+              captureId: el.dataset.capture,
+              text: el.querySelector('.text').textContent,
+              discard: el.querySelector('button[data-act="discard"]').textContent,
+            }))
+          : [],
       };
     });
   }
@@ -511,6 +518,30 @@ export class Extension {
   }
 
   /**
+   * Discard what a stopped capture left waiting, as a person does: its
+   * Discard button in the popup's waiting list, clicked twice. Resolves to the
+   * state once the worker has answered.
+   */
+  async discardWaiting(captureId, { timeout = 30_000 } = {}) {
+    const page = await this.openPopup();
+    const button = `#waiting .item[data-capture="${captureId}"] button[data-act="discard"]`;
+    await this.waitForPopup((p) => p.waiting.some((w) => w.captureId === captureId), { what: `${captureId} in the waiting list` });
+    const before = await page.evaluate(() => window.__ncMessages.filter((m) => m.type === 'discard').length);
+    await page.click(button);
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'Click again to discard', { polling: 50, timeout: 5000 }, button);
+    await page.click(button);
+    await page.waitForFunction(
+      (n) => {
+        const sent = window.__ncMessages.filter((m) => m.type === 'discard');
+        return sent.length > n && sent[sent.length - 1].done;
+      },
+      { polling: 50, timeout },
+      before,
+    );
+    return this.status();
+  }
+
+  /**
    * Let Save .har write its files into `dir` without a prompt
    * (Browser.setDownloadBehavior on the default browser context, which the
    * extension's chrome.downloads uses).
@@ -530,10 +561,24 @@ export class Extension {
    * (filename, saveAs) is observed by wrapping chrome.downloads.download in
    * the worker. Needs allowDownloads() first.
    */
-  async saveHar({ timeout = 30_000 } = {}) {
+  async saveHar({ captureId = null, timeout = 30_000 } = {}) {
     if (!this.downloadDir) throw new Error('saveHar: call allowDownloads(dir) first');
+    // The popup's Save .har, or that of a capture in its waiting list.
+    const button = captureId ? `#waiting .item[data-capture="${captureId}"] button[data-act="save"]` : '#download';
+    if (captureId) await this.waitForPopup((p) => p.waiting.some((w) => w.captureId === captureId), { what: `${captureId} in the waiting list` });
     const page = await this.openPopup();
-    const filesBefore = new Set(await readdir(this.downloadDir));
+    // By name and modification time: Chrome names a download from a data URL
+    // itself under setDownloadBehavior, and a second one can replace the
+    // first file rather than add another.
+    const listFiles = async () => {
+      const out = new Map();
+      for (const name of await readdir(this.downloadDir)) {
+        const info = await stat(join(this.downloadDir, name)).catch(() => null);
+        if (info) out.set(name, info.mtimeMs);
+      }
+      return out;
+    };
+    const filesBefore = await listFiles();
     const idsBefore = await this.evaluate(() => chrome.downloads.search({}).then((d) => d.map((x) => x.id)));
     await this.evaluate(() => {
       if (globalThis.__e2eDownloads) return;
@@ -545,7 +590,7 @@ export class Extension {
       };
     });
     const sent = await page.evaluate(() => window.__ncMessages.length);
-    await page.click('#download');
+    await page.click(button);
     await page.waitForFunction((n) => window.__ncMessages.slice(n).some((m) => m.type === 'download' && m.done), { polling: 50, timeout }, sent);
     const messages = await page.evaluate((n) => window.__ncMessages.slice(n).map((m) => m.type), sent);
     const items = await waitFor(
@@ -555,7 +600,9 @@ export class Extension {
       },
       { timeout: 15_000, what: 'the Save .har download to finish' },
     );
-    const files = (await readdir(this.downloadDir)).filter((f) => !filesBefore.has(f) && !f.endsWith('.crdownload'));
+    const files = [...(await listFiles())]
+      .filter(([name, mtime]) => filesBefore.get(name) !== mtime && !name.endsWith('.crdownload'))
+      .map(([name]) => name);
     const requested = await this.evaluate(() => globalThis.__e2eDownloads.splice(0));
     const text = files.length === 1 ? await readFile(join(this.downloadDir, files[0]), 'utf8') : null;
     const prefix = 'data:application/json;base64,';
@@ -573,14 +620,18 @@ export class Extension {
   // --- the queue and the debugger --------------------------------------------
 
   /**
-   * Counts in the extension's IndexedDB queue ('netcapture': entries, pages,
-   * meta 'seq'). Opened without a version and with any upgrade aborted, so
-   * this never creates or changes the database.
+   * Counts in the extension's IndexedDB queue ('netcapture'): entries and
+   * pages of every capture, and the last chunk seq the server acknowledged for
+   * the capture the state names (version 1 kept it in meta 'seq'; version 2
+   * in that capture's record, which is gone once it is all uploaded). In
+   * version 2, `byCapture` has each capture's { entries, pages, seq, stopped }.
+   * Opened without a version and with any upgrade aborted, so this never
+   * creates or changes the database.
    */
   async queueCounts() {
     return this.evaluate(async () => {
       const dbs = (await indexedDB.databases?.()) ?? [];
-      if (!dbs.some((d) => d.name === 'netcapture')) return { exists: false, entries: 0, pages: 0, seq: null };
+      if (!dbs.some((d) => d.name === 'netcapture')) return { exists: false, entries: 0, pages: 0, seq: null, byCapture: {} };
       const db = await new Promise((res, rej) => {
         const req = indexedDB.open('netcapture');
         req.onupgradeneeded = () => req.transaction.abort();
@@ -595,10 +646,24 @@ export class Extension {
             r.onerror = () => rej(r.error);
           });
         const t = db.transaction(names, 'readonly');
-        const out = { exists: true, version: db.version };
+        const out = { exists: true, version: db.version, byCapture: {} };
         if (names.includes('entries')) out.entries = await wrap(t.objectStore('entries').count());
         if (names.includes('pages')) out.pages = await wrap(t.objectStore('pages').count());
-        if (names.includes('meta')) out.seq = (await wrap(t.objectStore('meta').get('seq'))) ?? null;
+        if (names.includes('captures')) {
+          for (const record of await wrap(t.objectStore('captures').getAll())) {
+            const only = IDBKeyRange.only(record.captureId);
+            out.byCapture[record.captureId] = {
+              entries: await wrap(t.objectStore('entries').index('captureId').count(only)),
+              pages: await wrap(t.objectStore('pages').index('captureId').count(only)),
+              seq: record.seq,
+              stopped: record.stopped,
+            };
+          }
+          const state = await wrap(t.objectStore('meta').get('state'));
+          out.seq = out.byCapture[state?.captureId]?.seq ?? null;
+        } else if (names.includes('meta')) {
+          out.seq = (await wrap(t.objectStore('meta').get('seq'))) ?? null;
+        }
         return out;
       } finally {
         db.close();
@@ -608,8 +673,9 @@ export class Extension {
 
   /**
    * The entries waiting in the IndexedDB queue (not yet acknowledged by the
-   * server), summarised: { url, status, type, bodyUnavailable, bodySkipped,
-   * error, bytes (of the entry as JSON), text (body length), frames, dropped }.
+   * server), of every capture, summarised: { captureId (null in version 1),
+   * url, status, type, bodyUnavailable, bodySkipped, error, bytes (of the
+   * entry as JSON), text (body length), frames, dropped }.
    * Read-only, like queueCounts().
    */
   async queuedEntries() {
@@ -630,7 +696,9 @@ export class Extension {
           r.onerror = () => rej(r.error);
         });
         const encoder = new TextEncoder();
-        return all.map((e) => ({
+        // Version 2 keeps { captureId, entry }; version 1 the entry alone.
+        return all.map((row) => (row?.entry ? { captureId: row.captureId, e: row.entry } : { captureId: null, e: row })).map(({ captureId, e }) => ({
+          captureId,
           url: e.request?.url,
           status: e.response?.status,
           type: e._resourceType,

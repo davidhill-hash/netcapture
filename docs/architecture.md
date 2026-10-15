@@ -30,7 +30,9 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    and produces one HAR entry per completed request. It leaves out every
    request on the server's origin and redacts the `x-netcapture-secret`
    header (see [What is never recorded](extension.md#what-is-never-recorded)).
-3. Each entry is written to IndexedDB (`store.js`).
+3. Each entry is written to IndexedDB (`store.js`), labelled with its
+   capture. Each capture has a record there of the server and project its
+   chunks go to, and of the last sequence number the server acknowledged.
 4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
    next sequence number, and deletes the batch only after the server responds
    with `200`, in the same transaction that records the sequence number as
@@ -38,9 +40,12 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    the batch in place and is retried with the same sequence number.
 5. On Stop, response bodies still being read get up to five seconds to arrive
    before the debugger detaches. A Start or resume still waiting for the
-   server, or for a tab that does not answer, does not hold Stop up. Remaining entries are then flushed and
-   `finish` is sent. Entries that still cannot be uploaded stay queued for that
-   capture until Push now or the next Start uploads them.
+   server, or for a tab that does not answer, does not hold Stop up. Remaining
+   entries are then flushed, and `finish` is sent once they are all uploaded.
+   Entries that cannot be uploaded yet stay queued for that capture. The
+   flush alarm tries again later, less often after each failure, and Push now
+   at once, while the next capture records; the capture is finished when the
+   last of them is uploaded.
 
 The capture's project, settings and current sequence number are persisted, so
 a service worker restart resumes the same capture with the same settings and

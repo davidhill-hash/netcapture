@@ -54,13 +54,19 @@ immediately. **Save .har** uploads pending entries and opens the web UI, or,
 when uploading is disabled, saves the locally held entries to a file.
 
 Entries that could not be uploaded by the time recording stopped stay waiting
-and still belong to that capture. **Push now** uploads them to it, **Save
-.har** saves any that still cannot be uploaded to a file, and the next
-**Start** uploads them before it begins a new capture. If they still cannot be
-uploaded, Start reports how many are waiting and discards them only when it is
-clicked again. Picking the next capture's project in between does not change
-where they go. Entries left waiting by version 1.0.0 are not uploaded, because
-1.0.0 did not keep track of their project; **Save .har** keeps them.
+and still belong to that capture: they go to its project on its server,
+whatever is picked or configured since. The extension tries again on its own,
+30 seconds later and then twice as long after each attempt that fails, up to
+15 minutes apart; **Push now** tries at once. The capture is finished on the
+server once everything it recorded is there. The popup lists every capture
+with something waiting, with **Save .har** to save what is waiting to a file
+and **Discard** to drop it, which takes a second click. Starting the next
+capture neither waits for them nor discards them. Entries left waiting by
+version 1.0.0 are not uploaded, because 1.0.0 did not keep track of their
+project; **Save .har** keeps them.
+
+A capture recorded with uploading off, or with no server or secret set, stays
+in this browser until the next capture starts.
 
 A capture id has the form `<date>-<time>-<label>` in UTC, for example
 `20260909-164200-checkout`. Ids sort chronologically.
@@ -245,7 +251,7 @@ Whatever the settings say:
 | `capture.js` | Converts DevTools protocol events to HAR entries |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
-| `store.js` | IndexedDB queue of entries awaiting upload |
+| `store.js` | IndexedDB queue of entries awaiting upload, kept per capture |
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |
 | `baked.js` | Default server address. Empty in source; set in a server download |
