@@ -96,7 +96,7 @@ A backend must provide:
 - writes that are never observable half-complete;
 - storage paths and keys that stay inside the capture named: build them with
   `captureKey()` and `projectKey()`, which refuse a name that is not valid,
-  and read a key that comes from a listing or back from a caller only when
+  and list a key, or read one that comes back from a caller, only when
   `isStorageKey()` accepts it.
 
 Helpers for names and keys, paging, project summaries, page de-duplication and

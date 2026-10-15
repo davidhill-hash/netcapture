@@ -76,7 +76,10 @@ capture's own location, as `lib/storage/fs.ts` and
 `reference-server/server.mjs` do. For an object store, refuse a key with a `.`
 or `..` segment, including one returned by a listing, as `lib/storage/blob.ts`
 does: an object store's API usually carries the key in a URL path, which
-resolves those segments.
+resolves those segments. Leave out of every listing a file or object whose
+path or key has a segment that is not a valid name, as all three do:
+otherwise a capture that an earlier version stored under a name such as `...`
+is listed under a project that no request can open or delete.
 
 **Deny access when no secret is configured.**
 

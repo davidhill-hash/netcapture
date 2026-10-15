@@ -125,6 +125,15 @@ async function writeJson(path, value) {
   }
 }
 
+/**
+ * Whether a file walk() found, by its path relative to the data directory, is
+ * one a request can name: every segment below captures/ a valid name. 1.0.0
+ * stored a capture under a project such as "..." as a directory like any
+ * other, and listed it would show as a project that every route refuses, so
+ * that nothing could open, filter or delete it.
+ */
+const nameable = (rel) => rel.split('/').slice(1).every((segment) => safeName(segment) === segment);
+
 async function walk(path) {
   const found = [];
   if (!inside(path)) return found;
@@ -139,8 +148,10 @@ async function walk(path) {
       const child = join(current, item.name);
       if (item.isDirectory()) await visit(child);
       else if (!item.name.endsWith('.tmp')) {
+        const rel = child.slice(ROOT.length + 1).split(sep).join('/');
+        if (!nameable(rel)) continue;
         const info = await stat(child).catch(() => null);
-        if (info) found.push({ path: child, rel: child.slice(ROOT.length + 1).split(sep).join('/'), size: info.size });
+        if (info) found.push({ path: child, rel, size: info.size });
       }
     }
   };

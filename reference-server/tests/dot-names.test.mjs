@@ -18,11 +18,13 @@
 // A server that does not refuse these names loses its captures to this test,
 // so a given server is first sent a read that changes nothing, and is tested
 // no further if that read is not refused. Even so, give it only a server whose
-// captures can be lost, as CI does.
+// captures can be lost, as CI does. The test also puts a capture under the
+// project "..." in the data directory, as 1.0.0 stored one, to check that it
+// is not listed, and removes it.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -202,6 +204,31 @@ try {
         assert.equal(read.status, 200, `got ${read.status}`);
         assert.equal(JSON.parse(read.text).count, 1);
       });
+    }
+
+    // A capture 1.0.0 stored under the project "...", which it accepted, is on
+    // disk a directory like any other. Every route refuses the name now, so
+    // listed it would show as a project nothing can open, filter or delete.
+    const legacyId = '20261001T000000Z-dot-names';
+    const legacy = join(dir, 'captures', '...', legacyId);
+    await mkdir(join(legacy, 'chunks'), { recursive: true });
+    try {
+      await writeFile(join(legacy, 'meta.json'), JSON.stringify({ id: legacyId, project: '...', status: 'finished' }));
+      await writeFile(join(legacy, 'chunks', '000001.json'), '[]');
+      const projects = await send('GET', '/api/captures?view=projects');
+      const listing = await send('GET', '/api/captures?limit=200');
+      check('a capture stored under a dot-only project is not listed among the projects', () => {
+        assert.equal(projects.status, 200, `got ${projects.status}`);
+        const names = JSON.parse(projects.text).projects.map((p) => p.project);
+        assert.ok(!names.includes('...'), JSON.stringify(names));
+      });
+      check('or among the captures', () => {
+        assert.equal(listing.status, 200, `got ${listing.status}`);
+        const rows = JSON.parse(listing.text).captures.map((c) => `${c.project}/${c.id}`);
+        assert.ok(!rows.includes(`.../${legacyId}`), JSON.stringify(rows));
+      });
+    } finally {
+      await rm(join(dir, 'captures', '...'), { recursive: true, force: true });
     }
   }
 } finally {

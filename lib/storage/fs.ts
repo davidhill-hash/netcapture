@@ -73,7 +73,13 @@ export function createFsStore(rootDir: string): CaptureStore {
     }
   }
 
-  /** Every file under a prefix, as (pathname, size), pathname relative to base. */
+  /**
+   * Every file under a prefix, as (pathname, size), pathname relative to base.
+   * Only files at a storage key (isStorageKey), as the blob backend lists: 1.0.0
+   * stored a capture under a project such as "..." as a directory like any
+   * other, and listed it would show as a project that no route accepts, so
+   * that nothing could open, filter or delete it.
+   */
   async function listUnder(absPrefix: string): Promise<{ pathname: string; size: number }[]> {
     if (!within(absPrefix)) return [];
     const found: { pathname: string; size: number }[] = [];
@@ -89,12 +95,12 @@ export function createFsStore(rootDir: string): CaptureStore {
         if (item.isDirectory()) {
           await walk(child);
         } else if (!item.name.endsWith('.tmp')) {
+          // Slash-separated and rooted at "captures/", so the shared helpers
+          // split it the same way they split a blob pathname.
+          const pathname = child.slice(base.length + 1).split(sep).join('/');
+          if (!isStorageKey(pathname)) continue;
           const info = await stat(child).catch(() => null);
-          if (info) {
-            // Slash-separated and rooted at "captures/", so the shared helpers
-            // split it the same way they split a blob pathname.
-            found.push({ pathname: child.slice(base.length + 1).split(sep).join('/'), size: info.size });
-          }
+          if (info) found.push({ pathname, size: info.size });
         }
       }
     };
