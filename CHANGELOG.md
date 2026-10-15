@@ -142,15 +142,16 @@ project uses [Semantic Versioning](https://semver.org/).
   storage path and key is now also checked to stay inside the capture it
   names. The protocol reference states the rule as a clarification of
   version 1, `netcapture verify` checks it under "v1 clarifications", safely
-  against a server that does not follow it yet, which `npm test` checks
-  against a stand-in for such a server, and `SECURITY.md` has a note for the
-  implementers of other servers. The extension turns such a project
-  name into `default`, as it does an empty one. Objects stored on Vercel Blob
-  under such a name by 1.0.0, if any, are no longer listed or read; delete
-  them from the Blob store. With filesystem storage, captures stored by 1.0.0
-  under a project made only of dots, such as `captures/.../`, are no longer
-  listed either, since no request can open or delete them; move them to
-  another project's directory or delete them on disk.
+  against a server that does not follow it yet on some routes or on all of
+  them, which `npm test` checks against a stand-in for each, and
+  `SECURITY.md` has a note for the implementers of other servers. The
+  extension turns such a project name into `default`, as it does an empty
+  one. Objects stored on Vercel Blob under such a name by 1.0.0, if any, are
+  no longer listed or read; delete them from the Blob store. With filesystem
+  storage, captures stored by 1.0.0 under a project made only of dots, such
+  as `captures/.../`, are no longer listed either, since no request can open
+  or delete them; move them to another project's directory or delete them on
+  disk.
 - The extension never records the value of the `x-netcapture-secret` header,
   which carries a netcapture server's secret. A recorded tab with the
   server's web UI open sent it with every request, and the capture kept it in

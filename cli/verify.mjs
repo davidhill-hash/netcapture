@@ -40,7 +40,7 @@ const DEFAULT_ID = 'zzzz-verify-default-delete-me';
 const GHOST_ID = 'zzzz-verify-never-started';
 /** Never stored anywhere: read with a project of "..", which has to be refused. */
 const PROBE_ID = 'zzzz-verify-probe';
-/** Never stored anywhere either, and unique to the run, so that no server holds it. */
+/** Never stored anywhere either, as an id or a project, and unique to the run, so that no server holds it. */
 const DOTS_ID = `zzzz-verify-dots-${randomUUID().slice(0, 8)}`;
 
 const entry = (n, url, status, body) => ({
@@ -489,22 +489,33 @@ export async function verify({ base, secret, log = console.log }) {
   // These checks must not do that to a server that still accepts such names,
   // so each request is one whose effect there is known. The read goes first
   // and changes nothing: such a server looks for the capture outside the
-  // project and answers 404. The uploads, which such a server would write
-  // outside the capture, are sent only when it was refused. The delete names
-  // an id no server holds, unique to this run, so that resolved as a path it
-  // reaches nothing. A delete with a dot-only id is never sent: on such a
-  // server it removes a whole project.
+  // project and answers 404. A refused read says nothing about uploads, since
+  // a server may check names on some routes only, so each start, which such
+  // a server would write outside the capture, is sent only once a finish with
+  // the same names was refused. A finish writes nothing to a capture that
+  // does not exist, and both pairs of names resolve, as a path, to a capture
+  // under a name unique to this run, which no server holds. That is why the
+  // dot-only id is "." in a project of that name rather than "..", which
+  // resolves to captures/ itself. The delete names an id no server holds,
+  // unique to this run, so that resolved as a path it reaches nothing. A
+  // delete with a dot-only id is never sent: on such a server it removes a
+  // whole project.
   await guarded(async () => {
     section('v1 clarifications');
     const [probe] = await api(`/api/captures/${PROBE_ID}?project=..&view=index`);
     ok('a read with project ".." returns 400', probe.status === 400, probe.status);
-    if (probe.status === 400) {
-      const [dotId] = await post({ op: 'start', captureId: '..', project: PROJECT });
-      ok('a start with a captureId made only of dots returns 400', dotId === 400, dotId);
-      const [dotProject] = await post({ op: 'start', captureId: DOTS_ID, project: '..' });
-      ok('a start with project ".." returns 400', dotProject === 400, dotProject);
-    } else {
-      log('       the uploads with dot-only names were not sent: this server would write them outside the capture');
+    for (const [what, names] of [
+      ['a captureId made only of dots', { captureId: '.', project: DOTS_ID }],
+      ['project ".."', { captureId: DOTS_ID, project: '..' }],
+    ]) {
+      const [finish] = await post({ op: 'finish', ...names, entries: 0, chunks: 0 });
+      ok(`a finish with ${what} returns 400`, finish === 400, finish);
+      if (finish === 400) {
+        const [start] = await post({ op: 'start', ...names });
+        ok(`a start with ${what} returns 400`, start === 400, start);
+      } else {
+        log(`       the start with ${what} was not sent: this server would write it outside the capture`);
+      }
     }
     const del = await fetch(`${BASE}/api/captures?id=${DOTS_ID}&project=..`, {
       method: 'DELETE',

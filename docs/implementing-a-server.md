@@ -45,8 +45,11 @@ The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see
 [Versioning](protocol.md#versioning)). Its requests are chosen to be safe
 against a server that still does not meet them, so the suite can be run
-against one to find out: it reads before it writes, writes only once the read
-was refused, and never deletes with a dot-only capture id.
+against one to find out. It reads before it writes, sends a `start` with a
+dot-only name only once a `finish` with the same names was refused (a
+`finish` writes nothing for a capture that does not exist, and these names
+lead to one under a name unique to the run), and never deletes with a
+dot-only capture id.
 
 ## Requirements that are easy to miss
 

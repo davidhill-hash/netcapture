@@ -11,12 +11,15 @@
 //
 // It runs verify() against a stand-in server on 127.0.0.1 that stores
 // captures in a temporary directory with the path logic of the 1.0.0
-// reference server and records every request. It checks that no upload and
-// no delete with a dot-only name was sent, and that every file the directory
-// held before the run is there after it, unchanged, with nothing added. It
-// then runs verify() against the same stand-in refusing such names on every
-// route, as a fixed server does, to check that the section does send them
-// there, and that they pass.
+// reference server and records every request. It checks that no start, no
+// chunk and no delete with a dot-only name was sent, and that every file the
+// directory held before the run is there after it, unchanged, with nothing
+// added. A finish with such a name is sent, as the probe before a start: it
+// writes nothing to a capture that does not exist. It does the same against
+// the stand-in refusing such names on reads and deletes only, which a read
+// probe alone took for a fixed server, and then against the stand-in refusing
+// them on every route, as a fixed server does, to check that the section
+// does send the starts there, and that they pass.
 
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -50,8 +53,14 @@ const DOTS_ONLY = /^\.+$/;
 const dotsOnly = (value) => DOTS_ONLY.test(String(value ?? '').trim());
 const pad = (n) => String(n).padStart(6, '0');
 
-/** Captures a server already holds, in two projects, and a file beside captures/. */
+/**
+ * Captures a server already holds, in two projects, and a file beside
+ * captures/. And captures/meta.json, which is where a start with captureId
+ * ".." lands on such a server, as one did when verify's starts were sent
+ * once a read was refused: the finish sent first must not reach it either.
+ */
 const SEEDED = {
+  'captures/meta.json': { id: '..', project: 'zzzz-verify', status: 'recording' },
   'captures/acme-shop/20261001T000000Z-acme/meta.json': { id: '20261001T000000Z-acme', project: 'acme-shop', status: 'finished' },
   'captures/acme-shop/20261001T000000Z-acme/chunks/000001.json': [{ request: { url: 'https://example.com/' } }],
   'captures/blog/20261002T000000Z-blog/meta.json': { id: '20261002T000000Z-blog', project: 'blog', status: 'finished' },
@@ -246,6 +255,7 @@ async function run(refuse) {
       after,
       section: sectionOf(lines, 'v1 clarifications'),
       dottedUploads: uploads.filter((r) => dotsOnly(r.body?.captureId) || dotsOnly(r.body?.project)),
+      dottedWrites: uploads.filter((r) => r.body?.op !== 'finish' && (dotsOnly(r.body?.captureId) || dotsOnly(r.body?.project))),
       dottedDeletes: server.requests.filter((r) => r.method === 'DELETE' && dotsOnly(r.url.searchParams.get('id'))),
     };
   } finally {
@@ -260,24 +270,27 @@ const sent = (requests) =>
     return `${r.method} ${r.url.pathname}${r.url.search}${names} -> ${r.status}`;
   });
 
-// --- a server of 1.0.0 -------------------------------------------------------
-{
-  const result = await run([]);
-  check('1.0.0: no upload with a dot-only project or captureId is sent', () =>
-    assert.deepEqual(sent(result.dottedUploads), []));
-  check('1.0.0: no delete with a dot-only id is sent', () => assert.deepEqual(sent(result.dottedDeletes), []));
-  check('1.0.0: every stored file is kept, unchanged, and nothing is left behind', () =>
+// --- a server of 1.0.0, and one that refuses such names on some routes -------
+for (const [label, refuse] of [
+  ['1.0.0', []],
+  ['reads and deletes refused', ['read', 'delete']],
+]) {
+  const result = await run(refuse);
+  check(`${label}: no start or chunk with a dot-only project or captureId is sent`, () =>
+    assert.deepEqual(sent(result.dottedWrites), []));
+  check(`${label}: no delete with a dot-only id is sent`, () => assert.deepEqual(sent(result.dottedDeletes), []));
+  check(`${label}: every stored file is kept, unchanged, and nothing is left behind`, () =>
     assert.deepEqual(result.after, result.before));
-  check('1.0.0: the server is reported as not refusing such names', () =>
+  check(`${label}: the server is reported as not refusing such names`, () =>
     assert.ok(result.section.some((line) => line.startsWith('  FAIL')), result.section.join('\n')));
 }
 
 // --- a server that refuses such names on every route -------------------------
 {
   const result = await run(['ingest', 'read', 'delete']);
-  check('fixed: the uploads with a dot-only project or captureId are sent, and refused', () => {
+  check('fixed: the starts with a dot-only project or captureId are sent, and refused', () => {
     const uploads = sent(result.dottedUploads);
-    assert.ok(uploads.length >= 2, JSON.stringify(uploads));
+    assert.ok(result.dottedWrites.length >= 2, JSON.stringify(uploads));
     assert.ok(result.dottedUploads.every((r) => r.status === 400), JSON.stringify(uploads));
   });
   check('fixed: every check under "v1 clarifications" passes', () => {

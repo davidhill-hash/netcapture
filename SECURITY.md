@@ -72,8 +72,10 @@ a single mistyped command was enough. Check that your server:
 
 `netcapture verify <url>` checks the first point under **v1 clarifications**.
 Those checks are safe to run against a server that still accepts such names:
-the suite sends a read first, sends the uploads with such names only if that
-read is refused, and never sends a delete that could reach stored data.
+the suite sends a read first, sends a `start` with such a name only once a
+`finish` with the same names, which writes nothing for a capture that does
+not exist, was refused, and never sends a delete that could reach stored
+data.
 
 **The secret in a web UI.** Send the secret only in the
 `x-netcapture-secret` header, from a page on the server's own origin, as the
