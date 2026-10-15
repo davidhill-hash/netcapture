@@ -58,8 +58,8 @@ async function readState() {
  * Counters move once per request, too often to write IndexedDB, chrome.storage
  * and the toolbar badge each time, so the in-memory object is authoritative and
  * is persisted on a short trailing timer. Pass `now` for anything a restarted
- * worker must not get wrong, above all the chunk sequence: a stale seq on
- * resume would overwrite a chunk that was already uploaded.
+ * worker must not get wrong, such as whether a capture is running. The chunk
+ * sequence does not depend on it: see lastSeq().
  */
 async function writeState(patch, { now = false } = {}) {
   stateCache = { ...(await readState()), ...patch };
@@ -433,6 +433,19 @@ function flushSoon() {
   });
 }
 
+/**
+ * The seq of the last chunk the server acknowledged.
+ *
+ * Read from IndexedDB, where it is committed with the deletion of the batch it
+ * numbered, rather than from the state: a restart, or a failure after the
+ * deletion, can leave the state one chunk behind, and reusing a seq replaces
+ * that chunk on the server. A capture with no chunk yet has no stored seq, and
+ * neither does one begun by 1.0.0, which kept it only in the state.
+ */
+async function lastSeq(state) {
+  return store.getMeta('seq', state.seq);
+}
+
 async function runFlush({ final = false } = {}) {
   const ctx = live;
   if (!ctx || !ctx.uploader.enabled) return;
@@ -446,10 +459,11 @@ async function runFlush({ final = false } = {}) {
       if (!batch.entries.length && !batch.pages.length) break;
 
       const state = await readState();
-      const seq = state.seq + 1;
+      const seq = (await lastSeq(state)) + 1;
       await ctx.uploader.chunk(state.captureId, seq, batch.entries, batch.pages);
-      // The local copy is dropped only after the server acknowledged the chunk.
-      await store.dropBatch(batch.keys, batch.pageKeys);
+      // The local copy is dropped only after the server acknowledged the chunk,
+      // and in the same transaction that records its seq as used.
+      await store.dropBatch(batch.keys, batch.pageKeys, seq);
       ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
       await writeState(
         {
@@ -496,7 +510,7 @@ async function stop() {
       .finish(state.captureId, {
         endedAt: new Date().toISOString(),
         entries: state.uploaded,
-        chunks: state.seq,
+        chunks: await lastSeq(state),
       })
       .catch((err) => writeState({ lastError: `finish: ${String(err.message || err)}` }));
   }

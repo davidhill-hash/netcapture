@@ -27,7 +27,8 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 3. Each entry is written to IndexedDB (`store.js`).
 4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
    next sequence number, and deletes the batch only after the server responds
-   with `200`. A failed upload leaves the batch in place and is retried with the
+   with `200`, in the same transaction that records the sequence number as
+   used. A failed upload leaves the batch in place and is retried with the
    same sequence number.
 5. On Stop, remaining entries are flushed and `finish` is sent.
 
@@ -89,7 +90,7 @@ are in `lib/storage/shared.ts` and should be reused.
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests: event-to-HAR conversion, project name handling |
+| `npm test` | Extension unit tests: event-to-HAR conversion, project name handling, upload queue |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 
