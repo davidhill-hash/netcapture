@@ -30,6 +30,7 @@ test/
 | `oversized-413` | Entries larger than the server accepts, refused by the server's limit and by a proxy's: cut down, uploaded, nothing stuck |
 | `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, and a capture still recording |
 | `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
+| `self-record` | The server a capture uploads to is never recorded: tabs showing its web UI are never attached, a recorded tab that goes there is let go, its frames in recorded pages leave nothing, and the secret is nowhere in the HAR. Against the reference server, and the application when it is built |
 
 ## Compatibility
 

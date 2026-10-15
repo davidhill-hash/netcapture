@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     # The browser tests' own limit below, with room for the set-up before
     # them and the upload of their logs after.
-    timeout-minutes: 55
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,7 +54,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # So that compat-old-extension records to the application too.
+      # So that self-record and compat-old-extension run against the
+      # application too.
       - run: npm run build
       - id: chrome
         uses: browser-actions/setup-chrome@v2
@@ -75,11 +76,11 @@ jobs:
       - name: Browser tests
         # run.mjs stops a run still going after E2E_TIMEOUT_MIN minutes, and
         # kills it 20 s later. The slowest run takes about a minute, so 3
-        # leaves it room. Even if all 12 runs hang, that is 12 x 3 min 25 s,
-        # 41 minutes, so run.mjs prints its summary within the step's limit.
+        # leaves it room. Even if all 13 runs hang, that is 13 x 3 min 25 s,
+        # under 45 minutes, so run.mjs prints its summary within the step's limit.
         # A step past its limit fails, and the logs are uploaded; a job past
         # its limit is cancelled.
-        timeout-minutes: 45
+        timeout-minutes: 48
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           E2E_OUT: ${{ runner.temp }}/browser-tests

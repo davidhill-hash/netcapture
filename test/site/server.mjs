@@ -360,6 +360,40 @@ const pages = {
        window.fetchToken = (t) => fetch('/api/items.json?token=' + t).then((r) => r.text()).then(() => true);
        ${finish(`await (await fetch('/api/items.json?token=${token}')).text();`)}`,
     ),
+
+  /**
+   * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
+   * frame, done once the frame has loaded. window.callApis(secret) sends the
+   * secret in x-netcapture-secret, as a page that talks to a netcapture
+   * server does: to /api/secret-echo on this site, and to the server's API,
+   * which the browser refuses unless the server allows it (CORS). It resolves
+   * to { site, server }, a status or the error. The secret is never in the
+   * page: the test hands it to callApis.
+   */
+  serverFrame: ({ port }) => {
+    const server = `http://127.0.0.1:${port}`;
+    return html(
+      'loading',
+      `<p>server frame</p><iframe id="server" src="${server}/captures" width="900" height="500" onload="this.dataset.loaded = '1'"></iframe>`,
+      `window.callApis = async (secret) => {
+         const out = {};
+         const site = await fetch('/api/secret-echo', { headers: { 'x-netcapture-secret': secret, 'x-netcapture-secret-previous': secret } });
+         out.site = site.status;
+         await site.text();
+         try {
+           const server = await fetch('${server}/api/captures?view=projects', { headers: { 'x-netcapture-secret': secret } });
+           out.server = server.status;
+           await server.text();
+         } catch (e) {
+           out.server = String(e);
+         }
+         return out;
+       };
+       ${finish(`
+         const frame = document.getElementById('server');
+         if (!frame.dataset.loaded) await new Promise((r) => frame.addEventListener('load', r, { once: true }));`)}`,
+    );
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -492,6 +526,7 @@ function routes(site) {
     sendHtml(res, pages.extFrame({ ext, token: params(url).text('token') }));
   });
   r.set('/add-frame', (req, res, url) => sendHtml(res, pages.addFrame({ token: params(url).text('token') })));
+  r.set('/server-frame', (req, res, url) => sendHtml(res, pages.serverFrame({ port: params(url).int('port', 0, { min: 1, max: 65535 }) })));
 
   // --- endpoints -----------------------------------------------------------
   r.set('/api/items.json', (req, res, url) => {
@@ -515,6 +550,20 @@ function routes(site) {
       /* not JSON: echoed as text */
     }
     sendJson(res, { method: req.method, received });
+  });
+  /**
+   * An API of the site's own that a page sends the netcapture secret to, as
+   * one that talks to a netcapture server through its own backend does. The
+   * x-netcapture-secret header it got comes back under that name and as
+   * x-netcapture-secret-echo, so the secret is in request and response
+   * headers. The body names the headers it got, without their values.
+   */
+  r.set('/api/secret-echo', (req, res) => {
+    const secret = req.headers['x-netcapture-secret'] ?? '';
+    const received = Object.keys(req.headers)
+      .filter((name) => name.includes('x-netcapture-secret'))
+      .sort();
+    sendJson(res, { received }, { 'x-netcapture-secret': secret, 'x-netcapture-secret-echo': secret });
   });
   /** JSON of about `bytes` bytes; compresses well. */
   r.set('/json', (req, res, url) => {

@@ -169,7 +169,7 @@ try {
   });
 
   await check('pages declare an empty favicon, so Chrome requests none', async () => {
-    for (const path of ['/blank', '/fetch-page?token=t', '/child?token=t', '/heavy-page?token=t']) {
+    for (const path of ['/blank', '/fetch-page?token=t', '/child?token=t', '/heavy-page?token=t', '/server-frame?port=8787']) {
       const text = await (await fetch(local(path))).text();
       assert.ok(text.includes('<link rel="icon" href="data:,">'), path);
     }
@@ -208,6 +208,19 @@ try {
     res = await fetch(local('/redirect?hops=1&host=cdn&to=/image.png'), { redirect: 'manual' });
     assert.equal(res.headers.get('location'), `${site.origin('cdn')}/image.png`);
     assert.equal((await fetch(local('/redirect?to=//elsewhere'), { redirect: 'manual' })).status, 400);
+  });
+
+  await check('/server-frame embeds a server on 127.0.0.1; /api/secret-echo keeps the secret to headers', async () => {
+    const page = await (await fetch(local('/server-frame?port=8787'))).text();
+    assert.ok(page.includes('src="http://127.0.0.1:8787/captures"'), 'the frame');
+    assert.equal((await fetch(local('/server-frame'))).status, 400, 'a port is required');
+    const headers = { 'x-netcapture-secret': 'secret-1', 'x-netcapture-secret-previous': 'secret-0' };
+    const res = await fetch(local('/api/secret-echo'), { headers });
+    assert.equal(res.headers.get('x-netcapture-secret'), 'secret-1');
+    assert.equal(res.headers.get('x-netcapture-secret-echo'), 'secret-1');
+    const text = await res.text();
+    assert.ok(!text.includes('secret-1') && !text.includes('secret-0'), 'no secret in the body');
+    assert.deepEqual(JSON.parse(text).received, ['x-netcapture-secret', 'x-netcapture-secret-previous']);
   });
 
   await check('/status/<code> and an unknown path', async () => {
