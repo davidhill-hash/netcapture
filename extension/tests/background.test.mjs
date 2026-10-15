@@ -107,7 +107,7 @@ globalThis.chrome = {
 };
 
 // --- a netcapture server ------------------------------------------------------
-const server = { up: true, maxChunkBytes: 20_000_000, posts: [], handshakes: 0, onFinish: null };
+const server = { up: true, maxChunkBytes: 20_000_000, posts: [], handshakes: 0, onFinish: null, refuseFinish: false };
 globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
@@ -120,6 +120,8 @@ globalThis.fetch = async (_url, init = {}) => {
     return Response.json({ error: 'chunk too large', maxChunkBytes: server.maxChunkBytes }, { status: 413 });
   }
   const body = JSON.parse(text);
+  // As for a capture the server has no metadata for.
+  if (body.op === 'finish' && server.refuseFinish) return Response.json({ error: 'no such capture' }, { status: 404 });
   server.posts.push(body);
   if (body.op === 'finish') server.onFinish?.();
   return Response.json({ ok: true });
@@ -315,6 +317,28 @@ const entry = (path) => ({
     assert.equal(saved.log._capture.id, first.captureId);
     assert.equal(saved.log._capture.project, 'acme-shop');
   });
+}
+
+{
+  const first = await send({ type: 'start', label: 'wishlist', project: 'acme-shop' });
+  await store.appendEntry(entry('wishlist-1'));
+  server.up = false;
+  await send({ type: 'stop' });
+  server.up = true;
+  // The leftovers upload, but the server will not finish the capture.
+  server.refuseFinish = true;
+  const refused = await send({ type: 'start', label: 'next', project: 'acme-shop' });
+  server.refuseFinish = false;
+  const uploaded = chunks(first.captureId).flatMap((c) => c.entries).length;
+  const second = await send({ type: 'start', label: 'next', project: 'acme-shop' });
+  await send({ type: 'stop' });
+
+  check('Start shows a failed finish of the leftovers it uploaded instead of clearing it', () => {
+    assert.equal(uploaded, 1);
+    assert.equal(refused.recording, false);
+    assert.match(refused.lastError || '', /from \S+-wishlist were uploaded, but finishing that capture failed: ingest 404/);
+  });
+  check('and goes ahead when clicked again', () => assert.equal(second.recording, true));
 }
 
 {

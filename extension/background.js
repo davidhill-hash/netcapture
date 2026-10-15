@@ -459,9 +459,22 @@ async function start({ label, project = null, resume = null }) {
 async function keepLeftovers() {
   const prev = await readState();
   const shown = prev.lastError;
-  await flush({ final: true });
+  const flushed = await flush({ final: true });
   const left = await store.counts();
-  if (!prev.uploadEnabled || !prev.captureId || (!left.entries && !left.pages)) return null;
+  if (!prev.uploadEnabled || !prev.captureId) return null;
+  if (!left.entries && !left.pages) {
+    // All uploaded. A finish that failed afterwards (a 404 means the server
+    // has no such capture, so it will not list what was just sent) would be
+    // cleared unseen by the new capture's state, so Start shows it once
+    // instead. Clicked again, there is nothing left to upload or finish.
+    if (!flushed?.finishError) return null;
+    return writeState(
+      {
+        lastError: `The requests left from ${prev.captureId} were uploaded, but finishing that capture failed: ${flushed.finishError}. Start again to begin a new capture.`,
+      },
+      { now: true },
+    );
+  }
   const warning = leftoversWarning(prev, left);
   if (shown === warning) return null;
   return writeState({ lastError: warning }, { now: true });
@@ -531,7 +544,7 @@ async function stoppedContext() {
  * Chained rather than guarded by a boolean so that awaiting the returned
  * promise waits for a run beginning no earlier than this call, which is what
  * stop() needs. A flag would let stop() return mid-batch and orphan the
- * entries queued behind it.
+ * entries queued behind it. Resolves to what that run returned.
  */
 function flush(opts = {}) {
   flushChain = flushChain
@@ -579,13 +592,18 @@ async function runFlush({ final = false } = {}) {
         // finish merges into the metadata, so repeating it is safe.
         if (ctx !== live) {
           const state = await readState();
-          await ctx.uploader
-            .finish(state.captureId, {
+          try {
+            await ctx.uploader.finish(state.captureId, {
               endedAt: new Date(state.endedAt ?? Date.now()).toISOString(),
               entries: state.uploaded,
               chunks: await lastSeq(state),
-            })
-            .catch((err) => writeState({ lastError: `finish: ${String(err.message || err)}` }));
+            });
+          } catch (err) {
+            const finishError = String(err.message || err);
+            await writeState({ lastError: `finish: ${finishError}` });
+            // Returned for keepLeftovers(), which must not let Start clear it.
+            return { finishError };
+          }
         }
         break;
       }
