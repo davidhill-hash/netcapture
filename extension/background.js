@@ -21,9 +21,9 @@ const ATTACH_WAIT_MS = 5_000;
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
- * not one of them: a tab opened at about:blank and then navigated, as
- * window.open() and automation tools open one, is attached before it
- * navigates, so its first load is recorded.
+ * not one of them: a tab created at about:blank and navigated afterwards, as
+ * automation tools open a new page, is attached before it navigates, so its
+ * first load is recorded.
  */
 const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|view-source):|^about:(?!blank(?:[?#]|$))|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
 

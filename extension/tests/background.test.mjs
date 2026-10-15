@@ -739,8 +739,8 @@ const legacyLeftovers = async (label) => {
 {
   await send({ type: 'start', label: 'blank-tab', project: 'acme-shop' });
   const calls = attached.length;
-  // A tab opened at about:blank and then navigated, as window.open() and
-  // automation tools open one: attached now, it records its first load.
+  // A tab created at about:blank and navigated afterwards, as automation
+  // tools open a new page: attached now, it records its first load.
   tabs.push({ id: 29, url: '' });
   listeners.tabCreated({ id: 29, url: '', pendingUrl: 'about:blank' });
   // A new tab page, which Chrome does not let an extension debug.

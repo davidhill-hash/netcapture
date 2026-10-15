@@ -186,11 +186,12 @@ Entries follow HAR 1.2 with additional fields, including:
   navigates to a page without such a frame.
 - The first requests of a tab opened while recording, usually its document,
   can be missed. Chrome gives an extension no way to hold a new tab's first
-  navigation until it is attached, and a link that opens a new tab, or a new
-  tab page the user types an address into, starts loading before the attach
-  completes. Later requests are recorded; reload the tab to record its first
-  load. A tab opened at `about:blank` and then navigated, as `window.open()`
-  and automation tools do, is attached before it navigates.
+  navigation until it is attached, and a tab opened by a link or by
+  `window.open()`, or a new tab page the user types an address into, can
+  start loading before the attach completes. Later requests are recorded;
+  reload the tab to record its first load. A tab created at
+  `about:blank` and navigated afterwards, as automation tools open a new
+  page, is attached before it navigates.
 - Chrome may discard a response body under memory pressure before it can be
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
