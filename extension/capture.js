@@ -294,7 +294,11 @@ function graphqlDocumentName(doc) {
       i += 1;
     } else if (c === '$' || c === '@') {
       if (operation && depth === 0) return null;
-      skipWord = true;
+      // Only at the top level, where words are read: a variable or a
+      // directive inside a fragment's braces would otherwise leave the flag
+      // set after them, and it would swallow the operation keyword after the
+      // fragment.
+      if (depth === 0) skipWord = true;
       i += 1;
     } else {
       GRAPHQL_WORD.lastIndex = i;

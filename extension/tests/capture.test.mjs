@@ -461,6 +461,17 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   op('operationName', { body: q('query SearchPosts($q: String) { posts(q: $q) { id } }', { operationName: 'SearchPosts', variables: { q: 'x' } }) });
   op('inline name', { body: q('mutation CreatePost { createPost { id } }') });
   op('fragment before the operation', { body: q('fragment F on Post { id } query FeedPage { feed { ...F } }') });
+  op('a fragment with a directive before the operation', { body: q('fragment F on Post { id @include(if: $full) } query Posts { posts { ...F } }') });
+  op('a fragment with a variable before the operation', { body: q('fragment F on Post { comments(first: $n) { id } } query Posts($n: Int) { posts { ...F } }') });
+  op('a directive on a fragment before the operation', { body: q('fragment F on Post @skip(if: $lite) { id } query Posts { posts { ...F } }') });
+  op('application/graphql, fragment first', {
+    body: 'fragment F on Post { id @include(if: $full) } query Posts { posts { ...F } }',
+    type: 'application/graphql',
+  });
+  op('GraphQL over GET, fragment first', {
+    method: 'GET',
+    url: `https://api.example.test/graphql?query=${encodeURIComponent('fragment F on Post { comments(first: $n) { id } } query Posts($n: Int) { posts { ...F } }')}`,
+  });
   op('a field called query', { body: q('{ search { query name } }') });
   op('comments and strings', { body: q('# query Fake\nquery Real { a(s: "query Nope", t: """query Nope2""") }') });
   op('anonymous', { body: q('{ me { id } }') });
@@ -534,6 +545,13 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     assert.equal(got['inline name'], 'graphql:CreatePost');
     assert.equal(got.subscription, 'graphql:OnPost');
     assert.equal(got['fragment before the operation'], 'graphql:FeedPage');
+  });
+  check("GraphQL: a fragment's variables and directives do not hide the operation after it", () => {
+    assert.equal(got['a fragment with a directive before the operation'], 'graphql:Posts');
+    assert.equal(got['a fragment with a variable before the operation'], 'graphql:Posts');
+    assert.equal(got['a directive on a fragment before the operation'], 'graphql:Posts');
+    assert.equal(got['application/graphql, fragment first'], 'graphql:Posts');
+    assert.equal(got['GraphQL over GET, fragment first'], 'graphql:Posts');
   });
   check("GraphQL: a name is read only where an operation's is, not from fields, comments or strings", () => {
     assert.equal(got['a field called query'], 'graphql:anonymous');
