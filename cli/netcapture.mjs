@@ -318,12 +318,14 @@ async function importFile(file) {
   const id = `${stamp}-imported-${slug || 'har'}`;
 
   // Handshake before sending anything, as the recorder does, to learn the
-  // server's chunk limit. Best effort: a server that does not answer keeps the
-  // conservative default below.
+  // server's chunk limit and features. Best effort: a server that does not
+  // answer keeps the conservative default below, and is sent no feature.
   let target = 1_500_000;
+  let features = [];
   try {
     const caps = await (await fetch(`${BASE}/api/ingest`)).json();
     if (Number(caps.maxChunkBytes) > 0) target = Math.min(target, Number(caps.maxChunkBytes));
+    if (Array.isArray(caps.features)) features = caps.features;
     if (Number(caps.protocol) && Number(caps.protocol) !== PROTOCOL_VERSION) {
       console.error(`warning: server protocol is ${caps.protocol}, this CLI implements ${PROTOCOL_VERSION}`);
     }
@@ -353,6 +355,12 @@ async function importFile(file) {
     return true;
   };
 
+  // A HAR that a netcapture server wrote carries its capture's metadata, and
+  // with it the policy it was recorded under, which the new capture keeps on
+  // a server that lists the policy feature.
+  const policy = har.log._capture?.policy;
+  const keepPolicy = features.includes('policy') && policy !== null && typeof policy === 'object' && !Array.isArray(policy);
+
   await post({
     op: 'start',
     captureId: id,
@@ -364,6 +372,7 @@ async function importFile(file) {
       : 'imported',
     scope: 'imported',
     bodies: 'as-recorded',
+    ...(keepPolicy ? { policy } : {}),
   });
 
   // Same chunking rule as the extension: whole entries, about 1.5 MB of JSON at

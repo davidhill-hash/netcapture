@@ -39,6 +39,10 @@ project uses [Semantic Versioning](https://semver.org/).
   a server offers: by default every feature it implements, or `none`. The
   conformance suite checks `features` in the handshake and, when a server
   lists it, the feature under `policy`.
+- `netcapture import` of a HAR downloaded from a netcapture server keeps the
+  policy of the capture it came from, on a server that offers the feature.
+  Clients, the extension's upload client included, send a policy only to
+  such a server.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   their stored sizes, from one listing, and `view=chunk&seq=<n>` returns one
   chunk's entries and pages as stored. A reader can fetch only the chunks it

@@ -86,6 +86,11 @@ export class Uploader {
     this.serverProtocol = null;
     /** Path of the server's web UI, when it advertises one. */
     this.ui = null;
+    /**
+     * The optional protocol features the server lists (docs/protocol.md,
+     * Features), from the last handshake that answered. None until then.
+     */
+    this.features = [];
   }
 
   /**
@@ -107,6 +112,9 @@ export class Uploader {
       // Accept only a same-server path: the value ends up in a link the popup
       // opens.
       this.ui = typeof caps.ui === 'string' && /^\/[^/\\]/.test(caps.ui) ? caps.ui : null;
+      // Absent, as from a server of 1.0, means none; so does anything that is
+      // not a list of names.
+      this.features = Array.isArray(caps.features) ? caps.features.filter((f) => typeof f === 'string') : [];
       return caps;
     } catch {
       return null;
@@ -188,8 +196,15 @@ export class Uploader {
     return res.json().catch(() => ({}));
   }
 
+  /**
+   * Send a capture's start. Its `policy`, the settings pinned for the
+   * capture, goes only to a server that lists the policy feature, which
+   * keeps it; one that does not would ignore it.
+   */
   start(capture) {
-    return this.post({ op: 'start', project: this.project, ...capture });
+    const { policy, ...rest } = capture;
+    const kept = policy !== undefined && this.features.includes('policy') ? { policy } : {};
+    return this.post({ op: 'start', project: this.project, ...rest, ...kept });
   }
 
   chunk(captureId, seq, entries, pages) {

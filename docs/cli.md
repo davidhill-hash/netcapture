@@ -109,7 +109,9 @@ Downloads the complete capture as a HAR file. The default file name is
 
 Uploads an existing HAR file, for example one exported from DevTools, as a new
 capture. The capture id is derived from the time of the first entry and the
-label.
+label. A HAR downloaded from a netcapture server keeps the recording settings
+of the capture it came from (`log._capture.policy`), when the server it is
+imported into offers the [`policy` feature](protocol.md#policy).
 
 ### `rm <id>`
 
