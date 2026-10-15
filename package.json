@@ -1,6 +1,6 @@
 {
   "name": "netcapture",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Record all network traffic from a Chrome browser as HAR captures on a server you run.",
   "license": "MIT",

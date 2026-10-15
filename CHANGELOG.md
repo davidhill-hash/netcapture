@@ -6,6 +6,49 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.1] - UNRELEASED-DATE
+
+### Fixed
+
+- WebSocket entries are valid HAR. A socket that closed during a recording got
+  a `time` of `null`; its start and frame times now come from the handshake,
+  and frame times are seconds since the epoch, as in DevTools HAR exports,
+  including for a connection that fails before its handshake.
+- Two writes of the same chunk at once, as when an extension resends a chunk
+  whose acknowledgement was lost, no longer fail with `502` (application) or
+  `500` (reference server), or leave a chunk that does not parse.
+- A service worker restart just after an upload no longer reuses that chunk's
+  sequence number, which replaced the uploaded chunk on the server.
+- An entry larger than the server accepts on its own, such as a long-lived
+  WebSocket, no longer holds up every entry recorded after it. It is cut down
+  to the server's stated limit, and what was left out is marked on the entry.
+- Entries that could not be uploaded by the time recording stopped are no
+  longer lost. **Push now** and the next **Start** upload them to their own
+  capture, and **Save .har** saves them to a file. Start discards them only
+  when clicked a second time, and reports a failure to finish that capture.
+  Entries left waiting by 1.0.0 are not uploaded, because 1.0.0 did not keep
+  track of their project; Save .har keeps them.
+- Picking the next capture's project after Stop no longer changes the project
+  the stopped capture is saved under by **Save .har**, or its waiting entries
+  are uploaded to.
+- A capture resumed after a service worker restart keeps the settings it
+  started with, including redaction, body and URL filters, the server and the
+  recorded tab, instead of picking up Settings changed since.
+- Response bodies still being read when Stop is clicked are kept. Stop waits
+  up to five seconds for them before it detaches.
+- A tab that loads or opens while a capture is stopping is no longer attached,
+  which left the debugging banner up after Stop.
+- Page ids stay unique across a service worker restart, so pages recorded
+  after it no longer replace earlier ones.
+- Tabs the extension already holds, after a service worker restart or when two
+  tab events race, are no longer reported as attach errors and left attached
+  after Stop. A tab whose attach went through is detached at Stop even if
+  recording it failed.
+- The popup and the docs no longer blame DevTools for a tab that cannot be
+  attached. The popup shows Chrome's reason on hover.
+- The extension tests fail when an asynchronous check fails, and `npm test`
+  also runs the upload queue, service worker and concurrent-write tests.
+
 ## [1.0.0] - 2026-09-17
 
 Initial public release.
@@ -28,5 +71,6 @@ Initial public release.
   `status`, `verify`.
 - Protocol specification, conformance suite and a single-file reference server.
 
-[Unreleased]: https://github.com/davidhill-hash/netcapture/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/davidhill-hash/netcapture/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/davidhill-hash/netcapture/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/davidhill-hash/netcapture/releases/tag/v1.0.0

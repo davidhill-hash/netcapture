@@ -326,7 +326,7 @@ async function captureRoute(req, res, url, rawId) {
 
   const head = JSON.stringify({
     version: '1.2',
-    creator: { name: 'netcapture-reference', version: '1.0.0', _protocol: PROTOCOL_VERSION },
+    creator: { name: 'netcapture-reference', version: '1.0.1', _protocol: PROTOCOL_VERSION },
     browser: { name: 'Chrome', version: meta.userAgent ?? '' },
     pages,
     _capture: meta,

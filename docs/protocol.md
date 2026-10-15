@@ -405,7 +405,7 @@ Content-Disposition: attachment; filename="{id}.har"
 {
   "log": {
     "version": "1.2",
-    "creator": { "name": "netcapture", "version": "1.0.0", "_protocol": 1 },
+    "creator": { "name": "netcapture", "version": "1.0.1", "_protocol": 1 },
     "browser": { "name": "Chrome", "version": "<userAgent from the metadata>" },
     "pages": [],
     "entries": [],
