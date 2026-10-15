@@ -26,12 +26,14 @@ Load `extension/` as an unpacked extension in Chrome and set its server to
 
 ## Checks
 
-Run these before opening a pull request. CI runs the same checks.
+Run these before opening a pull request. CI runs the same checks. The build
+comes before the tests because `npm test` also starts the application, as last
+built, to check that it goes by `NETCAPTURE_FEATURES`.
 
 ```bash
 npm run typecheck
-npm test
 npm run build
+npm test
 
 # with a server running:
 NETCAPTURE_SECRET=... npm run verify -- http://localhost:3000

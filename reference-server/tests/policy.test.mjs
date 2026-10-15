@@ -9,19 +9,21 @@
 //
 // With no argument it starts the reference server on a free port of
 // 127.0.0.1, in a temporary directory it removes, once as it is and once for
-// each NETCAPTURE_FEATURES setting below. Given the address of a running
-// server that advertises the feature, it tests that server instead, with the
-// secret in NETCAPTURE_SECRET, and deletes the captures it wrote. CI runs it
-// against the application.
+// each NETCAPTURE_FEATURES setting below; and, when it has been built (`npm
+// run build`), the application once for each setting, the same way. Given the
+// address of a running server that advertises the feature, it tests that
+// server instead, with the secret in NETCAPTURE_SECRET, and deletes the
+// captures it wrote. CI runs it against the application.
 //
 // The conformance suite checks what every server with the feature must do
 // (cli/verify.mjs, "policy"). This test adds the 4 KB boundary, measured in
-// UTF-8 bytes of the policy's JSON, and the operator's switch.
+// UTF-8 bytes of the policy's JSON, and the operator's switch, which is how
+// an operator keeps a feature off on a deployment.
 
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 
-import { startReferenceServer, waitUp } from './helpers.mjs';
+import { applicationBuilt, startApplication, startReferenceServer, waitUp } from './helpers.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -196,6 +198,50 @@ try {
         await server.stop();
       }
     }
+
+    // --- NETCAPTURE_FEATURES, on the application -------------------------------
+    //
+    // lib/tests/features.test.mjs checks what lib/features.ts resolves the
+    // switch to; this checks that the routes go by it: the handshake lists
+    // what it resolves to, and a start keeps a policy only while the feature
+    // is listed.
+    if (applicationBuilt()) {
+      for (const [setting, features] of [
+        ['none', []],
+        ['policy', ['policy']],
+        ['acme.audit', []],
+      ]) {
+        const app = await startApplication({ secret: SECRET, env: { NETCAPTURE_FEATURES: setting }, name: 'netcapture-policy-app-' });
+        try {
+          const caps = await (await fetch(`${app.base}/api/ingest`)).json();
+          const { started, listed, index } = await roundTrip(client(app.base), ID, POLICY);
+          const label = `application, NETCAPTURE_FEATURES=${JSON.stringify(setting)}`;
+          check(`${label}: advertises ${JSON.stringify(features)}`, () => assert.deepEqual(caps.features, features));
+          check(`${label}: ${features.includes('policy') ? 'stores' : 'ignores'} a start's policy, in its reply, the list row and the index`, () => {
+            assert.equal(started.status, 200, JSON.stringify(started.body));
+            for (const [where, meta] of [['reply', started.body?.capture], ['list row', listed], ['index', index?.capture]]) {
+              assert.ok(meta, `no ${where}`);
+              if (features.includes('policy')) assert.deepEqual(meta.policy, POLICY, where);
+              else assert.equal('policy' in meta, false, where);
+            }
+          });
+          if (setting === 'acme.audit') {
+            // Written once the switch is first read, by the handshake; the
+            // output can reach this process a moment later.
+            const deadline = Date.now() + 5000;
+            while (!/NETCAPTURE_FEATURES.*acme\.audit/.test(app.log()) && Date.now() < deadline) {
+              await new Promise((done) => setTimeout(done, 50));
+            }
+            check(`${label}: the name it does not implement is reported`, () =>
+              assert.match(app.log(), /NETCAPTURE_FEATURES names acme\.audit, which this server does not implement/));
+          }
+        } finally {
+          await app.stop();
+        }
+      }
+    } else {
+      results.push('  skip NETCAPTURE_FEATURES on the application: it is not built (npm run build)');
+    }
   }
 } catch (err) {
   results.push(`  FAIL the test ran to the end\n       ${err.stack || err}`);
@@ -204,4 +250,4 @@ try {
 
 console.log(`policy (${given ?? 'reference server'})`);
 console.log(results.join('\n'));
-console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);
+console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.filter((line) => line.startsWith('  ok')).length} checks passed`);

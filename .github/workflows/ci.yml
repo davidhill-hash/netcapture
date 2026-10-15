@@ -19,8 +19,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # Before the tests: the policy test starts the built application with
+      # each NETCAPTURE_FEATURES setting, and skips it when there is none.
       - run: npm run build
+      - run: npm test
 
       - name: Conformance, reference server
         run: |
