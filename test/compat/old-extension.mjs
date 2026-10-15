@@ -1,0 +1,38 @@
+// Compatibility: the extension of release 1.0.0 records to the servers in
+// this checkout, as an installed extension does when its server is updated
+// first.
+//
+//   node test/compat/old-extension.mjs
+//
+// The release's extension is exported from its git tag (see
+// test/e2e/lib/release.mjs). It records to this checkout's reference server,
+// and to the application too when it has been built (`npm run build`), as CI
+// does before the browser tests. Part of `npm run test:browser`, since it
+// needs Chrome.
+
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import * as h from '../e2e/lib/index.mjs';
+import { recordAndRead } from './record-and-read.mjs';
+
+await h.scenario('compat-old-extension', async (t) => {
+  const extension = await h.exportReleaseExtension(await h.newDir(h.PREVIOUS_RELEASE));
+  const site = await h.startFixtureSite();
+  const servers = [['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') })]];
+  if (existsSync(join(h.REPO, '.next', 'BUILD_ID'))) servers.push(['application', await h.startApp({ dataDir: await h.newDir('app') })]);
+  else t.note('the application is not built, so only the reference server is tried; `npm run build` adds it');
+
+  for (const [name, server] of servers) {
+    t.section(name);
+    const { browser, ext, close } = await h.launchChrome({ extension });
+    t.check(
+      `the ${h.PREVIOUS_RELEASE} extension is loaded`,
+      (await ext.manifestVersion()) === h.PREVIOUS_RELEASE.replace(/^v/, ''),
+      await ext.manifestVersion(),
+    );
+    const { har } = await recordAndRead(t, { ext, browser, site, server, label: 'old-extension-new-server' });
+    t.check('the HAR comes from the server in this checkout', har.log.creator?.version === h.PACKAGE_VERSION, JSON.stringify(har.log.creator));
+    t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
+    await close();
+  }
+});

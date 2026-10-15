@@ -13,7 +13,8 @@
 //   E2E_TIMEOUT_MIN=<n>      the limit for one run, default 10 minutes
 //
 // First the fixture site's own test, so a broken fixture shows up as itself;
-// then every scenario in scenarios/, smoke first. Each is `node <file>`
+// then every scenario in scenarios/, smoke first; then the compatibility
+// scenarios that need a browser, from test/compat/. Each is `node <file>`
 // with this process's environment and E2E_OUT set to the output directory,
 // in which it makes a directory named after itself.
 // It ends with a `RESULT {json}` line (see lib/scenario.mjs), which gives
@@ -47,6 +48,8 @@ const scenarios = (await readdir(join(HERE, 'scenarios')))
 const RUNS = [
   { name: 'fixture-site', file: 'test/site/server.test.mjs' },
   ...scenarios.map((f) => ({ name: f.replace(/\.mjs$/, ''), file: `test/e2e/scenarios/${f}` })),
+  { name: 'compat-old-reference-server', file: 'test/compat/old-reference-server.mjs' },
+  { name: 'compat-old-extension', file: 'test/compat/old-extension.mjs' },
 ];
 
 const asked = process.argv.slice(2);

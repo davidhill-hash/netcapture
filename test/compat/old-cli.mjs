@@ -1,0 +1,211 @@
+// Compatibility: the CLI of release 1.0.0 reads and writes captures on the
+// servers in this checkout, the reference server and the application.
+//
+//   npm run build && node test/compat/old-cli.mjs
+//
+// The capture is uploaded the way the extension in this checkout uploads
+// one, by its own upload client (extension/upload.js, which runs under Node):
+// a start, two gzipped chunks and a finish. Release 1.0.0's CLI, exported
+// from its git tag, then lists it, indexes it, reads an entry, searches it,
+// downloads it as a HAR, which must be valid and carry every body inline, and
+// imports that HAR again as a new capture. Needs the application built; no
+// browser.
+
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Uploader } from '../../extension/upload.js';
+import * as h from '../e2e/lib/index.mjs';
+
+const PROJECT = 'acme-shop';
+const IMPORTED = 'blog';
+
+/** A small capture of the kinds of entry the extension records. */
+function sampleCapture(token) {
+  const at = (s) => new Date(Date.UTC(2026, 9, 15, 12, 0, s)).toISOString();
+  const json = JSON.stringify({ token, items: [{ id: 1, name: 'alpha' }] });
+  const base = (n, url, method, mimeType, content, extra = {}) => ({
+    pageref: 'page_compat_1',
+    startedDateTime: at(n),
+    time: 10 + n,
+    request: {
+      method,
+      url,
+      httpVersion: 'HTTP/1.1',
+      headers: [{ name: 'Host', value: 'shop.example.com' }],
+      queryString: [],
+      cookies: [],
+      headersSize: -1,
+      bodySize: 0,
+    },
+    response: {
+      status: 200,
+      statusText: 'OK',
+      httpVersion: 'HTTP/1.1',
+      headers: [{ name: 'Content-Type', value: mimeType }],
+      cookies: [],
+      content: { mimeType, ...content },
+      redirectURL: '',
+      headersSize: -1,
+      bodySize: content.size ?? -1,
+    },
+    cache: {},
+    timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 5, receive: 1 },
+    _tabId: 1,
+    ...extra,
+  });
+  const entries = [
+    base(
+      1,
+      `https://shop.example.com/cart?token=${token}`,
+      'GET',
+      'text/html',
+      { size: 45, text: `<!doctype html><title>cart ${token}</title>` },
+      { _resourceType: 'Document' },
+    ),
+    base(
+      2,
+      `https://shop.example.com/api/items.json?token=${token}`,
+      'GET',
+      'application/json',
+      { size: json.length, text: json },
+      { _resourceType: 'Fetch' },
+    ),
+    {
+      ...base(3, 'https://shop.example.com/api/checkout', 'POST', 'application/json', { size: 11, text: '{"ok":true}' }, { _resourceType: 'XHR' }),
+      request: {
+        method: 'POST',
+        url: 'https://shop.example.com/api/checkout',
+        httpVersion: 'HTTP/1.1',
+        headers: [],
+        queryString: [],
+        cookies: [],
+        headersSize: -1,
+        bodySize: 20,
+        postData: { mimeType: 'application/json', text: `{"cart":"${token}"}` },
+      },
+    },
+    base(
+      4,
+      'https://shop.example.com/logo.png',
+      'GET',
+      'image/png',
+      { size: 8, text: 'iVBORw0KGgo=', encoding: 'base64' },
+      { _resourceType: 'Image' },
+    ),
+    {
+      ...base(5, `wss://shop.example.com/live?token=${token}`, 'GET', 'x-unknown', { size: 0 }, { _resourceType: 'WebSocket' }),
+      response: {
+        status: 101,
+        statusText: 'Switching Protocols',
+        httpVersion: 'HTTP/1.1',
+        headers: [],
+        cookies: [],
+        content: { size: 0, mimeType: 'x-unknown' },
+        redirectURL: '',
+        headersSize: -1,
+        bodySize: -1,
+      },
+      _webSocketMessages: [
+        { type: 'send', time: Date.parse(at(5)) / 1000, opcode: 1, data: `hello ${token}` },
+        { type: 'receive', time: Date.parse(at(5)) / 1000 + 0.01, opcode: 1, data: `echo:hello ${token}` },
+      ],
+    },
+  ];
+  const pages = [{ id: 'page_compat_1', startedDateTime: at(1), title: `https://shop.example.com/cart?token=${token}`, pageTimings: {} }];
+  return { entries, pages };
+}
+
+async function upload(server, captureId, label, { entries, pages }) {
+  const uploader = new Uploader({ serverBase: server.url, ingestSecret: h.SECRET, project: PROJECT, uploadEnabled: true, flushBytes: 1_500_000 });
+  await uploader.handshake();
+  await uploader.start({
+    captureId,
+    label,
+    startedAt: entries[0].startedDateTime,
+    userAgent: 'compat',
+    scope: 'all-tabs',
+    bodies: 'text',
+    redacted: false,
+  });
+  await uploader.chunk(captureId, 1, entries.slice(0, 3), pages);
+  await uploader.chunk(captureId, 2, entries.slice(3), []);
+  await uploader.finish(captureId, { endedAt: new Date().toISOString(), entries: entries.length, chunks: 2 });
+}
+
+await h.scenario('compat-old-cli', async (t) => {
+  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), ['cli']);
+  const old = join(release, 'cli', 'netcapture.mjs');
+  const servers = [
+    ['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') })],
+    ['application', await h.startApp({ dataDir: await h.newDir('app') })],
+  ];
+  for (const [name, server] of servers) {
+    t.section(name);
+    const token = h.token('compat');
+    const captureId = `20261015-120001-${token}`;
+    const capture = sampleCapture(token);
+    await upload(server, captureId, 'compat', capture);
+    const n = capture.entries.length;
+    const run = (args) => h.cli(args, { url: server.url, script: old });
+
+    const listed = h.parseList(await run(['list', '--project', PROJECT])).filter((r) => r.id === captureId);
+    t.check(
+      'list shows the capture, finished, with every request',
+      listed.length === 1 && listed[0].requests === n && !listed[0].recording && listed[0].label === 'compat',
+      JSON.stringify(listed),
+    );
+    const index = h.parseIndex(await run(['index', captureId]));
+    t.check(
+      'index lists every request in order',
+      index.length === n && index.every((r, i) => r.url.startsWith(capture.entries[i].request.url.slice(0, 40))),
+      index.map((r) => `${r.n} ${r.status} ${h.short(r.url)}`).join(', '),
+    );
+    const item = index.find((r) => r.url.includes('/api/items.json'));
+    const entry = item ? JSON.parse(await run(['entry', captureId, String(item.n)])) : null;
+    t.check(
+      'entry gives the request with its body',
+      JSON.parse(entry?.response.content.text ?? 'null')?.token === token,
+      entry?.response.content.text,
+    );
+    const search = await run(['search', captureId, token]);
+    t.check('search finds the token in URLs, bodies and frames', Number(search.match(/^(\d+) hits/m)?.[1]) >= 4, search.split('\n')[0]);
+
+    const out = join(await h.runDir(), `${captureId}.${name.replace(/ /g, '-')}.har`);
+    await run(['get', captureId, '--out', out]);
+    const har = JSON.parse(await readFile(out, 'utf8'));
+    const same = har.log.entries.map((e) => ({
+      url: e.request.url,
+      text: e.response.content.text ?? null,
+      post: e.request.postData?.text ?? null,
+      frames: e._webSocketMessages ?? null,
+    }));
+    const sent = capture.entries.map((e) => ({
+      url: e.request.url,
+      text: e.response.content.text ?? null,
+      post: e.request.postData?.text ?? null,
+      frames: e._webSocketMessages ?? null,
+    }));
+    t.check(
+      'get downloads a valid HAR with every entry, the bodies and frames inline',
+      har.log.version === '1.2' &&
+        Array.isArray(har.log.pages) &&
+        har.log.pages.length === 1 &&
+        h.canonical(same) === h.canonical(sent) &&
+        har.log._capture?.id === captureId &&
+        har.log._capture?.status === 'finished',
+      `${har.log.entries.length} entries, ${har.log.pages.length} pages, creator ${JSON.stringify(har.log.creator)}, status ${har.log._capture?.status}`,
+    );
+
+    const imported = await run(['import', out, '--project', IMPORTED, '--label', `again ${name}`]);
+    const importedId = imported.match(/(\S+-imported-\S+)/)?.[1];
+    const back = h.parseList(await h.cli(['list', '--project', IMPORTED], { url: server.url })).find((r) => r.id === importedId);
+    const backIndex = h.parseIndex(
+      await h.cli(['index', importedId ?? 'none', '--project', IMPORTED], { url: server.url, allowFail: true }).then((r) => r.stdout),
+    );
+    t.check(
+      "import uploads the HAR again as a new capture, which this checkout's CLI reads",
+      back?.requests === n && backIndex.length === n,
+      `${imported.trim().split('\n').at(-1)}; listed ${JSON.stringify(back)}`,
+    );
+  }
+});
