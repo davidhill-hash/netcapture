@@ -2335,10 +2335,10 @@ Check bodies are synchronous, as in 1.0.1: `check()` reports a body that returns
 | File | Covers |
 |---|---|
 | `policy.test.mjs` | Preset resolution; `matchPreset`; migration from legacy keys; the legacy mirror is always `min(cap, 2,000,000)` and never null; the body ceiling with and without blobs, per `maxChunkBytes`; page-site matching; the 4 KB policy clip |
-| `capture.test.mjs` (additions) | `_requestId`, `_loaderId`, `_target`; prerender tagging; `_operation` vectors (GraphQL name, inline name, batches, persisted queries; JSON-RPC); `_methodOverride`; WebSocket handshake entry, segments by time, size and count, epoch frame times, `_truncated` with no appended text; SSE segments; `postData._encoding`; the TEXTUAL fix; 304 bodies kept; baseline pages; page titles; `x-netcapture-secret` always redacted |
+| `capture.test.mjs` (additions) | `_requestId`, `_loaderId`, `_target`; prerender tagging; `_operation` vectors (GraphQL name, inline name, batches, persisted queries; JSON-RPC); `_methodOverride`; WebSocket handshake entry, segments by time, size and count, epoch frame times, `_truncated` with no appended text; SSE segments; `postData._encoding`; the TEXTUAL fix; 304 bodies kept; baseline pages; page titles |
 | `mask.test.mjs` | Through `node:vm`: sticky password; autocomplete token lists; word splitting (`passwordConfirm` masked; `footprint` and `boardingPass` documented); header names (`X-OTP`); card rule with brands, Luhn and ID-key exclusions; grouped cards in text; live-value rule using latest and committed values only, whole-leaf in parsed bodies, bounded substrings in text, nothing under 4 characters; composite one-time-code fields; Basic re-encoding; `maskUrl` on every URL-bearing field, including `:path` and `_initiator.url`; GraphQL variables and inline arguments; XML; nested JSON in a string; **splicing leaves untouched bytes identical** (int64, `1.50`, `%20` vs `+`); the 1 MB parse cap; the binary `whole` fallback; `bodySize` and Content-Length rewrite; the `_masked` list; marker shapes |
 | `links.test.mjs` | Leaf extraction for every `at` form; each match kind; the short-value window; started-after; emission from either side; autosave before commit; typeahead prefix; WebSocket frame leaves on arrival; masked links carry no value; caps |
-| `page.test.mjs` | CDP sequences replayed into PageRecorder: navigate with `req` by loaderId; same-document `type`; `cause`; back-forward; prerender produces nothing until activation, then `how: prerender`; dialogs; tabs; ids unique across two instances; disarm on `canceled_by_user` and on leaving page sites; messages from detached tabs dropped; server-origin tabs never attached; a never-resolving command still lets Stop finish; two-phase Stop |
+| `page.test.mjs` | CDP sequences replayed into PageRecorder: navigate with `req` by loaderId; same-document `type`; `cause`; back-forward; prerender produces nothing until activation, then `how: prerender`; dialogs; tabs; ids unique across two instances; disarm on `canceled_by_user` and on leaving page sites; messages from detached tabs dropped; tabs and frames on the view origin let go, as 1.0.1's background.test.mjs checks for the server origin; a never-resolving command still lets Stop finish; two-phase Stop |
 | `activity.test.mjs` | Log replay filter and network dedupe; DOMStorage baseline, coalescing, masking and dedupe; IndexedDB schema events |
 | `snapshots.test.mjs` | Stitching by frame path; resource map from the assets map with redirect hops and 304 bodies; the 1,000-item cap and `missing` count; frame selection order |
 | `blobs.test.mjs` | Serialized-size measurement; the `isWellFormed` inline rule; `have` skipped for screenshots and documents; the `refs`-echo repair re-pin |
@@ -2399,7 +2399,7 @@ Check bodies are synchronous, as in 1.0.1: `check()` reports a body that returns
   - write-hash-rename atomicity;
   - refs files replaced and removed with their chunk;
   - sweep abort on a write during the sweep;
-  - dot-only names;
+  - dot-only project names on the blob ops and `view=blobs`, which never touch anything outside `blobs/` (1.0.1's `dot-names.test.mjs` covers the other routes);
   - gzip-at-rest data mixed with plain data.
 
 ### 14.4 Conformance and compatibility jobs
@@ -2470,7 +2470,6 @@ A non-blocking step loads the exported WACZ in ReplayWeb.page ([§19](#19-decisi
 
 **docs/protocol.md** gains:
 - a Features section (`policy`, `events`, `blobs`), each defined as a normative bundle, plus the naming and independence rules;
-- the dot-only name rule, marked as a v1 clarification;
 - `start.policy`;
 - the event envelope and row rule (rows carry `n` and `seq`);
 - the chunk `events` field and its echo;
@@ -2492,11 +2491,11 @@ A non-blocking step loads the exported WACZ in ReplayWeb.page ([§19](#19-decisi
 | docs/events.md (new, non-normative) | Every kind; the descriptor; masked markers; `outline/1`; `snapshot/1` rules, the resource layout and resource map, frame selection and stitching, the viewer's security model and known gaps; clock and ordering; live-channel segments; what the timeline does and does not establish; interaction gaps (canvas and WebGL apps, editors built on hidden textareas, File System Access pickers, hover prefetch) |
 | docs/export.md (new) | WACZ mapping, replay limits, secrets; OpenAPI; the bundle; the reports and their algorithms; the rules file and conventions table; `netcapture-inventory/1`; the cache |
 | docs/cli.md | Every new command in the existing style, plus "Reading a capture": `timeline` → `fields` / `outline` / `event` → `entry`, never `get`; masked markers; link labels; prompt-injection hygiene. "A single Node.js script" is replaced by "a directory of dependency-free modules". |
-| docs/extension.md | Presets, streams and page sites; settings; permissions (`scripting`, `unlimitedStorage`); privacy defaults; never recording netcapture itself; limitations; source layout; measured budgets |
+| docs/extension.md | Presets, streams and page sites; settings; permissions (`scripting`, `unlimitedStorage`); privacy defaults; the view origin under "What is never recorded", which covers the server origin and the secret header since 1.0.1; limitations; source layout; measured budgets |
 | docs/architecture.md | Components, recording, reading, storage, testing; the CLI as a directory; shared modules and `.d.mts` ownership |
-| docs/implementing-a-server.md | Optional build steps for `policy`, `events`, `blobs` and chunk views, with rows in the "Suggested order" table. Easy-to-miss items: absent and `[]` events, the echoes, the reference definition, verifying before the final address, per-seq refs, the sibling `blobs/` root, never `meta.json` below a capture, streaming large responses, the dot-only names fix. Relational tables. `verify --assume`. |
+| docs/implementing-a-server.md | Optional build steps for `policy`, `events`, `blobs` and chunk views, with rows in the "Suggested order" table. Easy-to-miss items: absent and `[]` events, the echoes, the reference definition, verifying before the final address, per-seq refs, the sibling `blobs/` root, never `meta.json` below a capture, streaming large responses. Relational tables. `verify --assume`. |
 | docs/self-hosting.md | Sizing per preset; the Hobby limits table; `NETCAPTURE_FEATURES` and why blobs are opt-in on Vercel; backups including `blobs/`; `gc`; the rollback caveat; `NETCAPTURE_VIEW_ORIGIN` |
-| SECURITY.md | Masking scope and limits; captures, WACZ files, snapshot folders and caches are credentials; the netcapture origin is never recorded; the view-token capability; the snapshot viewer model; screenshots are unmasked; a note for third-party server implementers about dot-only names |
+| SECURITY.md | Masking scope and limits; captures, WACZ files, snapshot folders and caches are credentials; the view origin is never recorded either; the view-token capability; the snapshot viewer model; screenshots are unmasked |
 | README.md, CONTRIBUTING.md | No longer "network only". Adding an event kind changes docs/events.md, not the protocol. |
 | Housekeeping | The stale `?key=` comments; the bug-report template says "do not attach captures, screenshots, snapshot folders or WACZ files" |
 
@@ -2555,9 +2554,10 @@ The design builds on 1.0.1, which is being finished separately.
 - Wire headers that Chrome reports after a request finished are waited for.
 - A temporary file per write on both servers, so overlapping chunk writes cannot tear.
 - The extension tests' `check()` fails a body that returns a promise, so an asynchronous failure can no longer be reported as ok. Tests await their events before `check()` is called.
-- Being added to 1.0.1:
-  - dot-only name rejection and path checks bounded to the roots, with the safe conformance probes ([§7.11](#711-conformance-cliverifymjs)) and the SECURITY.md implementer note;
-  - **never recording netcapture itself:** the `serverBase` origin never attached or recorded, also when a tab attached at `about:blank` navigates there ([§4.2](#42-cdp-use-per-session)), and the value of any header whose name contains `x-netcapture-secret` always redacted, by a name match of its own rather than through `SENSITIVE`.
+- **Dot-only names** rejected, and path checks bounded to the roots. The rule is a v1 clarification in docs/protocol.md; the safe conformance probes are in `cli/verify.mjs` ([§7.11](#711-conformance-cliverifymjs)); docs/implementing-a-server.md has a row and an easy-to-miss item for it, and SECURITY.md a note for implementers of other servers; `reference-server/tests/dot-names.test.mjs` tests it.
+- **Never recording netcapture itself.** The `serverBase` origin is never attached or recorded, also when a tab attached at `about:blank` navigates there ([§4.2](#42-cdp-use-per-session)), and the value of any header whose name contains `x-netcapture-secret` is always redacted, by a name match of its own rather than through `SENSITIVE`. docs/extension.md describes it under "What is never recorded" and SECURITY.md says so; `capture.test.mjs` and `background.test.mjs` test it.
+
+The design's steps do not repeat this work. Where they touch the same documents and tests, they add only the blob routes and the view origin.
 
 **Still open.** These land first, as 1.0.2 or as the first steps of 1.1.0:
 - **Two-phase Stop**, with the drain run from alarms ([§4.10](#410-start-stop-resume-worker-restarts-extension-updates)). 1.0.1 still runs the whole Stop, the final upload and `finish` included, inside the popup's message.
