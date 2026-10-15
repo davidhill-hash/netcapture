@@ -695,6 +695,28 @@ const legacyLeftovers = async (label) => {
   check('and the tab is left detached', () => assert.equal(held.has(25), false));
 }
 
+// --- tabs opened while recording --------------------------------------------
+{
+  await send({ type: 'start', label: 'blank-tab', project: 'acme-shop' });
+  const calls = attached.length;
+  // A tab opened at about:blank and then navigated, as window.open() and
+  // automation tools open one: attached now, it records its first load.
+  tabs.push({ id: 29, url: '' });
+  listeners.tabCreated({ id: 29, url: '', pendingUrl: 'about:blank' });
+  // A new tab page, which Chrome does not let an extension debug.
+  listeners.tabCreated({ id: 31, url: '', pendingUrl: 'chrome://newtab/' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const blank = held.has(29);
+  const stopped = await send({ type: 'stop' });
+  tabs.pop();
+
+  check('a tab opened at about:blank is attached before it navigates', () => assert.ok(blank));
+  check('a chrome:// tab is still not tried', () => {
+    assert.ok(!attached.slice(calls).includes(31));
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+}
+
 // --- one tab attached by two tab events at once -----------------------------
 {
   // A tab opened from a link: Chrome reports it created, then loading, before

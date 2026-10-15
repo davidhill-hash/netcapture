@@ -15,8 +15,13 @@ const FLUSH_ALARM = 'har-flush';
 /** How long Stop waits for response bodies still being read before it detaches anyway. */
 const STOP_GRACE_MS = 5_000;
 
-/** Schemes and pages Chrome refuses to let an extension debug. */
-const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|about|view-source):|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
+/**
+ * Schemes and pages Chrome refuses to let an extension debug. about:blank is
+ * not one of them: a tab opened at about:blank and then navigated, as
+ * window.open() and automation tools open one, is attached before it
+ * navigates, so its first load is recorded.
+ */
+const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|view-source):|^about:(?!blank(?:[?#]|$))|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
 
 let live = null; // { config, capture, uploader, attached:Set, inflight:Set, ... }
 let stopped = null; // upload context for a stopped capture's leftovers, see stoppedContext()
@@ -176,8 +181,10 @@ async function enableDomains(target) {
     maxPostDataSize: live?.config.maxPostBytes ?? DEFAULTS.maxPostBytes,
   });
   await sendCommand(target, 'Page.enable').catch(() => {});
-  // Flat auto-attach pulls in out-of-process iframes, page-opened popups and
-  // dedicated/service workers, whose traffic a plain per-tab attach misses.
+  // Flat auto-attach pulls in out-of-process iframes and dedicated/service
+  // workers, whose traffic a plain per-tab attach misses. A popup or a tab
+  // the page opens does not come through it: Chrome reports it as a tab of
+  // its own, attached from tabs.onCreated.
   await sendCommand(target, 'Target.setAutoAttach', {
     autoAttach: true,
     waitForDebuggerOnStart: false,

@@ -77,6 +77,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - A tab Stop detached while it was still being set up is no longer reported
   as "could not be attached" with the reason "Detached while handling
   command.", a notice that stayed until the next Start.
+- A tab opened at `about:blank` and then navigated, as `window.open()` and
+  automation tools do, is attached before it navigates, so its first load is
+  recorded. The docs now say that the first requests of other tabs opened
+  while recording, such as one opened from a link, can be missed.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - The extension tests fail when an asynchronous check fails, and `npm test`

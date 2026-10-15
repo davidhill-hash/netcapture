@@ -91,7 +91,7 @@ codebases or clients apart on a shared server.
 | Upload while recording | on | When off, nothing is sent to the server. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
 | Largest body to keep | 2,000,000 bytes | Larger bodies are omitted and the entry is marked. |
-| Tabs | Every tab | Record every tab, including tabs opened later, or only the tab that is active when recording starts. |
+| Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. |
@@ -168,6 +168,13 @@ Entries follow HAR 1.2 with additional fields, including:
   does not prevent recording it.
 - Cancelling the "started debugging this browser" banner stops recording the
   tabs it detaches until the next capture.
+- The first requests of a tab opened while recording, usually its document,
+  can be missed. Chrome gives an extension no way to hold a new tab's first
+  navigation until it is attached, and a link that opens a new tab, or a new
+  tab page the user types an address into, starts loading before the attach
+  completes. Later requests are recorded; reload the tab to record its first
+  load. A tab opened at `about:blank` and then navigated, as `window.open()`
+  and automation tools do, is attached before it navigates.
 - Chrome may discard a response body under memory pressure before it can be
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
