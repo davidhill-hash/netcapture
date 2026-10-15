@@ -639,7 +639,28 @@ async function sendStart(ctx) {
   }
 }
 
-async function runFlush({ final = false } = {}) {
+/** How many uploads one flush makes after a 413 before leaving the rest to the next. */
+const TOO_LARGE_RETRIES = 8;
+
+/**
+ * Upload what is queued, as uploadQueued() does, retrying at once after a
+ * 413 that made the batch smaller or cut its entry down.
+ *
+ * A 413 leaves a smaller retry queued, and the next attempt used to be the
+ * next flush. That is the next alarm tick while recording, but Stop clears
+ * the alarm before its final flush, so after Stop the cut entry stayed
+ * queued, unsent and missing from the server, until Push now, and Push now
+ * took one click per 413. Bounded, so a server that refuses everything does
+ * not hold the flush chain.
+ */
+async function runFlush(opts = {}) {
+  for (let attempt = 0; ; attempt += 1) {
+    const result = await uploadQueued(opts);
+    if (!result?.tooLarge || attempt >= TOO_LARGE_RETRIES) return result;
+  }
+}
+
+async function uploadQueued({ final = false } = {}) {
   const ctx = live ?? (await stoppedContext());
   if (!ctx || !ctx.uploader.enabled) return;
 
@@ -719,15 +740,17 @@ async function runFlush({ final = false } = {}) {
         }
         await store.replaceEntry(batch.keys[0], fitEntry(batch.entries[0], room));
       } else {
-        // Halve the limit and the next tick sends a smaller batch.
+        // Halve the limit, and the retry sends a smaller batch.
         ctx.maxBatchBytes = halved();
       }
     }
-    // Nothing was deleted, so the same entries go out again on the next tick.
+    // Nothing was deleted, so the same entries go out again: at once after a
+    // 413 (see runFlush), otherwise on the next tick.
     await writeState(
       { lastError: String(err.message || err), pending: (await store.counts()).entries },
       { now: true },
     );
+    if (err?.tooBig) return { tooLarge: true };
   }
 }
 

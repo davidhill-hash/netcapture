@@ -133,6 +133,8 @@ const server = {
   proxyMaxBytes: Infinity,
   posts: [],
   handshakes: 0,
+  /** 413s answered */
+  tooLarge: 0,
   onFinish: null,
   refuseFinish: false,
   /** project/captureId of every capture a start was received for */
@@ -144,10 +146,14 @@ globalThis.fetch = async (_url, init = {}) => {
     return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
   }
   if (!server.up) return new Response('unavailable', { status: 503 });
-  if (init.body.byteLength > server.proxyMaxBytes) return new Response('<h1>413 Request Entity Too Large</h1>', { status: 413 });
+  if (init.body.byteLength > server.proxyMaxBytes) {
+    server.tooLarge += 1;
+    return new Response('<h1>413 Request Entity Too Large</h1>', { status: 413 });
+  }
   // The limit applies after decompression, as on a real server.
   const text = gunzipSync(Buffer.from(init.body)).toString();
   if (Buffer.byteLength(text) > server.maxChunkBytes) {
+    server.tooLarge += 1;
     return Response.json({ error: 'chunk too large', maxChunkBytes: server.maxChunkBytes }, { status: 413 });
   }
   const body = JSON.parse(text);
@@ -225,13 +231,17 @@ const entry = (path) => ({
   });
   await store.appendEntry(entry('after-1'));
   await store.appendEntry(entry('after-2'));
-  const refused = await send({ type: 'flush' });
-  await send({ type: 'flush' });
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
   const queued = (await store.counts()).entries;
   await send({ type: 'stop' });
 
-  check('the first attempt is refused as too large', () => assert.match(refused.lastError || '', /too large/));
+  check('the server refuses it as too large', () => assert.ok(server.tooLarge > refusals));
+  check('one Push now cuts it to fit and uploads it', () => {
+    assert.equal(pushed.pending, 0);
+    assert.equal(pushed.lastError, null);
+  });
   check('an entry over the limit does not hold up the queue behind it', () => {
     assert.deepEqual(sent.map((e) => e.request.url.split('/').pop()), ['socket', 'after-1', 'after-2']);
     assert.equal(queued, 0);
@@ -266,12 +276,8 @@ const entry = (path) => ({
       data: randomBytes(48_000).toString('base64'),
     })),
   });
-  // One attempt per Push now, as on each tick of the flush alarm.
-  let attempts = 0;
-  while ((await store.counts()).entries && attempts < 10) {
-    await send({ type: 'flush' });
-    attempts += 1;
-  }
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
   await send({ type: 'stop' });
   server.proxyMaxBytes = Infinity;
@@ -279,6 +285,33 @@ const entry = (path) => ({
   check('an entry a proxy refuses without saying its limit still gets through', () => {
     assert.equal(sent.length, 1);
     assert.ok(sent[0]._webSocketMessagesDropped > 0);
+  });
+  check('cut down 413 by 413 within one Push now', () => {
+    assert.ok(server.tooLarge - refusals > 1, `${server.tooLarge - refusals} refusals`);
+    assert.equal(pushed.pending, 0);
+  });
+}
+
+{
+  // A large socket still open at Stop is emitted by Stop itself, so Stop's
+  // own upload is the first to meet the 413, with the flush alarm cleared.
+  server.maxChunkBytes = 200_000;
+  const capture = await send({ type: 'start', label: 'socket-at-stop', project: 'acme-shop' });
+  await store.appendEntry(entry('before-stop'));
+  await store.appendEntry({
+    ...entry('open-socket'),
+    _resourceType: 'WebSocket',
+    _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({ type: 'receive', time: i, opcode: 1, data: 'x'.repeat(64_000) })),
+  });
+  const stopped = await send({ type: 'stop' });
+  server.maxChunkBytes = 20_000_000;
+  const finish = server.posts.find((p) => p.op === 'finish' && p.captureId === capture.captureId);
+
+  check('Stop uploads an entry it had to cut instead of leaving it queued', () => {
+    assert.equal(stopped.pending, 0);
+    assert.equal(stopped.lastError, null);
+    assert.equal(chunks(capture.captureId).flatMap((c) => c.entries).length, 2);
+    assert.equal(finish?.entries, 2);
   });
 }
 
