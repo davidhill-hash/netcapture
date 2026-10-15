@@ -25,7 +25,9 @@
 //
 // The checks under "v1 clarifications" test requirements the protocol made
 // explicit after servers were found not to meet them. They are safe to run
-// against a server that still does not: see that section.
+// against a server that still does not: see that section. The checks under
+// "unrecognised fields" test a rule of version 1 that earlier versions of
+// this suite did not: that a server ignores fields it does not recognise.
 
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -42,6 +44,10 @@ const OTHER_ID = 'zzzz-verify-other-delete-me';
 const DEFAULT_ID = 'zzzz-verify-default-delete-me';
 /** Never started: finishing it has to be a 404. */
 const GHOST_ID = 'zzzz-verify-never-started';
+/** Started and sent a chunk with fields no version of the protocol defines. */
+const FIELDS_ID = 'zzzz-verify-fields-delete-me';
+/** In those fields, so that one that reaches the index shows. */
+const FIELD_MARKER = 'zzzz-verify-unrecognised-field';
 /** Never stored anywhere: read with a project of "..", which has to be refused. */
 const PROBE_ID = 'zzzz-verify-probe';
 /** Never stored anywhere either, as an id or a project, and unique to the run, so that no server holds it. */
@@ -575,6 +581,45 @@ export async function verify({ base, secret, log = console.log }) {
     ok('a capture id does not resolve in another project', crossed.status === 404, crossed.status);
   });
 
+  // --- unrecognised fields --------------------------------------------------
+  //
+  // Version 1 has always required servers to ignore fields they do not
+  // recognise: it is how the protocol grows without a new version, since a
+  // client sends a field added later to every server. A server that refuses
+  // one is not unsafe, but it breaks clients that send fields added to
+  // version 1 after it was written. Earlier versions of this suite did not
+  // test it, so its checks are reported under their own heading.
+  await guarded(async () => {
+    section('unrecognised fields');
+    const unrecognised = { zzzzVerifyUnrecognised: { marker: FIELD_MARKER, list: [1, 'two', { three: 3 }], none: null } };
+    const [s1, s1Body] = await post({ op: 'start', captureId: FIELDS_ID, project: PROJECT, label: 'verify', ...unrecognised });
+    ok('a start with an unrecognised field returns 200', s1 === 200 && s1Body.capture?.id === FIELDS_ID, `${s1} ${JSON.stringify(s1Body).slice(0, 160)}`);
+    // So that the checks below do not depend on the one above.
+    if (s1 !== 200) await post({ op: 'start', captureId: FIELDS_ID, project: PROJECT, label: 'verify' });
+
+    const url = 'https://app.example.test/fields';
+    const [c1, c1Body] = await post({
+      op: 'chunk',
+      captureId: FIELDS_ID,
+      project: PROJECT,
+      seq: 1,
+      entries: [entry(0, url, 200, '{}')],
+      pages: [],
+      zzzzVerifyUnrecognised: [{ marker: FIELD_MARKER, request: { url: `${url}/${FIELD_MARKER}` } }],
+    });
+    ok('a chunk with an unrecognised field returns 200', c1 === 200, `${c1} ${JSON.stringify(c1Body).slice(0, 160)}`);
+    if (c1 !== 200) {
+      await post({ op: 'chunk', captureId: FIELDS_ID, project: PROJECT, seq: 1, entries: [entry(0, url, 200, '{}')], pages: [] });
+    }
+
+    const [, index] = await api(`/api/captures/${FIELDS_ID}?project=${PROJECT}&view=index`);
+    ok(
+      'an unrecognised chunk field does not change the index',
+      index?.count === 1 && index.entries?.length === 1 && index.entries[0].url === url && !JSON.stringify(index.entries).includes(FIELD_MARKER),
+      JSON.stringify(index?.entries ?? index).slice(0, 200),
+    );
+  });
+
   // --- 6. v1 clarifications -------------------------------------------------
   //
   // Names made only of dots (docs/protocol.md, Names). The name pattern admits
@@ -647,6 +692,7 @@ export async function verify({ base, secret, log = console.log }) {
       [PROJECT, ID, 4],
       [OTHER_PROJECT, OTHER_ID, 2],
       ['default', DEFAULT_ID, 1],
+      [PROJECT, FIELDS_ID, 2],
     ]) {
       const res = await del(project, id);
       const body = await res.json().catch(() => ({}));

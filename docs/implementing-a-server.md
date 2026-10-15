@@ -32,7 +32,7 @@ removes everything it creates.
 |---|---|---|
 | 1 | Authentication, error format and response headers | `access`, `errors` |
 | 2 | `GET /api/ingest` | `handshake` |
-| 3 | `POST /api/ingest`: body decoding, size limit, name validation, `start`, `chunk`, `finish` | `ingest` |
+| 3 | `POST /api/ingest`: body decoding, size limit, name validation, `start`, `chunk`, `finish`, ignoring fields it does not recognise | `ingest`, `unrecognised fields` |
 | 4 | `GET /api/captures`, including `limit` and `before` | `listing` |
 | 5 | `GET /api/captures?view=projects` | `projects` |
 | 6 | `GET /api/captures/{id}`: `index`, `entry`, `search` | `views` |
@@ -53,6 +53,12 @@ lead to one under a name unique to the run), and never deletes with a
 dot-only capture id.
 
 ## Requirements that are easy to miss
+
+**Ignore fields you do not recognise.** Do not validate an upload against a
+closed schema, and do not refuse a `start` or `chunk` for a member the
+protocol reference does not list: clients send fields added to version 1 after
+your server was written, and must be able to upload to it. Store a chunk's
+`entries` and `pages`, not the whole request body.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational

@@ -36,6 +36,11 @@ project uses [Semantic Versioning](https://semver.org/).
   has not read, instead of the whole HAR. Both are listed in the handshake's
   `views`, and the conformance suite checks them under `chunk views` when a
   server lists them.
+- The conformance suite checks that a server accepts a `start` and a `chunk`
+  with a field it does not recognise, and that the field does not reach the
+  index, under the heading `unrecognised fields`. Version 1 has always
+  required servers to ignore such fields, which is how it grows, but earlier
+  versions of the suite did not test it.
 
 ### Changed
 

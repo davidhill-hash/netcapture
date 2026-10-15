@@ -171,6 +171,12 @@ tolerate, such as renaming an operation or changing how chunks are addressed.
 Adding fields, views or operations does not change the version. Clients and
 servers must ignore fields they do not recognise.
 
+That last rule is how version 1 grows: a client sends a field added later to
+servers written before it, and a server that refused the request would break
+that client. The conformance suite checks it for `start` and `chunk` under the
+heading `unrecognised fields`. Its earlier versions did not, so a server that
+passed them can fail these checks; the requirement itself is not new.
+
 A **clarification** makes a requirement explicit that this document left
 implicit, after servers were found not to meet it. It does not change the
 version either: it concerns only requests that no conforming client sends. The

@@ -14,6 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { verify } from '../verify.mjs';
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
@@ -40,15 +41,33 @@ const SECRET = 'test-secret';
 /**
  * A proxy in front of `target`. `hooks.caps(caps)` rewrites the handshake;
  * `hooks.answer(method, url, body)` may answer a request itself with
- * [status, json]. Everything else is passed through unchanged.
+ * [status, json]; `hooks.upload(payload)` may rewrite an upload's decoded
+ * body, or refuse it by returning [status, json]. Everything else is passed
+ * through unchanged.
  */
 async function proxy(target, hooks = {}) {
   const server = createServer(async (req, res) => {
     const pieces = [];
     for await (const piece of req) pieces.push(piece);
-    const raw = Buffer.concat(pieces);
+    let raw = Buffer.concat(pieces);
     const url = new URL(req.url, 'http://127.0.0.1');
     try {
+      if (hooks.upload && req.method === 'POST' && url.pathname === '/api/ingest') {
+        const gzipped = req.headers['x-netcapture-encoding'] === 'gzip';
+        let payload = null;
+        try {
+          payload = JSON.parse((gzipped ? gunzipSync(raw) : raw).toString('utf8'));
+        } catch {
+          /* passed on as it is, for the server to refuse */
+        }
+        const changed = payload && hooks.upload(payload);
+        if (Array.isArray(changed)) {
+          const [status, body] = changed;
+          res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify(body));
+        }
+        if (changed) raw = gzipped ? gzipSync(JSON.stringify(changed)) : Buffer.from(JSON.stringify(changed));
+      }
       const own = await hooks.answer?.(req.method, url, raw, req.headers);
       if (own) {
         const [status, body] = own;
@@ -121,7 +140,7 @@ try {
     const chunkViews = sectionOf(result.lines, 'chunk views');
     check('reference server: every check passes', () => assert.deepEqual(failing(result.lines), []));
     check('reference server: the chunk views section runs, and its checks pass', () => {
-      assert.ok(chunkViews && chunkViews.length >= 6, result.lines.join('\n'));
+      assert.ok(chunkViews && chunkViews.length >= 6, JSON.stringify(chunkViews));
       assert.ok(chunkViews.every((line) => line.startsWith('  ok')), chunkViews.join('\n'));
     });
   }
@@ -135,7 +154,7 @@ try {
       const result = await run(p.base);
       check('chunk views not advertised: the section is skipped, and says so', () => {
         assert.equal(sectionOf(result.lines, 'chunk views'), null);
-        assert.ok(result.lines.includes('skip  chunk views: not advertised'), result.lines.join('\n'));
+        assert.ok(result.lines.includes('skip  chunk views: not advertised'), result.lines.filter((l) => /chunk|skip/.test(l)).join('\n'));
       });
       check('chunk views not advertised: every other check passes', () => assert.deepEqual(failing(result.lines), []));
     } finally {
@@ -164,6 +183,49 @@ try {
       });
       check('chunk views advertised and not implemented: no check outside the section fails', () =>
         assert.deepEqual(failing(result.lines), failing(chunkViews)));
+    } finally {
+      await p.close();
+    }
+  }
+
+  // --- fields a server does not recognise --------------------------------------
+  //
+  // Version 1 has always required servers to ignore them; it is how the
+  // protocol grows. These servers break that rule, each in one way.
+  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'seq', 'entries', 'pages', 'endedAt', 'chunks']);
+  const unknownFields = (payload) => Object.keys(payload).filter((key) => !KNOWN.has(key));
+  {
+    const result = await run(reference.base);
+    const section = sectionOf(result.lines, 'unrecognised fields') ?? [];
+    check('reference server: the unrecognised fields section runs, and its three checks pass', () => {
+      assert.equal(section.length, 3, JSON.stringify(section));
+      assert.ok(section.every((line) => line.startsWith('  ok')), section.join('\n'));
+    });
+  }
+  for (const [label, upload, expected] of [
+    [
+      'a server that refuses an upload with a field it does not know',
+      (payload) => (unknownFields(payload).length ? [400, { error: `unknown field ${unknownFields(payload)[0]}` }] : null),
+      // The refused start and chunk are sent again without the field, so the
+      // index check does not fail along with them.
+      ['  FAIL a start with an unrecognised field returns 200', '  FAIL a chunk with an unrecognised field returns 200'],
+    ],
+    [
+      'a server that stores an array field it does not know as entries',
+      (payload) =>
+        payload.op === 'chunk' && unknownFields(payload).some((key) => Array.isArray(payload[key]))
+          ? { ...payload, entries: [...payload.entries, ...unknownFields(payload).flatMap((key) => payload[key])] }
+          : null,
+      ['  FAIL an unrecognised chunk field does not change the index'],
+    ],
+  ]) {
+    const p = await proxy(reference.base, { upload });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'unrecognised fields') ?? [];
+      check(`${label}: fails under "unrecognised fields"`, () =>
+        assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), expected));
+      check(`${label}: and nowhere else`, () => assert.deepEqual(failing(result.lines), failing(section)));
     } finally {
       await p.close();
     }
