@@ -26,6 +26,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - A POST that asks for another method, through a `_method` form field or an
   `X-HTTP-Method-Override` header, records it as `_methodOverride`, such as
   `PATCH` or `DELETE`.
+- A binary request body, such as a file uploaded with `fetch()`, is stored as
+  base64, marked `postData._encoding: "base64"`, `bodySize` in bytes. It was
+  stored unmarked, as base64 or with one character per byte, and could not be
+  told from text.
 
 ### Changed
 

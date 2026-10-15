@@ -132,12 +132,77 @@ function queryString(url) {
   }
 }
 
+// --- request bodies ------------------------------------------------------------
+//
+// Chrome hands a request body over in requestWillBeSent twice: as postData, a
+// string in which a body that is not valid UTF-8 has one character per byte,
+// and as postDataEntries, the exact bytes in base64. A body it did not hand
+// over there (too large, or partly a file) is read with getRequestPostData,
+// whose base64Encoded says whether the answer is base64. A binary body is
+// stored as base64 and marked postData._encoding: 'base64', the way a binary
+// response body is marked content.encoding. Before, it was stored unmarked,
+// as base64 or one character per byte, and could not be told from text.
+
+const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** The number of bytes base64 `text` holds. */
+function base64Bytes(text) {
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((text.length * 3) / 4) - padding);
+}
+
+/**
+ * A request body handed over in requestWillBeSent, as { text, base64 }, or
+ * null when Chrome did not hand it over there. Without postDataEntries, as
+ * from a Chrome that does not send them, the text is kept as it came.
+ */
+function inlinePostData(request) {
+  const text = request?.postData;
+  if (text == null) return null;
+  // Every byte under 0x80: ASCII, which is UTF-8 whatever else it is.
+  if (!/[^\x00-\x7f]/.test(text)) return { text, base64: false };
+  const parts = request.postDataEntries;
+  if (!Array.isArray(parts) || !parts.length || !parts.every((p) => typeof p?.bytes === 'string')) return { text, base64: false };
+  try {
+    const chunks = parts.map((p) => base64ToBytes(p.bytes));
+    const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    try {
+      utf8Strict.decode(bytes);
+      return { text, base64: false };
+    } catch {
+      return { text: parts.length === 1 ? parts[0].bytes : bytesToBase64(bytes), base64: true };
+    }
+  } catch {
+    return { text, base64: false }; // entries that are not base64: keep what came
+  }
+}
+
 function postDataObject(rec) {
   if (rec.postData == null) return undefined;
   const contentType =
     (rec.requestHeaders.find((h) => h.name.toLowerCase() === 'content-type') || {}).value || '';
   const post = { mimeType: contentType, text: rec.postData };
-  if (/x-www-form-urlencoded/i.test(contentType)) {
+  if (rec.postBase64) {
+    post._encoding = 'base64';
+  } else if (/x-www-form-urlencoded/i.test(contentType)) {
     post.params = rec.postData
       .split('&')
       .filter(Boolean)
@@ -325,7 +390,8 @@ function operationInQuery(url) {
 
 /** An entry's _operation, from its request body (HAR postData) or its URL. */
 function operationOf(url, post) {
-  return (post?.text ? operationInBody(post.text, post.mimeType || '') : undefined) ?? operationInQuery(url);
+  const text = post?.text && !post._encoding ? post.text : null;
+  return (text ? operationInBody(text, post.mimeType || '') : undefined) ?? operationInQuery(url);
 }
 
 // --- method overrides --------------------------------------------------------
@@ -342,7 +408,17 @@ function formField(post, name) {
   if (post.params) return post.params.find((p) => p.name === name)?.value;
   const boundary = /^\s*multipart\/form-data\s*;.*?\bboundary=(?:"([^"]+)"|([^\s;]+))/i.exec(post.mimeType || '');
   if (!boundary) return undefined;
-  for (const part of post.text.split(`--${boundary[1] ?? boundary[2]}`)) {
+  let text = post.text;
+  if (post._encoding === 'base64') {
+    // A form with a binary file. The fields' names and values are read from
+    // its bytes, one character per byte, which leaves ASCII as it is.
+    try {
+      text = atob(text);
+    } catch {
+      return undefined;
+    }
+  }
+  for (const part of text.split(`--${boundary[1] ?? boundary[2]}`)) {
     const headEnd = part.indexOf('\r\n\r\n');
     if (headEnd === -1) continue;
     const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(part.slice(0, headEnd))?.[1];
@@ -695,6 +771,7 @@ export class Capture {
       req.hops.push({ skipped: true, ended: false });
     } else {
       const made = this.sessionTarget(source);
+      const inline = inlinePostData(params.request);
       req.hops.push({
         key,
         requestId: params.requestId,
@@ -707,7 +784,8 @@ export class Capture {
         url,
         method: params.request?.method || 'GET',
         requestHeaders: headerArray(params.request?.headers, this.config.redactSecrets),
-        postData: params.request?.postData ?? null,
+        postData: inline?.text ?? null,
+        postBase64: inline?.base64 ?? false,
         hasPostData: Boolean(params.request?.hasPostData),
         wallTime: params.wallTime,
         startTs: params.timestamp,
@@ -1044,7 +1122,10 @@ export class Capture {
       const result = await this.send(record.target, 'Network.getRequestPostData', {
         requestId: record.requestId,
       });
-      if (result?.postData != null) record.postData = result.postData;
+      if (result?.postData != null) {
+        record.postData = result.postData;
+        record.postBase64 = result.base64Encoded === true;
+      }
     } catch {
       /* the request is gone; emit the entry without post data */
     }
@@ -1095,7 +1176,7 @@ export class Capture {
         queryString: queryString(record.url),
         cookies: parseRequestCookies(requestHeaders),
         headersSize: headersSize(requestHeaders),
-        bodySize: record.postData ? record.postData.length : 0,
+        bodySize: record.postData ? (record.postBase64 ? base64Bytes(record.postData) : record.postData.length) : 0,
         postData,
       },
       response: {
@@ -1208,6 +1289,7 @@ export function fitEntry(entry, maxBytes) {
   if (post?.text || post?.params?.length) {
     post.text = '';
     delete post.params;
+    delete post._encoding;
     post._bodySkipped = 'too-large';
     if (byteSize(out) <= maxBytes) return out;
   }

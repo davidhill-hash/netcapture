@@ -641,6 +641,112 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   });
 }
 
+// --- binary request bodies --------------------------------------------------
+{
+  // Chrome hands a request body over in requestWillBeSent twice: as postData,
+  // a string in which a body that is not UTF-8 has one character per byte,
+  // and as postDataEntries, the bytes in base64. A body it did not hand over
+  // there is read with getRequestPostData, which says whether its answer is
+  // base64 (base64Encoded; older Chrome versions do not say).
+  const binary = Buffer.from([0, 1, 2, 255, 254, 128, 10, 13]);
+  const utf8Text = 'héllo ✓ {"a":1}';
+  const later = {
+    'later, base64': { postData: binary.toString('base64'), base64Encoded: true },
+    'later, text': { postData: utf8Text, base64Encoded: false },
+    'later, older Chrome': { postData: 'plain text' },
+  };
+  const multipartBytes = Buffer.concat([
+    Buffer.from('--XyZ\r\nContent-Disposition: form-data; name="_method"\r\n\r\nPATCH\r\n--XyZ\r\nContent-Disposition: form-data; name="cover"; filename="c.bin"\r\n\r\n'),
+    binary,
+    Buffer.from('\r\n--XyZ--\r\n'),
+  ]);
+  later['later, multipart with a file'] = { postData: multipartBytes.toString('base64'), base64Encoded: true };
+  const graphqlBytes = Buffer.from(JSON.stringify({ query: 'query Hidden { a }' }));
+  later['later, base64 JSON'] = { postData: graphqlBytes.toString('base64'), base64Encoded: true };
+  const inline = {
+    'inline binary': { postData: binary.toString('latin1'), postDataEntries: [{ bytes: binary.toString('base64') }] },
+    'inline binary, two parts': {
+      postData: binary.toString('latin1'),
+      postDataEntries: [{ bytes: binary.subarray(0, 4).toString('base64') }, { bytes: binary.subarray(4).toString('base64') }],
+    },
+    'inline UTF-8': { postData: utf8Text, postDataEntries: [{ bytes: Buffer.from(utf8Text).toString('base64') }] },
+    'inline ASCII': { postData: 'a=1&b=2', postDataEntries: [{ bytes: Buffer.from('a=1&b=2').toString('base64') }] },
+    'inline, older Chrome': { postData: binary.toString('latin1') },
+  };
+  const types = { 'later, multipart with a file': 'multipart/form-data; boundary=XyZ', 'later, base64 JSON': 'application/json' };
+
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method, params) => {
+      if (method === 'Network.getRequestPostData') return later[params.requestId];
+      return { body: 'ok', base64Encoded: false };
+    },
+  });
+  for (const [id, request] of Object.entries({ ...inline, ...later })) {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_400,
+      timestamp: 14_000,
+      type: 'Fetch',
+      request: {
+        url: 'https://app.example.test/api/upload',
+        method: 'POST',
+        headers: { 'Content-Type': types[id] ?? 'application/octet-stream' },
+        hasPostData: true,
+        ...(id in inline ? request : {}),
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'text/plain', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 14_000.1 });
+  }
+  const entry = (id) => entries.find((e) => e._requestId === id);
+  const post = (id) => entry(id).request.postData;
+
+  check('a binary body handed over inline is stored as base64, marked _encoding', () => {
+    assert.deepEqual(post('inline binary'), { mimeType: 'application/octet-stream', text: binary.toString('base64'), _encoding: 'base64' });
+    assert.equal(post('inline binary, two parts').text, binary.toString('base64'));
+    assert.equal(post('inline binary, two parts')._encoding, 'base64');
+  });
+  check('with its size in bytes', () => assert.equal(entry('inline binary').request.bodySize, 8));
+  check('a UTF-8 or ASCII body handed over inline stays text', () => {
+    assert.equal(post('inline UTF-8').text, utf8Text);
+    assert.equal(post('inline UTF-8')._encoding, undefined);
+    assert.equal(post('inline ASCII').text, 'a=1&b=2');
+    assert.equal(post('inline ASCII')._encoding, undefined);
+  });
+  check('a body read later is marked when Chrome says it is base64', () => {
+    assert.equal(post('later, base64').text, binary.toString('base64'));
+    assert.equal(post('later, base64')._encoding, 'base64');
+    assert.equal(entry('later, base64').request.bodySize, 8);
+    assert.equal(post('later, text').text, utf8Text);
+    assert.equal(post('later, text')._encoding, undefined);
+  });
+  check('without a word from Chrome, a body is kept as it came, as before', () => {
+    assert.equal(post('inline, older Chrome').text, binary.toString('latin1'));
+    assert.equal(post('inline, older Chrome')._encoding, undefined);
+    assert.equal(post('later, older Chrome').text, 'plain text');
+    assert.equal(post('later, older Chrome')._encoding, undefined);
+  });
+  check("a multipart form with a binary file is base64, and its _method still counts", () => {
+    assert.equal(post('later, multipart with a file')._encoding, 'base64');
+    assert.equal(entry('later, multipart with a file')._methodOverride, 'PATCH');
+  });
+  check('a base64 body is not read for an operation', () => assert.equal(entry('later, base64 JSON')._operation, undefined));
+  check('cutting an entry down drops the marking with the body', () => {
+    const cut = fitEntry(entry('inline binary'), 200);
+    assert.equal(cut.request.postData.text, '');
+    assert.equal(cut.request.postData._encoding, undefined);
+    assert.equal(cut.request.postData._bodySkipped, 'too-large');
+  });
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();
