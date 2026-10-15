@@ -20,6 +20,7 @@ const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|about|view-source)
 
 let live = null; // { config, capture, uploader, attached:Set, inflight:Set, ... }
 let stopped = null; // upload context for a stopped capture's leftovers, see stoppedContext()
+let lifecycle = Promise.resolve(); // start() and stop() in turn, see serially()
 let flushChain = Promise.resolve();
 let flushQueued = false;
 let keepalivePort = null;
@@ -283,6 +284,21 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // ---------------------------------------------------------------------------
 // Capture lifecycle
 // ---------------------------------------------------------------------------
+
+/**
+ * Run start() and stop() one at a time, in the order they were asked for.
+ *
+ * Both take many awaits. A worker restarted mid-capture resumes it first,
+ * and `live` is set only some way into start(): a Stop handled before that
+ * found no capture, was answered with the stored state (still recording) and
+ * dropped, and one handled after it ran alongside the resume, which went on
+ * attaching tabs and set the flush alarm again after Stop had cleared it.
+ */
+function serially(fn) {
+  const run = lifecycle.then(fn);
+  lifecycle = run.catch(() => {});
+  return run;
+}
 
 function newCaptureId(label) {
   const now = new Date();
@@ -774,7 +790,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return { ...state, pending: (await store.counts()).entries };
       }
       case 'start':
-        return start({ label: msg.label, project: msg.project });
+        return serially(() => start({ label: msg.label, project: msg.project }));
       case 'setProject': {
         // Refused while recording because start() pins the project.
         if (live) return { error: 'stop the current capture before switching project' };
@@ -792,8 +808,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return { project: config.project, projects: known.length ? known : [config.project] };
       }
       case 'stop':
-        return stop();
+        return serially(stop);
       case 'flush':
+        // After a resume or a Stop under way, so it flushes what they leave.
+        await lifecycle;
         await flush({ final: true });
         return readState();
       case 'download':
@@ -808,8 +826,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // If the worker was evicted during a capture, resume it: the stored entries are
-// intact and the tabs are re-attached.
-(async () => {
+// intact and the tabs are re-attached. Queued before any message can be
+// handled, so a Start or Stop that woke this worker waits for it.
+serially(async () => {
   const state = await readState();
   if (state.recording && !live) await start({ label: state.label, resume: state });
-})().catch((err) => console.warn('[har] resume failed', String(err)));
+}).catch((err) => console.warn('[har] resume failed', String(err)));

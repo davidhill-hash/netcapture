@@ -34,6 +34,7 @@ const failEnable = new Set(); // held tabs whose next Network.enable fails
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
+const scheduled = new Set(); // names of the alarms set
 const reply = (done, result, error) => {
   chrome.runtime.lastError = error ? { message: error } : undefined;
   try {
@@ -59,7 +60,11 @@ globalThis.chrome = {
   },
   action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
   offscreen: { hasDocument: async () => false, createDocument: async () => {}, closeDocument: async () => {} },
-  alarms: { create: async () => {}, clear: async () => true, onAlarm: event('alarm') },
+  alarms: {
+    create: async (name) => void scheduled.add(name),
+    clear: async (name) => scheduled.delete(name),
+    onAlarm: event('alarm'),
+  },
   tabs: {
     query: async (filter) => structuredClone(filter.active ? tabs.filter((t) => t.active) : tabs),
     get: async (id) => {
@@ -572,6 +577,41 @@ const entry = (path) => ({
   check('it takes over the tabs the old worker attached without reporting them', () =>
     assert.deepEqual(stopped.attachErrors, []));
   check('and Stop detaches them', () => assert.equal(held.size, 0));
+}
+
+// --- Stop reaching a worker that is still resuming the capture -------------
+{
+  await send({ type: 'start', label: 'interrupted', project: 'acme-shop' });
+  // The worker is stopped mid-capture. Chrome keeps its debugger sessions,
+  // and the offscreen document starts a new worker, which resumes the
+  // capture. Stop reaches it at once, before the resume has got anywhere.
+  await import('../background.js?stop-at-once');
+  const stopped = await send({ type: 'stop' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  check('Stop reaching a worker that is resuming the capture is honoured', () => {
+    assert.equal(stopped.recording, false);
+    assert.equal(storage.recorderState.recording, false);
+  });
+  check('and leaves no tab attached and no flush alarm', () => {
+    assert.equal(held.size, 0);
+    assert.equal(scheduled.has('har-flush'), false);
+  });
+}
+
+{
+  await send({ type: 'start', label: 'interrupted-later', project: 'acme-shop' });
+  // As above, but Stop arrives while the resume is taking over the tabs.
+  const calls = attached.length;
+  await import('../background.js?stop-while-attaching');
+  await until(() => attached.length > calls, 'the resume attaching the first tab');
+  const stopped = await send({ type: 'stop' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  check('Stop arriving while the resume attaches the tabs is honoured', () => assert.equal(stopped.recording, false));
+  check('and the resume does not set the flush alarm again after Stop cleared it', () =>
+    assert.equal(scheduled.has('har-flush'), false));
+  check('and no tab stays attached', () => assert.equal(held.size, 0));
 }
 
 console.log('background');

@@ -43,6 +43,10 @@ project uses [Semantic Versioning](https://semver.org/).
   recorded tab, instead of picking up Settings changed since.
 - Response bodies still being read when Stop is clicked are kept. Stop waits
   up to five seconds for them before it detaches.
+- A Stop that reaches the service worker while it is resuming a capture after
+  a restart is no longer dropped, which left the capture recording. Nor does
+  it run alongside the resume, which went on attaching tabs and set the upload
+  alarm again after Stop had cleared it. Start and Stop now run one at a time.
 - A tab that loads or opens while a capture is stopping is no longer attached,
   which left the debugging banner up after Stop.
 - A navigation's document is filed under the page it loads. It had no page
