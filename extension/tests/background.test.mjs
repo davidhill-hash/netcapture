@@ -152,6 +152,8 @@ const server = {
   unanswered: new Set(),
   /** Requests received, answered or not. */
   requests: 0,
+  /** The speed in bytes per second at which a request's body reaches it, or 0 for at once. */
+  uplink: 0,
 };
 /**
  * Hold a request until answer(), or `ms` have passed. One its client gives up
@@ -178,6 +180,7 @@ globalThis.fetch = async (_url, init = {}) => {
   server.requests += 1;
   if (typeof server.stalls === 'function' ? server.stalls(init) : server.stalls) await stall(init);
   if (server.delay) await stall(init, server.delay);
+  if (server.uplink && init.body) await stall(init, (init.body.byteLength / server.uplink) * 1000);
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
     return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
@@ -1047,12 +1050,12 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   check('Start goes ahead when the server answers neither its handshake nor its start', () => {
     assert.ok(started.settled, 'Start had not returned');
     assert.equal(started.value.recording, true);
-    assert.match(started.value.lastError || '', /^start: no answer from the server within 1 s$/);
+    assert.equal(started.value.lastError, 'start: no answer within 1 s: the server is not answering, or the connection is slow');
   });
   check('the project list does not wait for it either', () => assert.ok(listed.settled, 'no project list'));
   check('an upload the server does not answer is given up, deleting nothing', () => {
     assert.ok(pushed.settled, 'Push now had not returned');
-    assert.match(pushed.value.lastError || '', /^no answer from the server within \d+ s$/);
+    assert.match(pushed.value.lastError || '', /^no answer within \d+ s: the server is not answering, or the connection is slow$/);
     assert.equal(pushed.value.pending, 3);
     assert.equal(queued, 3);
   });
@@ -1077,9 +1080,43 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
 
   check('a request is given up after its time', () =>
-    assert.equal(small?.message, 'no answer from the server within 1 s'));
+    assert.equal(small?.message, 'no answer within 1 s: the server is not answering, or the connection is slow'));
   check('which for a chunk includes the time its body takes on a slow link', () =>
     assert.deepEqual(chunk, { ok: true }));
+}
+
+{
+  // A link slower than the speed reckoned with: a chunk of about 30 kB,
+  // compressed, is given 355 ms and takes 500 ms to send. A server of its
+  // own, since what is learnt about a link is kept for each server.
+  Object.assign(upload.TIMEOUTS ?? {}, { post: 50, bytesPerSecond: 100_000 });
+  storage.serverBase = 'https://slow-link.example.test';
+  const capture = await send({ type: 'start', label: 'slow-link', project: 'acme-shop' });
+  await store.appendEntry({
+    ...entry('photo'),
+    response: {
+      status: 200,
+      headers: [],
+      content: { size: 30_000, mimeType: 'image/jpeg', text: randomBytes(30_000).toString('base64'), encoding: 'base64' },
+    },
+  });
+  server.uplink = 60_000;
+  const first = await send({ type: 'flush' });
+  const second = await send({ type: 'flush' });
+  server.uplink = 0;
+  await send({ type: 'stop' });
+  storage.serverBase = 'https://netcapture.example.test';
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+
+  check('a chunk a slow link cannot send in the time it is given is not lost', () => {
+    assert.match(first.lastError || '', /^no answer within 1 s: /);
+    assert.equal(first.pending, 1);
+  });
+  check('and is given longer, and uploaded, on the next attempt', () => {
+    assert.equal(second.lastError, null);
+    assert.equal(second.pending, 0);
+    assert.deepEqual(chunks(capture.captureId).flatMap((c) => c.entries).map((e) => e.request.url), ['https://example.com/photo']);
+  });
 }
 
 {

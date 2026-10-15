@@ -143,8 +143,11 @@ Entries follow HAR 1.2 with additional fields, including:
 - **Timeouts.** A request the server does not answer is given up and
   retried later, like one that fails: the handshake after 10 seconds, an
   upload after 30 seconds plus the time its body takes to send at 256 kbit/s.
-  Stop detaches the tabs without waiting for the server, even while Start is
-  still waiting for it.
+  A request still being sent cannot be told from one the server does not
+  answer, so each chunk given up on halves the speed reckoned with for that
+  server, down to 32 kbit/s: on a slower connection a large chunk is uploaded
+  on a later attempt. Stop detaches the tabs without waiting for the server,
+  even while Start is still waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
   stopped anyway, it resumes the capture when it restarts, with the settings it

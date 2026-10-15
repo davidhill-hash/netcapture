@@ -104,7 +104,9 @@ project uses [Semantic Versioning](https://semver.org/).
   extension for good. Every request it makes is given up after a while and
   retried later, nothing deleted: the handshake and the project list after
   10 seconds, an upload after 30 seconds plus the time its body takes to send
-  at 256 kbit/s. An unanswered upload held up every upload after it, and
+  at 256 kbit/s. That speed is halved for each chunk given up on, down to
+  32 kbit/s, so that a large chunk on a slower connection is uploaded on a
+  later attempt. An unanswered upload held up every upload after it, and
   Push now.
 - Uploads the 30-second timer starts while one is still under way are no
   longer queued behind it. While the server was slow or did not answer, they

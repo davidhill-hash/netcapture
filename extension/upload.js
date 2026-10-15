@@ -32,9 +32,21 @@ export const TIMEOUTS = {
   get: 10_000,
   /** A POST (start, chunk or finish), besides the time its body takes to send. */
   post: 30_000,
-  /** The upload speed a body's time is reckoned at: 256 kbit/s, a slow link. */
+  /** The upload speed a body's time is reckoned at: 256 kbit/s, a slow link. See Uploader.post(). */
   bytesPerSecond: 32_000,
+  /** The slowest it is reckoned at after chunks were given up on: 32 kbit/s. */
+  minBytesPerSecond: 4_000,
 };
+
+/**
+ * How many times slower than TIMEOUTS.bytesPerSecond each server's link is
+ * reckoned to be, from the chunks given up on. See Uploader.post().
+ *
+ * Kept for the worker's life rather than by an Uploader, because it is the
+ * link's speed and not a capture's: a stopped capture's leftovers are sent
+ * by a new Uploader each time.
+ */
+const slowLinks = new Map();
 
 /**
  * fetch(), given up after `ms`. The limit covers reading the response body
@@ -45,8 +57,12 @@ async function fetchWithin(ms, url, init = {}) {
   try {
     return await fetch(url, { ...init, signal });
   } catch (err) {
-    if (signal.aborted) throw new Error(`no answer from the server within ${Math.max(1, Math.round(ms / 1000))} s`);
-    throw err;
+    if (!signal.aborted) throw err;
+    const timeout = new Error(
+      `no answer within ${Math.max(1, Math.round(ms / 1000))} s: the server is not answering, or the connection is slow`,
+    );
+    timeout.timedOut = true;
+    throw timeout;
   }
 }
 
@@ -108,18 +124,34 @@ export class Uploader {
   async post(payload) {
     if (!this.enabled) throw new Error('uploads are off');
     const body = await gzip(JSON.stringify(payload));
-    // A chunk can be megabytes even compressed, so its time grows with its size.
-    const ms = TIMEOUTS.post + Math.ceil((body.byteLength / TIMEOUTS.bytesPerSecond) * 1000);
-    const res = await fetchWithin(ms, this.ingestUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/octet-stream',
-        'x-netcapture-encoding': 'gzip',
-        'x-netcapture-secret': this.secret,
-        'x-netcapture-protocol': String(PROTOCOL_VERSION),
-      },
-      body,
-    });
+    // A chunk can be megabytes even compressed, so its time grows with its
+    // size, reckoned at a slow link's speed. fetch() cannot tell a body still
+    // being sent from a server that does not answer, so a link slower than
+    // that ran out of time on every attempt to send a large chunk, and the
+    // chunk, with everything queued behind it, was never uploaded. Each chunk
+    // given up on halves the speed reckoned with for this server, down to
+    // TIMEOUTS.minBytesPerSecond, so a later attempt has the time it needs.
+    const slower = slowLinks.get(this.base) ?? 1;
+    const bytesPerSecond = Math.max(TIMEOUTS.minBytesPerSecond, TIMEOUTS.bytesPerSecond / slower);
+    const ms = TIMEOUTS.post + Math.ceil((body.byteLength / bytesPerSecond) * 1000);
+    let res;
+    try {
+      res = await fetchWithin(ms, this.ingestUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-netcapture-encoding': 'gzip',
+          'x-netcapture-secret': this.secret,
+          'x-netcapture-protocol': String(PROTOCOL_VERSION),
+        },
+        body,
+      });
+    } catch (err) {
+      if (err.timedOut && payload.op === 'chunk' && bytesPerSecond > TIMEOUTS.minBytesPerSecond) {
+        slowLinks.set(this.base, slower * 2);
+      }
+      throw err;
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       // 413 means the batch is too large. Adopt the limit the server reports so
