@@ -125,6 +125,7 @@ All configuration is through environment variables.
 | `BLOB_READ_WRITE_TOKEN` | One of these two | none | Vercel Blob credentials. Set automatically when a Blob store is connected to the Vercel project. |
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
+| `NETCAPTURE_FEATURES` | No | every feature the server implements: `policy` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings its extension sends. A name the server does not implement is ignored, with a warning in its log. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -223,8 +224,8 @@ NETCAPTURE_SECRET="$(openssl rand -hex 24)" \
 ```
 
 Its defaults differ from the main application: it listens on port `8787` and
-accepts chunks of up to 64 MB (`NETCAPTURE_MAX_CHUNK_BYTES`). `PORT` and
-`NETCAPTURE_DIR` are also honoured.
+accepts chunks of up to 64 MB (`NETCAPTURE_MAX_CHUNK_BYTES`). `PORT`,
+`NETCAPTURE_DIR` and `NETCAPTURE_FEATURES` are also honoured.
 
 It is intended for local use and as a readable companion to the
 [protocol reference](protocol.md). For a deployment, use the main application.

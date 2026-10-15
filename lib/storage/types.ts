@@ -17,6 +17,11 @@ export interface CaptureMeta {
   scope?: string;
   bodies?: string;
   redacted?: boolean;
+  /**
+   * The recording settings the client pinned at Start (the `policy` feature),
+   * stored as sent. Opaque to the server.
+   */
+  policy?: Record<string, unknown>;
   entries?: number;
   chunks?: number;
   status: 'recording' | 'finished';

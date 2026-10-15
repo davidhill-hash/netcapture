@@ -41,6 +41,7 @@ removes everything it creates.
 | 9 | Names made only of dots, refused on every route | `v1 clarifications` |
 | 10 | Web UI (optional) | `web ui` |
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` |
+| 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` |
 
 The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see
@@ -59,6 +60,14 @@ closed schema, and do not refuse a `start` or `chunk` for a member the
 protocol reference does not list: clients send fields added to version 1 after
 your server was written, and must be able to upload to it. Store a chunk's
 `entries` and `pages`, not the whole request body.
+
+**List a feature only once all of it works.** A client that finds a feature
+in `features` relies on all of it. A server without it is still a conforming
+server.
+
+**Drop a policy you cannot keep; never refuse the start.** A `policy` that is
+not an object, or is over 4,096 bytes of compact JSON, is left out of the
+metadata, and the `start` succeeds.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -158,7 +167,8 @@ CREATE TABLE chunks (
 
 Store `entries` as text rather than as parsed JSON so that the HAR download can
 concatenate it without re-serialising. Derive the project list from `captures`;
-do not maintain a separate projects table.
+do not maintain a separate projects table. A `start`'s `policy` is part of
+`meta`.
 
 ## Web UI
 

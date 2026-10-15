@@ -12,6 +12,7 @@ requirement in this document. Where the two differ, the suite is authoritative.
 - [Authentication](#authentication)
 - [Errors](#errors)
 - [Versioning](#versioning)
+- [Features](#features)
 - [`GET /api/ingest`: capabilities](#get-apiingest-capabilities)
 - [`POST /api/ingest`: upload](#post-apiingest-upload)
 - [`GET /api/captures`: list captures](#get-apicaptures-list-captures)
@@ -182,6 +183,49 @@ implicit, after servers were found not to meet it. It does not change the
 version either: it concerns only requests that no conforming client sends. The
 conformance suite checks clarifications under the heading `v1 clarifications`.
 
+## Features
+
+A **feature** is an optional bundle of behaviour that this document defines.
+A server implements a feature whole or not at all, and lists the features it
+offers in the capabilities' `features`. A client uses a feature only when the
+server lists it.
+
+- `features` is a list of strings. When it is absent, as from servers of 1.0,
+  the server offers no features.
+- Names without a dot are reserved for this document. Another implementation
+  names a feature of its own `vendor.name`, such as `acme.audit`.
+- Features are independent: none requires another.
+- A server that implements a feature but does not list it, for example
+  because its operator turned it off, behaves as a server without it.
+- The conformance suite checks each feature in a section of its own, run only
+  when the server lists the feature.
+
+| Feature | What it adds |
+|---|---|
+| `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
+
+### `policy`
+
+The recording settings a client pinned when it started the capture, kept with
+the capture so that a reader can tell what was recorded, and what was not.
+
+- A `start` may carry `policy`, a JSON object. The server stores it in the
+  capture's metadata as `policy`, as it was sent. It is therefore returned
+  wherever the metadata is: in the `start` and `finish` replies, in list rows,
+  as part of `capture` in `view=index`, and in the HAR download's
+  `log._capture`.
+- `finish` keeps it. A later `start` replaces the metadata, and the policy
+  with it: one without a `policy` leaves the capture without one.
+- A `policy` that is not an object (an array, a string, a number, `true`,
+  `null`), or whose compact JSON, with no whitespace between tokens, is longer
+  than 4,096 bytes in UTF-8, is dropped: the `start` succeeds, and the
+  metadata has no `policy`. A server never refuses a `start` because of its
+  policy.
+- The policy is opaque to the server, which neither reads nor checks its
+  members. The client that sends it defines them.
+- Clients send `policy` only to a server that lists the feature. A server
+  without it ignores the field, as it does any field it does not recognise.
+
 ## `GET /api/ingest`: capabilities
 
 Unauthenticated. Returns no information about stored data. Clients call it
@@ -196,6 +240,7 @@ secret from an address that is not a netcapture server.
   "maxChunkBytes": 20000000,
   "encodings": ["gzip", "identity"],
   "views": ["index", "entry", "search", "projects", "chunks", "chunk"],
+  "features": ["policy"],
   "ui": "/captures"
 }
 ```
@@ -207,6 +252,7 @@ secret from an address that is not a netcapture server.
 | `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
 | `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
 | `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional. A client checks this list before it uses an optional view. |
+| `features` | Optional. The [features](#features) the server offers. Absent means none. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
 
 `maxChunkBytes` must not exceed what the hosting platform or reverse proxy in
@@ -248,8 +294,10 @@ A body that is not valid JSON, or an unknown `op`, is `400`.
 }
 ```
 
-Only `captureId` is required. The server stores the fields as the capture's
-metadata, with `captureId` stored as `id` and `status` set to `"recording"`.
+Only `captureId` is required. The server stores the fields listed here as the
+capture's metadata, with `captureId` stored as `id` and `status` set to
+`"recording"`, and ignores any other. A server with the
+[`policy`](#policy) feature also stores `policy`.
 
 ```
 200 { "ok": true, "capture": { ...metadata... } }

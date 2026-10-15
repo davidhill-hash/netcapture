@@ -76,7 +76,9 @@ storage interface:
 | `/api/reveal` | `app/api/reveal/route.ts` (not part of the protocol) |
 | `/netcapture-extension.zip` | `app/netcapture-extension.zip/route.ts` |
 
-Shared constants are in `lib/protocol.ts`, authentication in `lib/auth.ts`.
+Shared constants are in `lib/protocol.ts`, authentication in `lib/auth.ts`, and
+the optional protocol features the server implements and advertises
+(`NETCAPTURE_FEATURES`) in `lib/features.ts`.
 
 **Reading.** The index, entry and search views read a capture's chunks in
 order with a bounded number of concurrent reads (`readInOrder` in
@@ -123,7 +125,7 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, batch sizing, DevTools command time limits, upload queue and upload path), the storage backends' path and key checks and chunk listing (`lib/tests`); a concurrent-write test, an oversized-chunk test, a dot-only-name test, a test that a capture of more than 12,000 entries streams through the index and search, and a test of the chunk views, each of which starts the reference server on a free local port (`reference-server/tests`); and tests of the conformance suite itself: that its "v1 clarifications" leave a server affected by dot-only names as it was, and which of its sections run, and fail, against which servers (`cli/tests`) |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, batch sizing, DevTools command time limits, upload queue and upload path), the storage backends' path and key checks and chunk listing, and the feature switch and policy limit (`lib/tests`); a concurrent-write test, an oversized-chunk test, a dot-only-name test, a test that a capture of more than 12,000 entries streams through the index and search, and tests of the chunk views and the policy feature, each of which starts the reference server on a free local port (`reference-server/tests`); and tests of the conformance suite itself: that its "v1 clarifications" leave a server affected by dot-only names as it was, and which of its sections run, and fail, against which servers (`cli/tests`) |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 | `npm run test:browser` | The extension in headless Chrome (`test/e2e/`), recording a local fixture site (`test/site/`) to the reference server: capture, upload and Stop, WebSockets, worker restarts, uploads that fail or are refused as too large, an upgrade from release 1.0.0, how tabs are attached, the server and its secret kept out of a capture. Also release 1.0.0's extension against this checkout's servers, and this checkout's extension against release 1.0.0's reference server |
@@ -131,7 +133,8 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 CI runs all of them, and runs the conformance suite against the reference
 server, the application with filesystem storage, and the Docker image. It also
-runs the concurrent-write, oversized-chunk, dot-only-name, streaming and chunk
-view tests from `npm test` against the application with filesystem storage. The browser tests
+runs the concurrent-write, oversized-chunk, dot-only-name, streaming, chunk
+view and policy tests from `npm test` against the application with filesystem
+storage. The browser tests
 run with Chrome for Testing, and their logs are kept when they fail.
 `test/e2e/README.md` describes the browser-test harness.

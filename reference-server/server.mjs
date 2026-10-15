@@ -12,6 +12,9 @@
 //   PORT                        listen port, default 8787 (--port takes
 //                               precedence)
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
+//   NETCAPTURE_FEATURES         the optional features to advertise, comma
+//                               separated, or "none"; default every feature
+//                               this server implements (policy)
 //
 // A capture holds live session cookies, so it is a credential; running this
 // server keeps captures on the machine that recorded them. The implementation
@@ -27,6 +30,43 @@ import { pipeline } from 'node:stream/promises';
 
 const PROTOCOL_VERSION = 1;
 const MAX_CHUNK_BYTES = Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) || 64_000_000;
+/** The largest start `policy` stored, in bytes of its compact JSON in UTF-8. */
+const MAX_POLICY_BYTES = 4096;
+
+// --- optional features (docs/protocol.md, Features) ---------------------------
+//
+// A feature is a bundle of behaviour a client uses only when the handshake
+// lists it. NETCAPTURE_FEATURES chooses which of those this server implements
+// it lists: unset or blank, all of them; "none", none; otherwise the names
+// given. A feature not listed is not used either: a start's policy is then
+// ignored, as a server without the feature ignores it.
+
+const IMPLEMENTED_FEATURES = ['policy'];
+
+function resolveFeatures(raw) {
+  const names = String(raw ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (!names.length) return { features: [...IMPLEMENTED_FEATURES], ignored: [] };
+  if (names.length === 1 && names[0].toLowerCase() === 'none') return { features: [], ignored: [] };
+  return {
+    features: IMPLEMENTED_FEATURES.filter((name) => names.includes(name)),
+    ignored: [...new Set(names.filter((name) => !IMPLEMENTED_FEATURES.includes(name)))],
+  };
+}
+
+const { features: FEATURES, ignored: IGNORED_FEATURES } = resolveFeatures(process.env.NETCAPTURE_FEATURES);
+
+/**
+ * A start's `policy` as it is stored: a plain object whose compact JSON is at
+ * most MAX_POLICY_BYTES bytes in UTF-8, or undefined for anything else, which
+ * is dropped without an error.
+ */
+function acceptPolicy(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return Buffer.byteLength(JSON.stringify(value), 'utf8') <= MAX_POLICY_BYTES ? value : undefined;
+}
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -215,6 +255,7 @@ async function ingest(req, res, url) {
       maxChunkBytes: MAX_CHUNK_BYTES,
       encodings: ['gzip', 'identity'],
       views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
+      features: FEATURES,
       ui: '/captures',
     });
   }
@@ -242,6 +283,9 @@ async function ingest(req, res, url) {
   if (!capture) return json(res, 400, { error: 'bad captureId' });
 
   if (payload.op === 'start') {
+    // The listed fields are stored, and no others: an unrecognised field is
+    // ignored. The policy is one only while the feature is advertised.
+    const policy = FEATURES.includes('policy') ? acceptPolicy(payload.policy) : undefined;
     const meta = {
       id,
       project,
@@ -251,6 +295,7 @@ async function ingest(req, res, url) {
       scope: String(payload.scope ?? ''),
       bodies: String(payload.bodies ?? ''),
       redacted: Boolean(payload.redacted),
+      ...(policy ? { policy } : {}),
       status: 'recording',
     };
     await writeJson(join(capture, 'meta.json'), meta);
@@ -736,8 +781,15 @@ const server = createServer((req, res) => {
 });
 
 await mkdir(CAPTURES, { recursive: true });
+if (IGNORED_FEATURES.length) {
+  console.warn(
+    `NETCAPTURE_FEATURES names ${IGNORED_FEATURES.join(', ')}, which this server does not implement; ` +
+      `it advertises ${FEATURES.length ? FEATURES.join(', ') : 'no features'}`,
+  );
+}
 server.listen(PORT, () => {
   console.log(`netcapture reference server on http://localhost:${PORT}`);
   console.log(`storing captures in ${ROOT}`);
+  console.log(`features: ${FEATURES.length ? FEATURES.join(', ') : 'none'}`);
   console.log(`conformance check: node cli/verify.mjs http://localhost:${PORT}`);
 });

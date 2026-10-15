@@ -191,8 +191,9 @@ try {
   // --- fields a server does not recognise --------------------------------------
   //
   // Version 1 has always required servers to ignore them; it is how the
-  // protocol grows. These servers break that rule, each in one way.
-  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'seq', 'entries', 'pages', 'endedAt', 'chunks']);
+  // protocol grows. These servers break that rule, each in one way. They know
+  // `policy`, since they advertise the feature.
+  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'policy', 'seq', 'entries', 'pages', 'endedAt', 'chunks']);
   const unknownFields = (payload) => Object.keys(payload).filter((key) => !KNOWN.has(key));
   {
     const result = await run(reference.base);
@@ -226,6 +227,64 @@ try {
       check(`${label}: fails under "unrecognised fields"`, () =>
         assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), expected));
       check(`${label}: and nowhere else`, () => assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+    }
+  }
+
+  // --- the policy feature ------------------------------------------------------
+  {
+    const result = await run(reference.base);
+    const section = sectionOf(result.lines, 'policy') ?? [];
+    check('reference server: the policy section runs, and its checks pass', () => {
+      assert.ok(section.length >= 5, JSON.stringify(section));
+      assert.ok(section.every((line) => line.startsWith('  ok')), section.join('\n'));
+    });
+  }
+  {
+    const p = await proxy(reference.base, { caps: ({ features, ...caps }) => caps });
+    try {
+      const result = await run(p.base);
+      check('no features in the handshake: the policy section is skipped, and says so', () => {
+        assert.equal(sectionOf(result.lines, 'policy'), null);
+        assert.ok(result.lines.includes('skip  policy: not advertised'), result.lines.filter((l) => /policy|skip/.test(l)).join('\n'));
+      });
+      check('no features in the handshake: every other check passes', () => assert.deepEqual(failing(result.lines), []));
+    } finally {
+      await p.close();
+    }
+  }
+  {
+    // Lists the feature, and does not store a policy.
+    const off = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'none' },
+      name: 'netcapture-verify-sections-',
+    });
+    const p = await proxy(off.base, { caps: (caps) => ({ ...caps, features: ['policy'] }) });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'policy') ?? [];
+      check('policy advertised and not implemented: the checks that a policy is stored fail', () =>
+        assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), [
+          '  FAIL start stores the policy object',
+          '  FAIL the policy is returned in list rows and index metadata',
+          '  FAIL finish keeps the policy',
+          '  FAIL the download carries the policy in log._capture',
+        ]));
+      check('policy advertised and not implemented: no check outside the section fails', () =>
+        assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+      await off.stop();
+    }
+  }
+  {
+    const p = await proxy(reference.base, { caps: (caps) => ({ ...caps, features: 'policy' }) });
+    try {
+      const result = await run(p.base);
+      check('features that is not an array of strings fails the handshake, and nothing else', () =>
+        assert.deepEqual(failing(result.lines).map((line) => line.replace(/:.*$/, '')), ['  FAIL features, when present, is an array of strings']));
     } finally {
       await p.close();
     }

@@ -19,9 +19,9 @@
 // `zzzz-verify…` and are removed before it returns, so it is safe to run
 // against production. It exits non-zero if any check fails.
 //
-// A section for an optional view runs only when the handshake advertises it,
-// and is otherwise reported as skipped: a server need not offer it, and
-// clients check the handshake before they use it.
+// A section for an optional view or feature runs only when the handshake
+// advertises it, and is otherwise reported as skipped: a server need not
+// offer it, and clients check the handshake before they use it.
 //
 // The checks under "v1 clarifications" test requirements the protocol made
 // explicit after servers were found not to meet them. They are safe to run
@@ -44,6 +44,10 @@ const OTHER_ID = 'zzzz-verify-other-delete-me';
 const DEFAULT_ID = 'zzzz-verify-default-delete-me';
 /** Never started: finishing it has to be a 404. */
 const GHOST_ID = 'zzzz-verify-never-started';
+/** Started with a policy, for the policy feature. */
+const POLICY_ID = 'zzzz-verify-policy-delete-me';
+/** Started with policies a server drops. */
+const POLICY_DROPPED_ID = 'zzzz-verify-policy-dropped-delete-me';
 /** Started and sent a chunk with fields no version of the protocol defines. */
 const FIELDS_ID = 'zzzz-verify-fields-delete-me';
 /** In those fields, so that one that reaches the index shows. */
@@ -160,6 +164,9 @@ export async function verify({ base, secret, log = console.log }) {
     return false;
   };
   const views = () => (Array.isArray(caps?.views) ? caps.views : []);
+  const features = () => (Array.isArray(caps?.features) ? caps.features : []);
+  /** Captures the optional sections started, for the cleanup to delete and check. */
+  const made = new Set();
 
   // A non-conforming server can make a section throw (for example by omitting
   // a field the next check reads). Each section is guarded so that the run
@@ -204,7 +211,15 @@ export async function verify({ base, secret, log = console.log }) {
       caps?.ui === undefined || (typeof caps.ui === 'string' && /^\/[^/]/.test(caps.ui)),
       JSON.stringify(caps?.ui),
     );
-    if (caps) log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'}`);
+    // Absent means no optional features, as on every server of 1.0.
+    ok(
+      'features, when present, is an array of strings',
+      caps?.features === undefined || (Array.isArray(caps.features) && caps.features.every((f) => typeof f === 'string')),
+      JSON.stringify(caps?.features),
+    );
+    if (caps) {
+      log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'} · features: ${features().length ? features().join(', ') : 'none'}`);
+    }
   });
 
   // --- 2. access control ----------------------------------------------------
@@ -581,6 +596,60 @@ export async function verify({ base, secret, log = console.log }) {
     ok('a capture id does not resolve in another project', crossed.status === 404, crossed.status);
   });
 
+  // --- the policy feature (optional) ---------------------------------------
+  //
+  // A start may carry `policy`, the recording settings a client pinned for
+  // the capture. A server with the feature stores it with the metadata and
+  // returns it wherever the metadata goes, and drops, without refusing the
+  // start, a policy that is not a plain object or is over 4 KB.
+  await guarded(async () => {
+    if (!runs('policy', features().includes('policy'))) return;
+    const POLICY = {
+      v: 1,
+      preset: 'network',
+      bodies: 'text',
+      maxBodyBytes: 2000000,
+      pages: ['blog.example.test'],
+      server: { maxChunkBytes: Number(caps?.maxChunkBytes) || 0, features: ['policy'] },
+      note: 'caf\u00e9 "quoted"',
+      unset: null,
+      zzzzVerifyFuture: { nested: [1, { deeper: true }] },
+    };
+    made.add(POLICY_ID);
+    const [s1, started] = await post({ op: 'start', captureId: POLICY_ID, project: PROJECT, label: 'verify', policy: POLICY });
+    ok('start stores the policy object', s1 === 200 && sameJson(started.capture?.policy, POLICY), JSON.stringify(started).slice(0, 200));
+
+    const [, listed] = await api(`/api/captures?project=${PROJECT}&limit=200`);
+    const row = listed.captures?.find((c) => c.id === POLICY_ID);
+    const [, index] = await api(`/api/captures/${POLICY_ID}?project=${PROJECT}&view=index`);
+    ok(
+      'the policy is returned in list rows and index metadata',
+      sameJson(row?.policy, POLICY) && sameJson(index?.capture?.policy, POLICY),
+      JSON.stringify({ row: row?.policy, index: index?.capture?.policy }).slice(0, 200),
+    );
+
+    const [f, finished] = await post({ op: 'finish', captureId: POLICY_ID, project: PROJECT, entries: 0, chunks: 0 });
+    const [, after] = await api(`/api/captures/${POLICY_ID}?project=${PROJECT}&view=index`);
+    ok(
+      'finish keeps the policy',
+      f === 200 && finished.capture?.status === 'finished' && sameJson(finished.capture?.policy, POLICY) && sameJson(after?.capture?.policy, POLICY),
+      JSON.stringify(finished).slice(0, 200),
+    );
+    const [, har] = await api(`/api/captures/${POLICY_ID}?project=${PROJECT}`);
+    ok('the download carries the policy in log._capture', sameJson(har?.log?._capture?.policy, POLICY), JSON.stringify(har?.log?._capture).slice(0, 200));
+
+    made.add(POLICY_DROPPED_ID);
+    // 8 KB, well clear of the limit however a server measures it.
+    const [big, bigBody] = await post({ op: 'start', captureId: POLICY_DROPPED_ID, project: PROJECT, label: 'verify', policy: { v: 1, pad: 'x'.repeat(8192) } });
+    ok('a policy over 4 KB is dropped, not rejected', big === 200 && bigBody.capture?.policy === undefined, `${big} ${JSON.stringify(bigBody).slice(0, 120)}`);
+    const kept = [];
+    for (const policy of ['full', 42, true, null, [{ v: 1 }]]) {
+      const [status, body] = await post({ op: 'start', captureId: POLICY_DROPPED_ID, project: PROJECT, label: 'verify', policy });
+      if (status !== 200 || body.capture?.policy !== undefined) kept.push(`${JSON.stringify(policy)}: ${status} ${JSON.stringify(body.capture?.policy)}`);
+    }
+    ok('a policy that is not an object is dropped, not rejected', kept.length === 0, kept.join('; '));
+  });
+
   // --- unrecognised fields --------------------------------------------------
   //
   // Version 1 has always required servers to ignore fields they do not
@@ -693,8 +762,13 @@ export async function verify({ base, secret, log = console.log }) {
       [OTHER_PROJECT, OTHER_ID, 2],
       ['default', DEFAULT_ID, 1],
       [PROJECT, FIELDS_ID, 2],
+      [PROJECT, POLICY_ID, 1],
+      [PROJECT, POLICY_DROPPED_ID, 1],
     ]) {
       const res = await del(project, id);
+      // A capture of a section that did not run is deleted all the same, in
+      // case an earlier run left it, and not checked.
+      if ([POLICY_ID, POLICY_DROPPED_ID].includes(id) && !made.has(id)) continue;
       const body = await res.json().catch(() => ({}));
       ok(`delete removes ${id}`, body.ok && body.removed >= expect, JSON.stringify(body));
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));

@@ -30,6 +30,15 @@ project uses [Semantic Versioning](https://semver.org/).
 - `postData._encoding: "base64"` marks a binary request body, as
   `content.encoding` marks a binary response body, and such an entry's
   `bodySize` counts the body's bytes.
+- Optional protocol features, listed in the handshake's `features`, and the
+  first of them, `policy`: a `start` may carry the recording settings its
+  client pinned, which a server with the feature keeps with the capture's
+  metadata and returns in list rows, the index and the HAR download. A policy
+  that is not an object, or is over 4 KB, is dropped, and the start still
+  succeeds. Both servers implement it, and `NETCAPTURE_FEATURES` chooses what
+  a server offers: by default every feature it implements, or `none`. The
+  conformance suite checks `features` in the handshake and, when a server
+  lists it, the feature under `policy`.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   their stored sizes, from one listing, and `view=chunk&seq=<n>` returns one
   chunk's entries and pages as stored. A reader can fetch only the chunks it
