@@ -1,9 +1,9 @@
 // Reads of a single capture.
 //
 //   GET /api/captures/<id>                    the whole HAR, streamed
-//   GET /api/captures/<id>?view=index         one line per request
+//   GET /api/captures/<id>?view=index         one line per request, streamed
 //   GET /api/captures/<id>?view=entry&n=42    a single entry, bodies included
-//   GET /api/captures/<id>?view=search&q=…    entries whose url, post or body match
+//   GET /api/captures/<id>?view=search&q=…    entries whose url, post or body match, streamed
 //
 // All take &project= (defaulting to "default") and the shared secret. The three
 // JSON views let a reader work through a capture without downloading the HAR:
@@ -43,6 +43,38 @@ function summarise(entry: HarEntry, i: number) {
   };
 }
 
+/**
+ * A response whose body is produced by `parts` as the client reads it. The
+ * next part is asked for only once the last has been taken, so a large
+ * capture is never held in memory, whether the client reads fast or slowly,
+ * and the first byte goes out before the last chunk has been read. Vercel
+ * also refuses a buffered response over 4.5 MB, which an index reaches at
+ * about 10,000 rows.
+ *
+ * Once the status has been sent, a failure can no longer become a 502. The
+ * body is ended with an error instead, so that the client sees a broken
+ * response, never one that only looks complete.
+ */
+function streamed(parts: AsyncGenerator<string>, headers: Record<string, string> = {}): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { value, done } = await parts.next();
+        if (done) controller.close();
+        else controller.enqueue(encoder.encode(value));
+      } catch (err) {
+        console.error('[captures] read failed while streaming', err);
+        controller.error(err);
+      }
+    },
+    async cancel() {
+      await parts.return(undefined);
+    },
+  });
+  return new Response(body, { headers: { ...RESPONSE_HEADERS, 'Content-Type': 'application/json', ...headers } });
+}
+
 function haystack(entry: HarEntry, where: string): string {
   const url = entry.request?.url ?? '';
   if (where === 'url') return url;
@@ -73,13 +105,24 @@ export async function GET(
     const meta = await store.readMeta(project, id);
     if (!meta) return Response.json({ error: 'no such capture' }, { status: 404, headers: RESPONSE_HEADERS });
 
+    // The index and search are streamed (see streamed()). Their totals are
+    // known only once every chunk has been read, so they follow the rows: an
+    // object's members have no order in JSON, and clients must not depend on
+    // one.
     if (view === 'index') {
-      const rows: ReturnType<typeof summarise>[] = [];
-      let i = 0;
-      for await (const chunk of readInOrder(await store.chunkKeys(project, id), (k) => store.readChunk(k))) {
-        for (const entry of chunk) rows.push(summarise(entry, i++));
-      }
-      return Response.json({ capture: meta, count: rows.length, entries: rows }, { headers: RESPONSE_HEADERS });
+      const keys = await store.chunkKeys(project, id);
+      return streamed(
+        (async function* () {
+          yield `{"capture":${JSON.stringify(meta)},"entries":[`;
+          let i = 0;
+          for await (const chunk of readInOrder(keys, (k) => store.readChunk(k))) {
+            let rows = '';
+            for (const entry of chunk) rows += (i ? ',' : '') + JSON.stringify(summarise(entry, i++));
+            if (rows) yield rows;
+          }
+          yield `],"count":${i}}`;
+        })(),
+      );
     }
 
     if (view === 'entry') {
@@ -107,19 +150,24 @@ export async function GET(
       const where = query.get('in') ?? 'all';
       const limit = Math.min(500, Number(query.get('limit')) || 50);
       const needle = q.toLowerCase();
-      const hits: ReturnType<typeof summarise>[] = [];
-      let i = 0;
-      for await (const chunk of readInOrder(await store.chunkKeys(project, id), (k) => store.readChunk(k))) {
-        for (const entry of chunk) {
-          if (hits.length < limit && haystack(entry, where).toLowerCase().includes(needle)) {
-            hits.push(summarise(entry, i));
+      const keys = await store.chunkKeys(project, id);
+      return streamed(
+        (async function* () {
+          yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
+          let i = 0;
+          let hits = 0;
+          for await (const chunk of readInOrder(keys, (k) => store.readChunk(k))) {
+            let rows = '';
+            for (const entry of chunk) {
+              if (hits < limit && haystack(entry, where).toLowerCase().includes(needle)) {
+                rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, i));
+              }
+              i += 1;
+            }
+            if (rows) yield rows;
           }
-          i += 1;
-        }
-      }
-      return Response.json(
-        { capture: id, q, in: where, scanned: i, hits: hits.length, entries: hits },
-        { headers: RESPONSE_HEADERS },
+          yield `],"scanned":${i},"hits":${hits}}`;
+        })(),
       );
     }
 
@@ -129,32 +177,22 @@ export async function GET(
     const paths = await store.chunkKeys(project, id);
     const head = JSON.stringify(harHeader(meta, pages));
 
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const encoder = new TextEncoder();
-        const push = (text: string) => controller.enqueue(encoder.encode(text));
-        push(`{"log":${head.slice(0, -1)},"entries":[`);
+    return streamed(
+      (async function* () {
+        yield `{"log":${head.slice(0, -1)},"entries":[`;
         let first = true;
         for await (const raw of readInOrder(paths, (k) => store.readChunkText(k))) {
           const text = raw.trim();
           if (!text.startsWith('[')) continue;
           const inner = text.slice(1, -1).trim();
           if (!inner) continue;
-          push(first ? inner : `,${inner}`);
+          yield first ? inner : `,${inner}`;
           first = false;
         }
-        push(']}}');
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        ...RESPONSE_HEADERS,
-        'Content-Type': 'application/json',
-        'Content-Disposition': `attachment; filename="${id}.har"`,
-      },
-    });
+        yield ']}}';
+      })(),
+      { 'Content-Disposition': `attachment; filename="${id}.har"` },
+    );
   } catch (err) {
     console.error('[captures] read', project, id, err);
     return Response.json({ error: 'read failed' }, { status: 502, headers: RESPONSE_HEADERS });

@@ -289,10 +289,46 @@ async function chunksOf(capture) {
   return (await walk(join(capture, 'chunks'))).map((f) => f.path);
 }
 
-async function entriesOf(capture) {
-  const out = [];
-  for (const path of await chunksOf(capture)) out.push(...((await readJson(path)) ?? []));
-  return out;
+/** A capture's chunks in seq order, each an array of entries, one held at a time. */
+async function* chunkEntriesOf(capture) {
+  for (const path of await chunksOf(capture)) yield (await readJson(path)) ?? [];
+}
+
+/**
+ * A JSON response written as `parts` produces it, rather than built in memory
+ * first, so that a view of a large capture neither holds the whole result nor
+ * waits for it before sending the first byte. A write the client is not
+ * reading yet is waited for. A failure part way through destroys the
+ * response instead of ending it, so that a client sees an error, never an
+ * answer that only looks complete.
+ */
+async function stream(res, parts, extra = {}) {
+  res.writeHead(200, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    'x-netcapture-protocol': String(PROTOCOL_VERSION),
+    ...extra,
+  });
+  try {
+    for await (const part of parts) {
+      if (res.destroyed) return;
+      if (!res.write(part)) {
+        await new Promise((done) => {
+          const go = () => {
+            res.off('drain', go);
+            res.off('close', go);
+            done();
+          };
+          res.on('drain', go);
+          res.on('close', go);
+        });
+      }
+    }
+    res.end();
+  } catch (err) {
+    console.error('[error] while streaming', err);
+    res.destroy(err);
+  }
 }
 
 const summarise = (entry, n) => ({
@@ -323,9 +359,20 @@ async function captureRoute(req, res, url, rawId) {
   if (!meta) return json(res, 404, { error: 'no such capture' });
   const view = url.searchParams.get('view');
 
+  // The index and search are streamed: rows go out as each chunk is read, and
+  // the totals, known only at the end, follow them. JSON does not order an
+  // object's members, and clients must not depend on their order.
   if (view === 'index') {
-    const rows = (await entriesOf(capture)).map(summarise);
-    return json(res, 200, { capture: meta, count: rows.length, entries: rows });
+    return stream(res, (async function* () {
+      yield `{"capture":${JSON.stringify(meta)},"entries":[`;
+      let n = 0;
+      for await (const entries of chunkEntriesOf(capture)) {
+        let rows = '';
+        for (const entry of entries) rows += (n ? ',' : '') + JSON.stringify(summarise(entry, n++));
+        if (rows) yield rows;
+      }
+      yield `],"count":${n}}`;
+    })());
   }
 
   if (view === 'entry') {
@@ -333,9 +380,12 @@ async function captureRoute(req, res, url, rawId) {
     const raw = url.searchParams.get('n');
     const n = Number(raw);
     if (!raw || !Number.isInteger(n) || n < 0) return json(res, 400, { error: 'n required' });
-    const all = await entriesOf(capture);
-    if (n >= all.length) return json(res, 404, { error: 'out of range', count: all.length });
-    return json(res, 200, { capture: id, n, entry: all[n] });
+    let i = 0;
+    for await (const entries of chunkEntriesOf(capture)) {
+      if (n < i + entries.length) return json(res, 200, { capture: id, n, entry: entries[n - i] });
+      i += entries.length;
+    }
+    return json(res, 404, { error: 'out of range', count: i });
   }
 
   if (view === 'search') {
@@ -344,16 +394,24 @@ async function captureRoute(req, res, url, rawId) {
     const where = url.searchParams.get('in') ?? 'all';
     const limit = Math.min(500, Number(url.searchParams.get('limit')) || 50);
     const needle = q.toLowerCase();
-    const all = await entriesOf(capture);
-    const hits = [];
-    all.forEach((entry, n) => {
-      const url_ = entry.request?.url ?? '';
-      const post = entry.request?.postData?.text ?? '';
-      const body = entry.response?.content?.text ?? '';
-      const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
-      if (hits.length < limit && hay.toLowerCase().includes(needle)) hits.push(summarise(entry, n));
-    });
-    return json(res, 200, { capture: id, q, in: where, scanned: all.length, hits: hits.length, entries: hits });
+    return stream(res, (async function* () {
+      yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
+      let n = 0;
+      let hits = 0;
+      for await (const entries of chunkEntriesOf(capture)) {
+        let rows = '';
+        for (const entry of entries) {
+          const url_ = entry.request?.url ?? '';
+          const post = entry.request?.postData?.text ?? '';
+          const body = entry.response?.content?.text ?? '';
+          const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
+          if (hits < limit && hay.toLowerCase().includes(needle)) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
+          n += 1;
+        }
+        if (rows) yield rows;
+      }
+      yield `],"scanned":${n},"hits":${hits}}`;
+    })());
   }
 
   // The HAR itself, spliced chunk by chunk so a capture larger than this
@@ -372,23 +430,24 @@ async function captureRoute(req, res, url, rawId) {
     _capture: meta,
   });
 
-  res.writeHead(200, {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-    'content-disposition': `attachment; filename="${id}.har"`,
-    'x-netcapture-protocol': String(PROTOCOL_VERSION),
-  });
-  res.write(`{"log":${head.slice(0, -1)},"entries":[`);
-  let first = true;
-  for (const path of await chunksOf(capture)) {
-    const text = (await readFile(path, 'utf8').catch(() => '')).trim();
-    if (!text.startsWith('[')) continue;
-    const inner = text.slice(1, -1).trim();
-    if (!inner) continue;
-    res.write(first ? inner : `,${inner}`);
-    first = false;
-  }
-  res.end(']}}');
+  const paths = await chunksOf(capture);
+  return stream(
+    res,
+    (async function* () {
+      yield `{"log":${head.slice(0, -1)},"entries":[`;
+      let first = true;
+      for (const path of paths) {
+        const text = (await readFile(path, 'utf8').catch(() => '')).trim();
+        if (!text.startsWith('[')) continue;
+        const inner = text.slice(1, -1).trim();
+        if (!inner) continue;
+        yield first ? inner : `,${inner}`;
+        first = false;
+      }
+      yield ']}}';
+    })(),
+    { 'content-disposition': `attachment; filename="${id}.har"` },
+  );
 }
 
 async function listRoute(req, res, url) {
@@ -605,8 +664,9 @@ const server = createServer((req, res) => {
   };
   route().catch((err) => {
     console.error('[error]', url.pathname, err);
+    // Once a response has begun, ending it would pass for a complete one.
     if (!res.headersSent) json(res, 500, { error: 'server error' });
-    else res.end();
+    else res.destroy();
   });
 });
 

@@ -74,6 +74,12 @@ project uses [Semantic Versioning](https://semver.org/).
   (`minimum_chrome_version`), which it already needed: it records
   out-of-process frames and workers through the debugger's flat sessions, new
   in Chrome 125. An older Chrome now refuses to load it.
+- `view=index` and `view=search` are streamed, on both servers: each chunk's
+  rows are written into the response as it is read, rather than the whole
+  result being built first. A capture of more than 12,000 entries reads
+  without the server holding its index, and within Vercel's 4.5 MB limit on
+  responses that are not streamed. Their totals (`count`, `scanned`, `hits`)
+  now follow the rows in the JSON.
 
 ### Fixed
 
@@ -92,6 +98,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - A page's `onContentLoad` and `onLoad` are its own. An out-of-process
   frame fires DOMContentLoaded and load of its own, and those replaced the
   page's, so a page with a cross-site iframe could report the frame's times.
+- The application's HAR download reads a capture's chunks only as fast as
+  the client takes them. It read every chunk at once and held what the
+  client had not taken yet, all of the capture for a slow one.
 
 ## [1.0.1] - UNRELEASED-DATE
 

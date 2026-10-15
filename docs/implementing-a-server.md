@@ -101,7 +101,12 @@ In many languages a missing value converts to `0`.
 **Keep bodies out of the index.** Index rows contain only the summary fields.
 
 **Stream large responses.** Concatenate stored chunk text to produce the HAR
-file, and process chunks one at a time for the index and search views.
+file, and process chunks one at a time for the index and search views, writing
+each chunk's rows into the response before reading the next. A buffered index
+of 10,000 rows is over 4.5 MB, which some hosting platforms refuse to send.
+Totals such as `count` can follow the rows, since clients do not depend on the
+order of members. If a read fails after the response has begun, close the
+connection rather than end the response, so that the client sees the error.
 
 **Send the protocol header on errors** as well as on successful responses.
 

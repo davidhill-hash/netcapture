@@ -108,6 +108,12 @@ carries:
 JSON responses use `Content-Type: application/json`. Clients send
 `x-netcapture-protocol: 1` on uploads; servers are not required to check it.
 
+### JSON
+
+The members of a JSON object have no order. Clients must not depend on one:
+a streamed view writes its totals, such as `count`, after its rows, because
+they are known only once every row has been written.
+
 Cross-origin access (CORS) is outside the scope of the protocol. None of the
 standard clients require it.
 
@@ -378,6 +384,20 @@ All forms accept `project` (default `default`). An unknown capture is `404`.
 `capture` is the metadata object in `view=index` and the id string in the other
 views.
 
+### Streaming
+
+A capture can hold tens of thousands of entries, so servers should produce
+the HAR download, `view=index` and `view=search` incrementally: write each
+row or entry into the response as its chunk is read, rather than build the
+whole response in memory first. Hosting platforms limit responses that are
+not streamed (Vercel refuses a buffered response over 4.5 MB, which an index
+reaches at about 10,000 rows), and a buffered response holds the whole result
+in the server's memory.
+
+A server that fails after it has sent the status line must break off the
+response, for example by closing the connection, rather than end it, so that
+the client sees an error and not a response that only looks complete.
+
 ### Index rows
 
 ```json
@@ -450,9 +470,9 @@ Content-Disposition: attachment; filename="{id}.har"
 - `creator.name` and `creator.version` identify the server and are free-form.
   `creator._protocol` is the protocol version.
 
-Servers should stream the file rather than assemble it in memory. Because each
-stored chunk is already a JSON array, the file can be produced by concatenating
-chunk contents without parsing them.
+Servers should stream the file rather than assemble it in memory (see
+[Streaming](#streaming)). Because each stored chunk is already a JSON array,
+the file can be produced by concatenating chunk contents without parsing them.
 
 ## Web UI (optional)
 
