@@ -7,7 +7,7 @@
 //
 // With this backend a capture never leaves the machine that recorded it.
 
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
@@ -50,9 +50,18 @@ export function createFsStore(rootDir: string): CaptureStore {
     await mkdir(dirname(path), { recursive: true });
     // Written to a temp file and renamed into place: rename is atomic within a
     // filesystem, so a reader polling a live capture never sees a partial file.
-    const tmp = `${path}.${createHash('sha256').update(path).digest('hex').slice(0, 8)}.tmp`;
-    await writeFile(tmp, JSON.stringify(value));
-    await rename(tmp, path);
+    // The temp name is unique to this write: a resent chunk can race the
+    // original whose acknowledgement was lost, and with a shared name both
+    // would write into one file and publish it half-written. With a name per
+    // write, each renames a complete file and the last one wins.
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify(value));
+      await rename(tmp, path);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
   }
 
   /** Every file under a prefix, as (pathname, size), pathname relative to base. */

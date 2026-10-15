@@ -18,7 +18,7 @@
 // is kept deliberately small (node:http, JSON files on disk, one shared secret)
 // so it can be read alongside docs/protocol.md.
 
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -88,10 +88,19 @@ async function readJson(path, fallback = null) {
 async function writeJson(path, value) {
   await mkdir(dirname(path), { recursive: true });
   // Write to a temp file and rename, which is atomic within a filesystem, so a
-  // reader tailing a live capture never sees a half-written chunk.
-  const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(value));
-  await rename(tmp, path);
+  // reader tailing a live capture never sees a half-written chunk. The temp
+  // name is unique to this write: a resent chunk can race the original whose
+  // acknowledgement was lost, and with a shared name both would write into one
+  // file and publish it half-written. With a name per write, each renames a
+  // complete file and the last one wins.
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(value));
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 async function walk(path) {
