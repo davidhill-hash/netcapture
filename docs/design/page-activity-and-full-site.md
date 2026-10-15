@@ -1390,6 +1390,7 @@ blobs/{project}/tmp/{random}                    filesystem writes in progress
 | Extension, uploads off | — | Everything stays local. Save .har rehydrates from the local blob store. |
 | CLI 1.0 | Any later server | Unchanged. `get` and `entry` return rehydrated bodies. `import` of a later HAR works, because a `_blob` next to `text` is not a reference. |
 | CLI ≥1.1 | 1.0 server | `timeline`, `events`, `event`, `fields` and `outline` exit 1 with `this server does not store page activity (no "events" feature)`. From 1.2, `endpoints`, `channels`, `screens`, `coverage` and `export` read through the streamed-HAR splitter. `snapshot` and `screenshot` (1.3) need `blobs`. |
+| CLI 1.2 | Server with `blobs` | Chunk views return entry references as stored, not rehydrated ([§7.7](#77-chunk-views-views-chunks-chunk-no-feature)). The 1.2 reader therefore reads each entry that has one again with `view=entry&n=`, a 1.0 view that rehydrates, so exports and reports see every body, at one extra request per such entry. From 1.3 the reader follows references itself with `view=blob` ([§12.2](#122-reading-and-cache)). |
 | CLI ≥1.2 | Local `.har` file | `endpoints`, `channels`, `export`, `screens` and `coverage` accept `--file <path.har>` |
 | Server rolled back from 1.3 | — | Stored entry `_blob` references are spliced raw, so those bodies are missing from downloads until a server with blobs is restored. Documented in self-hosting.md. |
 | Third-party server that passed the 1.0 suite | Later suite | Passes, except the v1 clarifications (dot-only names; unknown `start` and `chunk` fields return 200), which are printed under their own heading. A failure there is a security bug to fix, not a new requirement. Feature sections print `skip`. |
@@ -2055,6 +2056,8 @@ Reports run in the CLI, in dependency-free modules under `cli/inventory/*.mjs` t
 
 **Reading.** The CLI uses `view=chunks` / `view=chunk` when they are advertised. Otherwise it streams the HAR through an incremental splitter of about 80 lines. The splitter tracks depth, strings and escapes, and parses one `log.entries[*]` or `log.pages[*]` element at a time. The same splitter reads local HAR files.
 
+Chunk views return entry references unrehydrated ([§7.7](#77-chunk-views-views-chunks-chunk-no-feature)). Until the reader follows them itself ([step 19](#162-steps)), it reads an entry whose `response.content` or `request.postData` has a `_blob` and no `text` again with `view=entry&n=`, which rehydrates. `n` is the entry's position across the chunks in seq order, which verify checks is the order of `view=index`.
+
 **Cache location.** `$XDG_CACHE_HOME/netcapture/<sha256(serverURL)[0..12]>/<project>/<captureId>/`, with directories 0700 and files 0600. The secret is never part of a path.
 
 **What is cached:**
@@ -2587,7 +2590,7 @@ Each step below is one PR that ships and is tested on its own.
 
 **1.2.0: project reports and WACZ export**
 
-15. **CLI reader core and endpoint inventory.** HAR splitter, chunk reader, cache; `endpoints`, `endpoint` with data flows, `channels`; `--rules`, `cache`; `netcapture-inventory/1`; `export --format openapi`.
+15. **CLI reader core and endpoint inventory.** HAR splitter, chunk reader, cache; the chunk reader's `view=entry` fallback for an entry that a chunk view gives as a `_blob` reference ([§12.2](#122-reading-and-cache)), so a 1.2 CLI loses no body on a 1.3 server with blobs; `endpoints`, `endpoint` with data flows, `channels`; `--rules`, `cache`; `netcapture-inventory/1`; `export --format openapi`.
 16. **WACZ export (bodies).** `cli/wacz.mjs` on chunk views, the HAR splitter or a local `.har`; 304s and segments through the normaliser; skipped records; POST keys; index; pages; `netcapture/events.jsonl` with the `--events` filter; secret stripping. The external-validator CI job.
 17. **Screens and coverage.** The tokenizer, the conventions table, hash routes, clickable anchors; screens and coverage from HTML bodies, events and outlines, including "never clicked"; `screens`, `screen`, `coverage`.
 
@@ -2596,7 +2599,7 @@ Each step below is one PR that ships and is tested on its own.
 **1.3.0: Full site**
 
 18. **`blobs` ops (servers).** `have`, single-shot `blob`, verification, per-seq refs, the `refs` echo, the layout, gzip at rest, `NETCAPTURE_FEATURES` defaults (blobs off on Vercel); verify; docs.
-19. **Rehydration and reads.** Download, `entry` (streamed) and `search` with `blobs=on`; `view=blob`; index-row blob fields; the CLI reader follows `_blob` references in chunk views ([§12.2](#122-reading-and-cache)).
+19. **Rehydration and reads.** Download, `entry` (streamed) and `search` with `blobs=on`; `view=blob`; index-row blob fields; the CLI reader follows `_blob` references in chunk views ([§12.2](#122-reading-and-cache)), in place of step 15's `view=entry` fallback.
 20. **Blob reports and sweep.** `view=blobs`, the sweep with its abort check; CLI `gc` (with `--dry-run` and `--list`) and `import` with blobs.
 21. **Extension blobs and Full-site bodies.** The IndexedDB blob store; `have` and uploads; the refs-echo repair re-pin; the in-flight byte semaphore; Save .har from parts; `unlimitedStorage`; `bodies: all` with no cap; `maxPostBytes`; `wsFrameBytes`.
 22. **Snapshots and screenshots.** `snapshot.js`; frame selection and stitching; the assets map and resource map; hoisting and the sheet cache; triggers and caps; CDP WebP screenshots; Reload open tabs at Start; CLI `snapshot` (folder export, `--urls original`, cross-capture fallback) and `screenshot`; the Snapshots tab with Download folder; browser Full-site walkthrough.
