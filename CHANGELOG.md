@@ -126,7 +126,8 @@ project uses [Semantic Versioning](https://semver.org/).
   nothing on such a tab until then. Start now goes on after five seconds at
   most, and the tab is recorded once its dialog is closed.
 - The extension tests fail when an asynchronous check fails, and `npm test`
-  also runs the upload queue, service worker and concurrent-write tests.
+  also runs the upload queue, service worker, concurrent-write and
+  oversized-chunk tests. CI runs the last two against the application too.
 
 ## [1.0.0] - 2026-09-17
 
