@@ -402,8 +402,13 @@ export async function counts(captureId) {
   return { entries, pages };
 }
 
-/** Everything a capture still holds locally. Used by the local-download path. */
+/**
+ * Everything a capture still holds locally. Used by the local-download path.
+ * Nothing for no capture, as before any has started: Save .har then saves an
+ * empty HAR, as 1.0.1 did, rather than failing on a key IndexedDB refuses.
+ */
 export async function readAll(captureId) {
+  if (captureId == null) return { entries: [], pages: [] };
   const db = await openDb();
   const { t } = tx(db, ['entries', 'pages'], 'readonly');
   const only = IDBKeyRange.only(captureId);

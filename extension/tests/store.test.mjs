@@ -101,6 +101,13 @@ async function fresh(seed = null) {
     assert.equal(saved.entries.length, 3);
     assert.deepEqual(saved.pages.map((p) => p.id), ['page_x_1']);
   });
+  // No capture yet, as on a fresh install: IndexedDB refuses null as a key.
+  const none = await store.readAll(null).catch((err) => err);
+  const noneCounted = await store.counts(null).catch((err) => err);
+  check('no capture holds nothing, rather than failing on a key IndexedDB refuses', () => {
+    assert.deepEqual(none, { entries: [], pages: [] });
+    assert.deepEqual(noneCounted, { entries: 0, pages: 0 });
+  });
 }
 
 // --- the chunk a seq carries is pinned ---------------------------------------

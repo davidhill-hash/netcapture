@@ -332,6 +332,19 @@ const entry = (path) => ({
   response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/plain' } },
 });
 
+// --- Save .har before any capture -------------------------------------------
+{
+  // A fresh install: the popup's Save .har sends the shown capture's id, null.
+  const saved = await send({ type: 'download', captureId: null });
+  const har = downloads.length ? JSON.parse(Buffer.from(downloads.at(-1).url.split(',')[1], 'base64').toString()) : null;
+
+  check('Save .har with no capture yet saves an empty HAR, as 1.0.1 did, rather than failing', () => {
+    assert.equal(saved.error, undefined);
+    assert.equal(saved.entries, 0);
+    assert.deepEqual(har?.log.entries, []);
+  });
+}
+
 // --- an entry larger than the server accepts --------------------------------
 {
   const limit = 200_000;

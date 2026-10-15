@@ -38,7 +38,11 @@ const validKey = (k) =>
   (typeof k === 'number' && !Number.isNaN(k)) || typeof k === 'string' || (Array.isArray(k) && k.every(validKey));
 
 globalThis.IDBKeyRange = {
-  only: (value) => ({ includes: (k) => compare(k, value) === 0 }),
+  // As in Chrome, a range of a value that is no key, such as null, is refused.
+  only: (value) => {
+    if (!validKey(value)) throw new Error('DataError: The parameter is not a valid key.');
+    return { includes: (k) => compare(k, value) === 0 };
+  },
   bound: (lower, upper) => ({ includes: (k) => compare(k, lower) >= 0 && compare(k, upper) <= 0 }),
 };
 
