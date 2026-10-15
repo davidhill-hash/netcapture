@@ -6,7 +6,7 @@
 // recording. Attach failures are recorded per tab and are not fatal.
 
 import { DEFAULTS, loadConfig, compileMatchers, mergeProjects, normalizeProject, selectProject } from './config.js';
-import { Capture } from './capture.js';
+import { Capture, fitEntry } from './capture.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -450,9 +450,10 @@ async function runFlush({ final = false } = {}) {
   const ctx = live;
   if (!ctx || !ctx.uploader.enabled) return;
 
+  let batch = null;
   try {
     for (;;) {
-      const batch = await store.peekBatch({
+      batch = await store.peekBatch({
         maxEntries: ctx.config.flushEntries,
         maxBytes: ctx.maxBatchBytes,
       });
@@ -481,8 +482,15 @@ async function runFlush({ final = false } = {}) {
     // fail forever. Halve the limit and the next tick sends a smaller batch.
     if (err?.tooBig) {
       ctx.maxBatchBytes = Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
+      // Halving cannot shrink a batch of one, because peekBatch always takes
+      // the oldest entry, so that entry would be refused forever and hold up
+      // the queue. Store a copy cut down to the new limit in its place. A
+      // further 413 halves the limit again and cuts it again.
+      if (batch?.entries.length === 1) {
+        await store.replaceEntry(batch.keys[0], fitEntry(batch.entries[0], ctx.maxBatchBytes));
+      }
     }
-    // Nothing was deleted, so the same batch goes out again on the next tick.
+    // Nothing was deleted, so the same entries go out again on the next tick.
     await writeState(
       { lastError: String(err.message || err), pending: (await store.counts()).entries },
       { now: true },

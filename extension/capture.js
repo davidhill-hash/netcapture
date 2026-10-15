@@ -584,3 +584,63 @@ export class Capture {
     this.sockets.clear();
   }
 }
+
+const utf8 = new TextEncoder();
+
+/** Size as the server measures it: the UTF-8 length of the JSON. */
+function byteSize(value) {
+  return utf8.encode(JSON.stringify(value)).length;
+}
+
+/**
+ * A copy of `entry` that serialises to at most `maxBytes`.
+ *
+ * For an entry the server refuses as too large on its own. A chunk always
+ * carries at least the oldest pending entry, so making batches smaller cannot
+ * help one that is over the limit by itself: it would be refused on every
+ * retry and hold up everything recorded after it. Instead the request is kept
+ * and the parts that can be large are given up, stopping as soon as it fits:
+ * the response body, then the request body, then the WebSocket frames that do
+ * not fit. Each is marked on the entry. The input is not modified.
+ */
+export function fitEntry(entry, maxBytes) {
+  if (byteSize(entry) <= maxBytes) return entry;
+  const out = structuredClone(entry);
+
+  const content = out.response?.content;
+  if (content?.text) {
+    delete content.text;
+    delete content.encoding;
+    content._bodySkipped = 'too-large';
+    if (byteSize(out) <= maxBytes) return out;
+  }
+
+  const post = out.request?.postData;
+  if (post?.text || post?.params?.length) {
+    post.text = '';
+    delete post.params;
+    post._bodySkipped = 'too-large';
+    if (byteSize(out) <= maxBytes) return out;
+  }
+
+  const frames = out._webSocketMessages;
+  if (Array.isArray(frames) && frames.length) {
+    // A copy cut once already is cut again when a smaller limit refuses it,
+    // so the frames it dropped before still count.
+    const droppedBefore = out._webSocketMessagesDropped || 0;
+    // Measured with the count at its largest, so the result can only be smaller.
+    out._webSocketMessages = [];
+    out._webSocketMessagesDropped = droppedBefore + frames.length;
+    let size = byteSize(out);
+    let kept = 0;
+    while (kept < frames.length) {
+      const next = byteSize(frames[kept]) + (kept ? 1 : 0); // and its comma
+      if (size + next > maxBytes) break;
+      size += next;
+      kept += 1;
+    }
+    out._webSocketMessages = frames.slice(0, kept);
+    out._webSocketMessagesDropped = droppedBefore + frames.length - kept;
+  }
+  return out;
+}

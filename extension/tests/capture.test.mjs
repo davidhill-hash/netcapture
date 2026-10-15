@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 
-import { Capture } from '../capture.js';
+import { Capture, fitEntry } from '../capture.js';
 import { DEFAULTS } from '../config.js';
 
 const results = [];
@@ -408,6 +408,74 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
     const cookie = entries[0].request.headers.find((h) => h.name === 'cookie');
     assert.equal(cookie.value, 'session=abc123; csrf=zz');
   });
+}
+
+// --- entries larger than the server accepts --------------------------------
+{
+  // A chunk cannot be smaller than its first entry, so an entry over the
+  // server's limit would be refused on every retry and hold up the queue.
+  const utf8 = (v) => Buffer.byteLength(JSON.stringify(v));
+  const http = {
+    request: {
+      method: 'POST',
+      url: 'https://example.com/upload',
+      headers: [],
+      postData: { mimeType: 'application/x-www-form-urlencoded', text: `p=${'p'.repeat(1_000_000)}`, params: [{ name: 'p', value: 'p' }] },
+    },
+    response: {
+      status: 200,
+      headers: [],
+      content: { size: 3_000_000, mimeType: 'application/octet-stream', text: 'A'.repeat(4_000_000), encoding: 'base64' },
+    },
+  };
+  const fitted = fitEntry(http, 64_000);
+  check('an oversized entry is cut to fit, keeping the request itself', () => {
+    assert.ok(utf8(fitted) <= 64_000, `${utf8(fitted)} bytes`);
+    assert.equal(fitted.request.url, 'https://example.com/upload');
+    assert.equal(fitted.response.status, 200);
+    assert.equal(fitted.response.content.size, 3_000_000);
+  });
+  check('the bodies it drops are marked too-large', () => {
+    assert.equal(fitted.response.content.text, undefined);
+    assert.equal(fitted.response.content.encoding, undefined);
+    assert.equal(fitted.response.content._bodySkipped, 'too-large');
+    assert.equal(fitted.request.postData.text, '');
+    assert.equal(fitted.request.postData.params, undefined);
+    assert.equal(fitted.request.postData._bodySkipped, 'too-large');
+  });
+  check('the response body goes first, and the request body only if needed', () => {
+    const kept = fitEntry(http, 1_100_000);
+    assert.equal(kept.response.content.text, undefined);
+    assert.equal(kept.request.postData.text, http.request.postData.text);
+  });
+  check('fitting leaves the stored entry untouched', () => {
+    assert.equal(http.response.content.text.length, 4_000_000);
+    assert.equal(http.request.postData.params.length, 1);
+  });
+
+  const ws = {
+    request: { method: 'GET', url: 'wss://example.com/socket' },
+    response: { status: 101, content: { size: 0, mimeType: 'x-unknown' } },
+    _resourceType: 'WebSocket',
+    _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({ type: 'receive', time: i, opcode: 1, data: 'x'.repeat(64_000) })),
+  };
+  const cut = fitEntry(ws, 750_000);
+  check('a long-lived socket keeps the frames that fit and counts the rest', () => {
+    assert.ok(utf8(ws) > 4_000_000); // over the limit on Vercel
+    assert.ok(utf8(cut) <= 750_000, `${utf8(cut)} bytes`);
+    assert.ok(cut._webSocketMessages.length > 0 && cut._webSocketMessages.length < 70);
+    assert.deepEqual(cut._webSocketMessages, ws._webSocketMessages.slice(0, cut._webSocketMessages.length));
+    assert.equal(cut._webSocketMessagesDropped, 70 - cut._webSocketMessages.length);
+  });
+  check('cutting a socket again counts every frame dropped', () => {
+    // A second 413 fits the stored, already cut copy to a smaller size.
+    const again = fitEntry(cut, 300_000);
+    assert.ok(utf8(again) <= 300_000, `${utf8(again)} bytes`);
+    assert.equal(again._webSocketMessagesDropped, 70 - again._webSocketMessages.length);
+  });
+
+  const small = { request: { url: 'https://example.com/' }, response: { status: 200, content: { size: 2, text: 'ok' } } };
+  check('an entry that fits is returned as it is', () => assert.equal(fitEntry(small, 64_000), small));
 }
 
 console.log(results.join('\n'));

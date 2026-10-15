@@ -71,7 +71,8 @@ export async function appendPage(record) {
  * Read (but do not delete) the next batch to upload.
  *
  * Always returns at least one entry when any exist, even if that entry is over
- * budget, so an oversized body cannot wedge the queue.
+ * budget, so an entry larger than a batch still goes out. One larger than the
+ * server accepts is cut down by runFlush() and stored with replaceEntry().
  */
 export async function peekBatch({ maxEntries, maxBytes }) {
   const db = await openDb();
@@ -113,6 +114,17 @@ export async function peekBatch({ maxEntries, maxBytes }) {
   }
 
   return { entries, keys, pages, pageKeys, bytes };
+}
+
+/**
+ * Overwrite a pending entry under its own key, so it keeps its place in the
+ * queue and a restarted worker finds the new version.
+ */
+export async function replaceEntry(key, record) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['entries'], 'readwrite');
+  t.objectStore('entries').put(record, key);
+  await done;
 }
 
 /**

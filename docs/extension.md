@@ -107,8 +107,10 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
 | `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
+| `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large` |
 
 ## Reliability
 
@@ -119,7 +121,10 @@ Entries follow HAR 1.2 with additional fields, including:
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`.
+  responds with `413`. An entry too large to upload even on its own is sent
+  without its bodies (`_bodySkipped: "too-large"`) and, for a WebSocket,
+  without the frames that do not fit (`_webSocketMessagesDropped`), rather
+  than holding up the entries recorded after it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
   stopped anyway, it resumes the capture and reattaches to open tabs when it
