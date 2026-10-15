@@ -494,7 +494,7 @@ const entry = (path) => ({
     assert.deepEqual(posted, []);
     assert.equal(queued, 1);
   });
-  check('Start and Push now say why, and Start discards them only when the warning is showing', () => {
+  check('Start and Push now say why, and Start clicked again on its warning discards them', () => {
     assert.equal(refused.recording, false);
     assert.match(refused.lastError || '', /1 request from \S+-legacy cannot be uploaded/);
     assert.equal(pushed.lastError, refused.lastError);
@@ -550,6 +550,51 @@ const entry = (path) => ({
     assert.equal(refused.recording, false);
     assert.match(refused.lastError || '', /finishing that capture failed/);
     assert.equal(again.recording, true);
+  });
+}
+
+/** Stop a capture with one entry it cannot upload, and restart the worker as 1.0.0 left it. */
+const legacyLeftovers = async (label) => {
+  await send({ type: 'start', label, project: 'acme-shop' });
+  await store.appendEntry(entry(`${label}-1`));
+  server.up = false;
+  await send({ type: 'stop' });
+  server.up = true;
+  await store.setMeta('state', { ...(await store.getMeta('state')), settings: null, project: 'blog' });
+  await import(`../background.js?${label}`);
+};
+
+{
+  await legacyLeftovers('legacy-push');
+  const pushed = await send({ type: 'flush' });
+  const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  const queued = (await store.counts()).entries;
+  const again = await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  await send({ type: 'stop' });
+
+  check('after Push now shows that warning, Start still reports the waiting entries before discarding them', () => {
+    assert.match(pushed.lastError || '', /1 request from \S+-legacy-push cannot be uploaded/);
+    assert.equal(started.recording, false);
+    assert.equal(started.lastError, pushed.lastError);
+    assert.equal(queued, 1);
+    assert.equal(again.recording, true);
+  });
+}
+
+{
+  await legacyLeftovers('legacy-save');
+  // Save .har, as the popup does it: a flush first, then the file.
+  await send({ type: 'flush' });
+  const saved = await saveHar();
+  const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  const queued = (await store.counts()).entries;
+  await send({ type: 'start', label: 'after', project: 'acme-shop' });
+  await send({ type: 'stop' });
+
+  check('so does Start after Save .har', () => {
+    assert.equal(saved.log.entries.length, 1);
+    assert.equal(started.recording, false);
+    assert.equal(queued, 1);
   });
 }
 

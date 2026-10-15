@@ -52,6 +52,8 @@ const EMPTY_STATE = {
   browseUrl: null,
   /** The capture's `start` op, until the server acknowledges it. See sendStart(). */
   unsentStart: null,
+  /** The warning a refused Start showed, which Start clicked again accepts. See keepLeftovers(). */
+  discardOffer: null,
 };
 
 let stateCache = null;
@@ -494,8 +496,10 @@ async function start({ label, project = null, resume = null }) {
  * it to that capture, and refuse to start if that fails.
  *
  * Returns the state to answer Start with when refusing, or null to go ahead.
- * Discarding the entries is left to the user: Start clicked again while the
- * same warning is showing goes ahead and clears them.
+ * Discarding the entries is left to the user: Start clicked again on the
+ * warning a refused Start showed goes ahead and clears them. Push now and
+ * Save .har show the same warning, but a Start after them has not been
+ * refused yet, so it reports the entries first.
  */
 async function keepLeftovers() {
   const prev = await readState();
@@ -515,8 +519,9 @@ async function keepLeftovers() {
     return writeState({ lastError: failed }, { now: true });
   }
   const warning = leftoversWarning(prev, left);
-  if (shown === warning) return null;
-  return writeState({ lastError: warning }, { now: true });
+  // Still showing, and for the same entries: the count is part of the text.
+  if (shown === warning && prev.discardOffer === warning) return null;
+  return writeState({ lastError: warning, discardOffer: warning }, { now: true });
 }
 
 /** What the popup says about a stopped capture's entries still queued. */
