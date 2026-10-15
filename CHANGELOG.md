@@ -27,10 +27,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - A POST that asks for another method, through a `_method` form field or an
   `X-HTTP-Method-Override` header, records it as `_methodOverride`, such as
   `PATCH` or `DELETE`.
-- A binary request body, such as a file uploaded with `fetch()`, is stored as
-  base64, marked `postData._encoding: "base64"`, `bodySize` in bytes. It was
-  stored unmarked, as base64 or with one character per byte, and could not be
-  told from text.
+- `postData._encoding: "base64"` marks a binary request body, as
+  `content.encoding` marks a binary response body, and such an entry's
+  `bodySize` counts the body's bytes.
 
 ### Changed
 
@@ -64,6 +63,13 @@ project uses [Semantic Versioning](https://semver.org/).
   and 1.0.1 left queued is kept, and assigned to its capture, when the
   extension is updated. Going back to 1.0.1 afterwards is not supported: it
   cannot open the new version.
+- A binary request body (one that is not valid UTF-8), such as a file
+  uploaded with `fetch()` or a protobuf or gRPC-web message, is stored as
+  base64. It was stored unmarked, as base64 or with one character per byte,
+  and could not be told from text. `search` matches the text as stored, so it
+  no longer finds ASCII inside such a body, which it found when the body was
+  stored one character per byte; base64 response bodies already behaved this
+  way.
 - The extension declares that it needs Chrome 125 or later
   (`minimum_chrome_version`), which it already needed: it records
   out-of-process frames and workers through the debugger's flat sessions, new
