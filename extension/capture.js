@@ -155,6 +155,20 @@ function postDataObject(rec) {
   return post;
 }
 
+/**
+ * An entry's _target: { type, url } of the out-of-process frame or the worker
+ * (dedicated, shared, service) whose session reported the request, or
+ * undefined for the tab's own page. `urlThen` is the target's URL when the
+ * request started; a frame attached before it had loaded anything had none
+ * yet, and then the URL Chrome reported since is taken. A page target (a
+ * prerendering page) is no frame or worker, and is marked by _prerender.
+ */
+function targetField(target, urlThen) {
+  if (!target?.type || target.type === 'page') return undefined;
+  const url = urlThen || target.url;
+  return url ? { type: target.type, url } : { type: target.type };
+}
+
 /** CDP ResourceTiming (offsets in ms from timing.requestTime) to HAR timings. */
 function harTimings(timing, totalMs) {
   if (!timing) {
@@ -212,6 +226,14 @@ export class Capture {
     this.pages = new Map();
     /** Open websockets, emitted with their frames on close or at stop. */
     this.sockets = new Map();
+    /**
+     * The targets Chrome auto-attached in recorded tabs (out-of-process
+     * frames, workers, prerendering pages), by `${tabId}:${sessionId}`, as
+     * { targetId, type, subtype, url }. Their requests come on their own
+     * session, and this says what made them. Kept up to date by
+     * Target.targetInfoChanged, and dropped when Chrome detaches the target.
+     */
+    this.targets = new Map();
     this.pageSeq = 0;
     /**
      * Page ids must be unique for the whole capture, which can outlive this
@@ -279,6 +301,12 @@ export class Capture {
       case 'Network.webSocketFrameError':
       case 'Network.webSocketClosed':
         return this.onWebSocket(source, method, params);
+      case 'Target.attachedToTarget':
+        return this.onAttachedToTarget(source, params);
+      case 'Target.targetInfoChanged':
+        return this.onTargetInfoChanged(source, params);
+      case 'Target.detachedFromTarget':
+        return this.onDetachedFromTarget(source, params);
       case 'Page.frameNavigated':
         return this.onFrameNavigated(source, params);
       case 'Page.domContentEventFired':
@@ -287,6 +315,56 @@ export class Capture {
       default:
         return undefined;
     }
+  }
+
+  // --- targets -------------------------------------------------------------
+  //
+  // Chrome reports an auto-attached target's attach and detach on the
+  // session it was attached through (the tab's, or for a worker of an
+  // out-of-process frame, the frame's), and its changes on that session too.
+  // Session ids are unique, so a target is looked up by tab and session.
+
+  /** The auto-attached target that `source` is a session of, or null for the tab's own page. */
+  sessionTarget(source) {
+    return source.sessionId ? this.targets.get(`${source.tabId}:${source.sessionId}`) ?? null : null;
+  }
+
+  onAttachedToTarget(source, params) {
+    if (!params?.sessionId) return;
+    const info = params.targetInfo || {};
+    this.targets.set(`${source.tabId}:${params.sessionId}`, {
+      targetId: info.targetId,
+      type: info.type,
+      subtype: info.subtype,
+      // Empty for a frame attached before it has loaded anything; reported
+      // by Target.targetInfoChanged once its document commits.
+      url: info.url || '',
+    });
+  }
+
+  onTargetInfoChanged(source, params) {
+    const info = params?.targetInfo;
+    if (!info?.targetId) return;
+    for (const [key, target] of this.targets) {
+      if (target.targetId !== info.targetId || !key.startsWith(`${source.tabId}:`)) continue;
+      // Changed in place: a request waiting for the URL of the target it
+      // came from (see targetField) reads it from here.
+      target.type = info.type ?? target.type;
+      target.subtype = info.subtype;
+      if (info.url) target.url = info.url;
+    }
+  }
+
+  onDetachedFromTarget(source, params) {
+    if (params?.sessionId) this.targets.delete(`${source.tabId}:${params.sessionId}`);
+  }
+
+  /**
+   * Forget the targets of a tab Chrome detached, or that was closed: its
+   * sessions are gone with it, and Chrome reports no detach for them.
+   */
+  forgetTab(tabId) {
+    for (const key of this.targets.keys()) if (key.startsWith(`${tabId}:`)) this.targets.delete(key);
   }
 
   // --- pages ---------------------------------------------------------------
@@ -401,6 +479,7 @@ export class Capture {
       this.stats.dropped += 1;
       req.hops.push({ skipped: true, ended: false });
     } else {
+      const made = this.sessionTarget(source);
       req.hops.push({
         key,
         requestId: params.requestId,
@@ -420,6 +499,11 @@ export class Capture {
         resourceType: params.type,
         initiator: params.initiator,
         frameId: params.frameId,
+        // The out-of-process frame or the worker that made it, and that
+        // target's URL now: a frame can navigate while the request is in
+        // flight.
+        madeBy: made,
+        madeByUrl: made?.url,
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
@@ -597,9 +681,12 @@ export class Capture {
     const key = this.key(source, params.requestId);
     if (method === 'Network.webSocketCreated') {
       if (this.onServer(params.url) || !this.matches(params.url || '')) return;
+      const made = this.sessionTarget(source);
       this.sockets.set(key, {
         key,
         requestId: params.requestId,
+        madeBy: made,
+        madeByUrl: made?.url,
         url: params.url,
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -694,6 +781,7 @@ export class Capture {
       _resourceType: 'WebSocket',
       _requestId: socket.requestId,
       _tabId: socket.tabId,
+      _target: targetField(socket.madeBy, socket.madeByUrl),
       _webSocketMessages: socket.messages,
     });
   }
@@ -814,6 +902,7 @@ export class Capture {
       _loaderId: record.loaderId,
       _tabId: record.tabId,
       _frameId: record.frameId,
+      _target: targetField(record.madeBy, record.madeByUrl),
       _priority: response.priority,
       _initiator: record.initiator,
       _fromCache: record.fromCache || response.fromDiskCache || response.fromServiceWorker || undefined,

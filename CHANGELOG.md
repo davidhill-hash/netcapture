@@ -12,6 +12,9 @@ project uses [Semantic Versioning](https://semver.org/).
   redirect share, and the id of the document load they belong to
   (`_loaderId`), which joins a navigation to its document request. Servers
   keep both as they keep every field that begins with `_`.
+- A request made by an out-of-process iframe or a worker names it, as
+  `_target: {type, url}`: the frame or the dedicated, shared or service
+  worker, with its URL when the request started.
 
 ### Changed
 

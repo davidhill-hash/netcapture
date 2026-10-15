@@ -1303,6 +1303,41 @@ const entry = (path) => ({
   });
 }
 
+// --- requests of an out-of-process frame ------------------------------------
+{
+  // The worker sets up each auto-attached session and hands the attach on to
+  // the capture, which then knows what made the requests on that session.
+  const capture = await send({ type: 'start', label: 'frames', project: 'acme-shop' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', {
+    sessionId: 'S-pay',
+    targetInfo: { targetId: 'T-pay', type: 'iframe', url: 'https://pay.example.com/checkout' },
+    waitingForDebugger: false,
+  });
+  const PAY = { tabId: 7, sessionId: 'S-pay' };
+  bodies.pay1 = '{"intent":1}';
+  listeners.debuggerEvent(PAY, 'Network.requestWillBeSent', {
+    requestId: 'pay1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: 'https://pay.example.com/api/intent', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent(PAY, 'Network.responseReceived', {
+    requestId: 'pay1',
+    type: 'Fetch',
+    response: { status: 200, mimeType: 'application/json', headers: {} },
+  });
+  listeners.debuggerEvent(PAY, 'Network.loadingFinished', { requestId: 'pay1', timestamp: 1000.1 });
+  await stopAndDrain();
+  const sent = chunks(capture.captureId).flatMap((c) => c.entries);
+
+  check("a frame's requests are uploaded with the frame they came from", () =>
+    assert.deepEqual(
+      sent.map((e) => [e.request.url, e._target]),
+      [['https://pay.example.com/api/intent', { type: 'iframe', url: 'https://pay.example.com/checkout' }]],
+    ));
+}
+
 // --- a tab that starts loading while Stop is uploading -----------------------
 {
   await send({ type: 'start', label: 'reload', project: 'acme-shop' });

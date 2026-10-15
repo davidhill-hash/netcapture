@@ -134,6 +134,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. A WebSocket's entry has the id of its socket |
 | `_loaderId` | Chrome's id for the document load the request belongs to. A document's request and the requests its page makes share it, and a document's own `_requestId` is the same id, which joins a navigation to its document. Absent for requests that belong to no document load, such as a worker's |
 | `_tabId` | Id of the tab that made the request |
+| `_target` | `{type, url}` of the out-of-process iframe or the worker that made the request: `type` is the target's kind as Chrome reports it, such as `iframe`, `worker`, `shared_worker` or `service_worker`, and `url` is the frame's or the worker script's URL when the request started. Absent for requests of the tab's own page, including those of frames Chrome runs in the page's process |
 | `_initiator` | What triggered the request, as reported by Chrome |
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |

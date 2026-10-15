@@ -270,6 +270,91 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     assert.equal(byUrl('/api/sync')._loaderId, undefined));
 }
 
+// --- out-of-process frames and workers --------------------------------------
+{
+  // Chrome auto-attaches each out-of-process frame and worker on a session of
+  // its own, and reports their requests on it. It attaches a frame before the
+  // frame has loaded anything, with no URL, and reports the URL with
+  // Target.targetInfoChanged once the frame's document commits.
+  const ids = ['page', 'frame', 'worker', 'sw', 'nested', 'early', 'moved', 'gone'];
+  const { capture, entries } = makeCapture({}, Object.fromEntries(ids.map((id) => [id, '{}'])));
+  const FRAME = { tabId: 7, sessionId: 'S-frame' };
+  const WORKER = { tabId: 7, sessionId: 'S-worker' };
+  const SW = { tabId: 7, sessionId: 'S-sw' };
+  const NESTED = { tabId: 7, sessionId: 'S-nested' };
+  const attach = (source, sessionId, targetInfo) =>
+    capture.handleEvent(source, 'Target.attachedToTarget', { sessionId, targetInfo, waitingForDebugger: false });
+  const changed = (source, targetInfo) => capture.handleEvent(source, 'Target.targetInfoChanged', { targetInfo });
+  const start = (source, id) =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_000,
+      timestamp: 10_000,
+      type: 'Fetch',
+      request: { url: `https://app.example.test/api/${id}`, method: 'GET', headers: {} },
+    });
+  const end = async (source, id) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 10_000.1 });
+  };
+  const fetch = async (source, id) => {
+    await start(source, id);
+    await end(source, id);
+  };
+
+  await attach(TAB, 'S-frame', { targetId: 'T-frame', type: 'iframe', url: '' });
+  await changed(TAB, { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/checkout' });
+  await attach(TAB, 'S-worker', { targetId: 'T-worker', type: 'worker', url: 'https://app.example.test/worker.js' });
+  await attach(TAB, 'S-sw', { targetId: 'T-sw', type: 'service_worker', url: 'https://app.example.test/sw.js' });
+  // A worker of the frame, attached through the frame's session.
+  await attach(FRAME, 'S-nested', { targetId: 'T-nested', type: 'shared_worker', url: 'https://pay.example.test/shared.js' });
+  await fetch(TAB, 'page');
+  await fetch(FRAME, 'frame');
+  await fetch(WORKER, 'worker');
+  await fetch(SW, 'sw');
+  await fetch(NESTED, 'nested');
+
+  // A frame whose request starts before Chrome has reported its URL.
+  await attach(TAB, 'S-early', { targetId: 'T-early', type: 'iframe', url: '' });
+  await start({ tabId: 7, sessionId: 'S-early' }, 'early');
+  await changed(TAB, { targetId: 'T-early', type: 'iframe', url: 'https://cdn.example.test/widget' });
+  await end({ tabId: 7, sessionId: 'S-early' }, 'early');
+  // A frame that navigates elsewhere while its request is in flight.
+  await start(FRAME, 'moved');
+  await changed(TAB, { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/done' });
+  await end(FRAME, 'moved');
+  // A worker that goes away while its request is in flight.
+  await start(WORKER, 'gone');
+  await capture.handleEvent(TAB, 'Target.detachedFromTarget', { sessionId: 'S-worker', targetId: 'T-worker' });
+  const targetsAfterDetach = [...capture.targets.keys()];
+  await capture.drain();
+  const target = (id) => entries.find((e) => e.request.url.endsWith(`/api/${id}`))?._target;
+
+  check("an out-of-process frame's request names the frame", () =>
+    assert.deepEqual(target('frame'), { type: 'iframe', url: 'https://pay.example.test/checkout' }));
+  check("a worker's request names the worker, whatever its kind", () => {
+    assert.deepEqual(target('worker'), { type: 'worker', url: 'https://app.example.test/worker.js' });
+    assert.deepEqual(target('sw'), { type: 'service_worker', url: 'https://app.example.test/sw.js' });
+  });
+  check("so does that of a worker attached through a frame's session", () =>
+    assert.deepEqual(target('nested'), { type: 'shared_worker', url: 'https://pay.example.test/shared.js' }));
+  check("the tab's own page's requests carry no _target", () => assert.equal(target('page'), undefined));
+  check('a frame named before Chrome reported its URL gets the URL reported later', () =>
+    assert.deepEqual(target('early'), { type: 'iframe', url: 'https://cdn.example.test/widget' }));
+  check('a frame that navigates keeps the URL it had when the request started', () =>
+    assert.deepEqual(target('moved'), { type: 'iframe', url: 'https://pay.example.test/checkout' }));
+  check('a request of a target that went away keeps its _target', () =>
+    assert.deepEqual(target('gone'), { type: 'worker', url: 'https://app.example.test/worker.js' }));
+  check('a target is forgotten once it is detached', () => assert.ok(!targetsAfterDetach.includes('7:S-worker'), targetsAfterDetach.join()));
+
+  await attach({ tabId: 8 }, 'S-other', { targetId: 'T-other', type: 'iframe', url: 'https://blog.example.test/' });
+  capture.forgetTab(7);
+  check("forgetting a tab drops its targets and no other tab's", () => assert.deepEqual([...capture.targets.keys()], ['8:S-other']));
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();

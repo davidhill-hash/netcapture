@@ -377,7 +377,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       return;
     }
     enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
-    return;
+    // And on to the capture, which notes what the session is, so that its
+    // requests say which frame or worker made them.
   }
   // A recorded tab that commits a page of the server is let go, should no tab
   // event have said so first. The capture leaves out what it sends meanwhile.
@@ -406,6 +407,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (!ctx || ctx.stopping || source.tabId == null) return;
   const tabId = source.tabId;
   ctx.attached.delete(tabId);
+  // Its frames' and workers' sessions went with it.
+  ctx.capture?.forgetTab(tabId);
   if (reason === 'canceled_by_user') {
     // The user cancelled the "started debugging this browser" banner. DevTools
     // does not cause this: it attaches alongside the extension.
@@ -450,6 +453,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (!live) return;
   live.attached.delete(tabId);
   live.refused.delete(tabId);
+  live.capture?.forgetTab(tabId);
   clearTimeout(live.reattach.get(tabId));
   live.reattach.delete(tabId);
 });
