@@ -109,14 +109,14 @@ carries:
 JSON responses use `Content-Type: application/json`. Clients send
 `x-netcapture-protocol: 1` on uploads; servers are not required to check it.
 
+Cross-origin access (CORS) is outside the scope of the protocol. None of the
+standard clients require it.
+
 ### JSON
 
 The members of a JSON object have no order. Clients must not depend on one:
 a streamed view writes its totals, such as `count`, after its rows, because
 they are known only once every row has been written.
-
-Cross-origin access (CORS) is outside the scope of the protocol. None of the
-standard clients require it.
 
 ## Authentication
 
@@ -178,6 +178,11 @@ that client. The conformance suite checks it for `start` and `chunk` under the
 heading `unrecognised fields`. Its earlier versions did not, so a server that
 passed them can fail these checks; the requirement itself is not new.
 
+A **clarification** makes a requirement explicit that this document left
+implicit, after servers were found not to meet it. It does not change the
+version either: it concerns only requests that no conforming client sends. The
+conformance suite checks clarifications under the heading `v1 clarifications`.
+
 ### Compatibility
 
 Clients and servers of every release that implements version 1 work
@@ -187,18 +192,13 @@ together. What each combination does with what was added after release 1.0:
 |---|---|---|
 | Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use and `policy` in metadata. The index and search write their totals after their rows, which a JSON parser does not notice. |
 | Later extension or CLI | 1.0, or another server without `features` | No `policy` is sent. Captures are uploaded and read as with 1.0. |
-| Later extension or CLI | A server that lists `policy` | A capture's policy is sent with its `start`, and kept. |
+| Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Conformance suite of 1.0 | Later | Passes. |
 | Later conformance suite | A server that passed the suite of 1.0 | Passes, except for checks the 1.0 suite did not make, each group under its own heading. A failure under `v1 clarifications` is a security bug to fix. A failure under `unrecognised fields` breaks clients that send fields added to version 1 later. Sections for features and views the server does not list are skipped. |
 
 The repository tests these combinations against release 1.0.0
 (`npm run test:compat`, and the compatibility runs of the browser tests).
-
-A **clarification** makes a requirement explicit that this document left
-implicit, after servers were found not to meet it. It does not change the
-version either: it concerns only requests that no conforming client sends. The
-conformance suite checks clarifications under the heading `v1 clarifications`.
 
 ## Features
 
@@ -556,9 +556,9 @@ reading the chunks: one listing of the stored chunks is enough.
 
 - `entries` are the chunk's entries as stored: as they were uploaded with that
   `seq`, by the last upload of it.
-- `pages` are the pages uploaded with that `seq`, as stored, including the
-  internal fields `_tabId` and `_startTs` that the HAR download removes, or
-  `[]` when it had none.
+- `pages` are the pages stored with that `seq`, which are the last non-empty
+  `pages` uploaded with it, as stored, including the internal fields `_tabId`
+  and `_startTs` that the HAR download removes; or `[]` when it had none.
 - `seq` is required, and must be an integer of 1 or more; anything else is
   `400`. A `seq` with no chunk stored is `404`.
 

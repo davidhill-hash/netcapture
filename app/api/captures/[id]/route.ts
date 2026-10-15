@@ -7,9 +7,9 @@
 //   GET /api/captures/<id>?view=chunks        the stored chunks, with their sizes
 //   GET /api/captures/<id>?view=chunk&seq=4   one chunk's entries and pages, as stored
 //
-// All take &project= (defaulting to "default") and the shared secret. The three
-// JSON views let a reader work through a capture without downloading the HAR:
-// an 11 MB capture's index is a few hundred KB.
+// All take &project= (defaulting to "default") and the shared secret. The JSON
+// views let a reader work through a capture without downloading the HAR: an
+// 11 MB capture's index is a few hundred KB.
 
 import { RESPONSE_HEADERS } from '../../../../lib/protocol';
 import {

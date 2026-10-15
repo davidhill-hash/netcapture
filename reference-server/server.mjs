@@ -36,10 +36,11 @@ const MAX_POLICY_BYTES = 4096;
 // --- optional features (docs/protocol.md, Features) ---------------------------
 //
 // A feature is a bundle of behaviour a client uses only when the handshake
-// lists it. NETCAPTURE_FEATURES chooses which of those this server implements
-// it lists: unset or blank, all of them; "none", none; otherwise the names
-// given. A feature not listed is not used either: a start's policy is then
-// ignored, as a server without the feature ignores it.
+// lists it. NETCAPTURE_FEATURES chooses which of its features this server
+// lists: unset or blank, all of them; "none", none; otherwise the names
+// given, and a name it does not implement is reported when it starts. A
+// feature not listed is not used either: a start's policy is then ignored,
+// as a server without the feature ignores it.
 
 const IMPLEMENTED_FEATURES = ['policy'];
 
