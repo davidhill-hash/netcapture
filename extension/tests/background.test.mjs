@@ -503,6 +503,24 @@ const entry = (path) => ({
 
 // --- a capture resumed after the worker restarts ----------------------------
 {
+  const capture = await send({ type: 'start', label: 'numbered', project: 'acme-shop' });
+  await store.appendEntry(entry('numbered-1'));
+  await send({ type: 'flush' });
+  // The worker stopped after chunk 1's entries were deleted, and its seq with
+  // them, but before the state recorded it.
+  await store.setMeta('state', { ...(await store.getMeta('state')), seq: 0 });
+  const handshakes = server.handshakes;
+  await import('../background.js?renumbered');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await store.appendEntry(entry('numbered-2'));
+  await send({ type: 'flush' });
+  await send({ type: 'stop' });
+
+  check('a restarted worker numbers the next chunk after the last one sent, not after its state', () =>
+    assert.deepEqual(chunks(capture.captureId).map((c) => c.seq), [1, 2]));
+}
+
+{
   Object.assign(storage, { redactSecrets: true, scope: 'active-tab' });
   const capture = await send({ type: 'start', label: 'resumed', project: 'acme-shop' });
   // Settings saved mid-recording, and another tab brought to the front.
