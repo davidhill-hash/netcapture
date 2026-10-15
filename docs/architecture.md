@@ -30,9 +30,10 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    with `200`, in the same transaction that records the sequence number as
    used. A failed upload leaves the batch in place and is retried with the
    same sequence number.
-5. On Stop, remaining entries are flushed and `finish` is sent. Entries that
-   still cannot be uploaded stay queued for that capture until Push now or the
-   next Start uploads them.
+5. On Stop, response bodies still being read get up to five seconds to arrive
+   before the debugger detaches. Remaining entries are then flushed and
+   `finish` is sent. Entries that still cannot be uploaded stay queued for that
+   capture until Push now or the next Start uploads them.
 
 The capture's project, settings and current sequence number are persisted, so
 a service worker restart resumes the same capture with the same settings and

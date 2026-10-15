@@ -162,7 +162,8 @@ Entries follow HAR 1.2 with additional fields, including:
 - `chrome://` pages, the Chrome Web Store and other extensions' pages cannot be
   recorded.
 - Chrome may discard a response body under memory pressure before it can be
-  read. The entry is kept and marked `_bodyUnavailable`.
+  read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
+  was still being read five seconds after **Stop recording** was clicked.
 - Request POST data larger than 1,000,000 bytes is not kept.
 - WebSocket frames are truncated to 64,000 characters.
 - Only Chromium-based browsers are supported.

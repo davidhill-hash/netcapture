@@ -16,8 +16,28 @@ installFakeIndexedDB();
 const listeners = {};
 const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
 const storage = {};
-const tabs = []; // { id, active, url }
+const tabs = [
+  { id: 7, active: true, url: 'https://example.com/' },
+  { id: 9, active: false, url: 'https://example.com/other' },
+];
 const attached = []; // tab ids, in attach order
+
+// The debugger as chrome/browser/extensions/api/debugger/debugger_api.cc runs
+// it: a command reaches only a tab the extension holds, and detaching answers
+// every command still waiting with an error.
+const held = new Set(); // tabs this extension holds a debugger session on
+const waiting = new Set(); // getResponseBody calls not answered yet
+const bodies = {}; // requestId -> body; a body not listed is never sent
+const reply = (done, result, error) => {
+  chrome.runtime.lastError = error ? { message: error } : undefined;
+  try {
+    done(result);
+  } finally {
+    chrome.runtime.lastError = undefined;
+  }
+};
+const notAttached = (tabId) => `Debugger is not attached to the tab with id: ${tabId}.`;
+
 globalThis.chrome = {
   runtime: {
     lastError: undefined,
@@ -48,10 +68,30 @@ globalThis.chrome = {
   debugger: {
     attach: (target, _version, done) => {
       attached.push(target.tabId);
-      done();
+      held.add(target.tabId);
+      reply(done);
     },
-    detach: (_target, done) => done(),
-    sendCommand: (_target, _method, _params, done) => done({}),
+    detach: ({ tabId }, done) => {
+      if (!held.delete(tabId)) return reply(done, undefined, notAttached(tabId));
+      for (const call of waiting) {
+        if (call.tabId !== tabId) continue;
+        waiting.delete(call);
+        reply(call.done, undefined, 'Detached while handling command.');
+      }
+      reply(done);
+    },
+    sendCommand: ({ tabId }, method, params, done) => {
+      if (!held.has(tabId)) return reply(done, undefined, notAttached(tabId));
+      if (method !== 'Network.getResponseBody') return reply(done, {});
+      // The page takes a moment to send a body, and a page busy in a script
+      // may not send it at all.
+      const call = { tabId, done };
+      waiting.add(call);
+      const body = bodies[params.requestId];
+      if (body !== undefined) {
+        setTimeout(() => waiting.delete(call) && reply(done, { body, base64Encoded: false }), 20);
+      }
+    },
     onEvent: event('debuggerEvent'),
     onDetach: event('debuggerDetach'),
   },
@@ -223,10 +263,45 @@ const entry = (path) => ({
   });
 }
 
+// --- Stop while response bodies are still being read ------------------------
+{
+  const capture = await send({ type: 'start', label: 'orders', project: 'acme-shop' });
+  bodies.s1 = '{"ok":true}';
+  for (const id of ['s1', 's2']) {
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'XHR',
+      request: { url: `https://api.example.com/v1/orders/${id}`, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', {
+      requestId: id,
+      type: 'XHR',
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+  }
+  // Stop is clicked while both bodies are being read. s2's never arrives.
+  while (waiting.size < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  const stopped = await send({ type: 'stop' });
+  const sent = chunks(capture.captureId).flatMap((c) => c.entries);
+  const body = (id) => sent.find((e) => e.request.url.endsWith(`/${id}`))?.response.content;
+
+  check('Stop waits for a body still being read before it detaches', () => {
+    assert.equal(body('s1')?.text, '{"ok":true}');
+    assert.equal(body('s1')._bodyUnavailable, undefined);
+  });
+  check('but not for one that never arrives', () => {
+    assert.equal(stopped.recording, false);
+    assert.equal(body('s2')?._bodyUnavailable, true);
+  });
+  check('and leaves no tab attached', () => assert.equal(held.size, 0));
+}
+
 // --- a capture resumed after the worker restarts ----------------------------
 {
   Object.assign(storage, { redactSecrets: true, scope: 'active-tab' });
-  tabs.push({ id: 7, active: true, url: 'https://example.com/' }, { id: 9, active: false, url: 'https://example.com/other' });
   const capture = await send({ type: 'start', label: 'resumed', project: 'acme-shop' });
   // Settings saved mid-recording, and another tab brought to the front.
   Object.assign(storage, { redactSecrets: false, scope: 'all-tabs', project: 'blog' });

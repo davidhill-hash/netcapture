@@ -12,6 +12,8 @@ import * as store from './store.js';
 
 const ATTACH_VERSION = '1.3';
 const FLUSH_ALARM = 'har-flush';
+/** How long Stop waits for response bodies still being read before it detaches anyway. */
+const STOP_GRACE_MS = 5_000;
 
 /** Schemes and pages Chrome refuses to let an extension debug. */
 const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|about|view-source):|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
@@ -591,10 +593,18 @@ async function stop() {
   ctx.stopping = true;
 
   await chrome.alarms.clear(FLUSH_ALARM);
+  // Detaching fails every command still waiting for an answer ("Detached while
+  // handling command."), so handlers still reading a body when Stop was clicked
+  // get time to finish while the debugger is attached. The wait is bounded so
+  // that a page which never answers cannot hold Stop up: detaching then fails
+  // what is left, and those entries are kept without their body. The set is
+  // complete, because events are ignored once `stopping` is set.
+  const settled = Promise.allSettled([...ctx.inflight]);
+  let timer;
+  await Promise.race([settled, new Promise((resolve) => { timer = setTimeout(resolve, STOP_GRACE_MS); })]);
+  clearTimeout(timer);
   await detachAll();
-  // Handlers still fetching a body when stop was requested are allowed to
-  // finish.
-  await Promise.allSettled([...ctx.inflight]);
+  await settled;
   await ctx.capture.drain();
   await ctx.writes.catch(() => {});
   await flush({ final: true });
