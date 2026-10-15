@@ -26,13 +26,15 @@
 //      the browser refuses (CORS).
 //   3. A recorded tab goes to the web UI and unlocks it: it is let go, and
 //      attached again once it comes back to the site.
-//   4. Push now while recording, then Stop, so the extension's own uploads
-//      to the server happen during the capture.
+//   4. Push now while recording, then Stop, which must upload everything.
+//      The uploads come from the extension's service worker, which the
+//      recorder never attaches to, so they are no way into the HAR and are
+//      not looked for there.
 //
 // The HAR the CLI downloads must hold the secret nowhere, no request to the
-// server's origin (so none of the extension's uploads either), nothing from
-// the tabs showing the server and no page of the server; and still hold the
-// site's own requests, with the secret's headers [redacted].
+// server's origin, nothing from the tabs showing the server and no page of
+// the server; and still hold the site's own requests, with the secret's
+// headers [redacted].
 //
 // The worker is instrumented from outside, as in stop-no-reattach:
 // chrome.debugger.attach is wrapped to log every call, and a listener logs
@@ -281,13 +283,11 @@ await h.scenario('self-record', async (t) => {
 
     t.check('the secret appears nowhere in the HAR', !text.includes(h.SECRET), `found at offset ${text.indexOf(h.SECRET)}`);
     if (isApp) t.check('nor does the reveal password', !text.includes(REVEAL_PASSWORD), `found at offset ${text.indexOf(REVEAL_PASSWORD)}`);
+    // The extension's uploads go to this origin too, so a check of its own for
+    // them could only fail along with this one; and they come from the
+    // service worker, which no session of the recorder sees (step 4).
     const toServer = urls.filter(onServer);
     t.check("no request to the server's origin is recorded", toServer.length === 0, JSON.stringify(toServer));
-    t.check(
-      "so none of the extension's own uploads either",
-      !urls.some((u) => u.includes('/api/ingest')),
-      `chunks uploaded during the capture: ${stopped.seq}`,
-    );
     t.check('nothing from the tabs showing the server', !entries.some((e) => e._tabId === serverTabId || e._tabId === newTabId));
     const serverPages = har.log.pages.filter((p) => onServer(String(p.title)));
     t.check('no page of the server', serverPages.length === 0, JSON.stringify(serverPages.map((p) => p.title)));
