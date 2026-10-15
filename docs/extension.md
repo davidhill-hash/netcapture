@@ -94,6 +94,11 @@ codebases or clients apart on a shared server.
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. |
 
+Changes apply to the next capture. A running capture keeps the settings it
+started with, including after a service worker restart. The exception is the
+ingest secret, which a restarted worker reads again, so that a replaced secret
+takes effect.
+
 ## What is recorded
 
 | | |
@@ -134,8 +139,8 @@ Entries follow HAR 1.2 with additional fields, including:
   than holding up the entries recorded after it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
-  stopped anyway, it resumes the capture and reattaches to open tabs when it
-  restarts.
+  stopped anyway, it resumes the capture, with the settings it started with,
+  and reattaches to open tabs when it restarts.
 
 ## Permissions
 

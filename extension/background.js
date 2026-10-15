@@ -5,7 +5,7 @@
 // offscreen document holds a port open so the MV3 worker is not evicted while
 // recording. Attach failures are recorded per tab and are not fatal.
 
-import { DEFAULTS, loadConfig, compileMatchers, mergeProjects, normalizeProject, selectProject } from './config.js';
+import { DEFAULTS, captureConfig, loadConfig, compileMatchers, mergeProjects, pinSettings, selectProject } from './config.js';
 import { Capture, fitEntry } from './capture.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
@@ -40,6 +40,10 @@ const EMPTY_STATE = {
   seq: 0,
   uploadEnabled: false,
   project: 'default',
+  /** The settings the capture started with, which a resume keeps. */
+  settings: null,
+  /** The tab active when the capture started, the only one recorded when Tabs is set to it. */
+  activeTabId: null,
   lastError: null,
   attachErrors: [],
   browseUrl: null,
@@ -292,15 +296,14 @@ async function start({ label, project = null, resume = null }) {
     if (refused) return refused;
   }
 
-  const stored = await loadConfig();
-  // The project is fixed here and never re-read: chunks are addressed by
-  // (project, captureId), so switching mid-capture would strand everything
-  // already uploaded under the old name. The popup passes the picked project
-  // in rather than relying on storage having settled first.
-  const config = {
-    ...stored,
-    project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
-  };
+  // The project and the settings are fixed here, and a resume takes them from
+  // the state rather than from storage. Chunks are addressed by (project,
+  // captureId), so switching project mid-capture would strand everything
+  // already uploaded under the old name, and settings saved mid-capture would
+  // otherwise take effect only if the worker happened to restart. The popup
+  // passes the picked project in rather than relying on storage having
+  // settled first.
+  const config = captureConfig(await loadConfig(), { project, resume });
   if (!resume) await selectProject(config.project);
   // A resume continues a capture after the worker was evicted, so the entries
   // already in the database belong to it and must not be cleared. Otherwise
@@ -311,6 +314,11 @@ async function start({ label, project = null, resume = null }) {
   const captureId = resume ? resume.captureId : newCaptureId(label);
   const uploader = new Uploader(config);
   const activeTab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  // A resume keeps recording the tab that was active when the capture
+  // started. Tab ids do not survive a browser restart, so when that tab is
+  // gone it falls back to the active one.
+  const startTab =
+    resume?.activeTabId != null ? await chrome.tabs.get(resume.activeTabId).catch(() => null) : null;
 
   live = {
     config,
@@ -318,7 +326,7 @@ async function start({ label, project = null, resume = null }) {
     attached: new Set(),
     refused: new Set(),
     attachErrors: [],
-    activeTabId: activeTab?.id ?? null,
+    activeTabId: startTab?.id ?? activeTab?.id ?? null,
     /** Handlers still resolving, so stop() can wait for them. */
     inflight: new Set(),
     /** Serialises IndexedDB writes, which must stay ordered. */
@@ -367,9 +375,14 @@ async function start({ label, project = null, resume = null }) {
     live.capture.stats.bytes = resume.bytes || 0;
   }
 
+  // What a resume needs to carry on as this capture started. Rewriting it on a
+  // resume changes nothing, except for a capture begun by 1.0.0, which saved
+  // none, or one whose tab did not survive a browser restart: what it resumed
+  // with is then kept for any later restart.
+  const pinned = { settings: pinSettings(config), activeTabId: live.activeTabId };
   await writeState(
     resume
-      ? { recording: true, captureId, uploadEnabled: uploader.enabled }
+      ? { recording: true, captureId, uploadEnabled: uploader.enabled, ...pinned }
       : {
           ...EMPTY_STATE,
           recording: true,
@@ -378,6 +391,7 @@ async function start({ label, project = null, resume = null }) {
           startedAt: Date.now(),
           uploadEnabled: uploader.enabled,
           project: config.project,
+          ...pinned,
           attachErrors: [],
         },
     // Written through immediately: this is what tells the next worker that a
@@ -451,7 +465,9 @@ async function stoppedContext() {
   if (state.recording || !state.uploadEnabled || !state.captureId) return null;
   const left = await store.counts();
   if (!left.entries && !left.pages) return null;
-  const config = { ...(await loadConfig()), project: state.project };
+  // The settings it was recorded with, as for a resume, so its leftovers go
+  // to the server its other chunks went to.
+  const config = captureConfig(await loadConfig(), { resume: state });
   const uploader = new Uploader(config);
   if (!uploader.enabled) return null;
   await uploader.handshake();

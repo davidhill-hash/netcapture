@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 
-import { normalizeProject } from '../config.js';
+import { DEFAULTS, captureConfig, normalizeProject, pinSettings } from '../config.js';
 
 const SAFE = /^[A-Za-z0-9._-]{1,120}$/;
 const results = [];
@@ -62,6 +62,57 @@ check('output is always something safeName() would accept', () => {
 check('refuses to let a name climb out of its directory', () => {
   assert.equal(normalizeProject('../../etc'), '..-..-etc');
   assert.ok(!normalizeProject('../../etc').includes('/'));
+});
+
+// --- the settings a capture runs with ----------------------------------------
+check('a resumed capture keeps the settings it started with', () => {
+  const atStart = {
+    ...DEFAULTS,
+    serverBase: 'https://example.com',
+    ingestSecret: 's1',
+    project: 'acme-shop',
+    redactSecrets: true,
+    bodies: 'text',
+    includeUrls: ['example.com'],
+    excludeUrls: [],
+    scope: 'active-tab',
+  };
+  const state = { project: 'acme-shop', settings: pinSettings(captureConfig(atStart, { project: 'acme-shop' })) };
+  // Settings saved mid-recording, then the worker restarts.
+  const now = {
+    ...atStart,
+    project: 'blog',
+    redactSecrets: false,
+    bodies: 'all',
+    includeUrls: [],
+    scope: 'all-tabs',
+    serverBase: 'https://other.example.test',
+    ingestSecret: 's2',
+  };
+  const config = captureConfig(now, { resume: state });
+  assert.equal(config.project, 'acme-shop');
+  assert.equal(config.redactSecrets, true);
+  assert.equal(config.bodies, 'text');
+  assert.deepEqual(config.includeUrls, ['example.com']);
+  assert.equal(config.scope, 'active-tab');
+  assert.equal(config.serverBase, 'https://example.com');
+  assert.equal(config.ingestSecret, 's2'); // a rotated secret still applies
+});
+
+check('a new capture takes the current settings and the picked project', () => {
+  const config = captureConfig({ ...DEFAULTS, project: 'acme-shop', redactSecrets: true }, { project: 'Acme Blog' });
+  assert.equal(config.project, 'Acme-Blog');
+  assert.equal(config.redactSecrets, true);
+});
+
+check('a capture started by 1.0.0, with no pinned settings, resumes with current settings', () => {
+  const config = captureConfig({ ...DEFAULTS, redactSecrets: true }, { resume: { project: 'blog' } });
+  assert.equal(config.redactSecrets, true);
+  assert.equal(config.project, 'blog');
+});
+
+check('the pinned settings never carry the secret', () => {
+  assert.ok(!('ingestSecret' in pinSettings({ ...DEFAULTS, ingestSecret: 's' })));
 });
 
 console.log('config');

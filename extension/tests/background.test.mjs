@@ -1,7 +1,7 @@
-// The recorder's upload path in background.js, end to end: the real worker and
-// store modules against stand-ins for chrome.*, IndexedDB and a netcapture
-// server. No tabs exist, so entries are queued straight into the store, as
-// capture.js would after recording them.
+// The recorder in background.js, end to end: the real worker and store modules
+// against stand-ins for chrome.*, IndexedDB and a netcapture server. Most
+// checks queue entries straight into the store, as capture.js does after
+// recording them.
 //
 //   node extension/tests/background.test.mjs
 
@@ -16,6 +16,8 @@ installFakeIndexedDB();
 const listeners = {};
 const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
 const storage = {};
+const tabs = []; // { id, active, url }
+const attached = []; // tab ids, in attach order
 globalThis.chrome = {
   runtime: {
     lastError: undefined,
@@ -33,14 +35,21 @@ globalThis.chrome = {
   offscreen: { hasDocument: async () => false, createDocument: async () => {}, closeDocument: async () => {} },
   alarms: { create: async () => {}, clear: async () => true, onAlarm: event('alarm') },
   tabs: {
-    query: async () => [],
-    get: async () => null,
+    query: async (filter) => structuredClone(filter.active ? tabs.filter((t) => t.active) : tabs),
+    get: async (id) => {
+      const tab = tabs.find((t) => t.id === id);
+      if (!tab) throw new Error(`No tab with id: ${id}.`);
+      return structuredClone(tab);
+    },
     onCreated: event('tabCreated'),
     onUpdated: event('tabUpdated'),
     onRemoved: event('tabRemoved'),
   },
   debugger: {
-    attach: (_target, _version, done) => done(),
+    attach: (target, _version, done) => {
+      attached.push(target.tabId);
+      done();
+    },
     detach: (_target, done) => done(),
     sendCommand: (_target, _method, _params, done) => done({}),
     onEvent: event('debuggerEvent'),
@@ -50,9 +59,12 @@ globalThis.chrome = {
 };
 
 // --- a netcapture server ------------------------------------------------------
-const server = { up: true, maxChunkBytes: 20_000_000, posts: [] };
+const server = { up: true, maxChunkBytes: 20_000_000, posts: [], handshakes: 0 };
 globalThis.fetch = async (_url, init = {}) => {
-  if ((init.method || 'GET') === 'GET') return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
+  if ((init.method || 'GET') === 'GET') {
+    server.handshakes += 1;
+    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
+  }
   if (!server.up) return new Response('unavailable', { status: 503 });
   // The limit applies after decompression, as on a real server.
   const text = gunzipSync(Buffer.from(init.body)).toString();
@@ -209,6 +221,41 @@ const entry = (path) => ({
     assert.equal(discarded.recording, true);
     assert.equal(queued, 0);
   });
+}
+
+// --- a capture resumed after the worker restarts ----------------------------
+{
+  Object.assign(storage, { redactSecrets: true, scope: 'active-tab' });
+  tabs.push({ id: 7, active: true, url: 'https://example.com/' }, { id: 9, active: false, url: 'https://example.com/other' });
+  const capture = await send({ type: 'start', label: 'resumed', project: 'acme-shop' });
+  // Settings saved mid-recording, and another tab brought to the front.
+  Object.assign(storage, { redactSecrets: false, scope: 'all-tabs', project: 'blog' });
+  tabs[0].active = false;
+  tabs[1].active = true;
+  attached.length = 0;
+
+  // A new worker: background.js runs again from the top and resumes the
+  // capture from what it finds in IndexedDB. It sends a handshake once it has
+  // a capture to record into.
+  const handshakes = server.handshakes;
+  await import('../background.js?restarted');
+  while (server.handshakes === handshakes) await new Promise((resolve) => setTimeout(resolve, 1));
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'r1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    request: { url: 'https://example.com/account', method: 'GET', headers: { Cookie: 'session=abc123' } },
+  });
+  await send({ type: 'stop' });
+  const sent = chunks(capture.captureId);
+
+  check('a resumed capture keeps the settings it started with', () => {
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].project, 'acme-shop');
+    const cookie = sent[0].entries[0].request.headers.find((h) => h.name === 'Cookie');
+    assert.equal(cookie.value, '[redacted]');
+  });
+  check('and records only the tab that was active when it started', () => assert.deepEqual(attached, [7]));
 }
 
 console.log('background');

@@ -34,9 +34,9 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    still cannot be uploaded stay queued for that capture until Push now or the
    next Start uploads them.
 
-The capture's project and the current sequence number are persisted, so a
-service worker restart resumes the same capture without reusing sequence
-numbers.
+The capture's project, settings and current sequence number are persisted, so
+a service worker restart resumes the same capture with the same settings and
+without reusing sequence numbers.
 
 ## Server
 

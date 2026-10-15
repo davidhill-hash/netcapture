@@ -87,6 +87,51 @@ export async function loadConfig() {
 }
 
 /**
+ * The settings fixed for a capture's lifetime.
+ *
+ * They decide what the capture records and where it goes, so the settings a
+ * capture started with are saved in the recorder state, and a capture resumed
+ * after a service worker restart keeps them instead of picking up whatever
+ * Settings holds by then. ingestSecret is left out: it authenticates rather
+ * than shaping the capture, a rotated secret should take effect, and the state
+ * is mirrored to chrome.storage and returned to the popup.
+ */
+export const PINNED_SETTINGS = [
+  'serverBase',
+  'uploadEnabled',
+  'bodies',
+  'maxBodyBytes',
+  'maxPostBytes',
+  'includeUrls',
+  'excludeUrls',
+  'redactSecrets',
+  'scope',
+  'flushEntries',
+  'flushBytes',
+];
+
+/** The pinned settings out of a config, for the recorder state. */
+export function pinSettings(config) {
+  return Object.fromEntries(PINNED_SETTINGS.map((key) => [key, config[key]]));
+}
+
+/**
+ * The config a capture records with.
+ *
+ * A new capture takes the stored settings and the project picked for it. A
+ * resumed one keeps the project and the settings it started with. A capture
+ * started by 1.0.0 saved no settings, so it resumes with the current ones, as
+ * it did before.
+ */
+export function captureConfig(stored, { project = null, resume = null } = {}) {
+  return {
+    ...stored,
+    ...(resume?.settings || {}),
+    project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
+  };
+}
+
+/**
  * Switch the project the next capture will be filed under, and move it to the
  * front of the remembered list.
  *
