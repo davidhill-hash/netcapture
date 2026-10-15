@@ -169,6 +169,13 @@ export class Capture {
     /** Open websockets, emitted with their frames on close or at stop. */
     this.sockets = new Map();
     this.pageSeq = 0;
+    /**
+     * Page ids must be unique for the whole capture, which can outlive this
+     * object: a worker restarted mid-capture resumes it with a new Capture,
+     * whose count starts again at 1, and every reader keeps the last page per
+     * id. The tag stops its page_1 replacing the first worker's.
+     */
+    this.pageTag = crypto.randomUUID().slice(0, 8);
     this.stats = { entries: 0, dropped: 0, bytes: 0 };
   }
 
@@ -229,7 +236,7 @@ export class Capture {
     if (frame.parentId) return; // only a top-level frame starts a HAR page
     this.pageSeq += 1;
     const page = {
-      id: `page_${this.pageSeq}`,
+      id: `page_${this.pageTag}_${this.pageSeq}`,
       startedDateTime: new Date().toISOString(),
       title: frame.url || 'about:blank',
       pageTimings: { onContentLoad: -1, onLoad: -1 },

@@ -37,7 +37,9 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 
 The capture's project, settings and current sequence number are persisted, so
 a service worker restart resumes the same capture with the same settings and
-without reusing sequence numbers.
+without reusing sequence numbers. Page ids carry a tag drawn by each worker, so
+pages recorded after a restart do not replace earlier pages with the same
+number.
 
 ## Server
 

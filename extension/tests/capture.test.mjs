@@ -303,19 +303,32 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
   await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 6001.2 });
   await xhr(capture, { id: '800.1' });
   check('a top-level navigation opens a page', () => {
-    assert.equal(pages[0].id, 'page_1');
+    assert.match(pages[0].id, /^page_\w+_1$/);
     assert.equal(pages[0].title, 'https://app.example.test/orders');
   });
   check('page timings land on the re-emitted page', () => {
     const last = pages[pages.length - 1];
-    assert.equal(last.id, 'page_1');
+    assert.equal(last.id, pages[0].id);
     assert.equal(Math.round(last.pageTimings.onLoad), 1200);
   });
   const before = pages.length;
   await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F2', parentId: 'F1', url: 'x' } });
   check('sub-frames do not open pages', () => assert.equal(pages.length, before));
   check('entries are tied to the page they happened on', () =>
-    assert.equal(entries[0].pageref, 'page_1'));
+    assert.equal(entries[0].pageref, pages[0].id));
+}
+
+// --- page ids across a worker restart ---------------------------------------
+{
+  // A restarted worker resumes the capture with a new Capture, and the server
+  // keeps the last page per id, so two of them must not hand out the same id.
+  const first = makeCapture();
+  const second = makeCapture();
+  const nav = { frame: { id: 'F1', url: 'https://app.example.test/orders' } };
+  await first.capture.handleEvent(TAB, 'Page.frameNavigated', nav);
+  await second.capture.handleEvent(TAB, 'Page.frameNavigated', nav);
+  check('a resumed recorder does not reuse page ids', () =>
+    assert.notEqual(first.pages[0].id, second.pages[0].id));
 }
 
 // --- websockets -------------------------------------------------------------
