@@ -260,6 +260,13 @@ export class Capture {
     };
     this.pages.set(source.tabId, page);
     this.onPage({ ...page });
+    // The document this navigation loaded was requested, and got its
+    // response, before the page existed. Its request id is the navigation's
+    // loader id, and it is still in flight: the body reaches the page after
+    // the commit. File it under the page it created, as DevTools does.
+    const req = frame.loaderId != null ? this.requests.get(this.key(source, frame.loaderId)) : null;
+    const document = req?.hops.findLast((hop) => !hop.skipped);
+    if (document && !document.emitted) document.pageref = page.id;
   }
 
   onPageTiming(source, method, params) {

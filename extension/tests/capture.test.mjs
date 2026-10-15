@@ -333,6 +333,50 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     assert.equal(entries[0].pageref, pages[0].id));
 }
 
+{
+  // A navigation: Chrome reports the document's request and response before
+  // Page.frameNavigated creates the page it loads. The request id is the
+  // navigation's loader id.
+  const { capture, entries, pages } = makeCapture({}, { L1: '<p>1</p>', L2: '<p>2</p>' });
+  const navigate = async (id, path) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: id,
+      frameId: 'F1',
+      wallTime: 1_756_000_800,
+      timestamp: 8100,
+      type: 'Document',
+      request: { url: `https://app.example.test${path}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Document',
+      response: { status: 200, mimeType: 'text/html', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: id, url: `https://app.example.test${path}` } });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 8100.2 });
+  };
+  await navigate('L1', '/first');
+  // A request of the first page still in flight when the second navigation commits.
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'c00.1',
+    wallTime: 1_756_000_801,
+    timestamp: 8101,
+    request: { url: 'https://app.example.test/poll', method: 'GET', headers: {} },
+  });
+  await navigate('L2', '/second');
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'c00.1', timestamp: 8102 });
+  const doc = (path) => entries.find((e) => e.request.url.endsWith(path));
+
+  check("a navigation's document is filed under the page it loads, from the first one on", () => {
+    assert.equal(pages.length, 2);
+    assert.equal(doc('/first').pageref, pages[0].id);
+    assert.equal(doc('/second').pageref, pages[1].id);
+  });
+  check('a request the previous page made stays under that page', () =>
+    assert.equal(doc('/poll').pageref, pages[0].id));
+}
+
 // --- page ids across a worker restart ---------------------------------------
 {
   // A restarted worker resumes the capture with a new Capture, and the server

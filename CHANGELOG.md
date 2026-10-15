@@ -45,6 +45,9 @@ project uses [Semantic Versioning](https://semver.org/).
   up to five seconds for them before it detaches.
 - A tab that loads or opens while a capture is stopping is no longer attached,
   which left the debugging banner up after Stop.
+- A navigation's document is filed under the page it loads. It had no page
+  for the first navigation after Start or after a service worker restart, and
+  the previous page after that.
 - Page ids stay unique across a service worker restart, so pages recorded
   after it no longer replace earlier ones.
 - Tabs the extension already holds, after a service worker restart or when two
