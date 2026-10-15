@@ -23,9 +23,12 @@ const tabs = [
 const attached = []; // tab ids, in attach order
 
 // The debugger as chrome/browser/extensions/api/debugger/debugger_api.cc runs
-// it: a command reaches only a tab the extension holds, and detaching answers
-// every command still waiting with an error.
+// it: a session belongs to the extension, not to the worker, so it survives a
+// worker restart; a second attach to a tab the extension holds is refused; a
+// command reaches only a tab the extension holds; and detaching answers every
+// command still waiting with an error.
 const held = new Set(); // tabs this extension holds a debugger session on
+const forbidden = new Set(); // tabs Chrome will not let the extension debug
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const reply = (done, result, error) => {
@@ -66,10 +69,14 @@ globalThis.chrome = {
     onRemoved: event('tabRemoved'),
   },
   debugger: {
-    attach: (target, _version, done) => {
-      attached.push(target.tabId);
-      held.add(target.tabId);
-      reply(done);
+    attach: ({ tabId }, _version, done) => {
+      attached.push(tabId);
+      if (forbidden.has(tabId)) return setTimeout(() => reply(done, undefined, 'Cannot attach to this target.'), 0);
+      // Chrome holds the session as soon as it handles the call, before the
+      // callback runs, so a second call can arrive in between.
+      const refused = held.has(tabId);
+      held.add(tabId);
+      setTimeout(() => reply(done, undefined, refused ? `Another debugger is already attached to the tab with id: ${tabId}.` : undefined), 0);
     },
     detach: ({ tabId }, done) => {
       if (!held.delete(tabId)) return reply(done, undefined, notAttached(tabId));
@@ -314,6 +321,36 @@ const entry = (path) => ({
   check('a tab event during Stop does not attach the debugger again', () => assert.equal(held.size, 0));
 }
 
+// --- one tab attached by two tab events at once -----------------------------
+{
+  // A tab opened from a link: Chrome reports it created, then loading, before
+  // the first attach has answered.
+  await send({ type: 'start', label: 'new-tab', project: 'acme-shop' });
+  const tab = { id: 11, url: 'https://example.com/new' };
+  listeners.tabCreated({ id: 11, pendingUrl: tab.url });
+  listeners.tabUpdated(11, { status: 'loading' }, tab);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stopped = await send({ type: 'stop' });
+
+  check('a tab attached twice at once is not reported as refused', () =>
+    assert.deepEqual(stopped.attachErrors, []));
+  check('and Stop detaches it', () => assert.equal(held.size, 0));
+}
+
+{
+  await send({ type: 'start', label: 'refused', project: 'acme-shop' });
+  forbidden.add(13);
+  listeners.tabCreated({ id: 13, url: 'https://example.com/locked' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  forbidden.delete(13);
+  const stopped = await send({ type: 'stop' });
+
+  check('a tab Chrome refuses is reported with Chrome\'s reason', () =>
+    assert.deepEqual(stopped.attachErrors, [
+      { tabId: 13, url: 'https://example.com/locked', message: 'Cannot attach to this target.' },
+    ]));
+}
+
 // --- a capture resumed after the worker restarts ----------------------------
 {
   Object.assign(storage, { redactSecrets: true, scope: 'active-tab' });
@@ -336,7 +373,7 @@ const entry = (path) => ({
     timestamp: 1000,
     request: { url: 'https://example.com/account', method: 'GET', headers: { Cookie: 'session=abc123' } },
   });
-  await send({ type: 'stop' });
+  const stopped = await send({ type: 'stop' });
   const sent = chunks(capture.captureId);
 
   check('a resumed capture keeps the settings it started with', () => {
@@ -346,6 +383,11 @@ const entry = (path) => ({
     assert.equal(cookie.value, '[redacted]');
   });
   check('and records only the tab that was active when it started', () => assert.deepEqual(attached, [7]));
+  // Chrome kept the old worker's session on tab 7, so the new worker's attach
+  // was refused as already attached.
+  check('it takes over the tabs the old worker attached without reporting them', () =>
+    assert.deepEqual(stopped.attachErrors, []));
+  check('and Stop detaches them', () => assert.equal(held.size, 0));
 }
 
 console.log('background');

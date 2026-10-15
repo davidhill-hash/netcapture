@@ -185,15 +185,28 @@ async function attachTab(tabId, url) {
   // detaches a tab attached after that, so it would stay under the debugger.
   if (!live || live.stopping || live.attached.has(tabId) || live.refused.has(tabId)) return;
   if (url && UNATTACHABLE.test(url)) return;
+  let refusal = null;
   try {
-    await attachDebugger({ tabId });
-    live.attached.add(tabId);
+    await attachDebugger({ tabId }).catch((err) => {
+      refusal = err;
+    });
+    if (!refusal) live.attached.add(tabId);
+    // A refusal can still mean the tab is ours. Chrome refuses a second attach
+    // from the same extension ("Another debugger is already attached"), and a
+    // session belongs to the extension, not to the worker: a worker restarted
+    // mid-capture meets the refusal on every tab its predecessor attached, and
+    // so does a tab event racing another attach of the same tab. Commands
+    // reach only this extension's sessions, so if enabling the domains works,
+    // the tab is ours and is tracked for Stop to detach.
     await enableDomains({ tabId });
+    live.attached.add(tabId);
   } catch (err) {
-    const message = String(err.message || err);
-    live.attached.delete(tabId);
-    // "Another debugger is already attached" means DevTools is open on that
-    // tab. Report it once per tab rather than retrying in a loop.
+    if (!live) return;
+    // After a refusal the domains fail as "not attached", and the refusal is
+    // the reason worth showing. Reported once per tab rather than retried in
+    // a loop.
+    const failure = refusal || err;
+    const message = String(failure.message || failure);
     if (!live.attachErrors.some((e) => e.tabId === tabId)) {
       live.attachErrors.push({ tabId, url, message });
       await writeState({ attachErrors: live.attachErrors.slice(-10) });

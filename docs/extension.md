@@ -139,8 +139,10 @@ Entries follow HAR 1.2 with additional fields, including:
   than holding up the entries recorded after it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
-  stopped anyway, it resumes the capture, with the settings it started with,
-  and reattaches to open tabs when it restarts.
+  stopped anyway, it resumes the capture when it restarts, with the settings it
+  started with. Chrome keeps the extension's debugger sessions through the
+  restart, so the tabs already being recorded carry on and the rest are
+  attached again.
 
 ## Permissions
 
