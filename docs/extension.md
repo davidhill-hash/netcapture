@@ -242,6 +242,7 @@ Whatever the settings say:
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
+| `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time |
 | `store.js` | IndexedDB queue of entries awaiting upload |
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |

@@ -7,10 +7,10 @@
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, mergeProjects, pinSettings, selectProject } from './config.js';
 import { Capture, fitEntry } from './capture.js';
+import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
-const ATTACH_VERSION = '1.3';
 const FLUSH_ALARM = 'har-flush';
 /** How long Stop waits for response bodies still being read before it detaches anyway. */
 const STOP_GRACE_MS = 5_000;
@@ -160,26 +160,13 @@ chrome.runtime.onConnect.addListener((port) => {
 // Debugger attach / detach
 // ---------------------------------------------------------------------------
 
-function sendCommand(target, method, params) {
-  return new Promise((resolve, reject) => {
-    chrome.debugger.sendCommand(target, method, params || {}, (result) => {
-      const err = chrome.runtime.lastError;
-      if (err) reject(new Error(err.message));
-      else resolve(result);
-    });
-  });
-}
-
-function attachDebugger(target) {
-  return new Promise((resolve, reject) => {
-    chrome.debugger.attach(target, ATTACH_VERSION, () => {
-      const err = chrome.runtime.lastError;
-      if (err) reject(new Error(err.message));
-      else resolve();
-    });
-  });
-}
-
+/**
+ * Set a tab, or a frame or worker auto-attached in it, up for recording.
+ *
+ * Without a time limit (see sendCommand in cdp.js): a tab whose page shows a
+ * dialog is set up, and recorded, once the dialog is closed. Start waits for
+ * it at most ATTACH_WAIT_MS, and Stop's detach fails what is still waiting.
+ */
 async function enableDomains(target) {
   await sendCommand(target, 'Network.enable', {
     maxTotalBufferSize: 200 * 1024 * 1024,
@@ -196,12 +183,6 @@ async function enableDomains(target) {
     waitForDebuggerOnStart: false,
     flatten: true,
   }).catch(() => {});
-}
-
-function detachTab(tabId) {
-  return new Promise((resolve) =>
-    chrome.debugger.detach({ tabId }, () => resolve(chrome.runtime.lastError?.message ?? null)),
-  );
 }
 
 async function attachTab(tabId, url) {
@@ -331,7 +312,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // leaves out everything it loads (see Capture.onServer), and records the
     // next page it loads elsewhere.
     if (live.capture.onServer(params.targetInfo?.url)) {
-      sendCommand(source, 'Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
+      // A late answer is of no use: Chrome lets go of the target either way.
+      sendCommandWithin(source, 'Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
       return;
     }
     enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
@@ -556,6 +538,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
   live.capture = new Capture({
     config,
     matches: urlFilter(config),
+    // Body reads, without a time limit: a body Chrome hands over late, after
+    // a dialog the page showed, is still kept. Nothing waits for them but
+    // Stop, which waits at most STOP_GRACE_MS (see sendCommand in cdp.js).
     send: sendCommand,
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
