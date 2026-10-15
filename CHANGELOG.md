@@ -63,7 +63,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - `netcapture verify --assume <section>` runs a section for an optional
   feature or view that the server does not list yet (`policy`, `chunks`), and
   a run that passes names the features and views it exercised, as in
-  `(features: policy; views: chunks, chunk; ui)`.
+  `(features: policy; views: chunks, chunk; ui)`. An unknown section, or
+  `--assume` without one, is a usage error, so that a run never passes
+  without a section it was asked for.
 
 ### Changed
 

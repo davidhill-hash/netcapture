@@ -214,13 +214,14 @@ async function list() {
 }
 
 async function runVerify(url) {
-  const { conformanceLine, parseAssume, verify } = await import('./verify.mjs');
+  const { assumeArg, conformanceLine, parseAssume, verify } = await import('./verify.mjs');
   const target = (url || BASE).replace(/\/+$/, '');
   let assume;
   try {
     // An optional section to run even though the server does not advertise
-    // it, for a server whose feature is still being built.
-    assume = parseAssume(flag('assume', ''));
+    // it, for a server whose feature is still being built. A flag without a
+    // value is refused, as verify.mjs refuses it, rather than taken for none.
+    assume = parseAssume(assumeArg(argv));
   } catch (err) {
     console.error(err.message);
     process.exit(1);

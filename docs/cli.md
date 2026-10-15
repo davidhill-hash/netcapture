@@ -131,7 +131,8 @@ A section for an optional view or [feature](protocol.md#features) runs only
 when the server lists it in its handshake, and is otherwise reported as
 `skip  <section>: not advertised`. `--assume` runs such a section all the
 same, for a server that implements it and does not list it yet: `policy`, or
-`chunks` for the chunk views. When every check passes, the last line names
+`chunks` for the chunk views. A name it does not know, or `--assume` without
+a name, is a usage error. When every check passes, the last line names
 what the run exercised, marking what was assumed. Here, a server that is being
 built and does not list its chunk views yet:
 

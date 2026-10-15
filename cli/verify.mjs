@@ -121,6 +121,21 @@ export function parseAssume(text) {
 }
 
 /**
+ * The value of --assume in `args`, a command line's arguments, or '' when the
+ * flag is absent. Throws when the flag has no value, being the last argument
+ * or followed by another flag: a run without the section it was meant to run
+ * would otherwise pass. Both entry points, this file and `netcapture verify`,
+ * read the flag with it.
+ */
+export function assumeArg(args) {
+  const at = args.indexOf('--assume');
+  if (at === -1) return '';
+  const value = args[at + 1];
+  if (value === undefined || value.startsWith('--')) throw new Error(`--assume needs a value: ${ASSUMABLE.join(', ')}`);
+  return value;
+}
+
+/**
  * The last line of a run that passed: the server, and what the run
  * exercised beyond what every server implements (`exercised` as verify()
  * returns it).
@@ -878,27 +893,17 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const usage = 'usage: NETCAPTURE_SECRET=<secret> node verify.mjs <server url> [--assume <section>[,...]]';
   const args = process.argv.slice(2);
-  let target = null;
-  let assumeText = '';
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--assume') {
-      assumeText = args[++i];
-      if (assumeText === undefined) {
-        console.error(`${usage}\n--assume needs a value: ${ASSUMABLE.join(', ')}`);
-        process.exit(2);
-      }
-    } else if (!target) target = args[i];
+  let assume;
+  try {
+    assume = parseAssume(assumeArg(args));
+  } catch (err) {
+    console.error(`${usage}\n${err.message}`);
+    process.exit(2);
   }
+  const target = args.find((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--assume');
   const secret = process.env.NETCAPTURE_SECRET;
   if (!target || !secret) {
     console.error(usage);
-    process.exit(2);
-  }
-  let assume;
-  try {
-    assume = parseAssume(assumeText);
-  } catch (err) {
-    console.error(`${usage}\n${err.message}`);
     process.exit(2);
   }
   console.log(`verifying ${target.replace(/\/+$/, '')}`);

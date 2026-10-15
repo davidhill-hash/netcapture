@@ -20,7 +20,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { conformanceLine, parseAssume, verify } from '../verify.mjs';
+import { assumeArg, conformanceLine, parseAssume, verify } from '../verify.mjs';
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
 
 const results = [];
@@ -342,6 +342,12 @@ try {
     assert.deepEqual(parseAssume(''), []);
     assert.throws(() => parseAssume('policy,events'), /events/);
   });
+  check('--assume without a value is refused, at the end of the command line or before another flag', () => {
+    assert.equal(assumeArg(['http://127.0.0.1:8787']), '');
+    assert.equal(assumeArg(['--assume', 'policy', 'http://127.0.0.1:8787']), 'policy');
+    assert.throws(() => assumeArg(['http://127.0.0.1:8787', '--assume']), /--assume needs a value: policy, chunks/);
+    assert.throws(() => assumeArg(['--assume', '--url', 'http://127.0.0.1:8787']), /--assume needs a value/);
+  });
   {
     // Implements the policy feature and does not list it.
     const off = await startReferenceServer({
@@ -406,6 +412,21 @@ try {
       assert.doesNotMatch(bad.out, /handshake/);
       assert.equal(badCli.code, 1, badCli.out);
       assert.match(badCli.out, /--assume.*events/s);
+    });
+    // Each entry point, with the flag last, and followed by another flag.
+    const missing = [
+      ['node verify.mjs <url> --assume', await script(VERIFY, [reference.base, '--assume']), 2],
+      ['node verify.mjs --assume --x <url>', await script(VERIFY, ['--assume', '--x', reference.base]), 2],
+      ['netcapture verify --assume', await script(CLI, ['verify', '--assume'], reference.base), 1],
+      ['netcapture verify <url> --assume', await script(CLI, ['verify', reference.base, '--assume']), 1],
+      ['netcapture verify --assume --url <url>', await script(CLI, ['verify', '--assume', '--url', reference.base]), 1],
+    ];
+    check('--assume without a value is a usage error, before anything is sent, from either entry point', () => {
+      for (const [what, { code, out }, expected] of missing) {
+        assert.equal(code, expected, `${what}: ${out}`);
+        assert.match(out, /--assume needs a value: policy, chunks/, what);
+        assert.doesNotMatch(out, /handshake|checks passed/, what);
+      }
     });
   }
 
