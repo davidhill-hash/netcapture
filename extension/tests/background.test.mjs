@@ -99,7 +99,7 @@ globalThis.chrome = {
 };
 
 // --- a netcapture server ------------------------------------------------------
-const server = { up: true, maxChunkBytes: 20_000_000, posts: [], handshakes: 0 };
+const server = { up: true, maxChunkBytes: 20_000_000, posts: [], handshakes: 0, onFinish: null };
 globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
@@ -111,7 +111,9 @@ globalThis.fetch = async (_url, init = {}) => {
   if (Buffer.byteLength(text) > server.maxChunkBytes) {
     return Response.json({ error: 'chunk too large', maxChunkBytes: server.maxChunkBytes }, { status: 413 });
   }
-  server.posts.push(JSON.parse(text));
+  const body = JSON.parse(text);
+  server.posts.push(body);
+  if (body.op === 'finish') server.onFinish?.();
   return Response.json({ ok: true });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
@@ -297,6 +299,19 @@ const entry = (path) => ({
     assert.equal(body('s2')?._bodyUnavailable, true);
   });
   check('and leaves no tab attached', () => assert.equal(held.size, 0));
+}
+
+// --- a tab that starts loading while Stop is uploading -----------------------
+{
+  await send({ type: 'start', label: 'reload', project: 'acme-shop' });
+  // Stop has detached by the time it sends finish, and the final upload before
+  // it can take a while.
+  server.onFinish = () => listeners.tabUpdated(9, { status: 'loading' }, structuredClone(tabs[1]));
+  await send({ type: 'stop' });
+  server.onFinish = null;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  check('a tab event during Stop does not attach the debugger again', () => assert.equal(held.size, 0));
 }
 
 // --- a capture resumed after the worker restarts ----------------------------

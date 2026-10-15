@@ -181,7 +181,9 @@ async function enableDomains(target) {
 }
 
 async function attachTab(tabId, url) {
-  if (!live || live.attached.has(tabId) || live.refused.has(tabId)) return;
+  // Not while stopping: stop() has detached, or is about to, and nothing
+  // detaches a tab attached after that, so it would stay under the debugger.
+  if (!live || live.stopping || live.attached.has(tabId) || live.refused.has(tabId)) return;
   if (url && UNATTACHABLE.test(url)) return;
   try {
     await attachDebugger({ tabId });
