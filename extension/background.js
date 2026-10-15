@@ -50,6 +50,8 @@ const EMPTY_STATE = {
   lastError: null,
   attachErrors: [],
   browseUrl: null,
+  /** The capture's `start` op, until the server acknowledges it. See sendStart(). */
+  unsentStart: null,
 };
 
 let stateCache = null;
@@ -436,6 +438,7 @@ async function start({ label, project = null, resume = null }) {
   // none, or one whose tab did not survive a browser restart: what it resumed
   // with is then kept for any later restart.
   const pinned = { settings: pinSettings(config), activeTabId: live.activeTabId };
+  const startedAt = Date.now();
   await writeState(
     resume
       ? { recording: true, captureId, uploadEnabled: uploader.enabled, ...pinned }
@@ -444,11 +447,22 @@ async function start({ label, project = null, resume = null }) {
           recording: true,
           captureId,
           label: label || '',
-          startedAt: Date.now(),
+          startedAt,
           uploadEnabled: uploader.enabled,
           project: config.project,
           ...pinned,
           attachErrors: [],
+          unsentStart: uploader.enabled
+            ? {
+                captureId,
+                label: label || '',
+                startedAt: new Date(startedAt).toISOString(),
+                userAgent: navigator.userAgent,
+                scope: config.scope,
+                bodies: config.bodies,
+                redacted: Boolean(config.redactSecrets),
+              }
+            : null,
         },
     // Written through immediately: this is what tells the next worker that a
     // capture is in progress if this one is evicted.
@@ -468,21 +482,9 @@ async function start({ label, project = null, resume = null }) {
     if (uploader.browseUrl) await writeState({ browseUrl: uploader.browseUrl });
   }
 
-  if (uploader.enabled && !resume) {
-    await uploader
-      .start({
-        captureId,
-        label: label || '',
-        startedAt: new Date().toISOString(),
-        userAgent: navigator.userAgent,
-        scope: config.scope,
-        bodies: config.bodies,
-        redacted: Boolean(config.redactSecrets),
-      })
-      .catch(async (err) => {
-        await writeState({ lastError: `start: ${String(err.message || err)}` });
-      });
-  }
+  // Sends the capture's start. A resumed capture's went out before, or goes
+  // with its next upload.
+  if (uploader.enabled && !resume) await flush();
 
   return readState();
 }
@@ -505,14 +507,12 @@ async function keepLeftovers() {
     // All uploaded. A finish that failed afterwards (a 404 means the server
     // has no such capture, so it will not list what was just sent) would be
     // cleared unseen by the new capture's state, so Start shows it once
-    // instead. Clicked again, there is nothing left to upload or finish.
+    // instead, and goes ahead when clicked again on it. A capture whose start
+    // has not got through yet tries again each time, and can fail again.
     if (!flushed?.finishError) return null;
-    return writeState(
-      {
-        lastError: `The requests left from ${prev.captureId} were uploaded, but finishing that capture failed: ${flushed.finishError}. Start again to begin a new capture.`,
-      },
-      { now: true },
-    );
+    const failed = `The requests left from ${prev.captureId} were uploaded, but finishing that capture failed: ${flushed.finishError}. Start again to begin a new capture.`;
+    if (shown === failed) return null;
+    return writeState({ lastError: failed }, { now: true });
   }
   const warning = leftoversWarning(prev, left);
   if (shown === warning) return null;
@@ -554,7 +554,9 @@ async function stoppedContext() {
   const state = await readState();
   if (state.recording || !state.uploadEnabled || !state.captureId) return null;
   const left = await store.counts();
-  if (!left.entries && !left.pages) return null;
+  // A capture whose start never got through has something to send even with
+  // nothing queued: the start, then the finish the server refused without it.
+  if (!left.entries && !left.pages && !state.unsentStart) return null;
   if (!keptProject(state)) {
     // There is no safe project to send them to. They stay queued for Save
     // .har, or for Start to discard, and Push now says why nothing happened.
@@ -614,6 +616,29 @@ async function lastSeq(state) {
   return store.getMeta('seq', state.seq);
 }
 
+/**
+ * Send the capture's `start` if the server has not acknowledged one.
+ *
+ * It is sent once when the capture starts, and a failure there, such as the
+ * server being down, used to be final. The server accepts chunks without it,
+ * but does not list the capture, and refuses its finish as unknown, so the
+ * uploaded entries could not be read at all. It is therefore sent again
+ * before every upload until it gets through, which the protocol allows:
+ * a repeated start leaves the chunks alone. A failure is shown but does not
+ * hold the chunks back.
+ */
+async function sendStart(ctx) {
+  const state = await readState();
+  const op = state.unsentStart;
+  if (!op || op.captureId !== state.captureId) return;
+  try {
+    await ctx.uploader.start(op);
+    await writeState({ unsentStart: null }, { now: true });
+  } catch (err) {
+    await writeState({ lastError: `start: ${String(err.message || err)}` }, { now: true });
+  }
+}
+
 async function runFlush({ final = false } = {}) {
   const ctx = live ?? (await stoppedContext());
   if (!ctx || !ctx.uploader.enabled) return;
@@ -621,6 +646,7 @@ async function runFlush({ final = false } = {}) {
   let batch = null;
   let sent = null; // the captureId and seq the batch went out under
   try {
+    await sendStart(ctx);
     for (;;) {
       batch = await store.peekBatch({
         maxEntries: ctx.config.flushEntries,

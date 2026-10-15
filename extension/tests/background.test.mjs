@@ -135,6 +135,8 @@ const server = {
   handshakes: 0,
   onFinish: null,
   refuseFinish: false,
+  /** project/captureId of every capture a start was received for */
+  started: new Set(),
 };
 globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
@@ -149,8 +151,12 @@ globalThis.fetch = async (_url, init = {}) => {
     return Response.json({ error: 'chunk too large', maxChunkBytes: server.maxChunkBytes }, { status: 413 });
   }
   const body = JSON.parse(text);
-  // As for a capture the server has no metadata for.
-  if (body.op === 'finish' && server.refuseFinish) return Response.json({ error: 'no such capture' }, { status: 404 });
+  const id = `${body.project}/${body.captureId}`;
+  if (body.op === 'start') server.started.add(id);
+  // A capture the server has no metadata for, as when its start never arrived.
+  if (body.op === 'finish' && (server.refuseFinish || !server.started.has(id))) {
+    return Response.json({ error: 'no such capture' }, { status: 404 });
+  }
   server.posts.push(body);
   if (body.op === 'finish') server.onFinish?.();
   return Response.json({ ok: true });
@@ -437,6 +443,57 @@ const entry = (path) => ({
     assert.match(refused.lastError || '', /1 request from \S+-legacy cannot be uploaded/);
     assert.equal(pushed.lastError, refused.lastError);
     assert.equal(started.recording, true);
+  });
+}
+
+// --- a start the server never received --------------------------------------
+{
+  // The server is down when the capture starts, and back before Stop.
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'offline-start', project: 'acme-shop' });
+  server.up = true;
+  await store.appendEntry(entry('offline-start-1'));
+  const stopped = await send({ type: 'stop' });
+  const ops = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
+
+  check('a start the server did not get is sent again before the first chunk', () => {
+    assert.match(capture.lastError || '', /^start: /);
+    assert.deepEqual(ops, ['start', 'chunk', 'finish']);
+  });
+  check('so the capture is finished, not refused as unknown', () => assert.equal(stopped.lastError, null));
+}
+
+{
+  // Down for the whole capture: Push now after Stop sends the start first.
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'offline-capture', project: 'acme-shop' });
+  await store.appendEntry(entry('offline-capture-1'));
+  await send({ type: 'stop' });
+  server.up = true;
+  const pushed = await send({ type: 'flush' });
+  const ops = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
+
+  check("Push now after Stop sends a stopped capture's start before its leftovers", () => {
+    assert.deepEqual(ops, ['start', 'chunk', 'finish']);
+    assert.equal(pushed.lastError, null);
+    assert.equal(pushed.pending, 0);
+  });
+}
+
+{
+  // Nothing recorded, and the server down from Start to the next Start.
+  server.up = false;
+  await send({ type: 'start', label: 'offline-empty', project: 'acme-shop' });
+  await send({ type: 'stop' });
+  const refused = await send({ type: 'start', label: 'next', project: 'acme-shop' });
+  const again = await send({ type: 'start', label: 'next', project: 'acme-shop' });
+  server.up = true;
+  await send({ type: 'stop' });
+
+  check('a capture whose start never got through holds up the next Start only once', () => {
+    assert.equal(refused.recording, false);
+    assert.match(refused.lastError || '', /finishing that capture failed/);
+    assert.equal(again.recording, true);
   });
 }
 

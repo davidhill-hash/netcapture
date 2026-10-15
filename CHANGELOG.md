@@ -35,6 +35,10 @@ project uses [Semantic Versioning](https://semver.org/).
   when clicked a second time, and reports a failure to finish that capture.
   Entries left waiting by 1.0.0 are not uploaded, because 1.0.0 did not keep
   track of their project; Save .har keeps them.
+- A capture started while the server was unreachable is no longer uploaded
+  where nothing can read it. Its `start` was sent only once, so the server
+  stored its chunks but did not list it and refused its finish as unknown.
+  The start is now sent again before each upload until it gets through.
 - Picking the next capture's project after Stop no longer changes the project
   the stopped capture is saved under by **Save .har**, or its waiting entries
   are uploaded to.
