@@ -96,7 +96,7 @@ Bodies over 2 MB are dropped. Under the default `bodies: 'text'`, fonts, images 
    - putting entry bodies back into reads;
    - sweeping unreferenced blobs on request.
 3. **Every stream is switchable, and what was on is pinned in the capture.** A stream that was off reads as "not recorded", never as "nothing happened".
-4. **Old and new mix freely.** Extensions, servers and CLIs from 1.0 and from later releases interoperate. Third-party servers that passed the 1.0 suite still pass, except for two v1 clarifications that close a security hole ([§7.3](#73-names-a-v1-clarification), [§7.11](#711-conformance-cliverifymjs)).
+4. **Old and new mix freely.** Extensions, servers and CLIs from 1.0 and from later releases interoperate. Third-party servers that passed the 1.0 suite still pass, except where they fail checks the 1.0 suite did not make ([§7.11](#711-conformance-cliverifymjs)). The v1 clarification about names made only of dots closes a security hole ([§7.3](#73-names-a-v1-clarification)). The unrecognised-field checks test a rule version 1 always had, which is how protocol 1 grows without a new version.
 5. **No dependencies** in the extension, CLI or reference server, and no build step. `puppeteer-core` is a development-only dependency for the browser test job.
 6. **Mask at the source, display without execution.** Masking runs before anything is written to IndexedDB. Captured HTML is never rendered where a script could run.
 7. **netcapture never records itself.**
@@ -1399,7 +1399,7 @@ blobs/{project}/tmp/{random}                    filesystem writes in progress
 | CLI 1.2 | Server with `blobs` | Chunk views return entry references as stored, not rehydrated ([§7.7](#77-chunk-views-views-chunks-chunk-no-feature)). The 1.2 reader therefore reads each entry that has one again with `view=entry&n=`, a 1.0 view that rehydrates, so exports and reports see every body, at one extra request per such entry. From 1.3 the reader follows references itself with `view=blob` ([§12.2](#122-reading-and-cache)). |
 | CLI ≥1.2 | Local `.har` file | `endpoints`, `channels`, `export`, `screens` and `coverage` accept `--file <path.har>` |
 | Server rolled back from 1.3 | — | Stored entry `_blob` references are spliced raw, so those bodies are missing from downloads until a server with blobs is restored. Documented in self-hosting.md. |
-| Third-party server that passed the 1.0 suite | Later suite | Passes, except the v1 clarifications (dot-only names; unknown `start` and `chunk` fields return 200), which are printed under their own heading. A failure there is a security bug to fix, not a new requirement. Feature sections print `skip`. |
+| Third-party server that passed the 1.0 suite | Later suite | Passes, except for checks the 1.0 suite did not make, each group printed under its own heading. A failure under `v1 clarifications` (dot-only names) is a security bug to fix. A failure under `unrecognised fields` is an interoperability bug: version 1 has always required servers to ignore fields they do not recognise, and a server that refuses them breaks clients that send fields added to protocol 1 later. Neither is a new requirement. Feature sections print `skip`. |
 
 ### 7.11 Conformance (`cli/verify.mjs`)
 
@@ -1411,9 +1411,11 @@ docs/implementing-a-server.md gains rows for `policy`, chunk views, `events` and
 1. "a read with project ".." returns 400". This is a read-only probe, `GET /api/captures/zzzz-verify-probe?project=..&view=index`. A vulnerable server answers 404. The result gates nothing: a server can check names on reads and not on uploads, so a refused read says nothing about a `start`.
 2. For each pair of names, a `finish` goes first and the `start` follows only if that finish was refused: "a finish with a captureId made only of dots returns 400", then "a start with a captureId made only of dots returns 400"; "a finish with project ".." returns 400", then "a start with project ".." returns 400". A finish writes nothing for a capture that does not exist, and both pairs resolve, as a path, to a capture under the random name `zzzz-verify-dots-<random>`. When the finish is not refused, the start is not sent, because that server would write it outside the capture, and verify prints that it was skipped.
 3. "a delete with project ".." returns 400". The id is the same random name, so even a vulnerable server would resolve it to a path that does not exist. No delete ever uses a dot-only id.
-4. "a start with an unrecognised field returns 200".
-5. "a chunk with an unrecognised field returns 200".
-6. "an unrecognised chunk field does not change the index".
+
+**unrecognised fields** (printed under their own heading). docs/protocol.md has always said that servers must ignore fields they do not recognise, since that is how protocol 1 grows without a new version, but the 1.0 suite did not test it. These are not clarifications: a server that fails them is not unsafe, but it breaks clients that send fields added to protocol 1 later.
+- "a start with an unrecognised field returns 200";
+- "a chunk with an unrecognised field returns 200";
+- "an unrecognised chunk field does not change the index".
 
 **handshake:**
 - "features, when present, is an array of strings";
@@ -2577,7 +2579,7 @@ Each step below is one PR that ships and is tested on its own.
 1. **Entry facts, additive (extension).** `_requestId`, `_loaderId`, `_target` (targetInfo map, detach and change handling), `_prerender` tagging, `_operation`, `_methodOverride`, `postData._encoding`, `minimum_chrome_version`. Every server already keeps these fields.
 2. **Default-output changes (extension).** The TEXTUAL fix; page titles and baseline pages; live-channel handshake entries with the real handshake headers, and segments with `_truncated` (1.0.1 already gives frames epoch times); SSE messages. The shared reader normaliser, `cli/lib/normalise.mjs` (segments concatenated by `_requestId`; a `304` with a stored body read as a `200`), for which the CLI becomes a directory of modules ([§9](#9-cli)). Listed under "Changed".
 3. **Fixture sites, browser harness and compatibility jobs.** Dev-only `puppeteer-core`; Network-only walkthroughs on both sites, HTTP/2 included; the four v1.0.0 jobs. From here on, every later step's regressions are caught.
-4. **Server features, policy and chunk views (protocol).** `features` with `policy` and `NETCAPTURE_FEATURES`; `chunks` and `chunk`; streaming `index` and `search`; the v1 clarifications about unrecognised fields in verify (the dot-only checks are in 1.0.1); `verify --assume`; docs and reference-server parity.
+4. **Server features, policy and chunk views (protocol).** `features` with `policy` and `NETCAPTURE_FEATURES`; `chunks` and `chunk`; streaming `index` and `search`; the unrecognised-field checks in verify, which test an existing v1 rule (the dot-only checks are in 1.0.1); `verify --assume`; docs and reference-server parity.
 5. **Settings model.** `record`, `policy.js`, migration, the legacy mirror, popup and options Bodies controls ("No limit"; the Record selector shows Network only and Custom until other streams exist), the policy pinned and sent, the CLI policy line.
 6. **Network masker.** `mask.js`: key names (headers included), the card rule, Basic auth, userinfo, `maskUrl` on every URL-bearing field, splicing, `bodySize` and Content-Length, `_masked`; the one-time upgrade notice. Own CHANGELOG entry.
 
