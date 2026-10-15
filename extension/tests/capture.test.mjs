@@ -319,8 +319,13 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
   const { capture, entries } = makeCapture();
   await capture.handleEvent(TAB, 'Network.webSocketCreated', {
     requestId: '900.1',
-    url: 'wss://chat.example/socket',
+    url: 'wss://chat.example.test/socket', // no timestamp: CDP does not send one here
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
+    requestId: '900.1',
     timestamp: 7000,
+    wallTime: 1_756_000_600,
+    request: { headers: {} },
   });
   await capture.handleEvent(TAB, 'Network.webSocketFrameSent', {
     requestId: '900.1',
@@ -344,6 +349,30 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
       ],
     );
   });
+  check('a socket lasts from its handshake to its close', () => {
+    assert.equal(Math.round(entries[0].time), 3000);
+    assert.ok(Number.isFinite(entries[0].timings.receive));
+  });
+  check('a socket starts at its handshake wall time', () =>
+    assert.equal(entries[0].startedDateTime, new Date(1_756_000_600_000).toISOString()));
+  check('frame times are wall-clock seconds, as in DevTools HAR exports', () =>
+    assert.deepEqual(
+      entries[0]._webSocketMessages.map((m) => m.time),
+      [1_756_000_601, 1_756_000_602],
+    ));
+}
+
+{
+  // A socket that never got as far as its handshake (blocked, or failed to
+  // connect) has no wall time to anchor it.
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
+    requestId: '901.1',
+    url: 'wss://chat.example.test/socket',
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '901.1', timestamp: 7100 });
+  check('a socket closed before its handshake has a duration of 0', () =>
+    assert.equal(entries[0].time, 0));
 }
 
 // --- stopping mid-flight ----------------------------------------------------

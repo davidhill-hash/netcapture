@@ -206,6 +206,7 @@ export class Capture {
       case 'Network.requestServedFromCache':
         return this.onServedFromCache(source, params);
       case 'Network.webSocketCreated':
+      case 'Network.webSocketWillSendHandshakeRequest':
       case 'Network.webSocketFrameSent':
       case 'Network.webSocketFrameReceived':
       case 'Network.webSocketFrameError':
@@ -372,13 +373,24 @@ export class Capture {
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
         startedDateTime: new Date().toISOString(),
-        startTs: params.timestamp,
+        startTs: null,
+        wallTime: null,
         messages: [],
       });
       return;
     }
     const socket = this.sockets.get(key);
     if (!socket) return;
+    if (method === 'Network.webSocketWillSendHandshakeRequest') {
+      // webSocketCreated carries no time at all, and the frame and close
+      // events carry only Chrome's monotonic clock. The handshake is the first
+      // event with both a monotonic and a wall-clock time, so it anchors the
+      // socket: its start, its duration and the wall time of every frame.
+      socket.startTs = params.timestamp;
+      socket.wallTime = params.wallTime;
+      socket.startedDateTime = new Date(params.wallTime * 1000).toISOString();
+      return;
+    }
     if (method === 'Network.webSocketClosed') {
       this.sockets.delete(key);
       this.emitWebSocket(socket, params.timestamp);
@@ -398,7 +410,13 @@ export class Capture {
   }
 
   emitWebSocket(socket, endTs) {
-    const time = endTs ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
+    // A socket that never reached its handshake (blocked, or failed to
+    // connect) has nothing to measure from, so it gets 0 rather than NaN.
+    const anchored = socket.startTs != null && socket.wallTime != null;
+    const time = endTs != null && anchored ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
+    // Frames were stamped on the monotonic clock. Move them to seconds since
+    // the epoch, as DevTools does in its own HAR exports.
+    if (anchored) for (const m of socket.messages) m.time = socket.wallTime + (m.time - socket.startTs);
     this.stats.entries += 1;
     this.onEntry({
       pageref: socket.pageref || undefined,
