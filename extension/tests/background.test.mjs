@@ -35,6 +35,7 @@ const slowAttach = new Set(); // tabs whose attach Chrome carries out only when 
 const slowEnable = new Set(); // tabs whose Network.enable is not answered until they are detached
 const failDetach = new Map(); // tabId -> Chrome's reason for refusing to detach it
 const waiting = new Set(); // getResponseBody calls not answered yet
+const commands = []; // every command sent to a session: { target, method, params }
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
 const scheduled = new Set(); // names of the alarms set
@@ -103,7 +104,9 @@ globalThis.chrome = {
       }
       reply(done);
     },
-    sendCommand: ({ tabId }, method, params, done) => {
+    sendCommand: (target, method, params, done) => {
+      const { tabId } = target;
+      commands.push({ target: { ...target }, method, params });
       if (!held.has(tabId)) return reply(done, undefined, notAttached(tabId));
       // As when the renderer is navigating or has crashed.
       if (method === 'Network.enable' && failEnable.delete(tabId)) {
@@ -890,6 +893,119 @@ const legacyLeftovers = async (label) => {
 
   check('a refused tab is listed', () => assert.deepEqual(refused.attachErrors.map((e) => e.tabId), [13]));
   check('until it is attached on a later page', () => assert.deepEqual(stopped.attachErrors, []));
+}
+
+// --- netcapture's own server ------------------------------------------------
+//
+// Nothing on the server's origin is recorded: its web UI sends the secret
+// with every request. A tab showing it is treated as one Chrome would not let
+// the extension debug, and the extension lets go of a tab that goes there.
+{
+  const SERVER_PAGE = 'https://netcapture.example.test/captures';
+  const OTHER = structuredClone(tabs[1]);
+  tabs.push({ id: 41, url: SERVER_PAGE });
+  const calls = attached.length;
+  const sentBefore = commands.length;
+  const capture = await send({ type: 'start', label: 'own-server', project: 'acme-shop' });
+  const atStart = attached.slice(calls);
+
+  // A tab opened at the server.
+  tabs.push({ id: 43, url: '', pendingUrl: SERVER_PAGE });
+  listeners.tabCreated({ id: 43, url: '', pendingUrl: SERVER_PAGE });
+  // In a recorded page: a request to the server, one to its own site, a
+  // worker of the server, and an out-of-process frame of another site.
+  bodies.own1 = '{"projects":[]}';
+  bodies.own2 = '{"ok":true}';
+  const request = (id, url) => {
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Fetch',
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+  };
+  request('own1', 'https://netcapture.example.test/api/captures?view=projects');
+  request('own2', 'https://example.com/api/cart');
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', {
+    sessionId: 'S-own',
+    targetInfo: { type: 'worker', url: 'https://netcapture.example.test/worker.js' },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', {
+    sessionId: 'S-other',
+    targetInfo: { type: 'iframe', url: 'https://widgets.example.com/' },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const childCommands = commands.slice(sentBefore).filter((c) => c.target.tabId === 7);
+
+  // A recorded tab goes to the server, and comes back.
+  Object.assign(tabs[1], { url: SERVER_PAGE });
+  listeners.tabUpdated(9, { status: 'loading', url: SERVER_PAGE }, structuredClone(tabs[1]));
+  const letGo = await until(() => !held.has(9), 'the tab at the server let go', 1_000).then(() => true, () => false);
+  const statusThere = await send({ type: 'status' });
+  Object.assign(tabs[1], OTHER);
+  listeners.tabUpdated(9, { status: 'loading', url: OTHER.url }, structuredClone(tabs[1]));
+  const back = await until(() => held.has(9), 'the tab attached again', 1_000).then(() => true, () => false);
+
+  // The active tab commits the server's page before any tab event says so.
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', url: `${SERVER_PAGE}?project=acme-shop` } });
+  const letGoOnCommit = await until(() => !held.has(7), 'the tab let go on its commit', 1_000).then(() => true, () => false);
+
+  const stopped = await send({ type: 'stop' });
+  tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+  tabs.splice(tabs.findIndex((t) => t.id === 43), 1);
+  const urls = chunks(capture.captureId).flatMap((c) => c.entries).map((e) => e.request.url);
+
+  check("a tab showing the server's origin is not attached at Start", () => {
+    assert.ok(!atStart.includes(41), `attached ${atStart}`);
+    assert.ok(atStart.includes(7) && atStart.includes(9), `attached ${atStart}`);
+  });
+  check("nor is a tab opened at the server's origin", () => assert.ok(!attached.slice(calls).includes(43)));
+  check('and neither is reported as refused', () => {
+    assert.deepEqual(statusThere.attachErrors, []);
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+  check("a worker of the server's origin is detached, and nothing is enabled on it", () => {
+    const own = childCommands.filter((c) => c.target.sessionId === 'S-own' || c.params?.sessionId === 'S-own');
+    assert.deepEqual(own.map((c) => [c.target.sessionId ?? null, c.method, c.params?.sessionId]), [
+      [null, 'Target.detachFromTarget', 'S-own'],
+    ]);
+  });
+  check('a frame of another site is set up as before', () =>
+    assert.ok(childCommands.some((c) => c.target.sessionId === 'S-other' && c.method === 'Network.enable')));
+  check("a recorded tab that goes to the server's origin is let go", () => assert.ok(letGo));
+  check('and recorded again once it leaves', () => assert.ok(back));
+  check("a recorded tab that commits the server's page is let go, before any tab event", () => assert.ok(letGoOnCommit));
+  check("a request to the server's origin is not uploaded, one to another site is", () =>
+    assert.deepEqual(urls, ['https://example.com/api/cart']));
+}
+
+{
+  // With Tabs set to the active tab, and that tab showing the server.
+  storage.scope = 'active-tab';
+  const ACTIVE = structuredClone(tabs[0]);
+  Object.assign(tabs[0], { url: 'https://netcapture.example.test/captures' });
+  const calls = attached.length;
+  const started = await send({ type: 'start', label: 'own-server-active-tab', project: 'acme-shop' });
+  const atStart = attached.slice(calls);
+  Object.assign(tabs[0], ACTIVE);
+  listeners.tabUpdated(7, { status: 'loading', url: ACTIVE.url }, structuredClone(tabs[0]));
+  const later = await until(() => held.has(7), 'the active tab attached on its next page', 1_000).then(() => true, () => false);
+  const stopped = await send({ type: 'stop' });
+  storage.scope = 'all-tabs';
+
+  check("with Tabs set to the active tab, that tab is not attached while it shows the server's origin", () => {
+    assert.deepEqual(atStart, []);
+    assert.equal(started.activeTabId, 7);
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+  check('and is recorded once it goes elsewhere', () => assert.ok(later));
 }
 
 // --- one tab attached by two tab events at once -----------------------------

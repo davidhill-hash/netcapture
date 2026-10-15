@@ -24,11 +24,13 @@ usually act as the recorded user until those sessions expire.
   cannot be fetched by URL. With filesystem storage, restrict access to `NETCAPTURE_DIR` to the server's user.
 - **No default server.** The extension and CLI send data only to a server that
   has been configured explicitly.
-- **The secret stays out of captures.** The extension replaces the value of
-  the `x-netcapture-secret` header with `[redacted]` in every request and
-  response it records, whatever its redaction setting says. A page that talks
-  to a netcapture server, such as the server's own web UI, sends the secret in
-  that header. See
+- **The secret stays out of captures.** The extension does not record the
+  server it uploads to: a tab showing the server is not attached, and nothing
+  on the server's origin is recorded from any other tab. Elsewhere it
+  replaces the value of the `x-netcapture-secret` header with `[redacted]` in
+  every request and response it records, whatever its redaction setting says.
+  A page that talks to a netcapture server, such as the server's own web UI,
+  sends the secret in that header. See
   [What is never recorded](docs/extension.md#what-is-never-recorded).
 
 ## Recommendations
@@ -37,9 +39,9 @@ usually act as the recorded user until those sessions expire.
 - Generate the secret randomly (`openssl rand -hex 24`), store it in your
   platform's secret manager, and rotate it if it may have been exposed.
 - Rotate the secret if you recorded with extension 1.0.0 while a recorded tab
-  had a netcapture server's web UI open. That version stored the page's
-  `x-netcapture-secret` header as it was sent, and **Redact cookies and auth
-  headers** did not cover it.
+  had a netcapture server's web UI open. That version recorded the page and
+  its `x-netcapture-secret` header as it was sent, and **Redact cookies and
+  auth headers** did not cover it.
 - Leave `NETCAPTURE_REVEAL_PASSWORD` unset unless you need it, and use a strong
   value if you do.
 - Delete captures when they are no longer needed.
@@ -72,6 +74,14 @@ a single mistyped command was enough. Check that your server:
 Those checks are safe to run against a server that still accepts such names:
 the suite sends a read first, sends the uploads with such names only if that
 read is refused, and never sends a delete that could reach stored data.
+
+**The secret in a web UI.** Send the secret only in the
+`x-netcapture-secret` header, from a page on the server's own origin, as the
+[protocol](docs/protocol.md#web-ui-optional) requires. The extension leaves
+out everything on the origin of the server it uploads to, and redacts that
+header wherever else it is sent. A secret sent any other way, such as in a
+URL, in a body or under another header name, from a page on another origin,
+is recorded with the rest of that page's traffic.
 
 ## Reporting a vulnerability
 

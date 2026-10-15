@@ -36,6 +36,24 @@ const ORPHAN_EXTRA_INFO_MS = 30_000;
 const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
 
 /**
+ * The origin of `url`, such as https://example.com:8443, or null for a URL
+ * without one (about:blank, data:) or one that does not parse. A blob: URL has
+ * the origin of the page that made it, and a WebSocket URL that of the same
+ * server over HTTP: wss://example.com/socket is https://example.com.
+ */
+function originOf(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+      parsed.protocol = parsed.protocol === 'ws:' ? 'http:' : 'https:';
+    }
+    return parsed.origin === 'null' ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The header netcapture's own clients send the server's secret in. A page that
  * talks to a netcapture server sends it too, as the server's web UI does with
  * every request, and the secret grants every capture on that server, so its
@@ -201,6 +219,22 @@ export class Capture {
      */
     this.pageTag = crypto.randomUUID().slice(0, 8);
     this.stats = { entries: 0, dropped: 0, bytes: 0 };
+    /** The origin of the netcapture server this capture uploads to, or null. See onServer(). */
+    this.serverOrigin = originOf(config.serverBase);
+  }
+
+  /**
+   * Whether `url` is on the origin of the netcapture server this capture
+   * uploads to. Nothing there is recorded, whatever the URL filters say: the
+   * server's web UI sends the secret with every request, and the
+   * application's /api/reveal returns it in a body, which header redaction
+   * cannot reach. This also leaves out the extension's own requests to the
+   * server, should they ever reach a capture: the service worker makes them,
+   * and it is never attached. background.js does not attach a tab showing the
+   * server, and lets go of one that goes there.
+   */
+  onServer(url) {
+    return this.serverOrigin != null && originOf(url) === this.serverOrigin;
   }
 
   key(source, requestId) {
@@ -258,6 +292,13 @@ export class Capture {
   onFrameNavigated(source, params) {
     const frame = params.frame || {};
     if (frame.parentId) return; // only a top-level frame starts a HAR page
+    if (this.onServer(frame.url)) {
+      // The tab went to the server, and background.js lets go of it. Until it
+      // has, its page is no page of the capture's, and its timings are not
+      // the previous page's.
+      this.pages.delete(source.tabId);
+      return;
+    }
     // The document this navigation loaded was requested, and got its
     // response, before the page existed. Its request id is the navigation's
     // loader id, and it is still in flight: the body reaches the page after
@@ -352,7 +393,9 @@ export class Capture {
     }
 
     const url = params.request?.url || '';
-    if (!this.matches(url)) {
+    // The server's own requests, and everything a frame of the server's page
+    // in another page loads, are left out as the URL filters leave out theirs.
+    if (this.onServer(url) || this.onServer(params.documentURL) || !this.matches(url)) {
       this.stats.dropped += 1;
       req.hops.push({ skipped: true, ended: false });
     } else {
@@ -548,7 +591,7 @@ export class Capture {
   onWebSocket(source, method, params) {
     const key = this.key(source, params.requestId);
     if (method === 'Network.webSocketCreated') {
-      if (!this.matches(params.url || '')) return;
+      if (this.onServer(params.url) || !this.matches(params.url || '')) return;
       this.sockets.set(key, {
         key,
         url: params.url,

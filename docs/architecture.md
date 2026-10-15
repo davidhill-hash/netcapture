@@ -23,10 +23,13 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    tabs and enables auto-attach for child targets (iframes and workers).
    Popups and tabs a page opens do not come through auto-attach: they are
    tabs of their own, attached from `tabs.onCreated`, and only when every tab
-   is recorded.
+   is recorded. A tab showing the server the capture uploads to is not
+   attached, and one that goes there is let go.
 2. `capture.js` correlates `Network.*` events per request id, merges the
    `ExtraInfo` events that carry wire-level headers, fetches response bodies,
-   and produces one HAR entry per completed request.
+   and produces one HAR entry per completed request. It leaves out every
+   request on the server's origin and redacts the `x-netcapture-secret`
+   header (see [What is never recorded](extension.md#what-is-never-recorded)).
 3. Each entry is written to IndexedDB (`store.js`).
 4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
    next sequence number, and deletes the batch only after the server responds

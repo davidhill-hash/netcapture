@@ -400,6 +400,101 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   }
 }
 
+// --- netcapture's own server ------------------------------------------------
+//
+// Nothing on the origin of the server the capture uploads to is recorded: not
+// its pages, which send the secret with every request (and the application's
+// /api/reveal returns it in a body), not a frame of it in another page, and
+// not a request another page makes to it. Header redaction cannot reach a
+// body, so these are dropped whole.
+{
+  const SERVER = 'https://captures.example.test';
+  const { capture, entries, pages } = makeCapture(
+    // Settings keep the address as typed; an address with a path still names
+    // the server by its origin.
+    { serverBase: `${SERVER}/netcapture` },
+    { S1: '<p>captures</p>', S2: '{"projects":[]}', P1: '<p>shop</p>', P2: '{"ok":true}', P5: 'body{}' },
+  );
+  const request = (id, url, { type = 'Fetch', documentURL = url, frameId = 'F1' } = {}) =>
+    capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: type === 'Document' ? id : undefined,
+      frameId,
+      documentURL,
+      wallTime: 1_756_000_900,
+      timestamp: 9100,
+      type,
+      request: { url, method: 'GET', headers: { 'x-netcapture-secret': 'nc-secret-0123456789' } },
+    });
+  const finish = async (id, mimeType = 'application/json') => {
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType, headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 9100.1 });
+  };
+
+  // A recorded page, which then embeds the server's page in a frame, sends a
+  // request to the server's API, and opens a WebSocket to it.
+  await request('P1', 'https://shop.example.test/', { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'P1', url: 'https://shop.example.test/' } });
+  await finish('P1', 'text/html');
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 9100.5 });
+  await request('P2', 'https://shop.example.test/api/cart');
+  await finish('P2');
+  await request('P3', `${SERVER}/captures`, { type: 'Document', frameId: 'F2' });
+  await finish('P3', 'text/html');
+  // What the server's frame loads from elsewhere is its own too.
+  await request('P4', 'https://cdn.example.test/ui.js', { type: 'Script', documentURL: `${SERVER}/captures`, frameId: 'F2' });
+  await finish('P4', 'text/javascript');
+  await request('P5', 'https://shop.example.test/app.css', { type: 'Stylesheet' });
+  await finish('P5', 'text/css');
+  await request('P6', `${SERVER}/api/ingest`, { documentURL: 'https://shop.example.test/' });
+  await finish('P6');
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'P7', url: 'wss://captures.example.test/socket' });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'P7', timestamp: 9101 });
+  // The same host on another port or scheme is another origin, and recorded.
+  await request('P8', 'https://captures.example.test:8443/api/other');
+  await finish('P8');
+  const shopTimings = structuredClone(pages.at(-1).pageTimings);
+
+  // Then the tab goes to the server, and the server's page calls its API.
+  await request('S1', `${SERVER}/captures`, { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'S1', url: `${SERVER}/captures` } });
+  await finish('S1', 'text/html');
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 9102 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 9103 });
+  await request('S2', `${SERVER}/api/captures?view=projects`);
+  await finish('S2');
+  await capture.drain();
+
+  const urls = entries.map((e) => e.request.url);
+  check("a request to the server's origin is not recorded, from any page", () =>
+    assert.deepEqual(urls.filter((u) => u.startsWith(SERVER + '/')), []));
+  check("nor is anything a frame from the server's origin loads", () =>
+    assert.ok(!urls.includes('https://cdn.example.test/ui.js')));
+  check("nor a WebSocket to the server's origin", () => assert.ok(!urls.some((u) => u.startsWith('wss:'))));
+  check('the page around them is recorded as before', () =>
+    assert.deepEqual(urls, [
+      'https://shop.example.test/',
+      'https://shop.example.test/api/cart',
+      'https://shop.example.test/app.css',
+      'https://captures.example.test:8443/api/other',
+    ]));
+  check("a navigation to the server's origin opens no page", () =>
+    assert.deepEqual([...new Set(pages.map((p) => p.title))], ['https://shop.example.test/']));
+  check("and the server's page timings do not land on the page before it", () =>
+    assert.deepEqual(pages.at(-1).pageTimings, shopTimings));
+  check('the dropped requests are counted as filtered', () => assert.equal(capture.stats.dropped, 5));
+}
+
+{
+  // No server configured: nothing is taken for one.
+  const { capture, entries } = makeCapture({ serverBase: '' });
+  await xhr(capture, { id: '920.1', url: 'https://captures.example.test/api/captures' });
+  check('without a server address, no origin is left out', () => assert.equal(entries.length, 1));
+}
+
 // --- filters ----------------------------------------------------------------
 {
   const { capture, entries } = makeCapture({ matches: (url) => url.includes('keepme') });

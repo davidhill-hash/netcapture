@@ -138,6 +138,21 @@ Whatever the settings say:
   header, and so does any page that talks to a netcapture server, such as the
   server's own web UI, with every request. The secret grants every capture on
   that server.
+- **The netcapture server itself.** Nothing on the origin of the **Server base
+  URL** is recorded. A tab showing it is not attached, as a `chrome://` page
+  is not, and is not listed as refused. A recorded tab that goes there is let
+  go, and recorded again from the next page it loads elsewhere, whose first
+  requests can be missed, as a new tab's can (see
+  [Limitations](#limitations)). A frame of the server in another page is left
+  out with everything it loads, and so is any request a page makes to the
+  server. The server's web UI sends the secret with every request, and the
+  application's secret page returns it in a response body, which redaction
+  cannot reach. The origin is the scheme, host and port: the same server
+  reached under another name, such as `localhost` for `127.0.0.1`, is
+  recorded, with the secret header redacted.
+- **The extension's own requests.** Uploads, the capabilities handshake and
+  the project list go to the server's origin, from the extension's service
+  worker, which is never attached.
 
 ## Reliability
 

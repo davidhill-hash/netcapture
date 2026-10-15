@@ -154,6 +154,15 @@ project uses [Semantic Versioning](https://semver.org/).
   replaced with `[redacted]` in requests and responses, as is any header whose
   name contains it, whether redaction is on or off. If you recorded with 1.0.0
   while the web UI was open, rotate the secret.
+- The extension no longer records the netcapture server it uploads to. A tab
+  showing the server's web UI was recorded like any other, its requests with
+  the secret, and so was the application's secret page, which returns the
+  secret in a response body. A tab showing the server's origin is now not
+  attached, a recorded tab that goes there is let go until it loads a page
+  elsewhere, and a request to the server's origin, or made by a frame of the
+  server in another page, is left out. The extension's own uploads were not
+  recorded, and are not: the service worker that sends them is never
+  attached.
 
 ## [1.0.0] - 2026-09-17
 

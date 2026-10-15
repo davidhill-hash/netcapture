@@ -23,7 +23,8 @@ const ATTACH_WAIT_MS = 5_000;
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
  * not one of them: a tab created at about:blank and navigated afterwards, as
  * automation tools open a new page, is attached before it navigates, so its
- * first load is recorded.
+ * first load is recorded. A tab showing the netcapture server is not attached
+ * either: see attachTab().
  */
 const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|view-source):|^about:(?!blank(?:[?#]|$))|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
 
@@ -207,7 +208,14 @@ async function attachTab(tabId, url) {
   const ctx = live;
   // Not while stopping: stop() has detached, or is about to, and nothing
   // detaches a tab attached after that, so it would stay under the debugger.
-  if (!ctx || ctx.stopping || ctx.attached.has(tabId) || ctx.refused.has(tabId)) return;
+  if (!ctx || ctx.stopping) return;
+  // Nothing on the netcapture server's origin is recorded (see
+  // Capture.onServer): its web UI sends the secret with every request. A tab
+  // showing it is treated as one Chrome would not let the extension debug,
+  // and a recorded tab that goes there is let go. The tab events attach it
+  // again once it loads a page elsewhere.
+  if (url && ctx.capture.onServer(url)) return letGo(ctx, tabId);
+  if (ctx.attached.has(tabId) || ctx.refused.has(tabId)) return;
   // Chrome detached it a moment ago, and it is attached again when the wait is over.
   if (ctx.reattach.has(tabId)) return;
   if (url && UNATTACHABLE.test(url)) return;
@@ -241,6 +249,12 @@ async function attachTab(tabId, url) {
       ctx.attachErrors.splice(listed, 1);
       await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
     }
+    // A tab can go to the server while it is being attached, and its tab
+    // event then finds it not attached yet, with nothing to let go of.
+    if (ctx.capture.serverOrigin) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab && ctx.capture.onServer(tab.pendingUrl || tab.url)) await letGo(ctx, tabId);
+    }
   } catch (err) {
     // Stop's detach fails a command still waiting for an answer ("Detached
     // while handling command."). That is Stop at work, not a tab Chrome
@@ -256,6 +270,17 @@ async function attachTab(tabId, url) {
       await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
     }
   }
+}
+
+/**
+ * Stop recording a tab that shows the netcapture server (see attachTab()).
+ * Detached whether this worker tracked it or not, as at Stop, since a session
+ * a restarted worker inherited is the extension's all the same. Not reported:
+ * the tab is left out on purpose.
+ */
+async function letGo(ctx, tabId) {
+  ctx.attached.delete(tabId);
+  await detachTab(tabId);
 }
 
 /**
@@ -299,8 +324,28 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!live || !live.capture || live.stopping) return;
   // Auto-attached child targets need the Network domain enabled themselves.
   if (method === 'Target.attachedToTarget' && params?.sessionId) {
+    // A worker or frame of the netcapture server in a recorded page is let go
+    // as a tab showing the server is (see attachTab()). Chrome attaches an
+    // out-of-process frame before it has loaded anything, with no URL, so a
+    // frame that shows the server only afterwards stays attached: the capture
+    // leaves out everything it loads (see Capture.onServer), and records the
+    // next page it loads elsewhere.
+    if (live.capture.onServer(params.targetInfo?.url)) {
+      sendCommand(source, 'Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
+      return;
+    }
     enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
     return;
+  }
+  // A recorded tab that commits a page of the server is let go, should no tab
+  // event have said so first. The capture leaves out what it sends meanwhile.
+  if (
+    method === 'Page.frameNavigated' &&
+    !source.sessionId &&
+    !params?.frame?.parentId &&
+    live.capture.onServer(params?.frame?.url)
+  ) {
+    letGo(live, source.tabId).catch(() => {});
   }
   // Not serialised: every handler that mutates a request runs synchronously
   // up to its first await, and a request is marked ended before its body is
