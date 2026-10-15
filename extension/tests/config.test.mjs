@@ -12,7 +12,13 @@ const SAFE = /^[A-Za-z0-9._-]{1,120}$/;
 const results = [];
 const check = (name, fn) => {
   try {
-    fn();
+    const out = fn();
+    // Bodies run synchronously: await the events, then check. A promise here
+    // would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the events before check()');
+    }
     results.push(`  ok   ${name}`);
   } catch (err) {
     results.push(`  FAIL ${name}\n       ${err.message}`);

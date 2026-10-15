@@ -13,7 +13,13 @@ import { DEFAULTS } from '../config.js';
 const results = [];
 const check = (name, fn) => {
   try {
-    fn();
+    const out = fn();
+    // Bodies run synchronously: await the events, then check. A promise here
+    // would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the events before check()');
+    }
     results.push(`  ok   ${name}`);
   } catch (err) {
     results.push(`  FAIL ${name}\n       ${err.message}`);
@@ -305,11 +311,9 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
     assert.equal(last.id, 'page_1');
     assert.equal(Math.round(last.pageTimings.onLoad), 1200);
   });
-  check('sub-frames do not open pages', async () => {
-    const before = pages.length;
-    capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F2', parentId: 'F1', url: 'x' } });
-    assert.equal(pages.length, before);
-  });
+  const before = pages.length;
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F2', parentId: 'F1', url: 'x' } });
+  check('sub-frames do not open pages', () => assert.equal(pages.length, before));
   check('entries are tied to the page they happened on', () =>
     assert.equal(entries[0].pageref, 'page_1'));
 }
