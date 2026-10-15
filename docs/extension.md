@@ -46,7 +46,10 @@ reload icon in `chrome://extensions`. Settings are kept.
 3. Optionally enter a **label** describing the capture.
 4. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-5. Click **Stop recording** when done.
+5. Click **Stop recording** when done. Stop answers once the tabs are
+   detached; what has not been uploaded yet goes up afterwards, and the
+   capture is finished on the server once it is all there. A new capture can
+   be started meanwhile.
 
 The popup shows the number of requests recorded, uploaded and waiting, and
 links to the server's web UI. **Push now** uploads pending entries
@@ -192,11 +195,19 @@ Whatever the settings say:
   detaches the tabs without waiting for the server, even while Start is still
   waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
-  offscreen document keeps the worker alive while recording. If the worker is
-  stopped anyway, it resumes the capture when it restarts, with the settings it
-  started with. Chrome keeps the extension's debugger sessions through the
-  restart, so the tabs already being recorded carry on and the rest are
-  attached again.
+  offscreen document keeps the worker alive while recording, and while what
+  a stopped capture left is being uploaded. If the worker is stopped anyway,
+  it resumes the capture when it restarts, with the settings it started with.
+  Chrome keeps the extension's debugger sessions through the restart, so the
+  tabs already being recorded carry on and the rest are attached again. A
+  worker stopped while uploading after Stop goes on with the upload when it
+  restarts, and attaches nothing; one stopped while Stop was detaching the
+  tabs finishes that Stop.
+- **Stop in two phases.** Stop detaches the tabs and queues what was recorded
+  within the popup's request, and answers. The upload of what is left, and
+  the capture's `finish`, run afterwards, so that no single event of the
+  service worker runs long: Chrome ends a worker whose event runs for more
+  than five minutes, which a long queue against a slow server could take.
 
 ## Permissions
 

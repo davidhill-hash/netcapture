@@ -40,6 +40,7 @@ const commands = []; // every command sent to a session: { target, method, param
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
 const scheduled = new Set(); // names of the alarms set
+const keepalive = { open: false, opened: 0 }; // the offscreen document that keeps the worker alive
 const reply = (done, result, error) => {
   chrome.runtime.lastError = error ? { message: error } : undefined;
   try {
@@ -64,7 +65,11 @@ globalThis.chrome = {
     },
   },
   action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
-  offscreen: { hasDocument: async () => false, createDocument: async () => {}, closeDocument: async () => {} },
+  offscreen: {
+    hasDocument: async () => keepalive.open,
+    createDocument: async () => void ((keepalive.open = true), keepalive.opened++),
+    closeDocument: async () => void (keepalive.open = false),
+  },
   alarms: {
     create: async (name) => void scheduled.add(name),
     clear: async (name) => scheduled.delete(name),
@@ -231,6 +236,8 @@ globalThis.fetch = async (_url, init = {}) => {
   return Response.json({ ok: true });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
+/** The JSON a request carries, as the server reads it, or null for one without a body. */
+const bodyOf = (init) => (init.body ? JSON.parse(gunzipSync(Buffer.from(init.body)).toString()) : null);
 
 Object.assign(storage, { serverBase: 'https://netcapture.example.test', ingestSecret: 'test-secret', uploadEnabled: true });
 
@@ -250,8 +257,43 @@ const record = async (e) => store.appendEntry(await shown(), e);
 const recordPage = async (p) => store.appendPage(await shown(), p);
 /** How many entries a capture has queued: the shown capture's unless another is named. */
 const queuedFor = async (captureId) => (await store.counts(captureId ?? (await shown()))).entries;
+const upload = await import('../upload.js');
+const defaultTimeouts = { ...upload.TIMEOUTS };
+/** How `promise` settled within `ms`: { settled, value }, settled false if it had not. */
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([
+    promise.then((value) => ({ settled: true, value })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ settled: false }), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 /** The flush alarm goes off, as Chrome fires it. */
 const alarmFires = () => listeners.alarm({ name: 'har-flush' });
+/**
+ * Wait until the drain is done with a stopped capture: all of it uploaded and
+ * finished, or its attempt failed and the next is set. Resolves to the status.
+ */
+const drained = async (captureId, ms = 10_000) => {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const status = await send({ type: 'status' });
+    const item = status.waiting.find((w) => w.captureId === captureId);
+    if (!item || !item.uploadable || item.retryAt != null) return status;
+    if (Date.now() > deadline) throw new Error(`the drain of ${captureId} did not end within ${ms / 1000} s`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+/**
+ * Stop, and wait for the uploads it leaves to the drain. Resolves to the
+ * status then, which is what Stop answered with before its upload moved out
+ * of its message.
+ */
+const stopAndDrain = async () => {
+  const stopped = await send({ type: 'stop' });
+  return drained(stopped.captureId);
+};
 
 const results = [];
 const check = (name, fn) => {
@@ -263,9 +305,9 @@ const check = (name, fn) => {
       out.catch(() => {});
       throw new Error('check bodies must be synchronous; await the worker before check()');
     }
-    results.push(`  ok   ${name}`);
+    results.push(`  ok   ${name}`); if (process.env.TRACE) console.log(`  ok   ${name}`);
   } catch (err) {
-    results.push(`  FAIL ${name}\n       ${err.message}`);
+    results.push(`  FAIL ${name}\n       ${err.message}`); if (process.env.TRACE) console.log(`  FAIL ${name}\n       ${err.message}`);
     process.exitCode = 1;
   }
 };
@@ -307,7 +349,7 @@ const entry = (path) => ({
   const pushed = await send({ type: 'flush' });
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
   const queued = (await queuedFor());
-  await send({ type: 'stop' });
+  await stopAndDrain();
 
   check('the server refuses it as too large', () => assert.ok(server.tooLarge > refusals));
   check('one Push now cuts it to fit and uploads it', () => {
@@ -351,7 +393,7 @@ const entry = (path) => ({
   const refusals = server.tooLarge;
   const pushed = await send({ type: 'flush' });
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
-  await send({ type: 'stop' });
+  await stopAndDrain();
   server.proxyMaxBytes = Infinity;
 
   check('an entry a proxy refuses without saying its limit still gets through', () => {
@@ -375,7 +417,7 @@ const entry = (path) => ({
     _resourceType: 'WebSocket',
     _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({ type: 'receive', time: i, opcode: 1, data: 'x'.repeat(64_000) })),
   });
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   server.maxChunkBytes = 20_000_000;
   const finish = server.posts.find((p) => p.op === 'finish' && p.captureId === capture.captureId);
 
@@ -435,7 +477,7 @@ const entry = (path) => ({
   const refusals = server.tooLarge;
   const pushed = await send({ type: 'flush' });
   const sent = chunks(capture.captureId);
-  await send({ type: 'stop' });
+  await stopAndDrain();
   server.maxChunkBytes = 20_000_000;
 
   check('a batch is measured in UTF-8 bytes, as the server counts it, so none is refused as too large', () => {
@@ -458,7 +500,7 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'checkout', project: 'acme-shop' });
   for (const n of [1, 2, 3]) await record(entry(`checkout-${n}`));
   server.up = false;
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   const waiting = await queuedFor(first.captureId);
   const alarmSet = scheduled.has('har-flush');
   server.up = true;
@@ -501,7 +543,7 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'cart', project: 'acme-shop' });
   for (const n of [1, 2, 3]) await record(entry(`cart-${n}`));
   server.up = false;
-  await send({ type: 'stop' });
+  await stopAndDrain();
   const second = await send({ type: 'start', label: 'posts', project: 'blog' });
   await record(entry('posts-1'));
   const waiting = await queuedFor(first.captureId);
@@ -510,7 +552,7 @@ const entry = (path) => ({
   const before = server.posts.length;
   const pushed = await send({ type: 'flush' });
   const posted = server.posts.slice(before);
-  await send({ type: 'stop' });
+  await stopAndDrain();
 
   check('Start goes ahead while a stopped capture has entries waiting', () => {
     assert.equal(second.recording, true);
@@ -540,7 +582,7 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'search', project: 'acme-shop' });
   for (const n of [1, 2]) await record(entry(`search-${n}`));
   server.up = false;
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   // Not due yet: the alarm going off early changes nothing.
   const early = server.requests;
   alarmFires();
@@ -582,14 +624,14 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'discarded', project: 'acme-shop' });
   for (const n of [1, 2]) await record(entry(`discarded-${n}`));
   server.up = false;
-  await send({ type: 'stop' });
+  await stopAndDrain();
   const second = await send({ type: 'start', label: 'kept', project: 'acme-shop' });
   const refused = await send({ type: 'discard', captureId: second.captureId });
   const discarded = await send({ type: 'discard', captureId: first.captureId });
   const left = await queuedFor(first.captureId);
   server.up = true;
   await send({ type: 'flush' });
-  await send({ type: 'stop' });
+  await stopAndDrain();
 
   check('Discard drops what a stopped capture left, which then never reaches the server', () => {
     assert.equal(left, 0);
@@ -606,7 +648,7 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'payment', project: 'acme-shop' });
   for (const n of [1, 2]) await record(entry(`payment-${n}`));
   server.up = false;
-  await send({ type: 'stop' });
+  await stopAndDrain();
   // The next capture's project is usually picked between Stop and Start.
   await send({ type: 'setProject', project: 'blog' });
   const saved = await saveHar();
@@ -616,7 +658,7 @@ const entry = (path) => ({
   const before = server.posts.length;
   await send({ type: 'flush' });
   const posted = server.posts.slice(before).filter((p) => p.captureId === first.captureId);
-  await send({ type: 'stop' });
+  await stopAndDrain();
 
   check('picking the next project leaves the stopped capture\'s entries in its own', () =>
     assert.deepEqual(posted.map((p) => [p.op, p.captureId, p.project]), [
@@ -640,7 +682,7 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'wishlist', project: 'acme-shop' });
   await record(entry('wishlist-1'));
   server.up = false;
-  await send({ type: 'stop' });
+  await stopAndDrain();
   server.up = true;
   // The leftovers upload, but the server will not finish the capture: it no
   // longer knows it.
@@ -667,7 +709,7 @@ const entry = (path) => ({
   const capture = await send({ type: 'start', label: 'offline-start', project: 'acme-shop' });
   server.up = true;
   await record(entry('offline-start-1'));
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   const ops = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
 
   check('a start the server did not get is sent again before the first chunk', () => {
@@ -682,7 +724,7 @@ const entry = (path) => ({
   server.up = false;
   const capture = await send({ type: 'start', label: 'offline-capture', project: 'acme-shop' });
   await record(entry('offline-capture-1'));
-  await send({ type: 'stop' });
+  await stopAndDrain();
   server.up = true;
   const pushed = await send({ type: 'flush' });
   const ops = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
@@ -698,11 +740,11 @@ const entry = (path) => ({
   // Nothing recorded, and the server down from Start to the next Start.
   server.up = false;
   const first = await send({ type: 'start', label: 'offline-empty', project: 'acme-shop' });
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   const second = await send({ type: 'start', label: 'next', project: 'acme-shop' });
   server.up = true;
   await send({ type: 'flush' });
-  await send({ type: 'stop' });
+  await stopAndDrain();
   const ops = server.posts.filter((p) => p.captureId === first.captureId).map((p) => p.op);
 
   check('a capture whose start never got through waits, with nothing queued, for its start and finish', () =>
@@ -719,7 +761,7 @@ const entry = (path) => ({
   const first = await send({ type: 'start', label: 'legacy', project: 'acme-shop' });
   await record(entry('legacy-1'));
   server.up = false;
-  await send({ type: 'stop' });
+  await stopAndDrain();
   server.up = true;
   await store.updateCapture(first.captureId, { settings: null, project: 'blog', retryAt: null });
   await store.setMeta('state', { ...(await store.getMeta('state')), settings: null, project: 'blog' });
@@ -730,7 +772,7 @@ const entry = (path) => ({
   const started = await send({ type: 'start', label: 'after', project: 'acme-shop' });
   const saved = await saveHar(first.captureId);
   const discarded = await send({ type: 'discard', captureId: first.captureId });
-  await send({ type: 'stop' });
+  await stopAndDrain();
   const posted = server.posts.slice(before).filter((p) => p.captureId === first.captureId);
 
   check('entries a capture 1.0.0 stopped are not uploaded, since it did not keep their project', () => {
@@ -765,7 +807,7 @@ const entry = (path) => ({
   }
   // Stop is clicked while both bodies are being read. s2's never arrives.
   await until(() => waiting.size >= 2, 'reading both response bodies');
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
   const body = (id) => sent.find((e) => e.request.url.endsWith(`/${id}`))?.response.content;
 
@@ -780,13 +822,196 @@ const entry = (path) => ({
   check('and leaves no tab attached', () => assert.equal(held.size, 0));
 }
 
+// --- Stop in two phases ------------------------------------------------------
+//
+// Stop answers once the tabs are detached and what was recorded is queued;
+// the upload of what is left, and finish, run afterwards, from the drain, under
+// the keepalive.
+{
+  const capture = await send({ type: 'start', label: 'two-phase', project: 'acme-shop' });
+  for (const n of [1, 2, 3]) await record(entry(`two-phase-${n}`));
+  // The server takes its time over the chunk Stop leaves.
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === capture.captureId;
+  const stopped = await within(send({ type: 'stop' }), 2_000);
+  const heldAtAnswer = held.size;
+  await until(() => server.unanswered.size > 0, 'the chunk at the server');
+  const meanwhile = { keepalive: keepalive.open, alarm: scheduled.has('har-flush'), status: await send({ type: 'status' }) };
+  server.stalls = false;
+  answer();
+  const after = await drained(capture.captureId);
+  const ops = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
+  await until(() => !keepalive.open && !scheduled.has('har-flush'), 'the worker let go').catch(() => {});
+
+  check('Stop answers before the upload it leaves is done, with every tab detached', () => {
+    assert.ok(stopped.settled, 'Stop had not answered');
+    assert.equal(stopped.value.recording, false);
+    assert.equal(stopped.value.draining, true);
+    assert.equal(stopped.value.pending, 3);
+    assert.equal(heldAtAnswer, 0);
+  });
+  check('the upload runs afterwards, under the keepalive, with the flush alarm set to go on with it', () => {
+    assert.ok(meanwhile.keepalive, 'no keepalive');
+    assert.ok(meanwhile.alarm, 'no alarm');
+    assert.equal(meanwhile.status.draining, true);
+  });
+  check('then sends what was left, and finish once it is all there', () => {
+    assert.deepEqual(ops, ['start', 'chunk', 'finish']);
+    assert.equal(after.draining, false);
+    assert.equal(after.pending, 0);
+    assert.equal(after.uploaded, 3);
+    assert.deepEqual(after.waiting, []);
+  });
+  check('and lets the worker go: no keepalive, no alarm', () => {
+    assert.equal(keepalive.open, false);
+    assert.equal(scheduled.has('har-flush'), false);
+  });
+}
+
+{
+  // Start while the capture before it is still draining.
+  const first = await send({ type: 'start', label: 'draining', project: 'acme-shop' });
+  for (const n of [1, 2]) await record(entry(`draining-${n}`));
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === first.captureId;
+  await send({ type: 'stop' });
+  await until(() => server.unanswered.size > 0, "the first capture's chunk at the server");
+  const second = await within(send({ type: 'start', label: 'meanwhile', project: 'blog' }), 2_000);
+  await record(entry('meanwhile-1'));
+  const secondStarted = server.posts.some((p) => p.op === 'start' && p.captureId === second.value?.captureId);
+  const firstHeld = server.unanswered.size > 0;
+  server.stalls = false;
+  answer();
+  await drained(first.captureId);
+  await stopAndDrain();
+  const sent = (id) => chunks(id).flatMap((c) => c.entries).map((e) => e.request.url.split('/').pop());
+
+  check('Start goes ahead while the capture before it is still draining', () => {
+    assert.ok(second.settled, 'Start had not answered');
+    assert.equal(second.value.recording, true);
+    assert.ok(secondStarted, "the new capture's start was not sent");
+    assert.ok(firstHeld, "the first capture's chunk was no longer held");
+  });
+  check('and each capture gets its own entries, and its finish', () => {
+    assert.deepEqual(sent(first.captureId), ['draining-1', 'draining-2']);
+    assert.deepEqual(sent(second.value.captureId), ['meanwhile-1']);
+    for (const id of [first.captureId, second.value.captureId]) {
+      assert.equal(server.posts.filter((p) => p.op === 'finish' && p.captureId === id).length, 1, id);
+    }
+  });
+}
+
+{
+  // A capture stopped while the drain is busy with the one before it.
+  const first = await send({ type: 'start', label: 'busy-drain', project: 'acme-shop' });
+  await record(entry('busy-drain-1'));
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === first.captureId;
+  await send({ type: 'stop' });
+  await until(() => server.unanswered.size > 0, "the first capture's chunk at the server");
+  const second = await send({ type: 'start', label: 'stopped-meanwhile', project: 'acme-shop' });
+  await record(entry('stopped-meanwhile-1'));
+  await send({ type: 'stop' });
+  server.stalls = false;
+  answer();
+  // No alarm goes off here: the drain has to come round to it by itself.
+  const done = await drained(second.captureId, 2_000).then(
+    () => true,
+    (err) => err,
+  );
+  await drained(first.captureId);
+
+  check('a capture stopped while the drain is busy with another is drained next, not at the next alarm', () => {
+    assert.equal(done, true);
+    assert.deepEqual(chunks(second.captureId).flatMap((c) => c.entries).map((e) => e.request.url.split('/').pop()), ['stopped-meanwhile-1']);
+  });
+}
+
+{
+  // The worker is stopped while the drain waits for the server. The offscreen
+  // document, still open, starts a new one.
+  const capture = await send({ type: 'start', label: 'drain-restart', project: 'acme-shop' });
+  for (const n of [1, 2, 3]) await record(entry(`drain-restart-${n}`));
+  let stalled = false;
+  server.stalls = (init) => {
+    const body = bodyOf(init);
+    if (stalled || body?.op !== 'chunk' || body.captureId !== capture.captureId) return false;
+    return (stalled = true);
+  };
+  await send({ type: 'stop' });
+  await until(() => server.unanswered.size > 0, 'the chunk at the server');
+  // That request dies with the old worker: it is never answered.
+  server.unanswered.clear();
+  server.stalls = false;
+  const calls = attached.length;
+  await import('../background.js?drain-restart');
+  const after = await drained(capture.captureId);
+  await until(() => !keepalive.open && !scheduled.has('har-flush'), 'the worker let go').catch(() => {});
+
+  check('a worker restarted during the drain goes on with it, and finishes the capture', () => {
+    assert.deepEqual(chunks(capture.captureId).map((c) => [c.seq, c.entries.length]), [[1, 3]]);
+    assert.equal(server.posts.filter((p) => p.op === 'finish' && p.captureId === capture.captureId).length, 1);
+    assert.equal(after.pending, 0);
+    assert.deepEqual(after.waiting, []);
+  });
+  check('without attaching any tab again', () => {
+    assert.deepEqual(attached.slice(calls), []);
+    assert.equal(held.size, 0);
+  });
+  check('and then lets the worker go', () => {
+    assert.equal(keepalive.open, false);
+    assert.equal(scheduled.has('har-flush'), false);
+  });
+}
+
+{
+  // The worker is stopped during Stop's first phase, while it waits for a
+  // body that never comes.
+  const capture = await send({ type: 'start', label: 'stop-interrupted', project: 'acme-shop' });
+  for (const n of [1, 2]) await record(entry(`stop-interrupted-${n}`));
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'si1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'XHR',
+    request: { url: 'https://api.example.com/v1/slow', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', {
+    requestId: 'si1',
+    type: 'XHR',
+    response: { status: 200, mimeType: 'application/json', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'si1', timestamp: 1000.1 });
+  await until(() => [...waiting].some((call) => call.tabId === 7), 'the body read');
+  send({ type: 'stop' });
+  await until(() => storage.recorderState?.stopping === true, 'Stop under way');
+  // The old worker goes, and with it its wait for that body: it never ends.
+  for (const call of [...waiting]) if (call.tabId === 7) waiting.delete(call);
+  const calls = attached.length;
+  await import('../background.js?stop-interrupted');
+  await until(() => storage.recorderState?.recording === false, 'the Stop finished by the new worker');
+  const after = await drained(capture.captureId);
+  const attachedByNew = attached.slice(calls);
+
+  check("a worker restarted during Stop's first phase finishes the Stop instead of recording again", () => {
+    assert.deepEqual(attachedByNew, []);
+    assert.equal(after.recording, false);
+    assert.equal(after.stopping, false);
+    assert.equal(held.size, 0);
+  });
+  check('and uploads what was recorded, and finishes the capture', () => {
+    assert.deepEqual(chunks(capture.captureId).flatMap((c) => c.entries).map((e) => e.request.url.split('/').pop()), [
+      'stop-interrupted-1',
+      'stop-interrupted-2',
+    ]);
+    assert.equal(server.posts.filter((p) => p.op === 'finish' && p.captureId === capture.captureId).length, 1);
+  });
+}
+
 // --- a tab that starts loading while Stop is uploading -----------------------
 {
   await send({ type: 'start', label: 'reload', project: 'acme-shop' });
   // Stop has detached by the time it sends finish, and the final upload before
   // it can take a while.
   server.onFinish = () => listeners.tabUpdated(9, { status: 'loading' }, structuredClone(tabs[1]));
-  await send({ type: 'stop' });
+  await stopAndDrain();
   server.onFinish = null;
   await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -800,7 +1025,7 @@ const entry = (path) => ({
   // on a tab this worker has not reached.
   tabs.push({ id: 21, url: 'https://example.com/kept' });
   held.add(21);
-  await send({ type: 'stop' });
+  await stopAndDrain();
   tabs.pop();
 
   check('Stop detaches a session this worker had not taken over', () => assert.equal(held.has(21), false));
@@ -813,7 +1038,7 @@ const entry = (path) => ({
   tabs.push({ id: 23, url: 'https://example.com/late' });
   slowAttach.add(23);
   listeners.tabCreated({ id: 23, pendingUrl: 'https://example.com/late' });
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   await new Promise((resolve) => setTimeout(resolve, 20));
   tabs.pop();
 
@@ -830,7 +1055,7 @@ const entry = (path) => ({
   slowEnable.add(25);
   listeners.tabCreated({ id: 25, pendingUrl: 'https://example.com/enabling' });
   await until(() => [...waiting].some((call) => call.tabId === 25), 'Network.enable on the new tab');
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   await new Promise((resolve) => setTimeout(resolve, 20));
   tabs.pop();
 
@@ -853,7 +1078,7 @@ const entry = (path) => ({
   listeners.tabCreated({ id: 31, url: '', pendingUrl: 'chrome://newtab/' });
   await new Promise((resolve) => setTimeout(resolve, 10));
   const blank = held.has(29);
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   tabs.pop();
 
   check('a tab opened at about:blank is attached before it navigates', () => assert.ok(blank));
@@ -878,7 +1103,7 @@ const entry = (path) => ({
   await until(() => attached.slice(calls).includes(9), 'the attach again', 2000);
   await new Promise((resolve) => setTimeout(resolve, 10));
   forbidden.delete(9);
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
 
   check('a tab Chrome detached is not attached again while what caused it is still loading', () =>
     assert.equal(atOnce, 0));
@@ -891,13 +1116,13 @@ const entry = (path) => ({
   // A session Chrome will not let go of, as one on a page that has gained
   // another extension's frame.
   failDetach.set(9, 'Cannot access a chrome-extension:// URL of different extension');
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   failDetach.delete(9);
   held.delete(9);
 
   check('Stop says when a tab could not be detached, with Chrome\'s reason', () => {
-    assert.match(stopped.lastError || '', /1 tab could not be detached/);
-    assert.match(stopped.lastError, /https:\/\/example\.com\/other: Cannot access a chrome-extension:\/\/ URL of different extension/);
+    assert.match(stopped.detachError || '', /1 tab could not be detached/);
+    assert.match(stopped.detachError, /https:\/\/example\.com\/other: Cannot access a chrome-extension:\/\/ URL of different extension/);
   });
 }
 
@@ -919,7 +1144,7 @@ const entry = (path) => ({
   forbidden.delete(9);
   listeners.tabUpdated(9, { status: 'loading' }, structuredClone(tabs[1]));
   await until(() => held.has(9), 'the attach on the way back');
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
 
   check('a recorded tab navigating to a chrome:// page is not tried there, or reported', () => {
     assert.equal(tried, false);
@@ -941,7 +1166,7 @@ const entry = (path) => ({
   forbidden.delete(7);
   listeners.tabUpdated(7, { status: 'loading' }, structuredClone(tabs[0]));
   const back = await until(() => held.has(7), 'the attach on the way back', 1_000).then(() => true, () => false);
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   storage.scope = 'all-tabs';
 
   check('with Tabs set to the active tab, that tab is recorded again when it comes back from a chrome:// page', () => {
@@ -966,7 +1191,7 @@ const entry = (path) => ({
   listeners.tabUpdated(7, { status: 'loading' }, structuredClone(tabs[0]));
   const back = await until(() => held.has(7), 'the attach on the next page', 1_000).then(() => true, () => false);
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   storage.scope = 'all-tabs';
 
   check("with Tabs set to the active tab, that tab is listed when Chrome detaches it for another extension's frame", () =>
@@ -991,7 +1216,7 @@ const entry = (path) => ({
   listeners.tabUpdated(13, { status: 'loading' }, { id: 13, url: 'https://example.com/open' });
   await until(() => held.has(13), 'the attach on the next page');
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   tabs.pop();
 
   check('a refused tab is listed', () => assert.deepEqual(refused.attachErrors.map((e) => e.tabId), [13]));
@@ -1060,7 +1285,7 @@ const entry = (path) => ({
   listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', url: `${SERVER_PAGE}?project=acme-shop` } });
   const letGoOnCommit = await until(() => !held.has(7), 'the tab let go on its commit', 1_000).then(() => true, () => false);
 
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
   tabs.splice(tabs.findIndex((t) => t.id === 43), 1);
   const urls = chunks(capture.captureId).flatMap((c) => c.entries).map((e) => e.request.url);
@@ -1100,7 +1325,7 @@ const entry = (path) => ({
   Object.assign(tabs[0], ACTIVE);
   listeners.tabUpdated(7, { status: 'loading', url: ACTIVE.url }, structuredClone(tabs[0]));
   const later = await until(() => held.has(7), 'the active tab attached on its next page', 1_000).then(() => true, () => false);
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   storage.scope = 'all-tabs';
 
   check("with Tabs set to the active tab, that tab is not attached while it shows the server's origin", () => {
@@ -1120,7 +1345,7 @@ const entry = (path) => ({
   listeners.tabCreated({ id: 11, pendingUrl: tab.url });
   listeners.tabUpdated(11, { status: 'loading' }, tab);
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
 
   check('a tab attached twice at once is not reported as refused', () =>
     assert.deepEqual(stopped.attachErrors, []));
@@ -1133,7 +1358,7 @@ const entry = (path) => ({
   listeners.tabCreated({ id: 13, url: 'https://example.com/locked' });
   await new Promise((resolve) => setTimeout(resolve, 10));
   forbidden.delete(13);
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
 
   check('a tab Chrome refuses is reported with Chrome\'s reason', () =>
     assert.deepEqual(stopped.attachErrors, [
@@ -1145,7 +1370,7 @@ const entry = (path) => ({
   // The attach goes through, then enabling the Network domain fails.
   failEnable.add(9);
   await send({ type: 'start', label: 'navigating', project: 'acme-shop' });
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
 
   check('a tab whose domains could not be enabled is reported', () =>
     assert.deepEqual(stopped.attachErrors.map((e) => [e.tabId, e.message]), [[9, 'Inspected target navigated or closed']]));
@@ -1165,7 +1390,7 @@ const entry = (path) => ({
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
   await record(entry('numbered-2'));
   await send({ type: 'flush' });
-  await send({ type: 'stop' });
+  await stopAndDrain();
 
   check('a restarted worker numbers the next chunk after the last one sent, not after its state', () =>
     assert.deepEqual(chunks(capture.captureId).map((c) => c.seq), [1, 2]));
@@ -1192,7 +1417,7 @@ const entry = (path) => ({
     timestamp: 1000,
     request: { url: 'https://example.com/account', method: 'GET', headers: { Cookie: 'session=abc123' } },
   });
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   const sent = chunks(capture.captureId);
 
   check('a resumed capture keeps the settings it started with', () => {
@@ -1233,7 +1458,7 @@ const entry = (path) => ({
   listeners.tabCreated({ id: 15, pendingUrl: 'https://example.com/framed' });
   await until(() => attached.includes(15), 'the refused attach after the restart');
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   forbidden.delete(15);
   tabs.splice(-2);
 
@@ -1252,7 +1477,7 @@ const entry = (path) => ({
   // and the offscreen document starts a new worker, which resumes the
   // capture. Stop reaches it at once, before the resume has got anywhere.
   await import('../background.js?stop-at-once');
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   await new Promise((resolve) => setTimeout(resolve, 20));
 
   check('Stop reaching a worker that is resuming the capture is honoured', () => {
@@ -1271,7 +1496,7 @@ const entry = (path) => ({
   const calls = attached.length;
   await import('../background.js?stop-while-attaching');
   await until(() => attached.length > calls, 'the resume attaching the first tab');
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   await new Promise((resolve) => setTimeout(resolve, 20));
 
   check('Stop arriving while the resume attaches the tabs is honoured', () => assert.equal(stopped.recording, false));
@@ -1281,18 +1506,6 @@ const entry = (path) => ({
 }
 
 // --- a server that accepts requests and does not answer them ---------------
-const upload = await import('../upload.js');
-/** How `promise` settled within `ms`: { settled, value }, settled false if it had not. */
-const within = (promise, ms) => {
-  let timer;
-  return Promise.race([
-    promise.then((value) => ({ settled: true, value })),
-    new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ settled: false }), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-};
-const defaultTimeouts = { ...upload.TIMEOUTS };
 
 {
   // Shortened from seconds, so that giving up takes a moment here.
@@ -1312,7 +1525,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   const { captureId } = await starting;
   await Promise.all([listing, pushing]);
   const again = await send({ type: 'flush' });
-  await send({ type: 'stop' });
+  await stopAndDrain();
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
 
   check('Start goes ahead when the server answers neither its handshake nor its start', () => {
@@ -1372,7 +1585,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   const first = await send({ type: 'flush' });
   const second = await send({ type: 'flush' });
   server.uplink = 0;
-  await send({ type: 'stop' });
+  await stopAndDrain();
   storage.serverBase = 'https://netcapture.example.test';
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
 
@@ -1398,7 +1611,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   for (const n of [1, 2, 3]) await record(entry(`alarm-ticks-${n}`));
   const before = server.requests;
   for (let tick = 0; tick < 8; tick += 1) listeners.alarm({ name: 'har-flush' });
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
   const made = server.requests - before;
   server.stalls = false;
   answer();
@@ -1430,7 +1643,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   server.loseAnswer = null;
   for (const n of [4, 5]) await record(entry(`lost-${n}`));
   const second = await send({ type: 'flush' });
-  await send({ type: 'stop' });
+  await stopAndDrain();
   clearInterval(awake);
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
   const sent = chunks(capture.captureId).map((c) => [c.seq, c.entries.map((e) => e.request.url.split('/').pop())]);
@@ -1463,7 +1676,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   await import('../background.js?lost-restart');
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
   await send({ type: 'flush' });
-  await send({ type: 'stop' });
+  await stopAndDrain();
   clearInterval(awake);
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
   const sent = chunks(capture.captureId).map((c) => [c.seq, c.entries.map((e) => e.request.url.split('/').pop())]);
@@ -1488,6 +1701,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   server.stalls = false;
   answer();
   const [started, stopped] = await Promise.all([starting, stopping]);
+  await drained(started.captureId);
 
   check('Stop asked for while Start waits on the server detaches the tabs without waiting for it', () => {
     assert.ok(attachedThen > 0, 'no tab was attached');
@@ -1513,6 +1727,7 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   server.stalls = false;
   answer();
   const stopped = await stopping;
+  await drained(stopped.captureId);
 
   check('so does Stop asked for while a resume waits on the server', () => {
     assert.ok(attachedThen > 0, 'no tab was attached');
@@ -1567,7 +1782,7 @@ const unblock = (tabId) => {
   // The dialog is closed.
   unblock(7);
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const stopped = await send({ type: 'stop' });
+  const stopped = await stopAndDrain();
 
   check('Start does not wait for good for a tab that does not answer', () => {
     assert.ok(started.settled, 'Start had not returned');

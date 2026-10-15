@@ -40,14 +40,19 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    sequence number as used. A failed upload, or one the server does not
    answer in time, leaves the batch in place and pinned, and the retry sends
    the same entries and pages with the same sequence number.
-5. On Stop, response bodies still being read get up to five seconds to arrive
-   before the debugger detaches. A Start or resume still waiting for the
-   server, or for a tab that does not answer, does not hold Stop up. Remaining
-   entries are then flushed, and `finish` is sent once they are all uploaded.
-   Entries that cannot be uploaded yet stay queued for that capture. The
-   flush alarm tries again later, less often after each failure, and Push now
-   at once, while the next capture records; the capture is finished when the
-   last of them is uploaded.
+5. Stop runs in two phases, so that no event of the service worker runs
+   long. In the first, inside the popup's message, response bodies still
+   being read get up to five seconds to arrive before the debugger detaches,
+   what is still held is queued, the capture is marked stopped, and Stop
+   answers. A Start or resume still waiting for the server, or for a tab that
+   does not answer, does not hold Stop up. The second, the drain, uploads what
+   is left from the flush alarm, under the offscreen keepalive, starting at
+   once, and sends `finish` once it is all uploaded. What cannot be uploaded
+   yet stays queued for that capture: the drain tries again later, less often
+   after each failure, and Push now at once, while the next capture records.
+   A worker restarted during the drain picks it up from the queue and never
+   attaches a tab; one restarted during the first phase finishes it, rather
+   than resuming the capture.
 
 The capture's project, settings and current sequence number are persisted, so
 a service worker restart resumes the same capture with the same settings and

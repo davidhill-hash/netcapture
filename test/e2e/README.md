@@ -25,7 +25,8 @@ test/
 | `websocket` | A WebSocket entry's start, duration and frame times, against Chrome's own timestamps, the page's clock and the site's; a socket refused before its handshake |
 | `worker-restart` | The service worker stopped mid-capture, with every tab and with the active tab only: the capture resumes with its settings, chunk numbers continue, nothing is lost or sent twice, redaction holds |
 | `bodies-at-stop` | Stop while a 5 MB body is being read and a slow response is still on the wire: the body is kept, the slow request is marked, Stop stays within its grace period |
-| `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs, navigations and a worker restart during Stop |
+| `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs, navigations and a worker restart during Stop and the drain after it |
+| `two-phase-stop` | Stop answers before the upload it leaves, which runs afterwards under the keepalive; a capture started while the one before is still uploading; a worker restart during that upload, which the next worker finishes with the same chunk and without attaching anything |
 | `leftovers` | Entries a failed upload leaves after Stop: Push now, Save .har, and a new capture started while they wait, with the popup's waiting list and its Save .har and Discard |
 | `oversized-413` | Entries larger than the server accepts, refused by the server's limit and by a proxy's: cut down, uploaded, nothing stuck |
 | `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, which cannot be uploaded, and a capture still recording |
@@ -125,12 +126,14 @@ extension. `CHROME_PATH` chooses the binary. Chrome's output goes to
 of its own; `pageDone(page)` waits for a fixture page's script to finish.
 
 **The extension** (`extension.mjs`). `ext` drives the extension as a person
-does: `startCapture()`, `stopCapture()`, `pushNow()`, `pickProject()`,
+does: `startCapture()`, `stopCapture()` (which waits for the upload Stop
+leaves, unless told not to), `pushNow()`, `pickProject()`,
 `saveHar()` and `discardWaiting()` click the real popup; `readPopup()` reads
 what it shows, its list of captures waiting to upload included. It also
 reads what the extension holds: `status()`, `recorderState()`,
 `queueCounts()` (with each capture's own counts in `byCapture`),
-`queuedEntries()`, `attachedTabs()`, `tabIdOf(page)`, and
+`queuedEntries()`, `attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
+`keepaliveOpen()`, and
 `evaluate(fn)` runs code in the service worker. `restartWorker()` stops the
 worker as Chrome's idle eviction does and waits for the next one.
 

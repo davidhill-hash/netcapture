@@ -74,7 +74,16 @@ const EMPTY_STATE = {
   settings: null,
   /** The tab active when the capture started, the only one recorded when Tabs is set to it. */
   activeTabId: null,
+  /** Stop's first phase is under way. See stop(). */
+  stopping: false,
+  /** Stop's second phase, the drain, is: what the capture left is still to be uploaded. See drain(). */
+  draining: false,
   lastError: null,
+  /**
+   * The tabs Stop could not detach, with Chrome's reason: kept apart from
+   * lastError, which the drain's uploads set and clear.
+   */
+  detachError: null,
   /** When the drain tries this capture's upload again, after one that failed. See noteFailure(). */
   retryAt: null,
   attachErrors: [],
@@ -294,19 +303,18 @@ async function letGo(ctx, tabId) {
  * Returns the tracked tabs Chrome would not detach, with its reason. Such a
  * session stays, banner and all, so Stop reports it rather than forgetting it.
  */
-async function detachAll() {
-  if (!live) return [];
+async function detachAll(attached = live?.attached ?? new Set()) {
   const tabs = await chrome.tabs.query({});
-  const tabIds = new Set(live.attached);
+  const tabIds = new Set(attached);
   for (const tab of tabs) if (tab.id != null) tabIds.add(tab.id);
   const stuck = [];
   for (const tabId of tabIds) {
     const message = await detachTab(tabId);
-    if (message && live.attached.has(tabId) && !/not attached/i.test(message)) {
+    if (message && attached.has(tabId) && !/not attached/i.test(message)) {
       stuck.push({ tabId, url: tabs.find((t) => t.id === tabId)?.url, message });
     }
   }
-  live.attached.clear();
+  attached.clear();
   return stuck;
 }
 
@@ -692,6 +700,19 @@ async function start({ label, project = null, windowId = null, resume = null, st
   return status();
 }
 
+/**
+ * Stop recording, in two phases, so that no single event of the service
+ * worker runs long: Chrome ends a worker whose event runs past five minutes,
+ * and an upload against a slow server, request timeouts and all, can take
+ * that long.
+ *
+ * The first runs here, inside the popup's message, one at a time with Start
+ * and the resume (see serially()): it detaches the tabs, queues everything
+ * recorded, marks the capture stopped and answers. The second, the upload of
+ * what is left and the finish, is the drain's (see drain()), which starts at
+ * once and runs from the flush alarm under the keepalive; a Start can begin
+ * meanwhile.
+ */
 async function stop() {
   if (!live) return status();
   const ctx = live;
@@ -699,7 +720,12 @@ async function stop() {
   // What a socket still open now is taken to have lasted until.
   const endedAt = Date.now();
 
+  // No flush starts while the last entries are being filed; the drain sets
+  // the alarm again for what is left.
   await chrome.alarms.clear(FLUSH_ALARM);
+  // A worker restarted from here on finishes this Stop rather than resuming
+  // the capture (see finishInterruptedStop()).
+  await writeState({ stopping: true, endedAt }, { now: true });
   for (const timer of ctx.reattach.values()) clearTimeout(timer);
   ctx.reattach.clear();
   // Detaching fails every command still waiting for an answer ("Detached while
@@ -716,23 +742,44 @@ async function stop() {
   await ctx.writes.catch(() => {});
 
   const { captureId } = ctx;
-  await store.updateCapture(captureId, { stopped: true, endedAt, entries: ctx.capture.stats.entries });
+  const record = await store.updateCapture(captureId, { stopped: true, endedAt, entries: ctx.capture.stats.entries });
   live = null;
-  // What is left goes now, then finish. Whatever cannot go waits for the
-  // drain (see drain()).
-  const result = await flush(captureId, { final: true });
-  if (result?.error) await noteFailure(captureId, result.error);
-  await keepaliveOff();
-  await scheduleTicks();
 
-  const end = { recording: false, endedAt: Date.now(), pending: (await store.counts(captureId)).entries };
+  const end = {
+    recording: false,
+    stopping: false,
+    draining: uploadable(record),
+    endedAt,
+    pending: (await store.counts(captureId)).entries,
+  };
   if (stuck.length) {
     const tabs = stuck.map((t) => `${t.url || `tab ${t.tabId}`}: ${t.message}`).join('; ');
-    const said = `${stuck.length} tab${stuck.length > 1 ? 's' : ''} could not be detached, and may still show the debugging banner until closed (${tabs}).`;
-    end.lastError = [said, (await readState()).lastError].filter(Boolean).join(' ');
+    end.detachError = `${stuck.length} tab${stuck.length > 1 ? 's' : ''} could not be detached, and may still show the debugging banner until closed (${tabs}).`;
   }
   await writeState(end, { now: true });
+  // The second phase, from the flush alarm, and from now: not awaited, since
+  // it is not this message's work. Should this worker go, the alarm or the
+  // keepalive starts the next, which picks the drain up (see drain()).
+  await scheduleTicks();
+  if (end.draining) drainSoon();
+  else await keepaliveOff();
   return status();
+}
+
+/**
+ * Finish a Stop whose first phase a worker restart cut short: the state says
+ * recording, and stopping. Resuming the capture would attach the tabs again,
+ * so this worker does what is left of the first phase that it can: it
+ * detaches every tab, which may still be held, and marks the capture stopped.
+ * What the old worker had not filed yet went with it, as on any restart.
+ */
+async function finishInterruptedStop(state) {
+  await detachAll(new Set());
+  const record = await store.updateCapture(state.captureId, { stopped: true, endedAt: state.endedAt ?? Date.now() });
+  await writeState(
+    { recording: false, stopping: false, draining: uploadable(record), pending: (await store.counts(state.captureId)).entries },
+    { now: true },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -981,7 +1028,7 @@ async function finishCapture(record, ctx) {
   }
   await store.discardCapture(record.captureId);
   contexts.delete(record.captureId);
-  await reflect({ ...record }, { pending: 0, lastError: refused, retryAt: null });
+  await reflect({ ...record }, { pending: 0, draining: false, lastError: refused, retryAt: null });
   return { finished: true };
 }
 
@@ -1007,11 +1054,13 @@ async function reflect(record, patch = {}) {
  */
 async function noteFailure(captureId, err) {
   const message = String(err?.message || err);
-  const record = await store.updateCapture(captureId, (r) => {
-    const failures = (r.failures || 0) + 1;
-    return { ...r, failures, lastError: message, retryAt: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1)) };
-  });
-  if (record) await reflect(record, { lastError: message, retryAt: record.retryAt });
+  const record = await store.getCapture(captureId);
+  if (!record) return;
+  const failures = (record.failures || 0) + 1;
+  const retryAt = Date.now() + Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1));
+  // The state first, so that once the record says so, the state does too.
+  await reflect(record, { lastError: message, retryAt });
+  await store.updateCapture(captureId, { failures, lastError: message, retryAt });
 }
 
 /** Delete a capture's queue and record, after any upload of it under way. */
@@ -1044,13 +1093,21 @@ function drain(opts = {}) {
   return drainChain;
 }
 
-/** drain(), unless a run is already queued. For the alarm. */
+/**
+ * drain(), unless a run is queued that has not begun yet: that one will see
+ * whatever is due by the time it begins. A run already under way may not, as
+ * when Stop comes while it is busy with an earlier capture, so it does not
+ * count.
+ */
 function drainSoon() {
   if (drainQueued) return;
   drainQueued = true;
-  drain().finally(() => {
-    drainQueued = false;
-  });
+  drainChain = drainChain
+    .then(() => {
+      drainQueued = false;
+      return drainOnce();
+    })
+    .catch((err) => console.warn('[har] drain', String(err)));
 }
 
 async function drainOnce({ force = false } = {}) {
@@ -1119,7 +1176,11 @@ async function status() {
       retryAt: record.retryAt,
     });
   }
-  return { ...state, pending: (await store.counts(state.captureId)).entries, waiting };
+  // Whether the shown capture's upload is still under way after Stop: what
+  // its record says, rather than what the state last mirrored.
+  const shown = state.recording ? null : await store.getCapture(state.captureId);
+  const draining = Boolean(shown?.stopped && uploadable(shown));
+  return { ...state, draining, pending: (await store.counts(state.captureId)).entries, waiting };
 }
 
 // ---------------------------------------------------------------------------
@@ -1181,7 +1242,7 @@ async function discard(captureId) {
   }
   await discardQueue(captureId);
   if ((await readState()).captureId === captureId) {
-    await writeState({ pending: 0, lastError: null, retryAt: null }, { now: true });
+    await writeState({ pending: 0, draining: false, lastError: null, retryAt: null }, { now: true });
   }
   await scheduleTicks();
   return status();
@@ -1248,7 +1309,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   const stopSignal = stopAsked.signal;
   serially(async () => {
     const state = await readState();
-    if (state.recording && !live) await start({ label: state.label, resume: state, stopSignal });
+    if (state.recording && state.stopping) await finishInterruptedStop(state);
+    else if (state.recording && !live) await start({ label: state.label, resume: state, stopSignal });
   })
     .catch((err) => console.warn('[har] resume failed', String(err)))
     .finally(() => drainSoon());

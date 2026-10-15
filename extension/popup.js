@@ -95,8 +95,9 @@ function paint(state) {
   paintWaiting(state);
 
   const err = $('#error');
-  if (state.lastError) {
-    err.textContent = state.lastError;
+  const said = [state.detachError, state.lastError].filter(Boolean).join(' ');
+  if (said) {
+    err.textContent = said;
     err.classList.remove('hidden');
   } else {
     err.classList.add('hidden');

@@ -8,6 +8,15 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Stop answers once the tabs are detached and what was recorded is queued.
+  The upload of what is left, and the capture's `finish`, run afterwards,
+  under the keepalive, and a new capture can start meanwhile. Stop ran the
+  final upload and `finish` inside the popup's request, and against a slow
+  server with a long queue that could take long enough for Chrome to end the
+  service worker, which it does to an event running for more than five
+  minutes. A service worker restarted during that upload goes on with it and
+  attaches no tab; one restarted while Stop was detaching the tabs finishes
+  the Stop, where it would have resumed recording.
 - Start no longer waits for, or discards, what an earlier capture could not
   upload. Each capture's entries are queued apart, with the server and
   project it was recorded for, and go on uploading there while the next

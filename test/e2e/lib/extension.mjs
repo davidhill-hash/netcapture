@@ -478,8 +478,17 @@ export class Extension {
     return { state, popup };
   }
 
-  /** Stop the capture as the popup does; resolves to { state, popup } once Stop has answered. */
-  async stopCapture({ via = 'popup', timeout = 90_000 } = {}) {
+  /**
+   * Stop the capture as the popup does.
+   *
+   * Stop answers once the tabs are detached and the capture is queued, and
+   * leaves the upload of what is left, and the finish, to the drain that runs
+   * afterwards (docs/extension.md). With `drain` (the default) this waits for
+   * that too: see waitForDrain(). Resolves to { state, popup, answered }:
+   * the state then, what the popup showed when Stop answered, and the state
+   * when it answered.
+   */
+  async stopCapture({ via = 'popup', timeout = 90_000, drain = true } = {}) {
     let popup = null;
     if (via === 'popup') {
       if (!(await this.status()).recording) throw new Error('stopCapture: not recording');
@@ -489,9 +498,30 @@ export class Extension {
     } else {
       throw new Error(`unknown via: ${via}`);
     }
-    const state = await this.status();
-    if (state.recording) throw new Error('Stop answered but the worker still reports recording');
-    return { state, popup };
+    const answered = await this.status();
+    if (answered.recording) throw new Error('Stop answered but the worker still reports recording');
+    const state = drain ? await this.waitForDrain(answered.captureId, { timeout }) : answered;
+    return { state, popup, answered };
+  }
+
+  /**
+   * Wait until the drain is done with a stopped capture: all of it uploaded
+   * and finished, so that it is no longer in the waiting list, or its attempt
+   * failed and the next is set (`retryAt`). Resolves to the state then.
+   */
+  async waitForDrain(captureId, { timeout = 60_000 } = {}) {
+    return this.waitForState(
+      (s) => {
+        const item = s.waiting?.find((w) => w.captureId === captureId);
+        return !item || !item.uploadable || item.retryAt != null;
+      },
+      { timeout, what: `the drain of ${captureId}` },
+    );
+  }
+
+  /** Whether the offscreen document that keeps the worker alive is open. */
+  async keepaliveOpen() {
+    return this.evaluate(() => chrome.offscreen.hasDocument());
   }
 
   /**
