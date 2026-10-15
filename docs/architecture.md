@@ -106,7 +106,7 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, upload queue and upload path), the storage backends' path and key checks (`lib/tests`), and a concurrent-write test, an oversized-chunk test and a dot-only-name test, each of which starts the reference server on a free local port |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, upload queue and upload path), the storage backends' path and key checks (`lib/tests`), a concurrent-write test, an oversized-chunk test and a dot-only-name test, each of which starts the reference server on a free local port, and a test that the conformance suite's "v1 clarifications" leave a server affected by dot-only names as it was (`cli/tests`) |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 

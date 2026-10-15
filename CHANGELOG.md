@@ -142,8 +142,9 @@ project uses [Semantic Versioning](https://semver.org/).
   storage path and key is now also checked to stay inside the capture it
   names. The protocol reference states the rule as a clarification of
   version 1, `netcapture verify` checks it under "v1 clarifications", safely
-  against a server that does not follow it yet, and `SECURITY.md` has a note
-  for the implementers of other servers. The extension turns such a project
+  against a server that does not follow it yet, which `npm test` checks
+  against a stand-in for such a server, and `SECURITY.md` has a note for the
+  implementers of other servers. The extension turns such a project
   name into `default`, as it does an empty one. Objects stored on Vercel Blob
   under such a name by 1.0.0, if any, are no longer listed or read; delete
   them from the Blob store. With filesystem storage, captures stored by 1.0.0
