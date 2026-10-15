@@ -135,10 +135,11 @@ Entries follow HAR 1.2 with additional fields, including:
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`. An entry too large to upload even on its own is sent
-  without its bodies (`_bodySkipped: "too-large"`) and, for a WebSocket,
-  without the frames that do not fit (`_webSocketMessagesDropped`), rather
-  than holding up the entries recorded after it.
+  responds with `413`. An entry too large to upload even on its own is cut
+  down to the size the server reports it accepts, rather than holding up the
+  entries recorded after it: it is sent without its bodies (`_bodySkipped:
+  "too-large"`) and, for a WebSocket, without the frames that do not fit
+  (`_webSocketMessagesDropped`).
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
   stopped anyway, it resumes the capture when it restarts, with the settings it

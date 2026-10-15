@@ -580,6 +580,7 @@ async function runFlush({ final = false } = {}) {
   if (!ctx || !ctx.uploader.enabled) return;
 
   let batch = null;
+  let sent = null; // the captureId and seq the batch went out under
   try {
     for (;;) {
       batch = await store.peekBatch({
@@ -610,6 +611,7 @@ async function runFlush({ final = false } = {}) {
 
       const state = await readState();
       const seq = (await lastSeq(state)) + 1;
+      sent = { captureId: state.captureId, seq };
       await ctx.uploader.chunk(state.captureId, seq, batch.entries, batch.pages);
       // The local copy is dropped only after the server acknowledged the chunk,
       // and in the same transaction that records its seq as used.
@@ -628,15 +630,32 @@ async function runFlush({ final = false } = {}) {
     }
   } catch (err) {
     // A 413 means the batch itself is too large, so retrying it unchanged would
-    // fail forever. Halve the limit and the next tick sends a smaller batch.
+    // fail forever.
     if (err?.tooBig) {
-      ctx.maxBatchBytes = Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
-      // Halving cannot shrink a batch of one, because peekBatch always takes
-      // the oldest entry, so that entry would be refused forever and hold up
-      // the queue. Store a copy cut down to the new limit in its place. A
-      // further 413 halves the limit again and cuts it again.
+      const halved = () =>
+        Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
       if (batch?.entries.length === 1) {
-        await store.replaceEntry(batch.keys[0], fitEntry(batch.entries[0], ctx.maxBatchBytes));
+        // A batch of one is refused for its entry's own size, and peekBatch
+        // always takes the oldest entry, so a smaller batch cannot help: the
+        // entry would be refused forever and hold up the queue. A copy cut
+        // down to fit is stored in its place instead, and the batch size is
+        // not halved, since it was not the cause. A server's 413 says what it
+        // accepts, so the copy keeps everything up to that, less the rest of
+        // the chunk; pages recorded before the retry can still tip it over,
+        // and the next 413 then cuts it again. A proxy's 413 says nothing, so
+        // the copy is cut to half the batch size, halving on each further 413.
+        let room;
+        if (err.maxChunkBytes) {
+          ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, err.maxChunkBytes);
+          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(sent.captureId, sent.seq, batch.pages);
+        } else {
+          ctx.maxBatchBytes = halved();
+          room = ctx.maxBatchBytes;
+        }
+        await store.replaceEntry(batch.keys[0], fitEntry(batch.entries[0], room));
+      } else {
+        // Halve the limit and the next tick sends a smaller batch.
+        ctx.maxBatchBytes = halved();
       }
     }
     // Nothing was deleted, so the same entries go out again on the next tick.

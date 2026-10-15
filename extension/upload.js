@@ -99,6 +99,9 @@ export class Uploader {
         if (said > 0) this.maxChunkBytes = said;
         const err = new Error(`chunk too large for this server (max ${this.maxChunkBytes} bytes)`);
         err.tooBig = true;
+        // Only when the server said so: a proxy's 413 gives no figure, and the
+        // handshake's is then evidently not the limit that applies.
+        if (said > 0) err.maxChunkBytes = said;
         throw err;
       }
       throw new Error(`ingest ${res.status}: ${detail.slice(0, 200)}`);
@@ -111,7 +114,20 @@ export class Uploader {
   }
 
   chunk(captureId, seq, entries, pages) {
-    return this.post({ op: 'chunk', captureId, project: this.project, seq, entries, pages });
+    return this.post(this.chunkPayload(captureId, seq, entries, pages));
+  }
+
+  chunkPayload(captureId, seq, entries, pages) {
+    return { op: 'chunk', captureId, project: this.project, seq, entries, pages };
+  }
+
+  /**
+   * What a chunk carries besides its entries, in bytes as the server counts
+   * them: the UTF-8 length of the JSON, before compression. A chunk of one
+   * entry is exactly this plus the entry.
+   */
+  chunkOverhead(captureId, seq, pages) {
+    return new TextEncoder().encode(JSON.stringify(this.chunkPayload(captureId, seq, [], pages))).length;
   }
 
   finish(captureId, summary) {

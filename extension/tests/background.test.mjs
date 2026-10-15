@@ -6,6 +6,7 @@
 //   node extension/tests/background.test.mjs
 
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
 import { installFakeIndexedDB } from './fake-indexeddb.mjs';
@@ -107,13 +108,23 @@ globalThis.chrome = {
 };
 
 // --- a netcapture server ------------------------------------------------------
-const server = { up: true, maxChunkBytes: 20_000_000, posts: [], handshakes: 0, onFinish: null, refuseFinish: false };
+const server = {
+  up: true,
+  maxChunkBytes: 20_000_000,
+  /** A proxy in front with a smaller limit, which answers 413 with its own page. */
+  proxyMaxBytes: Infinity,
+  posts: [],
+  handshakes: 0,
+  onFinish: null,
+  refuseFinish: false,
+};
 globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
     return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
   }
   if (!server.up) return new Response('unavailable', { status: 503 });
+  if (init.body.byteLength > server.proxyMaxBytes) return new Response('<h1>413 Request Entity Too Large</h1>', { status: 413 });
   // The limit applies after decompression, as on a real server.
   const text = gunzipSync(Buffer.from(init.body)).toString();
   if (Buffer.byteLength(text) > server.maxChunkBytes) {
@@ -179,7 +190,8 @@ const entry = (path) => ({
 
 // --- an entry larger than the server accepts --------------------------------
 {
-  server.maxChunkBytes = 200_000;
+  const limit = 200_000;
+  server.maxChunkBytes = limit;
   const capture = await send({ type: 'start', label: 'socket', project: 'acme-shop' });
   // A socket left open for a while: 70 frames of 64,000 characters.
   await store.appendEntry({
@@ -205,7 +217,45 @@ const entry = (path) => ({
     assert.ok(socket._webSocketMessages.length > 0 && socket._webSocketMessages.length < 70);
     assert.equal(socket._webSocketMessagesDropped, 70 - socket._webSocketMessages.length);
   });
+  check('and keeps as many frames as the server\'s limit has room for', () => {
+    // The 413 said 200,000 bytes, so one more frame would not have fitted.
+    const size = Buffer.byteLength(JSON.stringify(sent[0]));
+    const frame = Buffer.byteLength(JSON.stringify(sent[0]._webSocketMessages[0]));
+    assert.ok(size + frame > limit, `kept ${size} bytes of a ${limit} byte limit, in ${frame} byte frames`);
+  });
   server.maxChunkBytes = 20_000_000;
+}
+
+{
+  // A proxy's 413 says nothing about its limit, so the entry is cut by
+  // halving until it gets through. It counts the compressed body, so the
+  // frames differ: repeated characters would compress to almost nothing.
+  server.proxyMaxBytes = 300_000;
+  const capture = await send({ type: 'start', label: 'proxied', project: 'acme-shop' });
+  await store.appendEntry({
+    ...entry('proxied'),
+    _resourceType: 'WebSocket',
+    _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({
+      type: 'receive',
+      time: i,
+      opcode: 1,
+      data: randomBytes(48_000).toString('base64'),
+    })),
+  });
+  // One attempt per Push now, as on each tick of the flush alarm.
+  let attempts = 0;
+  while ((await store.counts()).entries && attempts < 10) {
+    await send({ type: 'flush' });
+    attempts += 1;
+  }
+  const sent = chunks(capture.captureId).flatMap((c) => c.entries);
+  await send({ type: 'stop' });
+  server.proxyMaxBytes = Infinity;
+
+  check('an entry a proxy refuses without saying its limit still gets through', () => {
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0]._webSocketMessagesDropped > 0);
+  });
 }
 
 // --- entries a failed Stop left behind --------------------------------------
