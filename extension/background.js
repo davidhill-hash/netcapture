@@ -16,6 +16,8 @@ const FLUSH_ALARM = 'har-flush';
 const STOP_GRACE_MS = 5_000;
 /** How long a tab Chrome detached waits before it is attached again. See onDetach. */
 const REATTACH_DELAY_MS = 500;
+/** How long Start waits for the tabs to be attached before it goes on without the slow ones. See start(). */
+const ATTACH_WAIT_MS = 5_000;
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
@@ -287,7 +289,10 @@ async function attachEverything() {
     live.config.scope === 'active-tab' && live.activeTabId != null
       ? tabs.filter((t) => t.id === live.activeTabId)
       : tabs;
-  for (const tab of wanted) if (tab.id != null) await attachTab(tab.id, tab.url);
+  // All at once. Chrome answers no command on a tab whose page shows a
+  // dialog (alert(), confirm(), a leave-page prompt) or is stuck in a script,
+  // until it is free, and one at a time such a tab held up every tab after it.
+  await Promise.allSettled(wanted.filter((tab) => tab.id != null).map((tab) => attachTab(tab.id, tab.url)));
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -381,11 +386,13 @@ function serially(fn) {
  * already. `signal` is stopAsked's when the Start or resume was asked for.
  *
  * Stop waits for the Start or resume ahead of it (see serially()), and those
- * wait on the server, each request up to its timeout (see upload.js). The tabs
- * stayed attached all the while, and for good when the server never answered,
- * before requests had a timeout. The work goes on after Stop is asked for, and
- * Stop's own upload waits for it in the flush chain, but Stop detaches the
- * tabs first.
+ * wait on the server, each request up to its timeout (see upload.js), and on
+ * the tabs being attached, which a tab that does not answer holds up (see
+ * attachEverything()). The tabs stayed attached all the while, and for good
+ * when the server never answered, before requests had a timeout. The work
+ * goes on after Stop is asked for, and Stop's own upload waits for it in the
+ * flush chain, but Stop detaches the tabs first, which also fails a command
+ * still waiting on a tab.
  */
 async function unlessStopped(signal, work) {
   if (signal?.aborted) return;
@@ -395,6 +402,16 @@ async function unlessStopped(signal, work) {
     signal.addEventListener('abort', () => resolve(), { once: true });
     running.then(resolve, reject);
   });
+}
+
+/** Wait for `promise`, but no longer than `ms`. */
+async function waitAtMost(ms, promise) {
+  let timer;
+  try {
+    await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function newCaptureId(label) {
@@ -545,7 +562,10 @@ async function start({ label, project = null, resume = null, stopSignal = null }
   );
 
   await keepaliveOn();
-  await attachEverything();
+  // A tab whose page does not answer is attached when it does, and is not
+  // waited for: Start, and the Stop or Push now queued behind it, would
+  // otherwise wait until its dialog was closed. Stop detaches it meanwhile.
+  await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything()));
   await chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 0.5 });
 
   if (uploader.enabled) {
@@ -849,9 +869,7 @@ async function stop() {
   // what is left, and those entries are kept without their body. The set is
   // complete, because events are ignored once `stopping` is set.
   const settled = Promise.allSettled([...ctx.inflight]);
-  let timer;
-  await Promise.race([settled, new Promise((resolve) => { timer = setTimeout(resolve, STOP_GRACE_MS); })]);
-  clearTimeout(timer);
+  await waitAtMost(STOP_GRACE_MS, settled);
   const stuck = await detachAll();
   await settled;
   await ctx.capture.drain({ endedAt });

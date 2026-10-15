@@ -173,6 +173,9 @@ Entries follow HAR 1.2 with additional fields, including:
   does not prevent recording it.
 - Cancelling the "started debugging this browser" banner stops recording the
   tabs it detaches until the next capture.
+- A tab whose page shows a dialog, such as `alert()` or a prompt to leave the
+  page, when recording starts is recorded from when the dialog is closed:
+  Chrome answers nothing on that tab until then.
 - A page that gains another extension's frame, as password managers and
   similar extensions add, stops being recorded: Chrome detaches the recorder
   and refuses to attach to the page while the frame is there. The popup lists

@@ -105,6 +105,11 @@ project uses [Semantic Versioning](https://semver.org/).
 - Stop detaches the tabs at once while a Start, or a resume after a service
   worker restart, is still waiting for the server. It waited for them, for
   good when the server never answered, with every tab still attached.
+- A tab whose page shows a dialog, such as `alert()`, when recording starts
+  no longer keeps the tabs after it from being attached, or keeps Start, and
+  the popup's button, waiting until the dialog is closed. Chrome answers
+  nothing on such a tab until then. Start now goes on after five seconds at
+  most, and the tab is recorded once its dialog is closed.
 - The extension tests fail when an asynchronous check fails, and `npm test`
   also runs the upload queue, service worker and concurrent-write tests.
 

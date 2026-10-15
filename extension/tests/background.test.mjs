@@ -1088,5 +1088,82 @@ const defaultTimeouts = { ...upload.TIMEOUTS };
   });
 }
 
+// --- a tab that does not answer when recording starts -----------------------
+/** Tab `tabId`'s page answers at last, as when its dialog is closed. */
+const unblock = (tabId) => {
+  for (const call of waiting) {
+    if (call.tabId !== tabId) continue;
+    waiting.delete(call);
+    reply(call.done, {});
+  }
+};
+
+{
+  // Tab 7 shows a dialog, such as alert(), when Start is clicked. Chrome
+  // answers no command on it until the dialog is closed.
+  slowEnable.add(7);
+  const calls = attached.length;
+  const starting = send({ type: 'start', label: 'dialog', project: 'acme-shop' });
+  await until(() => [...waiting].some((call) => call.tabId === 7), 'Network.enable on the tab with the dialog');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const others = attached.slice(calls);
+  const stopped = await within(send({ type: 'stop' }), 1_000);
+  const stillHeld = held.size;
+  unblock(7);
+  await starting;
+
+  check('a tab that does not answer at Start does not keep the tabs after it from being attached', () =>
+    assert.deepEqual(others, [7, 9]));
+  check('Stop asked for meanwhile does not wait for it, and detaches every tab', () => {
+    assert.ok(stopped.settled, 'Stop had not returned a second after it was asked for');
+    assert.equal(stopped.value.recording, false);
+    assert.equal(stillHeld, 0);
+    assert.deepEqual(stopped.value.attachErrors, []);
+  });
+}
+
+{
+  // The same with nothing asked for meanwhile: Start goes on without the tab
+  // after a while, and Push now, which waits for Start, with it.
+  slowEnable.add(7);
+  const starting = send({ type: 'start', label: 'dialog-left-open', project: 'acme-shop' });
+  await until(() => [...waiting].some((call) => call.tabId === 7), 'Network.enable on the tab with the dialog');
+  const pushing = send({ type: 'flush' });
+  const started = await within(starting, 7_000);
+  const pushed = await within(pushing, 1_000);
+  // The dialog is closed.
+  unblock(7);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stopped = await send({ type: 'stop' });
+
+  check('Start does not wait for good for a tab that does not answer', () => {
+    assert.ok(started.settled, 'Start had not returned');
+    assert.equal(started.value.recording, true);
+  });
+  check('nor does Push now', () => assert.ok(pushed.settled, 'Push now had not returned'));
+  check('the tab is set up once it answers, not reported, and detached at Stop', () => {
+    assert.deepEqual(stopped.attachErrors, []);
+    assert.equal(held.size, 0);
+  });
+}
+
+{
+  await send({ type: 'start', label: 'dialog-resume', project: 'acme-shop' });
+  // The worker restarts mid-capture while tab 7 shows a dialog. Chrome kept
+  // the old worker's session, and answers no command on it.
+  slowEnable.add(7);
+  await import('../background.js?dialog-resume');
+  await until(() => [...waiting].some((call) => call.tabId === 7), "the resume's Network.enable on the tab with the dialog");
+  const stopped = await within(send({ type: 'stop' }), 1_000);
+  const stillHeld = held.size;
+  unblock(7);
+
+  check('nor does Stop asked for while a resume waits for such a tab', () => {
+    assert.ok(stopped.settled, 'Stop had not returned a second after it was asked for');
+    assert.equal(stopped.value.recording, false);
+    assert.equal(stillHeld, 0);
+  });
+}
+
 console.log('background');
 console.log(results.join('\n'));

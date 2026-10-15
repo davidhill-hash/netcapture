@@ -32,7 +32,7 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    the batch in place and is retried with the same sequence number.
 5. On Stop, response bodies still being read get up to five seconds to arrive
    before the debugger detaches. A Start or resume still waiting for the
-   server does not hold Stop up. Remaining entries are then flushed and
+   server, or for a tab that does not answer, does not hold Stop up. Remaining entries are then flushed and
    `finish` is sent. Entries that still cannot be uploaded stay queued for that
    capture until Push now or the next Start uploads them.
 
