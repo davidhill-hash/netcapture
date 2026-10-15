@@ -671,6 +671,8 @@ async function stop() {
   if (!live) return readState();
   const ctx = live;
   ctx.stopping = true;
+  // What a socket still open now is taken to have lasted until.
+  const endedAt = Date.now();
 
   await chrome.alarms.clear(FLUSH_ALARM);
   // Detaching fails every command still waiting for an answer ("Detached while
@@ -685,7 +687,7 @@ async function stop() {
   clearTimeout(timer);
   await detachAll();
   await settled;
-  await ctx.capture.drain();
+  await ctx.capture.drain({ endedAt });
   await ctx.writes.catch(() => {});
   await flush({ final: true });
 

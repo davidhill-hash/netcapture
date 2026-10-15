@@ -416,6 +416,47 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
   check('and still a duration of 0', () => assert.equal(entries[0].time, 0));
 }
 
+{
+  // A socket still open when the recording stops is emitted by drain(). Its
+  // frames must fall within the time the entry says it lasted.
+  const open = async (capture) => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '903.1', url: 'wss://chat.example.test/socket' });
+    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
+      requestId: '903.1',
+      timestamp: 7000,
+      wallTime: 1_756_000_600,
+      request: { headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
+      requestId: '903.1',
+      timestamp: 7000.51,
+      response: { opcode: 1, payloadData: 'tick' },
+    });
+  };
+  const within = (entry) => {
+    const start = Date.parse(entry.startedDateTime) / 1000;
+    return entry._webSocketMessages.every((m) => m.time >= start && m.time <= start + entry.time / 1000 + 1e-9);
+  };
+
+  const stopped = makeCapture();
+  await open(stopped.capture);
+  await stopped.capture.drain({ endedAt: 1_756_000_602_000 });
+  check('a socket still open at Stop lasts until Stop', () => {
+    assert.equal(Math.round(stopped.entries[0].time), 2000);
+    assert.equal(stopped.entries[0].timings.receive, stopped.entries[0].time);
+  });
+  check('and its frames fall within that time', () => assert.ok(within(stopped.entries[0])));
+
+  // The wall clock and Chrome's monotonic clock can disagree by a little.
+  const skewed = makeCapture();
+  await open(skewed.capture);
+  await skewed.capture.drain({ endedAt: 1_756_000_600_200 });
+  check('a socket open at Stop never ends before its last frame', () => {
+    assert.equal(Math.round(skewed.entries[0].time), 510);
+    assert.ok(within(skewed.entries[0]));
+  });
+}
+
 // --- stopping mid-flight ----------------------------------------------------
 {
   const { capture, entries } = makeCapture();

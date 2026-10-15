@@ -14,6 +14,8 @@ project uses [Semantic Versioning](https://semver.org/).
   a `time` of `null`; its start and frame times now come from the handshake,
   and frame times are seconds since the epoch, as in DevTools HAR exports,
   including for a connection that fails before its handshake.
+- A WebSocket still open when recording stops lasts until Stop. It had a
+  `time` of 0, with every frame after its end.
 - Two writes of the same chunk at once, as when an extension resends a chunk
   whose acknowledgement was lost, no longer fail with `502` (application) or
   `500` (reference server), or leave a chunk that does not parse.

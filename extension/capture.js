@@ -384,12 +384,15 @@ export class Capture {
         startTs: null,
         /** A monotonic time and the wall-clock time it was, to convert frame times. */
         clock: null,
+        /** The latest monotonic time any of its events carried. */
+        lastTs: null,
         messages: [],
       });
       return;
     }
     const socket = this.sockets.get(key);
     if (!socket) return;
+    if (params.timestamp != null) socket.lastTs = Math.max(socket.lastTs ?? params.timestamp, params.timestamp);
     if (method === 'Network.webSocketWillSendHandshakeRequest') {
       // webSocketCreated carries no time at all, and the frame and close
       // events carry only Chrome's monotonic clock. The handshake is the first
@@ -590,8 +593,13 @@ export class Capture {
     this.onEntry(entry);
   }
 
-  /** Emit everything still in flight, called when the capture stops. */
-  async drain() {
+  /**
+   * Emit everything still in flight, called when the capture stops.
+   *
+   * @param {object} [opts]
+   * @param {number} [opts.endedAt] when the recording stopped, in ms since the epoch
+   */
+  async drain({ endedAt = Date.now() } = {}) {
     const open = [...this.records.values()].filter((r) => !r.stub);
     this.records.clear();
     for (const record of open) {
@@ -599,8 +607,21 @@ export class Capture {
       record.error = record.error ?? 'still in flight when the recording stopped';
       await this.emit(record, { skipBody: true }).catch(() => {});
     }
-    for (const socket of this.sockets.values()) this.emitWebSocket(socket, null);
+    for (const socket of this.sockets.values()) this.emitWebSocket(socket, this.openSocketEnd(socket, endedAt));
     this.sockets.clear();
+  }
+
+  /**
+   * The monotonic time a socket still open at Stop is taken to end at: when
+   * the recording stopped, read on Chrome's clock through the socket's
+   * handshake anchor. The clocks can drift apart, so never before its last
+   * event, which would leave frames after the entry's end. A socket that never
+   * reached its handshake has nothing to measure from and stays at 0.
+   */
+  openSocketEnd(socket, endedAt) {
+    if (socket.startTs == null || !socket.clock) return null;
+    const stoppedTs = socket.clock.ts + (endedAt / 1000 - socket.clock.wall);
+    return Math.max(stoppedTs, socket.lastTs ?? socket.startTs);
   }
 }
 
