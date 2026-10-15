@@ -1,7 +1,8 @@
 // The chunk views: view=chunks lists a capture's chunks with the stored sizes
 // of their entries and pages, from one listing, and view=chunk returns one
-// chunk's entries and pages as stored, by its seq. A reader such as the CLI's report cache uses
-// them to fetch only the chunks it has not seen, instead of the whole HAR.
+// chunk's entries and pages as stored, by its seq. A reader such as the CLI's
+// report cache uses them to fetch only the chunks it has not seen, instead of
+// the whole HAR.
 //
 //   node reference-server/tests/chunk-views.test.mjs
 //   node reference-server/tests/chunk-views.test.mjs <base-url> [<data-dir>]
@@ -11,7 +12,8 @@
 // running server, it tests that server instead, with the secret in
 // NETCAPTURE_SECRET, and deletes the captures it wrote; given also the
 // directory it stores captures in (NETCAPTURE_DIR for the application), it
-// checks the listed sizes against the files. CI runs it against the
+// checks the listed sizes against the files, and stores a chunk's text itself
+// to check that view=chunk returns it as stored. CI runs it against the
 // application.
 //
 // The conformance suite checks what every server must do (cli/verify.mjs,
@@ -21,7 +23,7 @@
 // refuse.
 
 import assert from 'node:assert/strict';
-import { stat } from 'node:fs/promises';
+import { stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
@@ -70,8 +72,8 @@ const page = (id, onLoad) => ({ id, startedDateTime: '2026-10-15T12:00:00.000Z',
 
 /**
  * What is sent, by seq. Seq 12 is sent before seq 2, so that an order taken
- * from anything but the seq shows; it holds text whose escaping a server that
- * re-serialised it could change. Seq 3 holds no entries.
+ * from anything but the seq shows; it holds characters that have to come back
+ * as the same values. Seq 3 holds no entries.
  */
 const SENT = [
   [1, [entry(0), entry(1)], [page('page_1', 900)]],
@@ -81,6 +83,19 @@ const SENT = [
 ];
 const SEQS = [1, 2, 3, 12];
 const bySeq = new Map(SENT.map(([seq, entries, pages]) => [seq, { entries, pages }]));
+
+/**
+ * A chunk's entries and pages as no server writes them, stored by this test
+ * in the data directory: valid JSON, with spaces, a line break and escapes
+ * that JSON.stringify does not write. A server that splices them into
+ * view=chunk as stored returns these bytes; one that parsed and re-serialised
+ * them, as JSON.stringify(JSON.parse(text)), returns the same values in other
+ * bytes. What a server stores itself would not show the difference: both
+ * servers store a chunk with JSON.stringify, whose output it reproduces.
+ */
+const STORED_ID = '20261015T000002Z-chunk-views-stored';
+const STORED_ENTRIES = '[ {"request" : {"url" : "https:\\/\\/shop.example.com\\/caf\\u00e9"}} ,\n  {"n" : 1.50} ]';
+const STORED_PAGES = '[ {"id" : "page_1", "title" : "caf\\u00e9 \\"quoted\\""} ]';
 
 let server = null;
 let base = given?.replace(/\/+$/, '');
@@ -179,8 +194,22 @@ try {
   });
   check('a chunk carries no events member on a server without the events feature', () =>
     assert.ok(SEQS.every((seq) => !('events' in chunks.get(seq).body))));
-  check('a chunk keeps the stored text, escapes included', () =>
-    assert.ok(chunks.get(12).text.includes(JSON.stringify(SENT[1][1]).slice(1, -1)), chunks.get(12).text.slice(0, 300)));
+  if (dir) {
+    await ingest({ op: 'start', captureId: STORED_ID, project: PROJECT, label: 'stored text' });
+    await ingest({ op: 'chunk', captureId: STORED_ID, project: PROJECT, seq: 1, entries: [entry(0)], pages: [page('page_1', 900)] });
+    const file = (what) => join(dir, 'captures', PROJECT, STORED_ID, what, '000001.json');
+    await writeFile(file('chunks'), STORED_ENTRIES);
+    await writeFile(file('pages'), STORED_PAGES);
+    const stored = await read(capturePath(STORED_ID, PROJECT, '&view=chunk&seq=1'));
+    check('a chunk\'s entries and pages are returned as the bytes stored, not parsed and written again', () => {
+      assert.equal(stored.status, 200, stored.text);
+      assert.ok(stored.text.includes(`"entries":${STORED_ENTRIES}`), stored.text);
+      assert.ok(stored.text.includes(`"pages":${STORED_PAGES}`), stored.text);
+      assert.deepEqual(stored.body.entries, JSON.parse(STORED_ENTRIES));
+    });
+  } else {
+    results.push('  skip a chunk\'s entries and pages are returned as the bytes stored: the data directory was not given');
+  }
   check('view=chunk is JSON, with the protocol header, not cached', () => {
     const { headers } = chunks.get(1);
     assert.equal(headers.get('x-netcapture-protocol'), '1');
@@ -243,7 +272,7 @@ try {
   process.exitCode = 1;
 } finally {
   if (given) {
-    for (const id of [ID, EMPTY_ID]) {
+    for (const id of [ID, EMPTY_ID, STORED_ID]) {
       await fetch(`${base}/api/captures?id=${id}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).catch(() => {});
     }
   }
@@ -252,4 +281,4 @@ try {
 
 console.log(`chunk views (${given ? base : 'reference server'})`);
 console.log(results.join('\n'));
-console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);
+console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.filter((line) => line.startsWith('  ok')).length} checks passed`);
