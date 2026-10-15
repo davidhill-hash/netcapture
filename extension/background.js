@@ -241,10 +241,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
     return;
   }
-  // Not serialised: every handler that mutates the record map runs
-  // synchronously up to its first await, and a request leaves the map before
-  // its body is fetched, so events cannot race. Queueing them behind one chain
-  // would let a single slow getResponseBody stall every other request.
+  // Not serialised: every handler that mutates a request runs synchronously
+  // up to its first await, and a request is marked ended before its body is
+  // fetched, so events cannot race. Queueing them behind one chain would let
+  // a single slow getResponseBody stall every other request.
   const done = live.capture
     .handleEvent(source, method, params)
     .catch((err) => console.warn('[har] event failed', method, String(err)));

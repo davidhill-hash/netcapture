@@ -5,11 +5,14 @@
 // Two CDP details this file depends on:
 //
 //   - The *ExtraInfo events carry the headers as they went on the wire,
-//     cookies included, and can arrive before or after their partner event, so
-//     every merge here is order-independent.
+//     cookies included. Chrome sends them from the network service, out of
+//     step with the other events: before requestWillBeSent, or after
+//     loadingFinished. They are matched to requests by order, not arrival,
+//     and a finished request whose response says they are coming waits a
+//     moment for them before it is emitted.
 //   - A redirect reuses the same requestId. Chrome reports the previous
-//     response on the next requestWillBeSent, so each hop is emitted at that
-//     point and the record starts over.
+//     response on the next requestWillBeSent, so each hop ends at that point
+//     and a new one starts.
 
 const SENSITIVE = new Set([
   'cookie',
@@ -20,6 +23,15 @@ const SENSITIVE = new Set([
   'x-auth-token',
   'x-csrf-token',
 ]);
+
+/**
+ * How long a finished request waits for its ExtraInfo events. They come from
+ * the network service and can arrive a few milliseconds after
+ * loadingFinished; the entry is emitted without what has not come by then.
+ */
+const EXTRA_INFO_WAIT_MS = 500;
+/** How long ExtraInfo events are kept for a request Chrome has not reported yet. */
+const ORPHAN_EXTRA_INFO_MS = 30_000;
 
 const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
 
@@ -162,8 +174,11 @@ export class Capture {
     this.onPage = onPage;
     this.send = send;
 
-    /** requestId-keyed records, namespaced by the target that reported them. */
-    this.records = new Map();
+    /**
+     * Requests by requestId, namespaced by the target that reported them, from
+     * their first event until shortly after they end (see request()).
+     */
+    this.requests = new Map();
     /** tabId to current page ref, so entries can be grouped by navigation. */
     this.pages = new Map();
     /** Open websockets, emitted with their frames on close or at stop. */
@@ -259,113 +274,251 @@ export class Capture {
   }
 
   // --- requests ------------------------------------------------------------
+  //
+  // A requestId's events are kept on one object, `req`, whose `hops` are its
+  // requests in order: more than one only for a redirect. A hop the URL
+  // filter drops stays in the list as `{ skipped: true }`, because the
+  // ExtraInfo events are matched to hops by their order (see learnExtraInfo).
 
-  onRequestWillBeSent(source, params) {
+  /** The requestId's object, created by whichever of its events comes first. */
+  request(key) {
+    let req = this.requests.get(key);
+    if (!req) {
+      req = { key, hops: [], requestExtra: [], responseExtra: [], withExtra: 0, ended: false, settled: false, timer: null };
+      this.requests.set(key, req);
+      // Normally its requestWillBeSent follows within milliseconds. One that
+      // never comes must not keep the headers for the rest of the capture.
+      this.arm(req, ORPHAN_EXTRA_INFO_MS);
+    }
+    return req;
+  }
+
+  /** The hop the main events apply to: the latest one, until it ends. */
+  current(req) {
+    const hop = req?.hops.at(-1);
+    return hop && !hop.ended ? hop : null;
+  }
+
+  async onRequestWillBeSent(source, params) {
+    const key = this.key(source, params.requestId);
+    let req = this.requests.get(key);
+    if (req?.ended) {
+      // An id reused after its request ended: let the old one go first.
+      this.settle(req);
+      req = null;
+    }
+    req = req ?? this.request(key);
+    if (!req.hops.length) this.disarm(req);
+
+    // A redirect reuses the requestId. Chrome reports the previous hop's
+    // response here, on the request it redirected to.
+    const previous = this.current(req);
+    let redirected = null;
+    if (previous && params.redirectResponse) {
+      previous.ended = true;
+      this.learnExtraInfo(req, previous, params.redirectHasExtraInfo);
+      if (!previous.skipped) {
+        previous.response = params.redirectResponse;
+        previous.timing = params.redirectResponse.timing || previous.timing;
+        previous.endTs = params.timestamp;
+        previous.redirect = true;
+        redirected = previous;
+      }
+    } else if (previous) {
+      // The same request reported again: it takes the place of the first.
+      req.hops.pop();
+    }
+
     const url = params.request?.url || '';
     if (!this.matches(url)) {
       this.stats.dropped += 1;
+      req.hops.push({ skipped: true, ended: false });
+    } else {
+      req.hops.push({
+        key,
+        requestId: params.requestId,
+        target: this.target(source),
+        tabId: source.tabId,
+        pageref: this.pageRef(source.tabId),
+        url,
+        method: params.request?.method || 'GET',
+        requestHeaders: headerArray(params.request?.headers, this.config.redactSecrets),
+        postData: params.request?.postData ?? null,
+        hasPostData: Boolean(params.request?.hasPostData),
+        wallTime: params.wallTime,
+        startTs: params.timestamp,
+        resourceType: params.type,
+        initiator: params.initiator,
+        frameId: params.frameId,
+        encodedLength: 0,
+        decodedLength: 0,
+        ended: false,
+      });
+    }
+    // After the new hop is in place, so that the events after this one find it.
+    if (redirected) await this.finish(req, redirected, { skipBody: true });
+  }
+
+  /**
+   * Record whether a hop's ExtraInfo events are coming, once its response
+   * says so, and give it its place among them.
+   *
+   * Chrome sends the two ExtraInfo events for every hop that has them, from
+   * the network service and so out of step with the other events: before the
+   * request, or after loadingFinished. A redirect's hops share a requestId, so
+   * the n-th ExtraInfo event of each kind belongs to the n-th hop that has
+   * any, and a hop's place is known once the hops before it have answered.
+   * `has` is undefined when nothing said, as for a request that failed before
+   * its response: it takes a place, but nothing waits for it.
+   */
+  learnExtraInfo(req, hop, has) {
+    if (hop.extraIndex !== undefined || hop.noExtraInfo) return;
+    if (has === false) {
+      hop.noExtraInfo = true;
       return;
     }
+    hop.awaitsExtraInfo = has === true;
+    hop.extraIndex = req.withExtra;
+    req.withExtra += 1;
+    this.attachExtraInfo(req, hop);
+  }
 
-    const key = this.key(source, params.requestId);
-    const existing = this.records.get(key);
-
-    // A redirect reuses the requestId, so close out the hop that just finished.
-    if (existing && params.redirectResponse) {
-      existing.response = params.redirectResponse;
-      existing.timing = params.redirectResponse.timing || existing.timing;
-      existing.endTs = params.timestamp;
-      existing.redirect = true;
-      this.emit(existing, { skipBody: true });
+  attachExtraInfo(req, hop) {
+    const i = hop.extraIndex;
+    if (i === undefined) return;
+    if (req.requestExtra[i] && !hop.extraRequestHeaders) hop.extraRequestHeaders = req.requestExtra[i];
+    const response = req.responseExtra[i];
+    if (response && !hop.extraResponseHeaders) {
+      hop.extraResponseHeaders = response.headers;
+      hop.extraStatus = response.statusCode;
     }
-
-    const record = {
-      key,
-      requestId: params.requestId,
-      target: this.target(source),
-      tabId: source.tabId,
-      pageref: this.pageRef(source.tabId),
-      url,
-      method: params.request?.method || 'GET',
-      requestHeaders: headerArray(params.request?.headers, this.config.redactSecrets),
-      postData: params.request?.postData ?? null,
-      hasPostData: Boolean(params.request?.hasPostData),
-      wallTime: params.wallTime,
-      startTs: params.timestamp,
-      resourceType: params.type,
-      initiator: params.initiator,
-      frameId: params.frameId,
-      encodedLength: 0,
-      decodedLength: 0,
-      // Carried over if the matching ExtraInfo event arrived first.
-      extraRequestHeaders: existing?.extraRequestHeaders ?? null,
-    };
-    this.records.set(key, record);
   }
 
   onRequestExtraInfo(source, params) {
-    const key = this.key(source, params.requestId);
-    const record = this.records.get(key);
-    const wire = headerArray(params.headers, this.config.redactSecrets);
-    if (record) record.extraRequestHeaders = wire;
-    // Arriving before the main event is normal: park the headers on a stub
-    // record so the merge still happens.
-    else this.records.set(key, { key, stub: true, extraRequestHeaders: wire });
-  }
-
-  onResponseReceived(source, params) {
-    const record = this.records.get(this.key(source, params.requestId));
-    if (!record || record.stub) return;
-    record.response = params.response;
-    record.timing = params.response?.timing || null;
-    record.resourceType = params.type || record.resourceType;
-    if (!record.pageref) record.pageref = this.pageRef(source.tabId);
+    const req = this.request(this.key(source, params.requestId));
+    req.requestExtra.push(headerArray(params.headers, this.config.redactSecrets));
+    this.extraInfoArrived(req, req.requestExtra.length - 1);
   }
 
   onResponseExtraInfo(source, params) {
-    const key = this.key(source, params.requestId);
-    const record = this.records.get(key);
-    const wire = headerArray(params.headers, this.config.redactSecrets);
-    if (record) {
-      record.extraResponseHeaders = wire;
-      record.extraStatus = params.statusCode;
-    } else {
-      this.records.set(key, { key, stub: true, extraResponseHeaders: wire, extraStatus: params.statusCode });
+    const req = this.request(this.key(source, params.requestId));
+    req.responseExtra.push({ headers: headerArray(params.headers, this.config.redactSecrets), statusCode: params.statusCode });
+    this.extraInfoArrived(req, req.responseExtra.length - 1);
+  }
+
+  extraInfoArrived(req, index) {
+    const hop = req.hops.find((h) => h.extraIndex === index);
+    if (!hop) return;
+    this.attachExtraInfo(req, hop);
+    if (!hop.skipped) this.release(req, hop);
+  }
+
+  onResponseReceived(source, params) {
+    const req = this.requests.get(this.key(source, params.requestId));
+    const hop = this.current(req);
+    if (!hop) return;
+    if (!hop.skipped) {
+      hop.response = params.response;
+      hop.timing = params.response?.timing || null;
+      hop.resourceType = params.type || hop.resourceType;
+      if (!hop.pageref) hop.pageref = this.pageRef(source.tabId);
     }
+    this.learnExtraInfo(req, hop, params.hasExtraInfo);
   }
 
   onDataReceived(source, params) {
-    const record = this.records.get(this.key(source, params.requestId));
-    if (!record || record.stub) return;
-    record.encodedLength += params.encodedDataLength || 0;
-    record.decodedLength += params.dataLength || 0;
+    const hop = this.current(this.requests.get(this.key(source, params.requestId)));
+    if (!hop || hop.skipped) return;
+    hop.encodedLength += params.encodedDataLength || 0;
+    hop.decodedLength += params.dataLength || 0;
   }
 
   onServedFromCache(source, params) {
-    const record = this.records.get(this.key(source, params.requestId));
-    if (record && !record.stub) record.fromCache = true;
+    const hop = this.current(this.requests.get(this.key(source, params.requestId)));
+    if (hop && !hop.skipped) hop.fromCache = true;
+  }
+
+  /** The request is over: mark its hop ended and its id as on its way out. */
+  end(req) {
+    const hop = this.current(req);
+    req.ended = true;
+    if (hop) {
+      hop.ended = true;
+      this.learnExtraInfo(req, hop, undefined);
+    }
+    // Kept a moment for ExtraInfo still on its way, then forgotten.
+    this.arm(req, EXTRA_INFO_WAIT_MS);
+    return hop && !hop.skipped ? hop : null;
   }
 
   async onLoadingFinished(source, params) {
-    const key = this.key(source, params.requestId);
-    const record = this.records.get(key);
-    this.records.delete(key);
-    if (!record || record.stub) return;
-    record.endTs = params.timestamp;
-    if (params.encodedDataLength) record.encodedLength = params.encodedDataLength;
-    await this.emit(record);
+    const req = this.requests.get(this.key(source, params.requestId));
+    const hop = req && this.end(req);
+    if (!hop) return;
+    hop.endTs = params.timestamp;
+    if (params.encodedDataLength) hop.encodedLength = params.encodedDataLength;
+    await this.finish(req, hop);
   }
 
   async onLoadingFailed(source, params) {
-    const key = this.key(source, params.requestId);
-    const record = this.records.get(key);
-    this.records.delete(key);
-    if (!record || record.stub) return;
-    record.endTs = params.timestamp;
-    record.error = params.errorText || 'failed';
-    record.blockedReason = params.blockedReason;
-    record.canceled = params.canceled;
-    await this.emit(record, { skipBody: true });
+    const req = this.requests.get(this.key(source, params.requestId));
+    const hop = req && this.end(req);
+    if (!hop) return;
+    hop.endTs = params.timestamp;
+    hop.error = params.errorText || 'failed';
+    hop.blockedReason = params.blockedReason;
+    hop.canceled = params.canceled;
+    await this.finish(req, hop, { skipBody: true });
+  }
+
+  /**
+   * Read what Chrome may soon discard, the post data and the response body,
+   * then emit the hop, or keep it until its ExtraInfo events arrive.
+   */
+  async finish(req, hop, { skipBody = false } = {}) {
+    await this.fetchPostData(hop);
+    if (!skipBody) hop.body = await this.readBody(hop);
+    hop.ready = true;
+    this.release(req, hop);
+  }
+
+  /**
+   * Emit a hop whose body has been read, unless its response said ExtraInfo
+   * events are coming and they have not all arrived. Such a hop waits, at most
+   * EXTRA_INFO_WAIT_MS, and is then emitted with whatever has come.
+   */
+  release(req, hop, { force = false } = {}) {
+    if (!hop.ready || hop.emitted) return;
+    const waiting = hop.awaitsExtraInfo && (!hop.extraRequestHeaders || !hop.extraResponseHeaders);
+    if (waiting && !force && !req.settled) {
+      this.arm(req, EXTRA_INFO_WAIT_MS);
+      return;
+    }
+    hop.emitted = true;
+    this.emit(hop);
+  }
+
+  arm(req, ms) {
+    clearTimeout(req.timer);
+    req.timer = setTimeout(() => this.settle(req), ms);
+  }
+
+  disarm(req) {
+    clearTimeout(req.timer);
+    req.timer = null;
+  }
+
+  /**
+   * Stop waiting: emit every hop still waiting for its ExtraInfo, and forget
+   * the id once its request is over, or if it never started.
+   */
+  settle(req) {
+    this.disarm(req);
+    for (const hop of req.hops) if (!hop.skipped) this.release(req, hop, { force: true });
+    if (req.ended || !req.hops.length) {
+      req.settled = true;
+      if (this.requests.get(req.key) === req) this.requests.delete(req.key);
+    }
   }
 
   // --- websockets ----------------------------------------------------------
@@ -499,6 +652,13 @@ export class Capture {
     }
   }
 
+  /** The response body as emit() files it: its text, or why there is none. */
+  async readBody(record) {
+    if (this.shouldFetchBody(record)) return (await this.fetchBody(record)) ?? { unavailable: true };
+    if (this.config.bodies === 'none') return undefined;
+    return { skipped: record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary' };
+  }
+
   async fetchPostData(record) {
     if (record.postData != null || !record.hasPostData) return;
     try {
@@ -511,7 +671,8 @@ export class Capture {
     }
   }
 
-  async emit(record, { skipBody = false } = {}) {
+  /** Build the HAR entry for a hop. Its body, if wanted, has been read. */
+  emit(record) {
     const response = record.response || {};
     const requestHeaders = record.extraRequestHeaders?.length
       ? record.extraRequestHeaders
@@ -519,8 +680,6 @@ export class Capture {
     const responseHeaders = record.extraResponseHeaders?.length
       ? record.extraResponseHeaders
       : headerArray(response.headers, this.config.redactSecrets);
-
-    await this.fetchPostData(record);
 
     let content = {
       size: record.decodedLength || 0,
@@ -530,17 +689,15 @@ export class Capture {
       content.compression = record.decodedLength - record.encodedLength;
     }
 
-    if (!skipBody && this.shouldFetchBody(record)) {
-      const body = await this.fetchBody(record);
-      if (body) {
-        content.text = body.text;
-        if (body.base64) content.encoding = 'base64';
-        if (!content.size) content.size = body.text ? body.text.length : 0;
-      } else {
-        content._bodyUnavailable = true;
-      }
-    } else if (!skipBody && this.config.bodies !== 'none') {
-      content._bodySkipped = record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary';
+    const body = record.body;
+    if (body && 'text' in body) {
+      content.text = body.text;
+      if (body.base64) content.encoding = 'base64';
+      if (!content.size) content.size = body.text ? body.text.length : 0;
+    } else if (body?.unavailable) {
+      content._bodyUnavailable = true;
+    } else if (body?.skipped) {
+      content._bodySkipped = body.skipped;
     }
 
     const totalMs = record.endTs != null ? Math.max(0, (record.endTs - record.startTs) * 1000) : 0;
@@ -594,18 +751,28 @@ export class Capture {
   }
 
   /**
-   * Emit everything still in flight, called when the capture stops.
+   * Emit everything still held, called when the capture stops: requests
+   * waiting for their ExtraInfo, with their bodies, and requests still in
+   * flight, without.
    *
    * @param {object} [opts]
    * @param {number} [opts.endedAt] when the recording stopped, in ms since the epoch
    */
   async drain({ endedAt = Date.now() } = {}) {
-    const open = [...this.records.values()].filter((r) => !r.stub);
-    this.records.clear();
-    for (const record of open) {
-      record.endTs = record.endTs ?? record.startTs;
-      record.error = record.error ?? 'still in flight when the recording stopped';
-      await this.emit(record, { skipBody: true }).catch(() => {});
+    const requests = [...this.requests.values()];
+    this.requests.clear();
+    for (const req of requests) {
+      this.disarm(req);
+      req.settled = true;
+      for (const hop of req.hops) {
+        if (hop.skipped || hop.emitted) continue;
+        if (!hop.ready) {
+          hop.endTs = hop.endTs ?? hop.startTs;
+          hop.error = hop.error ?? 'still in flight when the recording stopped';
+          hop.ready = true;
+        }
+        this.release(req, hop, { force: true });
+      }
     }
     for (const socket of this.sockets.values()) this.emitWebSocket(socket, this.openSocketEnd(socket, endedAt));
     this.sockets.clear();

@@ -16,6 +16,11 @@ project uses [Semantic Versioning](https://semver.org/).
   including for a connection that fails before its handshake.
 - A WebSocket still open when recording stops lasts until Stop. It had a
   `time` of 0, with every frame after its end.
+- Requests keep their wire headers, `Cookie` and `Set-Cookie` included, when
+  Chrome reports those headers after the request has finished, as it does for
+  many of the documents and fetches a page makes while loading. Such entries
+  had only the headers Chrome reports before sending. Each hop of a redirect
+  now gets its own wire headers, not the next hop's.
 - Two writes of the same chunk at once, as when an extension resends a chunk
   whose acknowledgement was lost, no longer fail with `502` (application) or
   `500` (reference server), or leave a chunk that does not parse.

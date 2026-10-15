@@ -50,7 +50,25 @@ function makeCapture(overrides = {}, bodies = {}) {
 
 const TAB = { tabId: 7 };
 
-async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/orders?open=1' } = {}) {
+const requestExtraInfo = (capture, id) =>
+  capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+    requestId: id,
+    headers: { 'content-type': 'application/json', cookie: 'session=abc123; csrf=zz' },
+  });
+const responseExtraInfo = (capture, id) =>
+  capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: id,
+    statusCode: 200,
+    headers: { 'content-type': 'application/json', 'set-cookie': 'session=next; Path=/; HttpOnly' },
+  });
+
+/**
+ * A POST, as Chrome reports it. `extraInfo` is when the two ExtraInfo events
+ * arrive: 'inline' (each after its partner), 'early' (the request's before
+ * requestWillBeSent) or 'none' (not before loadingFinished).
+ */
+async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/orders?open=1', extraInfo = 'inline' } = {}) {
+  if (extraInfo === 'early') await requestExtraInfo(capture, id);
   await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
     requestId: id,
     frameId: 'F1',
@@ -66,13 +84,11 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
       hasPostData: true,
     },
   });
-  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
-    requestId: id,
-    headers: { 'content-type': 'application/json', cookie: 'session=abc123; csrf=zz' },
-  });
+  if (extraInfo === 'inline') await requestExtraInfo(capture, id);
   await capture.handleEvent(TAB, 'Network.responseReceived', {
     requestId: id,
     type: 'XHR',
+    hasExtraInfo: true,
     response: {
       status: 200,
       statusText: 'OK',
@@ -95,11 +111,7 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
       },
     },
   });
-  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
-    requestId: id,
-    statusCode: 200,
-    headers: { 'content-type': 'application/json', 'set-cookie': 'session=next; Path=/; HttpOnly' },
-  });
+  if (extraInfo !== 'none') await responseExtraInfo(capture, id);
   await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id, dataLength: 34, encodedDataLength: 30 });
   await capture.handleEvent(TAB, 'Network.loadingFinished', {
     requestId: id,
@@ -107,6 +119,9 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
     encodedDataLength: 30,
   });
 }
+
+/** Longer than a finished request waits for its ExtraInfo events. */
+const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600));
 
 // --- a plain XHR ------------------------------------------------------------
 {
@@ -476,15 +491,122 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
 // --- events arriving out of order -------------------------------------------
 {
   const { capture, entries } = makeCapture({}, { 'b00.1': 'ok' });
-  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
-    requestId: 'b00.1',
-    headers: { cookie: 'early=1' },
-  });
-  await xhr(capture, { id: 'b00.1' });
+  await xhr(capture, { id: 'b00.1', extraInfo: 'early' });
   check('ExtraInfo arriving first is not lost', () => {
     assert.equal(entries.length, 1);
     const cookie = entries[0].request.headers.find((h) => h.name === 'cookie');
     assert.equal(cookie.value, 'session=abc123; csrf=zz');
+  });
+}
+
+{
+  // Chrome sends the ExtraInfo events from the network service, and in real
+  // Chrome they often arrive a millisecond or two after loadingFinished.
+  const { capture, entries } = makeCapture({}, { 'b01.1': '{"late":1}' });
+  await xhr(capture, { id: 'b01.1', extraInfo: 'none' });
+  const heldAtFinish = entries.length;
+  await requestExtraInfo(capture, 'b01.1');
+  const heldWithOne = entries.length;
+  await responseExtraInfo(capture, 'b01.1');
+  check('a finished request waits for ExtraInfo arriving after loadingFinished', () => {
+    assert.equal(heldAtFinish, 0);
+    assert.equal(heldWithOne, 0);
+    assert.equal(entries.length, 1);
+  });
+  check('and gets the wire headers from it, cookies included', () => {
+    assert.equal(entries[0].request.headers.find((h) => h.name === 'cookie')?.value, 'session=abc123; csrf=zz');
+    assert.equal(entries[0].response.headers.find((h) => h.name === 'set-cookie')?.value, 'session=next; Path=/; HttpOnly');
+    assert.equal(entries[0].response.cookies[0]?.name, 'session');
+  });
+  check('with the body read when it finished', () => assert.equal(entries[0].response.content.text, '{"late":1}'));
+  await pastExtraInfoWait();
+  check('and nothing of it is kept once it is emitted', () => assert.equal(capture.requests.size, 0));
+}
+
+{
+  const { capture, entries } = makeCapture({}, { 'b02.1': 'ok' });
+  await xhr(capture, { id: 'b02.1', extraInfo: 'none' });
+  await pastExtraInfoWait();
+  check('a request whose ExtraInfo never comes is emitted after a short wait', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].request.headers.find((h) => h.name === 'Cookie')?.value, 'session=abc123');
+    assert.equal(entries[0].response.content.text, 'ok');
+    assert.equal(capture.requests.size, 0);
+  });
+  // Late, after it was emitted: dropped, not kept for the rest of the capture.
+  await requestExtraInfo(capture, 'b02.1');
+  await responseExtraInfo(capture, 'b02.1');
+  // Kept in case its request is still to come, until Stop.
+  await capture.drain();
+  check('ExtraInfo arriving after that is not emitted again', () => assert.equal(entries.length, 1));
+}
+
+{
+  const { capture, entries } = makeCapture({}, { 'b03.1': 'kept' });
+  await xhr(capture, { id: 'b03.1', extraInfo: 'none' });
+  await capture.drain();
+  check('Stop emits a request still waiting for its ExtraInfo, with its body', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.content.text, 'kept');
+    assert.equal(entries[0]._error, undefined);
+  });
+}
+
+{
+  // A redirect's hops share a requestId. The 302's response ExtraInfo comes
+  // after Chrome has moved on to the request it redirected to.
+  const { capture, entries } = makeCapture({}, { 'b04.1': 'landed' });
+  const sent = (url, extra) => ({
+    requestId: 'b04.1',
+    wallTime: 1_756_000_700,
+    timestamp: 7500,
+    type: 'Document',
+    request: { url, method: 'GET', headers: {} },
+    ...extra,
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', sent('https://shop.example.test/login'));
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: 'b04.1', headers: { cookie: 'hop=1' } });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', sent('https://shop.example.test/home', {
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, statusText: 'Found', headers: { Location: '/home' }, mimeType: 'text/html' },
+  }));
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: 'b04.1',
+    statusCode: 302,
+    headers: { location: '/home', 'set-cookie': 'session=new; Path=/' },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: 'b04.1', headers: { cookie: 'hop=2; session=new' } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'b04.1',
+    hasExtraInfo: true,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/html', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'b04.1', timestamp: 7500.3 });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: 'b04.1',
+    statusCode: 200,
+    headers: { 'content-type': 'text/html' },
+  });
+  const header = (entry, list, name) => entry?.[list].headers.find((h) => h.name === name)?.value;
+  check('each hop of a redirect gets its own ExtraInfo, whenever it arrives', () => {
+    assert.deepEqual(entries.map((e) => e.response.status), [302, 200]);
+    assert.equal(header(entries[0], 'request', 'cookie'), 'hop=1');
+    assert.equal(header(entries[0], 'response', 'set-cookie'), 'session=new; Path=/');
+    assert.equal(header(entries[1], 'request', 'cookie'), 'hop=2; session=new');
+    assert.equal(header(entries[1], 'response', 'set-cookie'), undefined);
+  });
+}
+
+{
+  // A request the URL filter drops still gets its ExtraInfo events.
+  const { capture, entries } = makeCapture({ matches: () => false });
+  await xhr(capture, { id: 'b05.1', extraInfo: 'none' });
+  await requestExtraInfo(capture, 'b05.1');
+  await responseExtraInfo(capture, 'b05.1');
+  await pastExtraInfoWait();
+  check('a filtered-out request leaves nothing behind, even with late ExtraInfo', () => {
+    assert.equal(entries.length, 0);
+    assert.equal(capture.requests.size, 0);
   });
 }
 
