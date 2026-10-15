@@ -15,6 +15,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - A request made by an out-of-process iframe or a worker names it, as
   `_target: {type, url}`: the frame or the dedicated, shared or service
   worker, with its URL when the request started.
+- Requests a page made while Chrome was prerendering it, before it was shown,
+  are marked `_prerender: true`, and such a page opens no page of the capture
+  while it is prerendering. Chrome 155 does not prerender in a tab that is
+  being recorded, which docs/extension.md now lists under Limitations.
 
 ### Changed
 

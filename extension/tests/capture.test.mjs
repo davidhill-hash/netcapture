@@ -355,6 +355,98 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   check("forgetting a tab drops its targets and no other tab's", () => assert.deepEqual([...capture.targets.keys()], ['8:S-other']));
 }
 
+// --- prerendering pages -----------------------------------------------------
+{
+  // Speculation rules can have Chrome prerender a page, in a target of its
+  // own: a page of subtype 'prerender', auto-attached like a frame. What it
+  // loads is real traffic, but it is not the tab's page until it is shown,
+  // which Chrome reports by dropping the subtype (activation).
+  const ids = ['pre-doc', 'pre-api', 'pre-slow', 'page-api', 'after-api'];
+  const { capture, entries, pages } = makeCapture({}, Object.fromEntries(ids.map((id) => [id, '{}'])));
+  const PRE = { tabId: 7, sessionId: 'S-pre' };
+  const start = (source, id, type = 'Fetch') =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: id === 'pre-doc' ? 'pre-doc' : undefined,
+      wallTime: 1_756_001_100,
+      timestamp: 11_000,
+      type,
+      request: { url: `https://blog.example.test/${id}`, method: 'GET', headers: {} },
+    });
+  const end = async (source, id) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 11_000.1 });
+  };
+
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://blog.example.test/' } });
+  const shown = pages.at(-1).id;
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-pre',
+    targetInfo: { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/pre-doc' },
+    waitingForDebugger: false,
+  });
+  await start(PRE, 'pre-doc', 'Document');
+  await capture.handleEvent(PRE, 'Page.frameNavigated', { frame: { id: 'F-pre', loaderId: 'pre-doc', url: 'https://blog.example.test/pre-doc' } });
+  await end(PRE, 'pre-doc');
+  await start(PRE, 'pre-api');
+  await end(PRE, 'pre-api');
+  await start(TAB, 'page-api');
+  await end(TAB, 'page-api');
+  await start(PRE, 'pre-slow');
+  // Shown: the subtype is gone.
+  await capture.handleEvent(TAB, 'Target.targetInfoChanged', {
+    targetInfo: { targetId: 'T-pre', type: 'page', url: 'https://blog.example.test/pre-doc' },
+  });
+  await end(PRE, 'pre-slow');
+  await start(PRE, 'after-api');
+  await end(PRE, 'after-api');
+  const entry = (id) => entries.find((e) => e.request.url.endsWith(`/${id}`));
+
+  check("a prerendering page's requests are marked _prerender", () => {
+    assert.equal(entry('pre-doc')._prerender, true);
+    assert.equal(entry('pre-api')._prerender, true);
+  });
+  check('and so is one it started before it was shown and finished after', () => assert.equal(entry('pre-slow')._prerender, true));
+  check('its requests after it was shown are not', () => assert.equal(entry('after-api')._prerender, undefined));
+  check("nor are the shown page's own requests meanwhile", () => assert.equal(entry('page-api')._prerender, undefined));
+  check('a prerendering page is no frame or worker: no _target', () => assert.equal(entry('pre-api')._target, undefined));
+  check('it opens no HAR page while prerendering, and is filed under the page shown', () => {
+    assert.deepEqual([...new Set(pages.map((p) => p.id))], [shown]);
+    assert.deepEqual(
+      ['pre-doc', 'pre-api', 'page-api'].map((id) => entry(id).pageref),
+      [shown, shown, shown],
+    );
+  });
+}
+
+{
+  // A WebSocket opened by a worker, and one opened by a prerendering page.
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-w',
+    targetInfo: { targetId: 'T-w', type: 'worker', url: 'https://app.example.test/live.js' },
+  });
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-p',
+    targetInfo: { targetId: 'T-p', type: 'page', subtype: 'prerender', url: 'https://app.example.test/next' },
+  });
+  for (const [sessionId, id] of [['S-w', 'ws-w'], ['S-p', 'ws-p']]) {
+    const source = { tabId: 7, sessionId };
+    await capture.handleEvent(source, 'Network.webSocketCreated', { requestId: id, url: `wss://app.example.test/${id}` });
+    await capture.handleEvent(source, 'Network.webSocketClosed', { requestId: id, timestamp: 12_000 });
+  }
+  const socket = (id) => entries.find((e) => e.request.url.endsWith(`/${id}`));
+  check("a worker's WebSocket names the worker", () =>
+    assert.deepEqual(socket('ws-w')._target, { type: 'worker', url: 'https://app.example.test/live.js' }));
+  check("a prerendering page's WebSocket is marked _prerender", () => {
+    assert.equal(socket('ws-p')._prerender, true);
+    assert.equal(socket('ws-w')._prerender, undefined);
+  });
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();

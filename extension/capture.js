@@ -370,6 +370,13 @@ export class Capture {
   // --- pages ---------------------------------------------------------------
 
   onFrameNavigated(source, params) {
+    // A page Chrome is prerendering is not the tab's page until it is shown,
+    // and its frames start no HAR page: what it loads meanwhile is filed
+    // under the page shown, marked _prerender. Starting a page for it when
+    // it is shown is left to the page recorder (design step 8): no Chrome
+    // this was tested with prerenders in a recorded tab (docs/extension.md,
+    // Limitations), so the signal for it is unverified.
+    if (this.sessionTarget(source)?.subtype === 'prerender') return;
     const frame = params.frame || {};
     if (frame.parentId) return; // only a top-level frame starts a HAR page
     if (this.onServer(frame.url)) {
@@ -504,6 +511,8 @@ export class Capture {
         // flight.
         madeBy: made,
         madeByUrl: made?.url,
+        // Made by a page Chrome is prerendering, before it was shown.
+        prerender: made?.subtype === 'prerender',
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
@@ -687,6 +696,7 @@ export class Capture {
         requestId: params.requestId,
         madeBy: made,
         madeByUrl: made?.url,
+        prerender: made?.subtype === 'prerender',
         url: params.url,
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -782,6 +792,7 @@ export class Capture {
       _requestId: socket.requestId,
       _tabId: socket.tabId,
       _target: targetField(socket.madeBy, socket.madeByUrl),
+      _prerender: socket.prerender || undefined,
       _webSocketMessages: socket.messages,
     });
   }
@@ -903,6 +914,7 @@ export class Capture {
       _tabId: record.tabId,
       _frameId: record.frameId,
       _target: targetField(record.madeBy, record.madeByUrl),
+      _prerender: record.prerender || undefined,
       _priority: response.priority,
       _initiator: record.initiator,
       _fromCache: record.fromCache || response.fromDiskCache || response.fromServiceWorker || undefined,
