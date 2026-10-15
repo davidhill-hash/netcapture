@@ -61,6 +61,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - Stop detaches every tab the extension holds a debugger session on. A tab a
   restarted service worker had not taken over yet, or whose attach Chrome
   carried out only after Stop had detached, stayed attached after Stop.
+- A tab Stop detached while it was still being set up is no longer reported
+  as "could not be attached" with the reason "Detached while handling
+  command.", a notice that stayed until the next Start.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - The extension tests fail when an asynchronous check fails, and `npm test`

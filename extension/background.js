@@ -218,7 +218,10 @@ async function attachTab(tabId, url) {
     if (await stopped()) return;
     ctx.attached.add(tabId);
   } catch (err) {
-    if (live !== ctx) return;
+    // Stop's detach fails a command still waiting for an answer ("Detached
+    // while handling command."). That is Stop at work, not a tab Chrome
+    // refused, so it is not reported.
+    if (await stopped()) return;
     // After a refusal the domains fail as "not attached", and the refusal is
     // the reason worth showing. Reported once per tab rather than retried in
     // a loop.

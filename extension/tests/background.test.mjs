@@ -32,6 +32,7 @@ const held = new Set(); // tabs this extension holds a debugger session on
 const forbidden = new Set(); // tabs Chrome will not let the extension debug
 const failEnable = new Set(); // held tabs whose next Network.enable fails
 const slowAttach = new Set(); // tabs whose attach Chrome carries out only when it answers
+const slowEnable = new Set(); // tabs whose Network.enable is not answered until they are detached
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
@@ -106,6 +107,8 @@ globalThis.chrome = {
       if (method === 'Network.enable' && failEnable.delete(tabId)) {
         return reply(done, undefined, 'Inspected target navigated or closed');
       }
+      // As for a tab busy loading a page.
+      if (method === 'Network.enable' && slowEnable.delete(tabId)) return void waiting.add({ tabId, done });
       if (method !== 'Network.getResponseBody') return reply(done, {});
       // The page takes a moment to send a body, and a page busy in a script
       // may not send it at all.
@@ -513,6 +516,25 @@ const entry = (path) => ({
   check('a tab whose attach goes through after Stop detached everything is detached too', () =>
     assert.equal(held.has(23), false));
   check('and not reported as refused', () => assert.deepEqual(stopped.attachErrors, []));
+}
+
+{
+  await send({ type: 'start', label: 'enabling', project: 'acme-shop' });
+  // A tab opened just before Stop, still enabling the Network domain when
+  // Stop detaches it.
+  tabs.push({ id: 25, url: 'https://example.com/enabling' });
+  slowEnable.add(25);
+  listeners.tabCreated({ id: 25, pendingUrl: 'https://example.com/enabling' });
+  await until(() => [...waiting].some((call) => call.tabId === 25), 'Network.enable on the new tab');
+  const stopped = await send({ type: 'stop' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  tabs.pop();
+
+  check("a command Stop's own detach cut short is not reported as an attach failure", () => {
+    assert.deepEqual(stopped.attachErrors, []);
+    assert.deepEqual(storage.recorderState.attachErrors, []);
+  });
+  check('and the tab is left detached', () => assert.equal(held.has(25), false));
 }
 
 // --- one tab attached by two tab events at once -----------------------------
