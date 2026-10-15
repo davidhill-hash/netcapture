@@ -447,6 +447,130 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   });
 }
 
+// --- operation names --------------------------------------------------------
+{
+  // GraphQL and JSON-RPC send every operation to one URL, so the operation
+  // is read from the body, or for GraphQL over GET, from the query string.
+  const cases = [];
+  const op = (name, { url = 'https://api.example.test/graphql', method = 'POST', body = null, type = 'application/json' } = {}) =>
+    cases.push({ name, url, method, body: body == null ? null : typeof body === 'string' ? body : JSON.stringify(body), type });
+  const q = (doc, extra = {}) => ({ query: doc, ...extra });
+  const hash = '3f9a1c2e5b7d9f00112233445566778899aabbccddeeff00112233445566778a';
+  const persisted = { persistedQuery: { version: 1, sha256Hash: hash } };
+
+  op('operationName', { body: q('query SearchPosts($q: String) { posts(q: $q) { id } }', { operationName: 'SearchPosts', variables: { q: 'x' } }) });
+  op('inline name', { body: q('mutation CreatePost { createPost { id } }') });
+  op('fragment before the operation', { body: q('fragment F on Post { id } query FeedPage { feed { ...F } }') });
+  op('a field called query', { body: q('{ search { query name } }') });
+  op('comments and strings', { body: q('# query Fake\nquery Real { a(s: "query Nope", t: """query Nope2""") }') });
+  op('anonymous', { body: q('{ me { id } }') });
+  op('a byte order mark', { body: q('\uFEFF# first\nquery Bom { a }') });
+  op('subscription', { body: q('subscription OnPost { postAdded { id } }') });
+  op('batch of five', { body: ['A', 'B', 'C', 'D', 'E'].map((n) => q(`query ${n} { a }`, { operationName: n })) });
+  op('batch of two, one anonymous', { body: [q('query A { a }'), q('{ b }')] });
+  op('persisted query over GET', {
+    method: 'GET',
+    url: `https://api.example.test/graphql?extensions=${encodeURIComponent(JSON.stringify(persisted))}&variables=%7B%7D`,
+  });
+  op('persisted query with a name', { body: { operationName: 'Feed', variables: {}, extensions: persisted } });
+  op('persisted query over POST', { body: { extensions: persisted } });
+  op('GraphQL over GET', { method: 'GET', url: `https://api.example.test/graphql?query=${encodeURIComponent('query Me { me { id } }')}` });
+  op('GET with operationName', {
+    method: 'GET',
+    url: `https://api.example.test/graphql?operationName=Viewer&query=${encodeURIComponent('query Viewer { viewer { id } }')}`,
+  });
+  op('application/graphql', { body: 'query Raw { a }', type: 'application/graphql; charset=utf-8' });
+  op('text/plain JSON', { body: q('query Plain { a }'), type: 'text/plain;charset=UTF-8' });
+  op('JSON-RPC', { url: 'https://api.example.test/rpc', body: { jsonrpc: '2.0', method: 'cart.update', params: { qty: 2 }, id: 1 } });
+  op('JSON-RPC notification', { url: 'https://api.example.test/rpc', body: { jsonrpc: '2.0', method: 'log.write' } });
+  op('JSON-RPC batch', {
+    url: 'https://api.example.test/rpc',
+    body: ['cart.get', 'user.get', 'prices.list', 'stock.get'].map((method, id) => ({ jsonrpc: '2.0', method, id })),
+  });
+  op('long name', { body: q('query X { a }', { operationName: 'N'.repeat(300) }) });
+  // Not operations.
+  op('a search box', { url: 'https://api.example.test/search', body: { query: 'red shoes' } });
+  op('a search over GET', { method: 'GET', url: 'https://api.example.test/search?query=red+shoes&operationName=' });
+  op('a search for a keyword', { url: 'https://api.example.test/search', body: { query: 'query builder' } });
+  op('a keyword search over GET', { method: 'GET', url: 'https://api.example.test/search?query=mutation+testing' });
+  op('a JSON query parameter', { method: 'GET', url: `https://api.example.test/search?query=${encodeURIComponent('{"match":{"title":"x"}}')}` });
+  op('JSON in a query field', { url: 'https://api.example.test/search', body: { query: '{ "match": {} }' } });
+  op('a form', { url: 'https://api.example.test/search', body: 'query=query+Me+%7B+a+%7D', type: 'application/x-www-form-urlencoded' });
+  op('JSON-RPC 1.0', { url: 'https://api.example.test/rpc', body: { jsonrpc: '1.0', method: 'cart.update' } });
+  op('a method field alone', { url: 'https://api.example.test/rpc', body: { method: 'cart.update' } });
+  op('a JSON-RPC response', { url: 'https://api.example.test/rpc', body: { jsonrpc: '2.0', result: 1, id: 1 } });
+  op('a mixed batch', { body: [q('query A { a }'), { jsonrpc: '2.0', method: 'x' }] });
+  op('an empty batch', { body: [] });
+  op('malformed JSON', { body: '{"query":"query Broken { a }"' });
+  op('a plain GET', { method: 'GET', url: 'https://api.example.test/posts?page=2' });
+
+  const bodies = {};
+  const { capture, entries } = makeCapture({}, bodies);
+  for (const [i, c] of cases.entries()) {
+    const id = `op.${i}`;
+    bodies[id] = '{}';
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_200,
+      timestamp: 12_000,
+      type: 'Fetch',
+      request: {
+        url: c.url,
+        method: c.method,
+        headers: c.body == null ? {} : { 'Content-Type': c.type },
+        ...(c.body == null ? {} : { postData: c.body, hasPostData: true }),
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 12_000.1 });
+  }
+  const got = Object.fromEntries(cases.map((c, i) => [c.name, entries.find((e) => e._requestId === `op.${i}`)?._operation]));
+
+  check('GraphQL: operationName names the operation', () => assert.equal(got.operationName, 'graphql:SearchPosts'));
+  check('GraphQL: otherwise the name in the query', () => {
+    assert.equal(got['inline name'], 'graphql:CreatePost');
+    assert.equal(got.subscription, 'graphql:OnPost');
+    assert.equal(got['fragment before the operation'], 'graphql:FeedPage');
+  });
+  check("GraphQL: a name is read only where an operation's is, not from fields, comments or strings", () => {
+    assert.equal(got['a field called query'], 'graphql:anonymous');
+    assert.equal(got['comments and strings'], 'graphql:Real');
+    assert.equal(got['a byte order mark'], 'graphql:Bom');
+  });
+  check('GraphQL: an operation with no name is anonymous', () => assert.equal(got.anonymous, 'graphql:anonymous'));
+  check('GraphQL: a batch names its first three operations and counts the rest', () => {
+    assert.equal(got['batch of five'], 'graphql:A,B,C(+2)');
+    assert.equal(got['batch of two, one anonymous'], 'graphql:A,anonymous');
+  });
+  check('GraphQL: a persisted query with no name is its hash prefix', () => {
+    assert.equal(got['persisted query over GET'], 'graphql:#3f9a1c2e');
+    assert.equal(got['persisted query over POST'], 'graphql:#3f9a1c2e');
+    assert.equal(got['persisted query with a name'], 'graphql:Feed');
+  });
+  check('GraphQL over GET is read from the query string', () => {
+    assert.equal(got['GraphQL over GET'], 'graphql:Me');
+    assert.equal(got['GET with operationName'], 'graphql:Viewer');
+  });
+  check('GraphQL: an application/graphql body is the query itself', () => assert.equal(got['application/graphql'], 'graphql:Raw'));
+  check('a JSON body is read whatever its declared type', () => assert.equal(got['text/plain JSON'], 'graphql:Plain'));
+  check('JSON-RPC: the method names the operation, and a batch joins them', () => {
+    assert.equal(got['JSON-RPC'], 'jsonrpc:cart.update');
+    assert.equal(got['JSON-RPC notification'], 'jsonrpc:log.write');
+    assert.equal(got['JSON-RPC batch'], 'jsonrpc:cart.get,user.get,prices.list(+1)');
+  });
+  check('a name is clipped to 100 characters', () => assert.equal(got['long name'], `graphql:${'N'.repeat(100)}`));
+  check('requests that are neither get no _operation', () => {
+    const none = ['a search box', 'a search over GET', 'a search for a keyword', 'a keyword search over GET', 'a JSON query parameter', 'JSON in a query field', 'a form', 'JSON-RPC 1.0', 'a method field alone', 'a JSON-RPC response', 'a mixed batch', 'an empty batch', 'malformed JSON', 'a plain GET'];
+    assert.deepEqual(
+      none.filter((name) => got[name] !== undefined).map((name) => `${name}: ${got[name]}`),
+      [],
+    );
+  });
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();

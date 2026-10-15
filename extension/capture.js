@@ -155,6 +155,179 @@ function postDataObject(rec) {
   return post;
 }
 
+// --- operation names ---------------------------------------------------------
+//
+// GraphQL and JSON-RPC send every operation to one URL, so an entry's URL and
+// method say little about what it did. _operation names it, as
+// graphql:<name> or jsonrpc:<method>, from the request body, or for GraphQL
+// over GET from the query string. Read-time tools can then tell operations on
+// one endpoint apart without parsing every body again.
+
+/** A body longer than this is not parsed for an operation name. */
+const OPERATION_PARSE_CHARS = 1_000_000;
+/** Each name is clipped to this many characters. */
+const OPERATION_NAME_CHARS = 100;
+/** A batch lists this many names, then counts the rest: graphql:A,B,C(+2). */
+const OPERATION_BATCH_NAMES = 3;
+
+const isPlainObject = (value) => value != null && typeof value === 'object' && !Array.isArray(value);
+const clipName = (name) => name.slice(0, OPERATION_NAME_CHARS);
+
+function joinNames(names) {
+  const shown = names.slice(0, OPERATION_BATCH_NAMES).join(',');
+  const more = names.length - OPERATION_BATCH_NAMES;
+  return more > 0 ? `${shown}(+${more})` : shown;
+}
+
+/**
+ * Whether `text` reads as a GraphQL document: after any whitespace, commas
+ * and comments, a selection set, or an operation or a fragment that goes on
+ * to one. Every document has a selection set, and one never opens as a JSON
+ * object does, so a field called query that holds a search term ("query
+ * builder") or a JSON query (a search API's) does not.
+ */
+const GRAPHQL_DOCUMENT = /^[\s,]*(?:#[^\n]*\n[\s,]*)*(?:(?:query|mutation|subscription|fragment)\b[^{]*)?\{(?![\s,]*["}])/;
+const GRAPHQL_WORD = /[_A-Za-z][_0-9A-Za-z]*/y;
+
+/**
+ * The name of the first operation a GraphQL document defines, or null when it
+ * is anonymous or there is none. Only the top level is read: comments and
+ * strings are skipped, and nothing inside braces, parentheses or brackets is
+ * looked at, so a field, an argument or a string that says "query Name" is
+ * not taken for an operation.
+ */
+function graphqlDocumentName(doc) {
+  const end = Math.min(doc.length, OPERATION_PARSE_CHARS);
+  let depth = 0;
+  let operation = false; // an operation keyword was just read: its name, if any, comes next
+  let skipWord = false; // a fragment's name, or a variable's or a directive's, comes next
+  for (let i = 0; i < end; ) {
+    const c = doc[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ',' || c === '\uFEFF') {
+      i += 1;
+    } else if (c === '#') {
+      const eol = doc.indexOf('\n', i);
+      i = eol === -1 ? end : eol + 1;
+    } else if (c === '"') {
+      if (operation && depth === 0) return null;
+      if (doc.startsWith('"""', i)) {
+        let close = doc.indexOf('"""', i + 3);
+        while (close !== -1 && doc[close - 1] === '\\') close = doc.indexOf('"""', close + 3);
+        i = close === -1 ? end : close + 3;
+      } else {
+        let j = i + 1;
+        while (j < end && doc[j] !== '"' && doc[j] !== '\n') j += doc[j] === '\\' ? 2 : 1;
+        i = j + 1;
+      }
+    } else if (c === '{' || c === '(' || c === '[') {
+      // `query {` or `query ($id: ID)`: an operation without a name.
+      if (operation && depth === 0) return null;
+      depth += 1;
+      i += 1;
+    } else if (c === '}' || c === ')' || c === ']') {
+      depth = Math.max(0, depth - 1);
+      i += 1;
+    } else if (c === '$' || c === '@') {
+      if (operation && depth === 0) return null;
+      skipWord = true;
+      i += 1;
+    } else {
+      GRAPHQL_WORD.lastIndex = i;
+      const word = GRAPHQL_WORD.exec(doc)?.[0];
+      if (!word) {
+        i += 1;
+        continue;
+      }
+      i += word.length;
+      if (depth > 0) continue;
+      if (skipWord) {
+        skipWord = false;
+      } else if (operation) {
+        return word;
+      } else if (word === 'query' || word === 'mutation' || word === 'subscription') {
+        operation = true;
+      } else if (word === 'fragment') {
+        skipWord = true;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a parsed JSON value is a GraphQL request: a query that reads as
+ * GraphQL, a persisted-query hash, or an operationName with the variables
+ * or extensions that go with it.
+ */
+function isGraphqlRequest(request) {
+  if (!isPlainObject(request)) return false;
+  if (typeof request.query === 'string') return GRAPHQL_DOCUMENT.test(request.query);
+  if (isPlainObject(request.extensions?.persistedQuery)) return true;
+  return typeof request.operationName === 'string' && request.operationName !== '' && ('variables' in request || 'extensions' in request);
+}
+
+/** The name of a GraphQL request: its operationName, the name in its query, its persisted-query hash prefix, or anonymous. */
+function graphqlName(request) {
+  if (typeof request.operationName === 'string' && request.operationName) return clipName(request.operationName);
+  const inQuery = typeof request.query === 'string' ? graphqlDocumentName(request.query) : null;
+  if (inQuery) return clipName(inQuery);
+  const hash = request.extensions?.persistedQuery?.sha256Hash;
+  if (typeof hash === 'string' && hash) return `#${clipName(hash.slice(0, 8))}`;
+  return 'anonymous';
+}
+
+const isJsonRpcRequest = (request) => isPlainObject(request) && request.jsonrpc === '2.0' && typeof request.method === 'string';
+
+/** The operation a request body performs, or undefined. */
+function operationInBody(text, contentType) {
+  if (text.length > OPERATION_PARSE_CHARS) return undefined;
+  if (/^\s*application\/graphql\s*(?:;|$)/i.test(contentType)) {
+    return GRAPHQL_DOCUMENT.test(text) ? `graphql:${clipName(graphqlDocumentName(text) ?? 'anonymous')}` : undefined;
+  }
+  // Read whatever type the body is declared as: GraphQL clients often send
+  // their JSON as text/plain. Cheap tests first, since most bodies are neither.
+  if (!/^\s*[[{]/.test(text) || !/"(?:query|operationName|extensions|jsonrpc)"/.test(text)) return undefined;
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const requests = Array.isArray(body) ? body : [body];
+  if (!requests.length) return undefined;
+  if (requests.every(isGraphqlRequest)) return `graphql:${joinNames(requests.map(graphqlName))}`;
+  if (requests.every(isJsonRpcRequest)) return `jsonrpc:${joinNames(requests.map((r) => clipName(r.method)))}`;
+  return undefined;
+}
+
+/** The GraphQL operation a URL's query string carries, as GraphQL over GET sends it, or undefined. */
+function operationInQuery(url) {
+  if (!/[?&](?:query|operationName|extensions)=/.test(url)) return undefined;
+  let params;
+  try {
+    params = new URL(url).searchParams;
+  } catch {
+    return undefined;
+  }
+  const request = {};
+  if (params.has('query')) request.query = params.get('query');
+  if (params.has('operationName')) request.operationName = params.get('operationName');
+  if (params.has('variables')) request.variables = params.get('variables');
+  if (params.has('extensions')) {
+    try {
+      request.extensions = JSON.parse(params.get('extensions'));
+    } catch {
+      request.extensions = params.get('extensions');
+    }
+  }
+  return isGraphqlRequest(request) ? `graphql:${graphqlName(request)}` : undefined;
+}
+
+/** An entry's _operation, from its request body (HAR postData) or its URL. */
+function operationOf(url, post) {
+  return (post?.text ? operationInBody(post.text, post.mimeType || '') : undefined) ?? operationInQuery(url);
+}
+
 /**
  * An entry's _target: { type, url } of the out-of-process frame or the worker
  * (dedicated, shared, service) whose session reported the request, or
@@ -873,6 +1046,7 @@ export class Capture {
 
     const totalMs = record.endTs != null ? Math.max(0, (record.endTs - record.startTs) * 1000) : 0;
     const { timings, time } = harTimings(record.timing, totalMs);
+    const postData = postDataObject({ ...record, requestHeaders });
 
     const entry = {
       pageref: record.pageref || undefined,
@@ -887,7 +1061,7 @@ export class Capture {
         cookies: parseRequestCookies(requestHeaders),
         headersSize: headersSize(requestHeaders),
         bodySize: record.postData ? record.postData.length : 0,
-        postData: postDataObject({ ...record, requestHeaders }),
+        postData,
       },
       response: {
         status: response.status ?? record.extraStatus ?? 0,
@@ -915,6 +1089,7 @@ export class Capture {
       _frameId: record.frameId,
       _target: targetField(record.madeBy, record.madeByUrl),
       _prerender: record.prerender || undefined,
+      _operation: operationOf(record.url, postData),
       _priority: response.priority,
       _initiator: record.initiator,
       _fromCache: record.fromCache || response.fromDiskCache || response.fromServiceWorker || undefined,

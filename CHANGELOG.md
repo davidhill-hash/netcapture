@@ -19,6 +19,10 @@ project uses [Semantic Versioning](https://semver.org/).
   are marked `_prerender: true`, and such a page opens no page of the capture
   while it is prerendering. Chrome 155 does not prerender in a tab that is
   being recorded, which docs/extension.md now lists under Limitations.
+- GraphQL and JSON-RPC requests name the operation they perform, as
+  `_operation`: `graphql:SearchPosts`, `graphql:A,B,C(+2)` for a batch,
+  `graphql:#3f9a1c2e` for a persisted query without a name, or
+  `jsonrpc:cart.update`. Every operation of such an API goes to one URL.
 
 ### Changed
 
