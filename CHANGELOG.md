@@ -140,9 +140,11 @@ project uses [Semantic Versioning](https://semver.org/).
   lacked the chunk's entries, and the index had a lower count, with every
   later row's `n` naming another entry. A chunk deleted while it is read, as
   when its capture is deleted, is still left out.
-- The application's HAR download reads a capture's chunks only as fast as
-  the client takes them. It read every chunk at once and held what the
-  client had not taken yet, all of the capture for a slow one.
+- The HAR download reads a capture's chunks only as fast as the client takes
+  them, on both servers. The application read every chunk at once, and the
+  reference server wrote each one without waiting for the client to take
+  the last, so both held what a slow client had not taken yet, all of the
+  capture for a slow one.
 
 ## [1.0.1] - UNRELEASED-DATE
 
