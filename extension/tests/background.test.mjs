@@ -33,6 +33,7 @@ const forbidden = new Set(); // tabs Chrome will not let the extension debug
 const failEnable = new Set(); // held tabs whose next Network.enable fails
 const slowAttach = new Set(); // tabs whose attach Chrome carries out only when it answers
 const slowEnable = new Set(); // tabs whose Network.enable is not answered until they are detached
+const failDetach = new Map(); // tabId -> Chrome's reason for refusing to detach it
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
@@ -93,6 +94,7 @@ globalThis.chrome = {
       }, 0);
     },
     detach: ({ tabId }, done) => {
+      if (held.has(tabId) && failDetach.has(tabId)) return reply(done, undefined, failDetach.get(tabId));
       if (!held.delete(tabId)) return reply(done, undefined, notAttached(tabId));
       for (const call of waiting) {
         if (call.tabId !== tabId) continue;
@@ -714,6 +716,44 @@ const legacyLeftovers = async (label) => {
   check('a chrome:// tab is still not tried', () => {
     assert.ok(!attached.slice(calls).includes(31));
     assert.deepEqual(stopped.attachErrors, []);
+  });
+}
+
+// --- a tab Chrome detaches mid-capture --------------------------------------
+{
+  await send({ type: 'start', label: 'other-extension-frame', project: 'acme-shop' });
+  // The page gains another extension's frame. Chrome detaches the recorder,
+  // and once that frame has loaded, refuses to attach again.
+  const calls = attached.length;
+  held.delete(9);
+  forbidden.add(9);
+  await listeners.debuggerDetach({ tabId: 9 }, 'target_closed');
+  listeners.tabUpdated(9, { status: 'loading' }, structuredClone(tabs[1]));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const atOnce = attached.slice(calls).filter((id) => id === 9).length;
+  await until(() => attached.slice(calls).includes(9), 'the attach again', 2000);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  forbidden.delete(9);
+  const stopped = await send({ type: 'stop' });
+
+  check('a tab Chrome detached is not attached again while what caused it is still loading', () =>
+    assert.equal(atOnce, 0));
+  check('but a moment later, and Chrome\'s refusal then is reported', () =>
+    assert.deepEqual(stopped.attachErrors.map((e) => [e.tabId, e.message]), [[9, 'Cannot attach to this target.']]));
+}
+
+{
+  await send({ type: 'start', label: 'stuck-session', project: 'acme-shop' });
+  // A session Chrome will not let go of, as one on a page that has gained
+  // another extension's frame.
+  failDetach.set(9, 'Cannot access a chrome-extension:// URL of different extension');
+  const stopped = await send({ type: 'stop' });
+  failDetach.delete(9);
+  held.delete(9);
+
+  check('Stop says when a tab could not be detached, with Chrome\'s reason', () => {
+    assert.match(stopped.lastError || '', /1 tab could not be detached/);
+    assert.match(stopped.lastError, /https:\/\/example\.com\/other: Cannot access a chrome-extension:\/\/ URL of different extension/);
   });
 }
 

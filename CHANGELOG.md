@@ -81,6 +81,12 @@ project uses [Semantic Versioning](https://semver.org/).
   automation tools do, is attached before it navigates, so its first load is
   recorded. The docs now say that the first requests of other tabs opened
   while recording, such as one opened from a link, can be missed.
+- A recorded page that gains another extension's frame, as password managers
+  add, is no longer attached again at once after Chrome detaches it. That
+  could keep the frame from loading, or leave a session Chrome answered no
+  command on, losing response bodies without notice and staying attached
+  after Stop. The tab is now listed with Chrome's reason, and Stop reports a
+  tab it could not detach.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - The extension tests fail when an asynchronous check fails, and `npm test`

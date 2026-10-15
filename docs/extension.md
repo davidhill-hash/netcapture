@@ -168,6 +168,11 @@ Entries follow HAR 1.2 with additional fields, including:
   does not prevent recording it.
 - Cancelling the "started debugging this browser" banner stops recording the
   tabs it detaches until the next capture.
+- A page that gains another extension's frame, as password managers and
+  similar extensions add, stops being recorded: Chrome detaches the recorder
+  and refuses to attach to the page while the frame is there. The popup lists
+  the tab with Chrome's reason, and the tab is recorded again once it
+  navigates to a page without such a frame.
 - The first requests of a tab opened while recording, usually its document,
   can be missed. Chrome gives an extension no way to hold a new tab's first
   navigation until it is attached, and a link that opens a new tab, or a new

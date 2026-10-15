@@ -14,6 +14,8 @@ const ATTACH_VERSION = '1.3';
 const FLUSH_ALARM = 'har-flush';
 /** How long Stop waits for response bodies still being read before it detaches anyway. */
 const STOP_GRACE_MS = 5_000;
+/** How long a tab Chrome detached waits before it is attached again. See onDetach. */
+const REATTACH_DELAY_MS = 500;
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
@@ -203,6 +205,8 @@ async function attachTab(tabId, url) {
   // Not while stopping: stop() has detached, or is about to, and nothing
   // detaches a tab attached after that, so it would stay under the debugger.
   if (!ctx || ctx.stopping || ctx.attached.has(tabId) || ctx.refused.has(tabId)) return;
+  // Chrome detached it a moment ago, and it is attached again when the wait is over.
+  if (ctx.reattach.has(tabId)) return;
   if (url && UNATTACHABLE.test(url)) return;
   // The same holds for an attach still under way when Stop began: Stop's
   // detach may have come before Chrome carried it out. Undone here instead.
@@ -250,13 +254,24 @@ async function attachTab(tabId, url) {
  * worker tracked: sessions belong to the extension, so a worker restarted
  * mid-capture inherits its predecessor's and adopts each only when it reaches
  * that tab. Detaching a tab the extension does not hold just fails.
+ *
+ * Returns the tracked tabs Chrome would not detach, with its reason. Such a
+ * session stays, banner and all, so Stop reports it rather than forgetting it.
  */
 async function detachAll() {
-  if (!live) return;
+  if (!live) return [];
+  const tabs = await chrome.tabs.query({});
   const tabIds = new Set(live.attached);
-  for (const tab of await chrome.tabs.query({})) if (tab.id != null) tabIds.add(tab.id);
-  for (const tabId of tabIds) await detachTab(tabId);
+  for (const tab of tabs) if (tab.id != null) tabIds.add(tab.id);
+  const stuck = [];
+  for (const tabId of tabIds) {
+    const message = await detachTab(tabId);
+    if (message && live.attached.has(tabId) && !/not attached/i.test(message)) {
+      stuck.push({ tabId, url: tabs.find((t) => t.id === tabId)?.url, message });
+    }
+  }
   live.attached.clear();
+  return stuck;
 }
 
 async function attachEverything() {
@@ -286,18 +301,35 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   done.finally(() => live?.inflight.delete(done));
 });
 
-chrome.debugger.onDetach.addListener(async (source, reason) => {
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const ctx = live;
   // stop() detaches, so re-attaching during a stop would loop.
-  if (!live || live.stopping || source.tabId == null) return;
-  live.attached.delete(source.tabId);
+  if (!ctx || ctx.stopping || source.tabId == null) return;
+  const tabId = source.tabId;
+  ctx.attached.delete(tabId);
   if (reason === 'canceled_by_user') {
     // The user cancelled the "started debugging this browser" banner. DevTools
     // does not cause this: it attaches alongside the extension.
-    live.refused.add(source.tabId);
+    ctx.refused.add(tabId);
     return;
   }
-  const tab = await chrome.tabs.get(source.tabId).catch(() => null);
-  if (tab) await attachTab(tab.id, tab.url);
+  // Chrome detaches a tab that gains something this extension may not debug,
+  // such as another extension's frame (password managers inject them) or a
+  // chrome:// page. Attached again at once, while that is still loading, the
+  // attach went through but either kept the frame from loading or left a
+  // session whose every command Chrome refused, so bodies were lost, nothing
+  // was reported and Stop could not detach it. A moment later Chrome refuses
+  // the attach cleanly, which is reported, or the tab is attachable again.
+  // Tab events in between wait for this rather than attaching at once.
+  clearTimeout(ctx.reattach.get(tabId));
+  ctx.reattach.set(
+    tabId,
+    setTimeout(async () => {
+      ctx.reattach.delete(tabId);
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab) await attachTab(tab.id, tab.url);
+    }, REATTACH_DELAY_MS),
+  );
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
@@ -312,6 +344,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (!live) return;
   live.attached.delete(tabId);
   live.refused.delete(tabId);
+  clearTimeout(live.reattach.get(tabId));
+  live.reattach.delete(tabId);
 });
 
 // ---------------------------------------------------------------------------
@@ -392,6 +426,8 @@ async function start({ label, project = null, resume = null }) {
     uploader,
     attached: new Set(),
     refused: new Set(),
+    /** Tabs Chrome detached, by the timer that attaches them again. */
+    reattach: new Map(),
     attachErrors: [],
     activeTabId: startTab?.id ?? activeTab?.id ?? null,
     /** Handlers still resolving, so stop() can wait for them. */
@@ -774,6 +810,8 @@ async function stop() {
   const endedAt = Date.now();
 
   await chrome.alarms.clear(FLUSH_ALARM);
+  for (const timer of ctx.reattach.values()) clearTimeout(timer);
+  ctx.reattach.clear();
   // Detaching fails every command still waiting for an answer ("Detached while
   // handling command."), so handlers still reading a body when Stop was clicked
   // get time to finish while the debugger is attached. The wait is bounded so
@@ -784,7 +822,7 @@ async function stop() {
   let timer;
   await Promise.race([settled, new Promise((resolve) => { timer = setTimeout(resolve, STOP_GRACE_MS); })]);
   clearTimeout(timer);
-  await detachAll();
+  const stuck = await detachAll();
   await settled;
   await ctx.capture.drain({ endedAt });
   await ctx.writes.catch(() => {});
@@ -804,7 +842,13 @@ async function stop() {
   live = null;
   await keepaliveOff();
   const pending = (await store.counts()).entries;
-  return writeState({ recording: false, endedAt: Date.now(), pending }, { now: true });
+  const end = { recording: false, endedAt: Date.now(), pending };
+  if (stuck.length) {
+    const tabs = stuck.map((t) => `${t.url || `tab ${t.tabId}`}: ${t.message}`).join('; ');
+    const said = `${stuck.length} tab${stuck.length > 1 ? 's' : ''} could not be detached, and may still show the debugging banner until closed (${tabs}).`;
+    end.lastError = [said, (await readState()).lastError].filter(Boolean).join(' ');
+  }
+  return writeState(end, { now: true });
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
