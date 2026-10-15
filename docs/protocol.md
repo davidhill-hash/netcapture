@@ -178,6 +178,23 @@ that client. The conformance suite checks it for `start` and `chunk` under the
 heading `unrecognised fields`. Its earlier versions did not, so a server that
 passed them can fail these checks; the requirement itself is not new.
 
+### Compatibility
+
+Clients and servers of every release that implements version 1 work
+together. What each combination does with what was added after release 1.0:
+
+| Client | Server | Behaviour |
+|---|---|---|
+| Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use and `policy` in metadata. The index and search write their totals after their rows, which a JSON parser does not notice. |
+| Later extension or CLI | 1.0, or another server without `features` | No `policy` is sent. Captures are uploaded and read as with 1.0. |
+| Later extension or CLI | A server that lists `policy` | A capture's policy is sent with its `start`, and kept. |
+| Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
+| Conformance suite of 1.0 | Later | Passes. |
+| Later conformance suite | A server that passed the suite of 1.0 | Passes, except for checks the 1.0 suite did not make, each group under its own heading. A failure under `v1 clarifications` is a security bug to fix. A failure under `unrecognised fields` breaks clients that send fields added to version 1 later. Sections for features and views the server does not list are skipped. |
+
+The repository tests these combinations against release 1.0.0
+(`npm run test:compat`, and the compatibility runs of the browser tests).
+
 A **clarification** makes a requirement explicit that this document left
 implicit, after servers were found not to meet it. It does not change the
 version either: it concerns only requests that no conforming client sends. The

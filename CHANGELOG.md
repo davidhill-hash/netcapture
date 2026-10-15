@@ -54,6 +54,11 @@ project uses [Semantic Versioning](https://semver.org/).
   index, under the heading `unrecognised fields`. Version 1 has always
   required servers to ignore such fields, which is how it grows, but earlier
   versions of the suite did not test it.
+- docs/protocol.md has a compatibility table: what extensions, CLIs, servers
+  and conformance suites of 1.0 and of later releases do together.
+  `npm run test:compat` also runs this checkout's conformance suite against
+  release 1.0.0's reference server, where only the `v1 clarifications` fail,
+  and the capture its 1.0.0 CLI reads now carries a policy.
 - `netcapture verify --assume <section>` runs a section for an optional
   feature or view that the server does not list yet (`policy`, `chunks`), and
   a run that passes names the features and views it exercised, as in

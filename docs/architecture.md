@@ -129,7 +129,7 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 | `npm run test:browser` | The extension in headless Chrome (`test/e2e/`), recording a local fixture site (`test/site/`) to the reference server: capture, upload and Stop, WebSockets, worker restarts, uploads that fail or are refused as too large, an upgrade from release 1.0.0, how tabs are attached, the server and its secret kept out of a capture. Also release 1.0.0's extension against this checkout's servers, and this checkout's extension against release 1.0.0's reference server |
-| `npm run test:compat` | Release 1.0.0's conformance suite and CLI against the reference server and the application (`test/compat/`) |
+| `npm run test:compat` | Release 1.0.0's conformance suite and CLI against the reference server and the application, and this checkout's suite against release 1.0.0's reference server (`test/compat/`) |
 
 CI runs all of them, and runs the conformance suite against the reference
 server, the application with filesystem storage, and the Docker image. It also

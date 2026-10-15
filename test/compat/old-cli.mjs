@@ -5,11 +5,13 @@
 //
 // The capture is uploaded the way the extension in this checkout uploads
 // one, by its own upload client (extension/upload.js, which runs under Node):
-// a start, two gzipped chunks and a finish. Release 1.0.0's CLI, exported
-// from its git tag, then lists it, indexes it, reads an entry, searches it,
-// downloads it as a HAR, which must be valid and carry every body inline, and
-// imports that HAR again as a new capture. Needs the application built; no
-// browser.
+// a start, with a policy, which both servers keep, two gzipped chunks and a
+// finish. Release 1.0.0's CLI, exported from its git tag, then lists it,
+// indexes it, reads an entry, searches it, downloads it as a HAR, which must
+// be valid and carry every body inline, and the policy, and imports that HAR
+// again as a new capture. Its index and search are streamed now, with their
+// totals after the rows, which a reader of 1.0.0 must not notice. Needs the
+// application built; no browser.
 
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -18,6 +20,8 @@ import * as h from '../e2e/lib/index.mjs';
 
 const PROJECT = 'acme-shop';
 const IMPORTED = 'blog';
+/** The settings pinned for the capture, as a later extension sends them. */
+const POLICY = { v: 1, preset: 'network', bodies: 'text', pages: ['shop.example.com'] };
 
 /** A small capture of the kinds of entry the extension records. */
 function sampleCapture(token) {
@@ -126,6 +130,7 @@ async function upload(server, captureId, label, { entries, pages }) {
     scope: 'all-tabs',
     bodies: 'text',
     redacted: false,
+    policy: POLICY,
   });
   await uploader.chunk(captureId, 1, entries.slice(0, 3), pages);
   await uploader.chunk(captureId, 2, entries.slice(3), []);
@@ -194,6 +199,11 @@ await h.scenario('compat-old-cli', async (t) => {
         har.log._capture?.id === captureId &&
         har.log._capture?.status === 'finished',
       `${har.log.entries.length} entries, ${har.log.pages.length} pages, creator ${JSON.stringify(har.log.creator)}, status ${har.log._capture?.status}`,
+    );
+    t.check(
+      'the HAR carries the policy the server kept from the start',
+      h.canonical(har.log._capture?.policy) === h.canonical(POLICY),
+      JSON.stringify(har.log._capture?.policy),
     );
 
     const imported = await run(['import', out, '--project', IMPORTED, '--label', `again ${name}`]);

@@ -88,7 +88,8 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 ### Compatibility tests
 
 `npm run test:compat` runs release 1.0.0's conformance suite and CLI against
-the reference server and the application in your checkout. It needs the
+the reference server and the application in your checkout, and this checkout's
+conformance suite against release 1.0.0's reference server. It needs the
 application built (`npm run build`), and the `v1.0.0` tag, which a clone made
 without tags gets with `git fetch --tags`. Two more checks, release 1.0.0's
 extension against this checkout's servers and this checkout's extension

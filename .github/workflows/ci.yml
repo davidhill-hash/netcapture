@@ -112,7 +112,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Release 1.0.0's conformance suite and CLI against this checkout's servers
+      - name: Release 1.0.0's conformance suite and CLI against this checkout's servers, and this suite against 1.0.0's
         # A few seconds when they pass. A step past its limit fails, and the
         # logs are uploaded; a job past its limit is cancelled.
         timeout-minutes: 8
