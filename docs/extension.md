@@ -140,14 +140,20 @@ Entries follow HAR 1.2 with additional fields, including:
   entries recorded after it: it is sent without its bodies (`_bodySkipped:
   "too-large"`) and, for a WebSocket, without the frames that do not fit
   (`_webSocketMessagesDropped`).
-- **Timeouts.** A request the server does not answer is given up and
-  retried later, like one that fails: the handshake after 10 seconds, an
-  upload after 30 seconds plus the time its body takes to send at 256 kbit/s.
-  A request still being sent cannot be told from one the server does not
-  answer, so each chunk given up on halves the speed reckoned with for that
-  server, down to 32 kbit/s: on a slower connection a large chunk is uploaded
-  on a later attempt. Stop detaches the tabs without waiting for the server,
-  even while Start is still waiting for it.
+- **Timeouts.** A request the server does not answer is given up: the
+  handshake and the project list after 10 seconds, an upload after 30 seconds
+  plus the time its body takes to send at 256 kbit/s. Uploads given up on are
+  sent again later, like those that fail: a chunk until the server
+  acknowledges it, nothing deleted, and a capture's start before each upload
+  until the server acknowledges that. A request still being sent cannot be
+  told from one the server does not answer, so each chunk given up on halves
+  the speed reckoned with for that server, down to 32 kbit/s: on a slower
+  connection a large chunk is uploaded on a later attempt. The handshake is
+  not repeated while recording: a capture whose handshake went unanswered at
+  Start keeps the default chunk size limit and has no link to the server's web
+  UI. The project list is fetched again the next time the popup opens. Stop
+  detaches the tabs without waiting for the server, even while Start is still
+  waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
   stopped anyway, it resumes the capture when it restarts, with the settings it
