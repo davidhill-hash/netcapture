@@ -315,6 +315,29 @@ const entry = (path) => ({
   });
 }
 
+{
+  // What the popup shows after a 413, from the server and from a proxy.
+  const { Uploader } = await import('../upload.js');
+  const uploader = new Uploader({ serverBase: 'https://netcapture.example.test', ingestSecret: 'test-secret', uploadEnabled: true });
+  await uploader.handshake(); // the server says it takes 20,000,000 bytes
+  const big = { ...entry('big'), _webSocketMessages: [{ type: 'receive', time: 0, opcode: 1, data: randomBytes(3000).toString('base64') }] };
+  server.maxChunkBytes = 1000;
+  const fromServer = await uploader.chunk('20261015-000000-413', 1, [big], []).catch((err) => err);
+  server.maxChunkBytes = 20_000_000;
+  server.proxyMaxBytes = 1000;
+  const fromProxy = await uploader.chunk('20261015-000000-413', 1, [big], []).catch((err) => err);
+  server.proxyMaxBytes = Infinity;
+
+  check("a server's 413 is shown with the limit it states", () => {
+    assert.equal(fromServer.tooBig, true);
+    assert.equal(fromServer.message, 'chunk too large for this server (max 1000 bytes)');
+  });
+  check("a proxy's 413 is not shown with a limit the handshake gave, which did not apply", () => {
+    assert.equal(fromProxy.tooBig, true);
+    assert.doesNotMatch(fromProxy.message, /\d/);
+  });
+}
+
 // --- entries a failed Stop left behind --------------------------------------
 {
   const first = await send({ type: 'start', label: 'checkout', project: 'acme-shop' });

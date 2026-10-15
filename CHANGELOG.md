@@ -35,6 +35,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - After a `413`, the smaller batch or the cut-down entry is uploaded by the
   same Stop or Push now. Stop left it queued and missing from the server
   until Push now, which took one click per `413`.
+- A `413` from a proxy in front of the server is reported as "chunk too large
+  for the server or a proxy in front of it", without naming the server's own
+  limit, which evidently was not the one that applied.
 - Entries that could not be uploaded by the time recording stopped are no
   longer lost. **Push now** and the next **Start** upload them to their own
   capture, and **Save .har** saves them to a file. Start discards them only

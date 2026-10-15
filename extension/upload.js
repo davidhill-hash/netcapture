@@ -97,10 +97,15 @@ export class Uploader {
           /* not a netcapture response, and not JSON */
         }
         if (said > 0) this.maxChunkBytes = said;
-        const err = new Error(`chunk too large for this server (max ${this.maxChunkBytes} bytes)`);
+        // A limit is named, and passed on, only when this 413 stated one. A
+        // proxy's gives no figure, and the one known from before, such as the
+        // handshake's, is then evidently not the limit that applies.
+        const err = new Error(
+          said > 0
+            ? `chunk too large for this server (max ${said} bytes)`
+            : 'chunk too large for the server or a proxy in front of it',
+        );
         err.tooBig = true;
-        // Only when the server said so: a proxy's 413 gives no figure, and the
-        // handshake's is then evidently not the limit that applies.
         if (said > 0) err.maxChunkBytes = said;
         throw err;
       }
