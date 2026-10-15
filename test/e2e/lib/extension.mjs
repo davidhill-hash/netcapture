@@ -7,13 +7,15 @@
 // extension's icon opened as a page: it has the extension's origin, so
 // chrome.runtime.sendMessage reaches the worker, and it runs no extension
 // code. Both windows are created by the worker, unfocused, as a toolbar popup
-// is: in headless Chrome the current window is the most recently created
-// focused one, so the page under test stays the active tab Start sees.
+// is. That keeps the page under test current on macOS, but on Linux headless
+// Chrome makes each new window current whatever `focused` says, so Start
+// would take the popup's tab as the active tab. startCapture() therefore
+// focuses the page under test's window first (focusPage()).
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serverIndex } from './servers.mjs';
-import { waitFor, withTimeout } from './util.mjs';
+import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
 
 /** Errors that mean the worker went away while a call was in flight. */
 const GONE =
@@ -395,22 +397,25 @@ export class Extension {
    *
    * via 'popup' (default): pick the project, type the label and click Start.
    * via 'message': send { type: 'start', label, project } as the popup's
-   * click handler does. Either way Start takes the active tab of the most
-   * recently opened page window as its active tab (see the top of this file),
-   * which is the tab recorded with Tabs set to the active tab.
+   * click handler does. Either way the page under test (`activePage`, by
+   * default the page window last opened with openPage()) is made the active
+   * tab first, which Start records with Tabs set to the active tab.
    *
    * Resolves to { state, popup } once Start has answered. A refused Start
    * throws, unless allowRefusal, which resolves with state.recording false.
    */
-  async startCapture({ label = '', project = null, via = 'popup', allowRefusal = false, timeout = 60_000 } = {}) {
+  async startCapture({ label = '', project = null, via = 'popup', allowRefusal = false, timeout = 60_000, activePage = lastOpenedPage.get(this.browser) } = {}) {
     let popup = null;
     if (via === 'popup') {
       if (project) await this.pickProject(project);
       const page = await this.openPopup();
       await page.$eval('#label', (el) => (el.value = ''));
       if (label) await page.type('#label', label);
+      if (activePage && !activePage.isClosed()) await this.focusPage(activePage);
       popup = await this.clickToggle({ timeout });
     } else if (via === 'message') {
+      await this.messenger();
+      if (activePage && !activePage.isClosed()) await this.focusPage(activePage);
       await this.sendMessage({ type: 'start', label, project: project ?? undefined }, { timeout });
     } else {
       throw new Error(`unknown via: ${via}`);
@@ -703,6 +708,24 @@ export class Extension {
     const hit = (await this.debuggerTargets()).find((t) => t.id === targetId);
     if (hit?.tabId == null) throw new Error(`tabIdOf: no tab for target ${targetId} (${page.url()})`);
     return hit.tabId;
+  }
+
+  /**
+   * Make `page` the active tab of the current window, as clicking its window
+   * would: its tab is activated and its window focused, and this waits until
+   * the worker's own query agrees. Start reads the active tab of the current
+   * window, and which window is current after the harness opens its own
+   * windows differs between platforms (see the top of this file).
+   */
+  async focusPage(page) {
+    const tabId = await this.tabIdOf(page);
+    await this.evaluate(async (id) => {
+      const tab = await chrome.tabs.get(id);
+      await chrome.tabs.update(id, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }, tabId);
+    await waitFor(async () => (await this.activeTab())?.id === tabId, { timeout: 5000, what: `tab ${tabId} to be the active tab of the current window` });
+    return tabId;
   }
 
   /** What the worker sees as the active tab of the current window: Start's activeTabId. */

@@ -10,7 +10,7 @@ import puppeteer from 'puppeteer-core';
 import { HOST_RESOLVER_RULES } from '../../site/server.mjs';
 import { Extension } from './extension.mjs';
 import { EXTENSION, chromePath, isHarnessProfile, killPid, newProfileDir, own, portClosed, runDir } from './processes.mjs';
-import { waitFor, withTimeout } from './util.mjs';
+import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
 
 let launches = 0;
 
@@ -107,6 +107,7 @@ export async function launchChrome({ extension = EXTENSION, profileDir = null, k
  */
 export async function openPage(browser, url, { window = true, width = 1280, height = 800 } = {}) {
   const page = window ? await browser.newPage({ type: 'window', windowBounds: { width, height } }) : await browser.newPage();
+  if (window) lastOpenedPage.set(browser, page);
   if (url) await page.goto(url);
   return page;
 }

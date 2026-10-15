@@ -84,3 +84,10 @@ export const short = (url) =>
 /** A token unique to this run, for finding one request among many: `${prefix}-<base36>`. */
 let tokenSeq = 0;
 export const token = (prefix) => `${prefix}-${Date.now().toString(36)}${(++tokenSeq).toString(36)}`;
+
+/**
+ * The page window each browser opened last through openPage(). Start takes
+ * that page's tab as the active tab (see Extension#focusPage), whatever window
+ * the platform made current since.
+ */
+export const lastOpenedPage = new WeakMap();
