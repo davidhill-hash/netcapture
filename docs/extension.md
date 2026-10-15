@@ -53,6 +53,13 @@ links to the server's web UI. **Push now** uploads pending entries
 immediately. **Save .har** uploads pending entries and opens the web UI, or,
 when uploading is disabled, saves the locally held entries to a file.
 
+Entries that could not be uploaded by the time recording stopped stay waiting
+and still belong to that capture. **Push now** uploads them to it, **Save
+.har** saves any that still cannot be uploaded to a file, and the next
+**Start** uploads them before it begins a new capture. If they still cannot be
+uploaded, Start reports how many are waiting and discards them only when it is
+clicked again.
+
 A capture id has the form `<date>-<time>-<label>` in UTC, for example
 `20260909-164200-checkout`. Ids sort chronologically.
 

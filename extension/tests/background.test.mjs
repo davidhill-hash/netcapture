@@ -124,5 +124,92 @@ const entry = (path) => ({
   server.maxChunkBytes = 20_000_000;
 }
 
+// --- entries a failed Stop left behind --------------------------------------
+{
+  const first = await send({ type: 'start', label: 'checkout', project: 'acme-shop' });
+  for (const n of [1, 2, 3]) await store.appendEntry(entry(`checkout-${n}`));
+  server.up = false;
+  const stopped = await send({ type: 'stop' });
+  const waiting = (await store.counts()).entries;
+  server.up = true;
+  const before = server.posts.length;
+  const pushed = await send({ type: 'flush' });
+  const posted = server.posts.slice(before);
+  const queued = (await store.counts()).entries;
+
+  check('a Stop that cannot upload leaves its entries waiting', () => {
+    assert.equal(stopped.recording, false);
+    assert.equal(waiting, 3);
+  });
+  check('Push now after Stop uploads them to the capture that recorded them', () => {
+    const sent = posted.filter((p) => p.op === 'chunk');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].captureId, first.captureId);
+    assert.equal(sent[0].project, 'acme-shop');
+    assert.equal(sent[0].seq, 1);
+    assert.equal(sent[0].entries.length, 3);
+    assert.equal(queued, 0);
+    assert.equal(pushed.pending, 0);
+    assert.equal(pushed.uploaded, 3);
+  });
+  check('and finishes that capture again with the counts that include them', () => {
+    const finish = posted.find((p) => p.op === 'finish');
+    assert.equal(finish?.captureId, first.captureId);
+    assert.equal(finish.entries, 3);
+    assert.equal(finish.chunks, 1);
+  });
+}
+
+{
+  const first = await send({ type: 'start', label: 'cart', project: 'acme-shop' });
+  for (const n of [1, 2, 3]) await store.appendEntry(entry(`cart-${n}`));
+  server.up = false;
+  await send({ type: 'stop' });
+  const refused = await send({ type: 'start', label: 'posts', project: 'blog' });
+  const waiting = (await store.counts()).entries;
+  const projectAfterRefusal = storage.project;
+  server.up = true;
+  const before = server.posts.length;
+  const second = await send({ type: 'start', label: 'posts', project: 'blog' });
+  const posted = server.posts.slice(before);
+  const queued = (await store.counts()).entries;
+  await send({ type: 'stop' });
+
+  check('Start does not discard entries a stopped capture could not upload', () => {
+    assert.equal(refused.recording, false);
+    assert.match(refused.lastError || '', /3 requests from \S+-cart /);
+    assert.equal(waiting, 3);
+    assert.equal(projectAfterRefusal, 'acme-shop');
+  });
+  check('the next Start uploads them to their own capture first', () => {
+    const leftovers = posted.findIndex((p) => p.op === 'chunk' && p.captureId === first.captureId);
+    const started = posted.findIndex((p) => p.op === 'start');
+    assert.ok(leftovers >= 0 && leftovers < started, `chunk at ${leftovers}, start at ${started}`);
+    assert.equal(posted[leftovers].project, 'acme-shop');
+    assert.equal(posted[leftovers].entries.length, 3);
+    assert.equal(posted[started].project, 'blog');
+    assert.equal(second.recording, true);
+    assert.equal(queued, 0);
+  });
+}
+
+{
+  await send({ type: 'start', label: 'search', project: 'acme-shop' });
+  for (const n of [1, 2]) await store.appendEntry(entry(`search-${n}`));
+  server.up = false;
+  await send({ type: 'stop' });
+  const warned = await send({ type: 'start', label: 'again', project: 'acme-shop' });
+  const discarded = await send({ type: 'start', label: 'again', project: 'acme-shop' });
+  const queued = (await store.counts()).entries;
+  server.up = true;
+  await send({ type: 'stop' });
+
+  check('Start pressed again on that warning discards them', () => {
+    assert.equal(warned.recording, false);
+    assert.equal(discarded.recording, true);
+    assert.equal(queued, 0);
+  });
+}
+
 console.log('background');
 console.log(results.join('\n'));

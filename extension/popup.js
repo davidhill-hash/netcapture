@@ -224,13 +224,18 @@ $('#download').addEventListener('click', async () => {
   // uploaded yet, so the complete capture is the server's copy.
   if (state.uploadEnabled && state.captureId) {
     await send({ type: 'flush' });
-    if (state.browseUrl) {
-      chrome.tabs.create({ url: state.browseUrl });
-    } else {
-      $('#error').textContent = `This server has no web UI. Download with: netcapture get ${state.captureId}`;
-      $('#error').classList.remove('hidden');
+    const after = await send({ type: 'status' });
+    // Entries a stopped capture still cannot upload are not on the server, so
+    // they are saved to a file below instead.
+    if (after.recording || !after.pending) {
+      if (state.browseUrl) {
+        chrome.tabs.create({ url: state.browseUrl });
+      } else {
+        $('#error').textContent = `This server has no web UI. Download with: netcapture get ${state.captureId}`;
+        $('#error').classList.remove('hidden');
+      }
+      return;
     }
-    return;
   }
   const result = await send({ type: 'download' });
   if (result?.error) {

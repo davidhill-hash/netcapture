@@ -17,6 +17,7 @@ const FLUSH_ALARM = 'har-flush';
 const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|about|view-source):|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
 
 let live = null; // { config, capture, uploader, attached:Set, inflight:Set, ... }
+let stopped = null; // upload context for a stopped capture's leftovers, see stoppedContext()
 let flushChain = Promise.resolve();
 let flushQueued = false;
 let keepalivePort = null;
@@ -285,6 +286,11 @@ function urlFilter(config) {
 
 async function start({ label, project = null, resume = null }) {
   if (live) return readState();
+  // Checked before anything else, so a refused Start changes nothing.
+  if (!resume) {
+    const refused = await keepLeftovers();
+    if (refused) return refused;
+  }
 
   const stored = await loadConfig();
   // The project is fixed here and never re-read: chunks are addressed by
@@ -297,7 +303,9 @@ async function start({ label, project = null, resume = null }) {
   };
   if (!resume) await selectProject(config.project);
   // A resume continues a capture after the worker was evicted, so the entries
-  // already in the database belong to it and must not be cleared.
+  // already in the database belong to it and must not be cleared. Otherwise
+  // anything still queued was uploaded by keepLeftovers(), or the user chose
+  // to discard it.
   if (!resume) await store.clearAll();
 
   const captureId = resume ? resume.captureId : newCaptureId(label);
@@ -410,6 +418,54 @@ async function start({ label, project = null, resume = null }) {
 }
 
 /**
+ * Before a new capture clears the queue, upload what a stopped capture left in
+ * it to that capture, and refuse to start if that fails.
+ *
+ * Returns the state to answer Start with when refusing, or null to go ahead.
+ * Discarding the entries is left to the user: Start clicked again while the
+ * same warning is showing goes ahead and clears them.
+ */
+async function keepLeftovers() {
+  const prev = await readState();
+  const shown = prev.lastError;
+  await flush({ final: true });
+  const left = await store.counts();
+  if (!prev.uploadEnabled || !prev.captureId || (!left.entries && !left.pages)) return null;
+  const what = left.entries ? `${left.entries} request${left.entries === 1 ? '' : 's'}` : 'Page details';
+  const warning = `${what} from ${prev.captureId} could not be uploaded. Push now to retry, Save .har to keep them, or Start again to discard them.`;
+  if (shown === warning) return null;
+  return writeState({ lastError: warning }, { now: true });
+}
+
+/**
+ * Upload context for a stopped capture whose entries are still queued.
+ *
+ * A failed final upload leaves entries behind after Stop. They belong to the
+ * capture that recorded them, so Push now, Save .har and the next Start send
+ * them there: same id, same project, next seq. The context is kept per
+ * capture so that a 413's smaller batch size carries over from one attempt to
+ * the next. null when there is nothing to send.
+ */
+async function stoppedContext() {
+  const state = await readState();
+  if (state.recording || !state.uploadEnabled || !state.captureId) return null;
+  const left = await store.counts();
+  if (!left.entries && !left.pages) return null;
+  const config = { ...(await loadConfig()), project: state.project };
+  const uploader = new Uploader(config);
+  if (!uploader.enabled) return null;
+  await uploader.handshake();
+  if (stopped?.captureId !== state.captureId) {
+    stopped = { captureId: state.captureId, pendingBytes: 0, maxBatchBytes: config.flushBytes };
+  }
+  // Rebuilt each time, so a secret corrected in Settings since is used.
+  stopped.config = config;
+  stopped.uploader = uploader;
+  stopped.maxBatchBytes = Math.min(stopped.maxBatchBytes, uploader.maxChunkBytes);
+  return stopped;
+}
+
+/**
  * Push whatever is queued, one run at a time.
  *
  * Chained rather than guarded by a boolean so that awaiting the returned
@@ -447,7 +503,7 @@ async function lastSeq(state) {
 }
 
 async function runFlush({ final = false } = {}) {
-  const ctx = live;
+  const ctx = live ?? (await stoppedContext());
   if (!ctx || !ctx.uploader.enabled) return;
 
   let batch = null;
@@ -457,7 +513,22 @@ async function runFlush({ final = false } = {}) {
         maxEntries: ctx.config.flushEntries,
         maxBytes: ctx.maxBatchBytes,
       });
-      if (!batch.entries.length && !batch.pages.length) break;
+      if (!batch.entries.length && !batch.pages.length) {
+        // A stopped capture's leftovers are all uploaded now. The finish sent
+        // at Stop did not count them, or never arrived, so send it again:
+        // finish merges into the metadata, so repeating it is safe.
+        if (ctx !== live) {
+          const state = await readState();
+          await ctx.uploader
+            .finish(state.captureId, {
+              endedAt: new Date(state.endedAt ?? Date.now()).toISOString(),
+              entries: state.uploaded,
+              chunks: await lastSeq(state),
+            })
+            .catch((err) => writeState({ lastError: `finish: ${String(err.message || err)}` }));
+        }
+        break;
+      }
 
       const state = await readState();
       const seq = (await lastSeq(state)) + 1;
