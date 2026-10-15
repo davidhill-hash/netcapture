@@ -22,7 +22,9 @@
 //     (on the site's address, another site): _target. They fetch only once the
 //     page is done, so the recorder has had their sessions attached: a
 //     request made before the network is enabled on a new session is not
-//     reported at all.
+//     reported at all. The frame's document and the worker's script are
+//     filed at Stop as still in flight, a limitation docs/extension.md
+//     documents: Chrome ends them on another session than they started on;
 //
 // Then the link to /facts-next, which the page's speculation rules ask Chrome
 // to prerender: _prerender. Chrome 155 does not prerender in a tab an
@@ -198,6 +200,7 @@ await h.scenario('entry-facts', async (t) => {
   const hop = one('/redirect?');
   const landed = one(`token=${token}-redirected`);
   const nextDoc = one(`/facts-next?token=${token}`);
+  const workerScript = one(`/facts-worker.js?token=${token}`);
 
   // --- _requestId and _loaderId -----------------------------------------------
   t.check(
@@ -368,8 +371,18 @@ await h.scenario('entry-facts', async (t) => {
     t.note('the application is not built, so only the reference server is read; `npm run build` adds it');
   }
 
+  // --- requests filed at Stop as still in flight --------------------------------
+  // Chrome reports the frame's document and the worker's script starting on
+  // the page's session and ending on the frame's or the worker's, and the
+  // recorder does not join the two. Nothing else may be left unfinished.
   const unfinished = entries.filter((e) => e._error === 'still in flight when the recording stopped');
-  if (unfinished.length) t.note(`filed at Stop as still in flight: ${unfinished.map(show).join('; ')}`);
+  const split = [frameDoc, workerScript];
+  t.limitation(
+    "an out-of-process frame's document and a dedicated worker's script are filed at Stop as still in flight",
+    split.every((e) => unfinished.includes(e)),
+    split.map((e) => `${h.short(e.request.url)} status ${e.response.status}, ${e._error ?? 'finished'}`).join('; '),
+  );
+  t.check('nothing else is filed at Stop as still in flight', unfinished.every((e) => split.includes(e)), unfinished.filter((e) => !split.includes(e)).map(show).join('; ') || 'none');
 
   // --- a worker restart -----------------------------------------------------------
   // A capture of its own, so that nothing the restart loses touches the

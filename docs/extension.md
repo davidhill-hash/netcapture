@@ -274,6 +274,15 @@ Whatever the settings say:
 - Chrome reports no close for a WebSocket still open when its page navigates
   away or reloads, so the socket is filed at **Stop recording**, with a
   duration that runs until then.
+- The document of an out-of-process frame and the script of a dedicated
+  worker are filed at **Stop recording** with the `_error` `still in flight
+  when the recording stopped`: the frame's document without its body, the
+  worker's script without its response. Chrome reports such a request
+  starting on the session of the page that loads it, and the rest of it on
+  the frame's or the worker's own session, which the recorder does not join
+  (seen in Chrome 155). Should the extension's service worker restart before
+  Stop, such a request is not recorded at all. What the frame or the worker
+  requests afterwards is recorded as usual.
 - WebSocket frames are truncated to 64,000 characters.
 - Chrome does not prerender pages in a tab that is being recorded. While an
   extension debugs a tab, Chrome turns down the prerenders its speculation
