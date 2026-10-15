@@ -20,7 +20,10 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 ## Recording
 
 1. On Start, the service worker attaches the Chrome debugger to the selected
-   tabs and enables auto-attach for child targets (iframes, workers, popups).
+   tabs and enables auto-attach for child targets (iframes and workers).
+   Popups and tabs a page opens do not come through auto-attach: they are
+   tabs of their own, attached from `tabs.onCreated`, and only when every tab
+   is recorded.
 2. `capture.js` correlates `Network.*` events per request id, merges the
    `ExtraInfo` events that carry wire-level headers, fetches response bodies,
    and produces one HAR entry per completed request.
