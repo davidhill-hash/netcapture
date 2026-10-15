@@ -444,6 +444,19 @@ function methodOverrideOf(method, headers, post) {
 }
 
 /**
+ * Fill or update a target, as kept in Capture.targets, from a CDP TargetInfo,
+ * in place. A frame attached before it has loaded anything has no URL yet,
+ * and Chrome reports it with Target.targetInfoChanged once its document
+ * commits; an empty URL never replaces one known.
+ */
+function describeTarget(target, info) {
+  target.targetId = info.targetId ?? target.targetId;
+  target.type = info.type ?? target.type;
+  target.subtype = info.subtype;
+  if (info.url) target.url = info.url;
+}
+
+/**
  * An entry's _target: { type, url } of the out-of-process frame or the worker
  * (dedicated, shared, service) whose session reported the request, or
  * undefined for the tab's own page. `urlThen` is the target's URL when the
@@ -565,6 +578,8 @@ export class Capture {
   }
 
   async handleEvent(source, method, params) {
+    // A session's first event says what it is, should the capture not know.
+    if (source.sessionId) this.sessionTarget(source);
     switch (method) {
       case 'Network.requestWillBeSent':
         return this.onRequestWillBeSent(source, params);
@@ -611,23 +626,58 @@ export class Capture {
   // session it was attached through (the tab's, or for a worker of an
   // out-of-process frame, the frame's), and its changes on that session too.
   // Session ids are unique, so a target is looked up by tab and session.
+  //
+  // A worker restarted mid-capture resumes it with a new Capture, which saw
+  // none of those attaches, and Chrome does not report them again: the
+  // auto-attach the resume sets on a tab it adopts is on already, and
+  // Chrome 155 reports no target attached before. Their sessions go on
+  // sending events, since the old worker enabled the network on them. So a
+  // session the capture does not know is looked up when its first event
+  // comes (see sessionTarget).
 
-  /** The auto-attached target that `source` is a session of, or null for the tab's own page. */
+  /**
+   * The auto-attached target that `source` is a session of, or null for the
+   * tab's own page.
+   *
+   * For a session not seen attaching, a placeholder is put in the map at
+   * once, and Target.getTargetInfo, sent to the session itself, describes
+   * it. It is filled in place, as Target.targetInfoChanged updates a target:
+   * a request that started meanwhile refers to this object, and its entry
+   * reads it when it is emitted (see targetField). Until Chrome answers,
+   * `pending` holds the question. Should Chrome not answer, the target stays
+   * undescribed, and its requests look like the page's, as they did before.
+   */
   sessionTarget(source) {
-    return source.sessionId ? this.targets.get(`${source.tabId}:${source.sessionId}`) ?? null : null;
+    if (!source.sessionId) return null;
+    const key = `${source.tabId}:${source.sessionId}`;
+    let target = this.targets.get(key);
+    if (!target) {
+      target = { targetId: undefined, type: undefined, subtype: undefined, url: '', pending: null };
+      this.targets.set(key, target);
+      target.pending = this.learnTarget(source, target).finally(() => {
+        target.pending = null;
+      });
+    }
+    return target;
+  }
+
+  async learnTarget(source, target) {
+    try {
+      // Without a targetId, the target of the session it is sent to.
+      const info = (await this.send(this.target(source), 'Target.getTargetInfo'))?.targetInfo;
+      if (info) describeTarget(target, info);
+    } catch {
+      /* the session is gone, or busy: its requests carry no _target */
+    }
   }
 
   onAttachedToTarget(source, params) {
     if (!params?.sessionId) return;
-    const info = params.targetInfo || {};
-    this.targets.set(`${source.tabId}:${params.sessionId}`, {
-      targetId: info.targetId,
-      type: info.type,
-      subtype: info.subtype,
-      // Empty for a frame attached before it has loaded anything; reported
-      // by Target.targetInfoChanged once its document commits.
-      url: info.url || '',
-    });
+    const key = `${source.tabId}:${params.sessionId}`;
+    // A target already looked up keeps its object, which requests refer to.
+    const target = this.targets.get(key) ?? { url: '', pending: null };
+    describeTarget(target, params.targetInfo || {});
+    this.targets.set(key, target);
   }
 
   onTargetInfoChanged(source, params) {
@@ -637,9 +687,7 @@ export class Capture {
       if (target.targetId !== info.targetId || !key.startsWith(`${source.tabId}:`)) continue;
       // Changed in place: a request waiting for the URL of the target it
       // came from (see targetField) reads it from here.
-      target.type = info.type ?? target.type;
-      target.subtype = info.subtype;
-      if (info.url) target.url = info.url;
+      describeTarget(target, info);
     }
   }
 
@@ -657,16 +705,18 @@ export class Capture {
 
   // --- pages ---------------------------------------------------------------
 
-  onFrameNavigated(source, params) {
+  async onFrameNavigated(source, params) {
+    const frame = params.frame || {};
+    if (frame.parentId) return; // only a top-level frame starts a HAR page
     // A page Chrome is prerendering is not the tab's page until it is shown,
     // and its frames start no HAR page: what it loads meanwhile is filed
     // under the page shown, marked _prerender. Starting a page for it when
     // it is shown is left to the page recorder (design step 8): no Chrome
     // this was tested with prerenders in a recorded tab (docs/extension.md,
     // Limitations), so the signal for it is unverified.
-    if (this.sessionTarget(source)?.subtype === 'prerender') return;
-    const frame = params.frame || {};
-    if (frame.parentId) return; // only a top-level frame starts a HAR page
+    const made = this.sessionTarget(source);
+    if (made?.pending) await made.pending; // a session from before a worker restart: what it is
+    if (made?.subtype === 'prerender') return;
     if (this.onServer(frame.url)) {
       // The tab went to the server, and background.js lets go of it. Until it
       // has, its page is no page of the capture's, and its timings are not
@@ -806,8 +856,9 @@ export class Capture {
         // flight.
         madeBy: made,
         madeByUrl: made?.url,
-        // Made by a page Chrome is prerendering, before it was shown.
-        prerender: made?.subtype === 'prerender',
+        // Made by a page Chrome is prerendering, before it was shown. For a
+        // session still being looked up, decided when the entry is emitted.
+        prerender: made?.pending ? null : made?.subtype === 'prerender',
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
@@ -991,7 +1042,7 @@ export class Capture {
         requestId: params.requestId,
         madeBy: made,
         madeByUrl: made?.url,
-        prerender: made?.subtype === 'prerender',
+        prerender: made?.pending ? null : made?.subtype === 'prerender',
         url: params.url,
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -1087,7 +1138,7 @@ export class Capture {
       _requestId: socket.requestId,
       _tabId: socket.tabId,
       _target: targetField(socket.madeBy, socket.madeByUrl),
-      _prerender: socket.prerender || undefined,
+      _prerender: (socket.prerender ?? socket.madeBy?.subtype === 'prerender') || undefined,
       _webSocketMessages: socket.messages,
     });
   }
@@ -1213,7 +1264,7 @@ export class Capture {
       _tabId: record.tabId,
       _frameId: record.frameId,
       _target: targetField(record.madeBy, record.madeByUrl),
-      _prerender: record.prerender || undefined,
+      _prerender: (record.prerender ?? record.madeBy?.subtype === 'prerender') || undefined,
       _operation: operationOf(record.url, postData),
       _methodOverride: methodOverrideOf(record.method, requestHeaders, postData),
       _priority: response.priority,

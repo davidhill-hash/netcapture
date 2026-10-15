@@ -259,8 +259,8 @@ try {
   await check('/facts-worker.js, /facts-frame and /facts-next fetch with the token; /form-sink reports what it got', async () => {
     const worker = await fetch(local('/facts-worker.js?token=ef'));
     assert.match(worker.headers.get('content-type'), /^text\/javascript/);
-    assert.ok((await worker.text()).includes("fetch('/api/items.json?token=ef-worker')"));
-    assert.ok((await (await fetch(local('/facts-frame?token=ef'))).text()).includes("fetch('/api/items.json?token=ef-frame')"));
+    assert.ok((await worker.text()).includes("fetch('/api/items.json?token=ef' + e.data + '-worker')"));
+    assert.ok((await (await fetch(local('/facts-frame?token=ef'))).text()).includes("fetch('/api/items.json?token=ef' + e.data.fetch + '-frame')"));
     const next = await (await fetch(local('/facts-next?token=ef'))).text();
     assert.ok(next.includes("'/api/items.json?token=ef-next-'") && next.includes("'/api/items.json?token=ef-next-shown'"));
     const sink = await (await fetch(local('/form-sink?token=ef'), { method: 'POST', body: '_method=PATCH' })).text();

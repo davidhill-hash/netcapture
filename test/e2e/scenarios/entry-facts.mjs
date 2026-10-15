@@ -31,6 +31,11 @@
 // what it loaded before it was shown must be marked and filed under the page
 // that was shown.
 //
+// Last, in a capture of its own, the service worker is restarted while
+// /entry-facts is open: Chrome keeps the frame's and the worker's sessions
+// and does not report them attached again, so the new worker has to learn
+// what they are before their next fetches can name them.
+//
 // Every server keeps the fields that begin with _, so the HAR the CLI
 // downloads from the reference server must be valid HAR 1.2 carrying them,
 // and `index` unaffected: its rows hold only the summary fields, one per
@@ -365,5 +370,51 @@ await h.scenario('entry-facts', async (t) => {
 
   const unfinished = entries.filter((e) => e._error === 'still in flight when the recording stopped');
   if (unfinished.length) t.note(`filed at Stop as still in flight: ${unfinished.map(show).join('; ')}`);
+
+  // --- a worker restart -----------------------------------------------------------
+  // A capture of its own, so that nothing the restart loses touches the
+  // checks above. The service worker is stopped, as Chrome's idle eviction
+  // does, while the page's frame and worker live on.
+  t.section('worker restart');
+  const again = h.token('facts-restart');
+  const againWorker = site.url(`/facts-worker.js?token=${again}`);
+  const againFrame = `http://127.0.0.1:${site.hosts.blog.port}/facts-frame?token=${again}`;
+  const second = await ext.startCapture({ label: `${LABEL} restart`, project: PROJECT });
+  await ext.waitForAttached([tabId]);
+  await page.goto(site.url(`/entry-facts?token=${again}`));
+  await h.pageDone(page);
+  await page.evaluate(() => window.fromWorker());
+  await page.evaluate(() => window.fromFrame());
+  await ext.waitForAllRecorded([`token=${again}-worker`, `token=${again}-frame`]);
+  // The counters are persisted 400 ms after a change, which a worker evicted
+  // after 30 idle seconds never beats, and the popup's status poll would wake
+  // the worker itself.
+  await ext.waitForPersisted();
+  await ext.closePopup();
+  // A resume sets the flush alarm again once its tabs are attached, so a new
+  // alarm time says start({ resume }) got that far.
+  const alarmBefore = (await ext.flushAlarm())?.scheduledTime;
+  const restart = await ext.restartWorker();
+  await h.waitFor(async () => (await ext.flushAlarm())?.scheduledTime !== alarmBefore, { timeout: 15_000, what: 'the capture resumed (flush alarm set again)' });
+  const resumed = await ext.waitForState((s) => s.recording && s.captureId === second.state.captureId, { what: 'the resumed capture' });
+  t.check('the worker restarted, and the capture resumed', restart.to > restart.from && resumed.recording, `worker ${restart.from} -> ${restart.to} in ${restart.ms} ms, woken by ${restart.wokenBy}`);
+  const fetchedAgain = [await page.evaluate(() => window.fromWorker('-restarted')), await page.evaluate(() => window.fromFrame('-restarted'))];
+  t.check('the worker and the frame fetched again after it', h.canonical(fetchedAgain) === h.canonical(['fetched', 'frame']), fetchedAgain.join(', '));
+  await ext.waitForAllRecorded([`token=${again}-restarted-worker`, `token=${again}-restarted-frame`]);
+  await ext.stopCapture();
+  const restarted = (await h.cliGetHar(second.state.captureId, { url: ref.url })).log.entries;
+  const fetchOf = (part) => restarted.find((e) => e.request.url.includes(`token=${again}${part}`));
+  const namesIt = (e, type, url) => h.canonical(e?._target) === h.canonical({ type, url });
+  t.check(
+    'before the restart, the worker\'s and the frame\'s fetches name them',
+    namesIt(fetchOf('-worker'), 'worker', againWorker) && namesIt(fetchOf('-frame'), 'iframe', againFrame),
+    [fetchOf('-worker'), fetchOf('-frame')].map((e) => e && show(e)).join('; '),
+  );
+  t.check(
+    'after it, their fetches still name them',
+    namesIt(fetchOf('-restarted-worker'), 'worker', againWorker) && namesIt(fetchOf('-restarted-frame'), 'iframe', againFrame),
+    [fetchOf('-restarted-worker'), fetchOf('-restarted-frame')].map((e) => e && show(e)).join('; '),
+  );
+
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });

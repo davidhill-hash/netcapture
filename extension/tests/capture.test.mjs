@@ -355,6 +355,99 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   check("forgetting a tab drops its targets and no other tab's", () => assert.deepEqual([...capture.targets.keys()], ['8:S-other']));
 }
 
+{
+  // A worker restarted mid-capture resumes it with a new Capture. Chrome does
+  // not report again the frames and workers it attached for the old one, and
+  // their sessions go on reporting requests. Each such session is looked up,
+  // with Target.getTargetInfo sent to it, when its first event comes.
+  const infos = {
+    'S-frame': { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/checkout' },
+    'S-worker': { targetId: 'T-worker', type: 'worker', url: 'https://app.example.test/worker.js' },
+    'S-pre': { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/next' },
+  };
+  const asked = [];
+  let held = []; // answers Chrome has not given yet
+  const entries = [];
+  const pages = [];
+  const capture = new Capture({
+    config: DEFAULTS,
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: (p) => pages.push(p),
+    send: async (target, method, params) => {
+      if (method === 'Network.getResponseBody') return { body: '{}', base64Encoded: false };
+      if (method !== 'Target.getTargetInfo') return {};
+      asked.push({ ...target, params });
+      // A session that went away with the old worker's page.
+      if (target.sessionId === 'S-gone') throw new Error('No session with given id');
+      return new Promise((resolve) => held.push(() => resolve({ targetInfo: infos[target.sessionId] })));
+    },
+  });
+  const answer = async () => {
+    for (const give of held) give();
+    held = [];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const on = (sessionId) => ({ tabId: 7, sessionId });
+  const start = (source, id, type = 'Fetch') =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: type === 'Document' ? id : undefined,
+      wallTime: 1_756_001_050,
+      timestamp: 10_500,
+      type,
+      request: { url: `https://app.example.test/api/${id}`, method: 'GET', headers: {} },
+    });
+  const end = async (source, id) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 10_500.1 });
+  };
+
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://app.example.test/' } });
+  const shown = pages.at(-1).id;
+  // Requests that start before Chrome has answered.
+  await start(on('S-frame'), 'frame-early');
+  await start(on('S-worker'), 'worker-early');
+  await start(on('S-pre'), 'pre-doc', 'Document');
+  const navigated = capture.handleEvent(on('S-pre'), 'Page.frameNavigated', {
+    frame: { id: 'F-pre', loaderId: 'pre-doc', url: 'https://blog.example.test/next' },
+  });
+  await start(on('S-gone'), 'gone');
+  await answer();
+  await navigated;
+  for (const [sessionId, id] of [['S-frame', 'frame-early'], ['S-worker', 'worker-early'], ['S-pre', 'pre-doc'], ['S-gone', 'gone']]) {
+    await end(on(sessionId), id);
+  }
+  // And one after.
+  await start(on('S-worker'), 'worker-later');
+  await end(on('S-worker'), 'worker-later');
+  const entry = (id) => entries.find((e) => e.request.url.endsWith(`/api/${id}`));
+
+  check('a session the capture never saw attach is looked up once, on itself', () =>
+    assert.deepEqual(
+      asked.map((a) => `${a.tabId}:${a.sessionId}:${JSON.stringify(a.params ?? {})}`).sort(),
+      ['7:S-frame:{}', '7:S-gone:{}', '7:S-pre:{}', '7:S-worker:{}'],
+    ));
+  check("its requests name the frame or worker, those that started before Chrome answered too", () => {
+    assert.deepEqual(entry('frame-early')._target, { type: 'iframe', url: 'https://pay.example.test/checkout' });
+    assert.deepEqual(entry('worker-early')._target, { type: 'worker', url: 'https://app.example.test/worker.js' });
+    assert.deepEqual(entry('worker-later')._target, { type: 'worker', url: 'https://app.example.test/worker.js' });
+  });
+  check("a prerendering page's are marked _prerender, and it opens no HAR page", () => {
+    assert.equal(entry('pre-doc')._prerender, true);
+    assert.equal(entry('pre-doc')._target, undefined);
+    assert.deepEqual([...new Set(pages.map((p) => p.id))], [shown]);
+    assert.equal(entry('pre-doc').pageref, shown);
+  });
+  check('a session Chrome cannot describe leaves its requests as they were', () => {
+    assert.equal(entry('gone')._target, undefined);
+    assert.equal(entry('gone')._prerender, undefined);
+  });
+}
+
 // --- prerendering pages -----------------------------------------------------
 {
   // Speculation rules can have Chrome prerender a page, in a target of its

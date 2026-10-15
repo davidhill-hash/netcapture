@@ -377,8 +377,9 @@ const pages = {
    * X-HTTP-Method-Override, a binary POST body, the same file uploaded by
    * fetch as multipart form data, and a fetch that is redirected. Done once those are and a dedicated worker and an
    * out-of-process frame (on the site's address, another site) are ready:
-   * window.fromWorker() and window.fromFrame() then each fetch
-   * /api/items.json, once a test knows the recorder has their sessions. The
+   * window.fromWorker(tag) and window.fromFrame(tag) then each fetch
+   * /api/items.json?token=<token><tag>-worker or -frame, once a test knows the
+   * recorder has their sessions; the tag tells their fetches apart. The
    * link #next goes to /facts-next, which speculation rules ask Chrome to
    * prerender.
    */
@@ -403,18 +404,18 @@ const pages = {
        });
        const worker = new Worker('/facts-worker.js?token=' + T);
        const workerReady = new Promise((resolve) => worker.addEventListener('message', resolve, { once: true }));
-       window.fromWorker = () => new Promise((resolve) => {
+       window.fromWorker = (tag = '') => new Promise((resolve) => {
          worker.addEventListener('message', (e) => resolve(e.data), { once: true });
-         worker.postMessage('fetch');
+         worker.postMessage(tag);
        });
        const frame = document.getElementById('frame');
-       window.fromFrame = () => new Promise((resolve) => {
+       window.fromFrame = (tag = '') => new Promise((resolve) => {
          addEventListener('message', function on(e) {
            if (e.data?.fetched !== 'frame') return;
            removeEventListener('message', on);
            resolve(e.data.fetched);
          });
-         frame.contentWindow.postMessage('fetch', '*');
+         frame.contentWindow.postMessage({ fetch: tag }, '*');
        });
        ${finish(`
          const graphql = (body) => postJson('/graphql?token=' + T, body);
@@ -441,14 +442,14 @@ const pages = {
          if (!frame.dataset.loaded) await new Promise((r) => frame.addEventListener('load', r, { once: true }));`)}`,
     ),
 
-  /** The out-of-process frame of /entry-facts: fetches /api/items.json when its parent posts 'fetch'. */
+  /** The out-of-process frame of /entry-facts: fetches /api/items.json?token=<token><tag>-frame when its parent posts { fetch: tag }. */
   factsFrame: ({ token }) =>
     html(
       'frame',
       '<p>frame</p>',
       `addEventListener('message', async (e) => {
-         if (e.data !== 'fetch') return;
-         await (await fetch('/api/items.json?token=${token}-frame')).text();
+         if (typeof e.data?.fetch !== 'string') return;
+         await (await fetch('/api/items.json?token=${token}' + e.data.fetch + '-frame')).text();
          parent.postMessage({ fetched: 'frame' }, '*');
        });`,
     ),
@@ -642,14 +643,14 @@ function routes(site) {
   );
   r.set('/facts-frame', (req, res, url) => sendHtml(res, pages.factsFrame({ token: params(url).text('token', 'facts') })));
   r.set('/facts-next', (req, res, url) => sendHtml(res, pages.factsNext({ token: params(url).text('token', 'facts') })));
-  /** The dedicated worker of /entry-facts: says 'ready', then fetches /api/items.json on each message. */
+  /** The dedicated worker of /entry-facts: says 'ready', then fetches /api/items.json?token=<token><tag>-worker for each tag it is sent. */
   r.set('/facts-worker.js', (req, res, url) => {
     const token = params(url).text('token', 'facts');
     send(
       res,
       200,
       'text/javascript',
-      `postMessage('ready');\nonmessage = async () => {\n  await (await fetch('/api/items.json?token=${token}-worker')).text();\n  postMessage('fetched');\n};\n`,
+      `postMessage('ready');\nonmessage = async (e) => {\n  await (await fetch('/api/items.json?token=${token}' + e.data + '-worker')).text();\n  postMessage('fetched');\n};\n`,
     );
   });
   r.set('/form-sink', async (req, res) => {
