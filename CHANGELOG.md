@@ -93,6 +93,15 @@ project uses [Semantic Versioning](https://semver.org/).
   one.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
+- A server that accepts the connection and never answers no longer holds the
+  extension for good. Every request it makes is given up after a while and
+  retried later, nothing deleted: the handshake and the project list after
+  10 seconds, an upload after 30 seconds plus the time its body takes to send
+  at 256 kbit/s. An unanswered upload held up every upload after it, and
+  Push now.
+- Stop detaches the tabs at once while a Start, or a resume after a service
+  worker restart, is still waiting for the server. It waited for them, for
+  good when the server never answered, with every tab still attached.
 - The extension tests fail when an asynchronous check fails, and `npm test`
   also runs the upload queue, service worker and concurrent-write tests.
 

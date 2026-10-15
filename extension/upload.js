@@ -13,6 +13,43 @@ async function gzip(text) {
   return new Response(stream).arrayBuffer();
 }
 
+/**
+ * How long each request may take, in milliseconds, before it is given up and
+ * fails as a network error does: nothing is deleted, and the next flush sends
+ * it again. fetch() has no time limit of its own, so a server that accepted
+ * the connection and never answered held the flush, and everything queued
+ * behind it, for good. Exported for the tests.
+ *
+ * Chrome stops an idle extension service worker after 30 seconds, and a fetch
+ * still waiting does not count as activity. While recording, and until Stop
+ * has finished, the offscreen document's port keeps the worker alive, so an
+ * upload can take longer than that. After Stop it can only while something
+ * else keeps the worker awake, such as the open popup, which asks for the
+ * state every second; otherwise it fails with the worker, nothing deleted.
+ */
+export const TIMEOUTS = {
+  /** GET requests: the handshake and the project list, which a server answers at once. */
+  get: 10_000,
+  /** A POST (start, chunk or finish), besides the time its body takes to send. */
+  post: 30_000,
+  /** The upload speed a body's time is reckoned at: 256 kbit/s, a slow link. */
+  bytesPerSecond: 32_000,
+};
+
+/**
+ * fetch(), given up after `ms`. The limit covers reading the response body
+ * too, which rejects once it is up.
+ */
+async function fetchWithin(ms, url, init = {}) {
+  const signal = AbortSignal.timeout(ms);
+  try {
+    return await fetch(url, { ...init, signal });
+  } catch (err) {
+    if (signal.aborted) throw new Error(`no answer from the server within ${Math.max(1, Math.round(ms / 1000))} s`);
+    throw err;
+  }
+}
+
 /** Bumped only for a change a v1 server cannot handle. See docs/protocol.md. */
 export const PROTOCOL_VERSION = 1;
 
@@ -43,7 +80,7 @@ export class Uploader {
   async handshake() {
     if (!this.base) return null;
     try {
-      const res = await fetch(`${this.base}/api/ingest`, { method: 'GET' });
+      const res = await fetchWithin(TIMEOUTS.get, `${this.base}/api/ingest`, { method: 'GET' });
       if (!res.ok) return null;
       const caps = await res.json();
       if (Number(caps.maxChunkBytes) > 0) this.maxChunkBytes = Number(caps.maxChunkBytes);
@@ -71,7 +108,9 @@ export class Uploader {
   async post(payload) {
     if (!this.enabled) throw new Error('uploads are off');
     const body = await gzip(JSON.stringify(payload));
-    const res = await fetch(this.ingestUrl, {
+    // A chunk can be megabytes even compressed, so its time grows with its size.
+    const ms = TIMEOUTS.post + Math.ceil((body.byteLength / TIMEOUTS.bytesPerSecond) * 1000);
+    const res = await fetchWithin(ms, this.ingestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/octet-stream',
@@ -153,7 +192,7 @@ export class Uploader {
   async projects() {
     if (!this.base || !this.secret) return [];
     try {
-      const res = await fetch(`${this.base}/api/captures?view=projects`, {
+      const res = await fetchWithin(TIMEOUTS.get, `${this.base}/api/captures?view=projects`, {
         headers: { 'x-netcapture-secret': this.secret },
       });
       if (!res.ok) return [];

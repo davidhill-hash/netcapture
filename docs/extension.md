@@ -140,6 +140,11 @@ Entries follow HAR 1.2 with additional fields, including:
   entries recorded after it: it is sent without its bodies (`_bodySkipped:
   "too-large"`) and, for a WebSocket, without the frames that do not fit
   (`_webSocketMessagesDropped`).
+- **Timeouts.** A request the server does not answer is given up and
+  retried later, like one that fails: the handshake after 10 seconds, an
+  upload after 30 seconds plus the time its body takes to send at 256 kbit/s.
+  Stop detaches the tabs without waiting for the server, even while Start is
+  still waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
   stopped anyway, it resumes the capture when it restarts, with the settings it

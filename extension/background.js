@@ -28,6 +28,7 @@ const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|view-source):|^abo
 let live = null; // { config, capture, uploader, attached:Set, inflight:Set, ... }
 let stopped = null; // upload context for a stopped capture's leftovers, see stoppedContext()
 let lifecycle = Promise.resolve(); // start() and stop() in turn, see serially()
+let stopAsked = new AbortController(); // aborted by each Stop asked for, see unlessStopped()
 let flushChain = Promise.resolve();
 let flushQueued = false;
 let keepalivePort = null;
@@ -375,6 +376,27 @@ function serially(fn) {
   return run;
 }
 
+/**
+ * Run `work()` and wait for it, unless a Stop is asked for meanwhile, or was
+ * already. `signal` is stopAsked's when the Start or resume was asked for.
+ *
+ * Stop waits for the Start or resume ahead of it (see serially()), and those
+ * wait on the server, each request up to its timeout (see upload.js). The tabs
+ * stayed attached all the while, and for good when the server never answered,
+ * before requests had a timeout. The work goes on after Stop is asked for, and
+ * Stop's own upload waits for it in the flush chain, but Stop detaches the
+ * tabs first.
+ */
+async function unlessStopped(signal, work) {
+  if (signal?.aborted) return;
+  const running = work();
+  if (!signal) return running;
+  await new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => resolve(), { once: true });
+    running.then(resolve, reject);
+  });
+}
+
 function newCaptureId(label) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
@@ -397,7 +419,7 @@ function urlFilter(config) {
   };
 }
 
-async function start({ label, project = null, resume = null }) {
+async function start({ label, project = null, resume = null, stopSignal = null }) {
   if (live) return readState();
   // Checked before anything else, so a refused Start changes nothing.
   if (!resume) {
@@ -529,15 +551,15 @@ async function start({ label, project = null, resume = null }) {
   if (uploader.enabled) {
     // Ask what this server accepts before the first chunk goes out, so a
     // self-hosted server is not held to the conservative default limit.
-    await uploader.handshake();
+    await unlessStopped(stopSignal, () => uploader.handshake());
     live.maxBatchBytes = Math.min(config.flushBytes, uploader.maxChunkBytes);
     if (uploader.protocolMismatch) await writeState({ lastError: uploader.protocolMismatch });
     if (uploader.browseUrl) await writeState({ browseUrl: uploader.browseUrl });
   }
 
   // Sends the capture's start. A resumed capture's went out before, or goes
-  // with its next upload.
-  if (uploader.enabled && !resume) await flush();
+  // with its next upload, as does that of a capture Stop is waiting for.
+  if (uploader.enabled && !resume) await unlessStopped(stopSignal, () => flush());
 
   return readState();
 }
@@ -924,8 +946,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const state = await readState();
         return { ...state, pending: (await store.counts()).entries };
       }
-      case 'start':
-        return serially(() => start({ label: msg.label, project: msg.project }));
+      case 'start': {
+        const stopSignal = stopAsked.signal;
+        return serially(() => start({ label: msg.label, project: msg.project, stopSignal }));
+      }
       case 'setProject': {
         // Refused while recording because start() pins the project.
         if (live) return { error: 'stop the current capture before switching project' };
@@ -943,6 +967,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return { project: config.project, projects: known.length ? known : [config.project] };
       }
       case 'stop':
+        // A Start or resume ahead of it stops waiting on the server.
+        stopAsked.abort();
+        stopAsked = new AbortController();
         return serially(stop);
       case 'flush':
         // After a resume or a Stop under way, so it flushes what they leave.
@@ -963,7 +990,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 // If the worker was evicted during a capture, resume it: the stored entries are
 // intact and the tabs are re-attached. Queued before any message can be
 // handled, so a Start or Stop that woke this worker waits for it.
-serially(async () => {
-  const state = await readState();
-  if (state.recording && !live) await start({ label: state.label, resume: state });
-}).catch((err) => console.warn('[har] resume failed', String(err)));
+{
+  const stopSignal = stopAsked.signal;
+  serially(async () => {
+    const state = await readState();
+    if (state.recording && !live) await start({ label: state.label, resume: state, stopSignal });
+  }).catch((err) => console.warn('[har] resume failed', String(err)));
+}

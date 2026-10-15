@@ -28,10 +28,11 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
    next sequence number, and deletes the batch only after the server responds
    with `200`, in the same transaction that records the sequence number as
-   used. A failed upload leaves the batch in place and is retried with the
-   same sequence number.
+   used. A failed upload, or one the server does not answer in time, leaves
+   the batch in place and is retried with the same sequence number.
 5. On Stop, response bodies still being read get up to five seconds to arrive
-   before the debugger detaches. Remaining entries are then flushed and
+   before the debugger detaches. A Start or resume still waiting for the
+   server does not hold Stop up. Remaining entries are then flushed and
    `finish` is sent. Entries that still cannot be uploaded stay queued for that
    capture until Push now or the next Start uploads them.
 

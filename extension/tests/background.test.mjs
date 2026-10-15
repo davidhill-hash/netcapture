@@ -141,8 +141,40 @@ const server = {
   refuseFinish: false,
   /** project/captureId of every capture a start was received for */
   started: new Set(),
+  /**
+   * true, or a test of a request's init, for a server that accepts requests
+   * and does not answer them until answer() is called.
+   */
+  stalls: false,
+  /** Answers every request this many milliseconds late. */
+  delay: 0,
+  /** Requests accepted and not answered yet. */
+  unanswered: new Set(),
+};
+/**
+ * Hold a request until answer(), or `ms` have passed. One its client gives up
+ * on meanwhile fails as fetch() does then, with the signal's reason.
+ */
+const stall = ({ signal }, ms = Infinity) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const call = { resolve };
+    server.unanswered.add(call);
+    const timer = ms === Infinity ? null : setTimeout(() => done() && resolve(), ms);
+    const done = () => {
+      clearTimeout(timer);
+      return server.unanswered.delete(call);
+    };
+    signal?.addEventListener('abort', () => done() && reject(signal.reason), { once: true });
+  });
+/** The server answers every request it has been holding. */
+const answer = () => {
+  for (const call of server.unanswered) call.resolve();
+  server.unanswered.clear();
 };
 globalThis.fetch = async (_url, init = {}) => {
+  if (typeof server.stalls === 'function' ? server.stalls(init) : server.stalls) await stall(init);
+  if (server.delay) await stall(init, server.delay);
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
     return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
@@ -936,6 +968,124 @@ const legacyLeftovers = async (label) => {
   check('and the resume does not set the flush alarm again after Stop cleared it', () =>
     assert.equal(scheduled.has('har-flush'), false));
   check('and no tab stays attached', () => assert.equal(held.size, 0));
+}
+
+// --- a server that accepts requests and does not answer them ---------------
+const upload = await import('../upload.js');
+/** How `promise` settled within `ms`: { settled, value }, settled false if it had not. */
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([
+    promise.then((value) => ({ settled: true, value })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ settled: false }), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
+const defaultTimeouts = { ...upload.TIMEOUTS };
+
+{
+  // Shortened from seconds, so that giving up takes a moment here.
+  Object.assign(upload.TIMEOUTS ?? {}, { get: 50, post: 100 });
+  server.stalls = true;
+  const starting = send({ type: 'start', label: 'unanswered', project: 'acme-shop' });
+  const started = await within(starting, 2_000);
+  const listing = send({ type: 'projects' });
+  const listed = await within(listing, 2_000);
+  for (const n of [1, 2, 3]) await store.appendEntry(entry(`unanswered-${n}`));
+  const pushing = send({ type: 'flush' });
+  const pushed = await within(pushing, 2_000);
+  const queued = (await store.counts()).entries;
+  // Answers at last, so that whatever still waits for it goes on.
+  server.stalls = false;
+  answer();
+  const { captureId } = await starting;
+  await Promise.all([listing, pushing]);
+  const again = await send({ type: 'flush' });
+  await send({ type: 'stop' });
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+
+  check('Start goes ahead when the server answers neither its handshake nor its start', () => {
+    assert.ok(started.settled, 'Start had not returned');
+    assert.equal(started.value.recording, true);
+    assert.match(started.value.lastError || '', /^start: no answer from the server within 1 s$/);
+  });
+  check('the project list does not wait for it either', () => assert.ok(listed.settled, 'no project list'));
+  check('an upload the server does not answer is given up, deleting nothing', () => {
+    assert.ok(pushed.settled, 'Push now had not returned');
+    assert.match(pushed.value.lastError || '', /^no answer from the server within \d+ s$/);
+    assert.equal(pushed.value.pending, 3);
+    assert.equal(queued, 3);
+  });
+  check('and the next Push now uploads the same entries under the same seq', () => {
+    assert.deepEqual(chunks(captureId).map((c) => [c.seq, c.entries.length]), [[1, 3]]);
+    assert.equal(again.pending, 0);
+    assert.equal(again.lastError, null);
+  });
+}
+
+{
+  // Every request is answered 600 ms late. A start's body is a few hundred
+  // bytes, and a chunk's here about 1.1 MB compressed, which at the speed
+  // reckoned with takes over a second to send.
+  Object.assign(upload.TIMEOUTS ?? {}, { post: 200, bytesPerSecond: 1_000_000 });
+  const uploader = new upload.Uploader({ serverBase: 'https://netcapture.example.test', ingestSecret: 'test-secret', uploadEnabled: true });
+  const large = { ...entry('large'), _webSocketMessages: [{ type: 'receive', time: 0, opcode: 1, data: randomBytes(1_100_000).toString('base64') }] };
+  server.delay = 600;
+  const small = await uploader.start({ captureId: '20261015-000000-slow' }).catch((err) => err);
+  const chunk = await uploader.chunk('20261015-000000-slow', 1, [large], []).catch((err) => err);
+  server.delay = 0;
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+
+  check('a request is given up after its time', () =>
+    assert.equal(small?.message, 'no answer from the server within 1 s'));
+  check('which for a chunk includes the time its body takes on a slow link', () =>
+    assert.deepEqual(chunk, { ok: true }));
+}
+
+// --- Stop while a Start or resume waits on the server -----------------------
+{
+  server.stalls = true;
+  const starting = send({ type: 'start', label: 'stalled-start', project: 'acme-shop' });
+  await until(() => server.unanswered.size > 0, 'the handshake');
+  const attachedThen = held.size;
+  const stopping = send({ type: 'stop' });
+  await until(() => held.size === 0, 'the detach', 1_000).catch(() => {});
+  const stillAttached = held.size;
+  server.stalls = false;
+  answer();
+  const [started, stopped] = await Promise.all([starting, stopping]);
+
+  check('Stop asked for while Start waits on the server detaches the tabs without waiting for it', () => {
+    assert.ok(attachedThen > 0, 'no tab was attached');
+    assert.equal(stillAttached, 0, `${stillAttached} tabs still attached a second after Stop`);
+  });
+  check('and stops the capture', () => {
+    assert.equal(started.recording, true);
+    assert.equal(stopped.recording, false);
+    assert.deepEqual(server.posts.filter((p) => p.captureId === started.captureId).map((p) => p.op), ['start', 'finish']);
+  });
+}
+
+{
+  await send({ type: 'start', label: 'stalled-resume', project: 'acme-shop' });
+  // The worker restarts mid-capture, and the server has stopped answering.
+  server.stalls = true;
+  await import('../background.js?stalled-resume');
+  await until(() => server.unanswered.size > 0, "the resume's handshake");
+  const attachedThen = held.size;
+  const stopping = send({ type: 'stop' });
+  await until(() => held.size === 0, 'the detach', 1_000).catch(() => {});
+  const stillAttached = held.size;
+  server.stalls = false;
+  answer();
+  const stopped = await stopping;
+
+  check('so does Stop asked for while a resume waits on the server', () => {
+    assert.ok(attachedThen > 0, 'no tab was attached');
+    assert.equal(stillAttached, 0, `${stillAttached} tabs still attached a second after Stop`);
+    assert.equal(stopped.recording, false);
+  });
 }
 
 console.log('background');
