@@ -351,7 +351,12 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (live && live.config.scope === 'all-tabs' && info.status === 'loading') attachTab(tabId, tab.url);
+  if (!live || info.status !== 'loading') return;
+  // With Tabs set to the active tab, that tab only. Chrome detaches it on a
+  // chrome:// page or when it gains another extension's frame, and the
+  // attach after a detach skips or is refused there, so a page it loads
+  // later is the next chance to record it again.
+  if (live.config.scope === 'all-tabs' || tabId === live.activeTabId) attachTab(tabId, tab.url);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

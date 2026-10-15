@@ -98,6 +98,10 @@ project uses [Semantic Versioning](https://semver.org/).
   "could not be attached" with Chrome's "Cannot access a chrome:// URL", and
   a tab refused on one page drops off that list once it is recorded on a later
   one, also after a service worker restart.
+- With **Tabs** set to the active tab, that tab is recorded again once it
+  loads a page Chrome lets the extension debug, after visiting a `chrome://`
+  page or gaining another extension's frame. It was no longer recorded for
+  the rest of the capture.
 - The popup and the docs no longer blame DevTools for a tab that cannot be
   attached. The popup shows Chrome's reason on hover.
 - A server that accepts the connection and never answers no longer holds the

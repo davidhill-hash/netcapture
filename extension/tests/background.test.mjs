@@ -823,6 +823,55 @@ const legacyLeftovers = async (label) => {
 }
 
 {
+  // As above, with Tabs set to the active tab.
+  storage.scope = 'active-tab';
+  await send({ type: 'start', label: 'chrome-page-active-tab', project: 'acme-shop' });
+  Object.assign(tabs[0], { pendingUrl: 'chrome://settings/' });
+  forbidden.add(7);
+  held.delete(7);
+  listeners.debuggerDetach({ tabId: 7 }, 'target_closed');
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  delete tabs[0].pendingUrl;
+  forbidden.delete(7);
+  listeners.tabUpdated(7, { status: 'loading' }, structuredClone(tabs[0]));
+  const back = await until(() => held.has(7), 'the attach on the way back', 1_000).then(() => true, () => false);
+  const stopped = await send({ type: 'stop' });
+  storage.scope = 'all-tabs';
+
+  check('with Tabs set to the active tab, that tab is recorded again when it comes back from a chrome:// page', () => {
+    assert.ok(back, 'not attached again');
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+}
+
+{
+  // The recorded tab gains another extension's frame, with Tabs set to the
+  // active tab, and then goes to a page without it.
+  storage.scope = 'active-tab';
+  await send({ type: 'start', label: 'frame-active-tab', project: 'acme-shop' });
+  const calls = attached.length;
+  held.delete(7);
+  forbidden.add(7);
+  listeners.debuggerDetach({ tabId: 7 }, 'target_closed');
+  await until(() => attached.slice(calls).includes(7), 'the attach again', 2_000);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const listed = await send({ type: 'status' });
+  forbidden.delete(7);
+  listeners.tabUpdated(7, { status: 'loading' }, structuredClone(tabs[0]));
+  const back = await until(() => held.has(7), 'the attach on the next page', 1_000).then(() => true, () => false);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stopped = await send({ type: 'stop' });
+  storage.scope = 'all-tabs';
+
+  check("with Tabs set to the active tab, that tab is listed when Chrome detaches it for another extension's frame", () =>
+    assert.deepEqual(listed.attachErrors.map((e) => e.tabId), [7]));
+  check('and recorded again once it goes to a page without the frame', () => {
+    assert.ok(back, 'not attached again');
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+}
+
+{
   await send({ type: 'start', label: 'refused-then-attached', project: 'acme-shop' });
   // Refused once, on a page Chrome would not let it debug, then attached on
   // the next page.
