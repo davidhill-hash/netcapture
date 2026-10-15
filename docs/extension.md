@@ -95,7 +95,7 @@ codebases or clients apart on a shared server.
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
-| Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. |
+| Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
 
 Changes apply to the next capture. A running capture keeps the settings it
 started with, including after a service worker restart. The exception is the
@@ -126,6 +126,18 @@ Entries follow HAR 1.2 with additional fields, including:
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large` |
+
+## What is never recorded
+
+Whatever the settings say:
+
+- **The netcapture secret header.** The value of the `x-netcapture-secret`
+  header, in requests and responses and in any letter case, is replaced with
+  `[redacted]`, as is that of any header whose name contains
+  `x-netcapture-secret`. netcapture's clients send a server's secret in this
+  header, and so does any page that talks to a netcapture server, such as the
+  server's own web UI, with every request. The secret grants every capture on
+  that server.
 
 ## Reliability
 

@@ -24,12 +24,22 @@ usually act as the recorded user until those sessions expire.
   cannot be fetched by URL. With filesystem storage, restrict access to `NETCAPTURE_DIR` to the server's user.
 - **No default server.** The extension and CLI send data only to a server that
   has been configured explicitly.
+- **The secret stays out of captures.** The extension replaces the value of
+  the `x-netcapture-secret` header with `[redacted]` in every request and
+  response it records, whatever its redaction setting says. A page that talks
+  to a netcapture server, such as the server's own web UI, sends the secret in
+  that header. See
+  [What is never recorded](docs/extension.md#what-is-never-recorded).
 
 ## Recommendations
 
 - Serve over HTTPS.
 - Generate the secret randomly (`openssl rand -hex 24`), store it in your
   platform's secret manager, and rotate it if it may have been exposed.
+- Rotate the secret if you recorded with extension 1.0.0 while a recorded tab
+  had a netcapture server's web UI open. That version stored the page's
+  `x-netcapture-secret` header as it was sent, and **Redact cookies and auth
+  headers** did not cover it.
 - Leave `NETCAPTURE_REVEAL_PASSWORD` unset unless you need it, and use a strong
   value if you do.
 - Delete captures when they are no longer needed.

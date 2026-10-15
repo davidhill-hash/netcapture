@@ -301,6 +301,105 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   });
 }
 
+// --- netcapture's own secret ------------------------------------------------
+//
+// A recorded page can send the server's secret: the server's web UI does,
+// with every request. Its value never reaches a capture, whatever the
+// redaction setting says.
+{
+  const SECRET = 'nc-secret-0123456789';
+  for (const redactSecrets of [false, true]) {
+    const { capture, entries } = makeCapture({ redactSecrets }, { '910.1': '{"ok":true}', '910.2': '{}' });
+    const sent = { 'X-Netcapture-Secret': SECRET, 'x-netcapture-secret-previous': SECRET, Accept: 'application/json' };
+    // A redirect, so the secret also crosses a redirect response, then the
+    // request it led to, with the wire headers from both ExtraInfo events.
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: '910.1',
+      wallTime: 1_756_000_000,
+      timestamp: 9000,
+      type: 'Fetch',
+      request: { url: 'https://captures.example.test/api/captures', method: 'GET', headers: sent },
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+      requestId: '910.1',
+      headers: { 'x-netcapture-secret': SECRET, accept: 'application/json' },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+      requestId: '910.1',
+      statusCode: 307,
+      headers: { location: '/api/captures/', 'X-Netcapture-Secret': SECRET },
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: '910.1',
+      wallTime: 1_756_000_000.1,
+      timestamp: 9000.1,
+      type: 'Fetch',
+      redirectHasExtraInfo: true,
+      redirectResponse: {
+        status: 307,
+        statusText: 'Temporary Redirect',
+        mimeType: 'text/plain',
+        headers: { Location: '/api/captures/', 'X-Netcapture-Secret': SECRET },
+      },
+      request: { url: 'https://captures.example.test/api/captures/', method: 'GET', headers: sent },
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+      requestId: '910.1',
+      headers: { 'X-NETCAPTURE-SECRET': SECRET },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: '910.1',
+      type: 'Fetch',
+      hasExtraInfo: true,
+      response: {
+        status: 200,
+        mimeType: 'application/json',
+        headers: { 'content-type': 'application/json', 'x-netcapture-secret-echo': SECRET },
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+      requestId: '910.1',
+      statusCode: 200,
+      headers: { 'content-type': 'application/json', 'x-netcapture-secret-echo': SECRET },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '910.1', timestamp: 9000.2 });
+    // And a request with no ExtraInfo at all, whose headers are the ones
+    // Chrome reports before sending.
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: '910.2',
+      wallTime: 1_756_000_001,
+      timestamp: 9001,
+      type: 'Fetch',
+      request: { url: 'https://captures.example.test/api/captures?view=projects', method: 'GET', headers: sent },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: '910.2',
+      type: 'Fetch',
+      hasExtraInfo: false,
+      response: { status: 200, mimeType: 'application/json', headers: { 'X-Netcapture-Secret': SECRET } },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '910.2', timestamp: 9001.1 });
+    await capture.drain();
+
+    const headers = entries.flatMap((e) => [...e.request.headers, ...e.response.headers]);
+    const named = headers.filter((h) => h.name.toLowerCase().includes('x-netcapture-secret'));
+    check(`the x-netcapture-secret header is redacted with redaction ${redactSecrets ? 'on' : 'off'}`, () => {
+      assert.equal(entries.length, 3);
+      // Every place it was sent: both hops' requests and responses (from
+      // their ExtraInfo), and the request without ExtraInfo, which has two,
+      // and its response.
+      assert.equal(named.length, 7, `${named.length} headers named after it`);
+      for (const h of named) assert.equal(h.value, '[redacted]', h.name);
+    });
+    check(`its value appears nowhere in the entries with redaction ${redactSecrets ? 'on' : 'off'}`, () =>
+      assert.ok(!JSON.stringify(entries).includes(SECRET)));
+    check(`other headers are kept as they were with redaction ${redactSecrets ? 'on' : 'off'}`, () => {
+      assert.equal(entries[0].response.redirectURL, '/api/captures/');
+      assert.ok(headers.some((h) => h.name.toLowerCase() === 'accept' && h.value === 'application/json'));
+    });
+  }
+}
+
 // --- filters ----------------------------------------------------------------
 {
   const { capture, entries } = makeCapture({ matches: (url) => url.includes('keepme') });

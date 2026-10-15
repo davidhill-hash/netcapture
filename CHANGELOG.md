@@ -147,6 +147,13 @@ project uses [Semantic Versioning](https://semver.org/).
   name into `default`, as it does an empty one. Objects stored on Vercel Blob
   under such a name by 1.0.0, if any, are no longer listed or read; delete
   them from the Blob store.
+- The extension never records the value of the `x-netcapture-secret` header,
+  which carries a netcapture server's secret. A recorded tab with the
+  server's web UI open sent it with every request, and the capture kept it in
+  plain text: **Redact cookies and auth headers** did not cover it. It is now
+  replaced with `[redacted]` in requests and responses, as is any header whose
+  name contains it, whether redaction is on or off. If you recorded with 1.0.0
+  while the web UI was open, rotate the secret.
 
 ## [1.0.0] - 2026-09-17
 

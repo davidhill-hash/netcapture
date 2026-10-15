@@ -35,16 +35,25 @@ const ORPHAN_EXTRA_INFO_MS = 30_000;
 
 const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
 
+/**
+ * The header netcapture's own clients send the server's secret in. A page that
+ * talks to a netcapture server sends it too, as the server's web UI does with
+ * every request, and the secret grants every capture on that server, so its
+ * value is never recorded, whatever the redaction setting says. Matched
+ * within a header's name, so a variant such as x-netcapture-secret-previous
+ * is covered too.
+ */
+const SECRET_HEADER = 'x-netcapture-secret';
+
 /** CDP returns headers as an object whose values may be "\n"-joined duplicates. */
 function headerArray(headers, redact) {
   const out = [];
   for (const [name, raw] of Object.entries(headers || {})) {
+    const lower = name.toLowerCase();
+    const hidden = lower.includes(SECRET_HEADER) || (redact && SENSITIVE.has(lower));
     const values = String(raw).split('\n');
     for (const value of values) {
-      out.push({
-        name,
-        value: redact && SENSITIVE.has(name.toLowerCase()) ? '[redacted]' : value,
-      });
+      out.push({ name, value: hidden ? '[redacted]' : value });
     }
   }
   return out;
