@@ -735,10 +735,10 @@ export class Capture {
     if (frame.parentId) return; // only a top-level frame starts a HAR page
     // A page Chrome is prerendering is not the tab's page until it is shown,
     // and its frames start no HAR page: what it loads meanwhile is filed
-    // under the page shown, marked _prerender. Starting a page for it when
-    // it is shown is left to the page recorder (design step 8): no Chrome
-    // this was tested with prerenders in a recorded tab (docs/extension.md,
-    // Limitations), so the signal for it is unverified.
+    // under the page shown, marked _prerender. Opening a page for it when it
+    // is shown is not implemented: no Chrome this was tested with prerenders
+    // in a recorded tab (docs/extension.md, Limitations), so the activation
+    // signal is unverified.
     const made = this.sessionTarget(source);
     if (made?.pending) await made.pending; // a session from before a worker restart: what it is
     if (made?.subtype === 'prerender') return;
