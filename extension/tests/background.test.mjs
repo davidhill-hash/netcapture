@@ -30,6 +30,7 @@ const attached = []; // tab ids, in attach order
 // command still waiting with an error.
 const held = new Set(); // tabs this extension holds a debugger session on
 const forbidden = new Set(); // tabs Chrome will not let the extension debug
+const failEnable = new Set(); // held tabs whose next Network.enable fails
 const waiting = new Set(); // getResponseBody calls not answered yet
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
@@ -91,6 +92,10 @@ globalThis.chrome = {
     },
     sendCommand: ({ tabId }, method, params, done) => {
       if (!held.has(tabId)) return reply(done, undefined, notAttached(tabId));
+      // As when the renderer is navigating or has crashed.
+      if (method === 'Network.enable' && failEnable.delete(tabId)) {
+        return reply(done, undefined, 'Inspected target navigated or closed');
+      }
       if (method !== 'Network.getResponseBody') return reply(done, {});
       // The page takes a moment to send a body, and a page busy in a script
       // may not send it at all.
@@ -499,6 +504,17 @@ const entry = (path) => ({
     assert.deepEqual(stopped.attachErrors, [
       { tabId: 13, url: 'https://example.com/locked', message: 'Cannot attach to this target.' },
     ]));
+}
+
+{
+  // The attach goes through, then enabling the Network domain fails.
+  failEnable.add(9);
+  await send({ type: 'start', label: 'navigating', project: 'acme-shop' });
+  const stopped = await send({ type: 'stop' });
+
+  check('a tab whose domains could not be enabled is reported', () =>
+    assert.deepEqual(stopped.attachErrors.map((e) => [e.tabId, e.message]), [[9, 'Inspected target navigated or closed']]));
+  check('and still detached at Stop, since the attach went through', () => assert.equal(held.size, 0));
 }
 
 // --- a capture resumed after the worker restarts ----------------------------
