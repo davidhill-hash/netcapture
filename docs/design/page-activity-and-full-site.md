@@ -753,7 +753,7 @@ At most 8 frames are included per snapshot, in that order of preference. The oth
    - it hashes each document;
    - it builds the resource map ([§3.5](#35-dom-snapshots)).
 
-No `postMessage` is used, so nothing about stitching is visible to the page. The mapping is verified on the fixture site ([§14.4](#144-conformance-and-compatibility-jobs)).
+No `postMessage` is used, so nothing about stitching is visible to the page. The mapping is verified on the fixture site ([§14.5](#145-fixture-sites-and-real-chrome-end-to-end)).
 
 **Popups.**
 - In all-tabs scope, popups are attached as tabs of their own through `tabs.onCreated`, as in 1.0.1, not through auto-attach. A tab created at `about:blank` is attached before it navigates. A tab opened from a link or by `window.open()` can miss its first requests, so its first page may lack its document and early subresources; its agent still arms through the `recheck` ([§4.4](#44-the-agent)).
@@ -776,7 +776,7 @@ Snapshots keep the tree structure as declarative shadow DOM. Outlines and descri
 
 **Back/forward cache.** `frameNavigated` with type `BackForwardCacheRestore` produces `navigate {how: 'back-forward'}`. The agent reconnects on `pageshow`.
 
-**Prerendering.** These steps are pinned by a fixture page with speculation rules ([§14.4](#144-conformance-and-compatibility-jobs)); the activation signal is unverified today.
+**Prerendering.** These steps are pinned by a fixture page with speculation rules ([§14.5](#145-fixture-sites-and-real-chrome-end-to-end)); the activation signal is unverified today.
 1. An auto-attached target with `targetInfo.subtype === 'prerender'` is tagged.
 2. Its requests are recorded with `_prerender: true`, because they are real traffic. It opens no HAR page, emits no `navigate`, and is not the tab's pageref.
 3. Activation is detected when `Target.targetInfoChanged` shows the subtype is no longer `prerender`, or by the agent's `prerenderingchange` as a fallback.
@@ -2239,7 +2239,7 @@ Caps are 5 MB and 20,000 tags per body.
 
 ## 13. Performance and size budgets
 
-These are targets. Each is measured on the fixture sites ([§14.4](#144-conformance-and-compatibility-jobs)) before release, and the measured numbers go into docs/extension.md. Synthetic measurements taken while preparing this design, on a fast Mac in headless Chrome 155:
+These are targets. Each is measured on the fixture sites ([§14.5](#145-fixture-sites-and-real-chrome-end-to-end)) before release, and the measured numbers go into docs/extension.md. Synthetic measurements taken while preparing this design, on a fast Mac in headless Chrome 155:
 - The snapshot serializer took 67–117 ms and produced 1.2 MB at 43k elements, and 0.31–0.66 s and 5.4 MB at 211k elements.
 - Re-serialising the CSSOM took 30–38 ms at 10k rules and 93–100 ms at 30k rules. Hence the sheet cache.
 - Canvas PNG encoding took 20–580 ms. Hence asynchronous WebP encoding after the walk.
