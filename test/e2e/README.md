@@ -1,0 +1,174 @@
+# Browser tests
+
+End-to-end tests of the extension in a real Chrome: the extension in this
+checkout is installed into headless Chrome, records pages of a local fixture
+site, and uploads to the reference server, whose copy is then read back with
+the CLI. `CONTRIBUTING.md` says how to run them; this file is for writing
+them.
+
+```
+test/
+  site/server.mjs        the fixture site (node test/site/server.mjs serves it on its own)
+  site/websocket.mjs     its WebSocket server (RFC 6455, no dependencies)
+  site/server.test.mjs   the site's own test, first in every run
+  e2e/run.mjs            the runner: every scenario in turn, one summary table
+  e2e/lib/               the harness (import * as h from '../lib/index.mjs')
+  e2e/scenarios/         one file per scenario, each runnable on its own
+  compat/                checks against release 1.0.0 (see "Compatibility" below)
+```
+
+## Scenarios
+
+| Scenario | What it checks |
+|---|---|
+| `smoke` | A page recorded through the popup reaches the server intact, as `list`, `index`, `entry`, `search` and `get` read it |
+| `websocket` | A WebSocket entry's start, duration and frame times, against Chrome's own timestamps, the page's clock and the site's; a socket refused before its handshake |
+| `worker-restart` | The service worker stopped mid-capture, with every tab and with the active tab only: the capture resumes with its settings, chunk numbers continue, nothing is lost or sent twice, redaction holds |
+| `bodies-at-stop` | Stop while a 5 MB body is being read and a slow response is still on the wire: the body is kept, the slow request is marked, Stop stays within its grace period |
+| `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs, navigations and a worker restart during Stop |
+| `leftovers` | Entries a failed upload leaves after Stop: Push now, Save .har, Start refused once and then discarding them |
+| `oversized-413` | Entries larger than the server accepts, refused by the server's limit and by a proxy's: cut down, uploaded, nothing stuck |
+| `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, and a capture still recording |
+| `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
+
+## Compatibility
+
+`test/compat/` checks this checkout against release 1.0.0, whose files are
+exported from the `v1.0.0` tag:
+
+| File | Run by | What it checks |
+|---|---|---|
+| `old-verify.mjs` | `npm run test:compat` | Release 1.0.0's conformance suite passes against the reference server and the application |
+| `old-cli.mjs` | `npm run test:compat` | Release 1.0.0's CLI lists, indexes, reads, searches, downloads and imports captures on both, the capture uploaded by this checkout's upload client |
+| `old-reference-server.mjs` | `npm run test:browser` | This checkout's extension records to release 1.0.0's reference server |
+| `old-extension.mjs` | `npm run test:browser` | Release 1.0.0's extension records to this checkout's reference server, and to the application when it is built |
+
+## Writing a scenario
+
+A scenario is a file in `scenarios/` that calls `h.scenario(name, body)`. The
+runner finds it there. Start from `smoke.mjs`.
+
+```js
+import * as h from '../lib/index.mjs';
+
+await h.scenario('example', async (t) => {
+  const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
+  const site = await h.startFixtureSite();
+  const { browser, ext } = await h.launchChrome();
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: 'acme-shop' });
+  const page = await h.openPage(browser, site.url('/blank'));
+  await ext.startCapture({ label: 'example', project: 'acme-shop' });
+  await page.goto(site.url('/fetch-page?token=abc'));
+  await h.pageDone(page);
+  await ext.waitForEntries(3);
+  const { state } = await ext.stopCapture();
+  t.check('every request was uploaded', state.uploaded === 3, `uploaded ${state.uploaded}`);
+});
+```
+
+- **Checks are soft.** `t.check(name, pass, detail)` records a result and
+  goes on, so one run shows every failure. A thrown error ends the scenario
+  as a failed check of its own. Put what was observed in `detail`: it is what
+  a failure in CI shows.
+- **A documented Chrome limitation is reported, not failed:**
+  `t.limitation(name, showed, detail)`, for behaviour that
+  `docs/extension.md` lists under Limitations.
+- **Wait for events, not for time.** Wait for the state a step changes:
+  `ext.waitForEntries(n)`, `ext.waitForRecorded(url)`,
+  `ext.waitForAllRecorded(urls)`, `ext.waitForAttached(tabIds)`,
+  `ext.waitForPersisted()`, `ext.waitForPopup(predicate)`,
+  `site.waitFor(predicate)`, `proxy.waitFor(predicate)`, or `h.waitFor(fn)`
+  for anything else. The one exception is checking that something does _not_
+  happen, which has no event: `h.observationWindow(ms)`, with a comment saying
+  what the window gives time for.
+- **Requests are counted exactly.** Every fixture page declares an empty
+  favicon, so Chrome requests none, and a page makes exactly the requests its
+  source shows. Do not navigate a tab to a document that is not HTML (JSON,
+  an image): Chrome then requests `/favicon.ico` for it. Fetch such a URL from
+  a page instead.
+- **Use the fixture site's names** (`site.url('/path', 'app')`). The hosts
+  `blog`, `pay`, `cdn` and `app` under `example.test` are separate origins of
+  one site; the site's address (`http://127.0.0.1:<port>`) is a different
+  site. Pages that a scenario needs go into `test/site/server.mjs`, with a
+  check in `server.test.mjs`.
+- **Neutral names**: projects such as `acme-shop` and `blog`, hosts under
+  `example.test` or `example.com`.
+
+## The harness
+
+Everything is exported from `lib/index.mjs`.
+
+**Processes** (`processes.mjs`). Everything the harness starts is registered
+with its PID and stopped by that PID only, by `cleanup()` at the end of a
+scenario, on SIGINT and SIGTERM, and with SIGKILL on exit. Browsers and
+servers already running on the machine are never touched. `newDir(name)` makes
+a directory in the scenario's run directory; `newProfileDir()` a Chrome
+profile there. `REPO`, `EXTENSION`, `SECRET`, `EXTENSION_VERSION` and
+`PACKAGE_VERSION` name what is under test.
+
+**Servers** (`servers.mjs`). `startReferenceServer({ dataDir, env, script,
+port })` runs a reference server on a free port of 127.0.0.1 (`script` runs
+another release's). The reference server listens on every interface by
+itself, so it is started with `listen-preload.mjs`, which binds it to
+127.0.0.1 and reports the port it got. `startApp({ dataDir })` runs the built
+application. `startIngestProxy({ target, hold, refuse })` puts a proxy in
+front of either that logs every ingest request (op, seq, entries, status),
+and can hold some back or refuse them. `startFixtureSite()` starts the site on
+free ports. `serverIndex()` reads a capture's index from the API.
+
+**Chrome** (`chrome.mjs`). `launchChrome({ extension, profileDir,
+keepProfile, args })` starts headless Chrome on a new profile, with
+`--host-resolver-rules` mapping `*.example.test` to 127.0.0.1, and installs the
+extension. `CHROME_PATH` chooses the binary. Chrome's output goes to
+`chrome-<n>.log` in the run directory. `openPage()` opens a page in a window
+of its own; `pageDone(page)` waits for a fixture page's script to finish.
+
+**The extension** (`extension.mjs`). `ext` drives the extension as a person
+does: `startCapture()`, `stopCapture()`, `pushNow()`, `pickProject()` and
+`saveHar()` click the real popup; `readPopup()` reads what it shows. It also
+reads what the extension holds: `status()`, `recorderState()`,
+`queueCounts()`, `queuedEntries()`, `attachedTabs()`, `tabIdOf(page)`, and
+`evaluate(fn)` runs code in the service worker. `restartWorker()` stops the
+worker as Chrome's idle eviction does and waits for the next one.
+
+**The CLI** (`cli.mjs`). `cli(args, { url })` runs the CLI with the server and
+secret in an otherwise empty environment, so it never reads a `.env` file.
+`cliGetHar()`, `parseList()` and `parseIndex()` read its output.
+
+**Releases** (`release.mjs`). `exportRelease(dir, paths)` exports files of
+release 1.0.0 from its git tag with `git archive`, which writes nothing to the
+repository. A clone without tags needs `git fetch --tags`.
+
+## Why the harness works the way it does
+
+1. **Chrome ignores `--load-extension` from version 137 on.** The extension
+   is installed with `Extensions.loadUnpacked` over the pipe transport, which
+   needs `--enable-unsafe-extension-debugging`.
+2. **A hidden tab hangs puppeteer.** A background tab gets no rendering
+   frames, so `page.click()` and `waitForFunction()`'s default polling wait
+   until the protocol timeout. Every page gets a window of its own, and
+   `waitForFunction` is given `{ polling: 50 }`.
+3. **The popup and the messenger are opened by the worker, unfocused.** In
+   headless Chrome the current window is the most recently created focused
+   one, and Start records the active tab of the current window. A window
+   created with `focused: false` leaves the page under test active, as a real
+   toolbar popup does. Open the page Start should take last.
+4. **`chrome.debugger.getTargets()` says `attached` for any client,**
+   puppeteer included. `attachedTabs()` sends a no-op command to each tab from
+   the worker instead, which only the extension's own sessions answer.
+5. **The real popup polls the worker every second,** which keeps it awake.
+   Close it (`closePopup()`) before anything that depends on the worker being
+   left alone.
+6. **Idle eviction does not happen under puppeteer:** its session on the
+   worker keeps it alive. `restartWorker()` stops it explicitly.
+7. **The popup lags the worker by up to a second.** Use `waitForPopup()`.
+8. **The recorder writes its counters to storage on a 400 ms timer.** A worker
+   stopped before that resumes with older counts, which real eviction, after
+   30 idle seconds, never does. `waitForPersisted()` before `restartWorker()`.
+9. **Chrome does not keep an extension loaded with `loadUnpacked` across a
+   browser restart,** and the profile keeps the old service worker
+   registration. `upgrade-from-1.0.0.mjs` loads the extension again from the
+   same directory, so it keeps its id, after unregistering the old worker.
+10. **Chrome reports no close for a WebSocket whose page is left,** so the
+    recorder files such a socket only at Stop. A scenario that needs a socket
+    filed before Stop closes it from the page.

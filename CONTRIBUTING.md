@@ -35,7 +35,62 @@ npm run build
 
 # with a server running:
 NETCAPTURE_SECRET=... npm run verify -- http://localhost:3000
+
+# for a change to the extension, the servers or the CLI:
+npm run test:browser
+npm run test:compat
 ```
+
+### Browser tests
+
+`npm run test:browser` installs the extension into headless Chrome, records
+pages of a local fixture site and checks what reaches the reference server.
+It takes a few minutes and prints one table of results. It needs Chrome
+137 or later: the installed Google Chrome is found where it usually is, and
+`CHROME_PATH` chooses another binary, such as Chrome for Testing:
+
+```bash
+npx @puppeteer/browsers install chrome@stable
+CHROME_PATH=/path/to/chrome npm run test:browser
+```
+
+Each browser starts with a new, temporary profile and runs headless, so your
+own Chrome profile and windows are left alone. Every server the tests start
+listens on 127.0.0.1, on a port nothing else uses, and everything they start is
+stopped when they end. The fixture site's hostnames (`blog.example.test` and
+others) resolve only inside those browsers.
+
+```bash
+node test/e2e/run.mjs smoke websocket          # some of the scenarios
+node test/e2e/scenarios/leftovers.mjs          # one scenario, with its full output
+E2E_KEEP=1 npm run test:browser                # keep every run's directory
+E2E_ITERATIONS=5 npm run test:browser          # repeat the race scenarios' rounds
+```
+
+A run that fails keeps its output, including each scenario's log, the servers'
+logs and Chrome's own, and says where. `E2E_OUT=<dir>` puts it in a directory
+of your choice. CI runs the tests with Chrome for Testing and uploads that
+directory when they fail.
+
+On Ubuntu 23.10 and later, Chrome's sandbox cannot start unless Chrome has an
+AppArmor profile, which Chrome for Testing does not. Allow it as CI does,
+until the next reboot:
+
+```bash
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+`test/e2e/README.md` describes the harness and how to write a scenario.
+
+### Compatibility tests
+
+`npm run test:compat` runs release 1.0.0's conformance suite and CLI against
+the reference server and the application in your checkout. It needs the
+application built (`npm run build`), and the `v1.0.0` tag, which a clone made
+without tags gets with `git fetch --tags`. Two more checks, release 1.0.0's
+extension against this checkout's servers and this checkout's extension
+against release 1.0.0's reference server, need a browser and run with the
+browser tests.
 
 ## Protocol changes
 
