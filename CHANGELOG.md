@@ -21,6 +21,9 @@ project uses [Semantic Versioning](https://semver.org/).
   many of the documents and fetches a page makes while loading. Such entries
   had only the headers Chrome reports before sending. Each hop of a redirect
   now gets its own wire headers, not the next hop's.
+- The reference server closes the connection after refusing a chunk as too
+  large. The rest of the refused body was left on it, so the next upload on
+  that connection, the retry, was answered only after about 6 seconds.
 - Two writes of the same chunk at once, as when an extension resends a chunk
   whose acknowledgement was lost, no longer fail with `502` (application) or
   `500` (reference server), or leave a chunk that does not parse.

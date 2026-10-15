@@ -192,7 +192,10 @@ async function ingest(req, res, url) {
     payload = await readPayload(req);
   } catch (err) {
     if (err?.tooBig) {
-      return json(res, 413, { error: 'chunk too large', maxChunkBytes: MAX_CHUNK_BYTES });
+      // The rest of the body is still unread on the connection, which would
+      // hold the client's next request on it until the keep-alive timeout
+      // closed it, so it is closed now.
+      return json(res, 413, { error: 'chunk too large', maxChunkBytes: MAX_CHUNK_BYTES }, { connection: 'close' });
     }
     return json(res, 400, { error: `unreadable body: ${String(err.message || err)}` });
   }
