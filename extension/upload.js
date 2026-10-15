@@ -8,6 +8,8 @@
 // so a retry after a timeout that in fact succeeded overwrites itself rather
 // than duplicating entries.
 
+import { byteSize } from './batch.js';
+
 async function gzip(text) {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Response(stream).arrayBuffer();
@@ -202,8 +204,8 @@ export class Uploader {
    * them: the UTF-8 length of the JSON, before compression. A chunk of one
    * entry is exactly this plus the entry.
    */
-  chunkOverhead(captureId, seq, pages) {
-    return new TextEncoder().encode(JSON.stringify(this.chunkPayload(captureId, seq, [], pages))).length;
+  chunkOverhead(captureId, seq, pages = []) {
+    return byteSize(this.chunkPayload(captureId, seq, [], pages));
   }
 
   finish(captureId, summary) {

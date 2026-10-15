@@ -14,6 +14,8 @@
 //     response on the next requestWillBeSent, so each hop ends at that point
 //     and a new one starts.
 
+import { byteSize } from './batch.js';
+
 const SENSITIVE = new Set([
   'cookie',
   'set-cookie',
@@ -855,13 +857,6 @@ export class Capture {
     const stoppedTs = socket.clock.ts + (endedAt / 1000 - socket.clock.wall);
     return Math.max(stoppedTs, socket.lastTs ?? socket.startTs);
   }
-}
-
-const utf8 = new TextEncoder();
-
-/** Size as the server measures it: the UTF-8 length of the JSON. */
-function byteSize(value) {
-  return utf8.encode(JSON.stringify(value)).length;
 }
 
 /**

@@ -392,6 +392,49 @@ const entry = (path) => ({
   });
 }
 
+// --- batches measured as the server measures them ---------------------------
+{
+  // A server that takes 60,000 bytes a chunk. The entries are mostly
+  // two-byte characters, so counted in characters a batch of them is nearly
+  // twice what the server counts; and the page titles are long.
+  const limit = 60_000;
+  server.maxChunkBytes = limit;
+  const capture = await send({ type: 'start', label: 'utf8', project: 'acme-shop' });
+  for (let n = 0; n < 12; n++) {
+    await store.appendEntry({
+      ...entry(`utf8-${n}`),
+      response: { status: 200, headers: [], content: { size: 9000, mimeType: 'text/plain', text: 'é'.repeat(9000) } },
+    });
+  }
+  for (let n = 0; n < 200; n++) {
+    await store.appendPage({
+      id: `page_utf8_${n}`,
+      startedDateTime: '2026-10-15T00:00:00.000Z',
+      title: `https://blog.example.com/${'中'.repeat(200)}/${n}`,
+      pageTimings: { onContentLoad: -1, onLoad: -1 },
+    });
+  }
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
+  const sent = chunks(capture.captureId);
+  await send({ type: 'stop' });
+  server.maxChunkBytes = 20_000_000;
+
+  check('a batch is measured in UTF-8 bytes, as the server counts it, so none is refused as too large', () => {
+    assert.equal(server.tooLarge, refusals, `${server.tooLarge - refusals} refused`);
+    for (const c of sent) {
+      const size = Buffer.byteLength(JSON.stringify(c));
+      assert.ok(size <= limit, `chunk ${c.seq} is ${size} bytes`);
+    }
+  });
+  check('pages count against it too, and every entry and page is uploaded', () => {
+    assert.equal(sent.flatMap((c) => c.entries).length, 12);
+    assert.equal(new Set(sent.flatMap((c) => c.pages || []).map((p) => p.id)).size, 200);
+    assert.equal(pushed.pending, 0);
+    assert.equal(pushed.lastError, null);
+  });
+}
+
 // --- entries a failed Stop left behind --------------------------------------
 {
   const first = await send({ type: 'start', label: 'checkout', project: 'acme-shop' });

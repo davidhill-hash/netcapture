@@ -13,6 +13,13 @@ project uses [Semantic Versioning](https://semver.org/).
   focused window, which is the same window when the popup is opened with a
   click, but not when another window took the focus since, as under
   automation.
+- An upload batch is measured in bytes, as a server counts a chunk, and page
+  details count towards it. Measured in characters, a batch of non-ASCII
+  text came to as much as three times what the server counts, and was
+  refused as too large and halved before it got through. Every chunk also
+  carried every page detail still queued, uncounted, so with enough of them
+  queued, as after a long outage of the server, every chunk was refused and
+  nothing more was uploaded.
 
 ## [1.0.1] - UNRELEASED-DATE
 

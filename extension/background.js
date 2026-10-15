@@ -821,16 +821,19 @@ async function uploadQueued({ final = false } = {}) {
   try {
     await sendStart(ctx);
     for (;;) {
+      const state = await readState();
+      const seq = (await lastSeq(state)) + 1;
+      // maxBatchBytes is the whole chunk, as the server counts it, so the
+      // batch has what the envelope leaves.
       batch = await store.peekBatch({
         maxEntries: ctx.config.flushEntries,
-        maxBytes: ctx.maxBatchBytes,
+        maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(state.captureId, seq),
       });
       if (!batch.entries.length && !batch.pages.length) {
         // A stopped capture's leftovers are all uploaded now. The finish sent
         // at Stop did not count them, or never arrived, so send it again:
         // finish merges into the metadata, so repeating it is safe.
         if (ctx !== live) {
-          const state = await readState();
           try {
             await ctx.uploader.finish(state.captureId, {
               endedAt: new Date(state.endedAt ?? Date.now()).toISOString(),
@@ -847,8 +850,6 @@ async function uploadQueued({ final = false } = {}) {
         break;
       }
 
-      const state = await readState();
-      const seq = (await lastSeq(state)) + 1;
       sent = { captureId: state.captureId, seq };
       await ctx.uploader.chunk(state.captureId, seq, batch.entries, batch.pages);
       // The local copy is dropped only after the server acknowledged the chunk,

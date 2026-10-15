@@ -163,7 +163,8 @@ Whatever the settings say:
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`. An entry too large to upload even on its own is cut
+  responds with `413`. A batch is measured as the server measures a chunk, in
+  bytes of its uncompressed JSON, page details included. An entry too large to upload even on its own is cut
   down to the size the server reports it accepts, rather than holding up the
   entries recorded after it: it is sent without its bodies (`_bodySkipped:
   "too-large"`) and, for a WebSocket, without the frames that do not fit
@@ -243,6 +244,7 @@ Whatever the settings say:
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time |
+| `batch.js` | What goes into one chunk, measured as the server measures it |
 | `store.js` | IndexedDB queue of entries awaiting upload |
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |

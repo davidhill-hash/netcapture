@@ -6,6 +6,8 @@
 // worst outcome is a chunk uploaded twice, which the server overwrites by
 // sequence number.
 
+import { byteSize, selectBatch } from './batch.js';
+
 const DB_NAME = 'netcapture';
 const DB_VERSION = 1;
 
@@ -44,15 +46,6 @@ function wrap(request) {
   });
 }
 
-/** Approximate serialized size, used only to decide when a chunk is full. */
-function sizeOf(value) {
-  try {
-    return JSON.stringify(value).length;
-  } catch {
-    return 1024;
-  }
-}
-
 export async function appendEntry(record) {
   const db = await openDb();
   const { t, done } = tx(db, ['entries'], 'readwrite');
@@ -68,7 +61,9 @@ export async function appendPage(record) {
 }
 
 /**
- * Read (but do not delete) the next batch to upload.
+ * Read (but do not delete) the next batch to upload: the oldest entries and
+ * pages that selectBatch() picks for `maxBytes`, the room a chunk has besides
+ * its envelope, in UTF-8 bytes as the server counts them.
  *
  * Always returns at least one entry when any exist, even if that entry is over
  * budget, so an entry larger than a batch still goes out. One larger than the
@@ -76,44 +71,52 @@ export async function appendPage(record) {
  */
 export async function peekBatch({ maxEntries, maxBytes }) {
   const db = await openDb();
+  // Each store is read only as far as the batch could reach: past the budget,
+  // or to maxEntries entries.
+  const entries = await readUntil(db, 'entries', (taken, bytes) => taken >= maxEntries || bytes > maxBytes);
+  const pages = await readUntil(db, 'pages', (_taken, bytes) => bytes > maxBytes);
+  const pick = selectBatch({
+    entries: entries.map((row) => row.bytes),
+    pages: pages.map((row) => row.bytes),
+    budget: maxBytes,
+    maxEntries,
+  });
+  const chosen = entries.slice(0, pick.entries);
+  const chosenPages = pages.slice(0, pick.pages);
+  return {
+    entries: chosen.map((row) => row.value),
+    keys: chosen.map((row) => row.key),
+    pages: chosenPages.map((row) => row.value),
+    pageKeys: chosenPages.map((row) => row.key),
+    bytes: pick.bytes,
+  };
+}
 
-  // Entries and pages use separate transactions: an IndexedDB transaction
-  // closes as soon as the event loop turns with no request outstanding, so one
-  // transaction spanning two awaited cursor walks would be inactive by the
-  // time the second started.
-  const entries = [];
-  const keys = [];
+/**
+ * The oldest records of a store, each with its byteSize(), until `enough(taken,
+ * bytes)` says no more could go into a batch.
+ *
+ * One transaction per store: an IndexedDB transaction closes as soon as the
+ * event loop turns with no request outstanding, so one transaction spanning
+ * two awaited cursor walks would be inactive by the time the second started.
+ */
+async function readUntil(db, name, enough) {
+  const rows = [];
   let bytes = 0;
-  {
-    const { t } = tx(db, ['entries'], 'readonly');
-    await new Promise((resolve, reject) => {
-      const cursorReq = t.objectStore('entries').openCursor();
-      cursorReq.onerror = () => reject(cursorReq.error);
-      cursorReq.onsuccess = () => {
-        const cursor = cursorReq.result;
-        if (!cursor) return resolve();
-        const size = sizeOf(cursor.value);
-        // Take at least one entry regardless of the byte budget.
-        if (entries.length && (entries.length >= maxEntries || bytes + size > maxBytes)) return resolve();
-        entries.push(cursor.value);
-        keys.push(cursor.key);
-        bytes += size;
-        cursor.continue();
-      };
-    });
-  }
-
-  const pages = [];
-  const pageKeys = [];
-  {
-    const { t } = tx(db, ['pages'], 'readonly');
-    const store = t.objectStore('pages');
-    const [values, storedKeys] = await Promise.all([wrap(store.getAll()), wrap(store.getAllKeys())]);
-    pages.push(...values);
-    pageKeys.push(...storedKeys);
-  }
-
-  return { entries, keys, pages, pageKeys, bytes };
+  const { t } = tx(db, [name], 'readonly');
+  await new Promise((resolve, reject) => {
+    const cursorReq = t.objectStore(name).openCursor();
+    cursorReq.onerror = () => reject(cursorReq.error);
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor || enough(rows.length, bytes)) return resolve();
+      const size = byteSize(cursor.value);
+      rows.push({ key: cursor.key, value: cursor.value, bytes: size });
+      bytes += size;
+      cursor.continue();
+    };
+  });
+  return rows;
 }
 
 /**
