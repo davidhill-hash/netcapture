@@ -1,6 +1,6 @@
 import { BAKED_SERVER_BASE } from './baked.js';
 import { loadRecord, saveRecord } from './config.js';
-import { recordAfter, showRecord } from './record-controls.js';
+import { recordAfter, showRecord, switchesOf } from './record-controls.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -54,7 +54,7 @@ function paintProjects(projects, selected, recording) {
   }
 }
 
-const recordControls = { preset: $('#preset'), bodies: $('#bodies'), cap: $('#cap'), summary: $('#recordSummary') };
+const recordControls = { preset: $('#preset'), bodies: $('#bodies'), cap: $('#cap'), actions: $('#actions'), summary: $('#recordSummary') };
 /** The record the Record controls show, which a change to them starts from. */
 let shownRecord = null;
 
@@ -73,7 +73,7 @@ function paintRecord(state, stored) {
 }
 
 // Each change is saved at once: the popup closes when it loses the focus.
-for (const control of [recordControls.preset, recordControls.bodies, recordControls.cap]) {
+for (const control of switchesOf(recordControls)) {
   control.addEventListener('change', async () => {
     // Custom, picked as such, is chosen with the streams: picking it opens
     // them, and the record stays what its switches are until one changes.
@@ -98,6 +98,11 @@ function paint(state) {
   $('#uploaded').textContent = (state.uploaded || 0).toLocaleString();
   $('#pending').textContent = (state.pending || 0).toLocaleString();
   $('#bytes').textContent = fmtBytes(state.bytes || 0);
+  // Page activity, for a capture that records it.
+  const actions = recordsActions(state);
+  for (const el of document.querySelectorAll('.events')) el.classList.toggle('hidden', !actions);
+  $('#events').textContent = (state.events || 0).toLocaleString();
+  $('#markRow').classList.toggle('hidden', !(on && actions && !state.stopping));
 
   const link = $('#link');
   if (state.browseUrl) {
@@ -137,6 +142,35 @@ function paint(state) {
   }
 }
 
+/** Whether the capture the popup shows records page activity: its policy, or until that is pinned its record. */
+function recordsActions(state) {
+  return (state.policy ?? state.settings?.record)?.actions === true;
+}
+
+const SERVER_KEEPS_NO_EVENTS = 'This server stores network only; page activity stays in this browser (Save .har).';
+
+/**
+ * Say when page activity stays in this browser rather than going to the
+ * server: for the capture shown, as the worker says, and before Start, for
+ * Actions chosen against a server whose last handshake did not list the
+ * events feature.
+ */
+function paintPageNote(state, record, settings) {
+  const held = state.eventsHeld;
+  const base = String(settings.serverBase || '').trim().replace(/\/+$/, '');
+  const known = settings.serverFeatures?.serverBase === base ? settings.serverFeatures.features : null;
+  const text =
+    held === 'refused'
+      ? "The server did not keep this capture's page activity; it stays in this browser (Save .har)."
+      : held === 'server'
+        ? SERVER_KEEPS_NO_EVENTS
+        : !state.recording && record?.actions && settings.uploadEnabled && Array.isArray(known) && !known.includes('events')
+          ? SERVER_KEEPS_NO_EVENTS
+          : '';
+  $('#pageNote').textContent = text;
+  $('#pageNote').classList.toggle('hidden', !text);
+}
+
 /** A Discard clicked once, by capture id: the time until which a second click discards. */
 const armed = new Map();
 const ARMED_MS = 4000;
@@ -145,6 +179,12 @@ let renderedWaiting = null;
 
 /** What one stopped capture still waiting to upload is listed as. */
 function describeWaiting(item, shownId) {
+  if (item.finished) {
+    // Uploaded, and finished: only page activity the server did not keep is left.
+    const events = `${(item.events || 0).toLocaleString()} event${item.events === 1 ? '' : 's'}`;
+    const why = item.eventsHeld === 'refused' ? 'the server did not keep them' : 'the server does not store page activity';
+    return `${events} from ${item.captureId} kept in this browser: ${why}.`;
+  }
   const what = item.entries
     ? `${item.entries.toLocaleString()} request${item.entries === 1 ? '' : 's'}`
     : item.pages
@@ -280,11 +320,14 @@ async function refresh() {
       maskCredentials: true,
       redactSecrets: false,
       maskNotice: null,
+      // What the server last said it offers (see rememberFeatures() in background.js).
+      serverFeatures: null,
     }),
     loadRecord(),
   ]);
   paintSetup(settings);
   paintRecord(state || {}, record);
+  paintPageNote(state || {}, record, settings);
   paintMaskNotice(settings);
   paintPrivacy(state?.recording && state.settings ? state.settings : settings);
   const merged = state || {};
@@ -398,8 +441,9 @@ $('#download').addEventListener('click', async () => {
     await send({ type: 'flush' });
     const after = await send({ type: 'status' });
     // Entries a stopped capture still cannot upload are not on the server, so
-    // they are saved to a file below instead.
-    if (after.recording || !after.pending) {
+    // they are saved to a file below instead; so is page activity the server
+    // does not keep.
+    if (!after.eventsHeld && (after.recording || !after.pending)) {
       if (state.browseUrl) {
         chrome.tabs.create({ url: state.browseUrl });
       } else {
@@ -414,6 +458,26 @@ $('#download').addEventListener('click', async () => {
 });
 
 $('#flush').addEventListener('click', async () => paint(await send({ type: 'flush' })));
+
+// Mark: a note in the page activity, at this moment, in the tab the popup
+// was opened over.
+$('#mark').addEventListener('click', async () => {
+  const button = $('#mark');
+  button.disabled = true;
+  try {
+    const result = await send({ type: 'mark', text: $('#markText').value.trim(), windowId: await toolbarWindowId() });
+    if (result?.error) return showError(result.error);
+    $('#markText').value = '';
+    button.textContent = 'Marked';
+    setTimeout(() => (button.textContent = 'Mark'), 1200);
+    paint(result);
+  } finally {
+    button.disabled = false;
+  }
+});
+$('#markText').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') $('#mark').click();
+});
 $('#options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('#openSettings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('#privacy').addEventListener('click', (event) => {

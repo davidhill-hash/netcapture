@@ -1109,11 +1109,35 @@ function handshake(ctx) {
     .then((caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
+      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features);
     })
     .finally(() => {
       ctx.handshaking = null;
     });
   return ctx.handshaking;
+}
+
+/** How long the features a server last listed are taken to hold, for the popup's notes. */
+const FEATURES_KEPT_MS = 10 * 60_000;
+
+/**
+ * Keep what a server said it offers, for the popup, which says before Start
+ * when page activity would stay in this browser (see paintPageNote() in
+ * popup.js). Best-effort.
+ */
+function rememberFeatures(serverBase, features) {
+  return chrome.storage.local.set({ serverFeatures: { serverBase, features, at: Date.now() } }).catch(() => {});
+}
+
+/**
+ * Ask the configured server what it offers, unless it was asked in the last
+ * FEATURES_KEPT_MS. The popup asks for this as it opens.
+ */
+async function learnFeatures(config) {
+  const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
+  if (serverFeatures?.serverBase === config.serverBase && Date.now() - serverFeatures.at < FEATURES_KEPT_MS) return;
+  const uploader = new Uploader(config);
+  if (await uploader.handshake()) await rememberFeatures(config.serverBase, uploader.features);
 }
 
 /** Chrome's major version, for the policy. */
@@ -1737,7 +1761,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       case 'projects': {
         const config = await loadConfig();
-        const known = await mergeProjects(await new Uploader(config).projects());
+        const [names] = await Promise.all([new Uploader(config).projects(), learnFeatures(config).catch(() => {})]);
+        const known = await mergeProjects(names);
         return { project: config.project, projects: known.length ? known : [config.project] };
       }
       case 'stop':

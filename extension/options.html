@@ -60,7 +60,7 @@
       <div class="hint">
         What new captures record, also chosen in the toolbar popup. Network only
         keeps requests and responses with text bodies up to 2 MB. Custom is any
-        other choice of the two settings below.
+        other choice of the settings below.
       </div>
       <select id="preset"></select>
       <div class="hint" id="recordSummary"></div>
@@ -81,6 +81,19 @@
       </div>
       <select id="cap"></select>
     </label>
+    <div class="check">
+      <input type="checkbox" id="actions" />
+      <span>Actions
+        <div class="hint">
+          Records what happens on the page as Chrome's debugger reports it:
+          navigations, with the page's title, tabs opened, brought to the
+          front and closed, dialogs, and the marks added with the popup's
+          Mark. Sent to a server that keeps page activity, and otherwise kept
+          in this browser for “Save .har”. Clicks and typing are not recorded
+          yet.
+        </div>
+      </span>
+    </div>
     <label>Tabs
       <select id="scope">
         <option value="all-tabs">Every tab, including ones opened later</option>

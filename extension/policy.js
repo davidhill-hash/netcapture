@@ -128,7 +128,9 @@ export const PRESET_LABELS = Object.freeze({
 
 /**
  * The presets the popup and Settings offer, besides Custom. The others
- * switch on page streams that this version does not record yet.
+ * switch on page streams that this version does not record yet, or not
+ * fully: Light is actions with the timeline that reads them, which comes in
+ * a later version, and until then Actions is a switch of Custom.
  */
 export const OFFERED_PRESETS = Object.freeze(['network']);
 
@@ -150,13 +152,24 @@ export function matchPreset(record) {
 }
 
 /**
+ * What a record made of these switches is named: the preset it matches, when
+ * this version offers that preset, and Custom otherwise. Switches that
+ * happen to match a preset not offered yet, such as Actions alone, which is
+ * Light's, are Custom until a version offers it.
+ */
+function nameOf(record) {
+  const name = matchPreset(record);
+  return OFFERED_PRESETS.includes(name) ? name : 'custom';
+}
+
+/**
  * `record` with the switches in `patch` changed, named after the preset it
- * now matches: Custom, unless the change brought it back to a preset's
- * switches.
+ * now matches: Custom, unless the change brought it back to the switches of
+ * a preset this version offers.
  */
 export function withSwitches(record, patch) {
   const next = { ...record, ...patch };
-  return { ...next, preset: matchPreset(next) };
+  return { ...next, preset: nameOf(next) };
 }
 
 /**
@@ -166,9 +179,9 @@ export function withSwitches(record, patch) {
  * preset includes changes between versions and the person chose the preset.
  * Custom keeps its own switches, each made valid on its own, and so does a
  * preset this version does not know. Only an explicit null cap is No limit.
- * Either is then named after the preset its switches match, if any: Custom
- * is any combination that matches no preset, so that a capture pinned as
- * Custom recorded something no preset does.
+ * Either is then named after the preset its switches match, if this version
+ * offers it: Custom is any combination that matches no preset offered, so
+ * that a capture pinned as Custom recorded something no preset offered does.
  */
 export function normalizeRecord(raw) {
   if (!isObject(raw)) return null;
@@ -185,7 +198,7 @@ export function normalizeRecord(raw) {
     storage: STORAGE.includes(raw.storage) ? raw.storage : 'off',
     reloadAtStart: raw.reloadAtStart === true,
   };
-  return { preset: matchPreset(switches), ...switches };
+  return { preset: nameOf(switches), ...switches };
 }
 
 /**
@@ -200,7 +213,7 @@ export function recordFromLegacy({ bodies, maxBodyBytes } = {}) {
     bodies: BODIES.includes(bodies) ? bodies : PRESETS.network.bodies,
     maxBodyBytes: isCap(maxBodyBytes) ? Math.floor(maxBodyBytes) : PRESETS.network.maxBodyBytes,
   };
-  return { preset: matchPreset(record), ...record };
+  return { preset: nameOf(record), ...record };
 }
 
 /**

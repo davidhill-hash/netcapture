@@ -135,12 +135,23 @@ check('a named preset takes the switches this version gives it', () => {
   assert.deepEqual(normalizeRecord(stored), presetRecord('full'));
 });
 
-check('Custom keeps its own switches, and is Custom only when they match no preset', () => {
+check('Custom keeps its own switches, and is Custom only when they match no preset offered', () => {
   const custom = { preset: 'custom', ...PRESETS.network, bodies: 'all' };
   assert.deepEqual(normalizeRecord(custom), custom);
   // As Custom picked in the popup with Network only's switches saves it.
   assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.network }), presetRecord('network'));
-  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), presetRecord('full'));
+  // Full site is not offered yet: its switches are Custom's.
+  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), { preset: 'custom', ...PRESETS.full });
+});
+
+check('Actions alone is Custom until Light is offered, though its switches are Light\'s', () => {
+  const actions = withSwitches(presetRecord('network'), { actions: true });
+  assert.deepEqual(actions, { preset: 'custom', ...PRESETS.light });
+  assert.equal(normalizeRecord(actions).preset, 'custom');
+  assert.equal(resolvePolicy({ record: actions }).preset, 'custom');
+  assert.equal(withSwitches(actions, { actions: false }).preset, 'network');
+  // A Light saved by a version that offers it is still Light.
+  assert.deepEqual(normalizeRecord({ preset: 'light' }), presetRecord('light'));
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {

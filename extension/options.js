@@ -1,5 +1,5 @@
 import { DEFAULTS, loadRecord, normalizeProject, recordOf, saveRecord, selectProject } from './config.js';
-import { recordAfter, showRecord } from './record-controls.js';
+import { recordAfter, showRecord, switchesOf } from './record-controls.js';
 
 const lines = (value) => value.split('\n').map((s) => s.trim()).filter(Boolean);
 
@@ -7,6 +7,7 @@ const recordControls = {
   preset: document.getElementById('preset'),
   bodies: document.getElementById('bodies'),
   cap: document.getElementById('cap'),
+  actions: document.getElementById('actions'),
   summary: document.getElementById('recordSummary'),
 };
 /** What the Record controls show: the saved record, with the changes not saved yet. */
@@ -19,7 +20,7 @@ let draft = null;
  */
 let recordChanged = false;
 
-for (const control of [recordControls.preset, recordControls.bodies, recordControls.cap]) {
+for (const control of switchesOf(recordControls)) {
   control.addEventListener('change', () => {
     draft = recordAfter(recordControls, control, draft);
     recordChanged = true;
