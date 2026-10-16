@@ -247,9 +247,9 @@ export async function appendPage(captureId, page) {
  * (unpin()). A chunk whose answer was lost may be stored on the server, and
  * what it holds under that seq has to be what is deleted here once the seq
  * is acknowledged; 1.0.1 took a fresh batch from the queue on every attempt.
- * An entry the server refused for its own size is cut down in place
- * (replaceEntry()), so the pinned batch carries the smaller copy: the server
- * stored nothing for that seq.
+ * A chunk refused as too large was not stored, so the next batch under that
+ * seq is picked anew: a smaller one, or one led by the entry the server
+ * refused for its own size, cut down in place (replaceEntry()).
  *
  * A new batch is the oldest entries and pages that selectBatch() picks for
  * `maxBytes`, the room a chunk has besides its envelope, in UTF-8 bytes as the
@@ -315,7 +315,8 @@ async function readPinned(db, captureId, pin) {
 /**
  * Let go of a capture's pinned batch, after the server refused the whole of
  * it as too large: it stored nothing for the seq, so the next pinBatch()
- * picks a smaller batch under the same seq.
+ * picks again under the same seq, a smaller batch, or one led by the entry
+ * cut down to fit.
  */
 export async function unpin(captureId) {
   await updateCapture(captureId, { pin: null });

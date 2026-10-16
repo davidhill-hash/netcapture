@@ -1007,14 +1007,17 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         }
         await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
       } else {
-        // Halve the limit, and the retry pins a smaller batch under the same
-        // seq: the server stored none of this one.
+        // Halve the limit, so that the retry picks a smaller batch.
         ctx.maxBatchBytes = halved();
-        await store.unpin(captureId);
       }
+      // The server stored none of this batch, so the retry pins a new one
+      // under the same seq: smaller, or led by the copy cut down to fit,
+      // with whatever fits behind it. Pinned as it was, the copy went alone,
+      // and while recording the entries behind it waited for the next tick.
+      await store.unpin(captureId);
     }
-    // Nothing was deleted, so the batch goes out again, pinned: at once after
-    // a 413 (see runFlush), otherwise on the next tick.
+    // Nothing was deleted. After a 413 the new batch goes out at once (see
+    // runFlush); otherwise the pinned batch goes out again on the next tick.
     await reflect(record, { lastError: String(err.message || err) });
     return err?.tooBig ? { tooLarge: true, error: err } : { error: err };
   }

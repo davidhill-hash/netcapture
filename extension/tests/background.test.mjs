@@ -467,6 +467,40 @@ const entry = (path) => ({
 }
 
 {
+  // A response too large for the server, recorded before a few small ones,
+  // and the flush alarm alone, which uploads one batch while recording. Cut
+  // down, the response is small, so the requests behind it fit in the chunk
+  // the server takes in place of the one it refused.
+  server.maxChunkBytes = 200_000;
+  const capture = await send({ type: 'start', label: 'cut-and-behind', project: 'acme-shop' });
+  await record({
+    ...entry('big'),
+    response: { status: 200, headers: [], content: { size: 600_000, mimeType: 'application/json', text: 'x'.repeat(600_000) } },
+  });
+  for (const n of [1, 2, 3]) await record(entry(`behind-${n}`));
+  const refusals = server.tooLarge;
+  alarmFires();
+  const carriesBig = (c) => c.entries.some((e) => e.request.url.endsWith('/big'));
+  await until(() => chunks(capture.captureId).some(carriesBig), 'the cut response to be uploaded');
+  const refused = server.tooLarge - refusals;
+  const accepted = chunks(capture.captureId).find(carriesBig);
+  // The server has the chunk; the queue drops what it carried once the answer is back.
+  const settled = Date.now() + 2_000;
+  let queued;
+  while ((queued = await queuedFor(capture.captureId)) && Date.now() < settled) await new Promise((resolve) => setTimeout(resolve, 5));
+  await stopAndDrain();
+  server.maxChunkBytes = 20_000_000;
+
+  check('an entry cut down to fit goes with the entries behind it that fit, under the seq the server refused', () => {
+    assert.equal(refused, 1);
+    assert.equal(accepted.seq, 1);
+    assert.equal(accepted.entries[0].response.content._bodySkipped, 'too-large');
+    assert.deepEqual(accepted.entries.map((e) => e.request.url.split('/').pop()), ['big', 'behind-1', 'behind-2', 'behind-3']);
+  });
+  check('so one tick of the alarm leaves nothing queued', () => assert.equal(queued, 0));
+}
+
+{
   // What the popup shows after a 413, from the server and from a proxy.
   const { Uploader } = await import('../upload.js');
   const uploader = new Uploader({ serverBase: 'https://netcapture.example.test', ingestSecret: 'test-secret', uploadEnabled: true });
