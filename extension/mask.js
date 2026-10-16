@@ -1,0 +1,1165 @@
+// Credential masking: the rules that keep the secrets a person types
+// (passwords, one-time codes, card numbers and security codes, PINs, security
+// answers, seed phrases) out of a capture, and the masker that applies them
+// to network data before it is stored.
+//
+// A classic script, so that one file serves every place that masks: the
+// service worker imports it as a side-effect module, a content script can be
+// given it, the CLI imports it, and the tests load it through node:vm. It
+// defines globalThis.netcaptureMask and nothing else, and uses no API beyond
+// the language except atob and btoa, for Basic credentials.
+//
+// What it masks, and how, is docs/extension.md#credential-masking. In short:
+//
+//   - A value is masked by the name it is sent under (the key-name rule): a
+//     JSON key, a form or query field, an XML element or attribute, a GraphQL
+//     argument, a request header that is not a standard one. The name and the
+//     name of its parent are split into words, which are looked up in the
+//     vocabulary below.
+//   - A value that is a card number is masked whatever its name (the card
+//     rule): a brand's prefix and length, and the Luhn check.
+//   - The password of Basic credentials and of a URL's userinfo.
+//
+// Masking splices: a tokenizer records where each value lies in the text,
+// and only those spans are replaced. Everything else keeps its exact bytes,
+// so large integers, number formatting and percent-encoding survive, and a
+// body with nothing to mask comes out identical.
+
+(function (root) {
+  'use strict';
+
+  /** The version of these rules. Raised whenever what is masked changes. */
+  const RULES = 1;
+  /** An entry lists at most this many places that were masked. */
+  const MAX_MASKED = 50;
+  /** Text longer than this, in characters, is not parsed: the linear scans run instead. */
+  const PARSE_LIMIT = 1_000_000;
+  /** A text value up to this long is searched for card numbers written in groups. */
+  const FREE_TEXT_LIMIT = 4096;
+
+  const marker = (reason) => `[masked:${reason}]`;
+  const MARKER = /^\[masked:[a-z-]+\]$/;
+
+  // --- words ---------------------------------------------------------------
+
+  const wordCache = new Map();
+
+  /**
+   * The words of a name, as the key-name rule compares them: split at every
+   * character that is not a letter or a digit and at camelCase boundaries,
+   * lower-cased, with trailing digits dropped. passwordConfirm is
+   * ['password', 'confirm'], new_pin2 is ['new', 'pin'], X-2FA-Code is
+   * ['x', '2fa', 'code'].
+   */
+  function words(name) {
+    const key = String(name ?? '');
+    let out = wordCache.get(key);
+    if (out) return out;
+    out = [];
+    for (const part of key.split(/[^\p{L}\p{N}]+/u)) {
+      if (!part) continue;
+      const spaced = part
+        .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
+        .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
+        .replace(/(\p{L}\p{N}+)(\p{Lu})/gu, '$1 $2');
+      for (const piece of spaced.split(' ')) {
+        const word = piece.toLowerCase().replace(/\p{N}+$/u, '');
+        if (word) out.push(word);
+      }
+    }
+    if (wordCache.size > 4000) wordCache.clear();
+    wordCache.set(key, out);
+    return out;
+  }
+
+  /**
+   * The parts of a field name that name a value, split at '[', ']' and '.',
+   * without array indices: user[password] is ['user', 'password'],
+   * cards[0][number] is ['cards', 'number'].
+   */
+  function segments(name) {
+    const key = String(name ?? '');
+    if (!/[[\].]/.test(key)) return /^\d+$/.test(key) ? [] : [key];
+    return key.split(/[[\].]+/).filter((s) => s && !/^\d+$/.test(s));
+  }
+
+  // --- the key-name rule ---------------------------------------------------
+
+  /** Reasons and the words or phrases that give them, in the order they are tried. */
+  const VOCABULARY = [
+    ['card-security-code', ['cvv', 'cvv2', 'cvc', 'cvc2', 'csc', 'cvn', 'cav2', 'security code', 'card code', 'card verification']],
+    ['card', ['card number', 'cardnumber', 'cc number', 'ccnum', 'credit card', 'debit card']],
+    [
+      'one-time-code',
+      ['otp', 'totp', 'hotp', 'one time', 'verification code', 'verify code', 'mfa code', '2fa code', 'tfa code', 'sms code', 'backup code', 'recovery code', 'recovery key'],
+    ],
+    [
+      'password',
+      ['password', 'passwd', 'passwort', 'kennwort', 'pwd', 'pw', 'pword', 'pass', 'passphrase', 'passcode', 'senha', 'contrasena', 'contraseña', 'wachtwoord', 'salasana', 'losenord', 'mot de passe'],
+    ],
+    ['pin', ['pin', 'pin code']],
+    ['credential', ['security answer', 'secret answer', 'memorable word', 'memorable information', 'seed phrase', 'mnemonic', 'private key']],
+  ].map(([reason, phrases]) => [reason, phrases.map(words)]);
+
+  function hasPhrase(list, phrase) {
+    outer: for (let i = 0; i + phrase.length <= list.length; i++) {
+      for (let j = 0; j < phrase.length; j++) if (list[i + j] !== phrase[j]) continue outer;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Why a value sent under `name`, inside `parent`, is masked, or null.
+   * Phrases may run from the parent's words into the name's, so card[number]
+   * reads as "card number". `value` matters only for `pan`, which is a card
+   * number only when it is all digits.
+   */
+  function keyReason(name, parent = '', value = '') {
+    const own = words(name);
+    const up = parent ? words(parent) : [];
+    const all = up.length ? up.concat(own) : own;
+    if (!all.length) return null;
+    for (const [reason, phrases] of VOCABULARY) for (const phrase of phrases) if (hasPhrase(all, phrase)) return reason;
+    if (own.includes('pan') && /^\d+$/.test(String(value))) return 'card';
+    if (own.includes('number') && up.includes('card')) return 'card';
+    return null;
+  }
+
+  // --- the card rule -------------------------------------------------------
+
+  /** Names under which a long number is an identifier, not a card: the card rule does not apply. */
+  const NOT_CARDS = new Set(['id', 'ids', 'uuid', 'guid', 'ref', 'order', 'invoice', 'tracking', 'phone', 'tel', 'msisdn', 'imei', 'iccid', 'gtin', 'ean', 'upc', 'isbn', 'sku', 'ts', 'timestamp']);
+
+  const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  /** [prefix ranges as [low, high] of equal length, lengths]: the card brands' issuer numbers. */
+  const BRANDS = [
+    [[['4', '4']], [13, 16, 19]], // Visa
+    [[['51', '55'], ['2221', '2720']], [16]], // Mastercard
+    [[['34', '34'], ['37', '37']], [15]], // American Express
+    [[['6011', '6011'], ['644', '649'], ['65', '65']], range(16, 19)], // Discover
+    [[['3528', '3589']], range(16, 19)], // JCB
+    [[['30', '30'], ['36', '36'], ['38', '39']], range(14, 19)], // Diners Club
+    [[['62', '62']], range(16, 19)], // UnionPay
+    [[['5018', '5018'], ['5020', '5020'], ['5038', '5038'], ['5893', '5893'], ['6304', '6304'], ['6759', '6759'], ['6761', '6763']], range(12, 19)], // Maestro
+    [[['60', '60'], ['65', '65'], ['81', '82'], ['353', '353'], ['356', '356'], ['508', '508']], [16]], // RuPay
+    [[['506099', '506198'], ['507865', '507964'], ['650002', '650027']], [16, 18, 19]], // Verve
+    [[['9792', '9792']], [16]], // Troy
+    [[['2200', '2204']], range(16, 19)], // Mir
+    [[['1', '1']], [15]], // UATP
+  ];
+
+  function brandFits(digits) {
+    for (const [prefixes, lengths] of BRANDS) {
+      if (!lengths.includes(digits.length)) continue;
+      for (const [low, high] of prefixes) {
+        const head = digits.slice(0, low.length);
+        if (head >= low && head <= high) return true;
+      }
+    }
+    return false;
+  }
+
+  function luhn(digits) {
+    let sum = 0;
+    for (let i = digits.length - 1, double = false; i >= 0; i--, double = !double) {
+      let d = digits.charCodeAt(i) - 48;
+      if (double && (d *= 2) > 9) d -= 9;
+      sum += d;
+    }
+    return sum % 10 === 0;
+  }
+
+  const CARD_SHAPE = /^\d[\d -]{10,22}\d$/;
+
+  /** Whether `text`, whole, is a card number: 12 to 19 digits, spaces and dashes allowed, a brand's prefix and length, and the Luhn check. */
+  function isCardNumber(text) {
+    const s = String(text);
+    if (s.length < 12 || s.length > 24 || !CARD_SHAPE.test(s)) return false;
+    const digits = s.replace(/[ -]/g, '');
+    return digits.length >= 12 && digits.length <= 19 && brandFits(digits) && luhn(digits);
+  }
+
+  /** Whether the card rule applies to a value sent under `name` inside `parent`. */
+  function cardsAllowed(name, parent) {
+    for (const w of words(name)) if (NOT_CARDS.has(w)) return false;
+    if (parent) for (const w of words(parent)) if (NOT_CARDS.has(w)) return false;
+    return true;
+  }
+
+  /** Card numbers written in groups (4-4-4-4, 4-4-4-4-3, 4-6-5) inside text, as [start, end) pairs. */
+  const GROUPED = /(?<!\d)(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{3})?|\d{4}([ -])\d{6}\2\d{5})(?!\d)/g;
+  function groupedCards(text) {
+    const found = [];
+    GROUPED.lastIndex = 0;
+    for (let m; (m = GROUPED.exec(text)); ) {
+      if (isCardNumber(m[0])) found.push([m.index, m.index + m[0].length]);
+      else GROUPED.lastIndex = m.index + 1;
+    }
+    return found;
+  }
+
+  // --- views: a decoded value and where each of its characters came from ---
+  //
+  // A value is classified by what it decodes to, and replaced where its
+  // characters lie in the text. view.at(k) is the position in the text of the
+  // value's k-th character (at(value.length) is where the value ends), and
+  // view.encode(s) writes s as the text writes values there.
+
+  const plainView = (text, start, end) => ({ value: text.slice(start, end), at: (k) => start + k, encode: (s) => s });
+
+  const jsonEncode = (s) => JSON.stringify(s).slice(1, -1);
+  const JSON_ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+
+  /** The JSON string token at text[i], which is '"': { end, view }, or null when it is not a valid one before `limit`. */
+  function jsonString(text, i, limit) {
+    const start = i + 1;
+    let j = start;
+    for (; j < limit; j++) {
+      const c = text.charCodeAt(j);
+      if (c === 34) return { end: j + 1, view: { value: text.slice(start, j), at: (k) => start + k, encode: jsonEncode } };
+      if (c === 92) break;
+      if (c < 32) return null;
+    }
+    if (j >= limit) return null;
+    let value = text.slice(start, j);
+    const map = [];
+    for (let k = start; k < j; k++) map.push(k);
+    while (j < limit) {
+      const c = text.charCodeAt(j);
+      if (c === 34) {
+        map.push(j);
+        return { end: j + 1, view: { value, at: (k) => map[k], encode: jsonEncode } };
+      }
+      if (c < 32) return null;
+      map.push(j);
+      if (c !== 92) {
+        value += text[j];
+        j += 1;
+        continue;
+      }
+      const e = text[j + 1];
+      if (e === 'u') {
+        const hex = text.slice(j + 2, j + 6);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+        value += String.fromCharCode(parseInt(hex, 16));
+        j += 6;
+      } else if (Object.prototype.hasOwnProperty.call(JSON_ESCAPES, e)) {
+        value += JSON_ESCAPES[e];
+        j += 2;
+      } else {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  const isHex = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+  const hexAt = (text, i, end) => i + 2 < end && text.charCodeAt(i) === 37 && isHex(text.charCodeAt(i + 1)) && isHex(text.charCodeAt(i + 2));
+
+  /**
+   * text[start, end) percent-decoded, '+' read as a space when `plus`, as a
+   * view whose encode() percent-encodes. A sequence that is not UTF-8 decodes
+   * to U+FFFD, as URLSearchParams has it.
+   */
+  function percentView(text, start, end, plus) {
+    let simple = true;
+    for (let i = start; i < end; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 37 || (plus && c === 43)) {
+        simple = false;
+        break;
+      }
+    }
+    if (simple) return { value: text.slice(start, end), at: (k) => start + k, encode: encodeURIComponent };
+    let value = '';
+    const map = [];
+    for (let i = start; i < end; ) {
+      if (hexAt(text, i, end)) {
+        const lead = parseInt(text.substr(i + 1, 2), 16);
+        const length = lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+        let ok = length > 0 && i + 3 * length <= end;
+        for (let k = 1; ok && k < length; k++) ok = hexAt(text, i + 3 * k, end) && (parseInt(text.substr(i + 3 * k + 1, 2), 16) & 0xc0) === 0x80;
+        let decoded = '\uFFFD';
+        let used = 3;
+        if (ok) {
+          try {
+            decoded = decodeURIComponent(text.slice(i, i + 3 * length));
+            used = 3 * length;
+          } catch {
+            /* an overlong or surrogate sequence: one U+FFFD for its first byte */
+          }
+        }
+        for (let k = 0; k < decoded.length; k++) map.push(i);
+        value += decoded;
+        i += used;
+      } else {
+        value += plus && text.charCodeAt(i) === 43 ? ' ' : text[i];
+        map.push(i);
+        i += 1;
+      }
+    }
+    map.push(end);
+    return { value, at: (k) => map[k], encode: encodeURIComponent };
+  }
+
+  // --- tokenizers ----------------------------------------------------------
+  //
+  // Each turns a text into leaves: { kind, name, parent, path, start, end,
+  // value, view, form }. `name` and `parent` are what the key-name rule reads;
+  // [start, end) is the span the whole value takes in the text; `form` says
+  // how a whole replacement is written there ('json', 'url', 'raw'); `view`,
+  // when there is one, lets a part of a string value be replaced.
+
+  function skipWs(text, i, end) {
+    while (i < end) {
+      const c = text.charCodeAt(i);
+      if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+      i += 1;
+    }
+    return i;
+  }
+
+  const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  const pathPart = (key) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`);
+
+  /** The string and number leaves of JSON text, or null when the text is not one JSON value. */
+  function jsonLeaves(text) {
+    const end = text.length;
+    const leaves = [];
+    const stack = [];
+    let i = skipWs(text, 0, end);
+    // Where the next value goes: its name and its parent's, and its path.
+    let name = '';
+    let parent = '';
+    let path = '$';
+
+    /** Position at the next member of `frame`: its key and ':' for an object. */
+    const enter = (frame) => {
+      if (frame.array) {
+        name = frame.name;
+        parent = frame.parent;
+        path = `${frame.path}[${frame.count++}]`;
+        return true;
+      }
+      if (text.charCodeAt(i) !== 34) return false;
+      const key = jsonString(text, i, end);
+      if (!key) return false;
+      i = skipWs(text, key.end, end);
+      if (text.charCodeAt(i) !== 58) return false;
+      i = skipWs(text, i + 1, end);
+      const parts = segments(key.view.value);
+      name = parts.length ? parts[parts.length - 1] : frame.name;
+      parent = parts.length > 1 ? parts[parts.length - 2] : parts.length ? frame.name : frame.parent;
+      path = frame.path + pathPart(key.view.value);
+      return true;
+    };
+
+    let expectValue = true;
+    for (;;) {
+      if (expectValue) {
+        if (i >= end) return null;
+        const c = text.charCodeAt(i);
+        if (c === 123 || c === 91) {
+          const frame = { array: c === 91, count: 0, name, parent, path };
+          stack.push(frame);
+          i = skipWs(text, i + 1, end);
+          if (text.charCodeAt(i) === (frame.array ? 93 : 125)) {
+            stack.pop();
+            i += 1;
+            expectValue = false;
+          } else if (!enter(frame)) {
+            return null;
+          }
+          continue;
+        }
+        if (c === 34) {
+          const s = jsonString(text, i, end);
+          if (!s) return null;
+          leaves.push({ kind: 'string', name, parent, path, start: i, end: s.end, value: s.view.value, view: s.view, form: 'json' });
+          i = s.end;
+        } else if (c === 45 || (c >= 48 && c <= 57)) {
+          NUMBER.lastIndex = i;
+          const m = NUMBER.exec(text);
+          if (!m) return null;
+          leaves.push({ kind: 'number', name, parent, path, start: i, end: i + m[0].length, value: m[0], view: null, form: 'json' });
+          i += m[0].length;
+        } else if (text.startsWith('true', i)) i += 4;
+        else if (text.startsWith('false', i)) i += 5;
+        else if (text.startsWith('null', i)) i += 4;
+        else return null;
+        expectValue = false;
+        continue;
+      }
+      i = skipWs(text, i, end);
+      const frame = stack[stack.length - 1];
+      if (!frame) return i === end ? leaves : null;
+      const c = text.charCodeAt(i);
+      if (c === 44) {
+        i = skipWs(text, i + 1, end);
+        if (!enter(frame)) return null;
+        expectValue = true;
+      } else if (c === (frame.array ? 93 : 125)) {
+        stack.pop();
+        i += 1;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  /**
+   * The fields of urlencoded text between `start` and `end`, as a query
+   * string or a form body has them. `index` counts the non-empty fields, as
+   * a list of parameters does.
+   */
+  function formLeaves(text, start = 0, end = text.length) {
+    const leaves = [];
+    let index = 0;
+    for (let i = start; i <= end; ) {
+      let amp = text.indexOf('&', i);
+      if (amp === -1 || amp > end) amp = end;
+      if (amp > i) {
+        let eq = text.indexOf('=', i);
+        if (eq >= amp) eq = -1;
+        if (eq !== -1) {
+          const field = percentView(text, i, eq, true).value;
+          const parts = segments(field);
+          const view = percentView(text, eq + 1, amp, true);
+          leaves.push({
+            kind: 'string',
+            name: parts.length ? parts[parts.length - 1] : field,
+            parent: parts.length > 1 ? parts[parts.length - 2] : '',
+            path: field,
+            start: eq + 1,
+            end: amp,
+            value: view.value,
+            view,
+            form: 'url',
+            index,
+          });
+        }
+        index += 1;
+      }
+      i = amp + 1;
+    }
+    return leaves;
+  }
+
+  /** Whether text reads as urlencoded fields: name=value pairs joined by '&', nothing else. */
+  const FORM_SHAPE = /^[^=&\s]+=[^&\s]*(?:&[^=&\s]+=[^&\s]*)*$/;
+
+  function boundaryOf(mimeType) {
+    const m = /^\s*multipart\/form-data\s*;.*?\bboundary=(?:"([^"]+)"|([^\s;]+))/i.exec(mimeType || '');
+    return m ? (m[1] ?? m[2]) : null;
+  }
+
+  /** The text fields of a multipart/form-data body. File parts are not read. */
+  function multipartLeaves(text, boundary) {
+    const delimiter = `--${boundary}`;
+    const leaves = [];
+    let at = text.indexOf(delimiter);
+    if (at === -1) return null;
+    for (;;) {
+      at += delimiter.length;
+      if (text.startsWith('--', at)) break;
+      const lineEnd = text.indexOf('\r\n', at);
+      if (lineEnd === -1) break;
+      const next = text.indexOf(`\r\n${delimiter}`, lineEnd);
+      if (next === -1) break;
+      const headEnd = text.indexOf('\r\n\r\n', lineEnd);
+      if (headEnd !== -1 && headEnd < next) {
+        const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(text.slice(lineEnd, headEnd))?.[1];
+        const field = disposition && !/\bfilename\*?=/i.test(disposition) ? /\bname="([^"]*)"/i.exec(disposition)?.[1] : undefined;
+        if (field != null) {
+          const parts = segments(field);
+          const start = headEnd + 4;
+          leaves.push({
+            kind: 'string',
+            name: parts.length ? parts[parts.length - 1] : field,
+            parent: parts.length > 1 ? parts[parts.length - 2] : '',
+            path: field,
+            start,
+            end: next,
+            value: text.slice(start, next),
+            view: plainView(text, start, next),
+            form: 'raw',
+          });
+        }
+      }
+      at = next + 2;
+    }
+    return leaves;
+  }
+
+  const XML_NAME = /[A-Za-z_:][\w.:-]*/y;
+  const localName = (name) => name.slice(name.lastIndexOf(':') + 1);
+
+  /** The element text and attribute values of an XML document, or null when it does not read as one. */
+  function xmlLeaves(text) {
+    const leaves = [];
+    const stack = [];
+    const end = text.length;
+    const textLeaf = (from, to) => {
+      while (from < to && /\s/.test(text[from])) from += 1;
+      while (to > from && /\s/.test(text[to - 1])) to -= 1;
+      if (from === to || !stack.length) return;
+      leaves.push({
+        kind: 'string',
+        name: stack[stack.length - 1],
+        parent: stack[stack.length - 2] ?? '',
+        path: `/${stack.join('/')}`,
+        start: from,
+        end: to,
+        value: text.slice(from, to),
+        view: plainView(text, from, to),
+        form: 'raw',
+      });
+    };
+    let i = 0;
+    while (i < end) {
+      const lt = text.indexOf('<', i);
+      if (lt === -1) break;
+      if (lt > i) textLeaf(i, lt);
+      if (text.startsWith('<!--', lt)) {
+        const close = text.indexOf('-->', lt + 4);
+        i = close === -1 ? end : close + 3;
+      } else if (text.startsWith('<![CDATA[', lt)) {
+        const close = text.indexOf(']]>', lt + 9);
+        if (close === -1) return null;
+        textLeaf(lt + 9, close);
+        i = close + 3;
+      } else if (text.startsWith('<?', lt)) {
+        const close = text.indexOf('?>', lt + 2);
+        i = close === -1 ? end : close + 2;
+      } else if (text.startsWith('<!', lt)) {
+        const close = text.indexOf('>', lt);
+        i = close === -1 ? end : close + 1;
+      } else if (text[lt + 1] === '/') {
+        const close = text.indexOf('>', lt);
+        if (close === -1) return null;
+        stack.pop();
+        i = close + 1;
+      } else {
+        XML_NAME.lastIndex = lt + 1;
+        const tag = XML_NAME.exec(text)?.[0];
+        if (!tag) return null;
+        const element = localName(tag);
+        let j = lt + 1 + tag.length;
+        for (;;) {
+          while (j < end && /\s/.test(text[j])) j += 1;
+          if (text[j] === '>') {
+            stack.push(element);
+            j += 1;
+            break;
+          }
+          if (text.startsWith('/>', j)) {
+            j += 2;
+            break;
+          }
+          XML_NAME.lastIndex = j;
+          const attribute = XML_NAME.exec(text)?.[0];
+          if (!attribute) return null;
+          j += attribute.length;
+          while (j < end && /\s/.test(text[j])) j += 1;
+          if (text[j] !== '=') return null;
+          j += 1;
+          while (j < end && /\s/.test(text[j])) j += 1;
+          const quote = text[j];
+          if (quote !== '"' && quote !== "'") return null;
+          const close = text.indexOf(quote, j + 1);
+          if (close === -1) return null;
+          leaves.push({
+            kind: 'string',
+            name: localName(attribute),
+            parent: element,
+            path: `/${stack.concat(element).join('/')}/@${localName(attribute)}`,
+            start: j + 1,
+            end: close,
+            value: text.slice(j + 1, close),
+            view: plainView(text, j + 1, close),
+            form: 'raw',
+          });
+          j = close + 1;
+        }
+        i = j;
+      }
+    }
+    return leaves;
+  }
+
+  /** Whether text reads as a GraphQL document (the test capture.js uses for _operation). */
+  const GRAPHQL_DOCUMENT = /^[\s,]*(?:#[^\n]*\n[\s,]*)*(?:(?:query|mutation|subscription|fragment)\b[^{]*)?\{(?![\s,]*["}])/;
+  const GRAPHQL_NAME = /[_A-Za-z][_0-9A-Za-z]*/y;
+
+  /** A GraphQL string value's text, for the rules to read. */
+  function graphqlStringValue(token) {
+    if (token.startsWith('"""')) return token.slice(3, -3);
+    try {
+      return JSON.parse(token);
+    } catch {
+      return token.slice(1, -1);
+    }
+  }
+
+  /**
+   * The string arguments written into a GraphQL document, such as
+   * login(password: "…") or input: {pin: "…"}: each named by its argument or
+   * field, inside the field or argument whose parentheses or braces hold it.
+   * Variables are not here: they are sent apart, as JSON.
+   */
+  function graphqlLeaves(doc) {
+    const leaves = [];
+    const stack = [];
+    const end = doc.length;
+    let lastName = null;
+    let argument = null; // a name just followed by ':'
+    let afterName = false;
+    for (let i = 0; i < end; ) {
+      const c = doc[i];
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ',' || c === '\uFEFF') {
+        i += 1;
+        continue;
+      }
+      if (c === '#') {
+        const eol = doc.indexOf('\n', i);
+        i = eol === -1 ? end : eol + 1;
+        continue;
+      }
+      if (c === '"') {
+        let close;
+        if (doc.startsWith('"""', i)) {
+          close = doc.indexOf('"""', i + 3);
+          while (close !== -1 && doc[close - 1] === '\\') close = doc.indexOf('"""', close + 3);
+          close = close === -1 ? end : close + 3;
+        } else {
+          let j = i + 1;
+          while (j < end && doc[j] !== '"' && doc[j] !== '\n') j += doc[j] === '\\' ? 2 : 1;
+          close = Math.min(end, j + 1);
+        }
+        if (argument !== null) {
+          leaves.push({
+            kind: 'string',
+            name: argument,
+            parent: stack[stack.length - 1] ?? '',
+            path: argument,
+            start: i,
+            end: close,
+            value: graphqlStringValue(doc.slice(i, close)),
+            view: null,
+            form: 'json',
+          });
+        }
+        argument = null;
+        afterName = false;
+        i = close;
+        continue;
+      }
+      if (c === '(' || c === '{' || c === '[') {
+        stack.push(argument ?? lastName ?? '');
+        argument = null;
+        afterName = false;
+        i += 1;
+        continue;
+      }
+      if (c === ')' || c === '}' || c === ']') {
+        stack.pop();
+        argument = null;
+        afterName = false;
+        i += 1;
+        continue;
+      }
+      if (c === ':') {
+        argument = afterName ? lastName : null;
+        afterName = false;
+        i += 1;
+        continue;
+      }
+      GRAPHQL_NAME.lastIndex = i;
+      const name = GRAPHQL_NAME.exec(doc)?.[0];
+      if (name) {
+        // A name after `argument:` is a value (an enum, a type): it ends the argument.
+        lastName = name;
+        afterName = true;
+        argument = null;
+        i += name.length;
+        continue;
+      }
+      argument = null;
+      afterName = false;
+      i += 1;
+    }
+    return leaves;
+  }
+
+  // Text that is not parsed, because it is too long or reads as no format:
+  // "key": "value" and key=value pairs found by a linear scan. A key is read
+  // only without escapes, so that every quote costs at most one short look
+  // ahead: with escapes allowed, text made of \" pairs took a second a
+  // megabyte.
+  const LINEAR_JSON = /"([^"\\\r\n]{1,256})"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+  const LINEAR_FORM = /(^|[?&;\s])([^=&?;\s"'<>]{1,256})=([^&;\s"'<>]+)/g;
+
+  function linearLeaves(text) {
+    const leaves = [];
+    LINEAR_JSON.lastIndex = 0;
+    for (let m; (m = LINEAR_JSON.exec(text)); ) {
+      let key = m[1];
+      try {
+        key = JSON.parse(`"${m[1]}"`);
+      } catch {
+        /* kept as written */
+      }
+      const start = m.index + m[0].length - m[2].length;
+      let value = m[2];
+      if (value.startsWith('"')) {
+        try {
+          value = JSON.parse(value);
+        } catch {
+          value = value.slice(1, -1);
+        }
+      }
+      const parts = segments(key);
+      leaves.push({ kind: m[2].startsWith('"') ? 'string' : 'number', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: key, start, end: start + m[2].length, value, view: null, form: 'json' });
+    }
+    LINEAR_FORM.lastIndex = 0;
+    for (let m; (m = LINEAR_FORM.exec(text)); ) {
+      const field = percentView(m[2], 0, m[2].length, true).value;
+      const start = m.index + m[1].length + m[2].length + 1;
+      const parts = segments(field);
+      leaves.push({ kind: 'string', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: field, start, end: start + m[3].length, value: percentView(m[3], 0, m[3].length, true).value, view: null, form: 'url' });
+    }
+    return leaves;
+  }
+
+  // --- masking -------------------------------------------------------------
+
+  const WHOLE = {
+    json: (reason) => `"${marker(reason)}"`,
+    url: (reason) => encodeURIComponent(marker(reason)),
+    raw: (reason) => marker(reason),
+  };
+
+  /**
+   * The structure a string value holds, one level down: a GraphQL document
+   * sent as `query`, JSON, or urlencoded fields. Its edits are in the value's
+   * own coordinates, or null when it holds none of these.
+   */
+  function nestedEdits(value, name) {
+    if (value.length > PARSE_LIMIT) return null;
+    let leaves = null;
+    if (words(name).includes('query') && GRAPHQL_DOCUMENT.test(value)) leaves = graphqlLeaves(value);
+    else if (/^\s*[{[]/.test(value)) leaves = jsonLeaves(value);
+    else if (FORM_SHAPE.test(value)) leaves = formLeaves(value);
+    if (!leaves) return null;
+    const edits = [];
+    for (const leaf of leaves) maskLeaf(leaf, edits, true);
+    return edits;
+  }
+
+  /**
+   * Decide one leaf: masked whole by its name or as a card number, or, for a
+   * string, in parts: what a structure inside it masks, else card numbers
+   * written in groups within it. Pushes edits { start, end, text, path, reason }.
+   */
+  function maskLeaf(leaf, edits, nested) {
+    const { value } = leaf;
+    if (value === '' || MARKER.test(value)) return;
+    const whole = (reason) => edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason), path: leaf.path, reason });
+    const reason = keyReason(leaf.name, leaf.parent, value);
+    if (reason) return whole(reason);
+    const cards = cardsAllowed(leaf.name, leaf.parent);
+    if (cards && isCardNumber(value)) return whole('card');
+    const view = leaf.view;
+    if (leaf.kind !== 'string' || !view) return;
+    if (!nested) {
+      const inner = nestedEdits(value, leaf.name);
+      if (inner) {
+        for (const e of inner) {
+          edits.push({ start: view.at(e.start), end: view.at(e.end), text: view.encode(e.text), path: `${leaf.path}>${e.path}`, reason: e.reason });
+        }
+        return;
+      }
+    }
+    if (cards && value.length <= FREE_TEXT_LIMIT) {
+      for (const [start, end] of groupedCards(value)) {
+        edits.push({ start: view.at(start), end: view.at(end), text: view.encode(marker('card')), path: leaf.path, reason: 'card' });
+      }
+    }
+  }
+
+  /** Apply edits to text: { text, changed, hits }, the hits as { path, reason } of the edits applied. */
+  function splice(text, edits) {
+    if (!edits.length) return { text, changed: false, hits: [] };
+    edits.sort((a, b) => a.start - b.start || b.end - a.end);
+    let out = '';
+    let at = 0;
+    const hits = [];
+    for (const e of edits) {
+      if (e.start < at) continue; // inside one already replaced
+      out += text.slice(at, e.start) + e.text;
+      at = e.end;
+      hits.push({ path: e.path, reason: e.reason });
+    }
+    out += text.slice(at);
+    return { text: out, changed: out !== text, hits };
+  }
+
+  /**
+   * Mask a text sent in a request body or a WebSocket frame: JSON (whatever
+   * its declared type, as GraphQL clients send it as text/plain), urlencoded,
+   * multipart, XML or GraphQL, by its type or by how it reads. Text that is
+   * none of these, or longer than PARSE_LIMIT, gets the linear scans.
+   * Returns { text, changed, masked: [{ path, reason }] }, the paths relative
+   * to the body ('' for the body as a whole).
+   */
+  function maskText(text, mimeType = '') {
+    const type = String(mimeType || '').toLowerCase();
+    const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
+    let leaves = null;
+    if (boundary) leaves = multipartLeaves(text, boundary);
+    else if (text.length <= PARSE_LIMIT) {
+      if (/^\s*application\/graphql\b/.test(type)) leaves = graphqlLeaves(text);
+      else if (/json/.test(type) || /^\s*[{[]/.test(text)) leaves = jsonLeaves(text);
+      else if (/xml/.test(type) || /^\s*</.test(text)) leaves = xmlLeaves(text);
+      else if (/x-www-form-urlencoded/.test(type) || FORM_SHAPE.test(text)) leaves = formLeaves(text);
+    }
+    const edits = [];
+    if (leaves) {
+      for (const leaf of leaves) maskLeaf(leaf, edits, false);
+    } else {
+      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true);
+      for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
+    }
+    const out = splice(text, edits);
+    return { text: out.text, changed: out.changed, masked: out.hits };
+  }
+
+  const HIERARCHICAL = new Set(['http', 'https', 'ws', 'wss', 'ftp']);
+
+  /**
+   * Mask a URL: the password of its userinfo, and its query string's fields
+   * by the key-name and card rules, nested JSON, GraphQL and fields
+   * included. A relative reference (a :path) is read as a path and a query.
+   * URLs of other schemes (data:, blob:, about:) are left as they are.
+   * Returns { text, changed, hits: [{ path, reason }] }: a query field's path
+   * is its name, the userinfo's is "userinfo".
+   */
+  function urlEdits(url) {
+    if (typeof url !== 'string' || !url) return { text: url, changed: false, hits: [] };
+    const edits = [];
+    let pos = 0;
+    const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(url);
+    if (scheme) {
+      if (!HIERARCHICAL.has(scheme[1].toLowerCase())) return { text: url, changed: false, hits: [] };
+      pos = scheme[0].length;
+      if (url.startsWith('//', pos)) {
+        const from = pos + 2;
+        let to = from;
+        while (to < url.length && !'/?#\\'.includes(url[to])) to += 1;
+        const at = url.lastIndexOf('@', to - 1);
+        const colon = at >= from ? url.indexOf(':', from) : -1;
+        if (colon !== -1 && colon + 1 < at && !MARKER.test(percentView(url, colon + 1, at, false).value)) {
+          edits.push({ start: colon + 1, end: at, text: encodeURIComponent(marker('password')), path: 'userinfo', reason: 'password' });
+        }
+        pos = to;
+      }
+    }
+    const hash = url.indexOf('#', pos);
+    const query = url.indexOf('?', pos);
+    if (query !== -1 && (hash === -1 || query < hash)) {
+      for (const leaf of formLeaves(url, query + 1, hash === -1 ? url.length : hash)) maskLeaf(leaf, edits, false);
+    }
+    return splice(url, edits);
+  }
+
+  /** A URL with its credentials masked (see urlEdits). Deterministic: one URL always masks to the same text. */
+  const maskUrl = (url) => urlEdits(url).text;
+
+  /** The URLs in a Link header, each <…> masked. */
+  function linkEdits(value) {
+    const edits = [];
+    for (const m of value.matchAll(/<([^>]*)>/g)) {
+      const r = urlEdits(m[1]);
+      if (r.changed) edits.push({ start: m.index + 1, end: m.index + 1 + m[1].length, text: r.text, path: '', reason: r.hits[0]?.reason ?? 'password' });
+    }
+    return splice(value, edits);
+  }
+
+  /** Basic credentials with the password masked: Basic base64(user:[masked:password]), or null when the value is not that. */
+  function maskBasic(value) {
+    const m = /^(\s*basic\s+)([A-Za-z0-9+/]+={0,2})(\s*)$/i.exec(value);
+    if (!m) return null;
+    let decoded;
+    try {
+      decoded = root.atob(m[2]);
+    } catch {
+      return null;
+    }
+    const colon = decoded.indexOf(':');
+    const secret = colon === -1 ? decoded : decoded.slice(colon + 1);
+    if (!secret || MARKER.test(secret)) return null;
+    return m[1] + root.btoa(decoded.slice(0, colon + 1) + marker('password')) + m[3];
+  }
+
+  /** Headers whose values are URLs, request and response, masked as URLs. */
+  const URL_HEADERS = new Set([':path', 'referer', 'origin', 'location', 'content-location', 'link']);
+  /** Standard request headers. The key-name rule reads only the names of others, such as X-OTP. */
+  const STANDARD_HEADERS = new Set([
+    'a-im', 'accept', 'accept-charset', 'accept-datetime', 'accept-encoding', 'accept-language', 'access-control-request-headers',
+    'access-control-request-method', 'alt-used', 'attribution-reporting-eligible', 'authorization', 'cache-control', 'cdn-loop',
+    'connection', 'content-disposition', 'content-encoding', 'content-language', 'content-length', 'content-location', 'content-md5',
+    'content-range', 'content-type', 'cookie', 'date', 'device-memory', 'dnt', 'downlink', 'dpr', 'early-data', 'ect', 'expect',
+    'forwarded', 'from', 'host', 'http2-settings', 'if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since',
+    'keep-alive', 'last-event-id', 'link', 'max-forwards', 'origin', 'ping-from', 'ping-to', 'pragma', 'prefer', 'priority',
+    'proxy-authorization', 'purpose', 'range', 'referer', 'rtt', 'save-data', 'service-worker', 'service-worker-navigation-preload', 'te',
+    'trailer', 'transfer-encoding', 'upgrade', 'upgrade-insecure-requests', 'user-agent', 'via', 'viewport-width', 'want-digest', 'warning',
+    'width', 'x-api-key', 'x-auth-token', 'x-client-data', 'x-csrf-token', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto',
+    'x-http-method-override', 'x-real-ip', 'x-requested-with', 'x-xsrf-token',
+  ]);
+  /** The netcapture server's secret, which is always redacted, whatever the settings (see capture.js). */
+  const SECRET_HEADER = 'x-netcapture-secret';
+
+  /** What an entry lists in _masked: { at, reason } items, each once, at most MAX_MASKED. */
+  function maskedList(existing) {
+    const items = [];
+    const seen = new Set();
+    const add = (at, reason) => {
+      const key = `${at}\n${reason}`;
+      if (seen.has(key) || items.length >= MAX_MASKED) return;
+      seen.add(key);
+      items.push({ at, reason });
+    };
+    if (Array.isArray(existing)) for (const item of existing) if (item && typeof item.at === 'string') add(item.at, item.reason);
+    return { items, add };
+  }
+
+  const joinAt = (prefix, path) => (path ? `${prefix}:${path}` : prefix);
+
+  /**
+   * Mask a list of HAR headers in place. Request headers get every rule;
+   * response headers only the URL rules (Location, Content-Location, Link).
+   * Resolves to whether a value changed.
+   */
+  function maskHeaders(headers, prefix, masked, request) {
+    if (!Array.isArray(headers)) return false;
+    let changed = false;
+    for (const header of headers) {
+      if (!header || typeof header.name !== 'string' || typeof header.value !== 'string') continue;
+      const name = header.name.toLowerCase();
+      const at = `${prefix}:${name}`;
+      let value = header.value;
+      if (name.includes(SECRET_HEADER)) {
+        value = '[redacted]';
+      } else if (value === '' || value === '[redacted]') {
+        continue;
+      } else if (URL_HEADERS.has(name)) {
+        const r = name === 'link' ? linkEdits(value) : urlEdits(value);
+        value = r.text;
+        for (const hit of r.hits) masked.add(at, hit.reason);
+      } else if (!request) {
+        continue;
+      } else if (name === 'authorization' || name === 'proxy-authorization') {
+        const basic = maskBasic(value);
+        if (basic != null) {
+          value = basic;
+          masked.add(at, 'password');
+        }
+      } else if (!STANDARD_HEADERS.has(name) && !name.startsWith(':') && !name.startsWith('sec-') && !MARKER.test(value)) {
+        const reason = keyReason(name, '', value) ?? (cardsAllowed(name, '') && isCardNumber(value.trim()) ? 'card' : null);
+        if (reason) {
+          value = marker(reason);
+          masked.add(at, reason);
+        }
+      }
+      if (value !== header.value) {
+        header.value = value;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** The byte length of text as UTF-8. */
+  function utf8Length(text) {
+    let n = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+        n += 4;
+        i += 1;
+      } else n += 3;
+    }
+    return n;
+  }
+
+  /** decodeURIComponent, or the text as it is when it is not valid percent-encoding: how capture.js reads form parameters. */
+  function decodeComponent(text) {
+    try {
+      return decodeURIComponent(text);
+    } catch {
+      return text;
+    }
+  }
+
+  /** The raw name=value pairs of urlencoded text, empty ones left out, as capture.js and URLSearchParams count them. */
+  const rawPairs = (text) =>
+    text
+      .split('&')
+      .filter(Boolean)
+      .map((pair) => {
+        const eq = pair.indexOf('=');
+        return eq === -1 ? { name: pair, value: '' } : { name: pair.slice(0, eq), value: pair.slice(eq + 1) };
+      });
+
+  /**
+   * A list of parameters (HAR queryString or postData.params) brought in
+   * line with masked urlencoded text: each pair whose value the masking
+   * changed gets its new value, decoded by `decode`, and the others are
+   * kept as they were recorded.
+   */
+  function syncParams(params, before, after, decode) {
+    const old = rawPairs(before);
+    const now = rawPairs(after);
+    if (old.length !== now.length || params.length !== now.length) return now.map((p) => ({ name: decode(p.name), value: decode(p.value) }));
+    return params.map((param, i) => (old[i].value === now[i].value ? param : { ...param, value: decode(now[i].value) }));
+  }
+
+  const queryOf = (url) => {
+    const q = url.indexOf('?');
+    if (q === -1) return '';
+    const hash = url.indexOf('#', q);
+    return url.slice(q + 1, hash === -1 ? url.length : hash);
+  };
+  const decodeQueryPart = (text) => percentView(text, 0, text.length, true).value;
+
+  /** Mask a request body (HAR postData) in place. Returns the masked byte length, or null when nothing changed. */
+  function maskPostData(post, masked) {
+    const base64 = post._encoding === 'base64';
+    let text = post.text;
+    if (base64) {
+      // Of binary bodies, only a multipart form's text fields are read: its
+      // bytes as one character each, which leaves ASCII as it is.
+      if (!boundaryOf(post.mimeType)) return null;
+      try {
+        text = root.atob(text);
+      } catch {
+        return null;
+      }
+    }
+    const r = maskText(text, post.mimeType);
+    if (!r.changed) return null;
+    for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason);
+    if (Array.isArray(post.params) && !base64) post.params = syncParams(post.params, text, r.text, decodeComponent);
+    post.text = base64 ? root.btoa(r.text) : r.text;
+    return base64 ? r.text.length : utf8Length(r.text);
+  }
+
+  /** The HAR header block size capture.js approximates, from the masked headers. */
+  const headersSize = (headers) => headers.reduce((sum, h) => sum + String(h.name).length + String(h.value).length + 4, 0) + 2;
+
+  function maskUrlField(holder, key, at, masked) {
+    if (!holder || typeof holder[key] !== 'string') return false;
+    const r = urlEdits(holder[key]);
+    if (!r.changed) return false;
+    holder[key] = r.text;
+    for (const hit of r.hits) masked.add(at, hit.reason);
+    return true;
+  }
+
+  /**
+   * Mask a HAR entry in place, and record what was masked in its _masked
+   * (kept with what it listed already). Returns the entry.
+   *
+   *   request.url and queryString, the userinfo password included; request
+   *   headers (Basic credentials, :path and Referer as URLs, non-standard
+   *   names by the key-name rule); request.postData, its params, bodySize and
+   *   the Content-Length header; response Location, Content-Location and
+   *   Link, and redirectURL; _initiator's URL and stack frame URLs;
+   *   _target.url; and the frames a WebSocket sent, unless `frames` is false
+   *   (capture.js masks each as it arrives).
+   */
+  function maskEntry(entry, { frames = true } = {}) {
+    if (!entry || typeof entry !== 'object') return entry;
+    const masked = maskedList(entry._masked);
+    const request = entry.request;
+    if (request && typeof request === 'object') {
+      if (typeof request.url === 'string') {
+        const before = request.url;
+        const r = urlEdits(before);
+        if (r.changed) {
+          request.url = r.text;
+          for (const hit of r.hits) masked.add(joinAt('url', hit.path), hit.reason);
+          if (Array.isArray(request.queryString)) request.queryString = syncParams(request.queryString, queryOf(before), queryOf(r.text), decodeQueryPart);
+        }
+      }
+      let headersChanged = maskHeaders(request.headers, 'header', masked, true);
+      const post = request.postData;
+      if (post && typeof post.text === 'string' && post.text) {
+        const bytes = maskPostData(post, masked);
+        if (bytes != null) {
+          request.bodySize = bytes;
+          for (const header of Array.isArray(request.headers) ? request.headers : []) {
+            if (String(header?.name).toLowerCase() !== 'content-length' || header.value === String(bytes)) continue;
+            header.value = String(bytes);
+            headersChanged = true;
+            masked.add('header:content-length', 'length');
+          }
+        }
+      }
+      if (headersChanged && Array.isArray(request.headers) && request.headersSize > 0) request.headersSize = headersSize(request.headers);
+    }
+    const response = entry.response;
+    if (response && typeof response === 'object') {
+      if (maskHeaders(response.headers, 'response.header', masked, false) && response.headersSize > 0) response.headersSize = headersSize(response.headers);
+      maskUrlField(response, 'redirectURL', 'response.redirectURL', masked);
+    }
+    const initiator = entry._initiator;
+    if (initiator && typeof initiator === 'object') {
+      maskUrlField(initiator, 'url', 'initiator', masked);
+      // The stack and the async stacks it continues: frames, then each parent.
+      for (let stack = initiator.stack; stack && typeof stack === 'object'; stack = stack.parent) {
+        for (const frame of Array.isArray(stack.callFrames) ? stack.callFrames : []) maskUrlField(frame, 'url', 'initiator', masked);
+      }
+    }
+    maskUrlField(entry._target, 'url', 'target', masked);
+    if (frames && Array.isArray(entry._webSocketMessages)) {
+      entry._webSocketMessages.forEach((message, i) => {
+        const r = maskFrame(message);
+        if (!r) return;
+        message.data = r.text;
+        for (const hit of r.masked) masked.add(joinAt(`frame:${i}`, hit.path), hit.reason);
+      });
+    }
+    if (masked.items.length) entry._masked = masked.items;
+    return entry;
+  }
+
+  /**
+   * Mask a WebSocket frame as HAR _webSocketMessages has it, { type, opcode,
+   * data }: only a text frame the page sent. Returns maskText()'s result when
+   * something was masked, else null.
+   */
+  function maskFrame(message) {
+    if (!message || message.type !== 'send' || typeof message.data !== 'string' || !message.data) return null;
+    if (message.opcode != null && message.opcode !== 1) return null;
+    const r = maskText(message.data, '');
+    return r.changed ? r : null;
+  }
+
+  root.netcaptureMask = Object.freeze({
+    RULES,
+    MAX_MASKED,
+    PARSE_LIMIT,
+    marker,
+    words,
+    keyReason,
+    isCardNumber,
+    maskUrl,
+    maskText,
+    maskFrame,
+    maskEntry,
+  });
+})(globalThis);
