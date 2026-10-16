@@ -113,9 +113,18 @@ async function readState() {
  * worker must not get wrong, such as whether a capture is running. The chunk
  * sequence does not depend on it: it is the capture's record's (see
  * store.commitBatch()).
+ *
+ * `captureId` makes the patch about that capture: it is applied only if the
+ * state still shows it when the patch is merged. A stopped capture's upload
+ * goes on while the next capture starts, and a check made before an await
+ * could otherwise write its counters and errors into the new capture's state.
+ * The patch is merged into the state as it is then, not as it was read, so
+ * two writes that overlap both land.
  */
-async function writeState(patch, { now = false } = {}) {
-  stateCache = { ...(await readState()), ...patch };
+async function writeState(patch, { now = false, captureId } = {}) {
+  await readState();
+  if (captureId !== undefined && stateCache.captureId !== captureId) return stateCache;
+  stateCache = { ...stateCache, ...patch };
   if (now) return persistState();
   if (!persistTimer) {
     persistTimer = setTimeout(() => {
@@ -258,7 +267,7 @@ async function attachTab(tabId, url) {
     const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
     if (listed !== -1) {
       ctx.attachErrors.splice(listed, 1);
-      await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
+      await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
     // A tab can go to the server while it is being attached, and its tab
     // event then finds it not attached yet, with nothing to let go of.
@@ -278,7 +287,7 @@ async function attachTab(tabId, url) {
     const message = String(failure.message || failure);
     if (!ctx.attachErrors.some((e) => e.tabId === tabId)) {
       ctx.attachErrors.push({ tabId, url, message });
-      await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
+      await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
   }
 }
@@ -1037,13 +1046,16 @@ async function finishCapture(record, ctx) {
 /**
  * Mirror a capture's upload into the state, when it is the capture the popup
  * shows. `patch` adds to, or overrides, what the record says.
+ *
+ * Checked again when the patch is merged (see writeState()): a Start can
+ * show its new capture while the count is read.
  */
 async function reflect(record, patch = {}) {
-  const state = await readState();
-  if (!record || state.captureId !== record.captureId) return;
+  if (!record || (await readState()).captureId !== record.captureId) return;
+  const pending = (await store.counts(record.captureId)).entries;
   await writeState(
-    { seq: record.seq, uploaded: record.uploaded, pending: (await store.counts(record.captureId)).entries, ...patch },
-    { now: true },
+    { seq: record.seq, uploaded: record.uploaded, pending, ...patch },
+    { now: true, captureId: record.captureId },
   );
 }
 
@@ -1243,9 +1255,7 @@ async function discard(captureId) {
     return { ...(await status()), error: 'a capture being recorded cannot be discarded' };
   }
   await discardQueue(captureId);
-  if ((await readState()).captureId === captureId) {
-    await writeState({ pending: 0, draining: false, lastError: null, retryAt: null }, { now: true });
-  }
+  await writeState({ pending: 0, draining: false, lastError: null, retryAt: null }, { now: true, captureId });
   await scheduleTicks();
   return status();
 }

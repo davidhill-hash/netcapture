@@ -11,7 +11,7 @@ import { gunzipSync } from 'node:zlib';
 
 import { installFakeIndexedDB } from './fake-indexeddb.mjs';
 
-installFakeIndexedDB();
+const idb = installFakeIndexedDB();
 
 // --- chrome.*, only what background.js calls --------------------------------
 const listeners = {};
@@ -936,6 +936,41 @@ const entry = (path) => ({
   check('a capture stopped while the drain is busy with another is drained next, not at the next alarm', () => {
     assert.equal(done, true);
     assert.deepEqual(chunks(second.captureId).flatMap((c) => c.entries).map((e) => e.request.url.split('/').pop()), ['stopped-meanwhile-1']);
+  });
+}
+
+{
+  // A Start shows its new capture while the drain is mirroring the last
+  // one's failed attempt into the state: the drain has checked which capture
+  // the state shows, and is counting what it has queued.
+  const first = await send({ type: 'start', label: 'mirrored', project: 'acme-shop' });
+  await record(entry('mirrored-1'));
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === first.captureId;
+  await send({ type: 'stop' });
+  await until(() => server.unanswered.size > 0, "the first capture's chunk at the server");
+  const counting = idb.hold((name, method) => name === 'entries' && method === 'index.count');
+  server.stalls = false;
+  server.up = false;
+  answer();
+  await counting.reached;
+  server.up = true;
+  const second = await send({ type: 'start', label: 'not-mirrored', project: 'blog' });
+  counting.release();
+  await drained(first.captureId);
+  const shownMeanwhile = await send({ type: 'status' });
+  await send({ type: 'discard', captureId: first.captureId });
+  await stopAndDrain();
+
+  check("a stopped capture's upload does not write its counters or error into the next capture's state", () => {
+    assert.equal(second.captureId, shownMeanwhile.captureId);
+    assert.equal(shownMeanwhile.lastError, null);
+    assert.equal(shownMeanwhile.retryAt, null);
+    assert.equal(shownMeanwhile.seq, 0);
+  });
+  check('while the stopped capture keeps its own, for the popup to list', () => {
+    const item = shownMeanwhile.waiting.find((w) => w.captureId === first.captureId);
+    assert.match(item?.lastError || '', /^ingest 503/);
+    assert.ok(item.retryAt > Date.now());
   });
 }
 

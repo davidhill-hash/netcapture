@@ -17,6 +17,10 @@
 //
 // seed(version, stores) sets up a database as an older release left it,
 // before store.js opens it.
+//
+// hold(test) holds back the next request test(store, method) picks, such as
+// an index's count, until release() is called, so a test can run something
+// else at the moment the code under test is waiting for that request.
 
 const later = (fn) => setTimeout(fn, 0);
 
@@ -65,6 +69,16 @@ export function installFakeIndexedDB() {
   let version = 0;
   /** Readwrite transactions run one after another, each starting once the last has finished. */
   let writer = Promise.resolve();
+  /** Requests to hold back, see hold(). */
+  const holds = [];
+  /** The hold that picks a request for `name`'s `method`, taken off the list: what to wait for, or null. */
+  const heldFor = (name, method) => {
+    const i = holds.findIndex((h) => h.test(name, method));
+    if (i === -1) return null;
+    const [h] = holds.splice(i, 1);
+    h.caught();
+    return h.released;
+  };
 
   const db = {
     get version() {
@@ -109,9 +123,10 @@ export function installFakeIndexedDB() {
       release?.();
       t.oncomplete?.();
     };
-    const settle = (req, run) => {
+    const settle = (req, run, what) => {
       outstanding++;
-      ready.then(() =>
+      const held = what ? heldFor(...what) : null;
+      (held ? Promise.all([ready, held]) : ready).then(() =>
         later(() => {
           try {
             req.result = run();
@@ -131,7 +146,7 @@ export function installFakeIndexedDB() {
       );
       return req;
     };
-    const request = (run) => settle({ result: undefined, error: null, onsuccess: null, onerror: null }, run);
+    const request = (run, what) => settle({ result: undefined, error: null, onsuccess: null, onerror: null }, run, what);
 
     /** What this transaction sees: the committed rows plus its own writes, in key order. */
     const view = (name) => {
@@ -208,7 +223,7 @@ export function installFakeIndexedDB() {
               .filter(([ik]) => ik !== undefined && validKey(ik) && inRange(range)(ik))
               .sort((a, b) => compare(a[0], b[0]) || compare(a[1], b[1]));
           return {
-            count: (range) => request(() => rows(range).length),
+            count: (range) => request(() => rows(range).length, [name, 'index.count']),
             getAll: (range) => request(() => rows(range).map(([, , v]) => structuredClone(v))),
             getAllKeys: (range) => request(() => rows(range).map(([, k]) => k)),
             openCursor: (range) => cursorOver(name, rows(range), write),
@@ -271,5 +286,18 @@ export function installFakeIndexedDB() {
     }
   }
 
-  return { commits, replay, data, seed };
+  /**
+   * Hold back the next request that test(store, method) picks. `reached`
+   * resolves once one is held, and release() lets it run.
+   */
+  function hold(test) {
+    let caught;
+    let release;
+    const reached = new Promise((resolve) => (caught = resolve));
+    const released = new Promise((resolve) => (release = resolve));
+    holds.push({ test, caught, released });
+    return { reached, release };
+  }
+
+  return { commits, replay, data, seed, hold };
 }
