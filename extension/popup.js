@@ -246,15 +246,22 @@ function paintPrivacy(settings) {
 }
 
 /**
+ * Set when OK or Settings is clicked on the notice: a refresh that read the
+ * storage before the click, and paints after it, would show it again.
+ */
+let maskNoticeDismissed = false;
+
+/**
  * The notice that credentials are now masked, owed once to a profile that
  * recorded before they were (see maskNoticeAfterInstall() in config.js),
  * until OK or Settings is clicked.
  */
 function paintMaskNotice(settings) {
-  $('#maskNotice').classList.toggle('hidden', settings.maskNotice !== 'pending');
+  $('#maskNotice').classList.toggle('hidden', maskNoticeDismissed || settings.maskNotice !== 'pending');
 }
 
 async function dismissMaskNotice() {
+  maskNoticeDismissed = true;
   $('#maskNotice').classList.add('hidden');
   await chrome.storage.local.set({ maskNotice: 'seen' });
 }

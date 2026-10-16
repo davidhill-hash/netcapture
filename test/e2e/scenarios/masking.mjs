@@ -6,7 +6,9 @@
 //   node test/e2e/scenarios/masking.mjs
 //
 // A fresh profile, whose Mask credentials setting is never written, so it is
-// on as a missing key reads. One capture on blog.example.test:
+// on as a missing key reads. First the popup's one-time notice, owed here for
+// the check, dismissed while a refresh of the popup is under way. Then one
+// capture on blog.example.test:
 //
 //   1. /login's POST form, typed in: a urlencoded body with a CSRF token;
 //   2. /login's GET form, which puts the password in /welcome's URL. The
@@ -153,6 +155,50 @@ await h.scenario('masking', async (t) => {
     'a fresh install masks credentials with the setting never written, and owes no notice',
     !('maskCredentials' in stored) && stored.maskNotice === 'seen' && idle.maskNotice === null && idle.privacy === 'Credentials masked · cookies kept',
     `stored ${JSON.stringify(stored)}, popup notice ${JSON.stringify(idle.maskNotice)}, privacy "${idle.privacy}"`,
+  );
+
+  // The notice, as a profile that recorded before masking is owed it, is
+  // dismissed while a refresh of the popup that read it as owed is still
+  // under way. The popup refreshes every second; here its reads of the
+  // storage answer 2 s late, so that the click lands while one is.
+  await ext.setSettings({ maskNotice: 'pending' });
+  const popup = await ext.openPopup();
+  await popup.waitForFunction(() => !document.querySelector('#maskNotice').classList.contains('hidden'), { polling: 50, timeout: 5000 });
+  await popup.evaluate(() => {
+    const local = chrome.storage.local;
+    const get = local.get.bind(local);
+    window.__ncNoticeReads = 0;
+    local.get = (keys, ...rest) => {
+      const notice = Boolean(keys && typeof keys === 'object' && 'maskNotice' in keys);
+      if (notice) window.__ncNoticeReads++;
+      return get(keys, ...rest).then(
+        (value) =>
+          new Promise((resolve) =>
+            setTimeout(() => {
+              if (notice) window.__ncNoticeReads--;
+              resolve(value);
+            }, 2000),
+          ),
+      );
+    };
+    const notice = document.querySelector('#maskNotice');
+    window.__ncNoticeShown = 0;
+    new MutationObserver(() => {
+      if (!notice.classList.contains('hidden')) window.__ncNoticeShown++;
+    }).observe(notice, { attributes: true, attributeFilter: ['class'] });
+  });
+  await popup.waitForFunction(() => window.__ncNoticeReads > 0, { polling: 50, timeout: 5000 });
+  await popup.click('#maskNoticeOk');
+  // Time for every refresh that read the notice as owed before the click to
+  // paint, 2 s after its read.
+  await h.observationWindow(3000);
+  const afterOk = await popup.evaluate(() => ({ shownAgain: window.__ncNoticeShown, hidden: document.querySelector('#maskNotice').classList.contains('hidden') }));
+  const noticeAfter = (await ext.getSettings(['maskNotice'])).maskNotice;
+  await ext.closePopup();
+  t.check(
+    'OK hides the notice for good, also from a refresh of the popup under way when it was clicked',
+    afterOk.shownAgain === 0 && afterOk.hidden && noticeAfter === 'seen',
+    `${JSON.stringify(afterOk)}, stored ${JSON.stringify(noticeAfter)}`,
   );
 
   // --- masking on -------------------------------------------------------------
