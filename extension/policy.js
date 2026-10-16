@@ -354,11 +354,14 @@ function labelOf(preset) {
  * what it was recorded with, from the policy in its metadata. A capture
  * without one, recorded by a client of 1.0 or kept by a server without the
  * policy feature, says so, with the legacy `bodies` field when it has one.
+ * Both servers keep a start without `bodies` as an empty string, which is
+ * not one.
  */
 export function policyLine(capture) {
   const policy = capture?.policy;
   if (!isObject(policy)) {
-    const bodies = typeof capture?.bodies === 'string' ? ` (bodies ${printable(capture.bodies)})` : '';
+    const legacy = capture?.bodies;
+    const bodies = typeof legacy === 'string' && legacy !== '' ? ` (bodies ${printable(legacy)})` : '';
     return `not recorded${bodies}`;
   }
   const parts = [policy.preset === undefined ? 'no preset' : labelOf(policy.preset)];

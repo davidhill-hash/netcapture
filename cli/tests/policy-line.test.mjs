@@ -84,6 +84,7 @@ const ids = {
   noLimit: '20261016-090100-no-limit',
   legacy: '20261016-090200-legacy',
   hostile: '20261016-090300-hostile',
+  noBodies: '20261016-090400-no-bodies',
 };
 
 const server = await startReferenceServer({ secret: SECRET, name: 'netcapture-policy-line-' });
@@ -93,6 +94,8 @@ try {
   await upload(server.base, ids.noLimit, { bodies: 'all', policy: noLimit });
   await upload(server.base, ids.legacy, { bodies: 'text' });
   await upload(server.base, ids.hostile, { bodies: 'text', policy: hostile });
+  // A start need carry only its captureId: the server keeps the missing bodies as ''.
+  await upload(server.base, ids.noBodies, {});
   // A server without the feature drops the policy a client should not have sent.
   await upload(bare.base, ids.network, { bodies: 'text', policy: network });
 
@@ -116,6 +119,7 @@ try {
     assert.equal(index.noLimit.split('\n')[0], 'policy: Custom · bodies all ≤32M · cookies redacted'));
   check('a capture without a policy says it was not recorded, with its legacy bodies field', () =>
     assert.equal(index.legacy.split('\n')[0], 'policy: not recorded (bodies text)'));
+  check('and without it when its start carried none', () => assert.equal(index.noBodies.split('\n')[0], 'policy: not recorded'));
   check('so does one kept by a server without the policy feature', () =>
     assert.equal(bareIndex.split('\n')[0], 'policy: not recorded (bodies text)'));
   check('what another client wrote into a policy is printed escaped, never as terminal control', () => {

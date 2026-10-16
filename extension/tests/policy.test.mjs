@@ -412,6 +412,8 @@ check('a capture without a policy says so, with its legacy bodies field when it 
   assert.equal(policyLine(null), 'not recorded');
   assert.equal(policyLine({ policy: 'full', bodies: 'all' }), 'not recorded (bodies all)');
   assert.equal(policyLine({ policy: [], bodies: 'as-recorded' }), 'not recorded (bodies as-recorded)');
+  // A start without `bodies`, which only captureId is required of, is kept as ''.
+  assert.equal(policyLine({ bodies: '' }), 'not recorded');
 });
 
 check("the policy line escapes what another client wrote, and keeps to the line", () => {
