@@ -19,8 +19,11 @@ const OFFERED = ['network', 'custom'];
 
 await h.scenario('recording-settings', async (t) => {
   const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
-  // A server that keeps no policy, as one of release 1.0 does not.
+  // A server that keeps no policy, as one of release 1.0 does not, behind a
+  // proxy that logs what the extension sends it: the server would drop a
+  // policy sent all the same.
   const bare = await h.startReferenceServer({ dataDir: await h.newDir('server-bare'), env: { NETCAPTURE_FEATURES: 'none' } });
+  const bareProxy = await h.startIngestProxy({ target: bare.url });
   const site = await h.startFixtureSite();
   const { browser, ext } = await h.launchChrome();
 
@@ -227,13 +230,19 @@ await h.scenario('recording-settings', async (t) => {
 
   // --- a server that keeps no policy ----------------------------------------------
   t.section('server without the feature');
-  await ext.setSettings({ serverBase: bare.url });
+  await ext.setSettings({ serverBase: bareProxy.url });
   const old = await recordMix(page, 'bare', { server: bare });
   const oldMeta = await metadata(bare, old.captureId);
   const oldLine = (await h.cli(['index', old.captureId], { url: bare.url })).split('\n')[0];
   const oldRow = h.parseList(await h.cli(['list', '--project', PROJECT], { url: bare.url })).find((r) => r.id === old.captureId);
+  const oldStarts = bareProxy.rows.filter((r) => r.op === 'start' && r.captureId === old.captureId);
   t.check(
-    'it is sent no policy, and keeps the capture as before',
+    'its start is sent without a policy',
+    oldStarts.length >= 1 && oldStarts.every((r) => r.status === 200 && Array.isArray(r.fields) && !r.fields.includes('policy') && r.fields.includes('bodies')),
+    JSON.stringify(oldStarts.map((r) => ({ status: r.status, fields: r.fields }))),
+  );
+  t.check(
+    'and it keeps the capture as before',
     oldMeta && !('policy' in oldMeta) && oldMeta.bodies === 'text' && old.har.log.entries.length === 5,
     JSON.stringify(oldMeta),
   );

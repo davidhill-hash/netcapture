@@ -33,7 +33,7 @@ test/
 | `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
 | `entry-facts` | The facts an entry carries about its request (`_requestId`, `_loaderId`, `_target`, `_prerender`, `_operation`, `_methodOverride`, `postData._encoding`) on pages built to produce each, as the server's HAR has them; the HAR is valid, `index` is unaffected and release 1.0.0's CLI reads the capture the same; the application keeps them too. A frame and a worker still name themselves after a worker restart |
 | `chunk-views` | A capture uploaded in several chunks reads back chunk by chunk, through `view=chunks` and `view=chunk`, as the HAR download and the streamed index give it: every entry once, in order, and the same pages. Against the reference server, and the application when it is built |
-| `recording-settings` | What to record, chosen in the popup and in Settings: settings of release 1.0 read as the record they make and mirrored back, Network only and Custom with No limit, a choice made in the popup while Settings is open, which Settings shows and its Save keeps, and what each keeps of a JSON body over 2,000,000 bytes, a binary body and an image; the policy pinned at Start, shown while recording whatever Settings say, and kept by a server with the policy feature and not sent to one without |
+| `recording-settings` | What to record, chosen in the popup and in Settings: settings of release 1.0 read as the record they make and mirrored back, Network only and Custom with No limit, a choice made in the popup while Settings is open, which Settings shows and its Save keeps, and what each keeps of a JSON body over 2,000,000 bytes, a binary body and an image; the policy pinned at Start, shown while recording whatever Settings say, and kept by a server with the policy feature and, as a proxy in front of one without it sees, not sent to that one |
 | `self-record` | The server a capture uploads to is never recorded: tabs showing its web UI are never attached, a recorded tab that goes there is let go, its frames in recorded pages leave nothing, and the secret is nowhere in the HAR. Against the reference server, and the application when it is built |
 
 ## Compatibility
@@ -118,7 +118,8 @@ another release's). The reference server listens on every interface by
 itself, so it is started with `listen-preload.mjs`, which binds it to
 127.0.0.1 and reports the port it got. `startApp({ dataDir })` runs the built
 application. `startIngestProxy({ target, hold, refuse })` puts a proxy in
-front of either that logs every ingest request (op, seq, entries, status),
+front of either that logs every ingest request (op, seq, entries, the
+payload's top-level fields, status),
 and can hold some back, for a time or until a promise the scenario resolves,
 or refuse them. `startFixtureSite()` starts the site on
 free ports. `serverIndex()` reads a capture's index from the API.
