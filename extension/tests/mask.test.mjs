@@ -276,10 +276,29 @@ check('one level of JSON or form data inside a string is masked, and no deeper',
 });
 
 check('text that reads as no format gets the linear scans: key=value, "key": "value", grouped cards', () => {
-  const text = 'login attempt\npassword=hunter2 ok\n"pin": "1234", card 4242 4242 4242 4242\n';
-  assert.equal(masked(text, 'text/plain'), `login attempt\npassword=${PW_URL} ok\n"pin": "[masked:pin]", card [masked:card]\n`);
+  const text = 'login attempt\nuser=ada pw=hunter2 ok\n"pin": "1234", card 4242 4242 4242 4242\n';
+  assert.equal(masked(text, 'text/plain'), `login attempt\nuser=ada pw=${PW_URL} ok\n"pin": "[masked:pin]", card [masked:card]\n`);
   // NDJSON is not one JSON value.
   assert.equal(masked('{"password":"a"}\n{"password":"b"}\n', 'application/x-ndjson'), `{"password":"${PW}"}\n{"password":"${PW}"}\n`);
+});
+
+check('a key=value pair that begins a line is read to its end, as a text/plain form writes each field', () => {
+  // <form enctype="text/plain">: name=value\r\n per field, nothing encoded.
+  for (const pw of ['correct horse battery', 'ab;cd', "p'ss", 'a"b<c>d', 'ab&cd', 'x&y z']) {
+    const body = `username=ada\r\npassword=${pw}\r\n`;
+    const r = M.maskText(body, 'text/plain');
+    assert.equal(r.text, `username=ada\r\npassword=${PW_URL}\r\n`, pw);
+    same(r.masked, [{ path: 'password', reason: 'password' }], pw);
+    assert.equal(masked(r.text, 'text/plain'), r.text, `masking ${pw} twice changes nothing`);
+  }
+  // Indented, and the last line without its line break; '&' and another name= end the value, as in urlencoded text.
+  assert.equal(masked('  pin=12 34\nnote=hi\npw=a b', 'text/plain'), `  pin=%5Bmasked%3Apin%5D\nnote=hi\npw=${PW_URL}`);
+  assert.equal(masked('pin=1234&note=hello world', ''), 'pin=%5Bmasked%3Apin%5D&note=hello world');
+  // A frame a page sends is such text too.
+  same(plain(M.maskFrame({ type: 'send', opcode: 1, data: 'password=correct horse battery' })), { text: `password=${PW_URL}`, changed: true, masked: [{ path: 'password', reason: 'password' }] });
+  // Over 1 MB as well.
+  const big = `password=correct horse battery\r\nnote=${'x'.repeat(M.PARSE_LIMIT)}\r\n`;
+  assert.equal(masked(big, 'text/plain'), big.replace('correct horse battery', PW_URL));
 });
 
 check('over 1 MB, nothing is parsed: the linear scans run, and a name known only from its parent is missed', () => {

@@ -272,8 +272,11 @@ them in headers.
   GraphQL, with the string arguments written into a GraphQL query; and one
   level of JSON or form data held in a string. Text in none of these formats,
   and any body over 1,000,000 characters, is scanned for `"name": "value"`
-  and `name=value` pairs and for card numbers written in groups. Other
-  binary bodies are left as they are;
+  and `name=value` pairs and for card numbers written in groups. A
+  `name=value` pair that begins a line is read to the end of the line, as a
+  `text/plain` form writes each field, unless `&` and another `name=` come
+  first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
+  Other binary bodies are left as they are;
 - the text frames a page sends over a WebSocket, each as it arrives, before
   it is truncated.
 

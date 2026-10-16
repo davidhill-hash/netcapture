@@ -697,8 +697,23 @@
   // only without escapes, so that every quote costs at most one short look
   // ahead: with escapes allowed, text made of \" pairs took a second a
   // megabyte.
+  //
+  // Within a line, as in a query string, a value ends at a space, a quote,
+  // ';', '<', '>' or '&', which a URL would have percent-encoded. A pair that
+  // begins a line is read to the end of the line instead, as a text/plain
+  // form writes each field (name=value\r\n, nothing encoded), so that a
+  // password with spaces or such characters is masked whole; only '&' and
+  // another name= end it there, as in urlencoded text.
   const LINEAR_JSON = /"([^"\\\r\n]{1,256})"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
   const LINEAR_FORM = /(^|[?&;\s])([^=&?;\s"'<>]{1,256})=([^&;\s"'<>]+)/g;
+  const LINEAR_LINE = /^([ \t]*)([^=&?;\s"'<>]{1,256})=((?:[^&\r\n]|&(?![^=&?;\s"'<>]{1,256}=))+)/gm;
+
+  /** A key=value leaf of the linear scan, from the pair's name and value as written and where the value starts. */
+  function linearFormLeaf(name, raw, start) {
+    const field = percentView(name, 0, name.length, true).value;
+    const parts = segments(field);
+    return { kind: 'string', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: field, start, end: start + raw.length, value: percentView(raw, 0, raw.length, true).value, view: null, form: 'url' };
+  }
 
   function linearLeaves(text) {
     const leaves = [];
@@ -722,12 +737,18 @@
       const parts = segments(key);
       leaves.push({ kind: m[2].startsWith('"') ? 'string' : 'number', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: key, start, end: start + m[2].length, value, view: null, form: 'json' });
     }
+    // A pair that begins a line is found by both scans, and kept as the line scan reads it.
+    const lineStarts = new Set();
+    LINEAR_LINE.lastIndex = 0;
+    for (let m; (m = LINEAR_LINE.exec(text)); ) {
+      const start = m.index + m[1].length + m[2].length + 1;
+      lineStarts.add(start);
+      leaves.push(linearFormLeaf(m[2], m[3], start));
+    }
     LINEAR_FORM.lastIndex = 0;
     for (let m; (m = LINEAR_FORM.exec(text)); ) {
-      const field = percentView(m[2], 0, m[2].length, true).value;
       const start = m.index + m[1].length + m[2].length + 1;
-      const parts = segments(field);
-      leaves.push({ kind: 'string', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: field, start, end: start + m[3].length, value: percentView(m[3], 0, m[3].length, true).value, view: null, form: 'url' });
+      if (!lineStarts.has(start)) leaves.push(linearFormLeaf(m[2], m[3], start));
     }
     return leaves;
   }

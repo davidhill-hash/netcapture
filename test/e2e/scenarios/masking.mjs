@@ -16,8 +16,9 @@
 //   3. from the page: a JSON login body with a password, a card number under
 //      a neutral name, a card number written in groups inside a note, large
 //      integers and 1.50; a JSON login body sent as urlencoded, as jQuery
-//      sends one by default, whose params hold it as a name; a urlencoded
-//      card form (cardNumber, cvc, and an
+//      sends one by default, whose params hold it as a name; a text/plain
+//      form body, as <form enctype="text/plain"> sends one, whose password
+//      holds a space, ';' and a quote; a urlencoded card form (cardNumber, cvc, and an
 //      order reference that passes the card rule but is an identifier); a
 //      GET with a one-time code and a machine-issued token in its query
 //      string; a request with Basic credentials; and a WebSocket frame with a
@@ -65,6 +66,7 @@ function fixture(run, tag) {
     getPassword: `get-pw-${run}`,
     jsonPassword: `json-pw-${run}`,
     jqPassword: `jq-pw-${run}`,
+    plainTail: `staple-${tag}-${run}`,
     basicPassword: `basic-pw-${run}`,
     wsPassword: `ws-pw-${run}`,
     otp: `otp-${run}`,
@@ -80,6 +82,8 @@ function fixture(run, tag) {
     `{"user":{"email":"ada@example.com","password":${JSON.stringify(s.jsonPassword)}},"payment":{"value":"${s.jsonCard}"},` +
     `"amount":1.50,"orderId":9007199254740993123,"remember":true,"none":null,"empty":"","note":"card ${grouped(s.noteCard)} on file"}`;
   s.jqBody = `{"username":"ada","password":${JSON.stringify(s.jqPassword)}}`;
+  s.plainPassword = `plain-pw-${run} horse;battery'${s.plainTail}`;
+  s.plainBody = `user=ada\r\npassword=${s.plainPassword}\r\n`;
   s.payBody = `cardNumber=${s.formCard}&cvc=${s.cvc}&holder=Ada+Lovelace&amount=1.50&orderRef=${s.orderRef}&next=%2Fhome+page%20x`;
   s.verifyQuery = `kind=verify-${tag}&otp=${s.otp}&token=${s.machineToken}&next=%2Fhome+page`;
   s.wsFrame = `{"type":"auth","password":${JSON.stringify(s.wsPassword)},"n":12345678901234567890}`;
@@ -89,7 +93,7 @@ function fixture(run, tag) {
 
 /** The secrets a run's HAR must not hold when masking is on, in the forms a request could carry them in. */
 function secretsOf(s) {
-  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard];
+  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard];
   return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), s.basic.slice('Basic '.length)];
 }
 
@@ -102,6 +106,7 @@ async function sendFromPage(page, site, s) {
     const post = (kind, type, body) => fetch(`/api/sink?kind=${kind}`, { method: 'POST', headers: { 'content-type': type }, body }).then(status);
     out.json = await post(`json-${f.tag}`, 'application/json', f.jsonBody);
     out.jq = await post(`jq-${f.tag}`, 'application/x-www-form-urlencoded; charset=UTF-8', f.jqBody);
+    out.plain = await post(`plain-${f.tag}`, 'text/plain', f.plainBody);
     out.pay = await post(`pay-${f.tag}`, 'application/x-www-form-urlencoded', f.payBody);
     out.verify = await fetch(`/api/sink?${f.verifyQuery}`).then(status);
     out.basic = await fetch(`/api/sink?kind=basic-${f.tag}`, { headers: { authorization: f.basic } }).then(status);
@@ -161,7 +166,7 @@ await h.scenario('masking', async (t) => {
   await h.pageDone(page);
   const statuses = await sendFromPage(page, site, on);
   t.check('every request of the page got its answer', Object.values(statuses).every((v) => v === 200 || v === 'sent'), JSON.stringify(statuses));
-  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=jq-on', 'kind=pay-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
+  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=jq-on', 'kind=plain-on', 'kind=pay-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
     server: ref,
     project: PROJECT,
   });
@@ -260,6 +265,14 @@ await h.scenario('masking', async (t) => {
       maskedList(jq).includes('body:$.password password'),
     `HAR has ${JSON.stringify(jq?.request.postData)}`,
   );
+  const plainEntry = find((e) => e.request.url.endsWith('/api/sink?kind=plain-on'));
+  t.check(
+    'a text/plain form body: the password is masked to the end of its line, spaces, ";" and quotes included',
+    rowOf(site, (r) => r.path === '/api/sink?kind=plain-on')?.body === on.plainBody &&
+      plainEntry?.request.postData.text === `user=ada\r\npassword=${MASKED.password}\r\n` &&
+      maskedList(plainEntry).includes('body:password password'),
+    `HAR has ${JSON.stringify(plainEntry?.request.postData.text)}`,
+  );
   const pay = find((e) => e.request.url.endsWith('/api/sink?kind=pay-on'));
   t.check(
     'a card form: the card number and the cvc are masked, the order reference and %20 and + are as sent',
@@ -307,12 +320,13 @@ await h.scenario('masking', async (t) => {
   await Promise.all([page.waitForNavigation(), page.click('#get-submit')]);
   await h.pageDone(page);
   await sendFromPage(page, site, off);
-  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=plain-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
   const stoppedOff = await ext.stopCapture();
   const harOff = await h.cliGetHar(stoppedOff.state.captureId, { url: ref.url, project: PROJECT });
   const findOff = (pred) => harOff.log.entries.find(pred);
   const jsonOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=json-off'));
   const jqOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=jq-off'));
+  const plainOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=plain-off'));
   const verifyOff = findOff((e) => e.request.url.includes('kind=verify-off'));
   const basicOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=basic-off'));
   const socketOff = findOff((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken));
@@ -321,6 +335,7 @@ await h.scenario('masking', async (t) => {
     'with Mask credentials off, the values are recorded as they were sent',
     jsonOff?.request.postData.text === off.jsonBody &&
       jqOff?.request.postData.text === off.jqBody &&
+      plainOff?.request.postData.text === off.plainBody &&
       verifyOff?.request.url === `${origin}/api/sink?${off.verifyQuery}` &&
       header(basicOff, 'authorization') === off.basic &&
       socketOff?._webSocketMessages?.find((m) => m.type === 'send')?.data === off.wsFrame &&
