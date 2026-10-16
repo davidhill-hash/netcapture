@@ -15,6 +15,7 @@
 
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { SECRET } from './processes.mjs';
 import { serverIndex } from './servers.mjs';
 import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
 
@@ -273,7 +274,7 @@ export class Extension {
       async () => {
         const live = await this.status();
         const stored = await this.recorderState();
-        const same = stored && ['recording', 'captureId', 'entries', 'uploaded', 'seq'].every((k) => stored[k] === live[k]);
+        const same = stored && ['recording', 'captureId', 'entries', 'uploaded', 'seq', 'events'].every((k) => stored[k] === live[k]);
         return same ? { live, stored } : null;
       },
       { timeout, what: 'the recorder state persisted' },
@@ -389,6 +390,7 @@ export class Extension {
         error: visible('#error') ? $('#error').textContent : null,
         setup: visible('#setup') ? $('#setupText').textContent : null,
         // The Record controls; null in a release without them, such as 1.0.0.
+        // `actions` is null in one without the Actions switch.
         record: $('#preset')
           ? {
               preset: $('#preset').value,
@@ -396,11 +398,17 @@ export class Extension {
               bodies: $('#bodies').value,
               cap: $('#cap').value,
               caps: [...$('#cap').options].map((o) => [o.value, o.textContent]),
+              actions: $('#actions') ? $('#actions').checked : null,
               summary: $('#recordSummary').textContent,
-              disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled,
+              disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true),
               streamsOpen: $('#streams').open,
             }
           : null,
+        // Page activity: the events counter, and Mark, shown for a capture
+        // that records it; the note that it stays in this browser.
+        events: $('#events') && visible('dd.events') ? num('#events') : null,
+        mark: visible('#markRow'),
+        pageNote: visible('#pageNote') ? $('#pageNote').textContent : null,
         maskNotice: visible('#maskNotice') ? $('#maskNoticeText').textContent.replace(/\s+/g, ' ').trim() : null,
         privacy: $('#privacy')?.textContent ?? null,
         waiting: visible('#waiting')
@@ -478,11 +486,12 @@ export class Extension {
    * Choose what the next capture records in the popup, as a person does:
    * the Record choice (`preset`, such as 'network' or 'custom'), then
    * Bodies ('text', 'all' or 'none'), then Cap (bytes, or null for No
-   * limit), each one given. Each change is saved as it is made; resolves to
-   * the record stored once the last one is. Picking Custom saves nothing,
-   * since the switches are what make a record Custom: it opens Streams.
+   * limit), then Actions (true or false), each one given. Each change is
+   * saved as it is made; resolves to the record stored once the last one is.
+   * Picking Custom saves nothing, since the switches are what make a record
+   * Custom: it opens Streams.
    */
-  async chooseRecording({ preset, bodies, cap } = {}, { page: over } = {}) {
+  async chooseRecording({ preset, bodies, cap, actions } = {}, { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);
     await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
     const steps = [
@@ -502,7 +511,38 @@ export class Extension {
         return record && saved(record);
       }, { timeout: 5000, what: `${selector} ${value} saved` });
     }
+    if (actions !== undefined) {
+      // The switch is under Streams, which is opened to click it.
+      await page.$eval('#streams', (el) => (el.open = true));
+      if ((await page.$eval('#actions', (el) => el.checked)) !== actions) await page.click('#actions');
+      await waitFor(async () => {
+        const { record } = await this.getSettings(['record']);
+        return record?.actions === actions;
+      }, { timeout: 5000, what: `Actions ${actions} saved` });
+    }
     return (await this.getSettings(['record'])).record;
+  }
+
+  /**
+   * Click Mark in the popup, with `text` typed in its note, and wait for the
+   * worker's answer; resolves to what the popup shows then.
+   */
+  async mark(text = '', { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
+    await this.waitForPopup((p) => p.mark, { what: 'Mark shown' });
+    await page.$eval('#markText', (el) => (el.value = ''));
+    if (text) await page.type('#markText', text);
+    const before = await page.evaluate(() => window.__ncMessages.filter((m) => m.type === 'mark').length);
+    await page.click('#mark');
+    await page.waitForFunction(
+      (n) => {
+        const sent = window.__ncMessages.filter((m) => m.type === 'mark');
+        return sent.length > n && sent[sent.length - 1].done;
+      },
+      { polling: 50, timeout: 15_000 },
+      before,
+    );
+    return this.readPopup();
   }
 
   /**
@@ -742,14 +782,17 @@ export class Extension {
         const out = { exists: true, version: db.version, byCapture: {} };
         if (names.includes('entries')) out.entries = await wrap(t.objectStore('entries').count());
         if (names.includes('pages')) out.pages = await wrap(t.objectStore('pages').count());
+        if (names.includes('events')) out.events = await wrap(t.objectStore('events').count());
         if (names.includes('captures')) {
           for (const record of await wrap(t.objectStore('captures').getAll())) {
             const only = IDBKeyRange.only(record.captureId);
             out.byCapture[record.captureId] = {
               entries: await wrap(t.objectStore('entries').index('captureId').count(only)),
               pages: await wrap(t.objectStore('pages').index('captureId').count(only)),
+              ...(names.includes('events') ? { events: await wrap(t.objectStore('events').index('captureId').count(only)) } : {}),
               seq: record.seq,
               stopped: record.stopped,
+              finished: Boolean(record.finished),
             };
           }
           const state = await wrap(t.objectStore('meta').get('state'));
@@ -810,6 +853,33 @@ export class Extension {
   }
 
   /**
+   * The events waiting in the IndexedDB queue, of every capture, as
+   * { captureId, event }, oldest first. Read-only, like queueCounts().
+   */
+  async queuedEvents() {
+    return this.evaluate(async () => {
+      const dbs = (await indexedDB.databases?.()) ?? [];
+      if (!dbs.some((d) => d.name === 'netcapture')) return [];
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open('netcapture');
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      try {
+        if (![...db.objectStoreNames].includes('events')) return [];
+        return await new Promise((res, rej) => {
+          const r = db.transaction('events', 'readonly').objectStore('events').getAll();
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  /**
    * Everything the extension keeps, as one JSON text: every IndexedDB store
    * (entries, pages, the recorder state, capture records) and
    * chrome.storage.local. For checking that something never reached them.
@@ -861,6 +931,45 @@ export class Extension {
       },
       { timeout, what: `a recorded request matching ${urlPart}` },
     );
+  }
+
+  /**
+   * The current capture's events: those still queued here and, with
+   * `server`, the rows the server holds (view=events, without their
+   * detail). Each once, by id, in the order recorded.
+   */
+  async capturedEvents({ server = null, project = null, captureId = null } = {}) {
+    const state = await this.status();
+    const id = captureId ?? state.captureId;
+    const out = new Map();
+    if (server && id) {
+      const res = await fetch(`${server.url}/api/captures/${encodeURIComponent(id)}?project=${encodeURIComponent(project ?? state.project)}&view=events`, {
+        headers: { 'x-netcapture-secret': SECRET },
+      });
+      if (res.ok) for (const row of (await res.json()).events ?? []) out.set(row.id, row);
+    }
+    for (const { captureId: owner, event } of await this.queuedEvents()) if (owner === id && !out.has(event.id)) out.set(event.id, event);
+    return [...out.values()];
+  }
+
+  /**
+   * Wait until the current capture has an event `match` accepts, queued here
+   * or on `server`; resolves to it.
+   */
+  async waitForEvent(match, { server = null, project = null, timeout = 15_000, what = 'an event' } = {}) {
+    let seen = [];
+    try {
+      return await waitFor(
+        async () => {
+          seen = await this.capturedEvents({ server, project });
+          return seen.find(match) ?? null;
+        },
+        { timeout, what },
+      );
+    } catch (err) {
+      err.message += `; events: ${JSON.stringify(seen.map(({ id, kind, how, what: w, url }) => ({ id, kind, how, what: w, url })))}`;
+      throw err;
+    }
   }
 
   /**
