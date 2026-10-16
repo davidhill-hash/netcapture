@@ -451,6 +451,60 @@ try {
     }
   }
 
+  {
+    // Keeps events by capture id and seq alone, as a server whose events
+    // table has no project column would, while it keeps everything else, the
+    // metadata included, by project. Its reads of events are served from
+    // that store, for a capture the project has.
+    const byId = new Map();
+    const eventsOf = (id) =>
+      [...byId.entries()]
+        .filter(([at]) => at.startsWith(`${id}/`))
+        .sort(([a], [b]) => Number(a.split('/').pop()) - Number(b.split('/').pop()))
+        .flatMap(([at, events]) => events.map((event) => ({ seq: Number(at.split('/').pop()), event })));
+    const p = await proxy(reference.base, {
+      upload: (payload) => {
+        if (payload.op !== 'chunk') return null;
+        const at = `${payload.captureId}/${payload.seq}`;
+        if (Array.isArray(payload.events) && payload.events.length) byId.set(at, payload.events);
+        else byId.delete(at);
+        return null;
+      },
+      answer: async (method, url) => {
+        const id = decodeURIComponent(url.pathname.split('/').pop());
+        if (method === 'DELETE') {
+          for (const at of [...byId.keys()]) if (at.startsWith(`${url.searchParams.get('id')}/`)) byId.delete(at);
+          return null;
+        }
+        const view = url.searchParams.get('view');
+        if (method !== 'GET' || (view !== 'events' && view !== 'event') || (view === 'event' && !url.searchParams.has('n'))) return null;
+        const upstream = await fetch(`${reference.base}${url.pathname}?project=${url.searchParams.get('project')}&view=events`, { headers: { 'x-netcapture-secret': SECRET } });
+        if (!upstream.ok) return [upstream.status, await upstream.json().catch(() => ({}))];
+        const all = eventsOf(id);
+        if (view === 'event') {
+          const n = Number(url.searchParams.get('n'));
+          return all[n] ? [200, { capture: id, n, event: all[n].event }] : [404, { error: 'no such event', count: all.length }];
+        }
+        const after = url.searchParams.has('after') ? Number(url.searchParams.get('after')) : -1;
+        const rows = all.map(({ seq, event: { detail, ...rest } }, n) => ({ n, seq, ...rest })).filter((row) => row.n > after);
+        return [200, { capture: id, count: all.length, events: rows }];
+      },
+    });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'events') ?? [];
+      check('a server that keeps events by id and seq alone: fails the checks that events stay in their project', () =>
+        assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), [
+          '  FAIL events do not resolve in another project',
+          "  FAIL events sent in another project leave this project's as they were",
+        ]));
+      check('a server that keeps events by id and seq alone: under "events" alone', () =>
+        assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+    }
+  }
+
   // --- --assume ----------------------------------------------------------------
   check('--assume takes the names of the optional sections, and refuses others', () => {
     assert.deepEqual(parseAssume('policy'), ['policy']);

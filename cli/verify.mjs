@@ -51,7 +51,7 @@ const GHOST_ID = 'zzzz-verify-never-started';
 const POLICY_ID = 'zzzz-verify-policy-delete-me';
 /** Started with policies a server drops. */
 const POLICY_DROPPED_ID = 'zzzz-verify-policy-dropped-delete-me';
-/** Sent chunks with events, for the events feature. */
+/** Sent chunks with events, for the events feature, in PROJECT and, with one event of its own, in OTHER_PROJECT. */
 const EVENTS_ID = 'zzzz-verify-events-delete-me';
 /** In every event's detail, so that a detail that reaches a row shows. */
 const DETAIL_MARKER = 'zzzz-verify-event-detail';
@@ -233,7 +233,10 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   };
   const views = () => (Array.isArray(caps?.views) ? caps.views : []);
   const features = () => (Array.isArray(caps?.features) ? caps.features : []);
-  /** Captures the optional sections started, for the cleanup to delete and check. */
+  /**
+   * Captures the optional sections started, for the cleanup to delete and
+   * check: by id in PROJECT, and as `project/id` in another project.
+   */
   const made = new Set();
 
   // A non-conforming server can make a section throw (for example by omitting
@@ -765,7 +768,9 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   // entry to the events on index rows. The capture: seq 1 has two entries,
   // one with every join field, and two events; seq 2 an event and no
   // entries; seq 3 an entry and no events; seq 4 events that are replaced;
-  // seqs 5 and 6 events that are removed, by [] and by an absent field.
+  // seqs 5 and 6 events that are removed, by [] and by an absent field. A
+  // capture of the same id in another project has one event of its own at
+  // seq 1, which neither capture's events may show in the other.
   await guarded(async () => {
     if (!runs('events', features().includes('events'), 'events', { features: ['events'] })) return;
     made.add(EVENTS_ID);
@@ -889,9 +894,36 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       ok('chunk returns the stored events', sameJson(stored?.events, SENT[1]) && sameJson(none?.events, []), String(JSON.stringify([stored?.events, none?.events])).slice(0, 300));
     }
 
-    const [elsewhere] = await api(`/api/captures/${EVENTS_ID}?project=${OTHER_PROJECT}&view=events`);
-    const [elsewhereOne] = await api(`/api/captures/${EVENTS_ID}?project=${OTHER_PROJECT}&view=event&n=0`);
-    ok('events do not resolve in another project', elsewhere.status === 404 && elsewhereOne.status === 404, `${elsewhere.status}, ${elsewhereOne.status}`);
+    // The same id in another project is another capture, with events of its
+    // own: a server that kept events by id and seq alone would serve this
+    // project's events there, or replace them with that capture's.
+    const [unknown] = await api(`/api/captures/${EVENTS_ID}?project=${OTHER_PROJECT}&view=events`);
+    ok('view=events of an id not started in that project is 404', unknown.status === 404, unknown.status);
+    made.add(`${OTHER_PROJECT}/${EVENTS_ID}`);
+    const OWN = event(80, 'zzzzverify.other');
+    await post({ op: 'start', captureId: EVENTS_ID, project: OTHER_PROJECT, label: 'verify' });
+    await post({ op: 'chunk', captureId: EVENTS_ID, project: OTHER_PROJECT, seq: 1, entries: [], pages: [], events: [OWN] });
+    const ELSEWHERE = `/api/captures/${EVENTS_ID}?project=${OTHER_PROJECT}`;
+    const [, otherRows] = await api(`${ELSEWHERE}&view=events`);
+    const [, otherOne] = await api(`${ELSEWHERE}&view=event&n=0`);
+    const [otherBeyond, otherBeyondBody] = await api(`${ELSEWHERE}&view=event&n=1`);
+    ok(
+      'events do not resolve in another project',
+      otherRows?.count === 1 &&
+        Array.isArray(otherRows?.events) &&
+        otherRows.events.length === 1 &&
+        otherRows.events[0]?.id === OWN.id &&
+        sameJson(otherOne?.event, OWN) &&
+        otherBeyond.status === 404 &&
+        otherBeyondBody?.count === 1,
+      String(JSON.stringify([otherRows, otherBeyond.status, otherBeyondBody])).slice(0, 300),
+    );
+    const [, ownRows] = await read('&view=events');
+    ok(
+      "events sent in another project leave this project's as they were",
+      ownRows?.count === 4 && Array.isArray(ownRows?.events) && ownRows.events.map((row) => row.id).join() === ALL.map((e) => e.id).join(),
+      String(JSON.stringify(ownRows)).slice(0, 300),
+    );
   });
 
   // --- unrecognised fields --------------------------------------------------
@@ -1010,13 +1042,15 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       [PROJECT, POLICY_ID, 1],
       [PROJECT, POLICY_DROPPED_ID, 1],
       [PROJECT, EVENTS_ID, 7],
+      [OTHER_PROJECT, EVENTS_ID, 2],
     ]) {
       const res = await del(project, id);
       // A capture of a section that did not run is deleted all the same, in
       // case an earlier run left it, and not checked.
-      if ([POLICY_ID, POLICY_DROPPED_ID, EVENTS_ID].includes(id) && !made.has(id)) continue;
+      const optional = [POLICY_ID, POLICY_DROPPED_ID, EVENTS_ID].includes(id);
+      if (optional && !made.has(project === PROJECT ? id : `${project}/${id}`)) continue;
       const body = await res.json().catch(() => ({}));
-      ok(`delete removes ${id}`, body.ok && body.removed >= expect, JSON.stringify(body));
+      ok(`delete removes ${id}${optional && project !== PROJECT ? ` in ${project}` : ''}`, body.ok && body.removed >= expect, JSON.stringify(body));
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
     }
     // Started again after its delete, a capture has none of its events.

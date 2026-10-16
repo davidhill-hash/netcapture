@@ -54,8 +54,9 @@ project uses [Semantic Versioning](https://semver.org/).
   too; `NETCAPTURE_FEATURES=policy` turns it off. docs/protocol.md defines
   the event envelope, what a server with the feature does, and the views.
   The conformance suite checks the feature under `events` when a server
-  lists it, and that the handshake then lists both views. The extension does
-  not record events yet.
+  lists it, including that a capture's events stay in its project when
+  another project has a capture of the same id, and that the handshake then
+  lists both views. The extension does not record events yet.
 - `netcapture import` of a HAR downloaded from a netcapture server keeps the
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to

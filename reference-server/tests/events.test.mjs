@@ -129,8 +129,8 @@ function client(base) {
     return { status: res.status, headers: res.headers, text, body };
   };
   const capture = (id, query, project = PROJECT) => read(`/api/captures/${id}?project=${project}${query}`);
-  const remove = (id) =>
-    fetch(`${base}/api/captures?id=${id}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).then((r) => r.json()).catch(() => null);
+  const remove = (id, project = PROJECT) =>
+    fetch(`${base}/api/captures?id=${id}&project=${project}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).then((r) => r.json()).catch(() => null);
   return { ingest, read, capture, remove };
 }
 
@@ -292,12 +292,32 @@ async function featureChecks(label, base, dir) {
     });
 
     // --- other projects, other captures ---------------------------------------------------
-    const elsewhere = [
+    const unknown = [
       await capture(ID, '&view=events', OTHER),
       await capture(ID, '&view=event&n=0', OTHER),
     ];
-    check(`${label}: events do not resolve in another project`, () =>
-      assert.deepEqual(elsewhere.map((r) => r.status), [404, 404]));
+    check(`${label}: the events of an id not started in another project are 404 there`, () =>
+      assert.deepEqual(unknown.map((r) => r.status), [404, 404]));
+    // The same id in another project is another capture, with an event of its
+    // own at seq 1, where this project's capture has two.
+    const OWN = event(80, { kind: 'acme.other' });
+    await ingest({ op: 'start', captureId: ID, project: OTHER, label: 'same id' });
+    await ingest({ op: 'chunk', captureId: ID, project: OTHER, seq: 1, entries: [BARE], pages: [], events: [OWN] });
+    const elsewhere = {
+      rows: await capture(ID, '&view=events', OTHER),
+      one: await capture(ID, '&view=event&n=0', OTHER),
+      beyond: await capture(ID, '&view=event&n=1', OTHER),
+      har: await capture(ID, '', OTHER),
+      own: await capture(ID, '&view=events'),
+    };
+    check(`${label}: events do not resolve in another project, where the same id has its own`, () => {
+      assert.deepEqual(elsewhere.rows.body, { capture: ID, events: [rowOf(OWN, 0, 1)], count: 1 });
+      assert.deepEqual(elsewhere.one.body?.event, OWN);
+      assert.deepEqual([elsewhere.beyond.status, elsewhere.beyond.body?.count], [404, 1]);
+      assert.deepEqual(elsewhere.har.body?.log?._events, [OWN]);
+    });
+    check(`${label}: and this project's events are as they were`, () =>
+      assert.deepEqual(elsewhere.own.body, { capture: ID, events: ROWS, count: 4 }));
 
     await ingest({ op: 'start', captureId: PLAIN_ID, project: PROJECT, label: 'no events' });
     await ingest(chunk(PLAIN_ID, 1, { entries: [BARE], pages: [] }));
@@ -361,6 +381,7 @@ async function featureChecks(label, base, dir) {
     });
   } finally {
     for (const id of [ID, ODD_ID, PLAIN_ID, STORED_ID]) await api.remove(id);
+    await api.remove(ID, OTHER);
   }
 }
 
