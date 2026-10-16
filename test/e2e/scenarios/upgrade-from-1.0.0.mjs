@@ -43,6 +43,7 @@ import { createHash } from 'node:crypto';
 import { cp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { DEFAULTS, PINNED_SETTINGS, recordOf } from '../../../extension/config.js';
+import { legacyMirror, presetRecord } from '../../../extension/policy.js';
 import * as h from '../lib/index.mjs';
 
 const P = 'acme-shop';
@@ -551,8 +552,10 @@ async function caseB(t, site) {
     `${json(pick(push3))}; IndexedDB meta seq ${metaSeq}`,
   );
 
-  // A later worker restart keeps what it resumed with, not the Settings of the moment.
-  await c.ext.setSettings({ bodies: 'text', excludeUrls: [] });
+  // A later worker restart keeps what it resumed with, not the Settings of
+  // the moment: the record, which a capture records with, as saving it
+  // writes it with its legacy mirror, back to Network only.
+  await c.ext.setSettings({ record: presetRecord('network'), ...legacyMirror(presetRecord('network')), excludeUrls: [] });
   await c.ext.closePopup();
   await c.ext.waitForPersisted();
   const restart = await c.ext.restartWorker();

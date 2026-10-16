@@ -1116,21 +1116,45 @@ const entry = (path) => ({
 {
   // Settings changed while recording, and the worker restarted: the resumed
   // capture keeps the policy it pinned, which its start, still to be sent,
-  // carries.
+  // carries, and records with the record it pinned, not the one Settings
+  // hold by then.
   server.features = ['policy'];
   server.up = false;
   const capture = await send({ type: 'start', label: 'policy-resume', project: 'acme-shop' });
   const pinned = (await store.getCapture(capture.captureId)).policy;
-  Object.assign(storage, { redactSecrets: true, record: { preset: 'full' } });
+  const pinnedRecord = (await store.getCapture(capture.captureId)).settings.record;
+  // Full site: every body, with no cap.
+  Object.assign(storage, { redactSecrets: true, record: { preset: 'full' }, bodies: 'all', maxBodyBytes: 2_000_000 });
   const handshakes = server.handshakes;
   await import('../background.js?policy-resume');
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
   const resumed = await send({ type: 'status' });
+  // A binary body after the restart, which the pinned Network only leaves out.
+  bodies.resumedBinary = 'x'.repeat(10);
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'resumedBinary',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Image',
+    request: { url: 'https://cdn.example.com/after-restart.webp', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', {
+    requestId: 'resumedBinary',
+    type: 'Image',
+    response: { status: 200, mimeType: 'image/webp', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'resumedBinary', timestamp: 1000.1, encodedDataLength: 3_000_000 });
+  const settle = Date.now() + 2_000;
+  while (!(await queuedFor(capture.captureId)) && Date.now() < settle) await new Promise((resolve) => setTimeout(resolve, 5));
   server.up = true;
   await send({ type: 'flush' });
   const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  const binary = chunks(capture.captureId)
+    .flatMap((c) => c.entries)
+    .find((e) => e.request.url.endsWith('/after-restart.webp'));
+  const asked = commands.some((c) => c.method === 'Network.getResponseBody' && c.params.requestId === 'resumedBinary');
   await stopAndDrain();
-  Object.assign(storage, { redactSecrets: false, record: null });
+  Object.assign(storage, { redactSecrets: false, record: null, bodies: 'text', maxBodyBytes: 2_000_000 });
   server.features = null;
 
   check('a resumed capture keeps the policy it pinned at Start', () => {
@@ -1140,6 +1164,17 @@ const entry = (path) => ({
     assert.equal(pinned.redactSecrets, false);
   });
   check('and its start carries that policy', () => assert.deepEqual(start?.policy, pinned));
+  check('and it records with the record it pinned, not the one Settings hold since', () => {
+    assert.equal(pinnedRecord?.preset, 'network');
+    assert.deepEqual(resumed.settings?.record, pinnedRecord);
+    assert.equal(resumed.settings.bodies, 'text');
+    assert.equal(resumed.settings.maxBodyBytes, 2_000_000);
+  });
+  check('so a binary body recorded after the restart is left out, as Network only says', () => {
+    assert.equal(binary?.response.content._bodySkipped, 'binary');
+    assert.equal(binary.response.content.text, undefined);
+    assert.equal(asked, false);
+  });
 }
 
 {
