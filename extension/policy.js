@@ -41,14 +41,15 @@ export const POLICY_VERSION = 1;
 const PAGE_SWITCHES = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage', 'reloadAtStart']);
 
 /**
- * The page switches this version records. None yet: the record and the
- * policy hold them, so that a record saved by a later version keeps them, and
- * a policy says they were off, but nothing in this version records actions,
- * outlines, snapshots, screenshots, the console or storage, or reloads tabs
- * at Start. A switch that is on and not built here is pinned off (see
- * resolvePolicy()).
+ * The page switches this version records: actions, of which it records what
+ * the debugger reports (navigations, tabs, dialogs; see page.js). The record
+ * and the policy hold the others, so that a record saved by a later version
+ * keeps them, and a policy says they were off, but nothing in this version
+ * records outlines, snapshots, screenshots, the console or storage, or
+ * reloads tabs at Start. A switch that is on and not built here is pinned
+ * off (see resolvePolicy()).
  */
-export const BUILT = Object.freeze([]);
+export const BUILT = Object.freeze(['actions']);
 
 /** Values each switch takes. */
 export const BODIES = Object.freeze(['text', 'all', 'none']);

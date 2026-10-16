@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import {
   BODY_CAPS,
+  BUILT,
   CHROME_BODY_CEILING,
   LEGACY_BODY_LIMIT,
   OFFERED_PRESETS,
@@ -314,13 +315,15 @@ check("a server's features of other vendors are not the policy's business", () =
   assert.deepEqual(server, { policy: false, events: true, blobs: false, maxChunkBytes: 1 });
 });
 
+check('this version records actions, and no other page stream', () => assert.deepEqual(BUILT, ['actions']));
+
 check('a page stream this version cannot record is pinned off, and says why', () => {
   const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: 'unknown' });
-  for (const stream of ['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
+  assert.equal(policy.actions, true);
+  for (const stream of ['outlines', 'snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
   assert.equal(policy.console, 'off');
   assert.equal(policy.storage, 'off');
   assert.deepEqual(policy.off, {
-    actions: 'extension',
     outlines: 'extension',
     snapshots: 'extension',
     screenshots: 'extension',
@@ -328,10 +331,12 @@ check('a page stream this version cannot record is pinned off, and says why', ()
     storage: 'extension',
     reloadAtStart: 'extension',
   });
-  assert.equal('pages' in policy, false, 'no page stream is on, so there are no page sites');
+  assert.equal(policy.pages, 'all', 'actions are on, so the page sites are pinned');
   assert.equal(policy.preset, 'full');
   assert.equal(policy.bodies, 'all');
 });
+
+check('with no page stream on, there are no page sites', () => assert.equal('pages' in resolvePolicy({ record: presetRecord('network'), settings: SETTINGS }), false));
 
 check('a built stream stays on, with the page sites; snapshots and screenshots go off on a server without blobs', () => {
   const built = ['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage', 'reloadAtStart'];
@@ -500,8 +505,13 @@ check('the policy line tells every cap apart: 32 MB from No limit, and 1 MB from
 });
 
 check('the policy line names what was pinned off, and why', () => {
+  const policy = resolvePolicy({ record: presetRecord('standard'), settings: SETTINGS });
+  assert.equal(policyLine({ policy }), 'Standard · pages all sites · bodies text ≤2M · actions · outlines off (extension) · credentials masked · cookies kept');
+});
+
+check('Light records actions on every site, until page sites can be chosen', () => {
   const policy = resolvePolicy({ record: presetRecord('light'), settings: SETTINGS });
-  assert.equal(policyLine({ policy }), 'Light · bodies text ≤2M · actions off (extension) · credentials masked · cookies kept');
+  assert.equal(policyLine({ policy }), 'Light · pages all sites · bodies text ≤2M · actions · credentials masked · cookies kept');
 });
 
 check('a capture without a policy says so, with its legacy bodies field when it has one', () => {

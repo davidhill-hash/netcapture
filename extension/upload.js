@@ -235,21 +235,27 @@ export class Uploader {
     return this.post({ op: 'start', project: this.project, ...rest, ...kept });
   }
 
-  chunk(captureId, seq, entries, pages) {
-    return this.post(this.chunkPayload(captureId, seq, entries, pages));
+  /**
+   * Send a chunk. `events`, when given, goes in its `events` field: the
+   * caller gives them only to a server that lists the events feature, and
+   * reads the reply's count of them (see uploadQueued() in background.js).
+   */
+  chunk(captureId, seq, entries, pages, events = undefined) {
+    return this.post(this.chunkPayload(captureId, seq, entries, pages, events));
   }
 
-  chunkPayload(captureId, seq, entries, pages) {
-    return { op: 'chunk', captureId, project: this.project, seq, entries, pages };
+  chunkPayload(captureId, seq, entries, pages, events = undefined) {
+    return { op: 'chunk', captureId, project: this.project, seq, entries, pages, ...(events ? { events } : {}) };
   }
 
   /**
    * What a chunk carries besides its entries, in bytes as the server counts
    * them: the UTF-8 length of the JSON, before compression. A chunk of one
-   * entry is exactly this plus the entry.
+   * entry is exactly this plus the entry. With `events`, its events field
+   * counts too: [] for one that will carry events, measured empty.
    */
-  chunkOverhead(captureId, seq, pages = []) {
-    return byteSize(this.chunkPayload(captureId, seq, [], pages));
+  chunkOverhead(captureId, seq, pages = [], events = undefined) {
+    return byteSize(this.chunkPayload(captureId, seq, [], pages, events));
   }
 
   finish(captureId, summary) {

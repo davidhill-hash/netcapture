@@ -1,6 +1,6 @@
 // The upload client's part of the protocol's features (extension/upload.js):
-// what it learns from the handshake, and that a start carries `policy` only
-// to a server that lists the policy feature.
+// what it learns from the handshake, that a start carries `policy` only to a
+// server that lists the policy feature, and a chunk's `events` field.
 //
 //   node extension/tests/upload.test.mjs
 //
@@ -124,6 +124,27 @@ for (const [label, answer, expected] of [
       assert.ok(uploader.handshakeError, 'no reason');
     });
   }
+}
+
+{
+  // Events go in a chunk's events field when given, and only then.
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, maxChunkBytes: 20_000_000, features: ['events'] };
+  await uploader.handshake();
+  server.posts.length = 0;
+  const events = [{ id: 'k3f9qa.1', kind: 'mark', t: 1_789_208_121_004.3, tab: 3, text: 'é' }];
+  await uploader.chunk(capture.captureId, 1, [], [], events);
+  await uploader.chunk(capture.captureId, 2, [], []);
+  check('a chunk carries the events it is given, and none otherwise', () => {
+    assert.deepEqual(server.posts[0].events, events);
+    assert.equal('events' in server.posts[1], false);
+  });
+  check("a chunk's overhead counts an events field when it will carry one", () => {
+    const bare = uploader.chunkOverhead(capture.captureId, 3);
+    assert.equal(uploader.chunkOverhead(capture.captureId, 3, [], []) - bare, ',"events":[]'.length);
+    const full = uploader.chunkOverhead(capture.captureId, 3, [], events);
+    assert.equal(full, Buffer.byteLength(JSON.stringify(uploader.chunkPayload(capture.captureId, 3, [], [], events))));
+  });
 }
 
 console.log('upload');

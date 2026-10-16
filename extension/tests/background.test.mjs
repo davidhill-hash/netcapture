@@ -17,6 +17,8 @@ const idb = installFakeIndexedDB();
 const listeners = {};
 const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
 const storage = {};
+/** chrome.storage.session: survives a worker restart, cleared when the extension is reloaded or updated. */
+const sessionStorage = {};
 const tabs = [
   { id: 7, active: true, url: 'https://example.com/' },
   { id: 9, active: false, url: 'https://example.com/other' },
@@ -65,6 +67,16 @@ globalThis.chrome = {
       get: async (defaults) => ({ ...defaults, ...structuredClone(storage) }),
       set: async (values) => void Object.assign(storage, structuredClone(values)),
     },
+    session: {
+      get: async (keys) => {
+        const wanted = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys ?? sessionStorage);
+        return Object.fromEntries(wanted.filter((k) => k in sessionStorage).map((k) => [k, structuredClone(sessionStorage[k])]));
+      },
+      set: async (values) => void Object.assign(sessionStorage, structuredClone(values)),
+      remove: async (keys) => {
+        for (const key of [].concat(keys)) delete sessionStorage[key];
+      },
+    },
   },
   action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
   offscreen: {
@@ -105,6 +117,7 @@ globalThis.chrome = {
     onCreated: event('tabCreated'),
     onUpdated: event('tabUpdated'),
     onRemoved: event('tabRemoved'),
+    onActivated: event('tabActivated'),
   },
   debugger: {
     attach: ({ tabId }, _version, done) => {
@@ -197,6 +210,13 @@ const server = {
    * answer, as when the answer is lost on the way back.
    */
   loseAnswer: null,
+  /**
+   * With the events feature listed, whether a chunk's reply counts its
+   * events, as the feature says it must. false is a server that lists the
+   * feature and does not keep events, as one rolled back to a version
+   * without it, whose handshake the client has already read.
+   */
+  countEvents: true,
 };
 /**
  * Hold a request until answer(), or `ms` have passed. One its client gives up
@@ -253,7 +273,8 @@ globalThis.fetch = async (_url, init = {}) => {
     await stall(init);
     throw new Error('the answer was lost');
   }
-  return Response.json({ ok: true });
+  const counted = body.op === 'chunk' && server.features?.includes('events') && server.countEvents;
+  return Response.json({ ok: true, ...(counted ? { events: Array.isArray(body.events) ? body.events.length : 0 } : {}) });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
 /** The JSON a request carries, as the server reads it, or null for one without a body. */
@@ -2750,6 +2771,317 @@ const unblock = (tabId) => {
     assert.equal(off.policy?.maskCredentials, false);
     assert.equal('maskRules' in off.policy, false);
   });
+}
+
+// --- page activity -----------------------------------------------------------
+/** Network only with Actions switched on, as the popup's Streams save it. */
+const ACTIONS = {
+  preset: 'custom',
+  bodies: 'text',
+  maxBodyBytes: 2_000_000,
+  actions: true,
+  outlines: false,
+  snapshots: false,
+  screenshots: false,
+  console: 'off',
+  storage: 'off',
+  reloadAtStart: false,
+};
+/** The events a capture still holds in this browser. */
+const queuedEvents = async (captureId) => (await store.readAll(captureId)).events;
+/** The events a capture's chunks carried, in seq order. */
+const sentEvents = (captureId) => chunks(captureId).flatMap((c) => c.events ?? []);
+const finishOf = (captureId) => server.posts.find((p) => p.op === 'finish' && p.captureId === captureId);
+/** Wait until a capture has an event `match` accepts, queued or uploaded; resolves to it. */
+const eventSeen = async (captureId, match, what) => {
+  let found = null;
+  const deadline = Date.now() + 5_000;
+  while (!found) {
+    found = [...sentEvents(captureId), ...(await queuedEvents(captureId))].find(match) ?? null;
+    if (found) break;
+    if (Date.now() > deadline) throw new Error(`${what} was not recorded within 5 s`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  return found;
+};
+
+{
+  // Network only, against a server that keeps events: nothing of the page.
+  server.features = ['policy', 'events'];
+  const capture = await send({ type: 'start', label: 'no-actions', project: 'blog' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'NA', url: 'https://example.com/next' }, type: 'Navigation' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.domContentEventFired', { timestamp: 1 });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'hi', url: 'https://example.com/next' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.javascriptDialogClosed', { result: true });
+  const marked = await send({ type: 'mark', text: 'nothing', windowId: 1 });
+  await record(entry('no-actions'));
+  await send({ type: 'flush' });
+  const held = await queuedEvents(capture.captureId);
+  const stopped = await stopAndDrain();
+
+  check('with Actions off nothing of the page is recorded, and no chunk or finish carries events', () => {
+    assert.deepEqual(held, []);
+    assert.ok(chunks(capture.captureId).length > 0);
+    for (const chunk of chunks(capture.captureId)) assert.equal('events' in chunk, false);
+    assert.equal('events' in finishOf(capture.captureId), false);
+    assert.equal(stopped.events, 0);
+  });
+  check('and Mark is refused', () => assert.match(marked.error ?? '', /page activity/));
+  server.features = null;
+}
+
+{
+  // Actions on, against a server that keeps events.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  tabs[0].title = 'Example Domain';
+  // Tab 7 is the active tab of the popup's window, which Mark goes to.
+  const wasActive = tabs.map((t) => t.active);
+  tabs.forEach((t) => (t.active = t.id === 7));
+  const T = { tabId: 7 };
+  const capture = await send({ type: 'start', label: 'actions', project: 'blog' });
+  const { captureId } = capture;
+  const session = await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const existing = await eventSeen(captureId, (e) => e.kind === 'navigate' && e.how === 'existing' && e.tab === 7, 'tab 7 open at Start');
+
+  // A link to another page of the site.
+  listeners.debuggerEvent(T, 'Page.frameRequestedNavigation', { frameId: 'F7', reason: 'anchorClick', url: 'https://example.com/next' });
+  listeners.debuggerEvent(T, 'Network.requestWillBeSent', {
+    requestId: 'NAV1', loaderId: 'NAV1', frameId: 'F7', wallTime: 1_789_000_000.25, timestamp: 50, type: 'Document',
+    request: { url: 'https://example.com/next', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'NAV1', url: 'https://example.com/next' }, type: 'Navigation' });
+  Object.assign(tabs[0], { url: 'https://example.com/next', title: 'Next page' });
+  listeners.debuggerEvent(T, 'Page.domContentEventFired', { timestamp: 51 });
+  const navigate = await eventSeen(captureId, (e) => e.kind === 'navigate' && e.how === 'load', 'the navigation');
+  // A confirm() the person accepts.
+  listeners.debuggerEvent(T, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete this post?', url: 'https://example.com/next' });
+  listeners.debuggerEvent(T, 'Page.javascriptDialogClosed', { result: true, userInput: '' });
+  // A tab the page opens, brought to the front and closed.
+  const popup = { id: 31, active: false, url: '', pendingUrl: 'https://example.com/popup', openerTabId: 7 };
+  tabs.push(popup);
+  listeners.tabCreated(structuredClone(popup));
+  listeners.tabActivated({ tabId: 31, windowId: 1 });
+  await eventSeen(captureId, (e) => e.kind === 'tab' && e.what === 'activated', 'the activation');
+  tabs.splice(tabs.indexOf(popup), 1);
+  listeners.tabRemoved(31, { windowId: 1, isWindowClosing: false });
+  const marked = await send({ type: 'mark', text: 'before checkout', windowId: 1 });
+  await eventSeen(captureId, (e) => e.kind === 'tab' && e.what === 'closed', 'the closing');
+  const during = await send({ type: 'status' });
+  const pushed = await send({ type: 'flush' });
+  const stopped = await stopAndDrain();
+  const sent = sentEvents(captureId);
+  const kinds = sent.map((e) => (e.kind === 'navigate' ? `navigate ${e.how}` : e.kind === 'tab' ? `tab ${e.what}` : e.kind));
+
+  check("the policy pins Actions on, on every site, and the session event carries it", () => {
+    assert.equal(capture.policy?.actions, true);
+    assert.equal(capture.policy.pages, 'all');
+    assert.equal('off' in capture.policy, false);
+    assert.deepEqual(session.detail, { policy: capture.policy });
+    assert.equal(session.extension, '0.0.0-test');
+    assert.equal(session.resumed, undefined);
+    assert.ok(Math.abs(session.t - capture.startedAt) < 1000, `session at ${session.t}, Start at ${capture.startedAt}`);
+  });
+  check('each tab open at Start is navigate how existing, with its title', () => {
+    assert.deepEqual([existing.url, existing.title], ['https://example.com/', 'Example Domain']);
+  });
+  check('a navigation names its cause, its document request and its title', () => {
+    assert.deepEqual([navigate.cause, navigate.req, navigate.title, navigate.t], ['anchorClick', 'NAV1', 'Next page', 1_789_000_000_250]);
+  });
+  check('dialogs, tabs and Mark are recorded, in order', () => {
+    assert.deepEqual(kinds.filter((k) => !k.startsWith('navigate existing')), [
+      'session',
+      'navigate load',
+      'dialog',
+      'tab opened',
+      'tab activated',
+      'tab closed',
+      'mark',
+    ]);
+    assert.equal(marked.error, undefined);
+    const mark = sent.find((e) => e.kind === 'mark');
+    assert.deepEqual([mark.tab, mark.text, mark.url], [7, 'before checkout', 'https://example.com/next']);
+    const opened = sent.find((e) => e.kind === 'tab' && e.what === 'opened');
+    assert.deepEqual([opened.tab, opened.opener, opened.recorded, opened.url], [31, 7, true, 'https://example.com/popup']);
+  });
+  const left = await queuedEvents(captureId);
+  check('every event goes to the server once, and none is left in this browser', () => {
+    assert.equal(new Set(sent.map((e) => e.id)).size, sent.length);
+    assert.equal(new Set(sent.map((e) => e.id.split('.')[0])).size, 1);
+    assert.deepEqual(left, []);
+    assert.equal(pushed.pending, 0);
+  });
+  check('the finish says how many events were sent, and the state how many were recorded', () => {
+    assert.equal(finishOf(captureId)?.events, sent.length);
+    assert.equal(stopped.events, sent.length);
+    assert.ok(during.events >= kinds.length - 1, `${during.events} while recording`);
+    assert.equal(during.eventsHeld, null);
+  });
+  storage.record = null;
+  delete tabs[0].title;
+  tabs[0].url = 'https://example.com/';
+  tabs.forEach((t, i) => (t.active = wasActive[i]));
+  server.features = null;
+}
+
+{
+  // A server without the events feature, as one of release 1.0: the events
+  // stay in this browser, for Save .har, while the entries are uploaded.
+  server.features = ['policy'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'held', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await send({ type: 'mark', text: 'kept here', windowId: 1 });
+  await record(entry('held-1'));
+  await send({ type: 'flush' });
+  const during = await send({ type: 'status' });
+  const stopped = await stopAndDrain();
+  const kept = await store.getCapture(captureId);
+  const waiting = stopped.waiting.find((w) => w.captureId === captureId);
+  const har = await saveHar(captureId);
+  // The drain does not try such a capture again.
+  const requests = server.requests;
+  await send({ type: 'flush' });
+  const triedAgain = server.posts.some((p) => p.captureId === captureId && p.op === 'chunk' && p.seq > 1);
+  // The next Start leaves no more of it, as for a capture recorded with uploads off.
+  const next = await send({ type: 'start', label: 'after-held', project: 'blog' });
+  const afterNext = await store.getCapture(captureId);
+  await stopAndDrain();
+
+  check('a server without the feature is sent no events, and its capture is finished', () => {
+    for (const chunk of chunks(captureId)) assert.equal('events' in chunk, false);
+    assert.deepEqual(chunks(captureId).flatMap((c) => c.entries).map((e) => e.request.url.split('/').pop()), ['held-1']);
+    assert.ok(finishOf(captureId));
+    assert.equal('events' in finishOf(captureId), false);
+  });
+  check('the popup is told that page activity stays in this browser', () => {
+    assert.equal(capture.policy.server.events, false);
+    assert.equal(during.eventsHeld, 'server');
+  });
+  check('after Stop the events stay, listed with Save .har and Discard, and nothing is tried again', () => {
+    assert.equal(kept?.finished, true);
+    assert.ok(waiting, JSON.stringify(stopped.waiting));
+    assert.deepEqual([waiting.entries, waiting.uploadable, waiting.finished, waiting.events > 0, waiting.eventsHeld], [0, false, true, true, 'server']);
+    assert.equal(stopped.draining, false);
+    assert.equal(triedAgain, false, `${server.requests - requests} requests`);
+  });
+  check('Save .har carries them as log._events, with the policy', () => {
+    assert.deepEqual(har.log._events.map((e) => e.kind).filter((k) => k !== 'navigate'), ['session', 'mark']);
+    assert.equal(har.log._events.find((e) => e.kind === 'mark').text, 'kept here');
+    assert.deepEqual(har.log._capture.policy, capture.policy);
+  });
+  check('the next Start discards them, as it does a capture recorded with uploads off', () => {
+    assert.ok(next.recording);
+    assert.equal(afterNext, null);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A server whose handshake lists the feature and whose reply does not count
+  // the events, as one rolled back since: the events stay here, a gap says
+  // so, and no more are sent to it.
+  server.features = ['policy', 'events'];
+  server.countEvents = false;
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'refused', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await send({ type: 'mark', text: 'first', windowId: 1 });
+  await send({ type: 'flush' });
+  await send({ type: 'mark', text: 'second', windowId: 1 });
+  await record(entry('refused-1'));
+  await send({ type: 'flush' });
+  const during = await send({ type: 'status' });
+  const stopped = await stopAndDrain();
+  const kept = await queuedEvents(captureId);
+  const record_ = await store.getCapture(captureId);
+  const carried = chunks(captureId).map((c) => (c.events ?? []).length);
+
+  check('the first chunk carried the events, and no chunk after its reply did', () => {
+    assert.ok(carried[0] > 0, JSON.stringify(carried));
+    assert.ok(carried.slice(1).every((n) => n === 0), JSON.stringify(carried));
+    assert.ok(chunks(captureId).slice(1).every((c) => !('events' in c)));
+  });
+  check('every event stays in this browser, and a gap says the server did not keep them', () => {
+    assert.ok(kept.some((e) => e.kind === 'mark' && e.text === 'first'));
+    assert.ok(kept.some((e) => e.kind === 'mark' && e.text === 'second'));
+    const gap = kept.find((e) => e.kind === 'gap');
+    assert.equal(gap?.reason, 'server-unsupported');
+    // The kinds of the events the server did not keep, from the first of them.
+    const refused = chunks(captureId)[0].events;
+    assert.deepEqual(gap.kinds, [...new Set(refused.map((e) => e.kind))], JSON.stringify(gap));
+    assert.equal(gap.since, Math.min(...refused.map((e) => e.t)));
+    assert.equal(record_.eventsRefused, true);
+  });
+  check('the entries are uploaded all the same, and the popup is told', () => {
+    assert.ok(chunks(captureId).flatMap((c) => c.entries).some((e) => e.request.url.endsWith('/refused-1')));
+    assert.equal(during.eventsHeld, 'refused');
+    assert.equal(stopped.waiting.find((w) => w.captureId === captureId)?.eventsHeld, 'refused');
+  });
+  check('its finish counts the events the server acknowledged: none', () => assert.equal(finishOf(captureId)?.events, 0));
+  await send({ type: 'discard', captureId });
+  server.countEvents = true;
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // Page activity comes in bursts: 200 events waiting call for an upload,
+  // without the alarm.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'burst', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  for (let i = 0; i < 210; i++) {
+    listeners.debuggerEvent({ tabId: 7 }, 'Page.javascriptDialogOpening', { type: 'alert', message: `alert ${i}`, url: 'https://example.com/' });
+    listeners.debuggerEvent({ tabId: 7 }, 'Page.javascriptDialogClosed', { result: true });
+  }
+  await until(() => sentEvents(captureId).length >= 200, 'an upload of the burst');
+  check('200 events waiting are uploaded at once', () => assert.ok(sentEvents(captureId).length >= 200));
+  await stopAndDrain();
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // The worker restarts mid-capture, and then the extension is reloaded,
+  // which also clears chrome.storage.session.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'events-resume', project: 'blog' });
+  const { captureId } = capture;
+  const first = await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await new Promise((resolve) => setTimeout(resolve, 450)); // the state's trailing write, with aliveAt
+  const aliveAt = (await store.getMeta('state')).aliveAt;
+  let handshakes = server.handshakes;
+  await import('../background.js?events-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const restartGap = await eventSeen(captureId, (e) => e.kind === 'gap', 'the gap of the restart');
+  const resumed = await eventSeen(captureId, (e) => e.kind === 'session' && e.resumed, 'the resumed session');
+  for (const key of Object.keys(sessionStorage)) delete sessionStorage[key];
+  handshakes = server.handshakes;
+  await import('../background.js?events-reloaded');
+  await until(() => server.handshakes > handshakes, 'the reloaded worker\'s resume');
+  const reloadGap = await eventSeen(captureId, (e) => e.kind === 'gap' && e.reason === 'extension-reloaded', 'the gap of the reload');
+  await stopAndDrain();
+
+  check('a resumed capture records a session, resumed, with the policy it pinned', () => {
+    assert.deepEqual(resumed.detail, { policy: capture.policy });
+    assert.notEqual(resumed.boot, first.boot);
+    assert.ok(resumed.id.startsWith(`${resumed.boot}.`));
+  });
+  check('and a gap since the old worker was last known alive', () => {
+    assert.equal(restartGap.reason, 'worker-restart');
+    assert.equal(restartGap.since, aliveAt);
+    assert.ok(aliveAt >= capture.startedAt, `${aliveAt} >= ${capture.startedAt}`);
+  });
+  check('a reloaded extension, whose session storage Chrome cleared, says so', () => assert.equal(reloadGap.since !== undefined, true));
+  storage.record = null;
+  server.features = null;
 }
 
 // --- the one-time notice that credentials are masked ------------------------
