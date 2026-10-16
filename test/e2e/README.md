@@ -115,7 +115,8 @@ itself, so it is started with `listen-preload.mjs`, which binds it to
 127.0.0.1 and reports the port it got. `startApp({ dataDir })` runs the built
 application. `startIngestProxy({ target, hold, refuse })` puts a proxy in
 front of either that logs every ingest request (op, seq, entries, status),
-and can hold some back or refuse them. `startFixtureSite()` starts the site on
+and can hold some back, for a time or until a promise the scenario resolves,
+or refuse them. `startFixtureSite()` starts the site on
 free ports. `serverIndex()` reads a capture's index from the API.
 
 **Chrome** (`chrome.mjs`). `launchChrome({ extension, profileDir,

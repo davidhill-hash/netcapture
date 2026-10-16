@@ -15,13 +15,15 @@
 //                    Once they are through, the capture is finished on the
 //                    server with every request, and the list, the keepalive
 //                    and the alarm are gone.
-//   start-meanwhile  capture A's chunk is held 5 s. Stop A, and Start B in
-//                    another project at once: B starts, and its start is
-//                    answered, while A's chunk is still held, and the popup
-//                    lists A as waiting while B records. B is stopped while A's
-//                    chunk is still held, and goes up as soon as A's is
-//                    through, not at the next flush alarm. Each capture is
-//                    finished with its own requests, in its own project.
+//   start-meanwhile  capture A's chunk is held until B has been stopped.
+//                    Stop A, and Start B in another project at once: B
+//                    starts, and its start is answered, while A's chunk is
+//                    still held, and the popup lists A as waiting while B
+//                    records. B is stopped while A's chunk is still held,
+//                    which is what puts B's upload behind A's drain run, and
+//                    goes up as soon as A's is through, not at the next flush
+//                    alarm. Each capture is finished with its own requests,
+//                    in its own project.
 //   worker-restart   capture C's chunk is held 8 s, and while it is, the
 //                    service worker is stopped as Chrome's eviction does. The
 //                    offscreen document, open for the drain, starts a new
@@ -158,7 +160,10 @@ await h.scenario('two-phase-stop', async (t) => {
     await load(tokA);
     await ext.waitForEntries(3);
 
-    hold = (row) => (row.captureId === capA && row.op === 'chunk' ? 5000 : 0);
+    // Released once B is stopped, so that B's Stop comes while A's drain
+    // run is still busy with it, however long the steps in between take.
+    const releaseA = h.deferred();
+    hold = (row) => (row.captureId === capA && row.op === 'chunk' ? releaseA.promise : 0);
     const stopClickedAt = Date.now();
     await ext.stopCapture({ drain: false });
     const chunkA = await proxy.waitFor((r) => r.captureId === capA && r.op === 'chunk' && r.at >= stopClickedAt, {
@@ -187,7 +192,17 @@ await h.scenario('two-phase-stop', async (t) => {
     const tokB = h.token('tp-meanwhile');
     await load(tokB);
     await ext.waitForEntries(3);
-    const stoppedB = await ext.stopCapture();
+    let stoppedB;
+    let stopBAt;
+    let heldAtStopB;
+    try {
+      stoppedB = await ext.stopCapture({ drain: false });
+      stopBAt = Date.now();
+      heldAtStopB = chunkA.releasedAt == null;
+    } finally {
+      releaseA.resolve();
+    }
+    const drainedB = await ext.waitForDrain(capB);
     const drainedBAt = Date.now();
     const drainedA = await ext.waitForDrain(capA);
     const indexA = h.parseIndex(await h.cli(['index', capA], { url: ref.url }));
@@ -207,14 +222,16 @@ await h.scenario('two-phase-stop', async (t) => {
         withToken(indexB, tokB).length === 2 &&
         withToken(indexB, tokA).length === 0 &&
         drainedA.waiting.length === 0 &&
-        stoppedB.state.pending === 0,
+        drainedB.pending === 0 &&
+        !stoppedB.answered.recording,
       `A ${json(listA)}, B ${json(listB)}; A has ${withToken(indexA, tokA).length}/${withToken(indexA, tokB).length} rows of A/B, ` +
         `B has ${withToken(indexB, tokB).length}/${withToken(indexB, tokA).length} of B/A`,
     );
     t.check(
-      "B's upload follows A's as soon as A's is done, without waiting for the flush alarm",
-      chunkA.releasedAt != null && drainedBAt - chunkA.releasedAt < 10_000,
-      `A's chunk released ${chunkA.releasedAt - stopClickedAt} ms after Stop A, B drained ${drainedBAt - stopClickedAt} ms after it`,
+      "B, stopped while A's chunk is still held, goes up as soon as A's is done, without waiting for the flush alarm",
+      heldAtStopB && chunkA.releasedAt != null && stopBAt <= chunkA.releasedAt && drainedBAt - chunkA.releasedAt < 10_000,
+      `Stop B answered ${stopBAt - stopClickedAt} ms after Stop A, with A's chunk still held ${heldAtStopB}; ` +
+        `A's chunk released ${chunkA.releasedAt - stopClickedAt} ms after Stop A, B drained ${drainedBAt - stopClickedAt} ms after it`,
     );
     t.check('and the worker is let go', await letGo(), `alarm ${json(await ext.flushAlarm())}`);
     hold = () => 0;
