@@ -139,7 +139,7 @@ built and does not list its chunk views yet:
 ```
 $ netcapture verify http://localhost:8080 --assume chunks
 ...
-All 121 checks passed. http://localhost:8080 conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed))
+All 120 checks passed. http://localhost:8080 conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed)).
 ```
 
 ### Project lookup
