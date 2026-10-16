@@ -656,7 +656,7 @@ than the whole HAR.
 
 `bytes`, `pages` and `events` are the sizes of what `view=chunk` returns for
 that `seq`, in whatever form the server stores it. A reader that keeps the chunks it has
-read compares them, and `events`, with the row it read a chunk at, and reads
+read compares them with the row it read a chunk at, and reads
 the chunk again when they differ: a `seq` uploaded again with the same
 entries and more pages, as when a client resends a chunk whose
 acknowledgement was lost, changes `pages` alone. They are sizes, not
