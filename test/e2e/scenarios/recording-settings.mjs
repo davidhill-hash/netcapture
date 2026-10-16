@@ -181,7 +181,7 @@ await h.scenario('recording-settings', async (t) => {
   const customRow = h.parseList(await h.cli(['list', '--project', PROJECT], { url: ref.url })).find((r) => r.id === custom.captureId);
   t.check(
     'netcapture index prints it first, and list prints its preset',
-    customIndex[0] === 'policy: Custom · bodies all ≤32M · cookies kept' &&
+    customIndex[0] === 'policy: Custom · bodies all ≤32MiB (no limit) · cookies kept' &&
       h.parseIndex(customIndex.join('\n')).length === 5 &&
       customRow?.preset === 'Custom' &&
       customRow.label === 'custom',

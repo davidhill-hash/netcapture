@@ -385,7 +385,7 @@ check('the policy line of the design', () => {
   };
   assert.equal(
     policyLine({ policy }),
-    'Full site · pages blog.example.com · bodies all ≤32M · actions · outlines · snapshots · screenshots · console · storage · credentials masked · cookies kept',
+    'Full site · pages blog.example.com · bodies all ≤32MiB (no limit) · actions · outlines · snapshots · screenshots · console · storage · credentials masked · cookies kept',
   );
 });
 
@@ -396,9 +396,24 @@ check('the policy line of Network only, and of Custom with no body cap and redac
     record: withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null }),
     settings: { ...SETTINGS, redactSecrets: true },
   });
-  assert.equal(policyLine({ policy: custom }), 'Custom · bodies all ≤32M · cookies redacted');
+  assert.equal(policyLine({ policy: custom }), 'Custom · bodies all ≤32MiB (no limit) · cookies redacted');
   const none = resolvePolicy({ record: withSwitches(presetRecord('network'), { bodies: 'none' }) });
   assert.equal(policyLine({ policy: none }), 'Custom · bodies none · cookies kept');
+});
+
+check('the policy line tells every cap apart: 32 MB from No limit, and 1 MB from 1 MiB', () => {
+  const capped = (maxBodyBytes) =>
+    policyLine({ policy: resolvePolicy({ record: withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes }), settings: SETTINGS }) });
+  assert.equal(capped(32_000_000), 'Custom · bodies all ≤32M · cookies kept');
+  assert.equal(capped(null), 'Custom · bodies all ≤32MiB (no limit) · cookies kept');
+  // Caps release 1.0 accepted, typed in bytes.
+  assert.equal(capped(CHROME_BODY_CEILING), 'Custom · bodies all ≤32MiB · cookies kept');
+  assert.equal(capped(1_000_000), 'Custom · bodies all ≤1M · cookies kept');
+  assert.equal(capped(1_048_576), 'Custom · bodies all ≤1MiB · cookies kept');
+  assert.equal(capped(500_000), 'Custom · bodies all ≤500K · cookies kept');
+  assert.equal(capped(1_234_567), 'Custom · bodies all ≤1,234,567 bytes · cookies kept');
+  const lines = [1_000_000, 1_048_576, 2_000_000, 2_097_152, 10_000_000, 32_000_000, CHROME_BODY_CEILING, null].map(capped);
+  assert.equal(new Set(lines).size, lines.length, lines.join('\n'));
 });
 
 check('the policy line names what was pinned off, and why', () => {

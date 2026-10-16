@@ -333,15 +333,19 @@ function printable(value, max = 80) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** A body ceiling in the policy line: 2M, 32M, as near as one decimal. */
+/**
+ * A body ceiling in the policy line, exactly, so that no two ceilings print
+ * alike: in the decimal units the popup and Settings offer caps in (2M is
+ * 2,000,000 bytes, 500K 500,000), in mebibytes when it is a whole number of
+ * them (32MiB, Chrome's ceiling), and otherwise in bytes.
+ */
 function limit(bytes) {
   const n = Number(bytes);
-  if (!Number.isFinite(n) || n <= 0) return '?';
-  if (n % 1_048_576 === 0) return `${n / 1_048_576}M`;
+  if (!Number.isSafeInteger(n) || n <= 0) return '?';
   if (n % 1_000_000 === 0) return `${n / 1_000_000}M`;
-  const units = ['B', 'K', 'M', 'G'];
-  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
-  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)}${units[i]}`;
+  if (n % 1_048_576 === 0) return `${n / 1_048_576}MiB`;
+  if (n % 1_000 === 0) return `${n / 1_000}K`;
+  return `${n.toLocaleString('en-US')} bytes`;
 }
 
 /** A preset's name as people read it, or the name itself when it is not one of ours. */
@@ -368,7 +372,11 @@ export function policyLine(capture) {
   if (Array.isArray(policy.pages)) parts.push(`pages ${printable(policy.pages.join(', '))}`);
   else if (policy.pages === 'all') parts.push('pages all sites');
   if (policy.bodies === 'none') parts.push('bodies none');
-  else if (policy.bodies !== undefined) parts.push(`bodies ${printable(policy.bodies)} ≤${limit(policy.bodyCeiling)}`);
+  else if (policy.bodies !== undefined) {
+    // No limit leaves Chrome's ceiling, which a cap saved by release 1.0 can equal.
+    const noLimit = policy.maxBodyBytes === null ? ' (no limit)' : '';
+    parts.push(`bodies ${printable(policy.bodies)} ≤${limit(policy.bodyCeiling)}${noLimit}`);
+  }
   for (const stream of ['actions', 'outlines', 'snapshots', 'screenshots']) if (policy[stream] === true) parts.push(stream);
   if (typeof policy.console === 'string' && policy.console !== 'off') parts.push('console');
   if (typeof policy.storage === 'string' && policy.storage !== 'off') parts.push('storage');

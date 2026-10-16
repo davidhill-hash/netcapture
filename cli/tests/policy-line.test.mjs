@@ -116,7 +116,7 @@ try {
     assert.match(lines[2], /^\s+0\s+200 GET/);
   });
   check('a capture with no body limit says so, and that cookies were redacted', () =>
-    assert.equal(index.noLimit.split('\n')[0], 'policy: Custom · bodies all ≤32M · cookies redacted'));
+    assert.equal(index.noLimit.split('\n')[0], 'policy: Custom · bodies all ≤32MiB (no limit) · cookies redacted'));
   check('a capture without a policy says it was not recorded, with its legacy bodies field', () =>
     assert.equal(index.legacy.split('\n')[0], 'policy: not recorded (bodies text)'));
   check('and without it when its start carried none', () => assert.equal(index.noBodies.split('\n')[0], 'policy: not recorded'));
