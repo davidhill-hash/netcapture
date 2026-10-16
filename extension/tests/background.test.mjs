@@ -57,6 +57,7 @@ globalThis.chrome = {
     lastError: undefined,
     onConnect: event('connect'),
     onMessage: event('message'),
+    onInstalled: event('installed'),
     getManifest: () => ({ version: '0.0.0-test' }),
   },
   storage: {
@@ -2704,6 +2705,52 @@ const unblock = (tabId) => {
 
   check("Start takes the active tab of the window the popup names", () => assert.equal(fromPopup.activeTabId, popupWindowTab));
   check('and of the last focused window when the request names none', () => assert.equal(unnamed.activeTabId, 51));
+}
+
+// --- credential masking ------------------------------------------------------
+{
+  // A tab Chrome refuses to let the extension debug, on a page whose URL
+  // carries a password, as a login form sent with GET leaves it. The state
+  // that lists it is stored.
+  const login = { id: 61, active: false, url: 'https://example.com/welcome?user=ada&password=hunter2' };
+  tabs.push(login);
+  forbidden.add(61);
+  // A finished capture's record is gone once it is uploaded, so each is read while recording.
+  const on = await send({ type: 'start', label: 'masked-urls', project: 'acme-shop' });
+  const onRecord = await store.getCapture(on.captureId);
+  const masked = await stopAndDrain();
+  storage.maskCredentials = false;
+  const off = await send({ type: 'start', label: 'unmasked-urls', project: 'acme-shop' });
+  const offRecord = await store.getCapture(off.captureId);
+  const unmasked = await stopAndDrain();
+  delete storage.maskCredentials;
+  forbidden.delete(61);
+  tabs.splice(tabs.indexOf(login), 1);
+
+  check('a refused tab is listed with its URL masked, as the capture masks URLs', () =>
+    assert.deepEqual(
+      masked.attachErrors.map((e) => [e.tabId, e.url]),
+      [[61, 'https://example.com/welcome?user=ada&password=%5Bmasked%3Apassword%5D']],
+    ));
+  check('and as it is with Mask credentials off', () => assert.deepEqual(unmasked.attachErrors.map((e) => e.url), [login.url]));
+  check('the setting is pinned with each capture: on when it is missing, off when it says so', () => {
+    assert.equal(onRecord.settings.maskCredentials, true);
+    assert.equal(offRecord.settings.maskCredentials, false);
+  });
+}
+
+// --- the one-time notice that credentials are masked ------------------------
+{
+  delete storage.maskNotice;
+  listeners.installed({ reason: 'update', previousVersion: '1.0.1' });
+  await until(() => storage.maskNotice, 'the notice after an update');
+  const afterUpdate = storage.maskNotice;
+  storage.maskNotice = 'seen';
+  listeners.installed({ reason: 'update', previousVersion: '1.1.0' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  check('an update from a version without masking leaves the notice for the popup', () => assert.equal(afterUpdate, 'pending'));
+  check('and once it has been seen, a later update does not bring it back', () => assert.equal(storage.maskNotice, 'seen'));
 }
 
 console.log('background');

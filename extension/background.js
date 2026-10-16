@@ -10,7 +10,7 @@
 // recorded for, while the next capture records: the drain sends it, from the
 // flush alarm, and Push now (see drain()).
 
-import { DEFAULTS, captureConfig, loadConfig, compileMatchers, mergeProjects, pinSettings, selectProject } from './config.js';
+import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { resolvePolicy } from './policy.js';
 import { byteSize } from './batch.js';
 import { Capture, fitEntry } from './capture.js';
@@ -316,7 +316,8 @@ async function attachTab(tabId, url) {
     const failure = refusal || err;
     const message = String(failure.message || failure);
     if (!ctx.attachErrors.some((e) => e.tabId === tabId)) {
-      ctx.attachErrors.push({ tabId, url, message });
+      // Masked as the capture masks URLs: the state is stored too.
+      ctx.attachErrors.push({ tabId, url: url && ctx.capture.maskUrl(url), message });
       await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
   }
@@ -819,7 +820,7 @@ async function stop() {
     pending: (await store.counts(captureId)).entries,
   };
   if (stuck.length) {
-    const tabs = stuck.map((t) => `${t.url || `tab ${t.tabId}`}: ${t.message}`).join('; ');
+    const tabs = stuck.map((t) => `${t.url ? ctx.capture.maskUrl(t.url) : `tab ${t.tabId}`}: ${t.message}`).join('; ');
     end.detachError = `${stuck.length} tab${stuck.length > 1 ? 's' : ''} could not be detached, and may still show the debugging banner until closed (${tabs}).`;
   }
   await writeState(end, { now: true });
@@ -1357,6 +1358,18 @@ async function scheduleTicks() {
   const due = Math.min(...waiting.map((r) => r.retryAt ?? 0));
   return chrome.alarms.create(FLUSH_ALARM, { when: Math.max(Date.now() + RETRY_MIN_MS, due) });
 }
+
+// The popup tells a profile that recorded before credentials were masked,
+// once, that they now are (see maskNoticeAfterInstall()).
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  chrome.storage.local
+    .get(null)
+    .then((stored) => {
+      const notice = maskNoticeAfterInstall(reason, stored);
+      if (notice) return chrome.storage.local.set({ maskNotice: notice });
+    })
+    .catch((err) => console.warn('[har] install notice', String(err)));
+});
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== FLUSH_ALARM) return;

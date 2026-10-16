@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 
-import { DEFAULTS, captureConfig, loadConfig, loadRecord, normalizeProject, pinSettings, recordOf, saveRecord } from '../config.js';
+import { DEFAULTS, captureConfig, loadConfig, loadRecord, maskNoticeAfterInstall, normalizeProject, pinSettings, recordOf, saveRecord } from '../config.js';
 import { CHROME_BODY_CEILING, PRESETS, presetRecord } from '../policy.js';
 
 // chrome.storage.local, as config.js uses it: get(defaults) fills in what is
@@ -234,6 +234,32 @@ check('recordOf takes the stored record, or builds one from the legacy keys', ()
     assert.equal(legacy.record.preset, 'custom');
   });
 }
+check('Mask credentials is on by default, and pinned with a capture, so a resume keeps it', () => {
+  assert.equal(DEFAULTS.maskCredentials, true);
+  const state = { project: 'blog', settings: pinSettings({ ...DEFAULTS, maskCredentials: false }) };
+  assert.equal(state.settings.maskCredentials, false);
+  assert.equal(captureConfig({ ...DEFAULTS, maskCredentials: true }, { resume: state }).maskCredentials, false);
+});
+
+check('a capture pinned before the setting existed resumes with it as Settings has it', () => {
+  const { maskCredentials, ...before } = pinSettings(DEFAULTS);
+  assert.equal(captureConfig({ ...DEFAULTS }, { resume: { project: 'blog', settings: before } }).maskCredentials, true);
+});
+
+check('the masking notice: pending after an update, or an install that finds a used profile; not for a fresh install', () => {
+  assert.equal(maskNoticeAfterInstall('update', {}), 'pending');
+  assert.equal(maskNoticeAfterInstall('install', { recorderState: { recording: false } }), 'pending');
+  assert.equal(maskNoticeAfterInstall('install', { serverBase: 'https://captures.example.com' }), 'pending');
+  assert.equal(maskNoticeAfterInstall('install', {}), 'seen');
+});
+
+check('the masking notice is decided once: a value already there is kept, and browser updates do nothing', () => {
+  assert.equal(maskNoticeAfterInstall('update', { maskNotice: 'seen' }), null);
+  assert.equal(maskNoticeAfterInstall('update', { maskNotice: 'pending' }), null);
+  assert.equal(maskNoticeAfterInstall('install', { maskNotice: 'seen', recorderState: {} }), null);
+  assert.equal(maskNoticeAfterInstall('chrome_update', { recorderState: {} }), null);
+  assert.equal(maskNoticeAfterInstall('shared_module_update', {}), null);
+});
 
 console.log('config');
 console.log(results.join('\n'));
