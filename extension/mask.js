@@ -627,15 +627,22 @@
         continue;
       }
       if (c === '"') {
+        // The view lets a card number written in groups inside the string be
+        // replaced on its own: a block string's text is read as it is, a
+        // quoted string's through its escapes, which are JSON's.
         let close;
+        let view = null;
         if (doc.startsWith('"""', i)) {
           close = doc.indexOf('"""', i + 3);
           while (close !== -1 && doc[close - 1] === '\\') close = doc.indexOf('"""', close + 3);
+          if (close !== -1) view = plainView(doc, i + 3, close);
           close = close === -1 ? end : close + 3;
         } else {
           let j = i + 1;
           while (j < end && doc[j] !== '"' && doc[j] !== '\n') j += doc[j] === '\\' ? 2 : 1;
           close = Math.min(end, j + 1);
+          const s = argument !== null ? jsonString(doc, i, close) : null;
+          if (s && s.end === close) view = s.view;
         }
         if (argument !== null) {
           leaves.push({
@@ -645,8 +652,8 @@
             path: argument,
             start: i,
             end: close,
-            value: graphqlStringValue(doc.slice(i, close)),
-            view: null,
+            value: view ? view.value : graphqlStringValue(doc.slice(i, close)),
+            view,
             form: 'json',
           });
         }

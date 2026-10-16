@@ -265,6 +265,29 @@ check('GraphQL: variables, and string arguments written into the query', () => {
   assert.equal(masked(doc, 'application/graphql'), `mutation { login(password: "${PW}") { ok } }`);
 });
 
+check('GraphQL: a card number written in groups inside a string argument, in JSON and as application/graphql', () => {
+  const doc = 'mutation { addNote(text: "card 4111 1111 1111 1111 on file", tag: """amex 3782-822463-10005""") { id } }';
+  const out = 'mutation { addNote(text: "card [masked:card] on file", tag: """amex [masked:card]""") { id } }';
+  const json = M.maskText(JSON.stringify({ query: doc }), 'application/json');
+  assert.equal(json.text, JSON.stringify({ query: out }));
+  same(json.masked, [
+    { path: '$.query>text', reason: 'card' },
+    { path: '$.query>tag', reason: 'card' },
+  ]);
+  const graphql = M.maskText(doc, 'application/graphql');
+  assert.equal(graphql.text, out);
+  same(graphql.masked, [
+    { path: 'text', reason: 'card' },
+    { path: 'tag', reason: 'card' },
+  ]);
+  // Through escapes, which move the number in the text.
+  const escaped = 'mutation { addNote(text: "say \\"hi\\"\\u0021 4111 1111 1111 1111\\n") { id } }';
+  assert.equal(masked(escaped, 'application/graphql'), 'mutation { addNote(text: "say \\"hi\\"\\u0021 [masked:card]\\n") { id } }');
+  assert.equal(masked(JSON.stringify({ query: escaped })), JSON.stringify({ query: 'mutation { addNote(text: "say \\"hi\\"\\u0021 [masked:card]\\n") { id } }' }));
+  // A string argument holds one level of JSON, as any string does.
+  assert.equal(masked('mutation { save(data: "{\\"pin\\":\\"1234\\"}") { id } }', 'application/graphql'), 'mutation { save(data: "{\\"pin\\":\\"[masked:pin]\\"}") { id } }');
+});
+
 check('one level of JSON or form data inside a string is masked, and no deeper', () => {
   const nested = JSON.stringify({ payload: JSON.stringify({ password: 'hunter2', n: 1 }) }).replace('"n\\":1', '"n\\":12345678901234567890');
   assert.equal(masked(nested), nested.replace('\\"hunter2\\"', `\\"${PW}\\"`));
