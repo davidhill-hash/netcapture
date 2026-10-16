@@ -60,6 +60,13 @@ project uses [Semantic Versioning](https://semver.org/).
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
   such a server.
+- `netcapture import` uploads a HAR's `log._events` to a server that offers
+  the `events` feature, on chunks of their own after the entries, split as
+  entries are when a chunk is too large, and gives their number in the
+  `finish`, so that `get` and then `import` copy a capture's page activity
+  with it. It sends no more events, and warns, when a reply does not count
+  the ones it was sent, and says so when the server does not offer the
+  feature.
 - The popup chooses what to **Record**: Network only, or Custom, with
   **Streams** for the body settings, Bodies (Text, All or None) and Cap
   (1 MB, 2 MB, 10 MB, 32 MB or No limit). Each change is saved at once, and

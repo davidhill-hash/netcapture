@@ -343,7 +343,10 @@ async function importFile(file) {
     /* not fatal: the POSTs below report what is wrong */
   }
 
-  /** Resolves to true, or to false on a 413 so the caller can send less. */
+  /**
+   * Resolves to the server's reply, `{}` when it is not JSON, or to null on a
+   * 413 so the caller can send less.
+   */
   const post = async (payload) => {
     const res = await fetch(`${BASE}/api/ingest`, {
       method: 'POST',
@@ -357,12 +360,12 @@ async function importFile(file) {
     });
     // Any 413 counts, JSON body or not: a proxy in front of the server can
     // refuse a body itself and will not answer in the protocol's format.
-    if (res.status === 413) return false;
+    if (res.status === 413) return null;
     if (!res.ok) {
       console.error(`${res.status}: ${(await res.text()).slice(0, 300)}`);
       process.exit(1);
     }
-    return true;
+    return res.json().catch(() => ({}));
   };
 
   // A HAR that a netcapture server wrote carries its capture's metadata, and
@@ -385,43 +388,95 @@ async function importFile(file) {
     ...(keepPolicy ? { policy } : {}),
   });
 
+  // A HAR that a netcapture server wrote also carries the capture's page
+  // activity, `log._events`, which goes to a server that lists the events
+  // feature, on chunks of their own after the entries' chunks. A server
+  // without the feature is sent none, and the file's events are not imported.
+  const events = Array.isArray(har.log._events) ? har.log._events : [];
+  const sendEvents = events.length > 0 && features.includes('events');
+  if (events.length && !sendEvents) {
+    console.error(
+      `note: this server does not store page activity (no "events" feature), so the file's ${events.length} events are not imported`,
+    );
+  }
+
   // Same chunking rule as the extension: whole entries, about 1.5 MB of JSON at
   // a time or the smaller maxChunkBytes the server asked for, so no single
-  // request approaches the body limit.
+  // request approaches the body limit. Events are cut the same way.
   let seq = 0;
+  let stored = 0;
+  let eventsRefused = false;
   const pages = har.log.pages ?? [];
-  const send = async (batch) => {
-    if (!batch.length) return;
-    const ok = await post({ op: 'chunk', captureId: id, project, seq: seq + 1, entries: batch, pages: seq === 0 ? pages : [] });
-    if (!ok) {
+  const send = async (field, batch) => {
+    if (!batch.length || eventsRefused) return;
+    const reply = await post({
+      op: 'chunk',
+      captureId: id,
+      project,
+      seq: seq + 1,
+      entries: field === 'entries' ? batch : [],
+      pages: seq === 0 ? pages : [],
+      ...(field === 'events' ? { events: batch } : {}),
+    });
+    if (!reply) {
       // Too large for this server: split the batch and retry. A batch of one
       // cannot be split further, so report it rather than loop.
       if (batch.length === 1) {
-        console.error(`\nrequest ${batch[0]?.request?.url ?? '?'} is larger than this server accepts in one chunk`);
+        const what = field === 'entries' ? `request ${batch[0]?.request?.url ?? '?'}` : `event ${batch[0]?.id ?? '?'}`;
+        console.error(`\n${what} is larger than this server accepts in one chunk`);
         process.exit(1);
       }
       const half = Math.ceil(batch.length / 2);
-      await send(batch.slice(0, half));
-      await send(batch.slice(half));
+      await send(field, batch.slice(0, half));
+      await send(field, batch.slice(half));
       return;
     }
     seq += 1;
     process.stdout.write(`\r  ${seq} chunks uploaded   `);
-  };
-  let batch = [];
-  let bytes = 0;
-  for (const e of entries) {
-    batch.push(e);
-    bytes += JSON.stringify(e).length;
-    if (bytes >= target) {
-      await send(batch);
-      batch = [];
-      bytes = 0;
+    if (field !== 'events') return;
+    // The reply counts the events stored. A reply without a count equal to
+    // the number sent is from a server that did not keep them, as when its
+    // operator turned the feature off after the handshake: it is sent no
+    // more, as the extension does (docs/protocol.md, events).
+    if (reply.events === batch.length) {
+      stored += batch.length;
+      return;
     }
-  }
-  await send(batch);
-  await post({ op: 'finish', captureId: id, project, endedAt: new Date().toISOString(), entries: entries.length, chunks: seq });
-  console.log(`\n${id}  [${project}]  ${entries.length} requests`);
+    eventsRefused = true;
+    const counted = typeof reply.events === 'number' ? `counted ${reply.events} of ${batch.length}` : 'had no events count';
+    console.error(
+      `\nwarning: the server did not store the events it was sent (its reply ${counted}), ` +
+        `so ${events.length - stored} of the file's ${events.length} events are not imported`,
+    );
+  };
+  const upload = async (field, items) => {
+    let batch = [];
+    let bytes = 0;
+    for (const item of items) {
+      batch.push(item);
+      bytes += JSON.stringify(item ?? null).length;
+      if (bytes >= target) {
+        await send(field, batch);
+        batch = [];
+        bytes = 0;
+      }
+    }
+    await send(field, batch);
+  };
+  await upload('entries', entries);
+  if (sendEvents) await upload('events', events);
+  // The finish gives the file's number of events even when some were not
+  // stored, so that a reader comparing it with what is stored sees the gap.
+  await post({
+    op: 'finish',
+    captureId: id,
+    project,
+    endedAt: new Date().toISOString(),
+    entries: entries.length,
+    chunks: seq,
+    ...(sendEvents ? { events: events.length } : {}),
+  });
+  console.log(`\n${id}  [${project}]  ${entries.length} requests${sendEvents ? `  ${stored} events` : ''}`);
 }
 
 async function remove(id) {
