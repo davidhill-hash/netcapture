@@ -1016,15 +1016,19 @@
 
   /**
    * A list of parameters (HAR queryString or postData.params) brought in
-   * line with masked urlencoded text: each pair whose value the masking
-   * changed gets its new value, decoded by `decode`, and the others are
-   * kept as they were recorded.
+   * line with masked urlencoded text: each pair the masking changed is read
+   * again from the masked text, its name and its value decoded by `decode`,
+   * and the others are kept as they were recorded. The name counts as much
+   * as the value: a JSON or XML body sent as urlencoded, as jQuery sends
+   * one by default, is a single pair whose name is the whole body.
    */
   function syncParams(params, before, after, decode) {
     const old = rawPairs(before);
     const now = rawPairs(after);
     if (old.length !== now.length || params.length !== now.length) return now.map((p) => ({ name: decode(p.name), value: decode(p.value) }));
-    return params.map((param, i) => (old[i].value === now[i].value ? param : { ...param, value: decode(now[i].value) }));
+    return params.map((param, i) =>
+      old[i].name === now[i].name && old[i].value === now[i].value ? param : { ...param, name: decode(now[i].name), value: decode(now[i].value) },
+    );
   }
 
   const queryOf = (url) => {

@@ -1261,6 +1261,31 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 }
 
 {
+  // jQuery sends a JSON string as application/x-www-form-urlencoded unless
+  // told otherwise, so the params the capture builds hold the whole body as
+  // one name.
+  const { capture, entries } = makeCapture({}, { 'jq.1': 'ok' });
+  const body = '{"username":"ada","password":"hunter2-jq"}';
+  const type = 'application/x-www-form-urlencoded; charset=UTF-8';
+  await exchange(capture, {
+    id: 'jq.1',
+    url: 'https://blog.example.test/api/login',
+    method: 'POST',
+    type: 'XHR',
+    headers: { 'Content-Type': type },
+    wire: { ':method': 'POST', ':path': '/api/login', 'content-type': type, 'content-length': String(body.length) },
+    postData: body,
+  });
+  const post = entries[0].request.postData;
+  const out = '{"username":"ada","password":"[masked:password]"}';
+  check('a JSON body sent as urlencoded is masked in its text and in its params, whose name was the body', () => {
+    assert.equal(post.text, out);
+    assert.deepEqual(JSON.parse(JSON.stringify(post.params)), [{ name: out, value: '' }]);
+    assert.equal(JSON.stringify(entries).includes('hunter2-jq'), false);
+  });
+}
+
+{
   const { capture, entries } = makeCapture();
   const sent = (ts, payloadData, opcode = 1) =>
     capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'mws.1', timestamp: ts, response: { opcode, payloadData } });

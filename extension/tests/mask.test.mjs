@@ -520,6 +520,43 @@ check('a masked body is measured in UTF-8 bytes for bodySize and Content-Length'
   ]);
 });
 
+/** postData.params as capture.js builds them for a urlencoded Content-Type: the text split at '&' and '=', decoded. */
+const formParams = (text) =>
+  text
+    .split('&')
+    .filter(Boolean)
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      const name = eq === -1 ? pair : pair.slice(0, eq);
+      const value = eq === -1 ? '' : pair.slice(eq + 1);
+      try {
+        return { name: decodeURIComponent(name), value: decodeURIComponent(value) };
+      } catch {
+        return { name, value };
+      }
+    });
+
+check('a JSON or XML body sent as urlencoded (jQuery\'s default) is masked in its params too, whose names hold the body', () => {
+  const type = 'application/x-www-form-urlencoded; charset=UTF-8';
+  const post = (text) => M.maskEntry({ request: { url: 'https://example.com/api/login', headers: [], postData: { mimeType: type, text, params: formParams(text) } } });
+  const cases = [
+    ['{"username":"ada","password":"hunter2-jq"}', '{"username":"ada","password":"[masked:password]"}', 'hunter2-jq'],
+    ['{"note":"a&b","password":"hunter2-amp"}', '{"note":"a&b","password":"[masked:password]"}', 'hunter2-amp'],
+    ['{"password":"abc=def"}', '{"password":"[masked:password]"}', 'abc'],
+    ['<login><user>ada</user><password>hunter2-xml</password></login>', '<login><user>ada</user><password>[masked:password]</password></login>', 'hunter2-xml'],
+  ];
+  for (const [text, out, secret] of cases) {
+    const entry = post(text);
+    assert.equal(entry.request.postData.text, out, text);
+    same(entry.request.postData.params, formParams(out), text);
+    assert.equal(JSON.stringify(plain(entry)).includes(secret), false, `${secret} is still in ${JSON.stringify(entry.request.postData)}`);
+  }
+  // A pair the masking did not change is kept as it was recorded.
+  const kept = { name: 'user', value: 'ada', comment: 'as recorded' };
+  const entry = M.maskEntry({ request: { url: 'https://example.com/', headers: [], postData: { mimeType: type, text: 'user=ada&pin=1234', params: [kept, { name: 'pin', value: '1234' }] } } });
+  same(entry.request.postData.params, [kept, { name: 'pin', value: '[masked:pin]' }]);
+});
+
 check('an entry with nothing to mask is left as it was, without _masked', () => {
   const entry = {
     request: { url: 'https://example.com/a?q=1', headers: [{ name: 'content-length', value: '7' }], queryString: [{ name: 'q', value: '1' }], bodySize: 7, postData: { mimeType: 'application/json', text: '{"a":1}' } },
