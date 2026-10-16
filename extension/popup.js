@@ -235,21 +235,51 @@ function paintSetup(settings) {
   $('#setup').classList.toggle('hidden', !missing);
 }
 
+/**
+ * What the capture does with credentials and cookies, in one line that opens
+ * Settings: the pinned settings while recording, the current ones otherwise.
+ */
+function paintPrivacy(settings) {
+  const credentials = settings.maskCredentials === false ? 'Credentials recorded' : 'Credentials masked';
+  const cookies = settings.redactSecrets ? 'cookies redacted' : 'cookies kept';
+  $('#privacy').textContent = `${credentials} · ${cookies}`;
+}
+
+/**
+ * The notice that credentials are now masked, owed once to a profile that
+ * recorded before they were (see maskNoticeAfterInstall() in config.js),
+ * until OK or Settings is clicked.
+ */
+function paintMaskNotice(settings) {
+  $('#maskNotice').classList.toggle('hidden', settings.maskNotice !== 'pending');
+}
+
+async function dismissMaskNotice() {
+  $('#maskNotice').classList.add('hidden');
+  await chrome.storage.local.set({ maskNotice: 'seen' });
+}
+
 async function refresh() {
   const [state, settings, record] = await Promise.all([
     send({ type: 'status' }),
     chrome.storage.local.get({
       project: 'default',
       projects: [],
-      // The defaults config.js applies, read here only to decide the banner.
+      // The defaults config.js applies, read here only to decide the banner,
+      // the notice and the privacy line.
       uploadEnabled: true,
       serverBase: BAKED_SERVER_BASE,
       ingestSecret: '',
+      maskCredentials: true,
+      redactSecrets: false,
+      maskNotice: null,
     }),
     loadRecord(),
   ]);
   paintSetup(settings);
   paintRecord(state || {}, record);
+  paintMaskNotice(settings);
+  paintPrivacy(state?.recording && state.settings ? state.settings : settings);
   const merged = state || {};
   if (!merged.recording) merged.project = settings.project;
   const known = settings.projects?.length ? settings.projects : [settings.project || 'default'];
@@ -379,6 +409,15 @@ $('#download').addEventListener('click', async () => {
 $('#flush').addEventListener('click', async () => paint(await send({ type: 'flush' })));
 $('#options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('#openSettings').addEventListener('click', () => chrome.runtime.openOptionsPage());
+$('#privacy').addEventListener('click', (event) => {
+  event.preventDefault();
+  chrome.runtime.openOptionsPage();
+});
+$('#maskNoticeOk').addEventListener('click', () => dismissMaskNotice());
+$('#maskNoticeSettings').addEventListener('click', async () => {
+  await dismissMaskNotice();
+  chrome.runtime.openOptionsPage();
+});
 
 // The server is authoritative about which projects exist, so merge its list
 // into the local one and a browser that has never recorded for a project can

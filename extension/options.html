@@ -99,6 +99,18 @@
 
     <h2>Privacy</h2>
     <div class="check">
+      <input type="checkbox" id="maskCredentials" />
+      <span>Mask credentials
+        <div class="hint">
+          Replaces passwords, one-time codes, card numbers, card security
+          codes and PINs in request URLs, headers and bodies, and in what
+          pages send over WebSockets, with <code>[masked:…]</code> before
+          anything is stored. Response bodies, cookies and tokens are not
+          masked.
+        </div>
+      </span>
+    </div>
+    <div class="check">
       <input type="checkbox" id="redactSecrets" />
       <span>Redact cookies and auth headers
         <div class="hint">

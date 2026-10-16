@@ -29,7 +29,7 @@ test/
 | `two-phase-stop` | Stop answers before the upload it leaves, which runs afterwards under the keepalive; a capture started, and stopped, while the one before is still uploading; a worker restart while that upload waits on a chunk sent before Stop, which the next worker sends again exactly as pinned, with what was recorded since under the next seq, and without attaching anything |
 | `leftovers` | Entries a failed upload leaves after Stop: Push now, Save .har, and a new capture started while they wait, with the popup's waiting list and its Save .har and Discard |
 | `oversized-413` | Entries larger than the server accepts: cut before they are sent when the handshake gives the limit, so that nothing is refused, and after a refusal by a server whose limit went down or by a proxy's; uploaded, nothing stuck |
-| `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, which cannot be uploaded, and a capture still recording |
+| `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, which cannot be uploaded, and a capture still recording; the popup's one-time notice that credentials are now masked |
 | `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
 | `entry-facts` | The facts an entry carries about its request (`_requestId`, `_loaderId`, `_target`, `_prerender`, `_operation`, `_methodOverride`, `postData._encoding`) on pages built to produce each, as the server's HAR has them; the HAR is valid, `index` is unaffected and release 1.0.0's CLI reads the capture the same; the application keeps them too. A frame and a worker still name themselves after a worker restart |
 | `chunk-views` | A capture uploaded in several chunks reads back chunk by chunk, through `view=chunks` and `view=chunk`, as the HAR download and the streamed index give it: every entry once, in order, and the same pages. Against the reference server, and the application when it is built |
@@ -134,12 +134,14 @@ of its own; `pageDone(page)` waits for a fixture page's script to finish.
 **The extension** (`extension.mjs`). `ext` drives the extension as a person
 does: `startCapture()`, `stopCapture()` (which waits for the upload Stop
 leaves, unless told not to), `pushNow()`, `pickProject()`,
-`chooseRecording()`, `saveHar()` and `discardWaiting()` click the real
-popup; `readPopup()` reads what it shows, its list of captures waiting to
-upload and its Record controls included. It also
-reads what the extension holds: `status()`, `recorderState()`,
-`queueCounts()` (with each capture's own counts in `byCapture`),
-`queuedEntries()`, `attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
+`chooseRecording()`, `saveHar()`, `discardWaiting()` and `dismissMaskNotice()`
+click the real popup; `readPopup()` reads what it shows, its list of captures
+waiting to upload, its Record controls, the notice that credentials are now
+masked and the privacy line included. It also reads what the extension holds:
+`status()`, `recorderState()`, `queueCounts()` (with each capture's own counts
+in `byCapture`), `queuedEntries()`, `storedText()` (every IndexedDB store and
+chrome.storage.local as one text, to search for what must not be there),
+`attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
 `keepaliveOpen()`, and
 `evaluate(fn)` runs code in the service worker. `restartWorker()` stops the
 worker as Chrome's idle eviction does and waits for the next one.

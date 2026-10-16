@@ -401,6 +401,8 @@ export class Extension {
               streamsOpen: $('#streams').open,
             }
           : null,
+        maskNotice: visible('#maskNotice') ? $('#maskNoticeText').textContent.replace(/\s+/g, ' ').trim() : null,
+        privacy: $('#privacy')?.textContent ?? null,
         waiting: visible('#waiting')
           ? [...document.querySelectorAll('#waiting .item')].map((el) => ({
               captureId: el.dataset.capture,
@@ -430,6 +432,17 @@ export class Extension {
       err.message += `; popup showed ${JSON.stringify(last)}`;
       throw err;
     }
+  }
+
+  /**
+   * Click OK on the popup's one-time notice that credentials are now masked,
+   * and wait until it is stored as seen; resolves to what the popup shows.
+   */
+  async dismissMaskNotice() {
+    const page = await this.openPopup();
+    await page.click('#maskNoticeOk');
+    await waitFor(async () => (await this.getSettings(['maskNotice'])).maskNotice === 'seen', { timeout: 5000, what: 'the notice stored as seen' });
+    return this.readPopup();
   }
 
   /** Click Start or Stop in the popup and wait for its click handler to finish; resolves to what the popup shows. */
@@ -793,6 +806,38 @@ export class Extension {
       } finally {
         db.close();
       }
+    });
+  }
+
+  /**
+   * Everything the extension keeps, as one JSON text: every IndexedDB store
+   * (entries, pages, the recorder state, capture records) and
+   * chrome.storage.local. For checking that something never reached them.
+   * Read-only, like queueCounts().
+   */
+  async storedText() {
+    return this.evaluate(async () => {
+      const out = { storage: await chrome.storage.local.get(null), db: {} };
+      const dbs = (await indexedDB.databases?.()) ?? [];
+      if (!dbs.some((d) => d.name === 'netcapture')) return JSON.stringify(out);
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open('netcapture');
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      try {
+        for (const name of db.objectStoreNames) {
+          out.db[name] = await new Promise((res, rej) => {
+            const r = db.transaction(name, 'readonly').objectStore(name).getAll();
+            r.onsuccess = () => res(r.result);
+            r.onerror = () => rej(r.error);
+          });
+        }
+      } finally {
+        db.close();
+      }
+      return JSON.stringify(out);
     });
   }
 
