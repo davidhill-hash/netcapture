@@ -212,8 +212,8 @@ check('recordOf takes the stored record, or builds one from the legacy keys', ()
 {
   resetStorage();
   const saved = await saveRecord({ preset: 'custom', bodies: 'images', maxBodyBytes: 0 });
-  check('a record is made valid before it is saved', () => {
-    assert.deepEqual(saved, { ...presetRecord('network'), preset: 'custom' });
+  check('a record is made valid before it is saved, and named after the preset it then matches', () => {
+    assert.deepEqual(saved, presetRecord('network'));
     assert.deepEqual(storage.record, saved);
   });
 }

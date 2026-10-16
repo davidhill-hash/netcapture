@@ -164,15 +164,16 @@ export function withSwitches(record, patch) {
  * A named preset takes the switches this version gives it, since what a
  * preset includes changes between versions and the person chose the preset.
  * Custom keeps its own switches, each made valid on its own, and so does a
- * preset this version does not know, which is read as Custom. Only an
- * explicit null cap is No limit.
+ * preset this version does not know. Only an explicit null cap is No limit.
+ * Either is then named after the preset its switches match, if any: Custom
+ * is any combination that matches no preset, so that a capture pinned as
+ * Custom recorded something no preset does.
  */
 export function normalizeRecord(raw) {
   if (!isObject(raw)) return null;
   if (raw.preset !== 'custom' && Object.hasOwn(PRESETS, raw.preset)) return presetRecord(raw.preset);
   const base = PRESETS.network;
-  return {
-    preset: 'custom',
+  const switches = {
     bodies: BODIES.includes(raw.bodies) ? raw.bodies : base.bodies,
     maxBodyBytes: raw.maxBodyBytes === null ? null : isCap(raw.maxBodyBytes) ? Math.floor(raw.maxBodyBytes) : base.maxBodyBytes,
     actions: raw.actions === true,
@@ -183,6 +184,7 @@ export function normalizeRecord(raw) {
     storage: STORAGE.includes(raw.storage) ? raw.storage : 'off',
     reloadAtStart: raw.reloadAtStart === true,
   };
+  return { preset: matchPreset(switches), ...switches };
 }
 
 /**

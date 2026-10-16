@@ -460,19 +460,24 @@ export class Extension {
    * the Record choice (`preset`, such as 'network' or 'custom'), then
    * Bodies ('text', 'all' or 'none'), then Cap (bytes, or null for No
    * limit), each one given. Each change is saved as it is made; resolves to
-   * the record stored once the last one is.
+   * the record stored once the last one is. Picking Custom saves nothing,
+   * since the switches are what make a record Custom: it opens Streams.
    */
   async chooseRecording({ preset, bodies, cap } = {}, { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);
     await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
     const steps = [
-      ['#preset', preset, (r) => (preset === 'custom' ? r.preset === 'custom' : r.preset === preset)],
+      ['#preset', preset, (r) => r.preset === preset],
       ['#bodies', bodies, (r) => r.bodies === bodies],
       ['#cap', cap === undefined ? undefined : cap === null ? 'none' : String(cap), (r) => r.maxBodyBytes === cap],
     ];
     for (const [selector, value, saved] of steps) {
       if (value === undefined) continue;
       await page.select(selector, value);
+      if (value === 'custom') {
+        await waitFor(() => page.$eval('#streams', (el) => el.open), { timeout: 5000, what: 'Streams opened by Custom' });
+        continue;
+      }
       await waitFor(async () => {
         const { record } = await this.getSettings(['record']);
         return record && saved(record);

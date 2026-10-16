@@ -107,6 +107,19 @@ await h.scenario('recording-settings', async (t) => {
       networkKeys.bodies === 'text' && networkKeys.maxBodyBytes === 2_000_000,
     JSON.stringify({ network, popup: networkPopup.record, networkKeys }),
   );
+  // Custom picked with Network only's switches: nothing differs from a preset yet.
+  await ext.closePopup();
+  const pickedCustom = await ext.chooseRecording({ preset: 'custom' });
+  await h.observationWindow(600); // the popup's next repaint, and any save it would make
+  const customPopup = await ext.readPopup();
+  t.check(
+    'picking Custom opens Streams and saves nothing: the record is still Network only until a switch changes',
+    pickedCustom?.preset === 'network' &&
+      JSON.stringify(pickedCustom) === JSON.stringify(network) &&
+      customPopup.record.streamsOpen &&
+      customPopup.record.preset === 'network',
+    JSON.stringify({ pickedCustom, popup: customPopup.record }),
+  );
   const noLimit = await ext.chooseRecording({ bodies: 'all', cap: null });
   const noLimitPopup = await ext.waitForPopup((p) => p.record?.cap === 'none', { what: 'No limit shown' });
   const noLimitKeys = await ext.getSettings(['bodies', 'maxBodyBytes']);

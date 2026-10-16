@@ -62,13 +62,15 @@ export function showRecord(controls, record, { disabled = false } = {}) {
 /**
  * The record `controls` make after a change to `changed`, one of them, when
  * they showed `record`. Picking a preset sets every switch to its values;
- * picking Custom keeps the switches; changing Bodies or Cap gives Custom,
- * unless the change matches a preset again.
+ * changing Bodies or Cap gives Custom, unless the change matches a preset
+ * again. Picking Custom changes nothing: Custom is a combination that
+ * matches no preset, made by changing a switch, so the record keeps the name
+ * its switches have.
  */
 export function recordAfter(controls, changed, record) {
   if (changed === controls.preset) {
     const name = controls.preset.value;
-    return name === 'custom' ? { ...record, preset: 'custom' } : presetRecord(name);
+    return name === 'custom' ? withSwitches(record, {}) : presetRecord(name);
   }
   return withSwitches(record, { bodies: controls.bodies.value, maxBodyBytes: capOf(controls.cap.value) });
 }

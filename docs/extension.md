@@ -164,7 +164,7 @@ nothing is uploaded before then.
 | Member | Meaning |
 |---|---|
 | `v` | The shape of the policy, `1` |
-| `preset` | `network` (Network only), `light`, `standard`, `full` (Full site) or `custom` |
+| `preset` | `network` (Network only), `light`, `standard`, `full` (Full site), or `custom` for switches that match no preset |
 | `bodies` | Which response bodies were kept: `text`, `all` or `none` |
 | `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |

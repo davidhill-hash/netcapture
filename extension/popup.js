@@ -75,11 +75,13 @@ function paintRecord(state, stored) {
 // Each change is saved at once: the popup closes when it loses the focus.
 for (const control of [recordControls.preset, recordControls.bodies, recordControls.cap]) {
   control.addEventListener('change', async () => {
+    // Custom, picked as such, is chosen with the streams: picking it opens
+    // them, and the record stays what its switches are until one changes.
+    const custom = control === recordControls.preset && control.value === 'custom';
     const next = recordAfter(recordControls, control, shownRecord);
     shownRecord = await saveRecord(next);
     showRecord(recordControls, shownRecord);
-    // Custom, picked as such, is chosen with the streams.
-    if (control === recordControls.preset && shownRecord.preset === 'custom') $('#streams').open = true;
+    if (custom) $('#streams').open = true;
   });
 }
 

@@ -134,19 +134,27 @@ check('a named preset takes the switches this version gives it', () => {
   assert.deepEqual(normalizeRecord(stored), presetRecord('full'));
 });
 
-check('Custom keeps its own switches, even when they match a preset', () => {
-  const stored = { preset: 'custom', ...PRESETS.network };
-  assert.deepEqual(normalizeRecord(stored), stored);
+check('Custom keeps its own switches, and is Custom only when they match no preset', () => {
+  const custom = { preset: 'custom', ...PRESETS.network, bodies: 'all' };
+  assert.deepEqual(normalizeRecord(custom), custom);
+  // As Custom picked in the popup with Network only's switches saves it.
+  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.network }), presetRecord('network'));
+  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), presetRecord('full'));
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {
   const stored = { preset: 'acme.archive', ...PRESETS.network, bodies: 'all', maxBodyBytes: null };
   assert.deepEqual(normalizeRecord(stored), { ...stored, preset: 'custom' });
+  // Unless they are a preset's.
+  assert.deepEqual(normalizeRecord({ preset: 'acme.archive', ...PRESETS.network }), presetRecord('network'));
 });
+
+check('the policy of a record saved as Custom with a preset\'s switches names the preset', () =>
+  assert.equal(resolvePolicy({ record: { preset: 'custom', ...PRESETS.network } }).preset, 'network'));
 
 check('switches that are missing or malformed take safe values', () => {
   const record = normalizeRecord({ preset: 'custom', bodies: 'images', maxBodyBytes: -4, actions: 'yes', console: 'page', storage: 1 });
-  assert.deepEqual(record, { preset: 'custom', ...PRESETS.network });
+  assert.deepEqual(record, presetRecord('network'));
   assert.equal(normalizeRecord({ preset: 'custom', maxBodyBytes: 0 }).maxBodyBytes, 2_000_000);
   assert.equal(normalizeRecord({ preset: 'custom', maxBodyBytes: '5000000' }).maxBodyBytes, 2_000_000);
   assert.equal(normalizeRecord({ preset: 'custom', maxBodyBytes: 1_500_000.7 }).maxBodyBytes, 1_500_000);
