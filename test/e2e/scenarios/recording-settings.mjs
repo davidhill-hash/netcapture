@@ -298,6 +298,29 @@ await h.scenario('recording-settings', async (t) => {
     reset.bodies === 'text' && reset.cap === '2000000' && resetSaved.maxBodyBytes === 2_000_000,
     JSON.stringify({ reset, resetSaved }),
   );
+
+  // The popup changes the record while Settings is open, and Settings is then
+  // saved for another setting: the popup's choice stands.
+  const fromPopup = await ext.chooseRecording({ bodies: 'all', cap: 10_000_000 });
+  await ext.closePopup();
+  const followed = await options
+    .waitForFunction(() => document.querySelector('#cap').value === '10000000' && document.querySelector('#bodies').value === 'all', { polling: 50, timeout: 5000 })
+    .then(() => readOptions())
+    .catch(() => readOptions());
+  await options.$eval('#excludeUrls', (el) => (el.value = '/never-requested/'));
+  await options.click('#save');
+  const afterOtherSave = await h.waitFor(async () => {
+    const stored = await ext.getSettings(['record', 'excludeUrls', 'bodies', 'maxBodyBytes']);
+    return stored.excludeUrls?.[0] === '/never-requested/' ? stored : null;
+  }, { timeout: 5000, what: 'the filter saved from Settings' });
+  t.check(
+    'a Record choice made in the popup while Settings is open is shown there, and Save for another setting keeps it',
+    fromPopup?.preset === 'custom' && fromPopup.maxBodyBytes === 10_000_000 &&
+      followed.preset === 'custom' && followed.cap === '10000000' &&
+      JSON.stringify(afterOtherSave.record) === JSON.stringify(fromPopup) &&
+      afterOtherSave.bodies === 'all' && afterOtherSave.maxBodyBytes === 2_000_000,
+    JSON.stringify({ fromPopup, followed, afterOtherSave }),
+  );
   await options.close();
 
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
