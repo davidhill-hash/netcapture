@@ -12,14 +12,26 @@ globalThis.chrome = {
     sendCommand: (target, method, params, done) => void calls.push({ target, method, params, done }),
   },
 };
-/** Chrome answers the last command sent, as it does: lastError is set only while the callback runs. */
+/**
+ * Chrome answers a command, as it does: lastError is set only while the
+ * callback runs. Resolves to whether the callback read it, as Chrome reports
+ * an error that is not read ("Unchecked runtime.lastError").
+ */
 const answer = (call, result, error) => {
-  chrome.runtime.lastError = error ? { message: error } : undefined;
+  let read = false;
+  Object.defineProperty(chrome.runtime, 'lastError', {
+    configurable: true,
+    get: () => {
+      read = true;
+      return error ? { message: error } : undefined;
+    },
+  });
   try {
     call.done(result);
   } finally {
-    chrome.runtime.lastError = undefined;
+    Object.defineProperty(chrome.runtime, 'lastError', { configurable: true, writable: true, value: undefined });
   }
+  return read;
 };
 
 const cdp = await import('../cdp.js');
@@ -70,19 +82,16 @@ const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ e
   const call = calls.at(-1);
   const { error } = await sent;
   const waited = Date.now() - started;
-  // The dialog is closed, and Chrome answers at last.
-  let late = null;
-  try {
-    answer(call, { data: 'late' });
-  } catch (err) {
-    late = err;
-  }
+  // The dialog is closed, and the page has navigated meanwhile: Chrome
+  // answers at last, with an error.
+  const read = answer(call, undefined, 'Inspected target navigated or closed');
   check('a command not answered in time fails once its time is up', () => {
     assert.equal(error.timedOut, true);
     assert.equal(error.message, 'Page.captureScreenshot: no answer within 60 ms');
     assert.ok(waited >= 55 && waited < 1000, `gave up after ${waited} ms`);
   });
-  check('and its late answer is ignored', () => assert.equal(late, null));
+  check("and its late answer's error is still read, so Chrome does not report it as unchecked", () =>
+    assert.equal(read, true));
 }
 
 {
@@ -98,10 +107,26 @@ const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ e
 check('the time limit is ten seconds unless the caller says otherwise', () => assert.equal(cdp.COMMAND_TIMEOUT_MS, 10_000));
 
 {
-  const sent = settle(cdp.sendCommand({ tabId: 7 }, 'Network.enable'));
+  // A page showing a dialog for longer than any time limit: every timer
+  // sendCommand sets, if any, runs out before Chrome answers.
+  const timers = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    timers.push({ fn, ms, args });
+    return realSetTimeout(() => {}, 0);
+  };
+  let sent;
+  try {
+    sent = settle(cdp.sendCommand({ tabId: 7 }, 'Network.enable'));
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  for (const timer of timers) timer.fn(...timer.args);
+  const before = await Promise.race([sent, new Promise((resolve) => setTimeout(() => resolve('pending'), 20))]);
   answer(calls.at(-1), {});
   const { value } = await sent;
   check('sendCommand, for the commands that wait for a page however long it takes, has no time limit of its own', () => {
+    assert.equal(before, 'pending');
     assert.deepEqual(value, {});
     assert.deepEqual(calls.at(-1).params, {});
   });

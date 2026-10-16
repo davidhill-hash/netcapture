@@ -36,23 +36,25 @@ export function sendCommand(target, method, params) {
  * page showing a dialog would hold the caller, and whatever waits behind it,
  * for as long as the dialog stays open. A command given up on is not
  * withdrawn: Chrome still carries it out once the page answers, and the late
- * answer is ignored. The error has `timedOut` set.
+ * answer changes nothing, since the promise has already failed. The error
+ * has `timedOut` set.
+ *
+ * No caller waits for it yet. Its one use, letting go of a frame or worker
+ * of the netcapture server (see background.js), does not await the answer,
+ * so the limit there only lets the command be forgotten. It is for the
+ * commands that later work will wait for.
  */
 export function sendCommandWithin(target, method, params, ms = COMMAND_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
-    let done = false;
     const timer = setTimeout(() => {
-      done = true;
       const err = new Error(`${method}: no answer within ${ms < 1000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`}`);
       err.timedOut = true;
       reject(err);
     }, ms);
     chrome.debugger.sendCommand(target, method, params || {}, (result) => {
-      // Read whether or not the answer is still wanted, so that Chrome does
-      // not report it as unchecked.
+      // Read first, late answer or not, so that Chrome does not report an
+      // error it carries as unchecked.
       const err = chrome.runtime.lastError;
-      if (done) return;
-      done = true;
       clearTimeout(timer);
       if (err) reject(new Error(err.message));
       else resolve(result);
