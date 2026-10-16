@@ -3,11 +3,12 @@
 // answers, seed phrases) out of a capture, and the masker that applies them
 // to network data before it is stored.
 //
-// A classic script, so that one file serves every place that masks: the
-// service worker imports it as a side-effect module, a content script can be
-// given it, the CLI imports it, and the tests load it through node:vm. It
-// defines globalThis.netcaptureMask and nothing else, and uses no API beyond
-// the language except atob and btoa, for Basic credentials.
+// The service worker imports it as a side-effect module (capture.js does),
+// and the tests load it through node:vm. It is a classic script so that a
+// content script, or the CLI, can load this same file as it is when one needs
+// it; none does yet. It defines globalThis.netcaptureMask and nothing else,
+// and uses no API beyond the language except atob and btoa, for Basic
+// credentials.
 //
 // What it masks, and how, is docs/extension.md#credential-masking. In short:
 //

@@ -481,7 +481,7 @@ capture when it starts.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`, so that the worker, the CLI and tests (through `node:vm`) load the same file |
+| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, and the tests load it through `node:vm`. Being a classic script, it can also be given to a content script or loaded by the CLI as it is; neither does so yet |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time (no caller waits for its answer yet) |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
 | `store.js` | IndexedDB queue of entries awaiting upload, kept per capture |
