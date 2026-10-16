@@ -312,6 +312,9 @@ under a name that makes it an identifier: id, ids, uuid, guid, ref, order,
 invoice, tracking, phone, tel, msisdn, imei, iccid, gtin, ean, upc, isbn,
 sku, ts or timestamp. Inside longer text of at most 4 KB, such as a note,
 only a number written in groups (4-4-4-4, 4-4-4-4-3 or 4-6-5) is masked.
+When four groups and a fifth of three digits are no card number, the four
+are tried alone, so a card number followed by its security code is masked
+and the code is left.
 
 **How.** Only the masked values are replaced. Every other byte stays as it
 was sent, so large integers, `1.50`, `%20` and `+` survive, and a body with

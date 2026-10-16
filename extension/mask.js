@@ -187,13 +187,21 @@
     return true;
   }
 
-  /** Card numbers written in groups (4-4-4-4, 4-4-4-4-3, 4-6-5) inside text, as [start, end) pairs. */
+  /**
+   * Card numbers written in groups (4-4-4-4, 4-4-4-4-3, 4-6-5) inside text,
+   * as [start, end) pairs. The regular expression takes a fifth group of
+   * three digits when there is one; when that 19-digit number is not a
+   * card, the 16 digits before it are tried, since a card number followed
+   * by its security code ("4242 4242 4242 4242 123") reads the same way.
+   */
   const GROUPED = /(?<!\d)(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{3})?|\d{4}([ -])\d{6}\2\d{5})(?!\d)/g;
+  const FOUR_GROUPS = 19; // '4242 4242 4242 4242'.length
   function groupedCards(text) {
     const found = [];
     GROUPED.lastIndex = 0;
     for (let m; (m = GROUPED.exec(text)); ) {
       if (isCardNumber(m[0])) found.push([m.index, m.index + m[0].length]);
+      else if (m[1] && m[0].length > FOUR_GROUPS && isCardNumber(m[0].slice(0, FOUR_GROUPS))) found.push([m.index, m.index + FOUR_GROUPS]);
       else GROUPED.lastIndex = m.index + 1;
     }
     return found;

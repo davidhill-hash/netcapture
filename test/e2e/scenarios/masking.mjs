@@ -23,7 +23,8 @@
 //      order reference that passes the card rule but is an identifier); a
 //      GET with a one-time code and a machine-issued token in its query
 //      string; a request with Basic credentials; and a WebSocket frame with a
-//      password and a large integer, to a socket that echoes nothing.
+//      password, a large integer and a chat message holding a card number in
+//      groups followed by its security code, to a socket that echoes nothing.
 //
 // The fixture site keeps the body each request brought (row.body) and echoes
 // no credential, so a secret found in the HAR can only have come from a
@@ -76,6 +77,8 @@ function fixture(run, tag) {
     jsonCard: cardNumber('55'),
     noteCard: cardNumber('4'),
     gqlCard: cardNumber('4'),
+    // Mastercard numbers have 16 digits only, so the 19 the code makes with it are no card number.
+    wsCard: cardNumber('55'),
     orderRef: cardNumber('4'),
     cvc: '739',
     wsToken: `ws-${tag}-${run}`,
@@ -89,15 +92,15 @@ function fixture(run, tag) {
   s.gqlBody = JSON.stringify({ operationName: 'AddNote', query: `mutation AddNote { addNote(text: "card ${grouped(s.gqlCard)} on file") { id } }` });
   s.payBody = `cardNumber=${s.formCard}&cvc=${s.cvc}&holder=Ada+Lovelace&amount=1.50&orderRef=${s.orderRef}&next=%2Fhome+page%20x`;
   s.verifyQuery = `kind=verify-${tag}&otp=${s.otp}&token=${s.machineToken}&next=%2Fhome+page`;
-  s.wsFrame = `{"type":"auth","password":${JSON.stringify(s.wsPassword)},"n":12345678901234567890}`;
+  s.wsFrame = `{"type":"auth","password":${JSON.stringify(s.wsPassword)},"n":12345678901234567890,"text":"my card is ${grouped(s.wsCard)} ${s.cvc}"}`;
   s.basic = `Basic ${Buffer.from(`ada:${s.basicPassword}`).toString('base64')}`;
   return s;
 }
 
 /** The secrets a run's HAR must not hold when masking is on, in the forms a request could carry them in. */
 function secretsOf(s) {
-  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard, s.gqlCard];
-  return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), grouped(s.gqlCard), s.basic.slice('Basic '.length)];
+  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard, s.gqlCard, s.wsCard];
+  return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), grouped(s.gqlCard), grouped(s.wsCard), s.basic.slice('Basic '.length)];
 }
 
 /** Send what step 3 sends, from `page`; resolves once the site has every request and the socket's frame. */
@@ -313,10 +316,11 @@ await h.scenario('masking', async (t) => {
   const socket = find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(on.wsToken));
   const frame = socket?._webSocketMessages?.find((m) => m.type === 'send');
   t.check(
-    'a WebSocket frame the page sent is masked, its large integer as sent',
+    'a WebSocket frame the page sent is masked, its large integer and the security code after the card number as sent',
     site.sockets.find((l) => l.path.includes(on.wsToken))?.frames[0]?.data === on.wsFrame &&
-      frame?.data === on.wsFrame.replace(JSON.stringify(on.wsPassword), '"[masked:password]"') &&
-      maskedList(socket).includes('frame:0:$.password password'),
+      frame?.data === on.wsFrame.replace(JSON.stringify(on.wsPassword), '"[masked:password]"').replace(grouped(on.wsCard), '[masked:card]') &&
+      maskedList(socket).includes('frame:0:$.password password') &&
+      maskedList(socket).includes('frame:0:$.text card'),
     `frame ${frame?.data}, _masked ${JSON.stringify(socket?._masked)}`,
   );
 

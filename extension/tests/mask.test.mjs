@@ -168,6 +168,20 @@ check('in free text, only card numbers written in groups are masked, in text of 
   assert.equal(masked(JSON.stringify({ note: long })), JSON.stringify({ note: long }));
 });
 
+check('a card number written in groups and followed by three digits, its security code, is masked without them', () => {
+  assert.equal(masked('{"note":"card 4242 4242 4242 4242 737 thanks"}', 'application/json'), '{"note":"card [masked:card] 737 thanks"}');
+  assert.equal(masked('{"note":"card 4242-4242-4242-4242-737"}', 'application/json'), '{"note":"card [masked:card]-737"}');
+  assert.equal(masked('my card is 4242 4242 4242 4242 123 thanks', 'text/plain'), 'my card is [masked:card] 123 thanks');
+  assert.equal(masked('my card is 4242-4242-4242-4242-123', 'text/plain'), 'my card is [masked:card]-123');
+  const frame = M.maskFrame({ type: 'send', opcode: 1, data: '{"type":"message","text":"my card is 4242 4242 4242 4242 123"}' });
+  same(plain(frame), { text: '{"type":"message","text":"my card is [masked:card] 123"}', changed: true, masked: [{ path: '$.text', reason: 'card' }] });
+  // A 19-digit number in those groups is still masked whole, and three digits after 16 that are no card leave both.
+  const visa19 = luhnNumber('4', 19);
+  const grouped19 = `${visa19.slice(0, 4)} ${visa19.slice(4, 8)} ${visa19.slice(8, 12)} ${visa19.slice(12, 16)} ${visa19.slice(16)}`;
+  assert.equal(masked(JSON.stringify({ note: `card ${grouped19}.` })), JSON.stringify({ note: 'card [masked:card].' }));
+  assert.equal(masked('{"note":"4242 4242 4242 4241 737"}'), '{"note":"4242 4242 4242 4241 737"}');
+});
+
 // --- splicing ------------------------------------------------------------------
 
 check('splicing leaves every byte it does not mask as it was: int64, 1.50, exponents, escapes, spacing', () => {
