@@ -1,0 +1,617 @@
+// Page activity recorded from the debugger connection the extension already
+// holds: navigations, tabs, dialogs and prerender activations, as events, and
+// the session, gap and mark events around them. Built like capture.js, and
+// as pure: every Chrome dependency is an argument, so the translation runs
+// in Node (tests/page.test.mjs).
+//
+// An event is a JSON object (docs/protocol.md, the events feature; the kinds
+// are docs/events.md): `id`, `kind` and `t`, in milliseconds since the epoch
+// on the entries' clock; `tab`, `frame`, `top`, `url` and `page` when they
+// apply; members of its kind; and anything large in `detail`. Members that
+// are null or false are left out. A row, the event without its detail, is
+// kept within EVENT_ROW_MAX_BYTES.
+//
+// Nothing here reaches the page: the debugger sees navigations, dialogs and
+// targets without any script running in it, and its Page domain is already
+// enabled for the network capture.
+
+/** The most a row (an event without its detail) takes, in UTF-8 bytes of its JSON. */
+export const EVENT_ROW_MAX_BYTES = 2048;
+const URL_MAX_CHARS = 2048;
+const TITLE_MAX_CHARS = 300;
+const MESSAGE_MAX_CHARS = 500;
+const VALUE_MAX_CHARS = 1000;
+/** How long Chrome's reason for a navigation it was asked for stays its cause. */
+const CAUSE_MS = 5000;
+/** Navigation types Chrome announced and has not committed yet, kept per tab at most. */
+const STARTED_KEPT = 50;
+
+/**
+ * How long a navigation waits for its document's title, in milliseconds:
+ * a load until DOMContentLoaded, when the head has been read, or this long;
+ * a route change of a single-page app this long, for the app to set the
+ * title of its new view.
+ */
+export const TITLE_WAITS = Object.freeze({ load: 3000, sameDocument: 1000 });
+
+/**
+ * A worker's boot: 6 random base36 characters, new for each start of the
+ * service worker. Event ids are `<boot>.<counter>`, so a worker restarted
+ * mid-capture never reuses one.
+ */
+export function newBoot() {
+  return [...crypto.getRandomValues(new Uint8Array(6))].map((byte) => (byte % 36).toString(36)).join('');
+}
+
+const utf8 = new TextEncoder();
+const bytesOf = (value) => utf8.encode(JSON.stringify(value)).length;
+
+/** `text` cut to at most `max` characters, never inside a surrogate pair. */
+function clip(text, max) {
+  if (typeof text !== 'string' || text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+const withoutHash = (url) => {
+  const text = String(url ?? '');
+  const hash = text.indexOf('#');
+  return hash === -1 ? text : text.slice(0, hash);
+};
+
+/** `event` without its null, undefined and false members. */
+function compact(event) {
+  for (const key of Object.keys(event)) if (event[key] == null || event[key] === false) delete event[key];
+  return event;
+}
+
+/**
+ * Keep a row within EVENT_ROW_MAX_BYTES by clipping its long strings, the
+ * least useful first, each no shorter than its floor.
+ */
+function fitRow(event) {
+  const floors = [['title', 64], ['url', 256], ['message', 64], ['value', 64], ['text', 64]];
+  const size = () => {
+    const { detail, ...row } = event;
+    return bytesOf(row);
+  };
+  for (const [key, floor] of floors) {
+    let excess = size() - EVENT_ROW_MAX_BYTES;
+    if (excess <= 0) return;
+    while (excess > 0 && typeof event[key] === 'string' && event[key].length > floor) {
+      // Every character is at least one byte of JSON, so cutting as many
+      // characters as the row is over makes it fit, when the field allows.
+      event[key] = clip(event[key], Math.max(floor, event[key].length - excess));
+      excess = size() - EVENT_ROW_MAX_BYTES;
+    }
+  }
+}
+
+export class PageRecorder {
+  /**
+   * @param {object} opts
+   * @param {string} opts.boot                 the worker's boot, see newBoot()
+   * @param {(url: string) => string} [opts.maskUrl]  masks a URL as the capture masks one
+   * @param {object|null} [opts.mask]           the credential masker (mask.js), or null with Mask credentials off
+   * @param {(tabId: number) => string|null} [opts.pageRef]   the HAR page current in a tab
+   * @param {(source: object, loaderId: string) => {requestId: string, wallTime: number}|null} [opts.documentRequest]
+   *        the document request of a navigation, as the capture holds it
+   * @param {(url: string) => boolean} [opts.onServer]  a URL on the netcapture server, never recorded
+   * @param {(url: string) => boolean} [opts.excluded]  a document the exclude filter leaves out
+   * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
+   * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
+   *        a DevTools command, with a time limit
+   * @param {(event: object) => void} opts.onEvent
+   * @param {() => number} [opts.now]
+   * @param {{load: number, sameDocument: number}} [opts.waits]  see TITLE_WAITS
+   */
+  constructor({
+    boot,
+    maskUrl = (url) => url,
+    mask = null,
+    pageRef = () => null,
+    documentRequest = () => null,
+    onServer = () => false,
+    excluded = () => false,
+    tabInfo = async () => null,
+    send = async () => null,
+    onEvent,
+    now = () => Date.now(),
+    waits = TITLE_WAITS,
+  }) {
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, tabInfo, send, onEvent, now, waits });
+    this.counter = 0;
+    this.stats = { events: 0 };
+    /** Set by drain(): nothing is recorded after Stop. */
+    this.closed = false;
+    /**
+     * Per tab: { mainFrame, url, pending, document, frameTree }. `url` is the
+     * URL the tab's top-level document was last known to show, as Chrome
+     * reported it; `pending` the navigations waiting for their title;
+     * `document` counts the documents it has shown, so that work begun for
+     * one can tell the next has replaced it.
+     */
+    this.tabs = new Map();
+    /** Tabs that are recorded, or that a recorded tab opened. See track(). */
+    this.known = new Set();
+    /** Chrome's reason for a navigation a frame asked for: `${tabId}:${frameId}` -> { reason, at }. */
+    this.requested = new Map();
+    /** navigationType of a navigation Chrome started: `${tabId}:${loaderId}` -> type. */
+    this.started = new Map();
+    /** Pages Chrome is prerendering in a tab: `${tabId}:${sessionId}` -> { targetId, url, req }. */
+    this.prerenders = new Map();
+    /** Dialogs open: `${tabId}:${sessionId}` -> what Chrome said when it opened. */
+    this.dialogs = new Map();
+    /** Title reads and emissions under way. See settled(). */
+    this.work = new Set();
+  }
+
+  // --- the envelope -----------------------------------------------------------
+
+  /** Record an event: give it an id, leave out what is empty, fit its row. */
+  emit(fields) {
+    if (this.closed) return null;
+    const event = compact({ id: `${this.boot}.${++this.counter}`, ...fields });
+    fitRow(event);
+    this.stats.events += 1;
+    this.onEvent(event);
+    return event;
+  }
+
+  /** A URL as an event carries it: masked, and clipped. */
+  url(raw) {
+    return typeof raw === 'string' && raw ? clip(this.maskUrl(raw), URL_MAX_CHARS) : undefined;
+  }
+
+  /**
+   * Whether a top-level document at `url` is page activity this capture
+   * records: not an empty tab, not the netcapture server, not left out by the
+   * exclude filter, which applies to documents as well as requests.
+   */
+  recordable(url) {
+    return typeof url === 'string' && url !== '' && url !== 'about:blank' && !this.onServer(url) && !this.excluded(url);
+  }
+
+  /** The URL a tab event carries for a tab at `raw`: none for one whose page is not recorded. */
+  tabUrl(raw) {
+    return this.recordable(raw) ? this.url(raw) : undefined;
+  }
+
+  tab(tabId) {
+    let tab = this.tabs.get(tabId);
+    if (!tab) {
+      tab = { mainFrame: null, url: null, pending: [], document: 0, frameTree: null };
+      this.tabs.set(tabId, tab);
+    }
+    return tab;
+  }
+
+  page(tabId) {
+    return this.pageRef(tabId) ?? undefined;
+  }
+
+  watch(promise) {
+    const run = promise.catch((err) => console.warn('[har] page event', String(err)));
+    this.work.add(run);
+    run.finally(() => this.work.delete(run));
+    return run;
+  }
+
+  /** Resolves once every title read and event under way is done. */
+  async settled() {
+    while (this.work.size) await Promise.allSettled([...this.work]);
+  }
+
+  // --- titles -------------------------------------------------------------------
+
+  /**
+   * The title of a tab's document, masked like a URL, when the tab still
+   * shows `url`, apart from its fragment. Read through chrome.tabs, so
+   * nothing runs in the page. Chrome titles a page without a title with its
+   * URL; that is no title.
+   */
+  async titleOf(tabId, url = null) {
+    const info = await this.tabInfo(tabId).catch(() => null);
+    if (!info) return undefined;
+    if (url !== null && withoutHash(info.url) !== withoutHash(url)) return undefined;
+    return this.cleanTitle(info);
+  }
+
+  cleanTitle(info) {
+    const title = typeof info?.title === 'string' ? info.title : '';
+    const url = String(info?.url ?? '');
+    const bare = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+    if (!title || title === url || title === bare || title === withoutHash(bare)) return undefined;
+    return clip(this.maskUrl(title), TITLE_MAX_CHARS);
+  }
+
+  /** Hold a navigation until its title can be read, at most `ms`. */
+  hold(tabId, item, ms) {
+    const tab = this.tab(tabId);
+    item.timer = setTimeout(() => this.release(tabId, item), ms);
+    tab.pending.push(item);
+  }
+
+  /** Record a held navigation now: with its title, unless its document is gone. */
+  release(tabId, item, { title = true } = {}) {
+    clearTimeout(item.timer);
+    const tab = this.tab(tabId);
+    const i = tab.pending.indexOf(item);
+    if (i !== -1) tab.pending.splice(i, 1);
+    return this.watch(
+      (async () => {
+        const read = title ? await this.titleOf(tabId, item.url) : undefined;
+        this.emit({ ...item.fields, title: read });
+      })(),
+    );
+  }
+
+  /** A new document replaced a tab's last: what waited for that one's title is recorded without it. */
+  supersede(tabId) {
+    const tab = this.tab(tabId);
+    tab.document += 1;
+    for (const item of [...tab.pending]) this.release(tabId, item, { title: false });
+  }
+
+  // --- the debugger's events ----------------------------------------------------
+
+  async handleEvent(source, method, params = {}) {
+    if (this.closed || source?.tabId == null) return undefined;
+    switch (method) {
+      case 'Page.frameStartedNavigating':
+        return this.onStartedNavigating(source, params);
+      case 'Page.frameRequestedNavigation':
+        return this.onRequestedNavigation(source, params);
+      case 'Page.frameNavigated':
+        return this.onFrameNavigated(source, params);
+      case 'Page.navigatedWithinDocument':
+        return this.onWithinDocument(source, params);
+      case 'Page.domContentEventFired':
+        return this.onContentLoaded(source);
+      case 'Page.javascriptDialogOpening':
+        return this.onDialogOpening(source, params);
+      case 'Page.javascriptDialogClosed':
+        return this.onDialogClosed(source, params);
+      case 'Target.attachedToTarget':
+        return this.onAttachedToTarget(source, params);
+      case 'Target.targetInfoChanged':
+        return this.onTargetInfoChanged(source, params);
+      case 'Target.detachedFromTarget':
+        return this.onDetachedFromTarget(source, params);
+      case 'Network.requestWillBeSent':
+        return this.onPrerenderRequest(source, params);
+      default:
+        return undefined;
+    }
+  }
+
+  // Navigations of the top-level frame are reported on the tab's own session.
+  // A frame reports on that session when it runs in the page's process, and on
+  // a session of its own when it runs in another (an out-of-process iframe);
+  // so does a page Chrome is prerendering, which is no navigation until it is
+  // shown (see onTargetInfoChanged).
+
+  /** Chrome says what kind of navigation it starts (feature-detected: Chrome 131 and later). */
+  onStartedNavigating(source, params) {
+    if (source.sessionId || !params.loaderId || !params.navigationType) return;
+    this.started.set(`${source.tabId}:${params.loaderId}`, params.navigationType);
+    if (this.started.size > STARTED_KEPT) this.started.delete(this.started.keys().next().value);
+  }
+
+  /** Why the page asked for a navigation: a link, a form, a script, a refresh. */
+  onRequestedNavigation(source, params) {
+    if (source.sessionId || !params.frameId || !params.reason) return;
+    this.requested.set(`${source.tabId}:${params.frameId}`, { reason: params.reason, at: this.now() });
+  }
+
+  onFrameNavigated(source, params) {
+    if (source.sessionId) return;
+    const frame = params.frame || {};
+    if (frame.parentId) return;
+    const tabId = source.tabId;
+    const tab = this.tab(tabId);
+    if (frame.id) tab.mainFrame = frame.id;
+    this.supersede(tabId);
+    const now = this.now();
+    const asked = this.requested.get(`${tabId}:${frame.id}`);
+    this.requested.delete(`${tabId}:${frame.id}`);
+    const type = this.started.get(`${tabId}:${frame.loaderId}`);
+    this.started.delete(`${tabId}:${frame.loaderId}`);
+    const raw = `${frame.url ?? ''}${frame.urlFragment ?? ''}`;
+    tab.url = raw;
+    if (!this.recordable(raw)) return;
+    const backForward = params.type === 'BackForwardCacheRestore';
+    // The document request this navigation loaded: its request id is the
+    // navigation's loader id. A page restored from the back/forward cache
+    // loaded nothing.
+    const document = backForward ? null : this.documentRequest(source, frame.loaderId);
+    const fields = {
+      kind: 'navigate',
+      // At the start of its document request, as its HAR page is; otherwise
+      // when Chrome committed it.
+      t: document?.wallTime ? document.wallTime * 1000 : now,
+      tab: tabId,
+      frame: frame.id,
+      top: true,
+      url: this.url(raw),
+      page: this.page(tabId),
+      how: backForward ? 'back-forward' : 'load',
+      type,
+      cause: asked && now - asked.at <= CAUSE_MS ? asked.reason : undefined,
+      req: document?.requestId,
+    };
+    // A restored page has its title already; a loading one once its head is read.
+    if (backForward) return this.release(tabId, { fields, url: raw });
+    this.hold(tabId, { fields, url: raw, load: true }, this.waits.load);
+  }
+
+  onContentLoaded(source) {
+    if (source.sessionId) return;
+    const load = this.tabs.get(source.tabId)?.pending.find((item) => item.load);
+    if (load) this.release(source.tabId, load);
+  }
+
+  /**
+   * The tab's top-level frame, asked for with Page.getFrameTree once when it
+   * is not known, as for a tab that was open before Start or that a restarted
+   * worker took over.
+   */
+  async mainFrameOf(tabId) {
+    const tab = this.tab(tabId);
+    if (tab.mainFrame) return tab.mainFrame;
+    tab.frameTree ??= this.send({ tabId }, 'Page.getFrameTree')
+      .then((result) => result?.frameTree?.frame?.id ?? null)
+      .catch(() => null)
+      .finally(() => {
+        tab.frameTree = null;
+      });
+    const id = await tab.frameTree;
+    if (id && !tab.mainFrame) tab.mainFrame = id;
+    return tab.mainFrame;
+  }
+
+  /** A route change of a single-page app: pushState, replaceState, a fragment. */
+  async onWithinDocument(source, params) {
+    if (source.sessionId || !params.frameId) return;
+    const tabId = source.tabId;
+    const now = this.now();
+    const tab = this.tab(tabId);
+    const document = tab.document;
+    if ((await this.mainFrameOf(tabId)) !== params.frameId) return;
+    const raw = params.url ?? '';
+    // The document is the same, so a navigation still waiting for its title
+    // reads it at this URL now.
+    if (tab.document === document) for (const item of tab.pending) item.url = raw;
+    tab.url = raw;
+    if (!this.recordable(raw)) return;
+    const fields = {
+      kind: 'navigate',
+      t: now,
+      tab: tabId,
+      frame: params.frameId,
+      top: true,
+      url: this.url(raw),
+      page: this.page(tabId),
+      how: 'same-document',
+      type: params.navigationType,
+    };
+    // Replaced by another document while the frame was asked for: no title is its own.
+    if (tab.document !== document) return this.release(tabId, { fields, url: raw }, { title: false });
+    this.hold(tabId, { fields, url: raw }, this.waits.sameDocument);
+  }
+
+  // --- prerendering ---------------------------------------------------------------
+  //
+  // A page Chrome prerenders for speculation rules is a target of its own,
+  // attached with the subtype prerender. It is no navigation until it is
+  // shown: then Chrome drops the subtype, and the page becomes the tab's.
+  // Chrome does not prerender in a tab being recorded (docs/extension.md,
+  // Limitations), so this follows the protocol as documented, unverified.
+
+  onAttachedToTarget(source, params) {
+    const info = params.targetInfo;
+    if (!params.sessionId || info?.type !== 'page' || info.subtype !== 'prerender') return;
+    this.prerenders.set(`${source.tabId}:${params.sessionId}`, { targetId: info.targetId, url: info.url, req: null });
+  }
+
+  /** The prerendering page's document request, which its navigate names when it is shown. */
+  onPrerenderRequest(source, params) {
+    if (!source.sessionId) return;
+    const prerender = this.prerenders.get(`${source.tabId}:${source.sessionId}`);
+    if (prerender && params.type === 'Document' && params.frameId === prerender.targetId) prerender.req = params.requestId;
+  }
+
+  onTargetInfoChanged(source, params) {
+    const info = params.targetInfo;
+    if (!info?.targetId) return;
+    for (const [key, prerender] of this.prerenders) {
+      if (prerender.targetId !== info.targetId || !key.startsWith(`${source.tabId}:`)) continue;
+      if (info.url) prerender.url = info.url;
+      if (info.subtype === 'prerender') continue;
+      this.prerenders.delete(key);
+      this.activated(source.tabId, prerender);
+    }
+  }
+
+  onDetachedFromTarget(source, params) {
+    if (params.sessionId) this.prerenders.delete(`${source.tabId}:${params.sessionId}`);
+  }
+
+  activated(tabId, prerender) {
+    const now = this.now();
+    const tab = this.tab(tabId);
+    this.supersede(tabId);
+    tab.mainFrame = prerender.targetId;
+    tab.url = prerender.url;
+    if (!this.recordable(prerender.url)) return;
+    const fields = {
+      kind: 'navigate',
+      t: now,
+      tab: tabId,
+      frame: prerender.targetId,
+      top: true,
+      url: this.url(prerender.url),
+      page: this.page(tabId),
+      how: 'prerender',
+      req: prerender.req ?? undefined,
+    };
+    this.release(tabId, { fields, url: prerender.url });
+  }
+
+  // --- dialogs ----------------------------------------------------------------------
+  //
+  // alert(), confirm(), prompt() and the prompt to leave a page. The
+  // extension never answers one (Page.handleJavaScriptDialog): the person, or
+  // Chrome, does, and the dialog is recorded when it closes, or at Stop
+  // while it is still open.
+
+  onDialogOpening(source, params) {
+    this.dialogs.set(`${source.tabId}:${source.sessionId ?? ''}`, {
+      tabId: source.tabId,
+      type: params.type,
+      message: params.message,
+      url: params.url,
+      frameId: params.frameId,
+    });
+  }
+
+  onDialogClosed(source, params) {
+    const key = `${source.tabId}:${source.sessionId ?? ''}`;
+    const open = this.dialogs.get(key);
+    this.dialogs.delete(key);
+    if (open) this.emitDialog(open, params);
+  }
+
+  emitDialog(open, closed) {
+    if (open.url && (this.onServer(open.url) || this.excluded(open.url))) return;
+    const message = clip(open.message, MESSAGE_MAX_CHARS);
+    const answered = open.type === 'prompt' && closed?.result === true ? this.answer(message, closed.userInput) : {};
+    const main = this.tabs.get(open.tabId)?.mainFrame;
+    this.emit({
+      kind: 'dialog',
+      t: this.now(),
+      tab: open.tabId,
+      frame: open.frameId,
+      top: Boolean(open.frameId && main && open.frameId === main),
+      url: this.url(open.url),
+      page: this.page(open.tabId),
+      dialog: open.type,
+      message: message || undefined,
+      result: closed?.result === true,
+      ...answered,
+      open: !closed,
+    });
+  }
+
+  /**
+   * A prompt's answer: masked when the prompt asks for a credential, as a
+   * field of that name is masked, or when it is a card number; otherwise
+   * kept, up to VALUE_MAX_CHARS.
+   */
+  answer(message, input) {
+    if (typeof input !== 'string') return {};
+    if (this.mask) {
+      const reason = this.mask.keyReason(message ?? '') ?? (this.mask.isCardNumber(input.trim()) ? 'card' : null);
+      if (reason) return { value: { masked: reason } };
+    }
+    return input.length > VALUE_MAX_CHARS ? { value: clip(input, VALUE_MAX_CHARS), truncated: true } : { value: input };
+  }
+
+  // --- tabs -----------------------------------------------------------------------------
+  //
+  // Opened, activated and closed, for the tabs a capture records and the tabs
+  // they open, which it may not record (with Tabs set to the active tab). Which
+  // tabs are recorded is background.js's to say.
+
+  /** A tab the capture records. */
+  track(tabId) {
+    this.known.add(tabId);
+  }
+
+  async tabOpened(tab, { recorded = false } = {}) {
+    if (tab?.id == null || (!recorded && !this.known.has(tab.openerTabId))) return;
+    const t = this.now();
+    this.known.add(tab.id);
+    const raw = tab.pendingUrl || tab.url || '';
+    if (raw) this.tab(tab.id).url = raw;
+    this.emit({ kind: 'tab', t, tab: tab.id, url: this.tabUrl(raw), what: 'opened', opener: tab.openerTabId, recorded });
+  }
+
+  async tabActivated(tabId) {
+    if (!this.known.has(tabId)) return;
+    const t = this.now();
+    const info = await this.tabInfo(tabId).catch(() => null);
+    const tab = this.tab(tabId);
+    if (info?.url) tab.url = info.url;
+    this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'activated' });
+  }
+
+  async tabClosed(tabId) {
+    if (!this.known.has(tabId)) return;
+    const t = this.now();
+    const tab = this.tab(tabId);
+    this.supersede(tabId);
+    this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'closed' });
+    this.known.delete(tabId);
+    this.tabs.delete(tabId);
+    for (const key of this.dialogs.keys()) if (key.startsWith(`${tabId}:`)) this.dialogs.delete(key);
+  }
+
+  /** A tab open when recording started: its page, as navigate how existing. */
+  async existing(tabId) {
+    const t = this.now();
+    const info = await this.tabInfo(tabId).catch(() => null);
+    if (!info?.url) return;
+    this.tab(tabId).url = info.url;
+    if (!this.recordable(info.url)) return;
+    this.emit({
+      kind: 'navigate',
+      t,
+      tab: tabId,
+      top: true,
+      url: this.url(info.url),
+      page: this.page(tabId),
+      how: 'existing',
+      title: this.cleanTitle(info),
+    });
+  }
+
+  // --- the recording ----------------------------------------------------------------------
+
+  /** Recording started, or resumed: the boot, the versions, and the policy it records with. */
+  session({ t = this.now(), resumed = false, extension = null, chrome = null, policy = null } = {}) {
+    return this.emit({ kind: 'session', t, boot: this.boot, resumed, extension, chrome, detail: policy ? { policy } : undefined });
+  }
+
+  /** Something was not recorded: why, since when, and what. */
+  gap({ t = this.now(), reason, since = null, kinds = null, dropped = null } = {}) {
+    return this.emit({ kind: 'gap', t, reason, since, kinds, dropped });
+  }
+
+  /** The popup's Mark, in the tab it was clicked over. */
+  async mark({ tabId = null, text = '' } = {}) {
+    const t = this.now();
+    const info = tabId != null ? await this.tabInfo(tabId).catch(() => null) : null;
+    return this.emit({
+      kind: 'mark',
+      t,
+      tab: tabId ?? undefined,
+      url: this.tabUrl(info?.url),
+      page: tabId != null ? this.page(tabId) : undefined,
+      text: clip(String(text ?? '').trim(), MESSAGE_MAX_CHARS) || undefined,
+    });
+  }
+
+  /**
+   * Recording stops: the navigations still waiting for their titles are
+   * recorded with them, and the dialogs still open as open. Nothing is
+   * recorded after.
+   */
+  async drain() {
+    for (const [tabId, tab] of this.tabs) for (const item of [...tab.pending]) this.release(tabId, item);
+    for (const open of this.dialogs.values()) this.emitDialog(open, null);
+    this.dialogs.clear();
+    await this.settled();
+    this.closed = true;
+  }
+}

@@ -597,6 +597,19 @@ export class Capture {
     return page ? page.id : null;
   }
 
+  /**
+   * The document request a navigation loaded, for the navigate event that
+   * names it (see page.js): the request `source` made whose id is the
+   * navigation's loader id, as { requestId, wallTime } of its last hop, the
+   * one the page was loaded from. Null when the capture holds none, as when
+   * the URL filters left it out, or it was emitted and forgotten.
+   */
+  documentRequest(source, loaderId) {
+    if (!loaderId) return null;
+    const hop = this.requests.get(this.key(source, loaderId))?.hops.findLast((h) => !h.skipped);
+    return hop ? { requestId: hop.requestId, wallTime: hop.wallTime } : null;
+  }
+
   async handleEvent(source, method, params) {
     // A session's first event says what it is, should the capture not know.
     if (source.sessionId) this.sessionTarget(source);

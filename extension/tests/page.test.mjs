@@ -1,0 +1,537 @@
+// Replays DevTools protocol sequences, and the tab, mark and session calls
+// background.js makes, through page.js, and checks the events that come out.
+// page.js takes every Chrome dependency as an argument, so it runs in Node
+// with no browser.
+//
+//   node extension/tests/page.test.mjs
+
+import assert from 'node:assert/strict';
+
+import { Capture } from '../capture.js';
+import { DEFAULTS } from '../config.js';
+import { EVENT_ROW_MAX_BYTES, PageRecorder, newBoot } from '../page.js';
+// A classic script that defines globalThis.netcaptureMask.
+import '../mask.js';
+
+const MASK = globalThis.netcaptureMask;
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    // Bodies run synchronously: await the events, then check. A promise here
+    // would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the events before check()');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const TAB = { tabId: 7 };
+const SERVER = 'https://captures.example.com';
+
+/**
+ * A recorder with stand-ins for Chrome: `tabs` is what chrome.tabs.get
+ * answers, `documents` the document requests the capture holds by loader id,
+ * `pages` the HAR page current in each tab, `frameTree` what Page.getFrameTree
+ * answers, and `clock` the time now() reads.
+ */
+function makeRecorder(overrides = {}) {
+  const events = [];
+  const sent = [];
+  const env = {
+    tabs: new Map([[7, { url: 'https://blog.example.com/admin/posts', title: 'Posts – Blog admin' }]]),
+    documents: new Map(),
+    pages: new Map([[7, 'page_a1b2c3d4_1']]),
+    frameTree: { frameTree: { frame: { id: 'MAIN' } } },
+    clock: 1_789_208_120_000,
+  };
+  const recorder = new PageRecorder({
+    boot: 'k3f9qa',
+    maskUrl: MASK.maskUrl,
+    mask: MASK,
+    pageRef: (tabId) => env.pages.get(tabId) ?? null,
+    documentRequest: (source, loaderId) => env.documents.get(`${source.tabId}:${loaderId}`) ?? null,
+    onServer: (url) => typeof url === 'string' && url.startsWith(SERVER),
+    excluded: (url) => typeof url === 'string' && url.includes('/analytics/'),
+    tabInfo: async (tabId) => env.tabs.get(tabId) ?? null,
+    send: async (target, method, params) => {
+      sent.push({ target, method, params });
+      if (method === 'Page.getFrameTree') return env.frameTree;
+      return {};
+    },
+    onEvent: (event) => events.push(event),
+    now: () => env.clock,
+    waits: { load: 40, sameDocument: 20 },
+    ...overrides,
+  });
+  return { recorder, events, sent, env };
+}
+
+/** The frames Chrome reports for a top-level navigation of tab 7. */
+const navigated = (recorder, { url, loaderId = 'L1', id = 'MAIN', type = 'Navigation', urlFragment } = {}) =>
+  recorder.handleEvent(TAB, 'Page.frameNavigated', { frame: { id, loaderId, url, urlFragment }, type });
+const contentLoaded = (recorder) => recorder.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 5 });
+const rowOf = ({ detail, ...row }) => row;
+const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+
+// --- navigate: a document load ---------------------------------------------------
+{
+  const { recorder, events, env } = makeRecorder();
+  env.documents.set('7:L1', { requestId: 'L1', wallTime: 1_789_208_121.5 });
+  env.tabs.set(7, { url: 'https://blog.example.com/admin/posts/42?tab=edit', title: 'Spring update – Blog admin' });
+  await recorder.handleEvent(TAB, 'Page.frameStartedNavigating', { frameId: 'MAIN', url: 'https://blog.example.com/admin/posts/42?tab=edit', loaderId: 'L1', navigationType: 'differentDocument' });
+  env.clock += 30;
+  await recorder.handleEvent(TAB, 'Page.frameRequestedNavigation', { frameId: 'MAIN', reason: 'formSubmissionPost', url: 'https://blog.example.com/admin/posts/42', disposition: 'currentTab' });
+  env.clock += 400;
+  env.pages.set(7, 'page_a1b2c3d4_2');
+  await navigated(recorder, { url: 'https://blog.example.com/admin/posts/42?tab=edit' });
+  const beforeContent = events.length;
+  await contentLoaded(recorder);
+  await recorder.settled();
+  const [navigate] = events;
+
+  check('a top-level navigation is held until its document has loaded, for its title', () => assert.equal(beforeContent, 0));
+  check('then it is a navigate event, with how, type, cause, req and title', () => {
+    assert.deepEqual(navigate, {
+      id: 'k3f9qa.1',
+      kind: 'navigate',
+      t: 1_789_208_121_500,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: 'https://blog.example.com/admin/posts/42?tab=edit',
+      page: 'page_a1b2c3d4_2',
+      how: 'load',
+      type: 'differentDocument',
+      cause: 'formSubmissionPost',
+      req: 'L1',
+      title: 'Spring update – Blog admin',
+    });
+  });
+  check('a navigate with a document request is placed at the start of that request', () =>
+    assert.equal(navigate.t, env.documents.get('7:L1').wallTime * 1000));
+}
+
+{
+  // No document request (filtered out, or never seen), no reason, no type,
+  // no DOMContentLoaded: the wait runs out and the title is read then.
+  const { recorder, events, env } = makeRecorder();
+  await recorder.handleEvent(TAB, 'Page.frameRequestedNavigation', { frameId: 'MAIN', reason: 'anchorClick', url: 'https://blog.example.com/admin' });
+  env.clock += 5_001;
+  env.tabs.set(7, { url: 'https://blog.example.com/admin', title: 'Admin' });
+  await navigated(recorder, { url: 'https://blog.example.com/admin' });
+  await sleep(80);
+  await recorder.settled();
+  check('a cause older than five seconds is not taken, and a navigate without a request is placed when it committed', () => {
+    assert.equal(events.length, 1);
+    assert.equal(events[0].cause, undefined);
+    assert.equal(events[0].req, undefined);
+    assert.equal(events[0].type, undefined);
+    assert.equal(events[0].t, env.clock);
+  });
+  check('without DOMContentLoaded the title is read once the wait runs out', () => assert.equal(events[0].title, 'Admin'));
+}
+
+{
+  // The tab is on another document by the time the title is read.
+  const { recorder, events, env } = makeRecorder();
+  await navigated(recorder, { url: 'https://blog.example.com/one', loaderId: 'L1' });
+  env.tabs.set(7, { url: 'https://blog.example.com/two', title: 'Two' });
+  await navigated(recorder, { url: 'https://blog.example.com/two', loaderId: 'L2' });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  check('a navigation followed by another before its title is read has none, rather than the next one\'s', () => {
+    assert.deepEqual(events.map((e) => [e.url, e.title]), [['https://blog.example.com/one', undefined], ['https://blog.example.com/two', 'Two']]);
+  });
+}
+
+{
+  // Chrome titles a page without a <title> with its URL.
+  const { recorder, events, env } = makeRecorder();
+  env.tabs.set(7, { url: 'https://blog.example.com/plain', title: 'blog.example.com/plain' });
+  await navigated(recorder, { url: 'https://blog.example.com/plain' });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  check('a page with no title has none, rather than its URL again', () => assert.equal(events[0].title, undefined));
+}
+
+{
+  // Credentials in the URL, and a title that holds one.
+  const { recorder, events, env } = makeRecorder();
+  const url = 'https://blog.example.com/session?user=jane&password=hunter22';
+  env.tabs.set(7, { url, title: 'Session ?user=jane&password=hunter22' });
+  await navigated(recorder, { url, urlFragment: '#top' });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  check('the URL is masked as entries mask URLs, its fragment kept', () =>
+    assert.equal(events[0].url, 'https://blog.example.com/session?user=jane&password=%5Bmasked%3Apassword%5D#top'));
+  check('and so is a title, like a URL', () => {
+    assert.equal(events[0].title, 'Session ?user=jane&password=%5Bmasked%3Apassword%5D');
+    assert.ok(!JSON.stringify(events).includes('hunter22'), JSON.stringify(events[0]));
+  });
+}
+
+{
+  const { recorder, events, env } = makeRecorder();
+  await navigated(recorder, { url: `${SERVER}/captures` });
+  await navigated(recorder, { url: 'https://blog.example.com/analytics/beacon.html' });
+  await navigated(recorder, { url: 'about:blank' });
+  await recorder.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'SUB', parentId: 'MAIN', loaderId: 'L9', url: 'https://pay.example.test/card' }, type: 'Navigation' });
+  await recorder.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Page.frameNavigated', { frame: { id: 'OOPIF', loaderId: 'L8', url: 'https://pay.example.test/card' }, type: 'Navigation' });
+  await contentLoaded(recorder);
+  await sleep(80);
+  await recorder.settled();
+  check('no navigate for the netcapture server, an excluded document, about:blank or a subframe', () =>
+    assert.deepEqual(events, [], JSON.stringify(events)));
+  env.tabs.clear();
+}
+
+// --- navigate: the back/forward cache, the same document, tabs open at Start --------
+{
+  const { recorder, events, env } = makeRecorder();
+  env.tabs.set(7, { url: 'https://blog.example.com/admin/posts', title: 'Posts – Blog admin' });
+  await recorder.handleEvent(TAB, 'Page.frameStartedNavigating', { frameId: 'MAIN', url: 'https://blog.example.com/admin/posts', loaderId: 'L5', navigationType: 'historyDifferentDocument' });
+  await navigated(recorder, { url: 'https://blog.example.com/admin/posts', loaderId: 'L5', type: 'BackForwardCacheRestore' });
+  await recorder.settled();
+  check('a page restored from the back/forward cache is navigate how back-forward, with its title at once', () => {
+    assert.equal(events.length, 1);
+    assert.equal(events[0].how, 'back-forward');
+    assert.equal(events[0].type, 'historyDifferentDocument');
+    assert.equal(events[0].title, 'Posts – Blog admin');
+  });
+}
+
+{
+  const { recorder, events, sent, env } = makeRecorder();
+  // The main frame is not known yet, as for a tab open before Start.
+  env.tabs.set(7, { url: 'https://app.example.test/orders/42', title: 'Order 42' });
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://app.example.test/orders/42', navigationType: 'historyApi' });
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'CHILD', url: 'https://app.example.test/widget#x', navigationType: 'fragment' });
+  await sleep(40);
+  await recorder.settled();
+  check('a route change in the top frame is navigate how same-document, with its type and title', () => {
+    assert.equal(events.length, 1, JSON.stringify(events));
+    const [route] = events;
+    assert.deepEqual(
+      [route.how, route.type, route.url, route.title, route.frame, route.top, route.req],
+      ['same-document', 'historyApi', 'https://app.example.test/orders/42', 'Order 42', 'MAIN', true, undefined],
+    );
+  });
+  check('the top frame is asked for once, when not known, with a time limit', () => {
+    const asked = sent.filter((c) => c.method === 'Page.getFrameTree');
+    assert.equal(asked.length, 1);
+    assert.deepEqual(asked[0].target, { tabId: 7 });
+  });
+}
+
+{
+  const { recorder, events, env } = makeRecorder();
+  env.tabs.set(7, { url: 'https://blog.example.com/admin/posts?q=draft', title: 'Posts – Blog admin' });
+  env.tabs.set(9, { url: 'about:blank', title: '' });
+  env.tabs.set(11, { url: `${SERVER}/captures`, title: 'netcapture' });
+  env.pages.delete(7);
+  for (const tabId of [7, 9, 11, 404]) await recorder.existing(tabId);
+  check('a tab open at Start is navigate how existing, with its URL and title', () => {
+    assert.equal(events.length, 1, JSON.stringify(events));
+    assert.deepEqual(rowOf(events[0]), {
+      id: 'k3f9qa.1',
+      kind: 'navigate',
+      t: env.clock,
+      tab: 7,
+      top: true,
+      url: 'https://blog.example.com/admin/posts?q=draft',
+      how: 'existing',
+      title: 'Posts – Blog admin',
+    });
+  });
+}
+
+// --- prerendering -------------------------------------------------------------------
+{
+  const { recorder, events, env } = makeRecorder();
+  const PRE = { tabId: 7, sessionId: 'PRE' };
+  await recorder.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'PRE',
+    targetInfo: { targetId: 'T-PRE', type: 'page', subtype: 'prerender', url: 'https://blog.example.com/posts/next' },
+  });
+  await recorder.handleEvent(PRE, 'Network.requestWillBeSent', { requestId: 'D-PRE', loaderId: 'D-PRE', frameId: 'T-PRE', type: 'Document', request: { url: 'https://blog.example.com/posts/next' } });
+  await recorder.handleEvent(PRE, 'Network.requestWillBeSent', { requestId: 'X-1', loaderId: 'D-PRE', frameId: 'T-PRE', type: 'Script', request: { url: 'https://blog.example.com/app.js' } });
+  await recorder.handleEvent(PRE, 'Page.frameNavigated', { frame: { id: 'T-PRE', loaderId: 'D-PRE', url: 'https://blog.example.com/posts/next' }, type: 'Navigation' });
+  await recorder.handleEvent(PRE, 'Page.domContentEventFired', { timestamp: 9 });
+  await sleep(60);
+  const whilePrerendering = events.length;
+  env.clock += 2_000;
+  env.tabs.set(7, { url: 'https://blog.example.com/posts/next', title: 'Next post – Blog' });
+  await recorder.handleEvent(TAB, 'Target.targetInfoChanged', {
+    targetInfo: { targetId: 'T-PRE', type: 'page', url: 'https://blog.example.com/posts/next' },
+  });
+  await recorder.settled();
+
+  check('a page being prerendered produces no navigate', () => assert.equal(whilePrerendering, 0));
+  check('its activation is navigate how prerender, at the activation, with its document request', () => {
+    assert.equal(events.length, 1, JSON.stringify(events));
+    assert.deepEqual(
+      [events[0].how, events[0].t, events[0].req, events[0].url, events[0].title, events[0].top],
+      ['prerender', env.clock, 'D-PRE', 'https://blog.example.com/posts/next', 'Next post – Blog', true],
+    );
+  });
+
+  // A prerender Chrome discards is never shown.
+  await recorder.handleEvent(TAB, 'Target.attachedToTarget', { sessionId: 'PRE2', targetInfo: { targetId: 'T-PRE2', type: 'page', subtype: 'prerender', url: 'https://blog.example.com/other' } });
+  await recorder.handleEvent(TAB, 'Target.detachedFromTarget', { sessionId: 'PRE2', targetId: 'T-PRE2' });
+  await recorder.handleEvent(TAB, 'Target.targetInfoChanged', { targetInfo: { targetId: 'T-PRE2', type: 'page', url: 'https://blog.example.com/other' } });
+  await recorder.settled();
+  check('a prerender discarded before it was shown leaves nothing', () => assert.equal(events.length, 1));
+}
+
+// --- dialogs --------------------------------------------------------------------------
+{
+  const { recorder, events, env } = makeRecorder();
+  const open = (type, message, extra = {}) =>
+    recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url: 'https://blog.example.com/admin/posts/42?token=x', message, type, hasBrowserHandler: true, defaultPrompt: '', ...extra });
+  const close = (result, userInput = '') => recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result, userInput });
+
+  await navigated(recorder, { url: 'https://blog.example.com/admin/posts/42' });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  events.length = 0;
+
+  await open('confirm', 'Delete this post?');
+  env.clock += 1_200;
+  await close(true);
+  await open('confirm', 'Discard changes?');
+  await close(false);
+  await open('prompt', 'New title');
+  await close(true, 'Spring update (revised)');
+  await open('prompt', 'Enter your password to continue');
+  await close(true, 'hunter22');
+  await open('prompt', 'Gift card');
+  await close(true, '4111 1111 1111 1111');
+  await open('alert', 'x'.repeat(900));
+  await close(true);
+  await open('beforeunload', '');
+  // Still open when recording stops.
+  await recorder.drain();
+
+  const [confirmed, cancelled, answered, password, card, alert, unload] = events;
+  check('a dialog is recorded when it closes, with its kind, message and answer', () => {
+    assert.deepEqual(rowOf(confirmed), {
+      id: confirmed.id,
+      kind: 'dialog',
+      t: env.clock,
+      tab: 7,
+      url: 'https://blog.example.com/admin/posts/42?token=x',
+      page: 'page_a1b2c3d4_1',
+      dialog: 'confirm',
+      message: 'Delete this post?',
+      result: true,
+    });
+    assert.equal(cancelled.result, undefined, 'false is left out');
+    assert.equal(answered.value, 'Spring update (revised)');
+  });
+  check("a prompt's answer is masked when the prompt asks for a credential, or it is a card number", () => {
+    assert.deepEqual(password.value, { masked: 'password' });
+    assert.deepEqual(card.value, { masked: 'card' });
+    assert.ok(!JSON.stringify(events).includes('hunter22'));
+  });
+  check('a message is clipped to 500 characters', () => assert.equal(alert.message.length, 500));
+  check('a dialog still open at Stop is recorded as open', () =>
+    assert.deepEqual([unload.dialog, unload.open, unload.result], ['beforeunload', true, undefined]));
+  const atStop = events.length;
+  await open('alert', 'late');
+  await close(true);
+  check('nothing is recorded after Stop', () => assert.equal(events.length, atStop));
+}
+
+// --- tabs -----------------------------------------------------------------------------
+{
+  const { recorder, events, env } = makeRecorder();
+  env.tabs.set(8, { url: 'https://pay.example.test/checkout', title: 'Pay' });
+  recorder.track(7);
+  await recorder.tabOpened({ id: 8, openerTabId: 7, pendingUrl: 'https://pay.example.test/checkout' }, { recorded: true });
+  await recorder.tabOpened({ id: 20, openerTabId: 99, url: 'chrome://newtab/' }, { recorded: false });
+  await recorder.tabOpened({ id: 21, openerTabId: 7, pendingUrl: `${SERVER}/captures` }, { recorded: false });
+  await recorder.tabActivated(8);
+  await recorder.tabActivated(20);
+  await recorder.tabClosed(8);
+  await recorder.tabClosed(20);
+  check('a tab a recorded tab opens is reported, with its opener and whether it is recorded', () => {
+    assert.deepEqual(rowOf(events[0]), { id: events[0].id, kind: 'tab', t: env.clock, tab: 8, url: 'https://pay.example.test/checkout', what: 'opened', opener: 7, recorded: true });
+    // Not recorded: the field is left out, as false always is; nor is its URL, on the netcapture server.
+    assert.deepEqual(rowOf(events[1]), { id: events[1].id, kind: 'tab', t: env.clock, tab: 21, what: 'opened', opener: 7 });
+  });
+  check('so are its activation and its closing, with the URL it last showed', () => {
+    assert.deepEqual(events.slice(2).map((e) => [e.what, e.tab, e.url]), [
+      ['activated', 8, 'https://pay.example.test/checkout'],
+      ['closed', 8, 'https://pay.example.test/checkout'],
+    ]);
+  });
+  check('a tab neither recorded nor opened by one is not', () => assert.ok(!events.some((e) => e.tab === 20)));
+}
+
+// --- session, gap and mark --------------------------------------------------------------
+{
+  const { recorder, events, env } = makeRecorder();
+  const policy = { v: 1, preset: 'custom', actions: true, pages: 'all' };
+  await recorder.session({ t: 1_789_208_000_000, resumed: false, extension: '1.1.0', chrome: 155, policy });
+  await recorder.gap({ reason: 'worker-restart', since: 1_789_207_990_000 });
+  env.tabs.set(7, { url: 'https://blog.example.com/admin?otp=123456', title: 'Admin' });
+  await recorder.mark({ tabId: 7, text: '  checkout total looks wrong  ' });
+  await recorder.mark({ tabId: 7, text: '' });
+  await recorder.mark({ tabId: 7, text: 'y'.repeat(800) });
+  check('session carries the boot, the versions and, in its detail, the policy', () => {
+    assert.deepEqual(events[0], {
+      id: 'k3f9qa.1',
+      kind: 'session',
+      t: 1_789_208_000_000,
+      boot: 'k3f9qa',
+      extension: '1.1.0',
+      chrome: 155,
+      detail: { policy },
+    });
+  });
+  check('gap says why and since when', () =>
+    assert.deepEqual(rowOf(events[1]), { id: 'k3f9qa.2', kind: 'gap', t: env.clock, reason: 'worker-restart', since: 1_789_207_990_000 }));
+  check('mark carries its note, trimmed and clipped, with the tab, its URL masked, and its page', () => {
+    assert.deepEqual(events[2], {
+      id: 'k3f9qa.3',
+      kind: 'mark',
+      t: env.clock,
+      tab: 7,
+      url: 'https://blog.example.com/admin?otp=%5Bmasked%3Aone-time-code%5D',
+      page: 'page_a1b2c3d4_1',
+      text: 'checkout total looks wrong',
+    });
+    assert.equal(events[3].text, undefined);
+    assert.equal(events[4].text.length, 500);
+  });
+  check('ids are the boot and a counter, and every event is counted', () => {
+    assert.deepEqual(events.map((e) => e.id), ['k3f9qa.1', 'k3f9qa.2', 'k3f9qa.3', 'k3f9qa.4', 'k3f9qa.5']);
+    assert.equal(recorder.stats.events, 5);
+  });
+}
+
+{
+  const boots = new Set(Array.from({ length: 200 }, () => newBoot()));
+  check('a boot is 6 base36 characters, new for each worker', () => {
+    for (const boot of boots) assert.match(boot, /^[0-9a-z]{6}$/);
+    assert.ok(boots.size > 195, `${boots.size} distinct of 200`);
+  });
+}
+
+{
+  // A row is at most 2,048 bytes, whatever the page's URL and title.
+  const { recorder, events, env } = makeRecorder();
+  const long = `https://blog.example.com/search?q=${'é'.repeat(3000)}`;
+  env.tabs.set(7, { url: long, title: 'T'.repeat(3000) });
+  await navigated(recorder, { url: long });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  check('a navigate to a very long URL keeps its row within 2,048 bytes', () => {
+    assert.equal(EVENT_ROW_MAX_BYTES, 2048);
+    assert.ok(bytes(rowOf(events[0])) <= 2048, `${bytes(rowOf(events[0]))} bytes`);
+    assert.ok(events[0].url.startsWith('https://blog.example.com/search?q=é'));
+  });
+}
+
+{
+  // Masking off: URLs are recorded as they were.
+  const { recorder, events, env } = makeRecorder({ maskUrl: (url) => url, mask: null });
+  env.tabs.set(7, { url: 'https://blog.example.com/s?password=hunter22', title: 'S' });
+  await recorder.existing(7);
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url: 'https://blog.example.com/s', message: 'Password?', type: 'prompt' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true, userInput: 'hunter22' });
+  check('with Mask credentials off, URLs and answers are kept as they were', () => {
+    assert.equal(events[0].url, 'https://blog.example.com/s?password=hunter22');
+    assert.equal(events[1].value, 'hunter22');
+  });
+}
+
+{
+  // Stop while a navigation waits for its title: it is recorded, with it.
+  const { recorder, events, env } = makeRecorder({ waits: { load: 60_000, sameDocument: 60_000 } });
+  env.tabs.set(7, { url: 'https://blog.example.com/slow', title: 'Slow page' });
+  await navigated(recorder, { url: 'https://blog.example.com/slow' });
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://blog.example.com/slow#more', navigationType: 'fragment' });
+  const pending = events.length;
+  await recorder.drain();
+  check('a route change does not end the wait of its document, which is the same', () => assert.equal(pending, 0));
+  check('Stop records the navigations still waiting for their titles, at once', () =>
+    assert.deepEqual(events.map((e) => [e.how, e.title]), [['load', 'Slow page'], ['same-document', 'Slow page']]));
+}
+
+// --- with the network capture -------------------------------------------------------
+{
+  // The capture and the recorder see the same events, as background.js hands
+  // them over: the navigate names the document request's id and the page it
+  // opened, exactly as the document's entry has them, for readers to join.
+  const entries = [];
+  const pages = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: (url) => !url.includes('/analytics/'),
+    onEntry: (e) => entries.push(e),
+    onPage: (p) => pages.push(p),
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: '<p>ok</p>', base64Encoded: false } : {}),
+  });
+  const events = [];
+  const recorder = new PageRecorder({
+    boot: 'q7m2xa',
+    maskUrl: (url) => capture.maskUrl(url),
+    pageRef: (tabId) => capture.pageRef(tabId),
+    documentRequest: (source, loaderId) => capture.documentRequest(source, loaderId),
+    tabInfo: async () => ({ url: 'https://blog.example.com/welcome', title: 'Welcome' }),
+    onEvent: (e) => events.push(e),
+    waits: { load: 10_000, sameDocument: 10_000 },
+  });
+  const both = async (method, params) => {
+    await capture.handleEvent(TAB, method, params);
+    await recorder.handleEvent(TAB, method, params);
+  };
+  // A login form: POST /session, redirected to GET /welcome, one request id.
+  await both('Page.frameRequestedNavigation', { frameId: 'F1', reason: 'formSubmissionPost', url: 'https://blog.example.com/session' });
+  await both('Network.requestWillBeSent', {
+    requestId: 'D1', loaderId: 'D1', frameId: 'F1', wallTime: 1_789_208_121.0, timestamp: 100, type: 'Document',
+    request: { url: 'https://blog.example.com/session', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, postData: 'user=jane' },
+  });
+  await both('Network.requestWillBeSent', {
+    requestId: 'D1', loaderId: 'D1', frameId: 'F1', wallTime: 1_789_208_121.4, timestamp: 100.4, type: 'Document',
+    request: { url: 'https://blog.example.com/welcome', method: 'GET', headers: {} },
+    redirectResponse: { status: 302, mimeType: 'text/html', headers: { Location: '/welcome' } },
+  });
+  await both('Network.responseReceived', { requestId: 'D1', type: 'Document', response: { status: 200, mimeType: 'text/html', headers: {} } });
+  await both('Page.frameNavigated', { frame: { id: 'F1', loaderId: 'D1', url: 'https://blog.example.com/welcome' }, type: 'Navigation' });
+  const atCommit = capture.documentRequest(TAB, 'D1');
+  await both('Network.loadingFinished', { requestId: 'D1', timestamp: 100.6 });
+  await both('Page.domContentEventFired', { timestamp: 100.7 });
+  // A document the filters leave out has no request to name.
+  await both('Network.requestWillBeSent', {
+    requestId: 'D2', loaderId: 'D2', frameId: 'F1', wallTime: 1_789_208_125, timestamp: 104, type: 'Document',
+    request: { url: 'https://blog.example.com/analytics/', method: 'GET', headers: {} },
+  });
+  await recorder.drain();
+  const welcome = entries.find((e) => e.request.url.endsWith('/welcome'));
+  const [navigate] = events;
+  check('the navigate names the document request and the page as its entry does, and starts with it', () => {
+    assert.equal(navigate.req, welcome._requestId);
+    assert.equal(navigate.page, welcome.pageref);
+    assert.equal(navigate.page, pages.at(-1).id);
+    assert.equal(Math.round(navigate.t), Date.parse(welcome.startedDateTime));
+    assert.equal(navigate.cause, 'formSubmissionPost');
+  });
+  check('documentRequest gives the last hop of a redirected document, and nothing for one left out', () => {
+    assert.deepEqual(atCommit, { requestId: 'D1', wallTime: 1_789_208_121.4 });
+    assert.equal(capture.documentRequest(TAB, 'D2'), null);
+    assert.equal(capture.documentRequest(TAB, undefined), null);
+  });
+}
+
+console.log('page');
+console.log(results.join('\n'));
