@@ -184,7 +184,7 @@ checked, which are those the server offers: a feature turned off with
 `NETCAPTURE_FEATURES` is reported as skipped.
 
 ```
-All 124 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy; views: chunks, chunk; ui).
+All 148 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk; ui).
 ```
 
 ## Upgrades

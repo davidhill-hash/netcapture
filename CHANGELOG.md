@@ -53,7 +53,9 @@ project uses [Semantic Versioning](https://semver.org/).
   sent. Both servers offer it by default, the application on Vercel Blob
   too; `NETCAPTURE_FEATURES=policy` turns it off. docs/protocol.md defines
   the event envelope, what a server with the feature does, and the views.
-  The extension does not record events yet.
+  The conformance suite checks the feature under `events` when a server
+  lists it, and that the handshake then lists both views. The extension does
+  not record events yet.
 - `netcapture import` of a HAR downloaded from a netcapture server keeps the
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
@@ -92,9 +94,9 @@ project uses [Semantic Versioning](https://semver.org/).
   release 1.0.0's reference server, where only the `v1 clarifications` fail,
   and the capture its 1.0.0 CLI reads now carries a policy.
 - `netcapture verify --assume <section>` runs a section for an optional
-  feature or view that the server does not list yet (`policy`, `chunks`), and
-  a run that passes names the features and views it exercised, as in
-  `(features: policy; views: chunks, chunk; ui)`. An unknown section, or
+  feature or view that the server does not list yet (`policy`, `events`,
+  `chunks`), and a run that passes names the features and views it
+  exercised, as in `(features: policy, events; views: chunks, chunk; ui)`. An unknown section, or
   `--assume` without one, is a usage error, so that a run never passes
   without a section it was asked for.
 - **Mask credentials**, a setting that is on by default: the extension

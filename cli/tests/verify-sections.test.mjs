@@ -61,8 +61,9 @@ const script = (file, args, url) =>
  * A proxy in front of `target`. `hooks.caps(caps)` rewrites the handshake;
  * `hooks.answer(method, url, body)` may answer a request itself with
  * [status, json]; `hooks.upload(payload)` may rewrite an upload's decoded
- * body, or refuse it by returning [status, json]. Everything else is passed
- * through unchanged.
+ * body, or refuse it by returning [status, json]; `hooks.reply(payload,
+ * body)` may rewrite the JSON reply to an upload that succeeded. Everything
+ * else is passed through unchanged.
  */
 async function proxy(target, hooks = {}) {
   const server = createServer(async (req, res) => {
@@ -70,16 +71,19 @@ async function proxy(target, hooks = {}) {
     for await (const piece of req) pieces.push(piece);
     let raw = Buffer.concat(pieces);
     const url = new URL(req.url, 'http://127.0.0.1');
+    let payload = null;
     try {
-      if (hooks.upload && req.method === 'POST' && url.pathname === '/api/ingest') {
+      if ((hooks.upload || hooks.reply) && req.method === 'POST' && url.pathname === '/api/ingest') {
         const gzipped = req.headers['x-netcapture-encoding'] === 'gzip';
-        let payload = null;
         try {
           payload = JSON.parse((gzipped ? gunzipSync(raw) : raw).toString('utf8'));
         } catch {
           /* passed on as it is, for the server to refuse */
         }
-        const changed = payload && hooks.upload(payload);
+      }
+      if (hooks.upload && payload) {
+        const gzipped = req.headers['x-netcapture-encoding'] === 'gzip';
+        const changed = hooks.upload(payload);
         if (Array.isArray(changed)) {
           const [status, body] = changed;
           res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', 'cache-control': 'no-store' });
@@ -105,6 +109,9 @@ async function proxy(target, hooks = {}) {
       let body = Buffer.from(await upstream.arrayBuffer());
       if (hooks.caps && req.method === 'GET' && url.pathname === '/api/ingest' && upstream.ok) {
         body = Buffer.from(JSON.stringify(hooks.caps(JSON.parse(body.toString('utf8')))));
+      }
+      if (hooks.reply && payload && upstream.ok) {
+        body = Buffer.from(JSON.stringify(hooks.reply(payload, JSON.parse(body.toString('utf8')))));
       }
       const out = {};
       for (const name of ['content-type', 'content-disposition', 'x-netcapture-protocol', 'cache-control']) {
@@ -200,8 +207,13 @@ try {
       check('chunk views advertised and not implemented: the section fails', () => {
         assert.ok(failing(chunkViews).length >= 4, chunkViews.join('\n'));
       });
-      check('chunk views advertised and not implemented: no check outside the section fails', () =>
-        assert.deepEqual(failing(result.lines), failing(chunkViews)));
+      // The events section checks the chunk views too, where it runs: the
+      // events they give each seq.
+      const events = (sectionOf(result.lines, 'events') ?? []).filter((line) => /^  FAIL (chunks lists the size of each seq's events|chunk returns the stored events)/.test(line));
+      check('chunk views advertised and not implemented: no check outside the section fails, but the events section\'s two of the chunk views', () => {
+        assert.equal(events.length, 2, events.join('\n'));
+        assert.deepEqual(failing(result.lines), [...failing(chunkViews), ...events]);
+      });
     } finally {
       await p.close();
     }
@@ -236,9 +248,9 @@ try {
   // --- fields a server does not recognise --------------------------------------
   //
   // Version 1 has always required servers to ignore them; it is how the
-  // protocol grows. These servers break that rule, each in one way. They know
-  // `policy`, since they advertise the feature.
-  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'policy', 'seq', 'entries', 'pages', 'endedAt', 'chunks']);
+  // protocol grows. These servers break that rule, each in one way.
+  // They know `policy` and `events`, since they advertise both features.
+  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'policy', 'seq', 'entries', 'pages', 'events', 'endedAt', 'chunks']);
   const unknownFields = (payload) => Object.keys(payload).filter((key) => !KNOWN.has(key));
   {
     const result = await run(reference.base);
@@ -290,9 +302,11 @@ try {
     const p = await proxy(reference.base, { caps: ({ features, ...caps }) => caps });
     try {
       const result = await run(p.base);
-      check('no features in the handshake: the policy section is skipped, and says so', () => {
+      check('no features in the handshake: the policy and events sections are skipped, and say so', () => {
         assert.equal(sectionOf(result.lines, 'policy'), null);
+        assert.equal(sectionOf(result.lines, 'events'), null);
         assert.ok(result.lines.includes('skip  policy: not advertised'), result.lines.filter((l) => /policy|skip/.test(l)).join('\n'));
+        assert.ok(result.lines.includes('skip  events: not advertised'), result.lines.filter((l) => /events|skip/.test(l)).join('\n'));
       });
       check('no features in the handshake: every other check passes', () => assert.deepEqual(failing(result.lines), []));
     } finally {
@@ -335,17 +349,119 @@ try {
     }
   }
 
+  // --- the events feature ------------------------------------------------------
+  {
+    const result = await run(reference.base);
+    const section = sectionOf(result.lines, 'events') ?? [];
+    check('reference server: the events section runs, and its checks pass', () => {
+      assert.ok(section.length >= 20, JSON.stringify(section));
+      assert.ok(section.every((line) => line.startsWith('  ok')), section.join('\n'));
+    });
+    const cleanup = sectionOf(result.lines, 'cleanup') ?? [];
+    check('reference server: the cleanup checks that a delete removes events', () =>
+      assert.ok(cleanup.some((line) => line.startsWith('  ok   delete removes events')), cleanup.join('\n')));
+  }
+  {
+    // Lists the feature and its views, and does not keep events.
+    const off = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy' },
+      name: 'netcapture-verify-sections-',
+    });
+    const p = await proxy(off.base, { caps: (caps) => ({ ...caps, features: ['policy', 'events'], views: [...caps.views, 'events', 'event'] }) });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'events') ?? [];
+      const cleanup = sectionOf(result.lines, 'cleanup') ?? [];
+      check('events advertised and not implemented: the section fails', () => assert.ok(failing(section).length >= 10, section.join('\n')));
+      check('events advertised and not implemented: so does the check that a delete removes events, and nothing else', () =>
+        assert.deepEqual(failing(result.lines), [...failing(section), ...failing(cleanup)]));
+    } finally {
+      await p.close();
+      await off.stop();
+    }
+  }
+  {
+    const p = await proxy(reference.base, { caps: (caps) => ({ ...caps, views: caps.views.filter((v) => v !== 'events' && v !== 'event') }) });
+    try {
+      const result = await run(p.base);
+      check('events listed without its views fails the handshake, and nothing else', () =>
+        assert.deepEqual(failing(result.lines).map((line) => line.replace(/:.*$/, '')), ['  FAIL views includes events and event when features includes events']));
+    } finally {
+      await p.close();
+    }
+  }
+  for (const [label, hooks, expected] of [
+    [
+      'a server whose chunk reply has no events count',
+      { reply: (payload, body) => (payload.op === 'chunk' ? { ...body, events: undefined } : body) },
+      ['  FAIL a chunk with events reports the count', '  FAIL a chunk without events reports zero'],
+    ],
+    [
+      'a server whose event rows keep the detail',
+      {
+        answer: async (method, url) => {
+          if (method !== 'GET' || url.searchParams.get('view') !== 'events') return null;
+          const read = (query) => fetch(`${reference.base}${url.pathname}?project=${url.searchParams.get('project')}${query}`, { headers: { 'x-netcapture-secret': SECRET } });
+          const res = await read(`&view=events${url.searchParams.has('after') ? `&after=${url.searchParams.get('after')}` : ''}`);
+          const listed = await res.json();
+          if (!res.ok) return [res.status, listed];
+          const events = [];
+          for (const row of listed.events ?? []) events.push({ ...row, detail: (await (await read(`&view=event&n=${row.n}`)).json()).event?.detail });
+          return [200, { ...listed, events }];
+        },
+      },
+      ['  FAIL event rows contain no detail'],
+    ],
+  ]) {
+    const p = await proxy(reference.base, hooks);
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'events') ?? [];
+      check(`${label}: fails under "events"`, () => assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), expected));
+      check(`${label}: and nowhere else`, () => assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+    }
+  }
+  {
+    // Keeps a seq's events when it is sent again without any, as a server
+    // that writes events only when there are some would.
+    const kept = new Map();
+    const p = await proxy(reference.base, {
+      upload: (payload) => {
+        if (payload.op !== 'chunk') return null;
+        const at = `${payload.project}/${payload.captureId}/${payload.seq}`;
+        if (Array.isArray(payload.events) && payload.events.length) {
+          kept.set(at, payload.events);
+          return null;
+        }
+        return kept.has(at) ? { ...payload, events: kept.get(at) } : null;
+      },
+    });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'events') ?? [];
+      check('a server that keeps events a seq is sent again without: fails "removes stored events"', () =>
+        assert.ok(failing(section).some((line) => line.startsWith('  FAIL a chunk with an absent or empty events field removes stored events')), section.join('\n')));
+      check('a server that keeps events a seq is sent again without: under "events" alone', () =>
+        assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+    }
+  }
+
   // --- --assume ----------------------------------------------------------------
   check('--assume takes the names of the optional sections, and refuses others', () => {
     assert.deepEqual(parseAssume('policy'), ['policy']);
-    assert.deepEqual(parseAssume(' chunks, policy ,'), ['chunks', 'policy']);
+    assert.deepEqual(parseAssume(' chunks, policy ,events'), ['chunks', 'policy', 'events']);
     assert.deepEqual(parseAssume(''), []);
-    assert.throws(() => parseAssume('policy,events'), /events/);
+    assert.throws(() => parseAssume('policy,blobs'), /blobs/);
   });
   check('--assume without a value is refused, at the end of the command line or before another flag', () => {
     assert.equal(assumeArg(['http://127.0.0.1:8787']), '');
     assert.equal(assumeArg(['--assume', 'policy', 'http://127.0.0.1:8787']), 'policy');
-    assert.throws(() => assumeArg(['http://127.0.0.1:8787', '--assume']), /--assume needs a value: policy, chunks/);
+    assert.throws(() => assumeArg(['http://127.0.0.1:8787', '--assume']), /--assume needs a value: policy, events, chunks/);
     assert.throws(() => assumeArg(['--assume', '--url', 'http://127.0.0.1:8787']), /--assume needs a value/);
   });
   {
@@ -367,7 +483,31 @@ try {
         assert.ok(failing(section).some((line) => line.startsWith('  FAIL start stores the policy object')), section.join('\n')));
       check('the summary of a run names the features it exercised, and the views', () => {
         assert.equal(conformanceLine(off.base, plain.exercised), `${off.base} conforms to netcapture protocol 1 (features: none; views: chunks, chunk; ui)`);
+        assert.equal(
+          conformanceLine(off.base, assumed.exercised),
+          `${off.base} conforms to netcapture protocol 1 (features: policy (assumed); views: chunks, chunk; ui)`,
+        );
       });
+    } finally {
+      await off.stop();
+    }
+  }
+  {
+    // Implements the events feature and does not list it.
+    const off = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy' },
+      name: 'netcapture-verify-sections-',
+    });
+    try {
+      const assumed = await run(off.base, { assume: ['events'] });
+      const section = sectionOf(assumed.lines, 'events') ?? [];
+      check('--assume events runs the section against a server that does not list the feature, and says so', () =>
+        assert.ok(section.some((line) => /assume events/.test(line) && !line.startsWith('  ok') && !line.startsWith('  FAIL')), section.join('\n')));
+      check('--assume events: there, the checks that events are kept fail', () =>
+        assert.ok(failing(section).some((line) => line.startsWith('  FAIL a chunk with events reports the count')), section.join('\n')));
+      check('--assume events: the summary marks the feature as assumed', () =>
+        assert.match(conformanceLine(off.base, assumed.exercised), /\(features: policy, events \(assumed\); views: chunks, chunk; ui\)$/));
     } finally {
       await off.stop();
     }
@@ -387,7 +527,7 @@ try {
       check('the summary marks what was assumed', () =>
         assert.equal(
           conformanceLine(p.base, result.exercised),
-          `${p.base} conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed); ui)`,
+          `${p.base} conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk (assumed); ui)`,
         ));
     } finally {
       await p.close();
@@ -397,21 +537,21 @@ try {
     const cli = await script(CLI, ['verify', '--assume', 'policy'], reference.base);
     check('netcapture verify --assume prints the summary with what it exercised', () => {
       assert.equal(cli.code, 0, cli.out.slice(-400));
-      assert.match(cli.out, new RegExp(`All \\d+ checks passed\\. ${reference.base.replace(/[.]/g, '\\.')} conforms to netcapture protocol 1 \\(features: policy; views: chunks, chunk; ui\\)`));
+      assert.match(cli.out, new RegExp(`All \\d+ checks passed\\. ${reference.base.replace(/[.]/g, '\\.')} conforms to netcapture protocol 1 \\(features: policy, events; views: chunks, chunk; ui\\)`));
     });
-    const direct = await script(VERIFY, [reference.base, '--assume', 'chunks,policy']);
+    const direct = await script(VERIFY, [reference.base, '--assume', 'chunks,policy,events']);
     check('node verify.mjs <url> --assume prints the same summary', () => {
       assert.equal(direct.code, 0, direct.out.slice(-400));
-      assert.match(direct.out, /conforms to netcapture protocol 1 \(features: policy; views: chunks, chunk; ui\)/);
+      assert.match(direct.out, /conforms to netcapture protocol 1 \(features: policy, events; views: chunks, chunk; ui\)/);
     });
-    const bad = await script(VERIFY, [reference.base, '--assume', 'events']);
-    const badCli = await script(CLI, ['verify', '--assume', 'events'], reference.base);
+    const bad = await script(VERIFY, [reference.base, '--assume', 'blobs']);
+    const badCli = await script(CLI, ['verify', '--assume', 'blobs'], reference.base);
     check('an --assume name with no section is a usage error, before anything is sent', () => {
       assert.equal(bad.code, 2, bad.out);
-      assert.match(bad.out, /--assume.*events/s);
+      assert.match(bad.out, /--assume.*blobs/s);
       assert.doesNotMatch(bad.out, /handshake/);
       assert.equal(badCli.code, 1, badCli.out);
-      assert.match(badCli.out, /--assume.*events/s);
+      assert.match(badCli.out, /--assume.*blobs/s);
     });
     // Each entry point, with the flag last, and followed by another flag.
     const missing = [
@@ -424,7 +564,7 @@ try {
     check('--assume without a value is a usage error, before anything is sent, from either entry point', () => {
       for (const [what, { code, out }, expected] of missing) {
         assert.equal(code, expected, `${what}: ${out}`);
-        assert.match(out, /--assume needs a value: policy, chunks/, what);
+        assert.match(out, /--assume needs a value: policy, events, chunks/, what);
         assert.doesNotMatch(out, /handshake|checks passed/, what);
       }
     });

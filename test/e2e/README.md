@@ -46,7 +46,7 @@ exported from the `v1.0.0` tag:
 |---|---|---|
 | `old-verify.mjs` | `npm run test:compat` | Release 1.0.0's conformance suite passes against the reference server and the application |
 | `old-cli.mjs` | `npm run test:compat` | Release 1.0.0's CLI lists, indexes, reads, searches, downloads and imports captures on both, the capture uploaded by this checkout's upload client with a policy, which the download carries |
-| `new-verify-old-server.mjs` | `npm run test:compat` | This checkout's conformance suite against release 1.0.0's reference server: only the `v1 clarifications` fail, the sections for the policy feature and the chunk views are skipped, and a capture the server held is left as it was |
+| `new-verify-old-server.mjs` | `npm run test:compat` | This checkout's conformance suite against release 1.0.0's reference server: only the `v1 clarifications` fail, the sections for the policy and events features and the chunk views are skipped, and a capture the server held is left as it was |
 | `old-reference-server.mjs` | `npm run test:browser` | This checkout's extension records to release 1.0.0's reference server |
 | `old-extension.mjs` | `npm run test:browser` | Release 1.0.0's extension records to this checkout's reference server, and to the application when it is built |
 

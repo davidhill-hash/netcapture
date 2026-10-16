@@ -28,8 +28,9 @@ removes everything it creates.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with
-`--assume`: `--assume policy` for the feature, `--assume chunks` for the chunk
-views. When every check passes, the last line names what the run exercised.
+`--assume`: `--assume policy` or `--assume events` for a feature,
+`--assume chunks` for the chunk views. When every check passes, the last line
+names what the run exercised.
 
 ## Suggested order
 
@@ -47,6 +48,7 @@ views. When every check passes, the last line names what the run exercised.
 | 10 | Web UI (optional) | `web ui` |
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
+| 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
 
 The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see
@@ -73,6 +75,20 @@ server.
 **Drop a policy you cannot keep; never refuse the start.** A `policy` that is
 not an object, or is over 4,096 bytes of compact JSON, is left out of the
 metadata, and the `start` succeeds.
+
+**Keep events by `seq`, and count them in every reply.** With the `events`
+feature, a chunk's `events` replace whatever that `seq` had, and a chunk
+sent again without events, or with `[]`, removes them. Every chunk reply has
+`events`, `0` when there are none: a client that sent events and finds no
+count stops sending them. Store each event as received, whatever its kind,
+members or type, and never refuse a chunk for one; accept a chunk with
+events and no entries. A row of `view=events` is the event without `detail`,
+with `n` and `seq` replacing any members of those names; `n` counts across
+`seq`s in order. Rows never carry `detail`, which can be large, and the
+join fields on index rows (`page`, `frame`, `req`, `initiator`, `op`,
+`target`) are what lets a reader match events to requests: leave out a
+field the entry does not have, rather than sending `null`. A capture
+without events downloads without `_events`.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -132,14 +148,16 @@ alone. Advertise `chunks` and `chunk` in
 of the HAR download.
 
 **Stream large responses.** Concatenate stored chunk text to produce the HAR
-file, and process chunks one at a time for the index and search views, writing
-each chunk's rows into the response before reading the next. A buffered index
+file, then, with the `events` feature, each `seq`'s stored events text for
+its `_events`; process chunks one at a time for the index and search views,
+and events one `seq` at a time for `view=events`, writing each one's rows
+into the response before reading the next. A buffered index
 of 10,000 rows is over 4.5 MB, which some hosting platforms refuse to send.
 Totals such as `count` can follow the rows, since clients do not depend on the
 order of members. If a read fails after the response has begun, close the
 connection rather than end the response, so that the client sees the error.
-Tell a chunk that is not stored from one that could not be read: never pass
-over the second as if it were empty.
+Tell a chunk or a `seq`'s events that are not stored from ones that could not
+be read: never pass over the second as if they were empty.
 
 **Send the protocol header on errors** as well as on successful responses.
 
@@ -171,14 +189,16 @@ CREATE TABLE chunks (
   seq      integer NOT NULL,
   entries  text NOT NULL,   -- JSON array, stored as received
   pages    text,            -- JSON array, or NULL
+  events   text,            -- JSON array, stored as received, or NULL (the events feature)
   PRIMARY KEY (project, id, seq)
 );
 ```
 
-Store `entries` as text rather than as parsed JSON so that the HAR download can
-concatenate it without re-serialising. Derive the project list from `captures`;
-do not maintain a separate projects table. A `start`'s `policy` is part of
-`meta`.
+Store `entries` and `events` as text rather than as parsed JSON so that the
+HAR download can concatenate them without re-serialising. Set `events` to
+NULL when a chunk arrives without events. Derive the project list from
+`captures`; do not maintain a separate projects table. A `start`'s `policy`
+and a `finish`'s `events` count are part of `meta`.
 
 ## Web UI
 
