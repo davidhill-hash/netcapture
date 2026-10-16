@@ -38,6 +38,9 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    as after a service worker restart. It leaves out every
    request on the server's origin and redacts the `x-netcapture-secret`
    header (see [What is never recorded](extension.md#what-is-never-recorded)).
+   Unless **Mask credentials** is off, `mask.js` masks each entry before it
+   leaves `capture.js`, and each WebSocket frame a page sends as it arrives
+   (see [Credential masking](extension.md#credential-masking)).
 3. Each entry is written to IndexedDB (`store.js`), labelled with its
    capture. Each capture has a record there of the server and project its
    chunks go to, and of the last sequence number the server acknowledged.

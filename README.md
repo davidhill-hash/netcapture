@@ -23,6 +23,9 @@ It consists of three parts:
 - A capture spans navigations and reloads. It runs from Start to Stop.
 - Request and response headers are the values sent on the wire, including
   cookies. Response bodies and POST data are included.
+- Passwords, one-time codes, card numbers and PINs typed into pages are masked
+  in request URLs, headers and bodies before anything is stored. This is on by
+  default and can be turned off.
 - Captures upload in compressed chunks while recording. Entries are kept in the
   browser until the server acknowledges them, so a network failure does not
   lose data.
