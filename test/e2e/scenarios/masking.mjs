@@ -1,0 +1,319 @@
+// Credential masking in a real Chrome: what a person types into a login form
+// or a card form, and a page sends on, never reaches the extension's storage
+// or the server, while every byte around it is recorded as it was sent. With
+// Mask credentials off, it is recorded as sent.
+//
+//   node test/e2e/scenarios/masking.mjs
+//
+// A fresh profile, whose Mask credentials setting is never written, so it is
+// on as a missing key reads. One capture on blog.example.test:
+//
+//   1. /login's POST form, typed in: a urlencoded body with a CSRF token;
+//   2. /login's GET form, which puts the password in /welcome's URL. The
+//      welcome page loads an image and fetches JSON, whose requests carry
+//      that URL as their Referer and initiator, and its HAR page is titled
+//      with it;
+//   3. from the page: a JSON login body with a password, a card number under
+//      a neutral name, a card number written in groups inside a note, large
+//      integers and 1.50; a urlencoded card form (cardNumber, cvc, and an
+//      order reference that passes the card rule but is an identifier); a
+//      GET with a one-time code and a machine-issued token in its query
+//      string; a request with Basic credentials; and a WebSocket frame with a
+//      password and a large integer, to a socket that echoes nothing.
+//
+// The fixture site keeps the body each request brought (row.body) and echoes
+// no credential, so a secret found in the HAR can only have come from a
+// request, and each recorded body can be compared byte for byte with what was
+// sent: the same, but for the secrets. Then a second capture with the setting
+// off, which records the same kinds of request as they were sent.
+
+import * as h from '../lib/index.mjs';
+
+const PROJECT = 'acme-shop';
+const MASKED = {
+  password: '%5Bmasked%3Apassword%5D',
+  otc: '%5Bmasked%3Aone-time-code%5D',
+  card: '%5Bmasked%3Acard%5D',
+  cvc: '%5Bmasked%3Acard-security-code%5D',
+};
+
+/** A card number of `length` digits starting with `prefix`, random in between, that passes the Luhn check. */
+function cardNumber(prefix, length = 16) {
+  let body = prefix;
+  while (body.length < length - 1) body += String(Math.floor(Math.random() * 10));
+  for (let check = 0; check < 10; check++) {
+    const candidate = body + check;
+    let sum = 0;
+    for (let i = candidate.length - 1, double = false; i >= 0; i--, double = !double) {
+      let d = Number(candidate[i]);
+      if (double && (d *= 2) > 9) d -= 9;
+      sum += d;
+    }
+    if (sum % 10 === 0) return candidate;
+  }
+  throw new Error('unreachable');
+}
+const grouped = (n) => n.match(/.{1,4}/g).join(' ');
+
+/** What a run sends: the secrets, and the requests that carry them. */
+function fixture(run, tag) {
+  const s = {
+    tag,
+    formPassword: `form-pw-${run}`,
+    getPassword: `get-pw-${run}`,
+    jsonPassword: `json-pw-${run}`,
+    basicPassword: `basic-pw-${run}`,
+    wsPassword: `ws-pw-${run}`,
+    otp: `otp-${run}`,
+    machineToken: `machine-token-${run}`,
+    formCard: cardNumber('4'),
+    jsonCard: cardNumber('55'),
+    noteCard: cardNumber('4'),
+    orderRef: cardNumber('4'),
+    cvc: '739',
+    wsToken: `ws-${tag}-${run}`,
+  };
+  s.jsonBody =
+    `{"user":{"email":"ada@example.com","password":${JSON.stringify(s.jsonPassword)}},"payment":{"value":"${s.jsonCard}"},` +
+    `"amount":1.50,"orderId":9007199254740993123,"remember":true,"none":null,"empty":"","note":"card ${grouped(s.noteCard)} on file"}`;
+  s.payBody = `cardNumber=${s.formCard}&cvc=${s.cvc}&holder=Ada+Lovelace&amount=1.50&orderRef=${s.orderRef}&next=%2Fhome+page%20x`;
+  s.verifyQuery = `kind=verify-${tag}&otp=${s.otp}&token=${s.machineToken}&next=%2Fhome+page`;
+  s.wsFrame = `{"type":"auth","password":${JSON.stringify(s.wsPassword)},"n":12345678901234567890}`;
+  s.basic = `Basic ${Buffer.from(`ada:${s.basicPassword}`).toString('base64')}`;
+  return s;
+}
+
+/** The secrets a run's HAR must not hold when masking is on, in the forms a request could carry them in. */
+function secretsOf(s) {
+  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard];
+  return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), s.basic.slice('Basic '.length)];
+}
+
+/** Send what step 3 sends, from `page`; resolves once the site has every request and the socket's frame. */
+async function sendFromPage(page, site, s) {
+  const statuses = await page.evaluate(async (f) => {
+    const out = {};
+    // Each body is read: Chrome reports a response finished only once it is.
+    const status = async (res) => (await res.text(), res.status);
+    const post = (kind, type, body) => fetch(`/api/sink?kind=${kind}`, { method: 'POST', headers: { 'content-type': type }, body }).then(status);
+    out.json = await post(`json-${f.tag}`, 'application/json', f.jsonBody);
+    out.pay = await post(`pay-${f.tag}`, 'application/x-www-form-urlencoded', f.payBody);
+    out.verify = await fetch(`/api/sink?${f.verifyQuery}`).then(status);
+    out.basic = await fetch(`/api/sink?kind=basic-${f.tag}`, { headers: { authorization: f.basic } }).then(status);
+    out.ws = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://${location.host}/ws?quiet=1&token=${f.wsToken}`);
+      window.__maskingSocket = ws;
+      ws.onopen = () => {
+        ws.send(f.wsFrame);
+        resolve('sent');
+      };
+      ws.onerror = () => reject(new Error('socket error'));
+    });
+    return out;
+  }, s);
+  const socket = await h.waitFor(() => site.sockets.find((l) => l.path.includes(s.wsToken) && l.frames.length === 1), { what: 'the frame at the site' });
+  // Closed from the page, so the socket's entry is filed before Stop.
+  await page.evaluate(() => window.__maskingSocket.close(1000));
+  await h.waitFor(() => socket.closedAt, { what: 'the socket closed' });
+  return statuses;
+}
+
+const rowOf = (site, pred) => site.requests.find(pred);
+const header = (entry, name) => entry?.request.headers.find((x) => x.name.toLowerCase() === name)?.value;
+const maskedList = (entry) => (entry?._masked ?? []).map((m) => `${m.at} ${m.reason}`);
+
+await h.scenario('masking', async (t) => {
+  const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
+  const site = await h.startFixtureSite();
+  const { browser, ext } = await h.launchChrome();
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT });
+  const run = h.token('m');
+  const origin = site.origin('blog');
+
+  const stored = await ext.getSettings(['maskCredentials', 'maskNotice']);
+  const idle = await ext.readPopup();
+  t.check(
+    'a fresh install masks credentials with the setting never written, and owes no notice',
+    !('maskCredentials' in stored) && stored.maskNotice === 'seen' && idle.maskNotice === null && idle.privacy === 'Credentials masked · cookies kept',
+    `stored ${JSON.stringify(stored)}, popup notice ${JSON.stringify(idle.maskNotice)}, privacy "${idle.privacy}"`,
+  );
+
+  // --- masking on -------------------------------------------------------------
+  t.section('masking on');
+  const on = fixture(run, 'on');
+  const page = await h.openPage(browser, site.url(`/login?token=${run}`));
+  const started = await ext.startCapture({ label: 'masking-on', project: PROJECT });
+  await ext.waitForAttached([await ext.tabIdOf(page)]);
+  t.check('the popup says credentials are masked while recording', started.popup.privacy === 'Credentials masked · cookies kept', started.popup.privacy);
+
+  await page.type('#post-user', 'ada');
+  await page.type('#post-password', on.formPassword);
+  await Promise.all([page.waitForNavigation(), page.click('#post-submit')]);
+  await page.goto(site.url(`/login?token=${run}`));
+  await page.type('#get-user', 'ada');
+  await page.type('#get-password', on.getPassword);
+  await Promise.all([page.waitForNavigation(), page.click('#get-submit')]);
+  await h.pageDone(page);
+  const statuses = await sendFromPage(page, site, on);
+  t.check('every request of the page got its answer', Object.values(statuses).every((v) => v === 200 || v === 'sent'), JSON.stringify(statuses));
+  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=pay-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
+    server: ref,
+    project: PROJECT,
+  });
+
+  const kept = await ext.storedText();
+  const keptLeaks = secretsOf(on).filter((x) => kept.includes(x));
+  t.check(
+    "no secret is in the extension's storage: its queue, pages, state and settings",
+    keptLeaks.length === 0 && kept.includes('kind=verify-on'),
+    keptLeaks.length ? `found ${keptLeaks.join(', ')}` : `queue holds the requests: ${kept.includes('kind=verify-on')}`,
+  );
+
+  const stopped = await ext.stopCapture();
+  const har = await h.cliGetHar(stopped.state.captureId, { url: ref.url, project: PROJECT });
+  const text = JSON.stringify(har);
+  const leaks = secretsOf(on).filter((x) => text.includes(x));
+  t.check('no secret is anywhere in the HAR the server returns', leaks.length === 0, leaks.length ? `found ${leaks.join(', ')}` : `${har.log.entries.length} entries`);
+  const stays = [on.machineToken, on.orderRef, `csrf-${run}`, 'amount=1.50', '9007199254740993123', '12345678901234567890', 'ada@example.com'];
+  const lost = stays.filter((x) => !text.includes(x));
+  t.check('what is not a typed credential stays: a machine-issued token, an order reference, the CSRF token, numbers', lost.length === 0, lost.join(', ') || 'all there');
+
+  const entries = har.log.entries;
+  const find = (pred) => entries.find(pred);
+
+  // 1. the POST form
+  const formRow = rowOf(site, (r) => r.method === 'POST' && r.path === '/login');
+  const form = find((e) => e.request.method === 'POST' && e.request.url === `${origin}/login`);
+  const formSent = `csrf=csrf-${run}&user=ada&password=${on.formPassword}`;
+  t.check(
+    "the login form's body is what was sent, but for the password, in its text and params",
+    formRow?.body === formSent &&
+      form?.request.postData.text === formSent.replace(on.formPassword, MASKED.password) &&
+      form.request.postData.params.find((p) => p.name === 'password')?.value === '[masked:password]' &&
+      form.request.postData.params.find((p) => p.name === 'csrf')?.value === `csrf-${run}`,
+    `site got ${JSON.stringify(formRow?.body)}, HAR has ${JSON.stringify(form?.request.postData)}`,
+  );
+  const length = header(form, 'content-length');
+  t.check(
+    'its bodySize, and its Content-Length when Chrome reports one, are the masked length, listed in _masked',
+    form?.request.bodySize === Buffer.byteLength(form.request.postData.text) &&
+      (length == null || (length === String(form.request.bodySize) && maskedList(form).includes('header:content-length length'))) &&
+      maskedList(form).includes('body:password password'),
+    `bodySize ${form?.request.bodySize}, content-length ${length}, _masked ${JSON.stringify(form?._masked)}`,
+  );
+
+  // 2. the GET form and what its page loaded
+  const welcomeSent = `${origin}/welcome?user=ada&password=${on.getPassword}`;
+  const welcomeMasked = welcomeSent.replace(on.getPassword, MASKED.password);
+  const doc = find((e) => e.request.url.startsWith(`${origin}/welcome?`));
+  const img = find((e) => e.request.url === `${origin}/image.png`);
+  const items = find((e) => e.request.url === `${origin}/api/items.json?token=welcome`);
+  const welcomePage = har.log.pages.find((p) => p.title.startsWith(`${origin}/welcome?`));
+  t.check(
+    "the GET login's URL, query string and page title are masked",
+    rowOf(site, (r) => r.path === welcomeSent.slice(origin.length)) &&
+      doc?.request.url === welcomeMasked &&
+      doc.request.queryString.find((q) => q.name === 'password')?.value === '[masked:password]' &&
+      welcomePage?.title === welcomeMasked &&
+      maskedList(doc).includes('url:password password'),
+    `url ${doc?.request.url}, page "${welcomePage?.title}", _masked ${JSON.stringify(doc?._masked)}`,
+  );
+  t.check(
+    'and so are the Referer and the initiator of what its page loaded',
+    header(img, 'referer') === welcomeMasked &&
+      img._initiator?.url === welcomeMasked &&
+      header(items, 'referer') === welcomeMasked &&
+      (items._initiator?.stack?.callFrames ?? []).every((f) => !f.url.includes('/welcome?') || f.url === welcomeMasked),
+    `image referer ${header(img, 'referer')}, initiator ${img?._initiator?.url}; fetch referer ${header(items, 'referer')}`,
+  );
+
+  // 3. what the page sent
+  const jsonRow = rowOf(site, (r) => r.path === '/api/sink?kind=json-on');
+  const json = find((e) => e.request.url.endsWith('/api/sink?kind=json-on'));
+  const jsonMasked = on.jsonBody
+    .replace(JSON.stringify(on.jsonPassword), '"[masked:password]"')
+    .replace(`"${on.jsonCard}"`, '"[masked:card]"')
+    .replace(grouped(on.noteCard), '[masked:card]');
+  t.check(
+    'a JSON body keeps every byte but the secrets: 1.50, large integers, null, the note around the card number',
+    jsonRow?.body === on.jsonBody && json?.request.postData.text === jsonMasked && json.request.bodySize === Buffer.byteLength(jsonMasked),
+    `HAR has ${json?.request.postData.text}`,
+  );
+  t.check(
+    'and lists each place it masked',
+    JSON.stringify(maskedList(json).filter((m) => m.startsWith('body:'))) ===
+      JSON.stringify(['body:$.user.password password', 'body:$.payment.value card', 'body:$.note card']),
+    JSON.stringify(json?._masked),
+  );
+  const pay = find((e) => e.request.url.endsWith('/api/sink?kind=pay-on'));
+  t.check(
+    'a card form: the card number and the cvc are masked, the order reference and %20 and + are as sent',
+    rowOf(site, (r) => r.path === '/api/sink?kind=pay-on')?.body === on.payBody &&
+      pay?.request.postData.text === on.payBody.replace(on.formCard, MASKED.card).replace(`cvc=${on.cvc}`, `cvc=${MASKED.cvc}`),
+    `HAR has ${pay?.request.postData.text}`,
+  );
+  const verify = find((e) => e.request.url.includes('kind=verify-on'));
+  t.check(
+    'a one-time code in a query string is masked; a machine-issued token is not',
+    rowOf(site, (r) => r.path === `/api/sink?${on.verifyQuery}`) &&
+      verify?.request.url === `${origin}/api/sink?${on.verifyQuery.replace(on.otp, MASKED.otc)}` &&
+      verify.request.queryString.find((q) => q.name === 'otp')?.value === '[masked:one-time-code]' &&
+      verify.request.queryString.find((q) => q.name === 'token')?.value === on.machineToken,
+    `url ${verify?.request.url}`,
+  );
+  const basic = find((e) => e.request.url.endsWith('/api/sink?kind=basic-on'));
+  const basicRow = rowOf(site, (r) => r.path === '/api/sink?kind=basic-on');
+  t.check(
+    'Basic credentials keep the user and lose the password',
+    basicRow?.headers.authorization === on.basic &&
+      header(basic, 'authorization') === `Basic ${Buffer.from('ada:[masked:password]').toString('base64')}` &&
+      maskedList(basic).includes('header:authorization password'),
+    `authorization ${header(basic, 'authorization')}`,
+  );
+  const socket = find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(on.wsToken));
+  const frame = socket?._webSocketMessages?.find((m) => m.type === 'send');
+  t.check(
+    'a WebSocket frame the page sent is masked, its large integer as sent',
+    site.sockets.find((l) => l.path.includes(on.wsToken))?.frames[0]?.data === on.wsFrame &&
+      frame?.data === on.wsFrame.replace(JSON.stringify(on.wsPassword), '"[masked:password]"') &&
+      maskedList(socket).includes('frame:0:$.password password'),
+    `frame ${frame?.data}, _masked ${JSON.stringify(socket?._masked)}`,
+  );
+
+  // --- masking off --------------------------------------------------------------
+  t.section('masking off');
+  await ext.setSettings({ maskCredentials: false });
+  const off = fixture(run, 'off');
+  await page.goto(site.url(`/login?token=${run}-off`));
+  const startedOff = await ext.startCapture({ label: 'masking-off', project: PROJECT });
+  t.check('the popup says credentials are recorded', startedOff.popup.privacy === 'Credentials recorded · cookies kept', startedOff.popup.privacy);
+  await page.type('#get-user', 'ada');
+  await page.type('#get-password', off.getPassword);
+  await Promise.all([page.waitForNavigation(), page.click('#get-submit')]);
+  await h.pageDone(page);
+  await sendFromPage(page, site, off);
+  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
+  const stoppedOff = await ext.stopCapture();
+  const harOff = await h.cliGetHar(stoppedOff.state.captureId, { url: ref.url, project: PROJECT });
+  const findOff = (pred) => harOff.log.entries.find(pred);
+  const jsonOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=json-off'));
+  const verifyOff = findOff((e) => e.request.url.includes('kind=verify-off'));
+  const basicOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=basic-off'));
+  const socketOff = findOff((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken));
+  const docOff = findOff((e) => e.request.url.startsWith(`${origin}/welcome?`));
+  t.check(
+    'with Mask credentials off, the values are recorded as they were sent',
+    jsonOff?.request.postData.text === off.jsonBody &&
+      verifyOff?.request.url === `${origin}/api/sink?${off.verifyQuery}` &&
+      header(basicOff, 'authorization') === off.basic &&
+      socketOff?._webSocketMessages?.find((m) => m.type === 'send')?.data === off.wsFrame &&
+      docOff?.request.url === `${origin}/welcome?user=ada&password=${off.getPassword}`,
+    `json ${jsonOff?.request.postData.text}; verify ${verifyOff?.request.url}; basic ${header(basicOff, 'authorization')}`,
+  );
+  t.check('and no entry says anything was masked', harOff.log.entries.every((e) => !('_masked' in e)), `${harOff.log.entries.length} entries`);
+
+  const after = await ext.storedText();
+  const afterLeaks = secretsOf(on).filter((x) => after.includes(x));
+  t.check("the first capture's secrets are still nowhere in the extension's storage", afterLeaks.length === 0, afterLeaks.join(', ') || 'none');
+  t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
+});

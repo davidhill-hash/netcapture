@@ -486,6 +486,46 @@ const pages = {
         await (await fetch('/api/items.json?token=${token}-next-shown')).text();`),
     ),
 
+  /**
+   * Two login forms with the same fields, a hidden CSRF token, a user name
+   * and a password: #post sends them with POST to /login, #get with GET to
+   * /welcome, which puts the password in the URL. The page holds no
+   * credential: a test types them in.
+   */
+  login: ({ token }) =>
+    html(
+      'login',
+      `<form id="post" method="post" action="/login">
+         <input type="hidden" name="csrf" value="csrf-${token}">
+         <input name="user" id="post-user" autocomplete="username">
+         <input type="password" name="password" id="post-password" autocomplete="current-password">
+         <button id="post-submit">Sign in</button>
+       </form>
+       <form id="get" method="get" action="/welcome">
+         <input name="user" id="get-user">
+         <input type="password" name="password" id="get-password">
+         <button id="get-submit">Sign in</button>
+       </form>`,
+    ),
+
+  /** What POST /login answers: a page that says nothing of what it was sent. */
+  signedIn: () => html('signed in', '<p>signed in</p>'),
+
+  /**
+   * The page /login's GET form goes to, with the password in its URL: it
+   * loads an image and fetches /api/items.json, whose requests then carry
+   * the URL as their Referer and initiator. It never shows the query.
+   */
+  welcome: () =>
+    html(
+      'loading',
+      '<p>welcome</p><img id="img" src="/image.png">',
+      finish(`
+        const img = document.getElementById('img');
+        if (!img.complete) await new Promise((r) => img.addEventListener('load', r, { once: true }));
+        await (await fetch('/api/items.json?token=welcome')).json();`),
+    ),
+
   /** What a form posted to /form-sink got: its method and the size of its body. */
   formSink: ({ method, bytes }) => html('sink', `<p>${method} ${bytes} bytes</p>`),
 
@@ -567,7 +607,8 @@ async function readBody(req) {
 
 /**
  * The route table, shared by every host. A handler gets (req, res, url, ctx)
- * with ctx.host the host's short name ('blog', ...) and ctx.site the site.
+ * with ctx.host the host's short name ('blog', ...), ctx.site the site and
+ * ctx.row the request's row in the request log.
  */
 function routes(site) {
   const r = new Map();
@@ -677,6 +718,13 @@ function routes(site) {
       `postMessage('ready');\nonmessage = async (e) => {\n  await (await fetch('/api/items.json?token=${token}' + e.data + '-worker')).text();\n  postMessage('fetched');\n};\n`,
     );
   });
+  /** GET: the login page. POST: the form's target, which keeps the body it got on the request log (row.body) and does not echo it. */
+  r.set('/login', async (req, res, url, { row }) => {
+    if (req.method !== 'POST') return sendHtml(res, pages.login({ token: params(url).text('token', 'login') }));
+    row.body = (await readBody(req)).toString('utf8');
+    sendHtml(res, pages.signedIn());
+  });
+  r.set('/welcome', (req, res) => sendHtml(res, pages.welcome()));
   r.set('/form-sink', async (req, res) => {
     const bytes = (await readBody(req)).length;
     sendHtml(res, pages.formSink({ method: req.method, bytes }));
@@ -704,6 +752,16 @@ function routes(site) {
       /* not JSON: echoed as text */
     }
     sendJson(res, { method: req.method, received });
+  });
+  /**
+   * Answers any method with {"ok":true} and nothing of what it was sent, so
+   * that a credential sent to it is found in a capture only where the
+   * request carried it. The body it got is kept on the request log
+   * (row.body), as received.
+   */
+  r.set('/api/sink', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('utf8');
+    sendJson(res, { ok: true });
   });
   /**
    * An API of the site's own that a page sends the netcapture secret to, as
@@ -874,15 +932,18 @@ async function sendLate(res, late, headers, body) {
 
 /**
  * /ws: every text message comes back as "echo:<message>" and every binary
- * one unchanged. push=N sends N JSON messages ({ seq, token }) `interval` ms
- * apart from the open; close=<code> then closes the socket with that code.
+ * one unchanged, or with quiet=1 nothing comes back. push=N sends N JSON
+ * messages ({ seq, token }) `interval` ms apart from the open; close=<code>
+ * then closes the socket with that code.
  */
 function handleSocket(site, ws, { host, url, log }) {
   const p = params(url);
   const token = p.text('token', 'ws');
+  const quiet = p.int('quiet', 0, { max: 1 }) === 1;
   ws.on('message', (data, binary) => {
     log.frames.push({ dir: 'in', at: Date.now(), binary, data: binary ? data.toString('base64') : data });
     site.emit('ws-message', log, log.frames.at(-1));
+    if (quiet) return;
     const reply = binary ? data : `echo:${data}`;
     if (ws.send(reply)) log.frames.push({ dir: 'out', at: Date.now(), binary, data: binary ? data.toString('base64') : reply });
   });
@@ -989,7 +1050,7 @@ export async function startSite({ basePort } = {}) {
       const handler = table.get(url.pathname);
       if (!handler) return send(res, 404, 'text/plain', 'not found');
       Promise.resolve()
-        .then(() => handler(req, res, url, { host, site }))
+        .then(() => handler(req, res, url, { host, site, row }))
         .catch((err) => {
           if (res.headersSent) return res.destroy();
           send(res, err instanceof BadRequest ? 400 : 500, 'text/plain', String(err.message || err));
