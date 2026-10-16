@@ -382,6 +382,19 @@ export class Extension {
         attach: visible('#attach') ? { text: $('#attach').textContent, detail: $('#attach').title } : null,
         error: visible('#error') ? $('#error').textContent : null,
         setup: visible('#setup') ? $('#setupText').textContent : null,
+        // The Record controls; null in a release without them, such as 1.0.0.
+        record: $('#preset')
+          ? {
+              preset: $('#preset').value,
+              presets: [...$('#preset').options].map((o) => o.value),
+              bodies: $('#bodies').value,
+              cap: $('#cap').value,
+              caps: [...$('#cap').options].map((o) => [o.value, o.textContent]),
+              summary: $('#recordSummary').textContent,
+              disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled,
+              streamsOpen: $('#streams').open,
+            }
+          : null,
         waiting: visible('#waiting')
           ? [...document.querySelectorAll('#waiting .item')].map((el) => ({
               captureId: el.dataset.capture,
@@ -440,6 +453,32 @@ export class Extension {
       await page.keyboard.press('Enter');
     }
     await waitFor(async () => (await this.getSettings(['project'])).project === project, { timeout: 5000, what: `the project setting ${project}` });
+  }
+
+  /**
+   * Choose what the next capture records in the popup, as a person does:
+   * the Record choice (`preset`, such as 'network' or 'custom'), then
+   * Bodies ('text', 'all' or 'none'), then Cap (bytes, or null for No
+   * limit), each one given. Each change is saved as it is made; resolves to
+   * the record stored once the last one is.
+   */
+  async chooseRecording({ preset, bodies, cap } = {}, { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
+    await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
+    const steps = [
+      ['#preset', preset, (r) => (preset === 'custom' ? r.preset === 'custom' : r.preset === preset)],
+      ['#bodies', bodies, (r) => r.bodies === bodies],
+      ['#cap', cap === undefined ? undefined : cap === null ? 'none' : String(cap), (r) => r.maxBodyBytes === cap],
+    ];
+    for (const [selector, value, saved] of steps) {
+      if (value === undefined) continue;
+      await page.select(selector, value);
+      await waitFor(async () => {
+        const { record } = await this.getSettings(['record']);
+        return record && saved(record);
+      }, { timeout: 5000, what: `${selector} ${value} saved` });
+    }
+    return (await this.getSettings(['record'])).record;
   }
 
   /**

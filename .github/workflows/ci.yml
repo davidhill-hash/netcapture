@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     # The browser tests' own limit below, with room for the set-up before
     # them and the upload of their logs after.
-    timeout-minutes: 68
+    timeout-minutes: 72
     steps:
       - uses: actions/checkout@v7
         with:
@@ -83,14 +83,14 @@ jobs:
         # run.mjs stops a run still going after E2E_TIMEOUT_MIN minutes, kills
         # it 20 s later, and waits at most 5 s more for its output. The
         # slowest run takes about a minute, so 3 leaves it room. Even if all
-        # 16 runs hang (the fixture site's test, 13 scenarios and 2
-        # compatibility runs), that is 16 x 3 min 25 s, 54 min 40 s, under
-        # the step's 58 minutes, so run.mjs prints its summary within the
+        # 17 runs hang (the fixture site's test, 14 scenarios and 2
+        # compatibility runs), that is 17 x 3 min 25 s, 58 min 5 s, under
+        # the step's 62 minutes, so run.mjs prints its summary within the
         # step's limit. A run added to test/e2e/scenarios adds 3 min 25 s to
         # that sum: raise this limit and the job's with it. A step past its
         # limit fails, and the logs are uploaded; a job past its limit is
         # cancelled.
-        timeout-minutes: 58
+        timeout-minutes: 62
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           E2E_OUT: ${{ runner.temp }}/browser-tests

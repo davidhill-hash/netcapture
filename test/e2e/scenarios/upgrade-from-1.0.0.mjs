@@ -523,6 +523,12 @@ async function caseB(t, site) {
     h.canonical(migrated) === h.canonical(expected.record) && migrated.actions === false,
     `record ${json(migrated)}`,
   );
+  const policy = (await c.ext.status()).policy;
+  t.check(
+    'the capture 1.0.0 began is given no policy: it recorded part of it with settings it did not keep',
+    policy === null,
+    `policy ${json(policy)}`,
+  );
   const popup = await c.ext.waitForPopup((p) => p.recording && p.entries === resumed.entries, { what: 'the popup recording after the upgrade' });
   t.check(
     'the popup shows the resumed capture',

@@ -730,9 +730,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // slow to answer would hold up recording for as long. Uploads wait for it
   // (see uploadQueued()), so the first chunk is not held to the conservative
   // default limit, and the start carries the policy to a server that keeps
-  // it. A resumed capture keeps the policy it pinned.
+  // it. A resumed capture keeps the policy it pinned, and one begun by an
+  // earlier version, which pinned none, is given none: part of it may have
+  // been recorded with settings that version did not keep (but see
+  // sendStart()).
   ctx.pinning = handshake(ctx)
-    .then(() => pinPolicy(captureId, ctx))
+    .then(() => (resume ? pinnedPolicy(captureId) : pinPolicy(captureId, ctx)))
     .catch((err) => console.warn('[har] policy', String(err)))
     .finally(() => {
       ctx.pinning = null;
@@ -948,26 +951,30 @@ function chromeVersion() {
  *
  * Called when the Start's handshake has answered, or failed, in which case
  * the server's offer is pinned as unknown; and before a start is sent
- * without one, as by a capture a worker restart cut off before it was
- * pinned, or one begun by an earlier version.
+ * without one (see sendStart()).
  */
 async function pinPolicy(captureId, ctx) {
-  let record = await store.getCapture(captureId);
-  if (record && !record.policy) {
-    const { uploader } = ctx;
-    const policy = resolvePolicy({
-      record: ctx.config.record,
-      settings: ctx.config,
-      server: !uploader.enabled ? null : ctx.handshaken ? { features: uploader.features, maxChunkBytes: uploader.maxChunkBytes } : 'unknown',
-      extension: chrome.runtime.getManifest().version,
-      chrome: chromeVersion(),
-    });
-    record = await store.updateCapture(captureId, (r) =>
-      r.policy ? r : { ...r, policy, unsentStart: r.unsentStart ? { ...r.unsentStart, policy } : r.unsentStart },
-    );
-  }
-  if (record?.policy) await writeState({ policy: record.policy }, { captureId });
-  return record;
+  const record = await store.getCapture(captureId);
+  if (!record || record.policy) return pinnedPolicy(captureId, record);
+  const { uploader } = ctx;
+  const policy = resolvePolicy({
+    record: ctx.config.record,
+    settings: ctx.config,
+    server: !uploader.enabled ? null : ctx.handshaken ? { features: uploader.features, maxChunkBytes: uploader.maxChunkBytes } : 'unknown',
+    extension: chrome.runtime.getManifest().version,
+    chrome: chromeVersion(),
+  });
+  const pinned = await store.updateCapture(captureId, (r) =>
+    r.policy ? r : { ...r, policy, unsentStart: r.unsentStart ? { ...r.unsentStart, policy } : r.unsentStart },
+  );
+  return pinnedPolicy(captureId, pinned);
+}
+
+/** Show the policy a capture's record holds, if any, in the state; resolves to the record. */
+async function pinnedPolicy(captureId, record = undefined) {
+  const current = record === undefined ? await store.getCapture(captureId) : record;
+  if (current?.policy) await writeState({ policy: current.policy }, { captureId });
+  return current;
 }
 
 /**
@@ -1143,6 +1150,10 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
  */
 async function sendStart(record, ctx) {
   if (!record.unsentStart) return record;
+  // A start never goes without its policy. One can still be unpinned when a
+  // worker restart came before the Start's handshake answered, or when 1.0.1
+  // began the capture: either pinned its settings when it started, which the
+  // policy is made from, and nothing went to the server meanwhile.
   if (!record.policy) record = (await pinPolicy(record.captureId, ctx)) ?? record;
   try {
     await ctx.uploader.start(record.unsentStart);

@@ -51,9 +51,11 @@ before.
 1. Click the netcapture toolbar button.
 2. Choose a **project**.
 3. Optionally enter a **label** describing the capture.
-4. Click **Start recording**. Chrome shows a "started debugging this browser"
+4. Optionally choose what to **Record** (see [Settings](#settings)). The
+   choice is saved at once, and is also the one in Settings.
+5. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-5. Click **Stop recording** when done. Stop answers once the tabs are
+6. Click **Stop recording** when done. Stop answers once the tabs are
    detached; what has not been uploaded yet goes up afterwards, and the
    capture is finished on the server once it is all there. A new capture can
    be started meanwhile.
@@ -106,17 +108,26 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the two settings below; changing either makes the choice Custom, and picking Network only sets both back. Presets that also record what happens on the page come in later versions. The popup offers the same choice, under **Record** and **Streams**. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
-| Largest body to keep | 2,000,000 bytes | Larger bodies are omitted and the entry is marked. |
+| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload is left out when the entry is uploaded (see [Reliability](#reliability)). |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
 
 Changes apply to the next capture. A running capture keeps the settings it
-started with, including after a service worker restart. The exception is the
+started with, including after a service worker restart; the popup shows them,
+disabled, while it records. The exception is the
 ingest secret, which a restarted worker reads again, so that a replaced secret
 takes effect.
+
+Settings saved by release 1.0, which knew only the two body settings, are read
+once as the record they make: Network only when they are its values, Custom
+otherwise. The two settings of 1.0 are kept as well, and follow every change,
+for going back to 1.0: the largest body there is the one chosen, but at most
+2,000,000 bytes, which servers of 1.0 accept in one upload, and never no
+limit, which 1.0 would read as 0 and keep no body at all.
 
 ## The policy
 
@@ -350,6 +361,7 @@ Whatever the settings say:
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
+| `record-controls.js` | The Record, Bodies and Cap controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
 | `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |

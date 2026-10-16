@@ -1,0 +1,74 @@
+// The Record, Bodies and Cap controls, which the popup and Settings share:
+// showing a record, or a capture's pinned policy, in them, and the record a
+// change to them makes. The rules are policy.js's.
+
+import { BODY_CAPS, OFFERED_PRESETS, PRESET_LABELS, capLabel, presetRecord, recordSummary, withSwitches } from './policy.js';
+
+/** A cap as a <select> value: bytes, or 'none' for No limit. */
+const capValue = (cap) => (cap === null ? 'none' : String(cap));
+const capOf = (value) => (value === 'none' ? null : Number(value));
+
+/**
+ * Give `select` these [value, text] options, unless it has them already, and
+ * select `value`. A select rebuilt while it is open closes, and the popup
+ * repaints every second.
+ */
+function setOptions(select, options, value) {
+  const now = [...select.options].map((o) => [o.value, o.textContent]);
+  if (JSON.stringify(now) !== JSON.stringify(options)) {
+    select.replaceChildren(
+      ...options.map(([v, text]) => {
+        const option = document.createElement('option');
+        option.value = v;
+        option.textContent = text;
+        return option;
+      }),
+    );
+  }
+  select.value = value;
+}
+
+/**
+ * Show `record`, a record or a capture's pinned policy, in `controls`:
+ * { preset, bodies, cap } <select>s and an optional `summary` element.
+ *
+ * Record offers the presets this version offers and Custom, and Cap the caps
+ * of policy.js. Each also offers the value shown when it is not one of those,
+ * as a preset saved by a later version, or a cap saved by release 1.0, so
+ * that nothing is shown as something it is not.
+ */
+export function showRecord(controls, record, { disabled = false } = {}) {
+  const presets = [...OFFERED_PRESETS];
+  if (record.preset !== 'custom' && !presets.includes(record.preset)) presets.push(record.preset);
+  presets.push('custom');
+  setOptions(
+    controls.preset,
+    presets.map((name) => [name, PRESET_LABELS[name] ?? name]),
+    record.preset,
+  );
+  const caps = BODY_CAPS.includes(record.maxBodyBytes)
+    ? BODY_CAPS
+    : [...BODY_CAPS.filter((cap) => cap !== null), record.maxBodyBytes].sort((a, b) => a - b).concat(null);
+  setOptions(
+    controls.cap,
+    caps.map((cap) => [capValue(cap), capLabel(cap)]),
+    capValue(record.maxBodyBytes),
+  );
+  controls.bodies.value = record.bodies;
+  if (controls.summary) controls.summary.textContent = recordSummary(record);
+  for (const control of [controls.preset, controls.bodies, controls.cap]) control.disabled = disabled;
+}
+
+/**
+ * The record `controls` make after a change to `changed`, one of them, when
+ * they showed `record`. Picking a preset sets every switch to its values;
+ * picking Custom keeps the switches; changing Bodies or Cap gives Custom,
+ * unless the change matches a preset again.
+ */
+export function recordAfter(controls, changed, record) {
+  if (changed === controls.preset) {
+    const name = controls.preset.value;
+    return name === 'custom' ? { ...record, preset: 'custom' } : presetRecord(name);
+  }
+  return withSwitches(record, { bodies: controls.bodies.value, maxBodyBytes: capOf(controls.cap.value) });
+}

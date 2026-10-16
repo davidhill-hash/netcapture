@@ -43,6 +43,12 @@ project uses [Semantic Versioning](https://semver.org/).
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
   such a server.
+- The popup chooses what to **Record**: Network only, or Custom, with
+  **Streams** for the body settings, Bodies (Text, All or None) and Cap
+  (1 MB, 2 MB, 10 MB, 32 MB or No limit). Each change is saved at once, and
+  while recording the controls show what the capture started with. Settings
+  has the same choice. The presets that also record page activity come with
+  it in later versions.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,
@@ -75,6 +81,12 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Settings keep what captures record as one record, which settings of
+  release 1.0 are read into once, and which writes the two settings of 1.0
+  back with every change, for a rollback: the largest body at most
+  2,000,000 bytes, and never no limit. Largest body to keep is a choice of
+  1 MB, 2 MB, 10 MB, 32 MB or No limit, where a blank or 0 used to become
+  2,000,000 bytes without a word, and no limit could not be had.
 - The extension asks the server what it accepts and offers while it attaches
   the tabs at Start, rather than after, and uploads nothing before the server
   has answered or the question has timed out. A capture whose server did not
