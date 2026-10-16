@@ -37,7 +37,12 @@ Until both a server and a secret are set, the popup shows a notice and captures
 stay in the browser. They can still be exported with **Save .har**.
 
 To update the extension, download it again, replace the folder and click the
-reload icon in `chrome://extensions`. Settings are kept.
+reload icon in `chrome://extensions`. Settings are kept, and so are entries
+still waiting to upload. Release 1.0.1 and earlier cannot read the queue
+later versions keep them in, so going back to one, for example to the
+extension a server of release 1.0.1 hands out, needs the extension removed
+first, which deletes whatever is still waiting: upload it, or **Save .har**,
+before.
 
 ## Record a capture
 
@@ -170,7 +175,10 @@ Whatever the settings say:
   failed upload is retried with the same sequence number and the same
   entries, which are fixed before the chunk is first sent, also across a
   service worker restart, and the server replaces the chunk, so retries do not
-  duplicate entries.
+  duplicate entries. A chunk refused as too large (`413`) is the exception:
+  the server stored none of it, so the retry under its sequence number takes
+  a smaller batch, or the entry cut down to fit and what fits after it (see
+  below).
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
