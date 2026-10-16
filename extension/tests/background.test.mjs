@@ -40,7 +40,7 @@ const commands = []; // every command sent to a session: { target, method, param
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
 const scheduled = new Set(); // names of the alarms set
-const keepalive = { open: false, opened: 0 }; // the offscreen document that keeps the worker alive
+const keepalive = { open: false, opened: 0, hold: null }; // the offscreen document that keeps the worker alive
 const reply = (done, result, error) => {
   chrome.runtime.lastError = error ? { message: error } : undefined;
   try {
@@ -66,7 +66,15 @@ globalThis.chrome = {
   },
   action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
   offscreen: {
-    hasDocument: async () => keepalive.open,
+    hasDocument: async () => {
+      const hold = keepalive.hold;
+      keepalive.hold = null;
+      if (hold) {
+        hold.caught();
+        await hold.released;
+      }
+      return keepalive.open;
+    },
     createDocument: async () => void ((keepalive.open = true), keepalive.opened++),
     closeDocument: async () => void (keepalive.open = false),
   },
@@ -271,6 +279,18 @@ const within = (promise, ms) => {
 };
 /** The flush alarm goes off, as Chrome fires it. */
 const alarmFires = () => listeners.alarm({ name: 'har-flush' });
+/**
+ * Hold back the worker's next question whether the offscreen document is
+ * open. `reached` resolves once it is asked, and release() answers it.
+ */
+const holdKeepaliveCheck = () => {
+  let caught;
+  let release;
+  const reached = new Promise((resolve) => (caught = resolve));
+  const released = new Promise((resolve) => (release = resolve));
+  keepalive.hold = { caught, released };
+  return { reached, release };
+};
 /**
  * Wait until the drain is done with a stopped capture: all of it uploaded and
  * finished, or its attempt failed and the next is set. Resolves to the status.
@@ -975,6 +995,61 @@ const entry = (path) => ({
 }
 
 {
+  // A capture with nothing to upload, recorded with uploads off, is stopped
+  // while an earlier capture's drain waits for the server.
+  const first = await send({ type: 'start', label: 'still-draining', project: 'acme-shop' });
+  await record(entry('still-draining-1'));
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === first.captureId;
+  await send({ type: 'stop' });
+  await until(() => server.unanswered.size > 0, "the first capture's chunk at the server");
+  storage.uploadEnabled = false;
+  await send({ type: 'start', label: 'kept-here', project: 'acme-shop' });
+  await record(entry('kept-here-1'));
+  const second = await send({ type: 'stop' });
+  const openAfterStop = keepalive.open;
+  storage.uploadEnabled = true;
+  server.stalls = false;
+  answer();
+  await drained(first.captureId);
+  await until(() => !keepalive.open, 'the keepalive closed').catch(() => {});
+
+  check("Stop of a capture with nothing to upload leaves the keepalive to an earlier capture's drain", () => {
+    assert.equal(second.draining, false);
+    assert.ok(openAfterStop, 'the keepalive was closed under the drain');
+  });
+  check('which lets it go once it is done', () => assert.equal(keepalive.open, false));
+}
+
+{
+  // A drain run ends just as a Start begins: the run asks whether the
+  // keepalive is open, to close it, and the Start finds it open meanwhile.
+  const first = await send({ type: 'start', label: 'ending', project: 'acme-shop' });
+  await record(entry('ending-1'));
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === first.captureId;
+  await send({ type: 'stop' });
+  await until(() => server.unanswered.size > 0, 'the chunk at the server');
+  const asked = holdKeepaliveCheck();
+  server.stalls = false;
+  answer();
+  await asked.reached;
+  const starting = send({ type: 'start', label: 'beginning', project: 'blog' });
+  await until(
+    () => storage.recorderState?.recording === true && storage.recorderState.captureId !== first.captureId,
+    'the new capture under way',
+  );
+  asked.release();
+  const second = await starting;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const openWhileRecording = keepalive.open;
+  await stopAndDrain();
+
+  check('a drain run ending as a Start begins leaves the keepalive open for the new capture', () => {
+    assert.equal(second.recording, true);
+    assert.ok(openWhileRecording, 'the new capture records with no keepalive');
+  });
+}
+
+{
   // The worker is stopped while the drain waits for the server. The offscreen
   // document, still open, starts a new one.
   const capture = await send({ type: 'start', label: 'drain-restart', project: 'acme-shop' });
@@ -1052,6 +1127,40 @@ const entry = (path) => ({
       'stop-interrupted-2',
     ]);
     assert.equal(server.posts.filter((p) => p.op === 'finish' && p.captureId === capture.captureId).length, 1);
+  });
+}
+
+{
+  // The same with uploads off: the capture is kept here for Save .har, and
+  // there is nothing to drain.
+  storage.uploadEnabled = false;
+  await send({ type: 'start', label: 'stop-interrupted-local', project: 'acme-shop' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'sil1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'XHR',
+    request: { url: 'https://api.example.com/v1/slow-local', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', {
+    requestId: 'sil1',
+    type: 'XHR',
+    response: { status: 200, mimeType: 'application/json', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'sil1', timestamp: 1000.1 });
+  await until(() => [...waiting].some((call) => call.tabId === 7), 'the body read');
+  send({ type: 'stop' });
+  await until(() => storage.recorderState?.stopping === true, 'Stop under way');
+  for (const call of [...waiting]) if (call.tabId === 7) waiting.delete(call);
+  const openBefore = keepalive.open;
+  await import('../background.js?stop-interrupted-local');
+  await until(() => storage.recorderState?.recording === false, 'the Stop finished by the new worker');
+  await until(() => !keepalive.open, 'the keepalive closed').catch(() => {});
+  storage.uploadEnabled = true;
+
+  check('a worker that finishes such a Stop with nothing to upload lets go of the keepalive it inherited', () => {
+    assert.ok(openBefore, 'no keepalive while recording');
+    assert.equal(keepalive.open, false);
   });
 }
 

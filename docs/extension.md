@@ -196,13 +196,14 @@ Whatever the settings say:
   waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording, and while what
-  a stopped capture left is being uploaded. If the worker is stopped anyway,
-  it resumes the capture when it restarts, with the settings it started with.
-  Chrome keeps the extension's debugger sessions through the restart, so the
-  tabs already being recorded carry on and the rest are attached again. A
-  worker stopped while uploading after Stop goes on with the upload when it
-  restarts, and attaches nothing; one stopped while Stop was detaching the
-  tabs finishes that Stop.
+  a stopped capture left is being uploaded, whichever capture that is: it is
+  closed only once nothing is recording or being uploaded. If the worker is
+  stopped anyway, it resumes the capture when it restarts, with the settings
+  it started with. Chrome keeps the extension's debugger sessions through the
+  restart, so the tabs already being recorded carry on and the rest are
+  attached again. A worker stopped while uploading after Stop goes on with
+  the upload when it restarts, and attaches nothing; one stopped while Stop
+  was detaching the tabs finishes that Stop.
 - **Stop in two phases.** Stop detaches the tabs and queues what was recorded
   within the popup's request, and answers. The upload of what is left, and
   the capture's `finish`, run afterwards, so that no single event of the
@@ -217,7 +218,7 @@ Whatever the settings say:
 | `tabs` | Discover tabs to attach to |
 | `storage` | Settings and capture state |
 | `alarms` | Periodic upload of pending entries |
-| `offscreen` | Keep the service worker alive while recording |
+| `offscreen` | Keep the service worker alive while recording, and while uploading after Stop |
 | `downloads` | **Save .har** |
 | Host access to all URLs | Upload to the configured server and record any site |
 
@@ -269,5 +270,5 @@ Whatever the settings say:
 | `config.js` | Settings, defaults and project list |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
-| `offscreen.*` | Keeps the service worker alive while recording |
+| `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |
 | `tests/` | Unit tests (`npm test`) |

@@ -159,31 +159,53 @@ async function paintBadge(state) {
 }
 
 // ---------------------------------------------------------------------------
-// Keeping the worker alive for the length of the capture
+// Keeping the worker alive while a capture records or drains
 // ---------------------------------------------------------------------------
 
-async function keepaliveOn() {
-  try {
-    const existing = await chrome.offscreen.hasDocument?.();
-    if (existing) return;
-    await chrome.offscreen.createDocument({
-      url: 'offscreen.html',
-      reasons: ['WORKERS'],
-      justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
-    });
-  } catch (err) {
-    // Not fatal. Without it a long idle gap can evict the worker and lose the
-    // requests in flight at that moment; finished entries are already durable.
-    console.warn('[har] keepalive unavailable:', String(err));
-  }
+/**
+ * Whether the worker is to be kept alive: while a capture is recording or
+ * stopping, and while a run of the drain is under way or queued (see
+ * drainOnce()). A request still waiting for its answer does not keep it
+ * alive by itself.
+ */
+function keepaliveWanted() {
+  return Boolean(live) || drainRunning || drainQueued;
 }
 
-async function keepaliveOff() {
-  try {
-    if (await chrome.offscreen.hasDocument?.()) await chrome.offscreen.closeDocument();
-  } catch {
-    /* already gone */
-  }
+let keepaliveChain = Promise.resolve();
+
+/**
+ * Open or close the offscreen document to match keepaliveWanted(), after
+ * any change already under way, and resolve once it does.
+ *
+ * The one place that opens or closes it. A capture's Stop used to close it
+ * whatever else needed it, under an earlier capture's drain, and a drain run
+ * ending as a Start began could close it after the Start had found it open:
+ * the worker was then left to idle out under the drain or the new
+ * recording. Changes go one at a time, and whether it is wanted is read
+ * after the wait for the document, with nothing awaited before it is closed.
+ */
+function syncKeepalive() {
+  keepaliveChain = keepaliveChain.then(async () => {
+    try {
+      const open = await chrome.offscreen.hasDocument?.();
+      if (keepaliveWanted()) {
+        if (open) return;
+        await chrome.offscreen.createDocument({
+          url: 'offscreen.html',
+          reasons: ['WORKERS'],
+          justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
+        });
+      } else if (open) {
+        await chrome.offscreen.closeDocument();
+      }
+    } catch (err) {
+      // Not fatal. Without it a long idle gap can evict the worker and lose the
+      // requests in flight at that moment; finished entries are already durable.
+      console.warn('[har] keepalive:', String(err));
+    }
+  });
+  return keepaliveChain;
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -684,7 +706,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     { now: true },
   );
 
-  await keepaliveOn();
+  // After `live` is set, so a drain run ending meanwhile leaves it open.
+  await syncKeepalive();
   // A tab whose page does not answer is attached when it does, and is not
   // waited for: Start, and the Stop or Push now queued behind it, would
   // otherwise wait until its dialog was closed. Stop detaches it meanwhile.
@@ -770,10 +793,11 @@ async function stop() {
   await writeState(end, { now: true });
   // The second phase, from the flush alarm, and from now: not awaited, since
   // it is not this message's work. Should this worker go, the alarm or the
-  // keepalive starts the next, which picks the drain up (see drain()).
+  // keepalive starts the next, which picks the drain up (see drain()). The
+  // keepalive stays while any drain needs it, an earlier capture's included.
   await scheduleTicks();
   if (end.draining) drainSoon();
-  else await keepaliveOff();
+  await syncKeepalive();
   return status();
 }
 
@@ -791,6 +815,9 @@ async function finishInterruptedStop(state) {
     { recording: false, stopping: false, draining: uploadable(record), pending: (await store.counts(state.captureId)).entries },
     { now: true },
   );
+  // The old worker's keepalive is still open. The drain that follows keeps
+  // it while it has something to upload.
+  await syncKeepalive();
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,7 +1115,10 @@ async function discardQueue(captureId) {
 // ---------------------------------------------------------------------------
 
 let drainChain = Promise.resolve();
+/** A run is queued by drainSoon() and has not begun yet. */
 let drainQueued = false;
+/** A run is under way. See keepaliveWanted(). */
+let drainRunning = false;
 
 /**
  * Upload what stopped captures still have queued, each to its own server and
@@ -1125,22 +1155,26 @@ function drainSoon() {
 }
 
 async function drainOnce({ force = false } = {}) {
-  const now = Date.now();
-  const due = (await store.listCaptures()).filter(
-    (r) => r.stopped && uploadable(r) && (force || r.retryAt == null || r.retryAt <= now),
-  );
-  if (due.length) {
-    await keepaliveOn();
-    const deadline = now + DRAIN_RUN_MS;
-    try {
+  drainRunning = true;
+  try {
+    const now = Date.now();
+    const due = (await store.listCaptures()).filter(
+      (r) => r.stopped && uploadable(r) && (force || r.retryAt == null || r.retryAt <= now),
+    );
+    if (due.length) {
+      await syncKeepalive();
+      const deadline = now + DRAIN_RUN_MS;
       for (const record of due) {
         if (Date.now() > deadline) break;
         const result = await flush(record.captureId, { final: true, deadline });
         if (result?.error) await noteFailure(record.captureId, result.error);
       }
-    } finally {
-      if (!live) await keepaliveOff();
     }
+  } finally {
+    // Closed unless a capture records, or another run is queued: a run with
+    // nothing due also lets go of a keepalive a restarted worker inherited.
+    drainRunning = false;
+    await syncKeepalive();
   }
   await scheduleTicks();
 }
