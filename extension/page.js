@@ -87,6 +87,27 @@ function fitRow(event) {
   }
 }
 
+/**
+ * The debugger events PageRecorder reads; it ignores every other. A caller
+ * that hands it the debugger's events can leave out the rest, the network's
+ * many among them.
+ */
+export const PAGE_EVENTS = Object.freeze(
+  new Set([
+    'Page.frameStartedNavigating',
+    'Page.frameRequestedNavigation',
+    'Page.frameNavigated',
+    'Page.navigatedWithinDocument',
+    'Page.domContentEventFired',
+    'Page.javascriptDialogOpening',
+    'Page.javascriptDialogClosed',
+    'Target.attachedToTarget',
+    'Target.targetInfoChanged',
+    'Target.detachedFromTarget',
+    'Network.requestWillBeSent',
+  ]),
+);
+
 export class PageRecorder {
   /**
    * @param {object} opts

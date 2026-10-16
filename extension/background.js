@@ -20,7 +20,7 @@ import { resolvePolicy } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
-import { PageRecorder, newBoot } from './page.js';
+import { PAGE_EVENTS, PageRecorder, newBoot } from './page.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -446,7 +446,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   done.finally(() => live?.inflight.delete(done));
   // After the capture, which has opened the page a navigation loads by now,
   // for its navigate event to name.
-  if (live.page) {
+  if (live.page && PAGE_EVENTS.has(method)) {
     const paged = live.page.handleEvent(source, method, params).catch((err) => console.warn('[har] page event failed', method, String(err)));
     live.inflight.add(paged);
     paged.finally(() => live?.inflight.delete(paged));

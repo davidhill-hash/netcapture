@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { Capture } from '../capture.js';
 import { DEFAULTS } from '../config.js';
-import { EVENT_ROW_MAX_BYTES, PageRecorder, newBoot } from '../page.js';
+import { EVENT_ROW_MAX_BYTES, PAGE_EVENTS, PageRecorder, newBoot } from '../page.js';
 // A classic script that defines globalThis.netcaptureMask.
 import '../mask.js';
 
@@ -426,6 +426,16 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   check('ids are the boot and a counter, and every event is counted', () => {
     assert.deepEqual(events.map((e) => e.id), ['k3f9qa.1', 'k3f9qa.2', 'k3f9qa.3', 'k3f9qa.4', 'k3f9qa.5']);
     assert.equal(recorder.stats.events, 5);
+  });
+}
+
+{
+  // Every method the recorder handles is in the set a caller filters by.
+  const source = (await import('node:fs')).readFileSync(new URL('../page.js', import.meta.url), 'utf8');
+  const handled = [...source.matchAll(/case '([A-Za-z]+\.[A-Za-z]+)':/g)].map((m) => m[1]);
+  check('PAGE_EVENTS names every debugger event the recorder handles', () => {
+    assert.ok(handled.length >= 10, String(handled.length));
+    assert.deepEqual([...PAGE_EVENTS].sort(), [...handled].sort());
   });
 }
 
