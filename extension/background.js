@@ -1460,15 +1460,19 @@ async function sendStart(record, ctx) {
  */
 async function finishCapture(record, ctx) {
   let refused = null;
-  // A server with the events feature keeps how many events the capture sent
-  // it, for one that records page activity.
+  // A server with the events feature keeps the number of events the capture
+  // recorded, for one that records page activity: those the server
+  // acknowledged and those kept here, which it did not keep, so that a
+  // reader comparing the number with the events stored sees what is missing,
+  // as with `netcapture import`.
+  const held = (await store.counts(record.captureId)).events;
   const counted = record.policy?.actions === true && ctx.uploader.features.includes('events');
   try {
     await ctx.uploader.finish(record.captureId, {
       endedAt: new Date(record.endedAt ?? Date.now()).toISOString(),
       entries: record.uploaded,
       chunks: record.seq,
-      ...(counted ? { events: record.uploadedEvents ?? 0 } : {}),
+      ...(counted ? { events: (record.uploadedEvents ?? 0) + held } : {}),
     });
   } catch (err) {
     if (!/^ingest 404\b/.test(String(err.message)) || record.unsentStart) throw err;
@@ -1476,7 +1480,7 @@ async function finishCapture(record, ctx) {
   }
   // Page activity the server does not keep stays here, for Save .har, until
   // it is discarded or the next capture starts. Nothing is left to upload.
-  if ((await store.counts(record.captureId)).events) {
+  if (held) {
     await store.updateCapture(record.captureId, { finished: true, pin: null, failures: 0, retryAt: null, lastError: null });
   } else {
     await store.discardCapture(record.captureId);

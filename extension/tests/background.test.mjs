@@ -3021,7 +3021,8 @@ const eventSeen = async (captureId, match, what) => {
     assert.equal(during.eventsHeld, 'refused');
     assert.equal(stopped.waiting.find((w) => w.captureId === captureId)?.eventsHeld, 'refused');
   });
-  check('its finish counts the events the server acknowledged: none', () => assert.equal(finishOf(captureId)?.events, 0));
+  check('its finish counts every event recorded, those the server did not keep included', () =>
+    assert.equal(finishOf(captureId)?.events, kept.length));
   await send({ type: 'discard', captureId });
   server.countEvents = true;
   storage.record = null;
