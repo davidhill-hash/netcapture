@@ -191,9 +191,9 @@ together. What each combination does with what was added after release 1.0:
 | Client | Server | Behaviour |
 |---|---|---|
 | Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use, `policy` and `events` in metadata, the `events` count in a chunk's reply, the fields index rows gain with `events`, and a download's `log._events`. The index and search write their totals after their rows, which a JSON parser does not notice. |
-| Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent. Captures are uploaded and read as with 1.0. |
+| Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent: the extension keeps the events it records in the browser, for **Save .har**. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
-| Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture. |
+| Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture; the extension keeps them in the browser. |
 | Later extension | Any, while `GET /api/ingest` goes unanswered (a network error, a timeout, a `5xx` or a `429`) | Nothing of a capture is sent, its `start` included: it is held in the browser, and the question asked again before each upload. An answer without capabilities, such as a `404`, counts as an answer that offers nothing. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Conformance suite of 1.0 | Later | Passes. |

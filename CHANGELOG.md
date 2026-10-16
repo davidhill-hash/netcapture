@@ -56,7 +56,8 @@ project uses [Semantic Versioning](https://semver.org/).
   The conformance suite checks the feature under `events` when a server
   lists it, including that a capture's events stay in its project when
   another project has a capture of the same id, and that the handshake then
-  lists both views. The extension does not record events yet.
+  lists both views. The extension records events with **Actions** on (see
+  below).
 - `netcapture import` of a HAR downloaded from a netcapture server keeps the
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
@@ -80,6 +81,40 @@ project uses [Semantic Versioning](https://semver.org/).
   kept in `log._capture.policy` of **Save .har**, and kept by a capture
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
+- **Actions**, a switch under **Streams** in the popup and in Settings, off
+  by default: the extension also records page activity, as events, from the
+  debugger connection it holds for the network, so that no script runs in
+  the page. `navigate` for each tab open at Start, each document loaded,
+  route change, page restored from the back/forward cache, and prerendered
+  page shown, with the document's title, Chrome's navigation type, what the
+  page did to cause it (`anchorClick`, `formSubmissionPost`, ...) and the
+  `_requestId` of the document's request; `tab` for tabs opened, brought to
+  the front and closed; `dialog` for `alert()`, `confirm()`, `prompt()` and
+  leave-page prompts, with how they were answered, a prompt's answer masked
+  when it asks for a credential; `session` at Start and at every resume, with
+  the policy; `gap` after a service worker restart, an extension reload, or
+  a server that did not keep events; and `mark`, from the popup's new
+  **Mark** button, with an optional note. docs/events.md describes every
+  kind. Events go with the chunks to a server that offers the `events`
+  feature, which counts them in its reply, and the finish counts every
+  event recorded. A server without the feature, such as one of release 1.0,
+  is sent none: they stay in the browser, the popup says so, before Start
+  too, and **Save .har** saves them as `log._events`, until the next capture
+  starts or **Discard**. A reply that does not count the events it was sent
+  keeps them in the browser, records a gap and sends that server no more.
+  The popup counts a capture's events. Actions alone is Custom: the Light
+  preset, which it makes, is offered with the timeline that reads it, in a
+  later version. Page activity is recorded on every site for now
+  (`pages: "all"` in the policy).
+- `netcapture events <id>` lists a capture's page activity, one line per
+  event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
+  `--format json`, and `netcapture event <id> e<n>` prints one event whole.
+  Strings a page wrote are printed quoted, with control characters and
+  terminal escapes written out. Against a server without the `events`
+  feature, both say that it does not store page activity, and exit 1.
+  `netcapture list` gives a finished capture's number of events, and
+  `netcapture status` what the server offers: its features, views and
+  request limit.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
@@ -185,10 +220,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - A chunk sent again, after a timeout or a service worker restart, carries
   the same entries and pages as the first time. It used to take whatever was
   queued by then.
-- The extension's IndexedDB queue is version 2, keyed by capture. What 1.0.0
-  and 1.0.1 left queued is kept, and assigned to its capture, when the
-  extension is updated. Going back to 1.0.1 afterwards is not supported: it
-  cannot open the new version.
+- The extension's IndexedDB queue is version 3, keyed by capture, with page
+  activity queued beside the entries. What 1.0.0 and 1.0.1 left queued is
+  kept, and assigned to its capture, when the extension is updated. Going
+  back to 1.0.1 afterwards is not supported: it cannot open the new version.
 - A binary request body (one that is not valid UTF-8), such as a file
   uploaded with `fetch()` or a protobuf or gRPC-web message, is stored as
   base64. It was stored unmarked, as base64 or with one character per byte,

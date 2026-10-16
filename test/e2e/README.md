@@ -35,6 +35,8 @@ test/
 | `chunk-views` | A capture uploaded in several chunks reads back chunk by chunk, through `view=chunks` and `view=chunk`, as the HAR download and the streamed index give it: every entry once, in order, and the same pages. Servers with the events feature hold no events for it, list none and download no `_events`. Against the reference server, and the application when it is built |
 | `recording-settings` | What to record, chosen in the popup and in Settings: settings of release 1.0 read as the record they make and mirrored back, Network only and Custom with No limit, a choice made in the popup while Settings is open, which Settings shows and its Save keeps, and what each keeps of a JSON body over 2,000,000 bytes, a binary body and an image; the policy pinned at Start, shown while recording whatever Settings say, and kept by a server with the policy feature and, as a proxy in front of one without it sees, not sent to that one |
 | `masking` | Credentials typed into a login form sent with POST and with GET, or sent in a JSON body (also one sent as urlencoded, as jQuery sends it), a text/plain form body, a GraphQL string argument, a card form, a query string, Basic credentials and a WebSocket frame (a card number followed by its security code included), are nowhere in the extension's storage or the server's HAR, and every byte around them is as the site received it; with Mask credentials off they are recorded as sent. The popup's one-time notice stays hidden once OK is clicked, also from a refresh under way |
+| `page-events` | Page activity with Actions on, as the server, the CLI and the HAR download give it back: a tab open at Start, a link, the back/forward cache, a form redirected after its POST, a navigation of the browser's own, a pushState route and a fragment (each with its title, cause, type and document request, joined to the requests by `req`, `page` and `frame`), dialogs and a masked password prompt, a popup tab, Mark, and a worker restart's session and gap |
+| `events-held` | Page activity a server does not keep: to release 1.0.0's reference server, and to one whose events feature is turned off mid-capture. The popup's notes before Start and while recording, uploads without events, the waiting list, Save .har's `log._events`, the `server-unsupported` gap, and the next Start discarding what was kept |
 | `self-record` | The server a capture uploads to is never recorded: tabs showing its web UI are never attached, a recorded tab that goes there is let go, its frames in recorded pages leave nothing, and the secret is nowhere in the HAR. Against the reference server, and the application when it is built |
 
 ## Compatibility
@@ -135,14 +137,17 @@ of its own; `pageDone(page)` waits for a fixture page's script to finish.
 **The extension** (`extension.mjs`). `ext` drives the extension as a person
 does: `startCapture()`, `stopCapture()` (which waits for the upload Stop
 leaves, unless told not to), `pushNow()`, `pickProject()`,
-`chooseRecording()`, `saveHar()`, `discardWaiting()` and `dismissMaskNotice()`
-click the real popup; `readPopup()` reads what it shows, its list of captures
-waiting to upload, its Record controls, the notice that credentials are now
-masked and the privacy line included. It also reads what the extension holds:
+`chooseRecording()` (Actions included), `mark()`, `saveHar()`,
+`discardWaiting()` and `dismissMaskNotice()` click the real popup;
+`readPopup()` reads what it shows, its list of captures waiting to upload,
+its Record controls, the events counter, Mark, the notes that page activity
+stays in the browser and that credentials are now masked, and the privacy
+line included. It also reads what the extension holds:
 `status()`, `recorderState()`, `queueCounts()` (with each capture's own counts
-in `byCapture`), `queuedEntries()`, `storedText()` (every IndexedDB store and
-chrome.storage.local as one text, to search for what must not be there),
-`attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
+in `byCapture`), `queuedEntries()`, `queuedEvents()`, `capturedEvents()` and
+`waitForEvent()` (page activity, queued or on a server), `storedText()`
+(every IndexedDB store and chrome.storage.local as one text, to search for
+what must not be there), `attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
 `keepaliveOpen()`, and
 `evaluate(fn)` runs code in the service worker. `restartWorker()` stops the
 worker as Chrome's idle eviction does and waits for the next one.
