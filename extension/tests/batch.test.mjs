@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 
-import { byteSize, selectBatch, utf8Length } from '../batch.js';
+import { MAX_BATCH_EVENTS, byteSize, selectBatch, utf8Length } from '../batch.js';
 
 const results = [];
 const check = (name, fn) => {
@@ -44,38 +44,38 @@ check('byteSize is the UTF-8 length of the JSON, as a server counts a chunk', ()
 });
 
 check('an empty queue gives an empty batch', () =>
-  assert.deepEqual(selectBatch({ entries: [], pages: [], budget: 1000 }), { entries: 0, pages: 0, bytes: 0 }));
+  assert.deepEqual(selectBatch({ entries: [], pages: [], budget: 1000 }), { entries: 0, pages: 0, events: 0, bytes: 0 }));
 
 check('entries are taken oldest first while they fit, a comma between each', () => {
   // 300 + 1 + 300 + 1 + 300 = 902; a fourth would make 1203.
-  assert.deepEqual(selectBatch({ entries: [300, 300, 300, 300], pages: [], budget: 1000 }), { entries: 3, pages: 0, bytes: 902 });
+  assert.deepEqual(selectBatch({ entries: [300, 300, 300, 300], pages: [], budget: 1000 }), { entries: 3, pages: 0, events: 0, bytes: 902 });
   // Exactly at the budget is in.
-  assert.deepEqual(selectBatch({ entries: [499, 500], pages: [], budget: 1000 }), { entries: 2, pages: 0, bytes: 1000 });
+  assert.deepEqual(selectBatch({ entries: [499, 500], pages: [], budget: 1000 }), { entries: 2, pages: 0, events: 0, bytes: 1000 });
 });
 
 check('the oldest entry goes even when it alone is over the budget', () => {
   // So that the server's 413 says it is too large on its own, and it is cut down.
-  assert.deepEqual(selectBatch({ entries: [5000, 10], pages: [], budget: 1000 }), { entries: 1, pages: 0, bytes: 5000 });
+  assert.deepEqual(selectBatch({ entries: [5000, 10], pages: [], budget: 1000 }), { entries: 1, pages: 0, events: 0, bytes: 5000 });
 });
 
 check('no more entries than maxEntries', () =>
-  assert.deepEqual(selectBatch({ entries: [1, 1, 1, 1], pages: [], budget: 1000, maxEntries: 2 }), { entries: 2, pages: 0, bytes: 3 }));
+  assert.deepEqual(selectBatch({ entries: [1, 1, 1, 1], pages: [], budget: 1000, maxEntries: 2 }), { entries: 2, pages: 0, events: 0, bytes: 3 }));
 
 check('pages count against the budget, and take at most half of it while entries wait', () => {
   // Pages 200 + 201 = 401 fit in half of 1000; a third (602) would not.
   const batch = selectBatch({ entries: [300, 300], pages: [200, 200, 200], budget: 1000 });
-  assert.deepEqual(batch, { entries: 1, pages: 2, bytes: 701 });
+  assert.deepEqual(batch, { entries: 1, pages: 2, events: 0, bytes: 701 });
 });
 
 check('the oldest entry goes with the pages even when together they are over the budget', () => {
-  assert.deepEqual(selectBatch({ entries: [900], pages: [400], budget: 1000 }), { entries: 1, pages: 1, bytes: 1300 });
+  assert.deepEqual(selectBatch({ entries: [900], pages: [400], budget: 1000 }), { entries: 1, pages: 1, events: 0, bytes: 1300 });
 });
 
 check('pages take the whole budget when no entry waits', () =>
-  assert.deepEqual(selectBatch({ entries: [], pages: [300, 300, 300, 300], budget: 1000 }), { entries: 0, pages: 3, bytes: 902 }));
+  assert.deepEqual(selectBatch({ entries: [], pages: [300, 300, 300, 300], budget: 1000 }), { entries: 0, pages: 3, events: 0, bytes: 902 }));
 
 check('a page larger than the budget still goes, alone, when nothing else waits', () =>
-  assert.deepEqual(selectBatch({ entries: [], pages: [5000, 10], budget: 1000 }), { entries: 0, pages: 1, bytes: 5000 }));
+  assert.deepEqual(selectBatch({ entries: [], pages: [5000, 10], budget: 1000 }), { entries: 0, pages: 1, events: 0, bytes: 5000 }));
 
 check("a batch's bytes plus its envelope are exactly the chunk's size", () => {
   const envelope = { op: 'chunk', captureId: '20261015-120000-café', project: 'acme-shop', seq: 12 };
@@ -94,6 +94,76 @@ check("a batch's bytes plus its envelope are exactly the chunk's size", () => {
   assert.equal(overhead + batch.bytes, byteSize({ ...envelope, entries, pages }));
   const one = selectBatch({ entries: entries.map(byteSize), pages: [], budget: byteSize(entries[0]) });
   assert.equal(overhead + one.bytes, byteSize({ ...envelope, entries: entries.slice(0, 1), pages: [] }));
+});
+
+// --- events -------------------------------------------------------------------
+
+check('a batch takes at most 500 events', () => assert.equal(MAX_BATCH_EVENTS, 500));
+
+check('events count against the budget, and take at most half of it while entries wait', () => {
+  // Events 100 + 101 + 101 + 101 = 403 fit in half of 1000; a fifth (504) would not.
+  // The entry then goes: 403 + 300 = 703, and a second would make 1004.
+  assert.deepEqual(selectBatch({ entries: [300, 300], pages: [], events: [100, 100, 100, 100, 100], budget: 1000 }), {
+    entries: 1,
+    pages: 0,
+    events: 4,
+    bytes: 703,
+  });
+});
+
+check('pages and events share that half, pages first', () => {
+  // Pages 200; events 100 + 101 = 201 more make 401, a third 502.
+  assert.deepEqual(selectBatch({ entries: [300], pages: [200], events: [100, 100, 100], budget: 1000 }), {
+    entries: 1,
+    pages: 1,
+    events: 2,
+    bytes: 701,
+  });
+});
+
+check('pages take at most half while only events wait, so events are not held up behind them', () =>
+  assert.deepEqual(selectBatch({ entries: [], pages: [300, 300, 300], events: [100], budget: 1000 }), {
+    entries: 0,
+    pages: 1,
+    events: 1,
+    bytes: 400,
+  }));
+
+check('a batch may hold events only, and they take the whole budget when no entry waits', () => {
+  assert.deepEqual(selectBatch({ entries: [], pages: [], events: [100], budget: 1000 }), { entries: 0, pages: 0, events: 1, bytes: 100 });
+  // 300 + 301 + 301 = 902; a fourth would make 1203.
+  assert.deepEqual(selectBatch({ entries: [], pages: [], events: [300, 300, 300, 300], budget: 1000 }), {
+    entries: 0,
+    pages: 0,
+    events: 3,
+    bytes: 902,
+  });
+});
+
+check('no more than 500 events in one batch, however small', () => {
+  const batch = selectBatch({ entries: [], pages: [], events: Array(600).fill(1), budget: 100_000 });
+  assert.deepEqual(batch, { entries: 0, pages: 0, events: 500, bytes: 999 });
+  assert.equal(selectBatch({ entries: [], pages: [], events: Array(9).fill(1), budget: 100_000, maxEvents: 4 }).events, 4);
+});
+
+check('the oldest event goes even when it alone is over the budget, when no entry waits', () =>
+  assert.deepEqual(selectBatch({ entries: [], pages: [], events: [5000, 10], budget: 1000 }), { entries: 0, pages: 0, events: 1, bytes: 5000 }));
+
+check('an event that does not fit beside waiting entries waits, and the oldest entry goes', () =>
+  assert.deepEqual(selectBatch({ entries: [300], pages: [], events: [600], budget: 1000 }), { entries: 1, pages: 0, events: 0, bytes: 300 }));
+
+check("a batch's bytes plus its envelope are exactly the chunk's size, events included", () => {
+  const envelope = { op: 'chunk', captureId: '20261015-120000-café', project: 'acme-shop', seq: 3 };
+  const overhead = byteSize({ ...envelope, entries: [], pages: [], events: [] });
+  const entries = [{ request: { url: 'https://example.com/é' }, response: { content: { text: '中'.repeat(50) } } }];
+  const pages = [{ id: 'page_a_1', title: 'https://blog.example.com/café' }];
+  const events = [
+    { id: 'k3f9qa.1', kind: 'navigate', t: 1789208120412.7, tab: 3, url: 'https://blog.example.com/é', title: 'Café' },
+    { id: 'k3f9qa.2', kind: 'mark', t: 1789208121004.3, tab: 3, text: '中\u{1f600}' },
+  ];
+  const batch = selectBatch({ entries: entries.map(byteSize), pages: pages.map(byteSize), events: events.map(byteSize), budget: 10_000 });
+  assert.deepEqual([batch.entries, batch.pages, batch.events], [1, 1, 2]);
+  assert.equal(overhead + batch.bytes, byteSize({ ...envelope, entries, pages, events }));
 });
 
 check('a budget of characters would have let a multi-byte batch through that bytes do not', () => {
