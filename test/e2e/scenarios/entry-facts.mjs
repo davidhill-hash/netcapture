@@ -338,7 +338,7 @@ await h.scenario('entry-facts', async (t) => {
     printed.length === entries.length && mismatched.length === 0,
     `${printed.length} rows for ${entries.length} entries; mismatched: ${mismatched.map((r) => `${r.n} ${r.method} ${r.url}`).join('; ') || 'none'}`,
   );
-  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), ['cli']);
+  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), h.RELEASE_CLI_PATHS);
   const oldCli = join(release, 'cli', 'netcapture.mjs');
   const oldIndex = await h.cli(['index', captureId], { url: ref.url, script: oldCli });
   // This CLI prints the capture's policy first, which release 1.0.0's does not know.

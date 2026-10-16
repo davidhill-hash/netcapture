@@ -1,7 +1,10 @@
 # CLI
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
-on a netcapture server. It is a single Node.js script with no dependencies.
+on a netcapture server. It is a Node.js program with no dependencies, run from
+a clone of the repository, or through `npm link` as below. It is not a single
+file to copy: `cli/netcapture.mjs` imports the extension's
+`extension/policy.js`, which defines the recording policy it prints.
 
 - [Install](#install)
 - [Configure](#configure)

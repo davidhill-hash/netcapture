@@ -17,7 +17,7 @@ import * as h from '../e2e/lib/index.mjs';
 const execFileP = promisify(execFile);
 
 await h.scenario('compat-old-verify', async (t) => {
-  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), ['cli']);
+  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), h.RELEASE_CLI_PATHS);
   const verify = join(release, 'cli', 'verify.mjs');
   const servers = [
     ['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') })],

@@ -150,7 +150,9 @@ secret in an otherwise empty environment, so it never reads a `.env` file.
 
 **Releases** (`release.mjs`). `exportRelease(dir, paths)` exports files of
 release 1.0.0 from its git tag with `git archive`, which writes nothing to the
-repository. A clone without tags needs `git fetch --tags`.
+repository. A clone without tags needs `git fetch --tags`. A release's CLI
+and conformance suite are exported as `RELEASE_CLI_PATHS`, with
+`extension/`, which the CLI imports from 1.1 on.
 
 ## Why the harness works the way it does
 

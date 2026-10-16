@@ -15,6 +15,14 @@ const execFileP = promisify(execFile);
 export const PREVIOUS_RELEASE = 'v1.0.0';
 
 /**
+ * What to export to run a release's CLI or conformance suite. Since 1.1 the
+ * CLI imports the extension's policy.js, which defines the policy it prints,
+ * so cli/ exported alone cannot start once PREVIOUS_RELEASE is such a
+ * release. The whole of extension/ is taken, as the CLI may import more of it.
+ */
+export const RELEASE_CLI_PATHS = Object.freeze(['cli', 'extension']);
+
+/**
  * Export `paths` (directories or files, relative to the repository root) as
  * they were at `ref` into `dir`, keeping their relative paths. Resolves to
  * `dir`. A clone made without tags (actions/checkout's default) does not have
