@@ -275,14 +275,14 @@ export function installFakeIndexedDB() {
 
   /**
    * A database as an older release left it: `stores` maps a store name to
-   * { autoIncrement, rows: [[key, value], ...] }.
+   * { autoIncrement, keyPath, rows: [[key, value], ...], indexes: { name: keyPath } }.
    */
   function seed(atVersion, stores) {
     version = atVersion;
-    for (const [name, { autoIncrement = false, keyPath = null, rows = [] }] of Object.entries(stores)) {
+    for (const [name, { autoIncrement = false, keyPath = null, rows = [], indexes = {} }] of Object.entries(stores)) {
       data.set(name, new Map(rows));
       const next = autoIncrement ? Math.max(0, ...rows.map(([k]) => (typeof k === 'number' ? k : 0))) : 0;
-      schema.set(name, { keyPath, autoIncrement, next, indexes: new Map() });
+      schema.set(name, { keyPath, autoIncrement, next, indexes: new Map(Object.entries(indexes)) });
     }
   }
 

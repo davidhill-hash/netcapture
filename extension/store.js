@@ -13,14 +13,23 @@
 // recording, and others stopped whose uploads have not finished, each sent
 // to the server and project it was recorded for.
 //
-// Version 2 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
+// A capture that records page activity also queues its events here (see
+// page.js), which go with its chunks to a server that keeps them and stay
+// here, for Save .har, for one that does not.
+//
+// Version 3 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
 // entries of one capture, unlabelled, and that capture's seq in `meta`.
 // Opening it upgrades it in place, in one transaction: see upgradeFrom1().
+// Version 2 queued entries and pages by capture, as now; version 3 adds the
+// events store, and keeps everything else as it was.
 
-import { byteSize, selectBatch } from './batch.js';
+import { MAX_BATCH_EVENTS, byteSize, selectBatch } from './batch.js';
 
 const DB_NAME = 'netcapture';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
+
+/** The stores a capture queues records in, and the field each record keeps its value under. */
+const QUEUES = Object.freeze({ entries: 'entry', pages: 'page', events: 'event' });
 
 let dbPromise = null;
 
@@ -40,6 +49,11 @@ function openDb() {
         t.objectStore('pages').createIndex('captureId', 'captureId');
         db.createObjectStore('captures', { keyPath: 'captureId' });
         if (event.oldVersion === 1) upgradeFrom1(t);
+      }
+      if (event.oldVersion < 3) {
+        // A queued event is { captureId, event }.
+        db.createObjectStore('events', { autoIncrement: true });
+        t.objectStore('events').createIndex('captureId', 'captureId');
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -144,6 +158,13 @@ function wrap(request) {
  * the drain, which deletes the record once the server has it all and has
  * acknowledged `finish`. `failures`, `retryAt` and `lastError` describe the
  * drain's last attempts.
+ *
+ * For page activity: `uploadedEvents` counts the events the server
+ * acknowledged; `eventsRefused` is set once a server took a chunk without
+ * counting its events, after which none is sent to it (see commitBatch());
+ * and `finished` once the server acknowledged `finish` while events it does
+ * not keep are still queued here. Such a capture has nothing left to upload,
+ * and its record stays, with those events, for Save .har.
  */
 export function newCapture({ captureId, project, label = '', startedAt = null, settings, uploadEnabled, unsentStart = null }) {
   return {
@@ -159,6 +180,9 @@ export function newCapture({ captureId, project, label = '', startedAt = null, s
     entries: 0,
     seq: 0,
     uploaded: 0,
+    uploadedEvents: 0,
+    eventsRefused: false,
+    finished: false,
     pin: null,
     failures: 0,
     retryAt: null,
@@ -209,8 +233,8 @@ export async function updateCapture(captureId, patch) {
 /** Delete a capture's record and everything it has queued. */
 export async function discardCapture(captureId) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries', 'pages', 'captures'], 'readwrite');
-  for (const name of ['entries', 'pages']) {
+  const { t, done } = tx(db, [...Object.keys(QUEUES), 'captures'], 'readwrite');
+  for (const name of Object.keys(QUEUES)) {
     const store = t.objectStore(name);
     for (const key of await wrap(store.index('captureId').getAllKeys(IDBKeyRange.only(captureId)))) store.delete(key);
   }
@@ -236,10 +260,17 @@ export async function appendPage(captureId, page) {
   await done;
 }
 
+export async function appendEvent(captureId, event) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['events'], 'readwrite');
+  t.objectStore('events').add({ captureId, event });
+  await done;
+}
+
 /**
  * The batch a capture sends next, under the seq after its last acknowledged
- * one: { seq, entries, pages, keys, pageKeys, bytes }, with no entries and no
- * pages when nothing is queued.
+ * one: { seq, entries, pages, events, keys, pageKeys, eventKeys, bytes },
+ * with nothing in it when nothing is queued.
  *
  * Pinned in the capture's record before it is first sent, and the same on
  * every attempt, after a timeout and across a worker restart, until the
@@ -251,13 +282,16 @@ export async function appendPage(captureId, page) {
  * seq is picked anew: a smaller one, or one led by the entry the server
  * refused for its own size, cut down in place (replaceEntry()).
  *
- * A new batch is the oldest entries and pages that selectBatch() picks for
- * `maxBytes`, the room a chunk has besides its envelope, in UTF-8 bytes as the
- * server counts them. It always has at least one entry when any exist, even
- * if that entry is over budget, so an entry larger than a batch still goes
- * out, and is cut down on its 413.
+ * A new batch is the oldest entries, pages and, with `events`, events that
+ * selectBatch() picks for `maxBytes`, the room a chunk has besides its
+ * envelope, in UTF-8 bytes as the server counts them. It always has at
+ * least one entry when any exist, even if that entry is over budget, so an
+ * entry larger than a batch still goes out, and is cut down on its 413.
+ * Without `events`, as for a server that does not keep them, the events stay
+ * queued. A pinned batch that carried events carries them on every attempt,
+ * `events` or not: that seq's chunk may be stored with them.
  */
-export async function pinBatch(captureId, { maxEntries, maxBytes }) {
+export async function pinBatch(captureId, { maxEntries, maxBytes, events = false, maxEvents = MAX_BATCH_EVENTS }) {
   const record = await getCapture(captureId);
   if (!record) return null;
   const db = await openDb();
@@ -267,48 +301,60 @@ export async function pinBatch(captureId, { maxEntries, maxBytes }) {
   }
   const seq = record.seq + 1;
   // Each store is read only as far as the batch could reach: past the budget,
-  // or to maxEntries entries.
+  // or to maxEntries entries, or maxEvents events.
   const entries = await readUntil(db, 'entries', captureId, (taken, bytes) => taken >= maxEntries || bytes > maxBytes);
   const pages = await readUntil(db, 'pages', captureId, (_taken, bytes) => bytes > maxBytes);
+  const queuedEvents = events ? await readUntil(db, 'events', captureId, (taken, bytes) => taken >= maxEvents || bytes > maxBytes) : [];
   const pick = selectBatch({
     entries: entries.map((row) => row.bytes),
     pages: pages.map((row) => row.bytes),
+    events: queuedEvents.map((row) => row.bytes),
     budget: maxBytes,
     maxEntries,
+    maxEvents,
   });
   const chosen = entries.slice(0, pick.entries);
   const chosenPages = pages.slice(0, pick.pages);
+  const chosenEvents = queuedEvents.slice(0, pick.events);
   const batch = {
     seq,
     entries: chosen.map((row) => row.value),
     pages: chosenPages.map((row) => row.value),
+    events: chosenEvents.map((row) => row.value),
     keys: chosen.map((row) => row.key),
     pageKeys: chosenPages.map((row) => row.key),
+    eventKeys: chosenEvents.map((row) => row.key),
     bytes: pick.bytes,
   };
-  if (batch.keys.length || batch.pageKeys.length) {
-    await updateCapture(captureId, { pin: { seq, entryKeys: batch.keys, pageKeys: batch.pageKeys } });
+  if (batch.keys.length || batch.pageKeys.length || batch.eventKeys.length) {
+    await updateCapture(captureId, { pin: { seq, entryKeys: batch.keys, pageKeys: batch.pageKeys, eventKeys: batch.eventKeys } });
   }
   return batch;
 }
 
 /** A pinned batch read back, or null if any of its records is gone. */
 async function readPinned(db, captureId, pin) {
-  const { t } = tx(db, ['entries', 'pages'], 'readonly');
-  const [rows, pageRows] = await Promise.all([
+  // A pin written by version 2 of the database names no events.
+  const eventKeys = pin.eventKeys ?? [];
+  const { t } = tx(db, Object.keys(QUEUES), 'readonly');
+  const [rows, pageRows, eventRows] = await Promise.all([
     Promise.all(pin.entryKeys.map((key) => wrap(t.objectStore('entries').get(key)))),
     Promise.all(pin.pageKeys.map((key) => wrap(t.objectStore('pages').get(key)))),
+    Promise.all(eventKeys.map((key) => wrap(t.objectStore('events').get(key)))),
   ]);
-  if ([...rows, ...pageRows].some((row) => row?.captureId !== captureId)) return null;
+  if ([...rows, ...pageRows, ...eventRows].some((row) => row?.captureId !== captureId)) return null;
   const entries = rows.map((row) => row.entry);
   const pages = pageRows.map((row) => row.page);
+  const events = eventRows.map((row) => row.event);
   return {
     seq: pin.seq,
     entries,
     pages,
+    events,
     keys: pin.entryKeys,
     pageKeys: pin.pageKeys,
-    bytes: [...entries, ...pages].reduce((sum, value) => sum + byteSize(value), 0),
+    eventKeys,
+    bytes: [...entries, ...pages, ...events].reduce((sum, value) => sum + byteSize(value), 0),
   };
 }
 
@@ -323,7 +369,7 @@ export async function unpin(captureId) {
 }
 
 /**
- * A capture's oldest entries or pages, each with its byteSize(), until
+ * A capture's oldest entries, pages or events, each with its byteSize(), until
  * `enough(taken, bytes)` says no more could go into a batch.
  *
  * One transaction per store: an IndexedDB transaction closes as soon as the
@@ -331,7 +377,7 @@ export async function unpin(captureId) {
  * two awaited cursor walks would be inactive by the time the second started.
  */
 async function readUntil(db, name, captureId, enough) {
-  const field = name === 'entries' ? 'entry' : 'page';
+  const field = QUEUES[name];
   const rows = [];
   let bytes = 0;
   const { t } = tx(db, [name], 'readonly');
@@ -364,43 +410,63 @@ export async function replaceEntry(captureId, key, entry) {
 
 /**
  * Delete an acknowledged batch, from pinBatch(), and record its seq as the
- * capture's last chunk sent, with the entries it carried counted as uploaded,
- * and nothing pinned. Resolves to the capture's record as it now is.
+ * capture's last chunk sent, with the entries and events it carried counted
+ * as uploaded, and nothing pinned. Resolves to the capture's record as it
+ * now is.
  *
  * One transaction, so the entries and the seq that numbered them disappear and
  * advance together. Recorded separately, a restart between the two would find
  * the entries gone but the old seq, and send the next batch under a seq the
  * server already holds, replacing that chunk.
+ *
+ * With `keepEvents`, for a reply that did not count the events the chunk
+ * carried, the batch's events are not deleted: the server did not keep them,
+ * so they stay here, for Save .har. The capture is marked `eventsRefused`,
+ * in the same transaction, so that none is sent to that server again.
  */
-export async function commitBatch(captureId, batch) {
+export async function commitBatch(captureId, batch, { keepEvents = false } = {}) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries', 'pages', 'captures'], 'readwrite');
+  const { t, done } = tx(db, [...Object.keys(QUEUES), 'captures'], 'readwrite');
   const entryStore = t.objectStore('entries');
   for (const key of batch.keys) entryStore.delete(key);
   const pageStore = t.objectStore('pages');
   for (const key of batch.pageKeys) pageStore.delete(key);
+  const eventKeys = batch.eventKeys ?? [];
+  if (!keepEvents) {
+    const eventStore = t.objectStore('events');
+    for (const key of eventKeys) eventStore.delete(key);
+  }
   const captures = t.objectStore('captures');
   const record = await wrap(captures.get(captureId));
   // The server took it, so the failures noted before are over.
   const next = record
-    ? { ...record, seq: batch.seq, uploaded: record.uploaded + batch.keys.length, pin: null, failures: 0, retryAt: null, lastError: null }
+    ? {
+        ...record,
+        seq: batch.seq,
+        uploaded: record.uploaded + batch.keys.length,
+        uploadedEvents: (record.uploadedEvents ?? 0) + (keepEvents ? 0 : eventKeys.length),
+        eventsRefused: Boolean(record.eventsRefused || keepEvents),
+        pin: null,
+        failures: 0,
+        retryAt: null,
+        lastError: null,
+      }
     : null;
   if (next) captures.put(next);
   await done;
   return next;
 }
 
-/** How many entries and pages a capture has queued. */
+/** How many entries, pages and events a capture has queued. */
 export async function counts(captureId) {
-  if (captureId == null) return { entries: 0, pages: 0 };
+  if (captureId == null) return { entries: 0, pages: 0, events: 0 };
   const db = await openDb();
-  const { t } = tx(db, ['entries', 'pages'], 'readonly');
+  const { t } = tx(db, Object.keys(QUEUES), 'readonly');
   const only = IDBKeyRange.only(captureId);
-  const [entries, pages] = await Promise.all([
-    wrap(t.objectStore('entries').index('captureId').count(only)),
-    wrap(t.objectStore('pages').index('captureId').count(only)),
-  ]);
-  return { entries, pages };
+  const [entries, pages, events] = await Promise.all(
+    Object.keys(QUEUES).map((name) => wrap(t.objectStore(name).index('captureId').count(only))),
+  );
+  return { entries, pages, events };
 }
 
 /**
@@ -409,15 +475,14 @@ export async function counts(captureId) {
  * empty HAR, as 1.0.1 did, rather than failing on a key IndexedDB refuses.
  */
 export async function readAll(captureId) {
-  if (captureId == null) return { entries: [], pages: [] };
+  if (captureId == null) return { entries: [], pages: [], events: [] };
   const db = await openDb();
-  const { t } = tx(db, ['entries', 'pages'], 'readonly');
+  const { t } = tx(db, Object.keys(QUEUES), 'readonly');
   const only = IDBKeyRange.only(captureId);
-  const [entries, pages] = await Promise.all([
-    wrap(t.objectStore('entries').index('captureId').getAll(only)),
-    wrap(t.objectStore('pages').index('captureId').getAll(only)),
-  ]);
-  return { entries: entries.map((row) => row.entry), pages: pages.map((row) => row.page) };
+  const [entries, pages, events] = await Promise.all(
+    Object.keys(QUEUES).map((name) => wrap(t.objectStore(name).index('captureId').getAll(only))),
+  );
+  return { entries: entries.map((row) => row.entry), pages: pages.map((row) => row.page), events: events.map((row) => row.event) };
 }
 
 // ---------------------------------------------------------------------------
