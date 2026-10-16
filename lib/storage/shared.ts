@@ -214,12 +214,12 @@ export function storedArray(text: string | null, key: string): unknown[] {
  *
  * A read that fails is thrown when its turn comes, and ends the generator.
  */
-export async function* readInOrder<T>(
-  keys: string[],
-  read: (key: string) => Promise<T>,
+export async function* readInOrder<K, T>(
+  keys: K[],
+  read: (key: K) => Promise<T>,
   concurrency = 6,
 ): AsyncGenerator<T> {
-  const start = (key: string) => {
+  const start = (key: K) => {
     const pending = read(key);
     // A read can fail while it waits its turn, which may be long when the
     // client reads slowly. The await below reports it; until then it must

@@ -14,7 +14,7 @@
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
 //   NETCAPTURE_FEATURES         the optional features to advertise, comma
 //                               separated, or "none"; default every feature
-//                               this server implements (policy)
+//                               this server implements (policy, events)
 //
 // A capture holds live session cookies, so it is a credential; running this
 // server keeps captures on the machine that recorded them. The implementation
@@ -39,10 +39,12 @@ const MAX_POLICY_BYTES = 4096;
 // lists it. NETCAPTURE_FEATURES chooses which of its features this server
 // lists: unset or blank, all of them; "none", none; otherwise the names
 // given, and a name it does not implement is reported when it starts. A
-// feature not listed is not used either: a start's policy is then ignored,
-// as a server without the feature ignores it.
+// feature not listed is not used either: the server then behaves as one
+// without it, which ignores a start's policy and a chunk's events, as it
+// ignores any field it does not recognise, and does not know the views
+// events and event.
 
-const IMPLEMENTED_FEATURES = ['policy'];
+const IMPLEMENTED_FEATURES = ['policy', 'events'];
 
 function resolveFeatures(raw) {
   const names = String(raw ?? '')
@@ -58,6 +60,7 @@ function resolveFeatures(raw) {
 }
 
 const { features: FEATURES, ignored: IGNORED_FEATURES } = resolveFeatures(process.env.NETCAPTURE_FEATURES);
+const EVENTS = FEATURES.includes('events');
 
 /**
  * A start's `policy` as it is stored: a plain object whose compact JSON is at
@@ -92,9 +95,10 @@ if (!SECRET) {
 //   <root>/captures/<project>/<id>/meta.json
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
+//   <root>/captures/<project>/<id>/events/000001.json   the events feature
 //
-// Chunks are numbered, so re-POSTing seq 4 overwrites seq 4. That property is
-// what makes a retry after a timeout safe.
+// Chunks are numbered, so re-POSTing seq 4 overwrites seq 4, its events
+// included. That property is what makes a retry after a timeout safe.
 
 const CAPTURES = join(ROOT, 'captures');
 const pad = (n) => String(n).padStart(6, '0');
@@ -255,7 +259,7 @@ async function ingest(req, res, url) {
       storage: `filesystem (${ROOT})`,
       maxChunkBytes: MAX_CHUNK_BYTES,
       encodings: ['gzip', 'identity'],
-      views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
+      views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk', ...(EVENTS ? ['events', 'event'] : [])],
       features: FEATURES,
       ui: '/captures',
     });
@@ -310,7 +314,18 @@ async function ingest(req, res, url) {
     const pages = Array.isArray(payload.pages) ? payload.pages : [];
     await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
     if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
-    return json(res, 200, { ok: true, seq, entries: entries.length });
+    if (!EVENTS) return json(res, 200, { ok: true, seq, entries: entries.length });
+    // The events feature: the seq's events, stored as sent, replace what it
+    // had. An absent field, an empty list or anything that is not a list
+    // means none, and removes what the seq had, as a chunk sent again
+    // replaces its entries. The reply counts what was stored: a client that
+    // sent events and finds no count in the reply learns that this server
+    // did not keep them.
+    const events = Array.isArray(payload.events) ? payload.events : [];
+    const path = join(capture, 'events', `${pad(seq)}.json`);
+    if (events.length) await writeJson(path, events);
+    else if (inside(path)) await rm(path, { force: true });
+    return json(res, 200, { ok: true, seq, entries: entries.length, events: events.length });
   }
 
   if (payload.op === 'finish') {
@@ -322,6 +337,9 @@ async function ingest(req, res, url) {
       endedAt: String(payload.endedAt ?? new Date().toISOString()),
       entries: Number(payload.entries) || 0,
       chunks: Number(payload.chunks) || 0,
+      // The events feature: the number of events the client sent, when it
+      // gives one. Anything else leaves the stored count as it was.
+      ...(EVENTS && Number.isSafeInteger(payload.events) && payload.events >= 0 ? { events: payload.events } : {}),
       status: 'finished',
     };
     await writeJson(path, next);
@@ -387,6 +405,41 @@ async function* chunkEntriesOf(capture) {
   for (const path of await chunksOf(capture)) yield await readArray(path);
 }
 
+/** A capture's events files in seq order, as { seq, path }. */
+async function eventFilesOf(capture) {
+  const files = [];
+  for (const file of await walk(join(capture, 'events'))) {
+    const seq = seqOf(file.path);
+    if (seq !== null) files.push({ seq, path: file.path });
+  }
+  return files.sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * A row of view=events: the event's members except its detail, after n and
+ * seq, which replace any members of those names. An event that is not an
+ * object has no members to give, and its row is n and seq alone.
+ * Object.fromEntries rather than assignment, so that a member named
+ * __proto__ stays a member.
+ */
+function eventRow(event, n, seq) {
+  const members = event && typeof event === 'object' && !Array.isArray(event) ? Object.entries(event) : [];
+  return Object.fromEntries([
+    ['n', n],
+    ['seq', seq],
+    ...members.filter(([key]) => key !== 'detail' && key !== 'n' && key !== 'seq'),
+  ]);
+}
+
+/**
+ * The `after` of view=events, and the `n` of view=event: an integer of 0 or
+ * more, written as one (no sign, exponent, leading zero or space), or null
+ * for anything else.
+ */
+function countParam(raw) {
+  return /^(0|[1-9][0-9]*)$/.test(raw ?? '') && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
+
 /**
  * A JSON response written as `parts` produces it, rather than built in memory
  * first, so that a view of a large capture neither holds the whole result nor
@@ -424,6 +477,9 @@ async function stream(res, parts, extra = {}) {
   }
 }
 
+/** The `type` of an entry's _initiator or _target, when it is an object that has one. */
+const typeOf = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value.type : undefined);
+
 const summarise = (entry, n) => ({
   n,
   at: entry.startedDateTime,
@@ -438,6 +494,18 @@ const summarise = (entry, n) => ({
   posted: Boolean(entry.request?.postData?.text),
   tab: entry._tabId,
   error: entry._error,
+  // The events feature: what joins an entry to the events, each when the
+  // entry has it. Events name a page, a frame and a request by these.
+  ...(EVENTS
+    ? {
+        page: entry.pageref,
+        frame: entry._frameId,
+        req: entry._requestId,
+        initiator: typeOf(entry._initiator),
+        op: entry._operation,
+        target: typeOf(entry._target),
+      }
+    : {}),
 });
 
 async function captureRoute(req, res, url, rawId) {
@@ -469,26 +537,31 @@ async function captureRoute(req, res, url, rawId) {
   }
 
   // The chunk views read the stored form: view=chunks lists the chunk files
-  // with their sizes and the sizes of their pages files, from one listing of
-  // the capture, and view=chunk splices one chunk's entries and pages files
-  // into its response as they are, without parsing them. A reader fetches
-  // only the chunks it has not seen, or whose sizes have changed since. Both
-  // sizes are listed because view=chunk returns both: a seq re-sent with the
-  // same entries and more pages changes only its pages file.
+  // with their sizes and the sizes of their pages and events files, from one
+  // listing of the capture, and view=chunk splices one chunk's entries, pages
+  // and events files into its response as they are, without parsing them. A
+  // reader fetches only the chunks it has not seen, or whose sizes have
+  // changed since. Every size is listed because view=chunk returns each file:
+  // a seq re-sent with the same entries and more pages changes only its
+  // pages file.
   if (view === 'chunks') {
     const chunks = [];
     const pages = new Map();
+    const events = new Map();
     for (const file of await walk(capture)) {
-      // captures/<project>/<id>/<chunks|pages>/<seq>.json
+      // captures/<project>/<id>/<chunks|pages|events>/<seq>.json
       const [, , , kind, name, ...deeper] = file.rel.split('/');
       const seq = name && !deeper.length ? seqOf(name) : null;
       if (seq === null) continue;
-      // events: the size of the seq's events file, which a server without the
-      // events feature never has.
       if (kind === 'chunks') chunks.push({ seq, bytes: file.size, pages: 0, events: 0 });
       else if (kind === 'pages') pages.set(seq, file.size);
+      // Events a server without the feature does not have.
+      else if (kind === 'events' && EVENTS) events.set(seq, file.size);
     }
-    for (const chunk of chunks) chunk.pages = pages.get(chunk.seq) ?? 0;
+    for (const chunk of chunks) {
+      chunk.pages = pages.get(chunk.seq) ?? 0;
+      chunk.events = events.get(chunk.seq) ?? 0;
+    }
     chunks.sort((a, b) => a.seq - b.seq);
     return json(res, 200, { capture: id, chunks });
   }
@@ -499,14 +572,56 @@ async function captureRoute(req, res, url, rawId) {
     const entries = await readText(join(capture, 'chunks', `${pad(seq)}.json`));
     if (entries === null) return json(res, 404, { error: 'no such chunk' });
     const pages = await readText(join(capture, 'pages', `${pad(seq)}.json`));
+    const events = EVENTS ? await readText(join(capture, 'events', `${pad(seq)}.json`)) : null;
     const parts = [
       `{"capture":${JSON.stringify(id)},"seq":${seq},"entries":`,
       arrayText(entries, 'chunk'),
       ',"pages":',
       pages === null ? '[]' : arrayText(pages, 'pages'),
+      ...(EVENTS ? [',"events":', events === null ? '[]' : arrayText(events, 'events')] : []),
       '}',
     ];
     return stream(res, parts);
+  }
+
+  // The events feature's views. view=events streams a row per event, in seq
+  // order and then in the order sent, numbered from 0 across the capture,
+  // each the event without its detail; with `after`, only the rows after
+  // that n, and the count of every event all the same. view=event returns
+  // one event whole, by its n. An events file that cannot be read breaks
+  // view=events off and makes view=event an error, as a chunk file does
+  // the views of entries.
+  if (view === 'events' && EVENTS) {
+    const rawAfter = url.searchParams.get('after');
+    const after = rawAfter === null ? -1 : countParam(rawAfter);
+    if (after === null) return json(res, 400, { error: 'after must be an integer of 0 or more' });
+    const files = await eventFilesOf(capture);
+    return stream(res, (async function* () {
+      yield `{"capture":${JSON.stringify(id)},"events":[`;
+      let n = 0;
+      let rows = 0;
+      for (const { seq, path } of files) {
+        let text = '';
+        for (const event of await readArray(path)) {
+          if (n > after) text += (rows++ ? ',' : '') + JSON.stringify(eventRow(event, n, seq));
+          n += 1;
+        }
+        if (text) yield text;
+      }
+      yield `],"count":${n}}`;
+    })());
+  }
+
+  if (view === 'event' && EVENTS) {
+    const n = countParam(url.searchParams.get('n'));
+    if (n === null) return json(res, 400, { error: 'n must be an integer of 0 or more' });
+    let i = 0;
+    for (const { path } of await eventFilesOf(capture)) {
+      const events = await readArray(path);
+      if (n < i + events.length) return json(res, 200, { capture: id, n, event: events[n - i] });
+      i += events.length;
+    }
+    return json(res, 404, { error: 'out of range', count: i });
   }
 
   if (view === 'entry') {
@@ -569,6 +684,7 @@ async function captureRoute(req, res, url, rawId) {
   });
 
   const paths = await chunksOf(capture);
+  const eventFiles = EVENTS ? await eventFilesOf(capture) : [];
   return stream(
     res,
     (async function* () {
@@ -582,7 +698,20 @@ async function captureRoute(req, res, url, rawId) {
         yield first ? inner : `,${inner}`;
         first = false;
       }
-      yield ']}}';
+      yield ']';
+      // The events feature: log._events, after the entries, each seq's events
+      // file spliced as stored, in seq order. A capture without events has
+      // no _events, and downloads as it did before the feature.
+      let events = false;
+      for (const { path } of eventFiles) {
+        const text = await readText(path);
+        if (text === null) continue;
+        const inner = arrayText(text, 'events').slice(1, -1).trim();
+        if (!inner) continue;
+        yield events ? `,${inner}` : `,"_events":[${inner}`;
+        events = true;
+      }
+      yield events ? ']}}' : '}}';
     })(),
     { 'content-disposition': `attachment; filename="${id}.har"` },
   );

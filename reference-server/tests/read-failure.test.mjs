@@ -1,4 +1,6 @@
-// A capture with a chunk file that cannot be read, read through every view.
+// A capture with a chunk file that cannot be read, read through every view;
+// and, on a server with the events feature, one with an events file that
+// cannot be read.
 //
 //   node reference-server/tests/read-failure.test.mjs
 //   node reference-server/tests/read-failure.test.mjs <base-url> <data-dir>
@@ -14,7 +16,9 @@
 // before the chunks are read. A chunk that cannot be read must then break the
 // response off (docs/protocol.md, Streaming). Passed over as if it were
 // empty, it would end a response that only looks complete: the index would
-// have a lower count, and every later row an n that names another entry.
+// have a lower count, and every later row an n that names another entry. The
+// same holds of view=events and its events files, and of the download's
+// _events.
 // lib/tests/captures-route.test.mjs tests the same of the application over
 // Vercel Blob, with reads that fail as the service fails them.
 
@@ -53,6 +57,9 @@ if (!SECRET) {
 }
 const PROJECT = 'acme-shop';
 const ID = '20261015T000000Z-read-failure';
+
+/** Two events a chunk; chunk 2's are events 2 and 3 of the capture. */
+const event = (seq, i) => ({ id: `q7m2xa.${seq}.${i}`, kind: 'click', t: Date.UTC(2026, 9, 15, 12, seq, i), detail: { i } });
 
 /** Two entries a chunk; chunk 2's are entries 2 and 3 of the capture. */
 const entry = (seq, i) => ({
@@ -101,10 +108,13 @@ const STREAMED = [
 
 try {
   await waitUp(base);
+  const caps = await (await fetch(`${base}/api/ingest`)).json();
+  const withEvents = Boolean(caps.features?.includes('events'));
   await ingest({ op: 'start', captureId: ID, project: PROJECT, label: 'read failure', startedAt: new Date().toISOString() });
   for (const seq of [1, 2, 3]) {
     const pages = [{ id: `page_${seq}`, startedDateTime: '2026-10-15T12:00:00.000Z', title: 'https://shop.example.com/', pageTimings: {} }];
-    await ingest({ op: 'chunk', captureId: ID, project: PROJECT, seq, entries: [entry(seq, 0), entry(seq, 1)], pages });
+    const events = withEvents ? { events: [event(seq, 0), event(seq, 1)] } : {};
+    await ingest({ op: 'chunk', captureId: ID, project: PROJECT, seq, entries: [entry(seq, 0), entry(seq, 1)], pages, ...events });
   }
   await ingest({ op: 'finish', captureId: ID, project: PROJECT, entries: 6, chunks: 3 });
 
@@ -148,8 +158,38 @@ try {
     await restore();
   }
 
+  // --- events 2 cannot be read ------------------------------------------------------
+  if (withEvents) {
+    restore = await makeUnreadable(stored('events', 2));
+    try {
+      for (const [what, query] of [['view=events', '&view=events'], ['the download', '']]) {
+        const res = await read(query);
+        check(`${what}: an events file that cannot be read breaks the response off, after its 200`, () => {
+          assert.equal(res.status, 200);
+          assert.ok(res.broken, `the response ended as if complete: ${res.text?.slice(-120)}`);
+        });
+      }
+      const later = await read('&view=event&n=4');
+      const earlier = await read('&view=event&n=1');
+      check('view=event past that file is a 5xx with an error, not the event after it', () => assert.ok(isError(later), `${later.status} ${later.text}`));
+      check('view=event before it reads as usual', () => {
+        assert.equal(earlier.status, 200, earlier.text);
+        assert.deepEqual(JSON.parse(earlier.text).event, event(1, 1));
+      });
+      const chunk = await read('&view=chunk&seq=2');
+      check('view=chunk of that seq is a 5xx with an error', () => assert.ok(isError(chunk), `${chunk.status} ${chunk.text}`));
+    } finally {
+      await restore();
+    }
+  } else {
+    results.push('  skip an events file that cannot be read: the server does not list the events feature');
+  }
+
   const again = JSON.parse((await read('')).text);
-  check('once the files can be read again, so can the capture', () => assert.equal(again.log.entries.length, 6));
+  check('once the files can be read again, so can the capture', () => {
+    assert.equal(again.log.entries.length, 6);
+    if (withEvents) assert.equal(again.log._events.length, 6);
+  });
 } catch (err) {
   results.push(`  FAIL the test ran to the end\n       ${err.stack || err}`);
   process.exitCode = 1;
@@ -162,4 +202,4 @@ try {
 
 console.log(`read failure (${given ? base : 'reference server'})`);
 console.log(results.join('\n'));
-console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);
+console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.filter((line) => line.startsWith('  ok')).length} checks passed`);

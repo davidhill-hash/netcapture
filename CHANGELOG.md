@@ -39,6 +39,21 @@ project uses [Semantic Versioning](https://semver.org/).
   a server offers: by default every feature it implements, or `none`. The
   conformance suite checks `features` in the handshake and, when a server
   lists it, the feature under `policy`.
+- The `events` feature, on both servers, for the page activity a client
+  records: a `chunk` may carry `events`, which a server with the feature
+  stores by `seq`, as sent, and counts in its reply (`"events": 4`); a seq
+  sent again replaces its events, and one sent without events has none.
+  `view=events` streams every event as a row, without its `detail`, with its
+  `n` and `seq`, and takes `after=<n>`; `view=event&n=<n>` returns one event
+  whole; the HAR download ends with `log._events`, in seq order, and a
+  capture without events downloads as before. With the feature, index rows
+  carry `page`, `frame`, `req`, `initiator`, `op` and `target`, which join an
+  entry to the events, `view=chunks` gives each seq's events size and
+  `view=chunk` its events, and a `finish` may carry the number of events
+  sent. Both servers offer it by default, the application on Vercel Blob
+  too; `NETCAPTURE_FEATURES=policy` turns it off. docs/protocol.md defines
+  the event envelope, what a server with the feature does, and the views.
+  The extension does not record events yet.
 - `netcapture import` of a HAR downloaded from a netcapture server keeps the
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
