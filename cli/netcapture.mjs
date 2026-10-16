@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 // What a capture's policy says, as one line: shared with the extension,
 // which writes the policy.
 import { policyLine, presetLabel } from '../extension/policy.js';
+// How a capture's page activity is printed.
+import { eventLine, eventRef, filterRows, listOf } from './lib/events.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROTOCOL_VERSION = 1;
@@ -57,13 +59,16 @@ Commands:
                                             List captures, newest first
   index <id> [--grep <regex>] [--limit <n>] What was recorded, then one line per request
   entry <id> <n>                            One request, including bodies
+  events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]
+                                            Page activity, one line per event
+  event <id> <e#>                           One event, whole
   search <id> <text> [--in url|body|all] [--limit <n>]
                                             Search URLs and bodies
   get <id> [--out <file>]                   Download the capture as a HAR file
   import <file.har> [--project <name>] [--label <text>]
                                             Upload an existing HAR file
   rm <id>                                   Delete a capture
-  status                                    Show configuration and connectivity
+  status                                    Show configuration, connectivity and what the server offers
   verify [<url>] [--assume <section>[,...]] Run the protocol conformance suite
 
 Options:
@@ -76,7 +81,7 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|search|get|import|rm|status|verify)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|events|event|search|get|import|rm|status|verify)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
@@ -210,13 +215,81 @@ async function list() {
   for (const c of rows) {
     const when = c.startedAt ? c.startedAt.replace('T', ' ').slice(0, 16) : '';
     const live = c.status === 'recording' ? ' ● recording' : '';
+    // The events its finish counted, on a server with the events feature;
+    // `events` lists them.
+    const events = Number.isSafeInteger(c.events) && c.events >= 0 ? `${String(c.events).padStart(5)} events  ` : '';
     // The preset it was recorded with, from the policy a server with the
     // policy feature keeps; `index` prints the whole policy.
     console.log(
-      `${c.id}  [${c.project}]\n  ${when}  ${String(c.entries ?? '?').padStart(5)} requests  ` +
+      `${c.id}  [${c.project}]\n  ${when}  ${String(c.entries ?? '?').padStart(5)} requests  ${events}` +
         `${fmtBytes(c.bytes).padStart(6)}${live}  ${presetLabel(c)}${c.label ? `  ${c.label}` : ''}`,
     );
   }
+}
+
+/**
+ * What the server answers at GET /api/ingest, unauthenticated: its
+ * capabilities, or null when it does not say.
+ */
+async function capabilities() {
+  try {
+    const res = await fetch(`${BASE}/api/ingest`);
+    const caps = res.ok ? await res.json() : null;
+    return caps && typeof caps === 'object' && !Array.isArray(caps) ? caps : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exit unless the server stores page activity: it lists the events feature,
+ * and the views that read it. A server that does not would answer those
+ * views with the whole HAR (docs/protocol.md).
+ */
+async function requireEvents() {
+  const caps = await capabilities();
+  const listed = (key) => Array.isArray(caps?.[key]) && caps[key];
+  if (listed('features') && caps.features.includes('events') && listed('views') && caps.views.includes('events') && caps.views.includes('event')) return;
+  console.error('this server does not store page activity (no "events" feature)');
+  process.exit(1);
+}
+
+/**
+ * A capture's page activity, one line per event, as view=events gives its
+ * rows: without their detail, which `event` prints.
+ */
+async function events(id) {
+  await requireEvents();
+  const project = await projectOf(id);
+  const after = flag('after');
+  if (after != null && !/^\d+$/.test(after)) {
+    console.error('--after takes the number of an event, such as 12');
+    process.exit(1);
+  }
+  const format = flag('format', 'text');
+  if (!['text', 'json'].includes(format)) {
+    console.error('--format takes text or json');
+    process.exit(1);
+  }
+  const data = await (await api(withProject(id, project, `&view=events${after != null ? `&after=${after}` : ''}`))).json();
+  const kinds = listOf(flag('kind'));
+  const rows = filterRows(data.events, { kinds, tab: flag('tab'), grep: flag('grep'), limit: Number(flag('limit', '0')) || 0 });
+  if (format === 'json') return console.log(JSON.stringify({ capture: data.capture, count: data.count, events: rows }, null, 2));
+  console.log(`${rows.length} of ${data.count} events${kinds ? ` (${kinds.join(', ')})` : ''}`);
+  for (const row of rows) console.log(eventLine(row));
+}
+
+/** One event, whole, as the server stores it: its detail included, references left as they are. */
+async function event(id, ref) {
+  const n = eventRef(ref);
+  if (n === null) {
+    console.error('event takes the event to print, as e12 or 12');
+    process.exit(1);
+  }
+  await requireEvents();
+  const project = await projectOf(id);
+  const data = await (await api(withProject(id, project, `&view=event&n=${n}`))).json();
+  console.log(JSON.stringify(data.event, null, 2));
 }
 
 async function runVerify(url) {
@@ -488,11 +561,24 @@ async function remove(id) {
 }
 
 async function status() {
-  console.log(`server  ${BASE}`);
-  console.log(`secret  ${SECRET ? 'set' : 'MISSING'}`);
+  console.log(`server    ${BASE}`);
+  // What it offers, which decides what it keeps: page activity needs the
+  // events feature.
+  const caps = await capabilities();
+  if (caps) {
+    const about = [caps.server, Number(caps.protocol) ? `protocol ${caps.protocol}` : null, caps.storage].filter((v) => typeof v === 'string' && v);
+    if (about.length) console.log(`about     ${about.join(' · ')}`);
+    const features = Array.isArray(caps.features) ? caps.features.filter((f) => typeof f === 'string') : [];
+    console.log(`features  ${features.length ? features.join(', ') : 'none'}${features.includes('events') ? '' : ' (page activity is not stored)'}`);
+    if (Array.isArray(caps.views)) console.log(`views     ${caps.views.join(', ')}`);
+    if (Number(caps.maxChunkBytes) > 0) console.log(`limits    request ${fmtBytes(Number(caps.maxChunkBytes))}`);
+  } else {
+    console.log('features  unknown (the server did not say what it offers)');
+  }
+  console.log(`secret    ${SECRET ? 'set' : 'MISSING'}`);
   if (!SECRET) return;
   const res = await fetch(`${BASE}/api/captures?limit=1`, { headers: AUTH });
-  console.log(`reach   ${res.status} ${res.statusText}`);
+  console.log(`reach     ${res.status} ${res.statusText}`);
 }
 
 const [a, b] = positional;
@@ -501,6 +587,8 @@ const run = {
   projects: () => projects(),
   index: () => index(a),
   entry: () => entry(a, b),
+  events: () => events(a),
+  event: () => event(a, b),
   search: () => search(a, b),
   get: () => get(a),
   import: () => importFile(a),

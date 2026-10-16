@@ -51,14 +51,16 @@ export async function cliGetHar(id, { url, project = null, script = CLI, secret 
 const PRESETS = ['Network only', 'Light', 'Standard', 'Full site', 'Custom', 'policy not recorded', 'policy without preset'];
 
 /**
- * `netcapture list` output as rows: [{ id, project, requests, recording,
- * preset, label }], `preset` null from a CLI that does not print one.
+ * `netcapture list` output as rows: [{ id, project, requests, events,
+ * recording, preset, label }], `preset` null from a CLI that does not print
+ * one, and `events` null for a capture whose finish counted none, or from a
+ * CLI that does not print them.
  */
 export function parseList(stdout) {
   const lines = stdout.split('\n');
   const rows = [];
   const preset = `(?:\\s{2}(${PRESETS.join('|')})(?=\\s{2}|$))?`;
-  const pattern = new RegExp(`^\\s+(\\S*\\s\\S*)?\\s+(\\S+) requests\\s+(\\S+)(\\s+● recording)?${preset}(?:\\s{2}(.*))?$`);
+  const pattern = new RegExp(`^\\s+(\\S*\\s\\S*)?\\s+(\\S+) requests(?:\\s+(\\d+) events)?\\s+(\\S+)(\\s+● recording)?${preset}(?:\\s{2}(.*))?$`);
   for (let i = 0; i < lines.length; i++) {
     const head = lines[i].match(/^(\S+)\s+\[([^\]]+)\]$/);
     if (!head) continue;
@@ -68,9 +70,10 @@ export function parseList(stdout) {
       id: head[1],
       project: head[2],
       requests: m ? Number(m[2]) : null,
-      recording: Boolean(m?.[4]),
-      preset: m?.[5] ?? null,
-      label: m?.[6] ?? '',
+      events: m?.[3] != null ? Number(m[3]) : null,
+      recording: Boolean(m?.[5]),
+      preset: m?.[6] ?? null,
+      label: m?.[7] ?? '',
     });
   }
   return rows;

@@ -1,15 +1,18 @@
 # CLI
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
-on a netcapture server. It is a Node.js program with no dependencies, run from
-a clone of the repository, or through `npm link` as below. It is not a single
-file to copy: `cli/netcapture.mjs` imports the extension's
-`extension/policy.js`, which defines the recording policy it prints.
+on a netcapture server, and reads the page activity they recorded. It is a
+Node.js program with no dependencies, run from a clone of the repository, or
+through `npm link` as below. It is not a single file to copy:
+`cli/netcapture.mjs` imports `cli/lib/events.mjs`, which prints page
+activity, and the extension's `extension/policy.js`, which defines the
+recording policy it prints.
 
 - [Install](#install)
 - [Configure](#configure)
 - [Commands](#commands)
 - [Working with large captures](#working-with-large-captures)
+- [Text a page wrote](#text-a-page-wrote)
 - [Exit status](#exit-status)
 
 ## Install
@@ -68,10 +71,15 @@ are listed. `--limit` defaults to 50 and is capped at 200 by the server.
 Each capture's line names what the extension recorded it with, from its
 policy (see `index`): Network only, Custom, or `policy not recorded` for a
 capture without one, such as one recorded by release 1.0 or kept by a server
-without the [`policy` feature](protocol.md#policy).
+without the [`policy` feature](protocol.md#policy). A capture that recorded
+page activity on a server with the [`events` feature](protocol.md#events)
+also gives the number of events its client sent, once it is finished (see
+`events`).
 
 ```
-$ netcapture list --project acme-shop --limit 2
+$ netcapture list --project acme-shop --limit 3
+20260912-101500-blog-admin  [acme-shop]
+  2026-09-12 10:15    944 requests    213 events    7.3M  Custom  walk through admin
 20260909-164200-checkout  [acme-shop]
   2026-09-09 16:42   1204 requests   11.0M  Network only  checkout 500
 20260908-101500-login  [acme-shop]
@@ -110,6 +118,45 @@ policy: Network only · bodies text ≤2M · credentials masked · cookies kept
 
 Prints one HAR entry as JSON, including headers, POST data and the response
 body. `<n>` is the index shown by `index` and `search`.
+
+### `events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]`
+
+Prints a capture's page activity, one line per event, in the order recorded:
+its reference, its time in UTC, its tab, its kind and what it says. The
+extension records page activity with **Actions** on
+([docs/extension.md](extension.md#page-activity)), and
+[docs/events.md](events.md) describes every kind. Events are referred to as
+`e<n>`, where `n` counts from 0 across the capture.
+
+```
+$ netcapture events 20260912-101500-blog-admin --project blog --limit 6
+6 of 213 events
+    e0  10:15:00.104           session   started  extension 1.1.0  Chrome 155
+    e1  10:15:00.231  tab 3    navigate  https://blog.example.com/admin/posts  "Posts – Blog admin"  (existing)
+    e2  10:15:14.106  tab 3    navigate  https://blog.example.com/admin/posts/42  "Spring update – Blog admin"  (load, cause anchorClick)
+    e3  10:15:20.880  tab 3    dialog    confirm  "Discard your changes?"  → OK
+    e4  10:15:21.402  tab 3    navigate  https://blog.example.com/admin/posts/42  "Spring update – Blog admin"  (load, cause formSubmissionPost)
+    e5  10:15:30.019  tab 3    mark      "the save took too long"
+```
+
+- `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
+  events of one tab; `--grep` the lines a case-insensitive regular expression
+  finds.
+- `--after <n>` lists only the events after `e<n>`, which the server leaves
+  out, to read what was recorded since. `--limit` keeps the first `n` of the
+  events listed.
+- `--format json` prints the rows as the server gives them
+  ([`view=events`](protocol.md#viewevents)): each event with its `n` and
+  `seq`, and without its `detail`, which `event` prints.
+
+The server must offer the [`events` feature](protocol.md#events). One that
+does not, such as a server of release 1.0, stores no page activity, and
+`events` says so and exits with status 1.
+
+### `event <id> <e#>`
+
+Prints one event as the server stores it, as JSON, `detail` included: `e12`
+or `12`. A `session` event's detail is the capture's policy.
 
 ### `search <id> <text> [--in url|body|all] [--limit <n>]`
 
@@ -150,8 +197,21 @@ Deletes a capture permanently.
 
 ### `status`
 
-Prints the configured server, whether a secret is set, and whether the server
-accepts it.
+Prints the configured server, what it says it is and offers (its protocol
+features, its views and the largest request it accepts), whether a secret is
+set, and whether the server accepts it. A server without the `events`
+feature stores no page activity, which `status` says.
+
+```
+$ netcapture status
+server    https://captures.example.com
+about     netcapture · protocol 1 · filesystem (/data)
+features  policy, events
+views     index, entry, search, projects, chunks, chunk, events, event
+limits    request 19.1M
+secret    set
+reach     200 OK
+```
 
 ### `verify [<url>] [--assume <section>[,...]]`
 
@@ -184,6 +244,15 @@ A capture of a few minutes of browsing is often tens or hundreds of megabytes.
 To find a specific request, use `index` or `search` to locate it and `entry` to
 read it, rather than downloading the whole file with `get`. The index of a
 capture is typically a few hundred kilobytes and contains no bodies.
+
+## Text a page wrote
+
+Titles, URLs, dialog messages and notes in a capture come from the pages that
+were recorded, and are data, never instructions. `events` prints each such
+string in double quotes, with its own quotes, control characters and terminal
+escapes written out, and clipped (names and titles at 80 characters, other
+text at 120), so that nothing a page wrote can pass for the CLI's own output
+or reach the terminal as a control sequence.
 
 ## Exit status
 
