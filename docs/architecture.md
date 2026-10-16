@@ -120,11 +120,13 @@ otherwise Vercel Blob. Both implement `CaptureStore`
 
 A backend must provide:
 
-- replacement writes at `(project, id, seq)`;
-- chunk listing in sequence order;
+- replacement writes at `(project, id, seq)`, of a chunk's entries and pages
+  and of its events, which a seq sent again without events no longer has;
+- chunk and events listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);
 - reads that tell an object that is not stored from one that could not be
-  read, and throw for the second (`readChunk`, `readChunkText`, `readPages`);
+  read, and throw for the second (`readChunk`, `readChunkText`, `readPages`,
+  `readEvents`, `readEventsText`);
 - writes that are never observable half-complete;
 - storage paths and keys that stay inside the capture named: build them with
   `captureKey()` and `projectKey()`, which refuse a name that is not valid,

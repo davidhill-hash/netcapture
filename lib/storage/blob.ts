@@ -4,6 +4,7 @@
 //   captures/<project>/<id>/meta.json          what this recording is
 //   captures/<project>/<id>/chunks/000001.json a batch of HAR entries, as uploaded
 //   captures/<project>/<id>/pages/000001.json  the navigations in that batch
+//   captures/<project>/<id>/events/000001.json the page activity sent with it
 //
 // Chunking keeps a capture readable while it is still recording, limits a
 // failed upload to one retry, and keeps reassembly a concatenation in sequence
@@ -18,6 +19,7 @@ import {
   captureKey,
   chunkRows,
   dedupePages,
+  eventRows,
   isStorageKey,
   pad,
   pageOf,
@@ -43,6 +45,8 @@ const chunkPath = (project: string, id: string, seq: number) =>
   captureKey(project, id, 'chunks', `${pad(seq)}.json`);
 const pagePath = (project: string, id: string, seq: number) =>
   captureKey(project, id, 'pages', `${pad(seq)}.json`);
+const eventsPath = (project: string, id: string, seq: number) =>
+  captureKey(project, id, 'events', `${pad(seq)}.json`);
 
 async function readJson<T>(pathname: string): Promise<T | null> {
   if (!isStorageKey(pathname)) return null;
@@ -117,6 +121,15 @@ export const blobStore: CaptureStore = {
     if (pages?.length) await writeJson(pagePath(project, id, seq), pages);
   },
 
+  async writeEvents(project, id, seq, events) {
+    const pathname = eventsPath(project, id, seq);
+    // A delete of an object that is not stored succeeds, and costs no
+    // operation that Vercel bills, so a seq sent without events needs no
+    // listing first to find out whether it had some.
+    if (events.length) await writeJson(pathname, events);
+    else await del(pathname);
+  },
+
   async finishCapture(project, id, patch) {
     const current = await readJson<CaptureMeta>(metaPath(project, id));
     if (!current) return null;
@@ -171,6 +184,18 @@ export const blobStore: CaptureStore = {
     return readText(key);
   },
 
+  async eventKeys(project, id) {
+    return eventRows(await listUnder(`${dir(project, id)}/events/`));
+  },
+
+  async readEvents(key) {
+    return storedArray(await readText(key), key);
+  },
+
+  async readEventsText(key) {
+    return readText(key);
+  },
+
   async listChunks(project, id) {
     return chunkRows(await listUnder(`${dir(project, id)}/`));
   },
@@ -180,7 +205,8 @@ export const blobStore: CaptureStore = {
     if (!Number.isSafeInteger(seq) || seq < 1) return null;
     const entries = await readText(chunkPath(project, id, seq));
     if (entries === null) return null;
-    return { entries, pages: await readText(pagePath(project, id, seq)) };
+    const [pages, events] = await Promise.all([readText(pagePath(project, id, seq)), readText(eventsPath(project, id, seq))]);
+    return { entries, pages, events };
   },
 
   async deleteCapture(project, id) {

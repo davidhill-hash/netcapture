@@ -1,9 +1,10 @@
 // The CaptureStore interface and the record types it moves. A capture is a meta
-// record plus a numbered sequence of chunks. This is the extension point for a
+// record plus a numbered sequence of chunks, each with the pages and, under the
+// events feature, the events sent with it. This is the extension point for a
 // new storage backend; two rules a backend must honour:
 //
-//   - writeChunk is idempotent on (project, id, seq). A retried chunk replaces
-//     itself and is never appended a second time.
+//   - writeChunk and writeEvents are idempotent on (project, id, seq). A
+//     retried chunk replaces itself and is never appended a second time.
 //   - Reads see writes immediately. A capture is read while still recording, so
 //     a cached chunk list yields a truncated HAR.
 
@@ -24,6 +25,8 @@ export interface CaptureMeta {
   policy?: Record<string, unknown>;
   entries?: number;
   chunks?: number;
+  /** The number of events the client sent, from its finish (the `events` feature). */
+  events?: number;
   status: 'recording' | 'finished';
 }
 
@@ -49,15 +52,25 @@ export interface ChunkInfo {
   bytes: number;
   /** The size of the seq's stored pages object, in bytes; 0 when it has none. */
   pages: number;
+  /** The size of the seq's stored events object, in bytes; 0 when it has none. */
+  events: number;
 }
 
 /**
  * One chunk as stored, for view=chunk to splice into its response without
- * parsing: the text of its entries, and of its pages, null when it has none.
+ * parsing: the text of its entries, of its pages and of its events, each of
+ * the last two null when it has none.
  */
 export interface StoredChunk {
   entries: string;
   pages: string | null;
+  events: string | null;
+}
+
+/** A seq that has events, and the opaque handle to read them by. */
+export interface EventsKey {
+  seq: number;
+  key: string;
 }
 
 export interface ProjectSummary {
@@ -82,6 +95,12 @@ export interface CaptureStore {
     entries: unknown[],
     pages: unknown[],
   ): Promise<void>;
+  /**
+   * Stores the events sent with one seq (the `events` feature), as sent,
+   * replacing any stored at (project, id, seq). An empty list removes them:
+   * a seq sent again without events has none.
+   */
+  writeEvents(project: string, id: string, seq: number, events: unknown[]): Promise<void>;
   /** Marks a capture finished. Returns null if no such capture is stored. */
   finishCapture(project: string, id: string, patch: Partial<CaptureMeta>): Promise<CaptureMeta | null>;
 
@@ -125,9 +144,22 @@ export interface CaptureStore {
   readChunkText(key: string): Promise<string | null>;
 
   /**
-   * A capture's chunks in seq order, with the stored sizes of their entries
-   * and pages, from one listing of the capture: nothing is read. Empty for a
-   * capture with no chunks.
+   * The seqs of a capture that have events, in seq order, each with an
+   * opaque handle for readEvents and readEventsText, from one listing.
+   */
+  eventKeys(project: string, id: string): Promise<EventsKey[]>;
+  /**
+   * A seq's events, as stored. [] when nothing is stored at the key any
+   * more; any other failure throws, as readChunk does.
+   */
+  readEvents(key: string): Promise<unknown[]>;
+  /** The raw text of a seq's events. Null when nothing is stored at the key; throws as readEvents does. */
+  readEventsText(key: string): Promise<string | null>;
+
+  /**
+   * A capture's chunks in seq order, with the stored sizes of their entries,
+   * pages and events, from one listing of the capture: nothing is read.
+   * Empty for a capture with no chunks.
    */
   listChunks(project: string, id: string): Promise<ChunkInfo[]>;
   /**
