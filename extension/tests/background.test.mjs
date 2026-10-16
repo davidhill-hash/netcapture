@@ -250,7 +250,11 @@ const bodyOf = (init) => (init.body ? JSON.parse(gunzipSync(Buffer.from(init.bod
 Object.assign(storage, { serverBase: 'https://netcapture.example.test', ingestSecret: 'test-secret', uploadEnabled: true });
 
 const store = await import('../store.js');
-await import('../background.js');
+/**
+ * The first worker. Its DRAIN is set by checks that run before the first
+ * restart below: a restarted worker is another instance of the module.
+ */
+const worker = await import('../background.js');
 const send = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
 /** Save .har, read back from the data URL it hands to chrome.downloads: the shown capture's, or `captureId`'s. */
 const saveHar = async (captureId) => {
@@ -651,6 +655,74 @@ const entry = (path) => ({
     assert.deepEqual(drained.waiting, []);
     assert.equal(scheduled.has('har-flush'), false);
   });
+}
+
+{
+  // A server gone for a long time: the waits stop doubling at 15 minutes.
+  const capture = await send({ type: 'start', label: 'long-outage', project: 'acme-shop' });
+  await record(entry('long-outage-1'));
+  server.up = false;
+  await stopAndDrain();
+  // Nine failed tries noted: a tenth that doubled again would wait 30 s
+  // times 2^9, over four hours.
+  await store.updateCapture(capture.captureId, { failures: 9, retryAt: Date.now() - 1 });
+  alarmFires();
+  let noted = null;
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
+    noted = await store.getCapture(capture.captureId);
+    if (noted.failures === 10) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const wait = noted.retryAt - Date.now();
+  server.up = true;
+  await send({ type: 'discard', captureId: capture.captureId });
+
+  check('after many failed tries the next waits no more than 15 minutes', () => {
+    assert.equal(noted.failures, 10);
+    assert.ok(wait > 15 * 60_000 - 5_000 && wait <= 15 * 60_000, `waits ${wait} ms`);
+  });
+}
+
+{
+  // A long queue: a run of the drain starts no upload once its time is up,
+  // and the next alarm goes on with the rest.
+  storage.flushEntries = 2;
+  const capture = await send({ type: 'start', label: 'long-queue', project: 'acme-shop' });
+  delete storage.flushEntries;
+  for (const n of [1, 2, 3, 4, 5, 6]) await record(entry(`long-queue-${n}`));
+  const runMs = worker.DRAIN.runMs;
+  worker.DRAIN.runMs = 50;
+  server.delay = 100;
+  await send({ type: 'stop' });
+  await until(() => chunks(capture.captureId).length > 0, 'the first chunk');
+  // Time for two more chunks, were they sent.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const firstRun = {
+    chunks: chunks(capture.captureId).length,
+    queued: await queuedFor(capture.captureId),
+    finished: server.posts.some((p) => p.op === 'finish' && p.captureId === capture.captureId),
+    alarm: scheduled.has('har-flush'),
+    status: await send({ type: 'status' }),
+  };
+  worker.DRAIN.runMs = runMs;
+  server.delay = 0;
+  alarmFires();
+  await until(() => server.posts.some((p) => p.op === 'finish' && p.captureId === capture.captureId), 'the finish');
+  const waitingThen = firstRun.status.waiting.find((w) => w.captureId === capture.captureId);
+
+  check('a run of the drain starts no upload once its time is up', () => {
+    assert.equal(firstRun.chunks, 1);
+    assert.equal(firstRun.queued, 4);
+    assert.equal(firstRun.finished, false);
+  });
+  check('and leaves the rest to the next alarm, as no failure', () => {
+    assert.ok(firstRun.alarm, 'no alarm set');
+    assert.equal(waitingThen?.entries, 4);
+    assert.equal(waitingThen.retryAt, null);
+    assert.equal(waitingThen.lastError, null);
+  });
+  check('which uploads it, and finishes the capture', () =>
+    assert.deepEqual(chunks(capture.captureId).map((c) => [c.seq, c.entries.length]), [[1, 2], [2, 2], [3, 2]]));
 }
 
 {

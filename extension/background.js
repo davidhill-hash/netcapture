@@ -24,11 +24,11 @@ const REATTACH_DELAY_MS = 500;
 /** How long Start waits for the tabs to be attached before it goes on without the slow ones. See start(). */
 const ATTACH_WAIT_MS = 5_000;
 /**
- * How long one run of the drain goes on starting uploads. Each request keeps
- * its own time limit (see upload.js), and the next alarm goes on where it
- * stopped. See drain().
+ * How the drain is paced. `runMs` is how long one run goes on starting
+ * uploads: each request keeps its own time limit (see upload.js), and the
+ * next alarm goes on where it stopped. See drain(). Exported for the tests.
  */
-const DRAIN_RUN_MS = 4 * 60_000;
+export const DRAIN = { runMs: 4 * 60_000 };
 /**
  * How long the drain waits to try a capture again after a failed attempt:
  * this, doubled after each further failure, up to RETRY_MAX_MS. Chrome
@@ -1126,7 +1126,7 @@ let drainRunning = false;
  *
  * Runs from the flush alarm, one run at a time, each under the offscreen
  * keepalive (a request still waiting does not keep the worker alive) and
- * starting no upload after DRAIN_RUN_MS; what is left goes with the next.
+ * starting no upload after DRAIN.runMs; what is left goes with the next.
  * A capture whose attempt failed is tried again when noteFailure() said, or
  * at once with `force`, as Push now asks. A worker restarted meanwhile picks
  * up where this one stopped, from what the queue and the records say: the
@@ -1163,7 +1163,7 @@ async function drainOnce({ force = false } = {}) {
     );
     if (due.length) {
       await syncKeepalive();
-      const deadline = now + DRAIN_RUN_MS;
+      const deadline = now + DRAIN.runMs;
       for (const record of due) {
         if (Date.now() > deadline) break;
         const result = await flush(record.captureId, { final: true, deadline });
