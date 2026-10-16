@@ -995,6 +995,39 @@ const entry = (path) => ({
 }
 
 {
+  // The drain's first attempt fails and lets the worker go. The retry, from
+  // the alarm alone, has to open the keepalive again for its upload.
+  const capture = await send({ type: 'start', label: 'retried', project: 'acme-shop' });
+  await record(entry('retried-1'));
+  server.up = false;
+  await stopAndDrain();
+  await until(() => !keepalive.open, 'the keepalive closed after the failed attempt').catch(() => {});
+  const closedAfterFailure = !keepalive.open;
+  const opened = keepalive.opened;
+  server.up = true;
+  server.stalls = (init) => bodyOf(init)?.op === 'chunk' && bodyOf(init).captureId === capture.captureId;
+  await store.updateCapture(capture.captureId, { retryAt: Date.now() - 1 });
+  alarmFires();
+  await until(() => server.unanswered.size > 0, 'the retried chunk at the server');
+  const duringRetry = { open: keepalive.open, opened: keepalive.opened - opened };
+  server.stalls = false;
+  answer();
+  // Not drained(): the record's retryAt, set in the past above, says done.
+  await until(() => server.posts.some((p) => p.op === 'finish' && p.captureId === capture.captureId), 'the finish');
+  await until(() => !keepalive.open, 'the keepalive closed after the retry').catch(() => {});
+
+  check("an alarm's retry of a stopped capture uploads under a keepalive it opens again", () => {
+    assert.ok(closedAfterFailure, 'the keepalive stayed open after the failed attempt');
+    assert.ok(duringRetry.open, 'no keepalive while the retried chunk waits');
+    assert.equal(duringRetry.opened, 1);
+  });
+  check('and closes it once the capture is finished', () => {
+    assert.equal(server.posts.filter((p) => p.op === 'finish' && p.captureId === capture.captureId).length, 1);
+    assert.equal(keepalive.open, false);
+  });
+}
+
+{
   // A capture with nothing to upload, recorded with uploads off, is stopped
   // while an earlier capture's drain waits for the server.
   const first = await send({ type: 'start', label: 'still-draining', project: 'acme-shop' });
