@@ -43,6 +43,12 @@ project uses [Semantic Versioning](https://semver.org/).
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
   such a server.
+- The extension pins a policy when recording starts: what the capture
+  records, resolved from Settings, and what the server offered. It is sent
+  with the capture's `start` to a server that offers the `policy` feature,
+  kept in `log._capture.policy` of **Save .har**, and kept by a capture
+  resumed after a service worker restart whatever Settings say by then.
+  docs/extension.md describes its members.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   the stored sizes of their entries and pages, from one listing, and
   `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A
@@ -69,6 +75,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The extension asks the server what it accepts and offers while it attaches
+  the tabs at Start, rather than after, and uploads nothing before the server
+  has answered or the question has timed out. A capture whose server did not
+  answer asks again before each upload, while recording too, where 1.0.1
+  asked again only after Stop: until it does, the extension cannot tell
+  whether the server keeps a policy, and holds uploads to its conservative
+  default size.
 - Stop answers once the tabs are detached and what was recorded is queued.
   The upload of what is left, and the capture's `finish`, run afterwards,
   under the keepalive, and a new capture can start meanwhile. Stop ran the

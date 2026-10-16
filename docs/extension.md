@@ -118,6 +118,52 @@ started with, including after a service worker restart. The exception is the
 ingest secret, which a restarted worker reads again, so that a replaced secret
 takes effect.
 
+## The policy
+
+When recording starts, the extension pins what the capture records, its
+**policy**, and keeps it with the capture: the settings above, resolved, and
+what the server offered. A capture resumed after a service worker restart
+keeps it, and Settings changed meanwhile do not change it. A reader of the
+capture can tell from it what was not recorded, as opposed to what did not
+happen.
+
+It is sent with the capture's `start` to a server that offers the
+[`policy` feature](protocol.md#policy), which keeps it with the capture's
+metadata. A server without the feature, such as one of release 1.0, is not
+sent it. It is also in `log._capture.policy` of a HAR saved with
+**Save .har**. The extension asks the server what it offers while it attaches
+the tabs, and pins the policy once the server has answered, or failed to;
+nothing is uploaded before then.
+
+```json
+{
+  "v": 1,
+  "preset": "network",
+  "bodies": "text", "maxBodyBytes": 2000000, "bodyCeiling": 2000000,
+  "actions": false, "outlines": false, "snapshots": false, "screenshots": false,
+  "console": "off", "storage": "off", "reloadAtStart": false,
+  "redactSecrets": false,
+  "scope": "all-tabs", "include": [], "exclude": ["/analytics/"],
+  "server": {"policy": true, "events": false, "blobs": false, "maxChunkBytes": 20000000},
+  "extension": "1.0.1", "chrome": 141
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `v` | The shape of the policy, `1` |
+| `preset` | `network` (Network only), `light`, `standard`, `full` (Full site) or `custom` |
+| `bodies` | Which response bodies were kept: `text`, `all` or `none` |
+| `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
+| `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
+| `actions`, `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity, which later versions record. This version records none of it: each is `false`, or `"off"` |
+| `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was |
+| `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
+| `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
+| `clipped` | How many patterns of each list were left out to keep the policy within the 4,096 bytes a server keeps: present only when some were |
+| `server` | What the server offered when recording started: its `policy`, `events` and `blobs` features and its request limit. `"unknown"` when it did not answer, `null` with uploads off |
+| `extension`, `chrome` | The versions that recorded |
+
 ## What is recorded
 
 | | |

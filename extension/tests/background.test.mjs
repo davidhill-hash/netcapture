@@ -904,15 +904,13 @@ const entry = (path) => ({
   // A start waiting for a server that lists the policy feature, and the
   // secret corrected in Settings meanwhile: the drain uploads with a new
   // uploader, made for the new secret, which must still know the server's
-  // features. Nothing pins a policy yet, so the test adds one to the waiting
-  // start, where the settings model will put it.
+  // features.
   server.features = ['policy'];
   server.up = false;
   const capture = await send({ type: 'start', label: 'policy-waits', project: 'acme-shop' });
   await stopAndDrain();
-  const policy = { bodies: 'text' };
-  const { unsentStart } = await store.getCapture(capture.captureId);
-  await store.updateCapture(capture.captureId, { unsentStart: { ...unsentStart, policy }, retryAt: null });
+  const { policy } = await store.getCapture(capture.captureId);
+  await store.updateCapture(capture.captureId, { retryAt: null });
   storage.ingestSecret = 'corrected-secret';
   server.up = true;
   await send({ type: 'flush' });
@@ -920,8 +918,208 @@ const entry = (path) => ({
   storage.ingestSecret = 'test-secret';
   server.features = null;
 
-  check('a start sent after the secret is corrected keeps its policy, for a server that lists the feature', () =>
-    assert.deepEqual(start?.policy, policy));
+  check('a start sent after the secret is corrected keeps its policy, for a server that lists the feature', () => {
+    assert.equal(policy?.v, 1);
+    assert.deepEqual(start?.policy, policy);
+  });
+}
+
+// --- the policy pinned at Start ------------------------------------------------
+{
+  // A server that lists the policy feature, and Settings as a person left them.
+  server.features = ['policy', 'acme.audit'];
+  Object.assign(storage, { redactSecrets: false, scope: 'all-tabs', includeUrls: [], excludeUrls: ['/analytics/'] });
+  const capture = await send({ type: 'start', label: 'policy', project: 'acme-shop' });
+  const kept = await store.getCapture(capture.captureId);
+  await record(entry('policy-1'));
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  await stopAndDrain();
+  const policy = kept?.policy;
+
+  check('Start pins the policy: the record resolved, the settings, and what the server offered', () => {
+    assert.deepEqual(policy, {
+      v: 1,
+      preset: 'network',
+      bodies: 'text',
+      maxBodyBytes: 2_000_000,
+      bodyCeiling: 2_000_000,
+      actions: false,
+      outlines: false,
+      snapshots: false,
+      screenshots: false,
+      console: 'off',
+      storage: 'off',
+      reloadAtStart: false,
+      redactSecrets: false,
+      scope: 'all-tabs',
+      include: [],
+      exclude: ['/analytics/'],
+      server: { policy: true, events: false, blobs: false, maxChunkBytes: server.maxChunkBytes },
+      extension: '0.0.0-test',
+      chrome: null,
+    });
+  });
+  check('Start answers with the pinned policy in the state, for the popup', () => assert.deepEqual(capture.policy, policy));
+  check('the start carries it to a server that lists the feature, with the fields of 1.0 as before', () => {
+    assert.deepEqual(start?.policy, policy);
+    assert.deepEqual([start.scope, start.bodies, start.redacted], ['all-tabs', 'text', false]);
+  });
+  server.features = null;
+  storage.excludeUrls = [];
+}
+
+{
+  // The same Start against a server of 1.0, which lists no features.
+  const capture = await send({ type: 'start', label: 'no-policy', project: 'acme-shop' });
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  const { policy } = (await store.getCapture(capture.captureId)) ?? {};
+  await stopAndDrain();
+
+  check('a server without the policy feature is sent no policy', () => {
+    assert.ok(start, 'no start');
+    assert.equal('policy' in start, false);
+  });
+  check('the capture pins one all the same, which says the server would not keep it', () =>
+    assert.deepEqual(policy?.server, { policy: false, events: false, blobs: false, maxChunkBytes: server.maxChunkBytes }));
+}
+
+{
+  // Custom: every body, with no cap. The legacy keys say what release 1.0
+  // could use, which is not what this capture records with.
+  storage.record = { preset: 'custom', bodies: 'all', maxBodyBytes: null, actions: false, outlines: false, snapshots: false, screenshots: false, console: 'off', storage: 'off', reloadAtStart: false };
+  Object.assign(storage, { bodies: 'all', maxBodyBytes: 2_000_000 });
+  const capture = await send({ type: 'start', label: 'no-limit', project: 'acme-shop' });
+  bodies.big1 = 'x'.repeat(10);
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'big1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Image',
+    request: { url: 'https://cdn.example.com/hero.webp', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', {
+    requestId: 'big1',
+    type: 'Image',
+    response: { status: 200, mimeType: 'image/webp', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'big1', timestamp: 1000.1, encodedDataLength: 5_000_000 });
+  await until(() => commands.some((c) => c.method === 'Network.getResponseBody' && c.params.requestId === 'big1'), 'the 5 MB body read').catch(() => {});
+  const asked = commands.some((c) => c.method === 'Network.getResponseBody' && c.params.requestId === 'big1');
+  const { policy } = (await store.getCapture(capture.captureId)) ?? {};
+  await stopAndDrain();
+  storage.record = null;
+  Object.assign(storage, { bodies: 'text', maxBodyBytes: 2_000_000 });
+
+  check('No limit is pinned as null, with the ceiling Chrome sets', () => {
+    assert.equal(policy?.preset, 'custom');
+    assert.equal(policy.bodies, 'all');
+    assert.equal(policy.maxBodyBytes, null);
+    assert.equal(policy.bodyCeiling, 33_554_432);
+  });
+  check('and the capture keeps a binary body larger than the 2,000,000 bytes of the legacy keys', () => assert.ok(asked));
+}
+
+{
+  // Settings changed while recording, and the worker restarted: the resumed
+  // capture keeps the policy it pinned, which its start, still to be sent,
+  // carries.
+  server.features = ['policy'];
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'policy-resume', project: 'acme-shop' });
+  const pinned = (await store.getCapture(capture.captureId)).policy;
+  Object.assign(storage, { redactSecrets: true, record: { preset: 'full' } });
+  const handshakes = server.handshakes;
+  await import('../background.js?policy-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const resumed = await send({ type: 'status' });
+  server.up = true;
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  await stopAndDrain();
+  Object.assign(storage, { redactSecrets: false, record: null });
+  server.features = null;
+
+  check('a resumed capture keeps the policy it pinned at Start', () => {
+    assert.equal(resumed.captureId, capture.captureId);
+    assert.deepEqual(resumed.policy, pinned);
+    assert.equal(pinned.preset, 'network');
+    assert.equal(pinned.redactSecrets, false);
+  });
+  check('and its start carries that policy', () => assert.deepEqual(start?.policy, pinned));
+}
+
+{
+  // The handshake is slow to answer, and the flush alarm fires meanwhile:
+  // the start waits for the answer, so that it carries the policy to a
+  // server that keeps it.
+  server.features = ['policy'];
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const starting = send({ type: 'start', label: 'policy-slow', project: 'acme-shop' });
+  await until(() => server.unanswered.size > 0, 'the handshake at the server');
+  const { captureId } = await send({ type: 'status' });
+  await record(entry('policy-slow-1'));
+  alarmFires();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const sentEarly = server.posts.filter((p) => p.captureId === captureId).map((p) => p.op);
+  server.stalls = false;
+  answer();
+  const started = await starting;
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === captureId);
+  await stopAndDrain();
+  server.features = null;
+
+  check('nothing is uploaded before the handshake answers', () => assert.deepEqual(sentEarly, []));
+  check('the start then carries the policy, pinned with what the server offered', () => {
+    assert.equal(start?.policy?.server?.policy, true);
+    assert.deepEqual(start.policy, started.policy);
+  });
+}
+
+{
+  // A handshake that does not answer within its time: the policy is pinned
+  // with the server's offer unknown. The start goes once a later handshake
+  // says whether the server keeps a policy.
+  // The server is down: its handshake is not answered, and its uploads fail.
+  Object.assign(upload.TIMEOUTS ?? {}, { get: 50 });
+  server.features = ['policy'];
+  server.up = false;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  // within() holds a timer: the request's own time limit does not keep Node running.
+  const starting = send({ type: 'start', label: 'policy-unknown', project: 'acme-shop' });
+  await within(starting, 2_000);
+  const capture = await starting;
+  server.stalls = false;
+  answer();
+  server.up = true;
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+  const handshakes = server.handshakes;
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  await stopAndDrain();
+  server.features = null;
+
+  check('a server whose handshake did not answer at Start is pinned as unknown', () => assert.equal(capture.policy?.server, 'unknown'));
+  check('the next upload asks again, and its start carries the policy to the server that keeps it', () => {
+    assert.ok(server.handshakes > handshakes, 'no handshake');
+    assert.deepEqual(start?.policy, capture.policy);
+  });
+}
+
+{
+  // Uploads off: the capture stays in this browser, and Save .har carries
+  // its policy.
+  storage.uploadEnabled = false;
+  const capture = await send({ type: 'start', label: 'policy-local', project: 'acme-shop' });
+  await record(entry('policy-local-1'));
+  await send({ type: 'stop' });
+  const har = await saveHar(capture.captureId);
+  storage.uploadEnabled = true;
+
+  check('with uploads off the policy is pinned with no server', () => assert.equal(capture.policy?.server, null));
+  check('Save .har carries the policy in log._capture', () => assert.deepEqual(har.log._capture.policy, capture.policy));
 }
 
 // --- what release 1.0.0 left ------------------------------------------------
@@ -1858,9 +2056,10 @@ const entry = (path) => ({
   // The worker restarts, and the tab has lost what Chrome refused it for, so
   // the resumed capture records it.
   forbidden.delete(13);
-  const handshakes = server.handshakes;
   await import('../background.js?refused-before-restart');
-  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  // A flush waits for the resume to finish (see serially()), its attaches
+  // included.
+  await send({ type: 'flush' });
   const resumed = await send({ type: 'status' });
   // Another tab is refused after the restart.
   forbidden.add(15);
@@ -2029,11 +2228,12 @@ const entry = (path) => ({
   clearInterval(awake);
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
 
-  // One upload the alarm asked for (the start, then the chunk), then Stop's
-  // own (the start, the chunk and the finish). Each upload queued besides
-  // would add two more requests, each given up in full.
+  // One upload the alarm asked for (a handshake, since none has answered,
+  // the start, then the chunk), then Stop's own (the same, and the finish).
+  // Each upload queued besides would add three more requests, each given up
+  // in full.
   check('uploads the alarm asks for while one is waiting are not queued behind it', () =>
-    assert.ok(made <= 5, `Stop made ${made} requests`));
+    assert.ok(made <= 7, `Stop made ${made} requests`));
   check('and what they could not send goes with the next Push now', () => {
     assert.equal(stopped.pending, 3);
     assert.equal(pushed.pending, 0);
