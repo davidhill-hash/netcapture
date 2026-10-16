@@ -189,6 +189,15 @@ await h.scenario('masking', async (t) => {
   const stopped = await ext.stopCapture();
   const har = await h.cliGetHar(stopped.state.captureId, { url: ref.url, project: PROJECT });
   const text = JSON.stringify(har);
+  const onLine = (await h.cli(['index', stopped.state.captureId], { url: ref.url })).split('\n')[0];
+  t.check(
+    "the capture's policy says credentials were masked, and by which rules, as the server keeps it and netcapture index prints it",
+    started.state.policy?.maskCredentials === true &&
+      started.state.policy.maskRules === 1 &&
+      JSON.stringify(har.log._capture?.policy) === JSON.stringify(started.state.policy) &&
+      onLine === 'policy: Network only · bodies text ≤2M · credentials masked · cookies kept',
+    `${onLine}; ${JSON.stringify(har.log._capture?.policy)}`,
+  );
   const leaks = secretsOf(on).filter((x) => text.includes(x));
   t.check('no secret is anywhere in the HAR the server returns', leaks.length === 0, leaks.length ? `found ${leaks.join(', ')}` : `${har.log.entries.length} entries`);
   const stays = [on.machineToken, on.orderRef, `csrf-${run}`, 'amount=1.50', '9007199254740993123', '12345678901234567890', 'ada@example.com'];
@@ -339,6 +348,14 @@ await h.scenario('masking', async (t) => {
   await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=plain-off', 'kind=gql-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
   const stoppedOff = await ext.stopCapture();
   const harOff = await h.cliGetHar(stoppedOff.state.captureId, { url: ref.url, project: PROJECT });
+  const offLine = (await h.cli(['index', stoppedOff.state.captureId], { url: ref.url })).split('\n')[0];
+  t.check(
+    "its policy says credentials were not masked",
+    harOff.log._capture?.policy?.maskCredentials === false &&
+      !('maskRules' in harOff.log._capture.policy) &&
+      offLine === 'policy: Network only · bodies text ≤2M · credentials not masked · cookies kept',
+    `${offLine}; ${JSON.stringify(harOff.log._capture?.policy)}`,
+  );
   const findOff = (pred) => harOff.log.entries.find(pred);
   const jsonOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=json-off'));
   const jqOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=jq-off'));

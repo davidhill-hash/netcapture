@@ -1044,6 +1044,8 @@ const entry = (path) => ({
       console: 'off',
       storage: 'off',
       reloadAtStart: false,
+      maskCredentials: true,
+      maskRules: 1,
       redactSecrets: false,
       scope: 'all-tabs',
       include: [],
@@ -1334,13 +1336,14 @@ const entry = (path) => ({
   // A capture begun by 1.0.1 and stopped, its start never acknowledged:
   // 1.0.1 pinned the body settings without a record, and no policy, and the
   // start waits without one. Uploaded after the update, the start goes with
-  // a policy made from the settings 1.0.1 pinned.
+  // a policy made from the settings 1.0.1 pinned. 1.0.1 did not mask
+  // credentials, and pinned no maskCredentials.
   server.features = ['policy'];
   server.up = false;
   const capture = await send({ type: 'start', label: 'from-1.0.1', project: 'acme-shop' });
   await record(entry('from-1.0.1-1'));
   await stopAndDrain();
-  const { record: _record, ...pinnedBy101 } = (await store.getCapture(capture.captureId)).settings;
+  const { record: _record, maskCredentials: _masked, ...pinnedBy101 } = (await store.getCapture(capture.captureId)).settings;
   const settings = { ...pinnedBy101, bodies: 'all', maxBodyBytes: 5_000_000 };
   await store.updateCapture(capture.captureId, (r) => {
     const { policy: _policy, ...rest } = r;
@@ -1368,6 +1371,10 @@ const entry = (path) => ({
     assert.deepEqual(pushed.policy, start?.policy);
     assert.equal(sent.length, 1);
     assert.equal(pushed.waiting.length, 0);
+  });
+  check('and which says credentials were not masked, as 1.0.1 recorded them', () => {
+    assert.equal(start?.policy?.maskCredentials, false);
+    assert.equal('maskRules' in start.policy, false);
   });
 }
 
@@ -2736,6 +2743,12 @@ const unblock = (tabId) => {
   check('the setting is pinned with each capture: on when it is missing, off when it says so', () => {
     assert.equal(onRecord.settings.maskCredentials, true);
     assert.equal(offRecord.settings.maskCredentials, false);
+  });
+  check("and its policy says so, with the masking rules' version when on", () => {
+    assert.deepEqual([on.policy?.maskCredentials, on.policy?.maskRules], [true, 1]);
+    assert.deepEqual(onRecord.policy, on.policy);
+    assert.equal(off.policy?.maskCredentials, false);
+    assert.equal('maskRules' in off.policy, false);
   });
 }
 

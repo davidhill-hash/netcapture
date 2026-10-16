@@ -19,6 +19,8 @@ import { byteSize } from './batch.js';
 import './mask.js';
 
 const MASK = globalThis.netcaptureMask;
+/** The version of the masking rules, which a capture's policy pins (see resolvePolicy() in policy.js). */
+export const MASK_RULES = MASK.RULES;
 
 const SENSITIVE = new Set([
   'cookie',

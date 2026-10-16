@@ -197,7 +197,7 @@ await h.scenario('recording-settings', async (t) => {
   const customRow = h.parseList(await h.cli(['list', '--project', PROJECT], { url: ref.url })).find((r) => r.id === custom.captureId);
   t.check(
     'netcapture index prints it first, and list prints its preset',
-    customIndex[0] === 'policy: Custom · bodies all ≤32MiB (no limit) · cookies kept' &&
+    customIndex[0] === 'policy: Custom · bodies all ≤32MiB (no limit) · credentials masked · cookies kept' &&
       h.parseIndex(customIndex.join('\n')).length === 5 &&
       customRow?.preset === 'Custom' &&
       customRow.label === 'custom',
@@ -224,7 +224,7 @@ await h.scenario('recording-settings', async (t) => {
       netMeta.policy.bodies === 'text' &&
       netMeta.policy.maxBodyBytes === 2_000_000 &&
       netMeta.policy.bodyCeiling === 2_000_000 &&
-      netLine === 'policy: Network only · bodies text ≤2M · cookies kept',
+      netLine === 'policy: Network only · bodies text ≤2M · credentials masked · cookies kept',
     `${netLine}; ${JSON.stringify(netMeta.policy)}`,
   );
 

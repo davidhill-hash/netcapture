@@ -159,7 +159,7 @@ has answered (see [Reliability](#reliability)).
   "bodies": "text", "maxBodyBytes": 2000000, "bodyCeiling": 2000000,
   "actions": false, "outlines": false, "snapshots": false, "screenshots": false,
   "console": "off", "storage": "off", "reloadAtStart": false,
-  "redactSecrets": false,
+  "maskCredentials": true, "maskRules": 1, "redactSecrets": false,
   "scope": "all-tabs", "include": [], "exclude": ["/analytics/"],
   "server": {"policy": true, "events": false, "blobs": false, "maxChunkBytes": 20000000},
   "extension": "1.0.1", "chrome": 141
@@ -176,6 +176,8 @@ has answered (see [Reliability](#reliability)).
 | `actions`, `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity, which later versions record. This version records none of it: each is `false`, or `"off"` |
 | `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
+| `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
+| `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
 | `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
 | `clipped` | How many patterns of each list were left out to keep the policy within the 4,096 bytes a server keeps: present only when some were |
 | `server` | What the server offered when recording started: its `policy`, `events` and `blobs` features and its request limit. `"unknown"` when it did not answer, `null` with uploads off |
@@ -348,7 +350,10 @@ request's body, which used to be recorded as sent, is masked. A profile that
 recorded with an earlier version gets a one-time notice in the popup saying
 so, until **OK** or **Settings** is clicked. With **Mask credentials** off,
 values are recorded as they were sent, as before. The setting is fixed for a
-capture when it starts.
+capture when it starts, and its [policy](#the-policy) says whether credentials
+were masked. A capture begun by an earlier version and resumed after the
+update masks from then on, and a policy pinned for it says they were not
+masked.
 
 ## Reliability
 

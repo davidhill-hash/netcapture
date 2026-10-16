@@ -13,7 +13,7 @@
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { resolvePolicy } from './policy.js';
 import { byteSize } from './batch.js';
-import { Capture, fitEntry } from './capture.js';
+import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
@@ -961,9 +961,16 @@ async function pinPolicy(captureId, ctx) {
   const record = await store.getCapture(captureId);
   if (!record || record.policy) return pinnedPolicy(captureId, record);
   const { uploader } = ctx;
+  // Settings pinned without Mask credentials were pinned by release 1.0.1,
+  // which did not mask, for a start it left unsent (see sendStart()):
+  // whatever the capture masked since the update, what it recorded before
+  // was not masked, and its policy says so. Release 1.0.0 left no unsent
+  // start, and a capture it began is given no policy.
+  const maskedThroughout = Boolean(record.settings) && 'maskCredentials' in record.settings;
   const policy = resolvePolicy({
     record: ctx.config.record,
-    settings: ctx.config,
+    settings: maskedThroughout ? ctx.config : { ...ctx.config, maskCredentials: false },
+    maskRules: MASK_RULES,
     server: !uploader.enabled ? null : ctx.handshaken ? { features: uploader.features, maxChunkBytes: uploader.maxChunkBytes } : 'unknown',
     extension: chrome.runtime.getManifest().version,
     chrome: chromeVersion(),

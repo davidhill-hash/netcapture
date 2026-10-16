@@ -8,10 +8,10 @@
 // The record is what a person chose, kept in chrome.storage.local.record. The
 // policy is what a capture was recorded with: the record resolved against
 // what this version records and what the server offered at Start, plus the
-// settings that shape every capture (filters, tabs, redaction). It is stored
-// with the capture and sent to a server that keeps it (docs/protocol.md,
-// the policy feature), so that a reader can tell what was not recorded from
-// what did not happen.
+// settings that shape every capture (filters, tabs, masking, redaction). It
+// is stored with the capture and sent to a server that keeps it
+// (docs/protocol.md, the policy feature), so that a reader can tell what was
+// not recorded from what did not happen.
 
 /**
  * The most Chrome keeps of one response body, in bytes: the
@@ -247,10 +247,13 @@ function serverPart(server) {
  * The policy a capture pins at Start.
  *
  * `record` is the person's choice (see normalizeRecord()); `settings` holds
- * redactSecrets, scope, includeUrls and excludeUrls; `server` is the
- * handshake's capabilities, 'unknown' when it did not answer, or null with
- * uploads off; `pages` the page sites, a list or 'all'; `extension` and
- * `chrome` the versions recording.
+ * maskCredentials, redactSecrets, scope, includeUrls and excludeUrls;
+ * `maskRules` is the version of the masking rules (RULES in mask.js), pinned
+ * when credentials are masked, so that an entry without `_masked` reads as
+ * one in which those rules found nothing; `server` is the handshake's
+ * capabilities, 'unknown' when it did not answer, or null with uploads off;
+ * `pages` the page sites, a list or 'all'; `extension` and `chrome` the
+ * versions recording.
  *
  * The resolved values are kept, not just the preset's name, because what a
  * preset includes changes between versions. A switch this version does not
@@ -258,7 +261,7 @@ function serverPart(server) {
  * blobs, are pinned off with the reason in `off`. Clipped to
  * POLICY_MAX_BYTES (see clipPolicy()).
  */
-export function resolvePolicy({ record, settings = {}, server = null, pages = 'all', extension = null, chrome = null, built = BUILT } = {}) {
+export function resolvePolicy({ record, settings = {}, maskRules = null, server = null, pages = 'all', extension = null, chrome = null, built = BUILT } = {}) {
   const chosen = normalizeRecord(record) ?? presetRecord('network');
   const offered = serverPart(server);
   const off = {};
@@ -279,6 +282,8 @@ export function resolvePolicy({ record, settings = {}, server = null, pages = 'a
   const anyPageStream = ['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage'].some(
     (name) => resolved[name] !== false && resolved[name] !== 'off',
   );
+  // On unless turned off, as Settings read it: a missing key is on.
+  const masked = settings.maskCredentials !== false;
   const policy = {
     v: POLICY_VERSION,
     preset: chosen.preset,
@@ -287,6 +292,8 @@ export function resolvePolicy({ record, settings = {}, server = null, pages = 'a
     bodyCeiling: bodyCeiling(chosen.maxBodyBytes),
     ...resolved,
     ...(anyPageStream ? { pages: Array.isArray(pages) ? [...pages] : 'all' } : {}),
+    maskCredentials: masked,
+    ...(masked && maskRules !== null ? { maskRules } : {}),
     redactSecrets: Boolean(settings.redactSecrets),
     scope: settings.scope ?? 'all-tabs',
     include: [...(settings.includeUrls ?? [])],

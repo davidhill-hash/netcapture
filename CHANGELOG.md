@@ -56,7 +56,7 @@ project uses [Semantic Versioning](https://semver.org/).
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
 - `netcapture index` prints a capture's policy before its requests, as
-  `policy: Network only · bodies text ≤2M · cookies kept`, or
+  `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
   `netcapture list` prints each capture's preset.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
@@ -97,7 +97,13 @@ project uses [Semantic Versioning](https://semver.org/).
   `bodySize` and `Content-Length` give the masked length. Each entry lists
   what was masked in `_masked`. Cookies and machine-issued tokens are not
   masked, nor are response bodies. The extension source has a new file,
-  `mask.js`.
+  `mask.js`. A capture's policy says whether credentials were masked
+  (`maskCredentials`) and, when they were, by which version of the rules
+  (`maskRules`), so that an entry without `_masked` reads as one in which
+  nothing was found; `netcapture index` prints `credentials masked` or
+  `credentials not masked`. A capture begun by 1.0.1 and resumed after the
+  update masks from then on, and a policy pinned for it says credentials
+  were not masked.
 
 ### Changed
 
