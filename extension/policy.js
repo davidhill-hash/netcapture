@@ -303,20 +303,45 @@ const utf8Bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).len
  * `policy` within `max` bytes of compact JSON: the longest of its filter and
  * site lists gives up its last item until it fits, and `clipped` counts what
  * each list left out. A server drops a larger policy whole.
+ *
+ * Settings take any number of patterns, and this runs in the service worker
+ * at Start, so the work grows with the lists' length, never with its square:
+ * each item is measured once, a list's size cut to its first k items is a
+ * running sum, and the policy's size after each item given up is worked out
+ * from those rather than by serialising it again.
  */
 export function clipPolicy(policy, max = POLICY_MAX_BYTES) {
   if (utf8Bytes(policy) <= max) return policy;
-  const out = { ...policy };
-  const lists = ['include', 'exclude', 'pages'].filter((key) => Array.isArray(out[key]));
-  for (const key of lists) out[key] = [...out[key]];
-  const clipped = {};
-  while (utf8Bytes(out) > max) {
-    const longest = lists.filter((key) => out[key].length).sort((a, b) => utf8Bytes(out[b]) - utf8Bytes(out[a]))[0];
-    if (!longest) break;
-    out[longest].pop();
-    clipped[longest] = (clipped[longest] ?? 0) + 1;
-    out.clipped = clipped;
+  const { clipped: _before, ...rest } = policy;
+  const lists = ['include', 'exclude', 'pages'].filter((key) => Array.isArray(rest[key]));
+  // sizes[key][k]: the bytes of the list's first k items, as a JSON array.
+  const sizes = {};
+  for (const key of lists) {
+    const sums = [2];
+    rest[key].forEach((item, i) => sums.push(sums[i] + utf8Bytes(item) + (i ? 1 : 0)));
+    sizes[key] = sums;
   }
+  // The policy's bytes besides its lists, and `clipped`.
+  const fixed = utf8Bytes({ ...rest, ...Object.fromEntries(lists.map((key) => [key, []])) }) - 2 * lists.length;
+  const keep = Object.fromEntries(lists.map((key) => [key, rest[key].length]));
+  const clipped = {};
+  const bytes = () =>
+    fixed +
+    lists.reduce((sum, key) => sum + sizes[key][keep[key]], 0) +
+    (Object.keys(clipped).length ? ',"clipped":'.length + utf8Bytes(clipped) : 0);
+  while (bytes() > max) {
+    // The longest list with an item left; of two as long, the first.
+    let longest = null;
+    for (const key of lists) {
+      if (keep[key] && (longest === null || sizes[key][keep[key]] > sizes[longest][keep[longest]])) longest = key;
+    }
+    if (longest === null) break;
+    keep[longest] -= 1;
+    clipped[longest] = (clipped[longest] ?? 0) + 1;
+  }
+  const out = { ...rest };
+  for (const key of lists) out[key] = rest[key].slice(0, keep[key]);
+  if (Object.keys(clipped).length) out.clipped = clipped;
   return out;
 }
 

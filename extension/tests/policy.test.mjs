@@ -17,6 +17,7 @@ import {
   PRESET_LABELS,
   bodyCeiling,
   capLabel,
+  clipPolicy,
   legacyMirror,
   matchPreset,
   normalizeRecord,
@@ -347,6 +348,63 @@ check('a policy over 4 KB has its longest filter list clipped to fit, and says h
   assert.ok(policy.include.length > 0 && policy.include.length < 200, `${policy.include.length} kept`);
   assert.deepEqual(policy.include, include.slice(0, policy.include.length), 'the first patterns are the ones kept');
   assert.deepEqual(policy.clipped, { include: 200 - policy.include.length });
+});
+
+check('the patterns kept are as many as fit: one more would not', () => {
+  const include = Array.from({ length: 300 }, (_, i) => `/api/v${i % 7}/resource-${i}/`);
+  const policy = resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, includeUrls: include } });
+  const kept = policy.include.length;
+  assert.ok(kept > 0 && kept < include.length, `${kept} kept`);
+  const more = { ...policy, include: include.slice(0, kept + 1), clipped: { include: include.length - kept - 1 } };
+  assert.ok(bytes(policy) <= 4096 && bytes(more) > 4096, `${bytes(policy)} bytes, ${bytes(more)} with one more`);
+});
+
+check('the longest list gives up its patterns first, as when they were clipped one at a time', () => {
+  // The rule as it was first written: pop the last item of whichever list is
+  // longest until the policy fits. Quadratic, so only for short lists.
+  const oneAtATime = (policy, max = 4096) => {
+    if (bytes(policy) <= max) return policy;
+    const out = { ...policy };
+    const lists = ['include', 'exclude', 'pages'].filter((key) => Array.isArray(out[key]));
+    for (const key of lists) out[key] = [...out[key]];
+    const clipped = {};
+    while (bytes(out) > max) {
+      const longest = lists.filter((key) => out[key].length).sort((a, b) => bytes(out[b]) - bytes(out[a]))[0];
+      if (!longest) break;
+      out[longest].pop();
+      clipped[longest] = (clipped[longest] ?? 0) + 1;
+      out.clipped = clipped;
+    }
+    return out;
+  };
+  let seed = 7;
+  const random = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31);
+  const pattern = (i) => `/${'abcdefghij'.slice(0, 1 + Math.floor(random() * 10))}-${i}-${'x'.repeat(Math.floor(random() * 90))}/`;
+  for (let run = 0; run < 40; run++) {
+    // A policy with page sites, so that all three lists can be clipped.
+    const base = resolvePolicy({ record: { ...presetRecord('light'), preset: 'custom' }, settings: SETTINGS, pages: [], built: ['actions'] });
+    const unclipped = {
+      ...base,
+      include: Array.from({ length: Math.floor(random() * 120) }, (_, i) => pattern(i)),
+      exclude: Array.from({ length: Math.floor(random() * 120) }, (_, i) => pattern(i)),
+      pages: Array.from({ length: Math.floor(random() * 60) }, (_, i) => `site-${i}.example.com`),
+    };
+    const policy = clipPolicy(unclipped);
+    assert.ok(bytes(policy) <= 4096, `run ${run}: ${bytes(policy)} bytes`);
+    assert.deepEqual(policy, oneAtATime(unclipped), `run ${run}`);
+  }
+});
+
+check('a list of 30,000 patterns is clipped at once, not in time that grows with its square', () => {
+  const excludeUrls = Array.from({ length: 30_000 }, (_, i) => `tracker-${i}.example.com`);
+  const started = performance.now();
+  const policy = resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, excludeUrls } });
+  const ms = performance.now() - started;
+  assert.ok(bytes(policy) <= 4096, `${bytes(policy)} bytes`);
+  assert.deepEqual(policy.exclude, excludeUrls.slice(0, policy.exclude.length));
+  assert.equal(policy.clipped.exclude, 30_000 - policy.exclude.length);
+  // Clipped one item at a time, re-measuring everything, this took about 12 s.
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`);
 });
 
 check('a policy within 4 KB is not clipped', () => {
