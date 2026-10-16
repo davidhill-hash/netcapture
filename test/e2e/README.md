@@ -175,7 +175,9 @@ and conformance suite are exported as `RELEASE_CLI_PATHS`, with
    Close it (`closePopup()`) before anything that depends on the worker being
    left alone.
 6. **Idle eviction does not happen under puppeteer:** its session on the
-   worker keeps it alive. `restartWorker()` stops it explicitly.
+   worker keeps it alive. `restartWorker()` stops it explicitly, after
+   detaching that session: Chrome keeps the target of a worker that stops
+   with a session attached, and gives it to the worker when it starts again.
 7. **The popup lags the worker by up to a second.** Use `waitForPopup()`.
 8. **The recorder writes its counters to storage on a 400 ms timer.** A worker
    stopped before that resumes with older counts, which real eviction, after

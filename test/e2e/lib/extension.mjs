@@ -126,14 +126,18 @@ export class Extension {
    * Stop the extension's service worker as Chrome's idle eviction does, and
    * wait for a new instance.
    *
-   * Target.closeTarget on the worker (puppeteer's WebWorker.close()) is what
-   * "Stop" in chrome://serviceworker-internals does. puppeteer's own session
-   * keeps the worker from ever going idle, so real eviction does not happen
-   * under the harness. While recording, the offscreen document reconnects
-   * about a second later and that starts the worker again (wokenBy
-   * 'offscreen'); otherwise, after `naturalMs`, it is woken with a status
-   * message (wokenBy 'message'), or with wake: false this throws. A global set
-   * beforehand must be gone in the new instance.
+   * Target.closeTarget on the worker is what "Stop" in
+   * chrome://serviceworker-internals does. puppeteer's own session keeps the
+   * worker from ever going idle, so real eviction does not happen under the
+   * harness. That session is detached before the worker is closed, not after
+   * as puppeteer's WebWorker.close() does: Chrome keeps the target of a
+   * worker that stops with a session attached, and gives it to the worker
+   * when it starts again, so the old target is never destroyed. While
+   * recording, the offscreen document reconnects about a second later and
+   * that starts the worker again (wokenBy 'offscreen'); otherwise, after
+   * `naturalMs`, it is woken with a status message (wokenBy 'message'), or
+   * with wake: false this throws. A global set beforehand must be gone in the
+   * new instance.
    */
   async restartWorker({ naturalMs = 5000, wake = true, timeout = 15_000 } = {}) {
     const { target, handle, generation } = await this.currentWorker();
@@ -143,7 +147,9 @@ export class Extension {
     const started = Date.now();
     this.worker = null;
     const gone = this.targetGone(target);
-    await handle.close();
+    const connection = handle.client.connection();
+    await handle.client.detach();
+    await connection.send('Target.closeTarget', { targetId: target._targetId });
     await gone;
     const isNew = (t) => this.isWorker(t) && t !== target;
     let wokenBy = 'offscreen';
