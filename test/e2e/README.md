@@ -25,7 +25,7 @@ test/
 | `websocket` | A WebSocket entry's start, duration and frame times, against Chrome's own timestamps, the page's clock and the site's; a socket refused before its handshake |
 | `worker-restart` | The service worker stopped mid-capture, with every tab and with the active tab only: the capture resumes with its settings, chunk numbers continue, nothing is lost or sent twice, redaction holds |
 | `bodies-at-stop` | Stop while a 5 MB body is being read and a slow response is still on the wire: the body is kept, the slow request is marked, Stop stays within its grace period |
-| `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs, navigations and a worker restart during Stop and the drain after it |
+| `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs and navigations during Stop and the drain after it, and a Stop sent to a worker still resuming after a restart |
 | `two-phase-stop` | Stop answers before the upload it leaves, which runs afterwards under the keepalive; a capture started while the one before is still uploading; a worker restart during that upload, which the next worker finishes with the same chunk and without attaching anything |
 | `leftovers` | Entries a failed upload leaves after Stop: Push now, Save .har, and a new capture started while they wait, with the popup's waiting list and its Save .har and Discard |
 | `oversized-413` | Entries larger than the server accepts, refused by the server's limit and by a proxy's: cut down, uploaded, nothing stuck |
