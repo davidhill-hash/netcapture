@@ -358,6 +358,11 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   await recorder.tabOpened({ id: 8, openerTabId: 7, pendingUrl: 'https://pay.example.test/checkout' }, { recorded: true });
   await recorder.tabOpened({ id: 20, openerTabId: 99, url: 'chrome://newtab/' }, { recorded: false });
   await recorder.tabOpened({ id: 21, openerTabId: 7, pendingUrl: `${SERVER}/captures` }, { recorded: false });
+  // Opened by window.open(): created with no URL, which it shows afterwards.
+  await recorder.tabOpened({ id: 22, openerTabId: 7, url: '' }, { recorded: true });
+  recorder.tabUpdated(22, 'https://blog.example.com/popup');
+  recorder.tabUpdated(20, 'https://elsewhere.example.com/');
+  await recorder.tabClosed(22);
   await recorder.tabActivated(8);
   await recorder.tabActivated(20);
   await recorder.tabClosed(8);
@@ -367,8 +372,14 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
     // Not recorded: the field is left out, as false always is; nor is its URL, on the netcapture server.
     assert.deepEqual(rowOf(events[1]), { id: events[1].id, kind: 'tab', t: env.clock, tab: 21, what: 'opened', opener: 7 });
   });
+  check('a tab opened with no URL is closed with the one it showed since', () => {
+    assert.deepEqual(events.slice(2, 4).map((e) => [e.what, e.tab, e.url]), [
+      ['opened', 22, undefined],
+      ['closed', 22, 'https://blog.example.com/popup'],
+    ]);
+  });
   check('so are its activation and its closing, with the URL it last showed', () => {
-    assert.deepEqual(events.slice(2).map((e) => [e.what, e.tab, e.url]), [
+    assert.deepEqual(events.slice(4).map((e) => [e.what, e.tab, e.url]), [
       ['activated', 8, 'https://pay.example.test/checkout'],
       ['closed', 8, 'https://pay.example.test/checkout'],
     ]);

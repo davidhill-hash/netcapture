@@ -502,6 +502,7 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (live?.page && info.url) live.page.tabUpdated(tabId, info.url);
   if (!live || info.status !== 'loading') return;
   // With Tabs set to the active tab, that tab only. Chrome detaches it on a
   // chrome:// page or when it gains another extension's frame, and the

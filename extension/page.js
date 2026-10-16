@@ -537,6 +537,16 @@ export class PageRecorder {
     this.emit({ kind: 'tab', t, tab: tab.id, url: this.tabUrl(raw), what: 'opened', opener: tab.openerTabId, recorded });
   }
 
+  /**
+   * A known tab shows another URL (chrome.tabs.onUpdated): what its closing
+   * and its activation then name, also for a tab opened by window.open(),
+   * which Chrome creates with no URL and whose first navigation can come
+   * before it is attached.
+   */
+  tabUpdated(tabId, url) {
+    if (this.known.has(tabId) && typeof url === 'string' && url) this.tab(tabId).url = url;
+  }
+
   async tabActivated(tabId) {
     if (!this.known.has(tabId)) return;
     const t = this.now();
