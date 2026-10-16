@@ -168,6 +168,8 @@ const server = {
   proxyMaxBytes: Infinity,
   posts: [],
   handshakes: 0,
+  /** The optional protocol features the handshake lists, or none for a server of 1.0. */
+  features: null,
   /** 413s answered */
   tooLarge: 0,
   onFinish: null,
@@ -221,7 +223,7 @@ globalThis.fetch = async (_url, init = {}) => {
   if (server.uplink && init.body) await stall(init, (init.body.byteLength / server.uplink) * 1000);
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
-    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes });
+    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes, ...(server.features && { features: server.features }) });
   }
   if (!server.up) return new Response('unavailable', { status: 503 });
   if (init.body.byteLength > server.proxyMaxBytes) {
@@ -896,6 +898,30 @@ const entry = (path) => ({
     assert.deepEqual(stopped.waiting.map((w) => [w.captureId, w.entries, w.pages]), [[first.captureId, 0, 0]]));
   check('does not hold up the next Start', () => assert.equal(second.recording, true));
   check('and is started and finished once the server is back', () => assert.deepEqual(ops, ['start', 'finish']));
+}
+
+{
+  // A start waiting for a server that lists the policy feature, and the
+  // secret corrected in Settings meanwhile: the drain uploads with a new
+  // uploader, made for the new secret, which must still know the server's
+  // features. Nothing pins a policy yet, so the test adds one to the waiting
+  // start, where the settings model will put it.
+  server.features = ['policy'];
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'policy-waits', project: 'acme-shop' });
+  await stopAndDrain();
+  const policy = { bodies: 'text' };
+  const { unsentStart } = await store.getCapture(capture.captureId);
+  await store.updateCapture(capture.captureId, { unsentStart: { ...unsentStart, policy }, retryAt: null });
+  storage.ingestSecret = 'corrected-secret';
+  server.up = true;
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  storage.ingestSecret = 'test-secret';
+  server.features = null;
+
+  check('a start sent after the secret is corrected keeps its policy, for a server that lists the feature', () =>
+    assert.deepEqual(start?.policy, policy));
 }
 
 // --- what release 1.0.0 left ------------------------------------------------

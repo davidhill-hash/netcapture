@@ -866,7 +866,14 @@ async function contextFor(record) {
   } else if (ctx.uploader.secret !== config.ingestSecret) {
     const learnt = ctx.uploader;
     ctx.uploader = new Uploader(config);
-    Object.assign(ctx.uploader, { maxChunkBytes: learnt.maxChunkBytes, serverProtocol: learnt.serverProtocol, ui: learnt.ui });
+    // Everything the handshake learnt, the features included: the start
+    // still to be sent carries its policy only to a server that lists them.
+    Object.assign(ctx.uploader, {
+      maxChunkBytes: learnt.maxChunkBytes,
+      serverProtocol: learnt.serverProtocol,
+      ui: learnt.ui,
+      features: learnt.features,
+    });
   }
   ctx.config = config;
   if (ctx.uploader.enabled && !ctx.handshaken) {
