@@ -1804,7 +1804,7 @@ const entry = (path) => ({
     response: { status: 200, mimeType: 'application/json', headers: {} },
   });
   listeners.debuggerEvent(CARD, 'Network.loadingFinished', { requestId: 'card1', timestamp: 1000.1 });
-  await send({ type: 'stop' });
+  await stopAndDrain();
   sessions.delete('7:S-card');
   const sent = chunks(capture.captureId).flatMap((c) => c.entries);
   const lookups = commands.slice(sentBefore).filter((c) => c.method === 'Target.getTargetInfo');
