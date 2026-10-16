@@ -144,8 +144,9 @@ It is sent with the capture's `start` to a server that offers the
 metadata. A server without the feature, such as one of release 1.0, is not
 sent it. It is also in `log._capture.policy` of a HAR saved with
 **Save .har**. The extension asks the server what it offers while it attaches
-the tabs, and pins the policy once the server has answered, or failed to;
-nothing is uploaded before then.
+the tabs, and pins the policy once the server has answered, or failed to.
+Nothing of the capture, its start included, is uploaded before the server
+has answered (see [Reliability](#reliability)).
 
 ```json
 {
@@ -263,10 +264,15 @@ Whatever the settings say:
   until the server acknowledges that. A request still being sent cannot be
   told from one the server does not answer, so each chunk given up on halves
   the speed reckoned with for that server, down to 32 kbit/s: on a slower
-  connection a large chunk is uploaded on a later attempt. The handshake is
-  not repeated while recording: a capture whose handshake went unanswered at
-  Start keeps the default chunk size limit and has no link to the server's web
-  UI. The project list is fetched again the next time the popup opens. Stop
+  connection a large chunk is uploaded on a later attempt. Nothing of a
+  capture, its start included, is sent before the server has answered the
+  handshake, which is asked again before each upload until it does: the start
+  carries the capture's policy only to a server that keeps it, and chunks are
+  sized to what the server accepts. A server that answers without saying, as
+  one that does not implement the handshake does with a `404`, has answered,
+  and offers nothing; a network error, a timeout, a `5xx` or a `429` is no
+  answer. A capture whose handshake went unanswered at Start has no link to
+  the server's web UI. The project list is fetched again the next time the popup opens. Stop
   detaches the tabs without waiting for the server, even while Start is still
   waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An

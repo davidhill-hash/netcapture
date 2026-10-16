@@ -11,7 +11,10 @@ import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 
 const server = {
-  /** The handshake's body, or null for a server that does not answer it. */
+  /**
+   * The handshake's body, null for a server that does not answer it, or a
+   * Response it answers with.
+   */
   caps: { protocol: 1, maxChunkBytes: 20_000_000 },
   /** Decoded upload bodies, in order. */
   posts: [],
@@ -19,7 +22,7 @@ const server = {
 globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
     if (!server.caps) throw new TypeError('fetch failed');
-    return Response.json(server.caps);
+    return server.caps instanceof Response ? server.caps : Response.json(server.caps);
   }
   server.posts.push(JSON.parse(gunzipSync(Buffer.from(init.body)).toString()));
   return Response.json({ ok: true });
@@ -91,6 +94,36 @@ for (const [label, caps] of [
   await uploader.handshake();
   const { start } = await startAfter(null, { uploader });
   check('a handshake that fails keeps the features the last one gave', () => assert.deepEqual(start.policy, POLICY));
+}
+
+for (const [label, answer, expected] of [
+  ['a 404, from a server without the handshake', () => new Response('Not Found', { status: 404 }), {}],
+  ['a page that is not JSON', () => new Response('<h1>Welcome</h1>', { status: 200 }), {}],
+  ['JSON that is not an object', () => Response.json(['policy']), {}],
+  ['a 503, from a server that cannot serve now', () => new Response('unavailable', { status: 503 }), null],
+  ['a 429', () => new Response('slow down', { status: 429 }), null],
+  ['no answer at all', () => null, null],
+]) {
+  // Each after a handshake that listed the policy feature.
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, maxChunkBytes: 4_000_000, features: ['policy'] };
+  await uploader.handshake();
+  server.caps = answer();
+  const caps = await uploader.handshake();
+  if (expected) {
+    check(`a handshake answered with ${label} has answered, offering nothing`, () => {
+      assert.deepEqual(caps, expected);
+      assert.deepEqual(uploader.features, []);
+      assert.equal(uploader.handshakeError, null);
+    });
+  } else {
+    check(`a handshake answered with ${label} is unanswered, and what the last one said holds`, () => {
+      assert.equal(caps, null);
+      assert.deepEqual(uploader.features, ['policy']);
+      assert.equal(uploader.maxChunkBytes, 4_000_000);
+      assert.ok(uploader.handshakeError, 'no reason');
+    });
+  }
 }
 
 console.log('upload');

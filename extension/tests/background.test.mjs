@@ -168,6 +168,8 @@ const server = {
   proxyMaxBytes: Infinity,
   posts: [],
   handshakes: 0,
+  /** A server that does not implement the handshake: GET /api/ingest is 404. */
+  noHandshake: false,
   /** The optional protocol features the handshake lists, or none for a server of 1.0. */
   features: null,
   /** 413s answered */
@@ -177,8 +179,8 @@ const server = {
   /** project/captureId of every capture a start was received for */
   started: new Set(),
   /**
-   * true, or a test of a request's init, for a server that accepts requests
-   * and does not answer them until answer() is called.
+   * true, or a test of a request's init and URL, for a server that accepts
+   * requests and does not answer them until answer() is called.
    */
   stalls: false,
   /** Answers every request this many milliseconds late. */
@@ -218,11 +220,12 @@ const answer = () => {
 };
 globalThis.fetch = async (_url, init = {}) => {
   server.requests += 1;
-  if (typeof server.stalls === 'function' ? server.stalls(init) : server.stalls) await stall(init);
+  if (typeof server.stalls === 'function' ? server.stalls(init, String(_url)) : server.stalls) await stall(init);
   if (server.delay) await stall(init, server.delay);
   if (server.uplink && init.body) await stall(init, (init.body.byteLength / server.uplink) * 1000);
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
+    if (server.noHandshake) return new Response('Not Found', { status: 404 });
     return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes, ...(server.features && { features: server.features }) });
   }
   if (!server.up) return new Response('unavailable', { status: 503 });
@@ -1105,6 +1108,65 @@ const entry = (path) => ({
   check('the next upload asks again, and its start carries the policy to the server that keeps it', () => {
     assert.ok(server.handshakes > handshakes, 'no handshake');
     assert.deepEqual(start?.policy, capture.policy);
+  });
+}
+
+{
+  // A handshake that does not answer, against a server whose uploads would
+  // succeed: nothing is sent, the start included, until one has answered.
+  // Sent meanwhile, the start would go without its policy to a server that
+  // keeps one, and once acknowledged would not be sent again.
+  Object.assign(upload.TIMEOUTS ?? {}, { get: 50 });
+  server.features = ['policy'];
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const starting = send({ type: 'start', label: 'policy-held', project: 'acme-shop' });
+  await within(starting, 2_000);
+  const capture = await starting;
+  await record(entry('policy-held-1'));
+  // within() holds a timer: the request's own time limit does not keep Node running.
+  const pushing = send({ type: 'flush' });
+  await within(pushing, 2_000);
+  const pushed = await pushing;
+  const sentEarly = server.posts.filter((p) => p.captureId === capture.captureId).map((p) => p.op);
+  const queuedEarly = await queuedFor();
+  server.stalls = false;
+  answer();
+  Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
+  const again = await send({ type: 'flush' });
+  const sent = server.posts.filter((p) => p.captureId === capture.captureId);
+  await stopAndDrain();
+  server.features = null;
+
+  check('a handshake that does not answer holds every upload, the start included, and says why', () => {
+    assert.deepEqual(sentEarly, []);
+    assert.equal(queuedEarly, 1);
+    assert.match(pushed.lastError ?? '', /^the server did not say what it accepts \(no answer within \d+ s\b/);
+  });
+  check('once one answers, the start goes with its policy, then the entries', () => {
+    assert.deepEqual(sent.map((p) => p.op), ['start', 'chunk']);
+    assert.deepEqual(sent[0].policy, capture.policy);
+    assert.equal(again.pending, 0);
+    assert.equal(again.lastError, null);
+  });
+}
+
+{
+  // A server that does not implement the handshake answers it, with a 404:
+  // it offers nothing, and uploads go as to a server of 1.0.
+  server.noHandshake = true;
+  const capture = await send({ type: 'start', label: 'no-handshake', project: 'acme-shop' });
+  await record(entry('no-handshake-1'));
+  const pushed = await send({ type: 'flush' });
+  const sent = server.posts.filter((p) => p.captureId === capture.captureId);
+  await stopAndDrain();
+  server.noHandshake = false;
+
+  check('a server that answers the handshake with a 404 is sent the capture, without a policy', () => {
+    assert.deepEqual(sent.map((p) => p.op), ['start', 'chunk']);
+    assert.equal('policy' in sent[0], false);
+    assert.equal(pushed.pending, 0);
+    assert.equal(pushed.lastError, null);
+    assert.deepEqual(capture.policy?.server, { policy: false, events: false, blobs: false, maxChunkBytes: 20_000_000 });
   });
 }
 
@@ -2119,7 +2181,8 @@ const entry = (path) => ({
 {
   // Shortened from seconds, so that giving up takes a moment here.
   Object.assign(upload.TIMEOUTS ?? {}, { get: 50, post: 100 });
-  server.stalls = true;
+  // Everything but the handshake, without which nothing is sent.
+  server.stalls = (init, url) => (init.method || 'GET') !== 'GET' || !url.endsWith('/api/ingest');
   const starting = send({ type: 'start', label: 'unanswered', project: 'acme-shop' });
   const started = await within(starting, 2_000);
   const listing = send({ type: 'projects' });
@@ -2137,7 +2200,7 @@ const entry = (path) => ({
   await stopAndDrain();
   Object.assign(upload.TIMEOUTS ?? {}, defaultTimeouts);
 
-  check('Start goes ahead when the server answers neither its handshake nor its start', () => {
+  check('Start goes ahead when the server does not answer its start', () => {
     assert.ok(started.settled, 'Start had not returned');
     assert.equal(started.value.recording, true);
     assert.equal(started.value.lastError, 'start: no answer within 1 s: the server is not answering, or the connection is slow');

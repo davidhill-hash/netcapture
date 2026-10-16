@@ -916,12 +916,14 @@ async function contextFor(record) {
  * Ask the capture's server what it accepts and offers, unless it has
  * answered already, and resolve once it has, or failed to: a handshake
  * under way is waited for rather than asked again. The batch size comes down
- * to the server's limit.
+ * to the server's limit. A server that answers without capabilities, as one
+ * that does not implement the handshake, has answered (see
+ * Uploader.handshake()).
  *
- * Until one answers, a capture's uploads ask again each time (see
- * uploadQueued()), the live capture's included: without an answer its start
- * cannot tell whether the server keeps a policy, and its chunks are held to
- * the conservative default limit.
+ * Until one answers, a capture's uploads send nothing and ask again each
+ * time (see uploadQueued()), the live capture's included: without an answer
+ * its start cannot tell whether the server keeps a policy, and its chunks
+ * whether they fit.
  */
 function handshake(ctx) {
   if (!ctx.uploader.enabled || ctx.handshaken) return Promise.resolve();
@@ -1059,6 +1061,16 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
   const ctx = await contextFor(record);
   if (!ctx.uploader.enabled) return { error: new Error('no ingest secret is set: open Settings to set one') };
   await handshake(ctx);
+  // Nothing goes before the server has said what it accepts and offers: a
+  // start sent meanwhile would go without its policy to a server that keeps
+  // one, and once acknowledged would never be sent again, and a start sent
+  // again after a worker restart would replace the one that carried it.
+  // Held locally, and asked again with the next upload.
+  if (!ctx.handshaken) {
+    const err = new Error(`the server did not say what it accepts (${ctx.uploader.handshakeError ?? 'no answer'}); nothing is sent until it does`);
+    await reflect(record, { lastError: err.message });
+    return { error: err };
+  }
   // Pinned once the Start's handshake has answered: the start carries it.
   if (ctx.pinning) {
     await ctx.pinning;

@@ -92,12 +92,15 @@ project uses [Semantic Versioning](https://semver.org/).
   1 MB, 2 MB, 10 MB, 32 MB or No limit, where a blank or 0 used to become
   2,000,000 bytes without a word, and no limit could not be had.
 - The extension asks the server what it accepts and offers while it attaches
-  the tabs at Start, rather than after, and uploads nothing before the server
-  has answered or the question has timed out. A capture whose server did not
-  answer asks again before each upload, while recording too, where 1.0.1
-  asked again only after Stop: until it does, the extension cannot tell
-  whether the server keeps a policy, and holds uploads to its conservative
-  default size.
+  the tabs at Start, rather than after, and uploads nothing of a capture,
+  its `start` included, before the server has answered. A capture whose
+  server did not answer asks again before each upload, while recording too,
+  where 1.0.1 asked again only after Stop, and keeps what it recorded in the
+  browser meanwhile: until the server answers, the extension cannot tell
+  whether it keeps a policy, or what size of chunk it accepts. A server that
+  answers without saying, as one that does not implement the question does
+  with a `404`, has answered and offers nothing; a network error, a timeout,
+  a `5xx` or a `429` is no answer.
 - Stop answers once the tabs are detached and what was recorded is queued.
   The upload of what is left, and the capture's `finish`, run afterwards,
   under the keepalive, and a new capture can start meanwhile. Stop ran the
