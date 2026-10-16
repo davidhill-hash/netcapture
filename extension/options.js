@@ -1,15 +1,17 @@
-import { DEFAULTS, normalizeProject, selectProject } from './config.js';
+import { DEFAULTS, loadRecord, normalizeProject, saveRecord, selectProject } from './config.js';
+import { recordFromLegacy } from './policy.js';
 
 const lines = (value) => value.split('\n').map((s) => s.trim()).filter(Boolean);
 
 async function load() {
   const s = await chrome.storage.local.get(DEFAULTS);
+  const record = await loadRecord();
   document.getElementById('serverBase').value = s.serverBase;
   document.getElementById('ingestSecret').value = s.ingestSecret;
   document.getElementById('project').value = s.project;
   document.getElementById('uploadEnabled').checked = Boolean(s.uploadEnabled);
-  document.getElementById('bodies').value = s.bodies;
-  document.getElementById('maxBodyBytes').value = s.maxBodyBytes;
+  document.getElementById('bodies').value = record.bodies;
+  document.getElementById('maxBodyBytes').value = record.maxBodyBytes ?? '';
   document.getElementById('scope').value = s.scope;
   document.getElementById('includeUrls').value = (s.includeUrls || []).join('\n');
   document.getElementById('excludeUrls').value = (s.excludeUrls || []).join('\n');
@@ -41,13 +43,17 @@ document.getElementById('save').addEventListener('click', async () => {
     serverBase: document.getElementById('serverBase').value.trim().replace(/\/+$/, ''),
     ingestSecret: document.getElementById('ingestSecret').value.trim(),
     uploadEnabled: document.getElementById('uploadEnabled').checked,
-    bodies: document.getElementById('bodies').value,
-    maxBodyBytes: Number(document.getElementById('maxBodyBytes').value) || DEFAULTS.maxBodyBytes,
     scope: document.getElementById('scope').value,
     includeUrls: lines(document.getElementById('includeUrls').value),
     excludeUrls: lines(document.getElementById('excludeUrls').value),
     redactSecrets: document.getElementById('redactSecrets').checked,
   });
+  await saveRecord(
+    recordFromLegacy({
+      bodies: document.getElementById('bodies').value,
+      maxBodyBytes: Number(document.getElementById('maxBodyBytes').value),
+    }),
+  );
   // selectProject is the single writer for `project` and its place in the
   // remembered list, so it is used here rather than a second copy of the rules.
   await selectProject(normalizeProject(document.getElementById('project').value));
