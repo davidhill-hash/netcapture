@@ -1,0 +1,399 @@
+// What a capture records: the streams and the presets that switch them as a
+// set, the record Settings keep them in, and the policy a capture pins at
+// Start.
+//
+// Pure: no chrome.* and no DOM, so the service worker, the popup, Settings
+// and the CLI share it, and Node tests it (tests/policy.test.mjs).
+//
+// The record is what a person chose, kept in chrome.storage.local.record. The
+// policy is what a capture was recorded with: the record resolved against
+// what this version records and what the server offered at Start, plus the
+// settings that shape every capture (filters, tabs, redaction). It is stored
+// with the capture and sent to a server that keeps it (docs/protocol.md,
+// the policy feature), so that a reader can tell what was not recorded from
+// what did not happen.
+
+/**
+ * The most Chrome keeps of one response body, in bytes: the
+ * maxResourceBufferSize the recorder enables the Network domain with (see
+ * enableDomains() in background.js). Chrome evicts a larger body, so no
+ * body cap can exceed it.
+ */
+export const CHROME_BODY_CEILING = 33_554_432;
+
+/**
+ * The largest cap written to the legacy maxBodyBytes key (see
+ * legacyMirror()): what releases 1.0.0 and 1.0.1 used by default, and what a
+ * server of theirs on Vercel accepts in one request with room to spare.
+ */
+export const LEGACY_BODY_LIMIT = 2_000_000;
+
+/** The largest policy a server keeps: compact JSON, UTF-8 bytes (docs/protocol.md). */
+export const POLICY_MAX_BYTES = 4096;
+
+/** The shape of the policy, for a reader to tell later shapes apart. */
+export const POLICY_VERSION = 1;
+
+/**
+ * The switches of a record besides its body settings: the page streams, and
+ * the reload of tabs open at Start, which serves them.
+ */
+const PAGE_SWITCHES = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage', 'reloadAtStart']);
+
+/**
+ * The page switches this version records. None yet: the record and the
+ * policy hold them, so that a record saved by a later version keeps them, and
+ * a policy says they were off, but nothing in this version records actions,
+ * outlines, snapshots, screenshots, the console or storage, or reloads tabs
+ * at Start. A switch that is on and not built here is pinned off (see
+ * resolvePolicy()).
+ */
+export const BUILT = Object.freeze([]);
+
+/** Values each switch takes. */
+export const BODIES = Object.freeze(['text', 'all', 'none']);
+const CONSOLE = Object.freeze(['off', 'browser']);
+const STORAGE = Object.freeze(['off', 'changes']);
+
+/**
+ * The caps the popup and Settings offer, in bytes; null is No limit, which
+ * leaves Chrome's own ceiling. A cap saved by release 1.0 that is not one of
+ * these is kept, and offered alongside them.
+ */
+export const BODY_CAPS = Object.freeze([1_000_000, 2_000_000, 10_000_000, 32_000_000, null]);
+
+/**
+ * The presets, as data. Picking one sets every switch to its values;
+ * changing a switch afterwards makes the record Custom (see withSwitches()).
+ * A preset never touches the privacy settings, the filters, the tabs
+ * recorded or uploading.
+ */
+export const PRESETS = Object.freeze({
+  network: Object.freeze({
+    bodies: 'text',
+    maxBodyBytes: 2_000_000,
+    actions: false,
+    outlines: false,
+    snapshots: false,
+    screenshots: false,
+    console: 'off',
+    storage: 'off',
+    reloadAtStart: false,
+  }),
+  light: Object.freeze({
+    bodies: 'text',
+    maxBodyBytes: 2_000_000,
+    actions: true,
+    outlines: false,
+    snapshots: false,
+    screenshots: false,
+    console: 'off',
+    storage: 'off',
+    reloadAtStart: false,
+  }),
+  standard: Object.freeze({
+    bodies: 'text',
+    maxBodyBytes: 2_000_000,
+    actions: true,
+    outlines: true,
+    snapshots: false,
+    screenshots: false,
+    console: 'off',
+    storage: 'off',
+    reloadAtStart: false,
+  }),
+  full: Object.freeze({
+    bodies: 'all',
+    maxBodyBytes: null,
+    actions: true,
+    outlines: true,
+    snapshots: true,
+    screenshots: true,
+    console: 'browser',
+    storage: 'changes',
+    reloadAtStart: true,
+  }),
+});
+
+const SWITCHES = Object.freeze(Object.keys(PRESETS.network));
+
+export const PRESET_LABELS = Object.freeze({
+  network: 'Network only',
+  light: 'Light',
+  standard: 'Standard',
+  full: 'Full site',
+  custom: 'Custom',
+});
+
+/**
+ * The presets the popup and Settings offer, besides Custom. The others
+ * switch on page streams that this version does not record yet.
+ */
+export const OFFERED_PRESETS = Object.freeze(['network']);
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isCap = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 1;
+
+/** A preset's record: its name and a copy of its switches. */
+export function presetRecord(name) {
+  if (!Object.hasOwn(PRESETS, name)) throw new Error(`no preset called ${name}`);
+  return { preset: name, ...PRESETS[name] };
+}
+
+/** The preset whose switches `record` has, or 'custom'. */
+export function matchPreset(record) {
+  for (const [name, values] of Object.entries(PRESETS)) {
+    if (SWITCHES.every((key) => record?.[key] === values[key])) return name;
+  }
+  return 'custom';
+}
+
+/**
+ * `record` with the switches in `patch` changed, named after the preset it
+ * now matches: Custom, unless the change brought it back to a preset's
+ * switches.
+ */
+export function withSwitches(record, patch) {
+  const next = { ...record, ...patch };
+  return { ...next, preset: matchPreset(next) };
+}
+
+/**
+ * A stored record, made valid: null when it is not an object at all.
+ *
+ * A named preset takes the switches this version gives it, since what a
+ * preset includes changes between versions and the person chose the preset.
+ * Custom keeps its own switches, each made valid on its own, and so does a
+ * preset this version does not know, which is read as Custom. Only an
+ * explicit null cap is No limit.
+ */
+export function normalizeRecord(raw) {
+  if (!isObject(raw)) return null;
+  if (raw.preset !== 'custom' && Object.hasOwn(PRESETS, raw.preset)) return presetRecord(raw.preset);
+  const base = PRESETS.network;
+  return {
+    preset: 'custom',
+    bodies: BODIES.includes(raw.bodies) ? raw.bodies : base.bodies,
+    maxBodyBytes: raw.maxBodyBytes === null ? null : isCap(raw.maxBodyBytes) ? Math.floor(raw.maxBodyBytes) : base.maxBodyBytes,
+    actions: raw.actions === true,
+    outlines: raw.outlines === true,
+    snapshots: raw.snapshots === true,
+    screenshots: raw.screenshots === true,
+    console: CONSOLE.includes(raw.console) ? raw.console : 'off',
+    storage: STORAGE.includes(raw.storage) ? raw.storage : 'off',
+    reloadAtStart: raw.reloadAtStart === true,
+  };
+}
+
+/**
+ * The record for settings of release 1.0, which kept only `bodies` and
+ * `maxBodyBytes`: every page stream off, and named Network only when they
+ * are its values. A cap that is blank, 0 or not a number is 2,000,000 bytes,
+ * as 1.0's Settings page read it.
+ */
+export function recordFromLegacy({ bodies, maxBodyBytes } = {}) {
+  const record = {
+    ...PRESETS.network,
+    bodies: BODIES.includes(bodies) ? bodies : PRESETS.network.bodies,
+    maxBodyBytes: isCap(maxBodyBytes) ? Math.floor(maxBodyBytes) : PRESETS.network.maxBodyBytes,
+  };
+  return { preset: matchPreset(record), ...record };
+}
+
+/**
+ * What a record writes to the legacy `bodies` and `maxBodyBytes` keys, for
+ * a rollback to release 1.0. The cap is at most LEGACY_BODY_LIMIT, and never
+ * null: 1.0 compares `size > maxBodyBytes`, so null, read as 0, would skip
+ * every body, and a cap above what a server of 1.0 on Vercel accepts made
+ * 1.0.0 send an entry refused as too large for ever.
+ */
+export function legacyMirror(record) {
+  return { bodies: record.bodies, maxBodyBytes: Math.min(record.maxBodyBytes ?? Infinity, LEGACY_BODY_LIMIT) };
+}
+
+/** The largest body kept under `cap` (null for No limit), in bytes. */
+export function bodyCeiling(cap) {
+  return Math.min(cap ?? Infinity, CHROME_BODY_CEILING);
+}
+
+/** A cap as the popup and Settings name it. */
+export function capLabel(cap) {
+  if (cap === null) return 'No limit';
+  if (cap < 10_000) return `${cap.toLocaleString('en-US')} bytes`;
+  return `${(cap / 1_000_000).toLocaleString('en-US', { maximumFractionDigits: 2 })} MB`;
+}
+
+/**
+ * What the server offered at Start, as the policy keeps it: null with
+ * uploads off, 'unknown' when its handshake did not answer, and otherwise
+ * the netcapture features this extension uses and its request limit. A
+ * vendor's own features are left out.
+ */
+function serverPart(server) {
+  if (server === null || server === undefined) return null;
+  if (!isObject(server)) return 'unknown';
+  const features = Array.isArray(server.features) ? server.features : [];
+  return {
+    policy: features.includes('policy'),
+    events: features.includes('events'),
+    blobs: features.includes('blobs'),
+    maxChunkBytes: Number(server.maxChunkBytes) || null,
+  };
+}
+
+/**
+ * The policy a capture pins at Start.
+ *
+ * `record` is the person's choice (see normalizeRecord()); `settings` holds
+ * redactSecrets, scope, includeUrls and excludeUrls; `server` is the
+ * handshake's capabilities, 'unknown' when it did not answer, or null with
+ * uploads off; `pages` the page sites, a list or 'all'; `extension` and
+ * `chrome` the versions recording.
+ *
+ * The resolved values are kept, not just the preset's name, because what a
+ * preset includes changes between versions. A switch this version does not
+ * record (`built`), and snapshots and screenshots on a server known to lack
+ * blobs, are pinned off with the reason in `off`. Clipped to
+ * POLICY_MAX_BYTES (see clipPolicy()).
+ */
+export function resolvePolicy({ record, settings = {}, server = null, pages = 'all', extension = null, chrome = null, built = BUILT } = {}) {
+  const chosen = normalizeRecord(record) ?? presetRecord('network');
+  const offered = serverPart(server);
+  const off = {};
+  const resolved = {};
+  for (const name of PAGE_SWITCHES) {
+    const value = chosen[name];
+    const on = value !== false && value !== 'off';
+    const why = !on
+      ? null
+      : !built.includes(name)
+        ? 'extension'
+        : (name === 'snapshots' || name === 'screenshots') && isObject(offered) && !offered.blobs
+          ? 'server'
+          : null;
+    if (why) off[name] = why;
+    resolved[name] = why ? (typeof value === 'boolean' ? false : 'off') : value;
+  }
+  const anyPageStream = ['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage'].some(
+    (name) => resolved[name] !== false && resolved[name] !== 'off',
+  );
+  const policy = {
+    v: POLICY_VERSION,
+    preset: chosen.preset,
+    bodies: chosen.bodies,
+    maxBodyBytes: chosen.maxBodyBytes,
+    bodyCeiling: bodyCeiling(chosen.maxBodyBytes),
+    ...resolved,
+    ...(anyPageStream ? { pages: Array.isArray(pages) ? [...pages] : 'all' } : {}),
+    redactSecrets: Boolean(settings.redactSecrets),
+    scope: settings.scope ?? 'all-tabs',
+    include: [...(settings.includeUrls ?? [])],
+    exclude: [...(settings.excludeUrls ?? [])],
+    server: offered,
+    ...(Object.keys(off).length ? { off } : {}),
+    extension,
+    chrome,
+  };
+  return clipPolicy(policy);
+}
+
+const utf8Bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/**
+ * `policy` within `max` bytes of compact JSON: the longest of its filter and
+ * site lists gives up its last item until it fits, and `clipped` counts what
+ * each list left out. A server drops a larger policy whole.
+ */
+export function clipPolicy(policy, max = POLICY_MAX_BYTES) {
+  if (utf8Bytes(policy) <= max) return policy;
+  const out = { ...policy };
+  const lists = ['include', 'exclude', 'pages'].filter((key) => Array.isArray(out[key]));
+  for (const key of lists) out[key] = [...out[key]];
+  const clipped = {};
+  while (utf8Bytes(out) > max) {
+    const longest = lists.filter((key) => out[key].length).sort((a, b) => utf8Bytes(out[b]) - utf8Bytes(out[a]))[0];
+    if (!longest) break;
+    out[longest].pop();
+    clipped[longest] = (clipped[longest] ?? 0) + 1;
+    out.clipped = clipped;
+  }
+  return out;
+}
+
+// --- reading a policy ---------------------------------------------------------
+
+/**
+ * A string another client wrote, fit for one line of a terminal: control
+ * characters escaped, as JSON escapes them, and clipped to `max` characters.
+ */
+function printable(value, max = 80) {
+  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) =>
+    c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** A body ceiling in the policy line: 2M, 32M, as near as one decimal. */
+function limit(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '?';
+  if (n % 1_048_576 === 0) return `${n / 1_048_576}M`;
+  if (n % 1_000_000 === 0) return `${n / 1_000_000}M`;
+  const units = ['B', 'K', 'M', 'G'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)}${units[i]}`;
+}
+
+/** A preset's name as people read it, or the name itself when it is not one of ours. */
+function labelOf(preset) {
+  return Object.hasOwn(PRESET_LABELS, preset) ? PRESET_LABELS[preset] : printable(preset);
+}
+
+/**
+ * The line `netcapture index` prints for a capture (and `list`, in short):
+ * what it was recorded with, from the policy in its metadata. A capture
+ * without one, recorded by a client of 1.0 or kept by a server without the
+ * policy feature, says so, with the legacy `bodies` field when it has one.
+ */
+export function policyLine(capture) {
+  const policy = capture?.policy;
+  if (!isObject(policy)) {
+    const bodies = typeof capture?.bodies === 'string' ? ` (bodies ${printable(capture.bodies)})` : '';
+    return `not recorded${bodies}`;
+  }
+  const parts = [policy.preset === undefined ? 'no preset' : labelOf(policy.preset)];
+  if (Array.isArray(policy.pages)) parts.push(`pages ${printable(policy.pages.join(', '))}`);
+  else if (policy.pages === 'all') parts.push('pages all sites');
+  if (policy.bodies === 'none') parts.push('bodies none');
+  else if (policy.bodies !== undefined) parts.push(`bodies ${printable(policy.bodies)} ≤${limit(policy.bodyCeiling)}`);
+  for (const stream of ['actions', 'outlines', 'snapshots', 'screenshots']) if (policy[stream] === true) parts.push(stream);
+  if (typeof policy.console === 'string' && policy.console !== 'off') parts.push('console');
+  if (typeof policy.storage === 'string' && policy.storage !== 'off') parts.push('storage');
+  if (isObject(policy.off)) {
+    for (const [stream, why] of Object.entries(policy.off)) parts.push(`${printable(stream)} off (${printable(why)})`);
+  }
+  if (policy.maskCredentials === true) parts.push('credentials masked');
+  if (policy.maskCredentials === false) parts.push('credentials not masked');
+  if (policy.redactSecrets === true) parts.push('cookies redacted');
+  if (policy.redactSecrets === false) parts.push('cookies kept');
+  return parts.join(' · ');
+}
+
+/** What `netcapture list` prints for a capture's policy: its preset, or that it has none. */
+export function presetLabel(capture) {
+  const policy = capture?.policy;
+  if (!isObject(policy)) return 'policy not recorded';
+  return policy.preset === undefined ? 'policy without preset' : labelOf(policy.preset);
+}
+
+/** The line under the popup's Record choice: what the chosen record keeps. */
+export function recordSummary(record) {
+  const bodies =
+    record.bodies === 'none'
+      ? 'no bodies'
+      : `${record.bodies === 'all' ? 'all' : 'text'} bodies ${record.maxBodyBytes === null ? 'with no size limit' : `up to ${capLabel(record.maxBodyBytes)}`}`;
+  const streams = ['actions', 'outlines', 'snapshots', 'screenshots'].filter((name) => record[name] === true);
+  if (record.console && record.console !== 'off') streams.push('console');
+  if (record.storage && record.storage !== 'off') streams.push('storage');
+  return [`Requests and responses, ${bodies}`, ...streams].join(', ');
+}
