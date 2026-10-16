@@ -1295,6 +1295,82 @@ const entry = (path) => ({
 }
 
 {
+  // A worker restart before the Start's handshake answered: the capture's
+  // policy was never pinned, and its start waits without one. The resumed
+  // capture pins it before the start goes.
+  server.features = ['policy'];
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'unpinned-resume', project: 'acme-shop' });
+  // What the first worker leaves when it is stopped before the handshake answers.
+  await store.updateCapture(capture.captureId, (r) => {
+    const { policy: _policy, ...rest } = r;
+    const { policy: _sent, ...start } = r.unsentStart;
+    return { ...rest, unsentStart: start };
+  });
+  const { policy: _shown, ...state } = await store.getMeta('state');
+  await store.setMeta('state', state);
+  const handshakes = server.handshakes;
+  await import('../background.js?unpinned-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const resumed = await send({ type: 'status' });
+  server.up = true;
+  const pushed = await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  const kept = (await store.getCapture(capture.captureId))?.policy;
+  await stopAndDrain();
+  server.features = null;
+
+  check('a capture resumed before its policy was pinned shows none until it is', () => assert.equal(resumed.policy ?? null, null));
+  check('its start goes with a policy pinned from the settings it started with, which it keeps and shows', () => {
+    assert.equal(start?.policy?.preset, 'network');
+    assert.equal(start.policy.server?.policy, true);
+    assert.deepEqual(start.policy, kept);
+    assert.deepEqual(pushed.policy, start.policy);
+  });
+}
+
+{
+  // A capture begun by 1.0.1 and stopped, its start never acknowledged:
+  // 1.0.1 pinned the body settings without a record, and no policy, and the
+  // start waits without one. Uploaded after the update, the start goes with
+  // a policy made from the settings 1.0.1 pinned.
+  server.features = ['policy'];
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'from-1.0.1', project: 'acme-shop' });
+  await record(entry('from-1.0.1-1'));
+  await stopAndDrain();
+  const { record: _record, ...pinnedBy101 } = (await store.getCapture(capture.captureId)).settings;
+  const settings = { ...pinnedBy101, bodies: 'all', maxBodyBytes: 5_000_000 };
+  await store.updateCapture(capture.captureId, (r) => {
+    const { policy: _policy, ...rest } = r;
+    const { policy: _sent, ...start } = r.unsentStart;
+    return { ...rest, settings, unsentStart: { ...start, bodies: 'all' }, retryAt: null };
+  });
+  const { policy: _shown, ...state } = await store.getMeta('state');
+  await store.setMeta('state', { ...state, settings });
+  // The worker the update starts.
+  await import('../background.js?from-1.0.1');
+  server.up = true;
+  const pushed = await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
+  const sent = chunks(capture.captureId).flatMap((c) => c.entries);
+  server.features = null;
+
+  check('a start 1.0.1 left unsent goes with a policy made from the body settings it pinned', () => {
+    assert.equal(start?.policy?.preset, 'custom');
+    assert.equal(start.policy.bodies, 'all');
+    assert.equal(start.policy.maxBodyBytes, 5_000_000);
+    assert.equal(start.policy.bodyCeiling, 5_000_000);
+    assert.equal(start.policy.server?.policy, true);
+  });
+  check('which the popup shows, with the entries 1.0.1 left uploaded', () => {
+    assert.deepEqual(pushed.policy, start?.policy);
+    assert.equal(sent.length, 1);
+    assert.equal(pushed.waiting.length, 0);
+  });
+}
+
+{
   // Uploads off: the capture stays in this browser, and Save .har carries
   // its policy.
   storage.uploadEnabled = false;
