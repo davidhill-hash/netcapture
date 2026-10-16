@@ -177,6 +177,16 @@ await h.scenario('recording-settings', async (t) => {
     JSON.stringify(listed.captures.find((c) => c.id === custom.captureId)?.policy) === JSON.stringify(customMeta.policy),
     '',
   );
+  const customIndex = (await h.cli(['index', custom.captureId], { url: ref.url })).split('\n');
+  const customRow = h.parseList(await h.cli(['list', '--project', PROJECT], { url: ref.url })).find((r) => r.id === custom.captureId);
+  t.check(
+    'netcapture index prints it first, and list prints its preset',
+    customIndex[0] === 'policy: Custom · bodies all ≤32M · cookies kept' &&
+      h.parseIndex(customIndex.join('\n')).length === 5 &&
+      customRow?.preset === 'Custom' &&
+      customRow.label === 'custom',
+    `${customIndex[0]}; ${JSON.stringify(customRow)}`,
+  );
 
   // --- a Network only capture -----------------------------------------------------
   t.section('network capture');
@@ -191,10 +201,15 @@ await h.scenario('recording-settings', async (t) => {
     JSON.stringify({ text: net.text?._bodySkipped, binary: net.binary?._bodySkipped, image: net.image?._bodySkipped, small: net.small?.text?.length }),
   );
   const netMeta = await metadata(ref, net.captureId);
+  const netLine = (await h.cli(['index', net.captureId], { url: ref.url })).split('\n')[0];
   t.check(
     'its policy says Network only, text bodies up to 2,000,000 bytes',
-    netMeta.policy?.preset === 'network' && netMeta.policy.bodies === 'text' && netMeta.policy.maxBodyBytes === 2_000_000 && netMeta.policy.bodyCeiling === 2_000_000,
-    JSON.stringify(netMeta.policy),
+    netMeta.policy?.preset === 'network' &&
+      netMeta.policy.bodies === 'text' &&
+      netMeta.policy.maxBodyBytes === 2_000_000 &&
+      netMeta.policy.bodyCeiling === 2_000_000 &&
+      netLine === 'policy: Network only · bodies text ≤2M · cookies kept',
+    `${netLine}; ${JSON.stringify(netMeta.policy)}`,
   );
 
   // --- a server that keeps no policy ----------------------------------------------
@@ -202,10 +217,17 @@ await h.scenario('recording-settings', async (t) => {
   await ext.setSettings({ serverBase: bare.url });
   const old = await recordMix(page, 'bare', { server: bare });
   const oldMeta = await metadata(bare, old.captureId);
+  const oldLine = (await h.cli(['index', old.captureId], { url: bare.url })).split('\n')[0];
+  const oldRow = h.parseList(await h.cli(['list', '--project', PROJECT], { url: bare.url })).find((r) => r.id === old.captureId);
   t.check(
     'it is sent no policy, and keeps the capture as before',
     oldMeta && !('policy' in oldMeta) && oldMeta.bodies === 'text' && old.har.log.entries.length === 5,
     JSON.stringify(oldMeta),
+  );
+  t.check(
+    'netcapture says the policy was not recorded',
+    oldLine === 'policy: not recorded (bodies text)' && oldRow?.preset === 'policy not recorded',
+    `${oldLine}; ${JSON.stringify(oldRow)}`,
   );
   t.check(
     'the capture pinned one all the same, which says the server would not keep it',

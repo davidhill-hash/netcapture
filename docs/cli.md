@@ -62,21 +62,38 @@ Lists captures, newest first. Without `--project`, captures from all projects
 are listed. `--limit` defaults to 50 and is capped at 200 by the server.
 `--before` returns captures older than the given id, for paging.
 
+Each capture's line names what the extension recorded it with, from its
+policy (see `index`): Network only, Custom, or `policy not recorded` for a
+capture without one, such as one recorded by release 1.0 or kept by a server
+without the [`policy` feature](protocol.md#policy).
+
 ```
 $ netcapture list --project acme-shop --limit 2
 20260909-164200-checkout  [acme-shop]
-  2026-09-09 16:42   1204 requests   11.0M  checkout 500
+  2026-09-09 16:42   1204 requests   11.0M  Network only  checkout 500
 20260908-101500-login  [acme-shop]
-  2026-09-08 10:15    312 requests    2.4M ● recording  login redirect loop
+  2026-09-08 10:15    312 requests    2.4M ● recording  policy not recorded  login redirect loop
 ```
 
 ### `index <id> [--grep <regex>] [--limit <n>]`
 
-Prints one line per request: index, status, method, duration, size and URL.
-`--grep` filters by URL (case-insensitive regular expression).
+Prints what the capture recorded, then one line per request: index, status,
+method, duration, size and URL. `--grep` filters by URL (case-insensitive
+regular expression).
+
+The first line is the capture's policy, the settings the extension pinned
+when recording started ([docs/extension.md](extension.md#the-policy)): the
+preset, which response bodies were kept and the largest, what was chosen but
+not recorded and why, and whether cookies and auth headers were redacted. A
+request without a body, or a request that is not there, can then be told from
+one that was never recorded. A capture without a policy prints
+`policy: not recorded`, with the `bodies` its start sent when it has one.
+What another client wrote into a policy is printed with control characters
+escaped.
 
 ```
 $ netcapture index 20260909-164200-checkout --grep /api/
+policy: Network only · bodies text ≤2M · cookies kept
 3 of 1204 requests
   212  200 GET        41ms   1.2K  https://shop.example.com/api/cart
   214  500 POST      138ms   4.1K  https://shop.example.com/api/checkout

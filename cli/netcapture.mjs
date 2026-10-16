@@ -11,6 +11,10 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
+// What a capture's policy says, as one line: shared with the extension,
+// which writes the policy.
+import { policyLine, presetLabel } from '../extension/policy.js';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROTOCOL_VERSION = 1;
 
@@ -51,7 +55,7 @@ Commands:
   projects                                  List projects
   list [--project <name>] [--limit <n>] [--before <id>]
                                             List captures, newest first
-  index <id> [--grep <regex>] [--limit <n>] One line per request
+  index <id> [--grep <regex>] [--limit <n>] What was recorded, then one line per request
   entry <id> <n>                            One request, including bodies
   search <id> <text> [--in url|body|all] [--limit <n>]
                                             Search URLs and bodies
@@ -206,9 +210,11 @@ async function list() {
   for (const c of rows) {
     const when = c.startedAt ? c.startedAt.replace('T', ' ').slice(0, 16) : '';
     const live = c.status === 'recording' ? ' ● recording' : '';
+    // The preset it was recorded with, from the policy a server with the
+    // policy feature keeps; `index` prints the whole policy.
     console.log(
       `${c.id}  [${c.project}]\n  ${when}  ${String(c.entries ?? '?').padStart(5)} requests  ` +
-        `${fmtBytes(c.bytes).padStart(6)}${live}${c.label ? `  ${c.label}` : ''}`,
+        `${fmtBytes(c.bytes).padStart(6)}${live}  ${presetLabel(c)}${c.label ? `  ${c.label}` : ''}`,
     );
   }
 }
@@ -254,7 +260,10 @@ async function index(id) {
   const project = await projectOf(id);
   const grep = flag('grep');
   const limit = Number(flag('limit', '0')) || 0;
-  const { count, entries } = await (await api(withProject(id, project, '&view=index'))).json();
+  const { capture, count, entries } = await (await api(withProject(id, project, '&view=index'))).json();
+  // What the capture recorded, so that a request without a body, or one that
+  // is not there, can be told from what was never recorded.
+  console.log(`policy: ${policyLine(capture)}`);
   let rows = entries;
   if (grep) {
     const re = new RegExp(grep, 'i');

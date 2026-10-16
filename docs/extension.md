@@ -136,7 +136,8 @@ When recording starts, the extension pins what the capture records, its
 what the server offered. A capture resumed after a service worker restart
 keeps it, and Settings changed meanwhile do not change it. A reader of the
 capture can tell from it what was not recorded, as opposed to what did not
-happen.
+happen: `netcapture index` prints it as one line, and `netcapture list` its
+preset.
 
 It is sent with the capture's `start` to a server that offers the
 [`policy` feature](protocol.md#policy), which keeps it with the capture's

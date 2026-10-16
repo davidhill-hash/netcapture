@@ -55,6 +55,10 @@ project uses [Semantic Versioning](https://semver.org/).
   kept in `log._capture.policy` of **Save .har**, and kept by a capture
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
+- `netcapture index` prints a capture's policy before its requests, as
+  `policy: Network only · bodies text ≤2M · cookies kept`, or
+  `policy: not recorded (bodies text)` for a capture without one, and
+  `netcapture list` prints each capture's preset.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   the stored sizes of their entries and pages, from one listing, and
   `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A
