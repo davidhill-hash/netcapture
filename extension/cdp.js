@@ -13,10 +13,14 @@ export const COMMAND_TIMEOUT_MS = 10_000;
  * Chrome answers no command on a tab whose page shows a dialog, such as
  * alert(), or is stuck in a script, until it is free. Only the commands whose
  * late answer is still wanted, and that nothing waits for, use this: setting
- * a target up, which records the tab once its dialog is closed, and reading a
- * request's body, which keeps a body that arrives late. Start waits at most
- * five seconds for the first, and Stop detaches the tabs, failing whatever is
- * still waiting. Every other command goes through sendCommandWithin().
+ * a target up, which records the tab once its dialog is closed; reading a
+ * request's body, which keeps a body that arrives late; and asking a frame's
+ * or a worker's session what it is when the capture did not see it attach,
+ * as after a service worker restart, whose late answer still names the
+ * requests made meanwhile (see Capture.sessionTarget in capture.js). Start
+ * waits at most five seconds for the first, and Stop detaches the tabs,
+ * failing whatever is still waiting. Every other command goes through
+ * sendCommandWithin().
  */
 export function sendCommand(target, method, params) {
   return new Promise((resolve, reject) => {

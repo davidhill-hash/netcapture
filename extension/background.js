@@ -612,9 +612,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
   run.capture = new Capture({
     config,
     matches: urlFilter(config),
-    // Body reads, without a time limit: a body Chrome hands over late, after
-    // a dialog the page showed, is still kept. Nothing waits for them but
-    // Stop, which waits at most STOP_GRACE_MS (see sendCommand in cdp.js).
+    // Body reads, and the question what a session first seen after a worker
+    // restart is (see Capture.sessionTarget), without a time limit: a body
+    // Chrome hands over late, after a dialog the page showed, is still kept,
+    // and a late answer still names the requests that session made
+    // meanwhile. Nothing waits for them but Stop, which waits at most
+    // STOP_GRACE_MS (see sendCommand in cdp.js).
     send: sendCommand,
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
