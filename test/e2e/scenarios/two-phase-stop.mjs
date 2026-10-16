@@ -24,13 +24,17 @@
 //                    goes up as soon as A's is through, not at the next flush
 //                    alarm. Each capture is finished with its own requests,
 //                    in its own project.
-//   worker-restart   capture C's chunk is held 8 s, and while it is, the
-//                    service worker is stopped as Chrome's eviction does. The
-//                    offscreen document, open for the drain, starts a new
-//                    worker, which goes on with the drain: it sends the chunk
-//                    again under the same seq with the same requests (the
-//                    batch was pinned before it was first sent), attaches no
-//                    tab, and finishes the capture.
+//   worker-restart   capture C records page 1, and Push now sends it as
+//                    chunk N, which the proxy holds. While it is held C
+//                    records page 2 and is stopped, so its drain waits behind
+//                    that chunk, and then the service worker is stopped as
+//                    Chrome's eviction does. The offscreen document, open for
+//                    the drain, starts a new worker, which goes on with the
+//                    drain: it sends chunk N again with page 1's requests
+//                    only, as pinned before its first send (a batch taken
+//                    afresh from the queue would carry page 2's too), then
+//                    page 2's as chunk N+1, attaches no tab, and finishes the
+//                    capture.
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -243,25 +247,34 @@ await h.scenario('two-phase-stop', async (t) => {
     const { state: c } = await ext.startCapture({ label: 'drain-restart', project: P });
     const capC = c.captureId;
     await ext.waitForAttached([tabId]);
-    const tokC = h.token('tp-restart');
-    await load(tokC);
+    // The flush alarm stays out of the way: page 1 goes up with Push now, and
+    // page 2 only after the restart.
+    await ext.alarmClearOf(25_000);
+    const tokC1 = h.token('tp-restart-1');
+    await load(tokC1);
     await ext.waitForEntries(3);
-    await ext.waitForPersisted();
 
     let held = null;
     hold = (row) => {
       if (held || row.captureId !== capC || row.op !== 'chunk') return 0;
       held = row;
-      return 8000;
+      return 12_000;
     };
+    // Never answered: the worker that would answer it is stopped below.
+    const pushSentAt = Date.now();
+    ext.pushNow({ via: 'message', timeout: 30_000 }).catch(() => {});
+    const first = await proxy.waitFor((r) => r.captureId === capC && r.op === 'chunk' && r.at >= pushSentAt, {
+      event: 'received',
+      what: 'the chunk Push now sends',
+    });
+    // Recorded while chunk N is held: what a batch taken afresh for N would add.
+    const tokC2 = h.token('tp-restart-2');
+    await load(tokC2);
+    await ext.waitForEntries(6);
+    await ext.waitForPersisted();
     // The popup's 1 Hz status poll would wake the worker itself.
     await ext.closePopup();
-    const stopSentAt = Date.now();
     await ext.stopCapture({ via: 'message', drain: false });
-    const first = await proxy.waitFor((r) => r.captureId === capC && r.op === 'chunk' && r.at >= stopSentAt, {
-      event: 'received',
-      what: 'the chunk the drain sends',
-    });
 
     // From here to the end of the drain, the extension must hold no tab.
     const probes = [];
@@ -275,24 +288,38 @@ await h.scenario('two-phase-stop', async (t) => {
     const restartStartedAt = Date.now();
     const restart = await ext.restartWorker();
     const heldAtRestart = first.releasedAt == null;
-    const again = await proxy.waitFor((r) => r.captureId === capC && r.op === 'chunk' && r !== first, { what: 'the chunk sent again', timeout: 20_000 });
-    const finish = await proxy.waitFor((r) => r.captureId === capC && r.op === 'finish', { what: 'the finish', timeout: 20_000 });
+    const chunkAt = (seq, what) =>
+      proxy.waitFor((r) => r.captureId === capC && r.op === 'chunk' && r.seq === seq && r !== first, { what, timeout: 20_000 }).catch(() => null);
+    const again = await chunkAt(first.seq, 'the held chunk sent again');
+    const next = await chunkAt(first.seq + 1, 'the chunk after it');
+    const finish = await proxy.waitFor((r) => r.captureId === capC && r.op === 'finish', { what: 'the finish', timeout: 20_000 }).catch(() => null);
     const after = await ext.waitForDrain(capC);
     // The held request the old worker sent goes through too, in the end.
     await proxy.waitFor((r) => r === first && r.respondedAt, { what: 'the held chunk answered', timeout: 20_000 }).catch(() => {});
     probing = false;
     await prober;
 
+    const urls = (row) => json(row?.urls?.map(h.short));
+    const ofPage = (row, token) => (row?.urls ?? []).filter((u) => u?.includes(token)).length;
     t.check(
       'the worker was stopped while the drain waited on the server, and the open offscreen document started the next one',
       heldAtRestart && restart.wokenBy === 'offscreen',
-      `chunk received ${first.at - stopSentAt} ms after Stop, held at the restart ${heldAtRestart}; restart ${json(restart)}`,
+      `chunk received ${first.at - pushSentAt} ms after Push now, held at the restart ${heldAtRestart}; restart ${json(restart)}`,
     );
     t.check(
-      'the new worker sends the chunk again, under the same seq, with the same requests',
-      again.at >= restartStartedAt && again.seq === first.seq && json(again.urls) === json(first.urls) && again.status === 200,
-      `first #${first.seq} ${json(first.urls?.map(h.short))}; again #${again.seq} ${json(again.urls?.map(h.short))}, ` +
-        `${again.at - restartStartedAt} ms after the restart began, status ${again.status}`,
+      'the chunk held from before the restart carries page 1 only',
+      first.urls?.length === 3 && ofPage(first, tokC1) === 2 && ofPage(first, tokC2) === 0,
+      `#${first.seq} ${urls(first)}`,
+    );
+    t.check(
+      'the new worker sends it again, under the same seq, with the same requests: the batch pinned before its first send, not page 2 as well',
+      again != null && again.at >= restartStartedAt && again.seq === first.seq && json(again.urls) === json(first.urls) && again.status === 200,
+      `first #${first.seq} ${urls(first)}; again ${again ? `#${again.seq} ${urls(again)}, ${again.at - restartStartedAt} ms after the restart began, status ${again.status}` : 'not sent'}`,
+    );
+    t.check(
+      'and page 2 under the next seq',
+      next != null && next.urls?.length === 3 && ofPage(next, tokC2) === 2 && ofPage(next, tokC1) === 0 && next.status === 200,
+      next ? `#${next.seq} ${urls(next)}, status ${next.status}` : `no chunk #${first.seq + 1}`,
     );
     const seen = probes.filter((p) => !Array.isArray(p) || p.length);
     t.check(
@@ -307,17 +334,19 @@ await h.scenario('two-phase-stop', async (t) => {
     const index = h.parseIndex(await h.cli(['index', capC], { url: ref.url }));
     t.check(
       'the capture is finished on the server, with every request once',
-      finish.status === 200 &&
+      finish?.status === 200 &&
         meta.status === 'finished' &&
-        meta.entries === 3 &&
+        meta.entries === 6 &&
+        meta.chunks === 2 &&
         meta.chunks === chunkFiles.length &&
         chunkFiles.every((n, i) => Number(n.slice(0, 6)) === i + 1) &&
-        index.length === 3 &&
-        withToken(index, tokC).length === 2 &&
+        index.length === 6 &&
+        withToken(index, tokC1).length === 2 &&
+        withToken(index, tokC2).length === 2 &&
         after.pending === 0 &&
         after.waiting.length === 0,
-      `meta ${json({ status: meta.status, entries: meta.entries, chunks: meta.chunks })}, chunk files ${chunkFiles.join(',')}, ` +
-        `index ${index.length} rows; state ${json(pick(after))}`,
+      `finish ${finish?.status ?? 'not sent'}; meta ${json({ status: meta.status, entries: meta.entries, chunks: meta.chunks })}, ` +
+        `chunk files ${chunkFiles.join(',')}, index ${index.length} rows; state ${json(pick(after))}`,
     );
     t.check('and the new worker lets go once it is done', await letGo(), `alarm ${json(await ext.flushAlarm())}`);
     t.check('no worker logged a failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
