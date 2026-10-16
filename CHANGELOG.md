@@ -85,6 +85,12 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- An entry larger than the server accepts in one upload, as a body kept
+  under a cap of 10 MB, 32 MB or No limit can be, is measured before it is
+  sent, against the limit the handshake or a `413` since gave, and sent
+  without its bodies, marked `_bodySkipped: "too-large-for-server"`, rather
+  than refused first. On Vercel, the platform's own `413` for such an entry
+  named no limit and halved the batch size for the rest of the capture.
 - Settings keep what captures record as one record, which settings of
   release 1.0 are read into once, and which writes the two settings of 1.0
   back with every change, for a rollback: the largest body at most

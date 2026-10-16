@@ -382,9 +382,11 @@ const entry = (path) => ({
 
 // --- an entry larger than the server accepts --------------------------------
 {
+  // A server whose limit went down after the Start's handshake: the entry is
+  // sent, and the server's 413 says what it takes.
   const limit = 200_000;
-  server.maxChunkBytes = limit;
   const capture = await send({ type: 'start', label: 'socket', project: 'acme-shop' });
+  server.maxChunkBytes = limit;
   // A socket left open for a while: 70 frames of 64,000 characters.
   await record({
     ...entry('socket'),
@@ -481,9 +483,10 @@ const entry = (path) => ({
   // A response too large for the server, recorded before a few small ones,
   // and the flush alarm alone, which uploads one batch while recording. Cut
   // down, the response is small, so the requests behind it fit in the chunk
-  // the server takes in place of the one it refused.
-  server.maxChunkBytes = 200_000;
+  // the server takes in place of the one it refused. The server's limit
+  // went down after the Start's handshake, so the entry is sent first.
   const capture = await send({ type: 'start', label: 'cut-and-behind', project: 'acme-shop' });
+  server.maxChunkBytes = 200_000;
   await record({
     ...entry('big'),
     response: { status: 200, headers: [], content: { size: 600_000, mimeType: 'application/json', text: 'x'.repeat(600_000) } },
@@ -505,10 +508,96 @@ const entry = (path) => ({
   check('an entry cut down to fit goes with the entries behind it that fit, under the seq the server refused', () => {
     assert.equal(refused, 1);
     assert.equal(accepted.seq, 1);
-    assert.equal(accepted.entries[0].response.content._bodySkipped, 'too-large');
+    // The 413 refused the batch of four and said the limit, so the response,
+    // then alone, was cut before it was sent again.
+    assert.equal(accepted.entries[0].response.content._bodySkipped, 'too-large-for-server');
     assert.deepEqual(accepted.entries.map((e) => e.request.url.split('/').pop()), ['big', 'behind-1', 'behind-2', 'behind-3']);
   });
   check('so one tick of the alarm leaves nothing queued', () => assert.equal(queued, 0));
+}
+
+{
+  // The same, with the server's limit known from the handshake: the
+  // response is cut before it is sent, so nothing is refused.
+  server.maxChunkBytes = 200_000;
+  const capture = await send({ type: 'start', label: 'cut-before', project: 'acme-shop' });
+  await record({
+    ...entry('big'),
+    request: { method: 'POST', url: 'https://example.com/big', headers: [], postData: { mimeType: 'text/plain', text: 'p'.repeat(150_000) } },
+    response: { status: 200, headers: [], content: { size: 600_000, mimeType: 'application/json', text: 'x'.repeat(600_000) } },
+  });
+  for (const n of [1, 2, 3]) await record(entry(`behind-${n}`));
+  const refusals = server.tooLarge;
+  alarmFires();
+  const carriesBig = (c) => c.entries.some((e) => e.request.url.endsWith('/big'));
+  await until(() => chunks(capture.captureId).some(carriesBig), 'the cut response to be uploaded');
+  const refused = server.tooLarge - refusals;
+  const accepted = chunks(capture.captureId).find(carriesBig);
+  const settled = Date.now() + 2_000;
+  let queued;
+  while ((queued = await queuedFor(capture.captureId)) && Date.now() < settled) await new Promise((resolve) => setTimeout(resolve, 5));
+  await stopAndDrain();
+  server.maxChunkBytes = 20_000_000;
+
+  check('an entry larger than the limit the handshake gave is cut before it is sent, and nothing is refused', () => {
+    assert.equal(refused, 0);
+    assert.equal(accepted.seq, 1);
+    assert.deepEqual(accepted.entries.map((e) => e.request.url.split('/').pop()), ['big', 'behind-1', 'behind-2', 'behind-3']);
+  });
+  check('its response body is marked too-large-for-server, and its request body, which fits, is kept', () => {
+    const [big] = accepted.entries;
+    assert.equal(big.response.content._bodySkipped, 'too-large-for-server');
+    assert.equal(big.response.content.text, undefined);
+    assert.equal(big.response.content.size, 600_000);
+    assert.equal(big.request.postData.text.length, 150_000);
+    assert.equal(big.request.postData._bodySkipped, undefined);
+  });
+  check('and one tick of the alarm leaves nothing queued', () => assert.equal(queued, 0));
+}
+
+{
+  // A server on Vercel: the application takes 4,000,000 bytes a chunk, and
+  // the platform in front refuses a compressed body over 4.5 MB with its own
+  // 413, which names no limit. A 6 MB binary body is 8 MB of base64, over
+  // 4.5 MB however well it compresses. Sent, the platform's 413 would halve
+  // the batch size for the rest of the capture.
+  server.maxChunkBytes = 4_000_000;
+  server.proxyMaxBytes = 4_500_000;
+  const capture = await send({ type: 'start', label: 'vercel', project: 'acme-shop' });
+  await record({
+    ...entry('video.webm'),
+    response: { status: 200, headers: [], content: { size: 6_000_000, mimeType: 'video/webm', text: randomBytes(6_000_000).toString('base64'), encoding: 'base64' } },
+  });
+  await record(entry('after-video'));
+  const refusals = server.tooLarge;
+  const first = await send({ type: 'flush' });
+  // Then about 1.2 MB of text, which goes in one chunk unless the batch size
+  // was halved from 1,500,000 bytes.
+  for (let n = 0; n < 10; n++) {
+    await record({ ...entry(`text-${n}`), response: { status: 200, headers: [], content: { size: 120_000, mimeType: 'text/plain', text: 't'.repeat(120_000) } } });
+  }
+  const before = chunks(capture.captureId).length;
+  const second = await send({ type: 'flush' });
+  const sent = chunks(capture.captureId);
+  await stopAndDrain();
+  server.maxChunkBytes = 20_000_000;
+  server.proxyMaxBytes = Infinity;
+
+  check('a body larger than the server takes in one request is left out before the send, not after a 413', () => {
+    assert.equal(server.tooLarge, refusals);
+    const video = sent[0].entries[0];
+    assert.equal(video.request.url, 'https://example.com/video.webm');
+    assert.equal(video.response.content._bodySkipped, 'too-large-for-server');
+    assert.equal(video.response.content.encoding, undefined);
+    assert.deepEqual(sent[0].entries.map((e) => e.request.url.split('/').pop()), ['video.webm', 'after-video']);
+    assert.equal(first.pending, 0);
+    assert.equal(first.lastError, null);
+  });
+  check('and the batch size stays as it was for what the capture records next', () => {
+    assert.equal(sent.length - before, 1);
+    assert.equal(sent.at(-1).entries.length, 10);
+    assert.equal(second.pending, 0);
+  });
 }
 
 {

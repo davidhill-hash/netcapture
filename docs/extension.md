@@ -110,7 +110,7 @@ codebases or clients apart on a shared server.
 | Upload while recording | on | When off, nothing is sent to the server. |
 | Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the two settings below; changing either makes the choice Custom, and picking Network only sets both back. Presets that also record what happens on the page come in later versions. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
-| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload is left out when the entry is uploaded (see [Reliability](#reliability)). |
+| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
@@ -205,9 +205,9 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
-| `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
+| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. A text body has no `_encoding` |
-| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large` |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
 
 ## What is never recorded
 
@@ -253,9 +253,14 @@ Whatever the settings say:
   responds with `413`. A batch is measured as the server measures a chunk, in
   bytes of its uncompressed JSON, page details included. An entry too large to upload even on its own is cut
   down to the size the server reports it accepts, rather than holding up the
-  entries recorded after it: it is sent without its bodies (`_bodySkipped:
-  "too-large"`) and, for a WebSocket, without the frames that do not fit
-  (`_webSocketMessagesDropped`).
+  entries recorded after it: it is sent without its bodies and, for a
+  WebSocket, without the frames that do not fit
+  (`_webSocketMessagesDropped`). Its size is measured before it is sent,
+  against the limit the handshake or a `413` since gave, so that no upload
+  has to be refused first, and its bodies are marked `_bodySkipped:
+  "too-large-for-server"`. An entry refused all the same, by a server whose
+  limit went down or by a proxy in front of it with a smaller one, is cut
+  after the `413` as before, its bodies marked `"too-large"`.
 - **Timeouts.** A request the server does not answer is given up: the
   handshake and the project list after 10 seconds, an upload after 30 seconds
   plus the time its body takes to send at 256 kbit/s. Uploads given up on are

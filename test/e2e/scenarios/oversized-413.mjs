@@ -4,25 +4,35 @@
 //
 // A. The server's own limit (a JSON 413). The reference server runs with
 //    NETCAPTURE_MAX_CHUNK_BYTES=200000, and the extension keeps every body up
-//    to 10 MB, so only the upload can refuse an entry. One page loads a
+//    to 10 MB, so only the upload can refuse an entry. A proxy in front
+//    answers the handshake with a limit of 20,000,000 bytes, as for a server
+//    whose limit went down since, so that the extension sends the first
+//    oversized chunk and the server refuses it with a 413 that names its
+//    limit, which the extension then measures entries against before it
+//    sends them (C is the limit as the handshake gives it). One page loads a
 //    600 KB incompressible JSON body, keeps a WebSocket open for about 2 s
 //    exchanging 12 frames of about 50 KB, closes it, makes 5 small GETs and a
 //    POST, and opens a second large-frame socket that stays open.
 //      A1  Push now until the queue is empty: the uploaded count moves on
-//          every push, each oversized entry is refused once with a 413 that
-//          names the limit, and then goes up cut down.
+//          every push, the first oversized chunk is refused with a 413 that
+//          names the limit, and the oversized entries go up cut down.
 //      A2  Another 600 KB body and small requests, left to the flush alarm
-//          (every 30 s): the chunk carrying the body is refused with 413 and
-//          the same seq accepted in the same flush.
+//          (every 30 s): the body is cut before it is sent, with the limit
+//          the 413 named, and the alarm alone uploads it, refused nowhere.
 //      A3  Stop with the large socket still open: it is filed at Stop, and
 //          nothing is left in the queue.
 //    On the server the oversized entries arrive cut (_bodySkipped
-//    "too-large", _webSocketMessagesDropped with as many leading frames as
-//    fit), the requests after them keep their bodies, nothing is there twice.
+//    "too-large-for-server", _webSocketMessagesDropped with as many leading
+//    frames as fit), the requests after them keep their bodies, nothing is
+//    there twice.
 // B. A plain HTTP proxy in front of a second reference server, refusing any
 //    request body over 150,000 bytes (compressed, as sent) with an HTML 413
 //    that names no limit. The same page without the open socket: Push now
 //    until the queue is empty, each 413 followed by a smaller attempt.
+// C. The server's limit as its handshake gives it, 200,000 bytes: the same
+//    page without the open socket, and one Push now. The oversized entries
+//    are cut before they are sent (_bodySkipped "too-large-for-server", and
+//    as many leading frames as fit), and nothing is refused.
 //
 // Oracles: the ingest requests seen by a CDP session of the test's own on the
 // extension's service worker (every status, and every 413's body), the
@@ -165,10 +175,19 @@ await h.scenario('oversized-413', async (t) => {
   const caps = await (await fetch(`${ref.url}/api/ingest`)).json();
   t.check('server A advertises its 200,000-byte limit', caps.maxChunkBytes === LIMIT, `maxChunkBytes ${caps.maxChunkBytes}`);
 
+  // The handshake overstates the limit, so that the server's own 413 is what tells the extension.
+  const frontA = await h.startIngestProxy({
+    target: ref.url,
+    refuse: (row) =>
+      row.method === 'GET' && row.path === '/api/ingest'
+        ? { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...caps, maxChunkBytes: 20_000_000 }) }
+        : null,
+  });
+
   const chromeA = await h.launchChrome();
   const extA = chromeA.ext;
   const ingest = await watchIngest(extA);
-  await extA.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, ...SETTINGS });
+  await extA.setSettings({ serverBase: frontA.url, ingestSecret: h.SECRET, project: PROJECT, ...SETTINGS });
   const tabA = await h.openPage(chromeA.browser, site.url('/blank'));
   const tabIdA = await extA.tabIdOf(tabA);
   const startedA = await extA.startCapture({ label: 'oversized', project: PROJECT });
@@ -265,36 +284,22 @@ await h.scenario('oversized-413', async (t) => {
     .catch(() => null);
   const flushesAfter = await popup.evaluate(() => window.__ncMessages.filter((m) => m.type === 'flush').length);
   await ingest.settled();
-  // The chunk carrying the A2 body is refused with 413, and the requests that
-  // follow it back to back are the same seq until one is accepted with 200,
-  // carrying that body cut: one flush (runFlush's retry), not the next tick.
-  const SAME_FLUSH_MS = 5000;
+  // The A2 body is cut before it is sent, with the limit the 413 in A1
+  // named: the alarm's flush uploads it, and nothing is refused.
   const carriesA2 = (r) => Boolean(r?.urls?.some((u) => u?.includes(`/random?bytes=${BIG}&token=${tokA2}`)));
   const rows = ingest.rows.slice(a2From);
-  const first = rows.findIndex((r) => r.op === 'chunk' && r.status === 413 && carriesA2(r));
-  const retries = [];
-  if (first >= 0) {
-    retries.push(rows[first]);
-    for (let i = first + 1; i < rows.length && rows[i].op === 'chunk' && rows[i].seq === rows[first].seq; i++) {
-      retries.push(rows[i]);
-      if (rows[i].status !== 413) break;
-    }
-  }
-  const gaps = retries.slice(1).map((r, i) => r.at - retries[i].at);
+  const carrier = rows.find((r) => r.op === 'chunk' && carriesA2(r));
   t.check(
-    'without Push now, the flush alarm gets past the oversized entry in one flush',
+    'without Push now, the flush alarm uploads the next oversized entry, cut before the send, and nothing is refused',
     a2Done &&
       flushesAfter === flushesBefore &&
-      retries.length >= 2 &&
-      retries.at(-1).status === 200 &&
-      carriesA2(retries.at(-1)) &&
-      retries.slice(0, -1).every((r) => r.status === 413) &&
-      gaps.every((g) => g < SAME_FLUSH_MS) &&
+      carrier?.status === 200 &&
+      rows.every((r) => r.status === 200) &&
       a2Done.lastError == null,
     `${a2Done ? `queue empty after ${((Date.now() - a2At) / 1000).toFixed(1)} s` : 'NOT empty after 100 s'}; ` +
       `Push now clicks ${flushesAfter - flushesBefore}; ` +
-      `seq ${retries[0]?.seq}: ${retries.map((r) => r.status ?? r.failed).join(' -> ') || 'no 413'} (${gaps.join('/')} ms apart); ` +
-        `states ${transitions.map((x) => `+${x.s}s ${x.key}`).join(' | ')}`,
+      `${rows.map((r) => `${r.op}${r.seq ? ` #${r.seq}` : ''} ${r.status ?? r.failed}${carriesA2(r) ? ' (A2 body)' : ''}`).join(', ')}; ` +
+      `states ${transitions.map((x) => `+${x.s}s ${x.key}`).join(' | ')}`,
   );
 
   // --- A3: Stop with the large socket still open --------------------------------------
@@ -316,8 +321,8 @@ await h.scenario('oversized-413', async (t) => {
   await ingest.settled();
   const refusedA = ingest.rows.filter((r) => r.status === 413);
   t.check(
-    "with the server's JSON limit, each oversized entry costs exactly one 413, refused alone",
-    refusedA.length === 4 && refusedA.every((r) => r.urls?.length === 1) && ingest.rows.every((r) => r.status === 200 || r.status === 413),
+    "the server's JSON limit costs one 413, which names it: every oversized entry after it is cut before it is sent",
+    refusedA.length === 1 && ingest.rows.every((r) => r.status === 200 || r.status === 413),
     `${ingest.rows.length} requests, ${refusedA.length} refused: ${refusedA.map((r) => `#${r.seq} [${(r.urls || ['?']).map(h.short).join(', ')}]`).join('; ')}`,
   );
   // The server answers keep-alive, and the request after a 413 goes out on
@@ -346,8 +351,8 @@ await h.scenario('oversized-413', async (t) => {
     const e = entriesA.find((x) => x.request.url.includes(`/random?bytes=${BIG}&token=${token}`));
     const c = e?.response?.content;
     t.check(
-      `the ${name} 600 KB response arrives without its body, marked too-large`,
-      e?.response.status === 200 && c._bodySkipped === 'too-large' && c.text == null && c.size >= BIG && !e._error,
+      `the ${name} 600 KB response arrives without its body, marked too-large-for-server`,
+      e?.response.status === 200 && c._bodySkipped === 'too-large-for-server' && c.text == null && c.size >= BIG && !e._error,
       e ? JSON.stringify({ size: c.size, _bodySkipped: c._bodySkipped, text: c.text != null, entryBytes: byteSize(e) }) : 'missing',
     );
   }
@@ -493,4 +498,85 @@ await h.scenario('oversized-413', async (t) => {
     `${smallB.length - missingB.length}/${smallB.length}`,
   );
   t.note(`lastError shown after a proxy 413: ${JSON.stringify([...new Set(pushesB.map((r) => r.lastError).filter(Boolean))])}`);
+  await chromeB.close();
+
+  // =========================================================================
+  t.section('C');
+  const refC = await h.startReferenceServer({ dataDir: await h.newDir('server-c'), env: { NETCAPTURE_MAX_CHUNK_BYTES: String(LIMIT) } });
+  const chromeC = await h.launchChrome();
+  const extC = chromeC.ext;
+  const ingestC = await watchIngest(extC);
+  await extC.setSettings({ serverBase: refC.url, ingestSecret: h.SECRET, project: PROJECT, ...SETTINGS });
+  const tabC = await h.openPage(chromeC.browser, site.url('/blank'));
+  const tabIdC = await extC.tabIdOf(tabC);
+  const idC = (await extC.startCapture({ label: 'oversized-known', project: PROJECT })).state.captureId;
+  await extC.waitForAttached([tabIdC]);
+  const tokC = h.token('kn');
+  await tabC.goto(site.url(heavyPage(tokC, false)));
+  await h.pageDone(tabC, { timeout: 30_000 });
+  const pageC = await tabC.evaluate(() => window.__ov);
+  t.check(
+    'the page loaded the 600 KB body, a 12-frame socket and the small requests',
+    pageC.big === BIG && pageC.one.length === 2 * FRAMES && pageC.oneClose === 1000,
+    `body ${pageC.big}, socket ${pageC.one.length} frames`,
+  );
+  await extC.waitForEntries(2 + 1 + SMALL + 1);
+  const pushesC = await pushUntilEmpty(t, extC, { max: 3, tag: 'C' });
+  await ingestC.settled();
+  t.check(
+    'one Push now uploads everything, the oversized entries cut before they are sent, and nothing is refused',
+    pushesC.length === 1 &&
+      pushesC[0].pending === 0 &&
+      pushesC[0].lastError == null &&
+      ingestC.rows.length > 0 &&
+      ingestC.rows.every((r) => r.status === 200),
+    `${pushesC.length} pushes; ${ingestC.rows.map((r) => `${r.op}${r.seq ? ` #${r.seq}` : ''} ${r.status ?? r.failed}`).join(', ')}`,
+  );
+  const sC = (await extC.stopCapture()).state;
+  await ingestC.settled();
+  await ingestC.detach();
+  const harC = await h.cliGetHar(idC, { url: refC.url });
+  const entriesC = harC.log.entries;
+  const chunksC = await serverChunks(refC.dataDir, idC);
+  const urlsC = entriesC.map((e) => e.request.url);
+  t.check(
+    'the server holds every request once, in chunks within its limit, and refused nothing',
+    entriesC.length === sC.entries &&
+      sC.pending === 0 &&
+      new Set(urlsC).size === urlsC.length &&
+      chunksC.every((c) => chunkBytes(idC, c) <= LIMIT) &&
+      ingestC.rows.every((r) => r.status === 200),
+    `${entriesC.length} on the server, ${sC.entries} recorded; largest chunk ${Math.max(...chunksC.map((c) => chunkBytes(idC, c)))} bytes; ` +
+      `${ingestC.rows.filter((r) => r.status !== 200).length} requests not answered 200`,
+  );
+  const bigC = entriesC.find((e) => e.request.url.includes(`/random?bytes=${BIG}&token=${tokC}`));
+  t.check(
+    'the 600 KB response arrives without its body, marked too-large-for-server',
+    bigC?.response.status === 200 &&
+      bigC.response.content._bodySkipped === 'too-large-for-server' &&
+      bigC.response.content.text == null &&
+      bigC.response.content.size >= BIG,
+    JSON.stringify(bigC?.response.content ?? null).slice(0, 200),
+  );
+  const oneC = entriesC.find((e) => e.request.url.includes(`token=${tokC}-one`));
+  const cutC = checkCutSocket(t, 'the socket (cut before the send)', oneC, pageC.one);
+  {
+    const carrier = chunksC.find((c) => c.entries.some((e) => e.request?.url === oneC?.request.url));
+    const overhead = carrier ? chunkBytes(idC, { ...carrier, entries: [] }) : NaN;
+    const size = oneC ? byteSize(oneC) : NaN;
+    const next = pageC.one[cutC.frames.length];
+    const nextBytes = next ? byteSize({ type: next.type, time: cutC.frames.at(-1)?.time ?? 0, opcode: 1, data: next.data }) + 1 : Infinity;
+    const room = LIMIT - overhead;
+    t.check(
+      "the socket keeps as many frames as the server's limit has room for",
+      cutC.frames.length > 0 && size <= room && size + nextBytes > room,
+      `entry ${size} bytes in ${room}; the next frame, ${nextBytes} bytes, would not fit`,
+    );
+  }
+  const smallC = [...Array(SMALL).keys()].map((i) => `${tokC}-after-${i}`);
+  const missingC = smallC.filter(
+    (tok) => !entriesC.find((x) => x.request.url.includes(`token=${tok}`) && x.response.content.text?.includes(tok)),
+  );
+  t.check('the requests after the oversized entries are uploaded with their bodies', missingC.length === 0, `${smallC.length - missingC.length}/${smallC.length}`);
+  await chromeC.close();
 });

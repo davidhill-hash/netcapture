@@ -12,6 +12,7 @@
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, mergeProjects, pinSettings, selectProject } from './config.js';
 import { resolvePolicy } from './policy.js';
+import { byteSize } from './batch.js';
 import { Capture, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { Uploader } from './upload.js';
@@ -1094,6 +1095,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       if (!batch.entries.length && !batch.pages.length) {
         return record.stopped ? await finishCapture(record, ctx) : null;
       }
+      if (await fitBeforeSend(captureId, ctx, batch)) continue;
 
       sent = { seq: batch.seq };
       await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages);
@@ -1147,6 +1149,36 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
     await reflect(record, { lastError: String(err.message || err) });
     return err?.tooBig ? { tooLarge: true, error: err } : { error: err };
   }
+}
+
+/**
+ * Cut down, before it is sent, a batch's only entry when it is larger than
+ * the server accepts in one request, as the handshake, or a 413 since, said;
+ * resolves to true when it did, and the batch is to be pinned again.
+ *
+ * A body up to the cap can be larger than that: No limit keeps what Chrome
+ * keeps, up to 32 MiB, and a server on Vercel takes 4,000,000 bytes. Sent as
+ * it is, the entry was refused with a 413 first, and the refusal of a
+ * platform in front of the server, which names no limit, halved the batch
+ * size for the rest of the capture as well. The entry goes alone (see
+ * store.pinBatch()), so nothing else in the batch is the cause. It is cut
+ * as after a 413 (see fitEntry()), with its bodies marked
+ * 'too-large-for-server', and stored in its place. A batch that could never
+ * fit was never stored by the server, so the batch pinned again under the
+ * same seq, led by the cut copy with what fits after it, replaces nothing.
+ * One that cannot be cut further is sent as it is.
+ */
+async function fitBeforeSend(captureId, ctx, batch) {
+  if (batch.entries.length !== 1) return false;
+  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq, batch.pages);
+  const [entry] = batch.entries;
+  const size = byteSize(entry);
+  if (size <= room) return false;
+  const cut = fitEntry(entry, room, 'too-large-for-server');
+  if (byteSize(cut) >= size) return false;
+  await store.replaceEntry(captureId, batch.keys[0], cut);
+  await store.unpin(captureId);
+  return true;
 }
 
 /**
