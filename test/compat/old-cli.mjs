@@ -5,11 +5,13 @@
 //
 // The capture is uploaded the way the extension in this checkout uploads
 // one, by its own upload client (extension/upload.js, which runs under Node):
-// a start, with a policy, which both servers keep, two gzipped chunks and a
-// finish. Release 1.0.0's CLI, exported from its git tag, then lists it,
-// indexes it, reads an entry, searches it, downloads it as a HAR, which must
-// be valid and carry every body inline, and the policy, and imports that HAR
-// again as a new capture. Its index and search are streamed now, with their
+// a start, with a policy, which both servers keep, two gzipped chunks, a
+// third with events and no entries, which both servers keep under the events
+// feature, and a finish with the number of events. Release 1.0.0's CLI,
+// exported from its git tag, then lists it, indexes it, reads an entry,
+// searches it, downloads it as a HAR, which must be valid and carry every
+// body inline, the policy and the events, and imports that HAR again as a
+// new capture. Its index and search are streamed now, with their
 // totals after the rows, which a reader of 1.0.0 must not notice. Needs the
 // application built; no browser.
 
@@ -22,6 +24,11 @@ const PROJECT = 'acme-shop';
 const IMPORTED = 'blog';
 /** The settings pinned for the capture, as a later extension sends them. */
 const POLICY = { v: 1, preset: 'network', bodies: 'text', pages: ['shop.example.com'] };
+/** Page activity, as a later extension sends it to a server with the events feature. */
+const EVENTS = [
+  { id: 'q7m2xa.1', kind: 'navigate', t: Date.UTC(2026, 9, 15, 12, 0, 1), tab: 1, top: true, url: 'https://shop.example.com/cart', how: 'load' },
+  { id: 'q7m2xa.2', kind: 'click', t: Date.UTC(2026, 9, 15, 12, 0, 2), tab: 1, top: true, detail: { target: { role: 'button', name: 'Checkout' } } },
+];
 
 /** A small capture of the kinds of entry the extension records. */
 function sampleCapture(token) {
@@ -134,7 +141,10 @@ async function upload(server, captureId, label, { entries, pages }) {
   });
   await uploader.chunk(captureId, 1, entries.slice(0, 3), pages);
   await uploader.chunk(captureId, 2, entries.slice(3), []);
-  await uploader.finish(captureId, { endedAt: new Date().toISOString(), entries: entries.length, chunks: 2 });
+  if (!uploader.features.includes('events')) throw new Error(`the server does not list the events feature: ${JSON.stringify(uploader.features)}`);
+  const reply = await uploader.post({ ...uploader.chunkPayload(captureId, 3, [], []), events: EVENTS });
+  if (reply.events !== EVENTS.length) throw new Error(`the server did not count the events it stored: ${JSON.stringify(reply)}`);
+  await uploader.finish(captureId, { endedAt: new Date().toISOString(), entries: entries.length, chunks: 3, events: EVENTS.length });
 }
 
 await h.scenario('compat-old-cli', async (t) => {
@@ -204,6 +214,11 @@ await h.scenario('compat-old-cli', async (t) => {
       'the HAR carries the policy the server kept from the start',
       h.canonical(har.log._capture?.policy) === h.canonical(POLICY),
       JSON.stringify(har.log._capture?.policy),
+    );
+    t.check(
+      'and the events, after the entries, with the count from the finish',
+      h.canonical(har.log._events) === h.canonical(EVENTS) && har.log._capture?.events === EVENTS.length,
+      `${JSON.stringify(har.log._events)?.slice(0, 120)}; events ${har.log._capture?.events}`,
     );
 
     const imported = await run(['import', out, '--project', IMPORTED, '--label', `again ${name}`]);
