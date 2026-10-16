@@ -23,11 +23,12 @@ async function gzip(text) {
  * behind it, for good. Exported for the tests.
  *
  * Chrome stops an idle extension service worker after 30 seconds, and a fetch
- * still waiting does not count as activity. While recording, and until Stop
- * has finished, the offscreen document's port keeps the worker alive, so an
- * upload can take longer than that. After Stop it can only while something
+ * still waiting does not count as activity. While recording, and while the
+ * drain uploads what a stopped capture left, the offscreen document's port
+ * keeps the worker alive, so an upload can take longer than that (see
+ * syncKeepalive() in background.js). Otherwise it can only while something
  * else keeps the worker awake, such as the open popup, which asks for the
- * state every second; otherwise it fails with the worker, nothing deleted.
+ * state every second, or it fails with the worker, nothing deleted.
  */
 export const TIMEOUTS = {
   /** GET requests: the handshake and the project list, which a server answers at once. */
