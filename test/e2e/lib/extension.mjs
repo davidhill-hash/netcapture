@@ -14,8 +14,8 @@
 // nothing here relies on window focus.
 
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { SECRET } from './processes.mjs';
+import { join, resolve } from 'node:path';
+import { EXTENSION, SECRET } from './processes.mjs';
 import { serverIndex } from './servers.mjs';
 import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
 
@@ -164,6 +164,33 @@ export class Extension {
     const fresh = await this.evaluate(() => !globalThis.__e2eBeforeRestart);
     if (!fresh) throw new Error('restartWorker: the worker global survived, so it was not restarted');
     return { from: generation, to: this.worker.generation, ms: Date.now() - started, wokenBy };
+  }
+
+  /**
+   * Reload the extension, as an update or the reload button of
+   * chrome://extensions does: Chrome detaches every debugger session it
+   * holds, closes its pages (the popup and the messenger included), clears
+   * chrome.storage.session, and starts a new worker. It is loaded again from
+   * `path`, its own directory by default, with Extensions.loadUnpacked,
+   * which keeps its id. puppeteer's session on the worker is detached first,
+   * as in restartWorker(), so that Chrome lets the old worker go. Resolves
+   * once the new worker answers a message, with { from, to, ms }.
+   */
+  async reloadExtension({ path = EXTENSION, timeout = 15_000 } = {}) {
+    const { target, handle, generation } = await this.currentWorker();
+    const started = Date.now();
+    this.worker = null;
+    const gone = this.targetGone(target, { timeout });
+    await handle.client.detach();
+    const id = await this.browser.installExtension(resolve(path));
+    if (id !== this.id) throw new Error(`reloadExtension: loaded as ${id}, not ${this.id}`);
+    await gone;
+    // Chrome closed them; the next call opens them again.
+    this.popup = null;
+    this.messengerPage = null;
+    await this.status();
+    const { generation: to } = await this.currentWorker({ timeout });
+    return { from: generation, to, ms: Date.now() - started };
   }
 
   // --- storage ---------------------------------------------------------------

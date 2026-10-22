@@ -1,8 +1,9 @@
 // Page activity from the debugger: with Actions switched on in the popup, a
 // walkthrough of the fixture site's activity page records its navigations,
-// dialogs, a popup tab and a Mark as events, and a worker restart records
-// itself, all of which reach the reference server and read back through
-// view=events, the CLI and the HAR download.
+// dialogs, a popup tab and a Mark as events, a page Chrome is asked to
+// prerender is no navigation before it is shown, and a worker restart and an
+// extension reload record themselves, all of which reach the reference
+// server and read back through view=events, the CLI and the HAR download.
 //
 //   node test/e2e/scenarios/page-events.mjs
 //
@@ -112,6 +113,25 @@ await h.scenario('page-events', async (t) => {
   const mark = await wait((e) => e.kind === 'mark', 'the mark');
   t.check('Mark answers without an error', marked.error === null, JSON.stringify(marked.error));
 
+  // --- a page Chrome is asked to prerender -------------------------------------------
+  // Speculation rules ask Chrome to prerender the page #ahead links to. Chrome
+  // turns that down in a tab being recorded (docs/extension.md, Limitations)
+  // and loads the page when the link is followed. Should it prerender,
+  // nothing of the page may be a navigation before it is shown, and its
+  // showing is navigate how prerender.
+  const aheadUrl = site.url(`/activity-next?token=${token}&ahead=1`);
+  await page.goto(site.url(`/activity-ahead?token=${token}`));
+  await ready(page);
+  // Unrecorded, Chrome starts the prerender as it reads the rules; the wait
+  // gives a recorded tab the same chance, and more.
+  const prerendered = await site
+    .waitFor((r) => r.path === `/activity-next?token=${token}&ahead=1` && /prerender/.test(r.headers['sec-purpose'] ?? ''), { timeout: 3000, what: 'a prerender' })
+    .catch(() => null);
+  const beforeShown = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'navigate' && e.url === aheadUrl);
+  await Promise.all([page.waitForNavigation(), page.click('#ahead')]);
+  await ready(page);
+  const ahead = await wait((e) => e.kind === 'navigate' && e.url === aheadUrl, 'the page the speculation rules named');
+
   // --- a worker restart ----------------------------------------------------------------
   await ext.closePopup();
   await ext.waitForPersisted();
@@ -120,6 +140,20 @@ await h.scenario('page-events', async (t) => {
   t.log(`worker restarted (${JSON.stringify(restart)})`);
   const resumed = await wait((e) => e.kind === 'session' && e.resumed === true, 'the resumed session');
   const gap = await wait((e) => e.kind === 'gap', 'the gap of the restart');
+
+  // --- an extension reload ---------------------------------------------------------------
+  // As an update does: Chrome detaches every tab, closes the extension's
+  // pages and clears its session storage, which tells the new worker that
+  // this is no worker restart. The capture resumes, and goes on recording.
+  await ext.waitForPersisted();
+  const reload = await ext.reloadExtension();
+  t.log(`extension reloaded (${JSON.stringify(reload)})`);
+  const reloadedSession = await wait((e) => e.kind === 'session' && e.resumed === true && e.boot !== resumed.boot, 'the session after the reload');
+  const reloadGap = await wait((e) => e.kind === 'gap' && e.reason === 'extension-reloaded', 'the gap of the reload');
+  await ext.waitForAttached([tabId]);
+  await page.goto(activity);
+  await ready(page);
+  const afterReload = await wait((e) => e.kind === 'navigate' && e.how === 'load' && e.t > reloadGap.t && e.url === activity, 'a navigation after the reload');
 
   const stopped = await ext.stopCapture();
   const popupAfter = await ext.readPopup();
@@ -205,6 +239,27 @@ await h.scenario('page-events', async (t) => {
   );
 
   t.check(
+    'nothing of a page Chrome is asked to prerender is a navigation before it is shown',
+    beforeShown.length === 0,
+    JSON.stringify(beforeShown),
+  );
+  const aheadDoc = docRow((u) => u === aheadUrl);
+  t.limitation(
+    'Chrome does not prerender in a tab that is being recorded',
+    !prerendered,
+    prerendered ? `prerendered (Sec-Purpose: ${prerendered.headers['sec-purpose']}): ${JSON.stringify(ahead)}` : `no prerender within 3 s: ${JSON.stringify(ahead)}`,
+  );
+  if (prerendered) {
+    t.check('a prerendered page shown is navigate how prerender, naming its document request', ahead.how === 'prerender' && ahead.req === aheadDoc?.req, JSON.stringify({ ahead, aheadDoc }));
+  } else {
+    t.check(
+      'not prerendered, the page is navigate how load, cause anchorClick, when the link is followed',
+      ahead.how === 'load' && ahead.cause === 'anchorClick' && ahead.req === aheadDoc?.req && ahead.title === `Next ${token}`,
+      JSON.stringify({ ahead, aheadDoc }),
+    );
+  }
+
+  t.check(
     'a worker restart records a resumed session and a gap since the old worker was last alive',
     resumed.boot !== session.boot &&
       gap.reason === 'worker-restart' &&
@@ -212,6 +267,18 @@ await h.scenario('page-events', async (t) => {
       gap.since <= gap.t &&
       gap.since >= Date.parse(har.log._capture.startedAt),
     JSON.stringify({ resumed, gap }),
+  );
+
+  t.check(
+    'an extension reload records a resumed session of its own and an extension-reloaded gap, and recording goes on',
+    reloadedSession.boot !== session.boot &&
+      reloadGap.id.startsWith(`${reloadedSession.boot}.`) &&
+      typeof reloadGap.since === 'number' &&
+      reloadGap.since >= gap.t &&
+      reloadGap.since <= reloadGap.t &&
+      afterReload.id.startsWith(`${reloadedSession.boot}.`) &&
+      afterReload.title === `Activity ${token}`,
+    JSON.stringify({ reloadedSession, reloadGap, afterReload }),
   );
 
   // --- what reached the server -------------------------------------------------------------

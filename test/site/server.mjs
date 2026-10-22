@@ -557,6 +557,17 @@ const pages = {
   activityNext: ({ token }) =>
     html(`Next ${token}`, `<p>next</p><p><a id="back" href="javascript:history.back()">back</a></p>`, 'document.body.dataset.ready = "yes";'),
   activityPopup: ({ token }) => html(`Popup ${token}`, '<p>popup</p>', 'document.body.dataset.ready = "yes";'),
+  /**
+   * A page whose speculation rules ask Chrome to prerender the page its link
+   * #ahead goes to, /activity-next?token=<token>&ahead=1.
+   */
+  activityAhead: ({ token }) =>
+    html(
+      `Ahead ${token}`,
+      `<p><a id="ahead" href="/activity-next?token=${token}&amp;ahead=1">ahead</a></p>
+       <script type="speculationrules">{"prerender":[{"source":"list","urls":["/activity-next?token=${token}&ahead=1"]}]}</script>`,
+      'document.body.dataset.ready = "yes";',
+    ),
 
   /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
@@ -761,6 +772,7 @@ function routes(site) {
   r.set('/activity/route', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activity({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-next', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityNext({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-popup', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityPopup({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity-ahead', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityAhead({ token: params(url).text('token', 'act') }), cacheable));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

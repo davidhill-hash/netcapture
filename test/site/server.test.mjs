@@ -305,6 +305,13 @@ try {
     assert.ok((await (await fetch(local('/activity/route?token=ac'))).text()).includes('<title>Activity ac</title>'));
   });
 
+  await check('/activity-ahead links to /activity-next and asks Chrome to prerender it', async () => {
+    const page = await (await fetch(local('/activity-ahead?token=ac'))).text();
+    assert.ok(page.includes('<title>Ahead ac</title>') && page.includes('href="/activity-next?token=ac&amp;ahead=1"'), page);
+    const rules = JSON.parse(/<script type="speculationrules">([^<]*)<\/script>/.exec(page)[1]);
+    assert.deepEqual(rules, { prerender: [{ source: 'list', urls: ['/activity-next?token=ac&ahead=1'] }] });
+  });
+
   await check('/status/<code> and an unknown path', async () => {
     assert.equal((await fetch(local('/status/503'))).status, 503);
     assert.equal((await fetch(local('/nope'))).status, 404);
