@@ -73,8 +73,9 @@ policy (see `index`): Network only, Custom, or `policy not recorded` for a
 capture without one, such as one recorded by release 1.0 or kept by a server
 without the [`policy` feature](protocol.md#policy). A capture that recorded
 page activity on a server with the [`events` feature](protocol.md#events)
-also gives the number of events its client sent, once it is finished (see
-`events`).
+also gives the number of events its client recorded, once it is finished
+(see `events`): more than `events` lists means that some did not reach the
+server.
 
 ```
 $ netcapture list --project acme-shop --limit 3

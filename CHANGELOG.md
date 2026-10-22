@@ -91,20 +91,23 @@ project uses [Semantic Versioning](https://semver.org/).
   `_requestId` of the document's request; `tab` for tabs opened, brought to
   the front and closed; `dialog` for `alert()`, `confirm()`, `prompt()` and
   leave-page prompts, with how they were answered, a prompt's answer masked
-  when it asks for a credential; `session` at Start and at every resume, with
-  the policy; `gap` after a service worker restart, an extension reload, or
-  a server that did not keep events; and `mark`, from the popup's new
-  **Mark** button, with an optional note. docs/events.md describes every
-  kind. Events go with the chunks to a server that offers the `events`
-  feature, which counts them in its reply, and the finish counts every
-  event recorded. A server without the feature, such as one of release 1.0,
-  is sent none: they stay in the browser, the popup says so, before Start
-  too, and **Save .har** saves them as `log._events`, until the next capture
-  starts or **Discard**. A reply that does not count the events it was sent
-  keeps them in the browser, records a gap and sends that server no more.
-  The popup counts a capture's events. Actions alone is Custom: the Light
-  preset, which it makes, is offered with the timeline that reads it, in a
-  later version. Page activity is recorded on every site for now
+  when it asks for a credential; `session` at Start and at every resume,
+  with the policy; `gap` after a service worker restart, an extension
+  reload, or a server that did not keep events; and `mark`, from the popup's
+  new **Mark** button, with an optional note, naming the tab it was clicked
+  over when the capture records that tab. A tab whose debugging banner is
+  dismissed, or that goes to the netcapture server, is recorded no more, its
+  tab events included. docs/events.md describes every kind. Events go with
+  the chunks to a server that offers the `events` feature, which counts them
+  in its reply, and the finish counts every event recorded, those the server
+  did not keep included. A server without the feature, such as one of
+  release 1.0, is sent none: they stay in the browser, the popup says so,
+  before Start too, and **Save .har** saves them as `log._events`, until the
+  next capture starts or **Discard**. A reply that does not count the events
+  it was sent keeps them in the browser, records a gap and sends that server
+  no more. The popup counts a capture's events. Actions alone is Custom: the
+  Light preset, which it makes, is offered with the timeline that reads it,
+  in a later version. Page activity is recorded on every site for now
   (`pages: "all"` in the policy).
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and

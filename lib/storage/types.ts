@@ -25,7 +25,7 @@ export interface CaptureMeta {
   policy?: Record<string, unknown>;
   entries?: number;
   chunks?: number;
-  /** The number of events the client sent, from its finish (the `events` feature). */
+  /** The number of events the client recorded, from its finish (the `events` feature). */
   events?: number;
   status: 'recording' | 'finished';
 }

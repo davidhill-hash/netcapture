@@ -307,8 +307,10 @@ Servers do not check these limits.
    name a page, a frame and a request by these, so without them a reader
    could not tell which requests an event belongs with.
 6. **Appends `log._events` to the [HAR download](#har-download).**
-7. **Keeps a `finish`'s `events`,** the number of events the client sent,
-   in the metadata.
+7. **Keeps a `finish`'s `events`,** the number of events the client
+   recorded for the capture, in the metadata. It counts those that did not
+   reach the server too, so a reader that finds fewer stored knows that
+   some are missing.
 8. **Gives each `seq`'s events in the [chunk views](#viewchunks-and-viewchunk)**,
    when it offers them.
 
@@ -449,7 +451,8 @@ Merges `endedAt`, `entries` and `chunks` into the metadata and sets `status` to
 `"finished"`. If the capture has no metadata, the response is `404`.
 
 A server with the [`events`](#events) feature also merges `events`, the
-number of events the client sent, when it is an integer of 0 or more. Any
+number of events the client recorded for the capture, when it is an integer
+of 0 or more. Any
 other value, or none, leaves the stored count as it was, and is never a
 reason to refuse the `finish`.
 

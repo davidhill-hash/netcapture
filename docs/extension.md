@@ -286,7 +286,9 @@ and the popup says so, before Start too, from what the server last said it
 offers. Once the capture's requests are all uploaded, its events are listed
 among the captures waiting, with **Save .har**, which saves them as the HAR's
 `log._events`, and **Discard**, and the next capture's Start discards them, as
-it does a capture recorded with uploading off. Should a server that offers
+it does a capture recorded with uploading off. Such a HAR holds the page
+activity and only the requests still waiting to upload: the others are on
+the server, which `netcapture get` downloads. Should a server that offers
 the feature take a chunk without counting its events, as one rolled back to
 an earlier version does, the extension keeps those events, records a gap,
 sends that server no more events for the capture, and says so in the popup.
