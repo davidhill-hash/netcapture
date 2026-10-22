@@ -35,6 +35,13 @@ const STARTED_KEPT = 50;
 export const TITLE_WAITS = Object.freeze({ load: 3000, sameDocument: 1000 });
 
 /**
+ * How long a read of a tab (chrome.tabs.get, for its URL and title) is
+ * waited for, in milliseconds. Chrome answers at once; one that does not is
+ * given up, so that neither an event nor Stop waits on it for good.
+ */
+export const TAB_READ_MS = 2000;
+
+/**
  * A worker's boot: 6 random base36 characters, new for each start of the
  * service worker. Event ids are `<boot>.<counter>`, so a worker restarted
  * mid-capture never reuses one.
@@ -125,6 +132,7 @@ export class PageRecorder {
    * @param {(event: object) => void} opts.onEvent
    * @param {() => number} [opts.now]
    * @param {{load: number, sameDocument: number}} [opts.waits]  see TITLE_WAITS
+   * @param {number} [opts.tabReadMs]  see TAB_READ_MS
    */
   constructor({
     boot,
@@ -139,8 +147,9 @@ export class PageRecorder {
     onEvent,
     now = () => Date.now(),
     waits = TITLE_WAITS,
+    tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, tabInfo, send, onEvent, now, waits });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, tabInfo, send, onEvent, now, waits, tabReadMs });
     this.counter = 0;
     this.stats = { events: 0 };
     /** Set by drain(): nothing is recorded after Stop. */
@@ -225,6 +234,19 @@ export class PageRecorder {
 
   // --- titles -------------------------------------------------------------------
 
+  /** What chrome.tabs.get says of a tab, or null when it fails or does not answer within tabReadMs. */
+  readTab(tabId) {
+    let timer;
+    return Promise.race([
+      Promise.resolve()
+        .then(() => this.tabInfo(tabId))
+        .catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), this.tabReadMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
   /**
    * The title of a tab's document, masked like a URL, when the tab still
    * shows `url`, apart from its fragment. Read through chrome.tabs, so
@@ -232,7 +254,7 @@ export class PageRecorder {
    * URL; that is no title.
    */
   async titleOf(tabId, url = null) {
-    const info = await this.tabInfo(tabId).catch(() => null);
+    const info = await this.readTab(tabId);
     if (!info) return undefined;
     if (url !== null && withoutHash(info.url) !== withoutHash(url)) return undefined;
     return this.cleanTitle(info);
@@ -571,7 +593,7 @@ export class PageRecorder {
   async tabActivated(tabId) {
     if (!this.known.has(tabId)) return;
     const t = this.now();
-    const info = await this.tabInfo(tabId).catch(() => null);
+    const info = await this.readTab(tabId);
     const tab = this.tab(tabId);
     if (info?.url) tab.url = info.url;
     this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'activated' });
@@ -591,7 +613,7 @@ export class PageRecorder {
   /** A tab open when recording started: its page, as navigate how existing. */
   async existing(tabId) {
     const t = this.now();
-    const info = await this.tabInfo(tabId).catch(() => null);
+    const info = await this.readTab(tabId);
     if (!info?.url) return;
     this.tab(tabId).url = info.url;
     if (!this.recordable(info.url)) return;
@@ -622,7 +644,7 @@ export class PageRecorder {
   /** The popup's Mark, in the tab it was clicked over. */
   async mark({ tabId = null, text = '' } = {}) {
     const t = this.now();
-    const info = tabId != null ? await this.tabInfo(tabId).catch(() => null) : null;
+    const info = tabId != null ? await this.readTab(tabId) : null;
     return this.emit({
       kind: 'mark',
       t,

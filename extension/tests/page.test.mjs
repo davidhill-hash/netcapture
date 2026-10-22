@@ -488,6 +488,49 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
     assert.deepEqual(events.map((e) => [e.how, e.title]), [['load', 'Slow page'], ['same-document', 'Slow page']]));
 }
 
+{
+  // chrome.tabs.get does not answer: a navigation waiting for its title, a
+  // tab open at Start, an activation and Mark are not held up for good, and
+  // neither is Stop.
+  const never = new Promise(() => {});
+  const { recorder, events } = makeRecorder({ tabInfo: () => never, tabReadMs: 30, waits: { load: 60_000, sameDocument: 60_000 } });
+  recorder.track(7);
+  await navigated(recorder, { url: 'https://blog.example.com/stuck' });
+  const opened = recorder.existing(9);
+  const activated = recorder.tabActivated(7);
+  const marked = recorder.mark({ tabId: 7, text: 'stuck' });
+  const stopping = recorder.drain();
+  const outcome = await Promise.race([
+    Promise.all([opened, activated, marked, stopping]).then(() => 'done'),
+    sleep(2000).then(() => 'still waiting'),
+  ]);
+  check('a tab read that never answers is given up, and Stop finishes', () => assert.equal(outcome, 'done'));
+  // The activation names the URL the navigation reported; Mark, which has
+  // only the read to go by, none.
+  check('what waited on it is recorded without what it would have said', () =>
+    assert.deepEqual(events.map((e) => [e.kind, e.how ?? e.what ?? null, e.title ?? null, e.url ?? null]).sort(), [
+      ['mark', null, null, null],
+      ['navigate', 'load', null, 'https://blog.example.com/stuck'],
+      ['tab', 'activated', null, 'https://blog.example.com/stuck'],
+    ]));
+}
+
+{
+  // Two workers, one after the other, record into one capture.
+  const first = makeRecorder({ boot: newBoot() });
+  const second = makeRecorder({ boot: newBoot() });
+  for (const { recorder } of [first, second]) {
+    recorder.session({ t: 1 });
+    recorder.gap({ reason: 'worker-restart' });
+    await recorder.mark({ text: 'here' });
+  }
+  const ids = [...first.events, ...second.events].map((e) => e.id);
+  check('two recorders, as two workers make, never give the same id', () => {
+    assert.notEqual(first.recorder.boot, second.recorder.boot);
+    assert.equal(new Set(ids).size, 6);
+  });
+}
+
 // --- with the network capture -------------------------------------------------------
 {
   // The capture and the recorder see the same events, as background.js hands
