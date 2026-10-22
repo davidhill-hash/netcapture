@@ -268,8 +268,8 @@ each kind.
   they were answered. A prompt's answer is masked when the prompt asks for a
   credential.
 - **Marks**: while recording, the popup shows **Mark** and a box for a note.
-  A mark records that moment in the tab the popup was opened over, so that
-  it can be found in the capture.
+  A mark records that moment, so that it can be found in the capture, and
+  the tab the popup was opened over when the capture records that tab.
 - **The recording itself**: a `session` event when it starts and whenever it
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.

@@ -2936,6 +2936,38 @@ const eventSeen = async (captureId, match, what) => {
 }
 
 {
+  // The person turns down the debugging banner of tab 9: the capture stops
+  // recording it, its tab events and a Mark over it included.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'refused-tab', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'navigate' && e.how === 'existing' && e.tab === 9, 'tab 9 open at Start');
+  held.delete(9);
+  listeners.debuggerDetach({ tabId: 9 }, 'canceled_by_user');
+  const wasActive = tabs.map((t) => t.active);
+  tabs.forEach((t) => (t.active = t.id === 9));
+  listeners.tabActivated({ tabId: 9, windowId: 1 });
+  const marked = await send({ type: 'mark', text: 'over the refused tab', windowId: 1 });
+  tabs.forEach((t, i) => (t.active = wasActive[i]));
+  listeners.tabActivated({ tabId: 7, windowId: 1 });
+  await eventSeen(captureId, (e) => e.kind === 'tab' && e.what === 'activated' && e.tab === 7, 'tab 7 activated');
+  await stopAndDrain();
+  const sent = sentEvents(captureId);
+  const after = sent.slice(sent.findIndex((e) => e.how === 'existing' && e.tab === 9) + 1);
+
+  check('a tab whose banner the person turned down is recorded no more: no tab events', () =>
+    assert.deepEqual(after.filter((e) => e.tab === 9), []));
+  check('and a Mark over it names neither the tab nor its URL', () => {
+    assert.equal(marked.error, undefined);
+    const mark = sent.find((e) => e.kind === 'mark');
+    assert.deepEqual([mark?.text, mark?.tab, mark?.url, mark?.page], ['over the refused tab', undefined, undefined, undefined]);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // A server without the events feature, as one of release 1.0: the events
   // stay in this browser, for Save .har, while the entries are uploaded.
   server.features = ['policy'];

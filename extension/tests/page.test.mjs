@@ -387,6 +387,42 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   check('a tab neither recorded nor opened by one is not', () => assert.ok(!events.some((e) => e.tab === 20)));
 }
 
+{
+  // A tab the capture stops recording: its debugging banner turned down, or
+  // gone to the netcapture server. Nothing more is recorded of it until it
+  // is recorded again.
+  const { recorder, events, env } = makeRecorder({ waits: { load: 60_000, sameDocument: 60_000 } });
+  recorder.track(7);
+  env.tabs.set(7, { url: 'https://blog.example.com/drafts', title: 'Drafts' });
+  await navigated(recorder, { url: 'https://blog.example.com/drafts' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Saved', url: 'https://blog.example.com/drafts' });
+  recorder.untrack(7);
+  await recorder.settled();
+  const atUntrack = events.length;
+  await recorder.tabActivated(7);
+  await recorder.mark({ tabId: 7, text: 'over a tab no longer recorded' });
+  await recorder.tabClosed(7);
+  await recorder.settled();
+  check('a tab no longer recorded: what waited for its title is recorded without it, and nothing after', () => {
+    assert.deepEqual(events.slice(0, atUntrack).map((e) => [e.kind, e.title ?? null]), [['navigate', null]]);
+    assert.deepEqual(events.slice(atUntrack).map((e) => e.kind), ['mark']);
+  });
+  check('a mark over a tab the capture does not record names no tab, URL or page', () =>
+    assert.deepEqual(rowOf(events.at(-1)), { id: events.at(-1).id, kind: 'mark', t: env.clock, text: 'over a tab no longer recorded' }));
+  recorder.track(7);
+  await recorder.tabActivated(7);
+  await recorder.drain();
+  check('and it is reported again once recorded again', () => assert.deepEqual([events.at(-1).kind, events.at(-1).what], ['tab', 'activated']));
+}
+
+{
+  // Reasons for navigations that never commit, as for frames that ask for
+  // one and then go, are not kept without bound.
+  const { recorder } = makeRecorder();
+  for (let i = 0; i < 500; i++) await recorder.handleEvent(TAB, 'Page.frameRequestedNavigation', { frameId: `AD${i}`, reason: 'scriptInitiated', url: 'https://ads.example.com/' });
+  check('the reasons for navigations not committed are kept for the latest frames only', () => assert.ok(recorder.requested.size <= 50, String(recorder.requested.size)));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();
@@ -394,6 +430,7 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   await recorder.session({ t: 1_789_208_000_000, resumed: false, extension: '1.1.0', chrome: 155, policy });
   await recorder.gap({ reason: 'worker-restart', since: 1_789_207_990_000 });
   env.tabs.set(7, { url: 'https://blog.example.com/admin?otp=123456', title: 'Admin' });
+  recorder.track(7);
   await recorder.mark({ tabId: 7, text: '  checkout total looks wrong  ' });
   await recorder.mark({ tabId: 7, text: '' });
   await recorder.mark({ tabId: 7, text: 'y'.repeat(800) });

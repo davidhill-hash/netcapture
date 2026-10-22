@@ -23,7 +23,12 @@ const MESSAGE_MAX_CHARS = 500;
 const VALUE_MAX_CHARS = 1000;
 /** How long Chrome's reason for a navigation it was asked for stays its cause. */
 const CAUSE_MS = 5000;
-/** Navigation types Chrome announced and has not committed yet, kept per tab at most. */
+/**
+ * Navigation types Chrome announced, and reasons it gave for navigations a
+ * frame asked for, that no commit has used yet: at most this many of each,
+ * the latest. A frame that asks for a navigation and goes, as an ad's does,
+ * leaves its reason behind.
+ */
 const STARTED_KEPT = 50;
 
 /**
@@ -344,7 +349,11 @@ export class PageRecorder {
   /** Why the page asked for a navigation: a link, a form, a script, a refresh. */
   onRequestedNavigation(source, params) {
     if (source.sessionId || !params.frameId || !params.reason) return;
-    this.requested.set(`${source.tabId}:${params.frameId}`, { reason: params.reason, at: this.now() });
+    const key = `${source.tabId}:${params.frameId}`;
+    // The latest last, so that the oldest is the first to go.
+    this.requested.delete(key);
+    this.requested.set(key, { reason: params.reason, at: this.now() });
+    if (this.requested.size > STARTED_KEPT) this.requested.delete(this.requested.keys().next().value);
   }
 
   onFrameNavigated(source, params) {
@@ -605,9 +614,24 @@ export class PageRecorder {
     const tab = this.tab(tabId);
     this.supersede(tabId);
     this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'closed' });
+    this.untrack(tabId);
+  }
+
+  /**
+   * A tab the capture no longer records: closed, or let go while it stays
+   * open, because the person turned down its debugging banner or it went to
+   * the netcapture server. Nothing more is recorded of it, its activation
+   * and its closing included, until it is recorded again (track()). A
+   * navigation still waiting for its title is recorded without it.
+   */
+  untrack(tabId) {
+    if (this.tabs.has(tabId)) this.supersede(tabId);
     this.known.delete(tabId);
     this.tabs.delete(tabId);
-    for (const key of this.dialogs.keys()) if (key.startsWith(`${tabId}:`)) this.dialogs.delete(key);
+    const ofTab = (key) => key.startsWith(`${tabId}:`);
+    for (const map of [this.dialogs, this.requested, this.started, this.prerenders]) {
+      for (const key of [...map.keys()]) if (ofTab(key)) map.delete(key);
+    }
   }
 
   /** A tab open when recording started: its page, as navigate how existing. */
@@ -641,16 +665,21 @@ export class PageRecorder {
     return this.emit({ kind: 'gap', t, reason, since, kinds, dropped });
   }
 
-  /** The popup's Mark, in the tab it was clicked over. */
+  /**
+   * The popup's Mark, in the tab it was clicked over: with that tab, its URL
+   * and its page when the capture records the tab, and otherwise only the
+   * moment and the note.
+   */
   async mark({ tabId = null, text = '' } = {}) {
     const t = this.now();
-    const info = tabId != null ? await this.readTab(tabId) : null;
+    const tab = tabId != null && this.known.has(tabId) ? tabId : null;
+    const info = tab != null ? await this.readTab(tab) : null;
     return this.emit({
       kind: 'mark',
       t,
-      tab: tabId ?? undefined,
+      tab: tab ?? undefined,
       url: this.tabUrl(info?.url),
-      page: tabId != null ? this.page(tabId) : undefined,
+      page: tab != null ? this.page(tab) : undefined,
       text: clip(String(text ?? '').trim(), MESSAGE_MAX_CHARS) || undefined,
     });
   }

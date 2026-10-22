@@ -89,7 +89,9 @@ document the **Never record URLs matching** filter leaves out.
 ### `tab`
 
 A tab the capture records, or one such a tab opened, was opened, brought to
-the front or closed.
+the front or closed. A tab whose debugging banner the person dismissed, or
+that went to the netcapture server, is recorded no more, its tab events
+included, until it is recorded again.
 
 | Member | Meaning |
 |---|---|
@@ -115,7 +117,8 @@ it closes. The extension never answers one: the person does.
 
 The popup's **Mark** was clicked: a moment the person wanted to find again.
 `text` is the note typed with it, at most 500 characters, if any; `tab`,
-`url` and `page` are those of the tab the popup was opened over.
+`url` and `page` are those of the tab the popup was opened over, when the
+capture records that tab, and absent otherwise.
 
 ### `gap`
 

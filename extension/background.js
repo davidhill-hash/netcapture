@@ -367,6 +367,8 @@ async function attachTab(tabId, url, { existing = false } = {}) {
  */
 async function letGo(ctx, tabId) {
   ctx.attached.delete(tabId);
+  // Nor is its page activity, its tab events included, until it is attached again.
+  ctx.page?.untrack(tabId);
   await detachTab(tabId);
 }
 
@@ -463,8 +465,10 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   ctx.capture?.forgetTab(tabId);
   if (reason === 'canceled_by_user') {
     // The user cancelled the "started debugging this browser" banner. DevTools
-    // does not cause this: it attaches alongside the extension.
+    // does not cause this: it attaches alongside the extension. The tab is
+    // recorded no more, its page activity included.
     ctx.refused.add(tabId);
+    ctx.page?.untrack(tabId);
     return;
   }
   // Chrome detaches a tab that gains something this extension may not debug,
