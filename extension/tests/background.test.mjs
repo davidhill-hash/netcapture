@@ -1321,7 +1321,8 @@ const entry = (path) => ({
 {
   // A worker restart before the Start's handshake answered: the capture's
   // policy was never pinned, and its start waits without one. The resumed
-  // capture pins it before the start goes.
+  // capture pins it once its server answers, as Start does, before the
+  // start goes.
   server.features = ['policy'];
   server.up = false;
   const capture = await send({ type: 'start', label: 'unpinned-resume', project: 'acme-shop' });
@@ -1336,7 +1337,13 @@ const entry = (path) => ({
   const handshakes = server.handshakes;
   await import('../background.js?unpinned-resume');
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
-  const resumed = await send({ type: 'status' });
+  // Pinned once the resumed worker's handshake has answered, as at Start.
+  let resumed = null;
+  for (const deadline = Date.now() + 5_000; !resumed?.policy && Date.now() < deadline; ) {
+    resumed = await send({ type: 'status' });
+    if (!resumed.policy) await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  const startsBefore = server.posts.filter((p) => p.op === 'start' && p.captureId === capture.captureId).length;
   server.up = true;
   const pushed = await send({ type: 'flush' });
   const start = server.posts.find((p) => p.op === 'start' && p.captureId === capture.captureId);
@@ -1344,12 +1351,16 @@ const entry = (path) => ({
   await stopAndDrain();
   server.features = null;
 
-  check('a capture resumed before its policy was pinned shows none until it is', () => assert.equal(resumed.policy ?? null, null));
+  check('a capture resumed before its policy was pinned pins it once its server answers, before its start goes', () => {
+    assert.ok(resumed?.policy, 'no policy shown after the resume');
+    assert.equal(startsBefore, 0);
+  });
   check('its start goes with a policy pinned from the settings it started with, which it keeps and shows', () => {
     assert.equal(start?.policy?.preset, 'network');
     assert.equal(start.policy.server?.policy, true);
     assert.deepEqual(start.policy, kept);
     assert.deepEqual(pushed.policy, start.policy);
+    assert.deepEqual(resumed.policy, start.policy);
   });
 }
 
@@ -3082,6 +3093,50 @@ const eventSeen = async (captureId, match, what) => {
   });
   check('a reloaded extension, whose session storage Chrome cleared, says so', () => assert.equal(reloadGap.since !== undefined, true));
   storage.record = null;
+  server.features = null;
+}
+
+{
+  // A worker restart before the Start's handshake answered, with Actions on:
+  // no policy was pinned, and the start waits without one. The resumed
+  // capture pins it from the settings it started with, whatever Settings
+  // say by now, and records page activity as that policy says.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  server.up = false;
+  const capture = await send({ type: 'start', label: 'unpinned-actions', project: 'blog' });
+  const { captureId } = capture;
+  // What the first worker leaves when it is stopped before the handshake
+  // answers: no policy.
+  await store.updateCapture(captureId, (r) => {
+    const { policy: _policy, ...rest } = r;
+    const { policy: _sent, ...start } = r.unsentStart;
+    return { ...rest, unsentStart: start };
+  });
+  const { policy: _shown, ...state } = await store.getMeta('state');
+  await store.setMeta('state', state);
+  storage.record = null;
+  const handshakes = server.handshakes;
+  await import('../background.js?unpinned-actions');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const resumed = await eventSeen(captureId, (e) => e.kind === 'session' && e.resumed, 'the resumed session');
+  const marked = await send({ type: 'mark', text: 'after the restart', windowId: 1 });
+  server.up = true;
+  await send({ type: 'flush' });
+  const start = server.posts.find((p) => p.op === 'start' && p.captureId === captureId);
+  await stopAndDrain();
+  const sent = sentEvents(captureId);
+
+  check('a capture resumed before its policy was pinned pins it from its settings, with Actions on', () => {
+    assert.equal(start?.policy?.actions, true);
+    assert.equal(start.policy.server?.events, true);
+    assert.deepEqual(resumed.detail, { policy: start.policy });
+  });
+  check('and records page activity after the restart, as that policy says', () => {
+    assert.equal(marked.error, undefined);
+    assert.ok(sent.some((e) => e.kind === 'mark' && e.text === 'after the restart'), JSON.stringify(sent.map((e) => e.kind)));
+    assert.equal(finishOf(captureId)?.events, sent.length);
+  });
   server.features = null;
 }
 

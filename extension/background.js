@@ -620,11 +620,17 @@ async function start({ label, project = null, windowId = null, resume = null, st
 
   const captureId = resume ? resume.captureId : newCaptureId(label);
   const prior = resume ? await store.getCapture(captureId) : null;
-  // Page activity, as the policy pins it: a resumed capture records what it
-  // pinned, and one begun by a version that pinned no policy records none.
-  const actions = resume
-    ? prior?.policy?.actions === true
-    : resolvePolicy({ record: config.record, settings: config }).actions === true;
+  // A resumed capture whose policy is not pinned yet, because its worker
+  // stopped before the Start's handshake answered, has it pinned now, from
+  // the settings it started with, as its start would have it pinned before
+  // it goes (see sendStart()). One whose start went without a policy, as one
+  // begun by release 1.0, is given none.
+  const pinsPolicy = !resume || (!prior?.policy && Boolean(prior?.unsentStart));
+  // Page activity, as the policy pins it, or will: a resumed capture records
+  // what its policy says, and one given no policy records none.
+  const actions = (
+    prior?.policy ?? (pinsPolicy ? resolvePolicy({ record: config.record, settings: config }) : null)
+  )?.actions === true;
   // Whether this browser session saw the capture start, which only a worker
   // restart leaves true (see LIVE_KEY).
   const sameSession = resume
@@ -829,25 +835,25 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // slow to answer would hold up recording for as long. Uploads wait for it
   // (see uploadQueued()), so the first chunk is not held to the conservative
   // default limit, and the start carries the policy to a server that keeps
-  // it. A resumed capture keeps the policy it pinned, and one begun by an
-  // earlier version, which pinned none, is given none: part of it may have
-  // been recorded with settings that version did not keep (but see
-  // sendStart()).
+  // it. A resumed capture keeps the policy it pinned, or has it pinned now
+  // when its start has not gone yet (see pinsPolicy above), and one whose
+  // start went without one, begun by an earlier version, is given none: part
+  // of it may have been recorded with settings that version did not keep.
   ctx.pinning = handshake(ctx)
-    .then(() => (resume ? pinnedPolicy(captureId) : pinPolicy(captureId, ctx)))
-    // Recording starts with the policy pinned (see sendSession()).
+    .then(() => (pinsPolicy ? pinPolicy(captureId, ctx) : pinnedPolicy(captureId)))
+    // Recording starts, or resumes, with the policy pinned (see sendSession()).
     .then((record) => sendSession(run, record?.policy ?? null, { t: startedAt }))
     .catch((err) => console.warn('[har] policy', String(err)))
     .finally(() => {
       ctx.pinning = null;
     });
 
-  // A resumed capture records that it resumed, with the policy it pinned, and
-  // what it may have missed meanwhile: since the old worker last wrote the
-  // state, events that were never recorded, and value links that do not
-  // cross the restart.
+  // A resumed capture records that it resumed, with the policy it pinned, at
+  // once when it has one, and what it may have missed meanwhile: since the
+  // old worker last wrote the state, events that were never recorded, and
+  // value links that do not cross the restart.
   if (resume && run.page) {
-    sendSession(run, prior?.policy ?? null);
+    if (!pinsPolicy) sendSession(run, prior?.policy ?? null);
     run.page.gap({ reason: sameSession ? 'worker-restart' : 'extension-reloaded', since: resume.aliveAt ?? null });
   }
 
