@@ -127,7 +127,7 @@ try {
     assert.equal(out[0], `${ALL.length} of ${ALL.length} events`);
     assert.deepEqual(out.slice(1).map((l) => l.trim().split(/\s+/)[0]), ['e0', 'e1', 'e2', 'e3', 'e4', 'e5']);
     assert.equal(out[1], '    e0  10:00:00.000           session   started  extension 1.1.0  Chrome 155');
-    assert.equal(out[3], '    e2  10:00:05.250  tab 3    navigate  https://blog.example.com/admin/posts/42  "Spring update"  (load, cause anchorClick)');
+    assert.equal(out[3], '    e2  10:00:05.250  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update"  (load, cause anchorClick)');
     assert.equal(out[4], '    e3  10:00:07.000  tab 3    dialog    prompt  "Enter your password"  = <masked password>');
   });
   check('what a page wrote is printed escaped, never as terminal control', () => {

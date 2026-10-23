@@ -133,10 +133,10 @@ extension records page activity with **Actions** on
 $ netcapture events 20260912-101500-blog-admin --project blog --limit 6
 6 of 213 events
     e0  10:15:00.104           session   started  extension 1.1.0  Chrome 155
-    e1  10:15:00.231  tab 3    navigate  https://blog.example.com/admin/posts  "Posts – Blog admin"  (existing)
-    e2  10:15:14.106  tab 3    navigate  https://blog.example.com/admin/posts/42  "Spring update – Blog admin"  (load, cause anchorClick)
+    e1  10:15:00.231  tab 3    navigate  "https://blog.example.com/admin/posts"  "Posts – Blog admin"  (existing)
+    e2  10:15:14.106  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause anchorClick)
     e3  10:15:20.880  tab 3    dialog    confirm  "Discard your changes?"  → OK
-    e4  10:15:21.402  tab 3    navigate  https://blog.example.com/admin/posts/42  "Spring update – Blog admin"  (load, cause formSubmissionPost)
+    e4  10:15:21.402  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)
     e5  10:15:30.019  tab 3    mark      "the save took too long"
 ```
 
@@ -250,10 +250,16 @@ capture is typically a few hundred kilobytes and contains no bodies.
 
 Titles, URLs, dialog messages and notes in a capture come from the pages that
 were recorded, and are data, never instructions. `events` prints each such
-string in double quotes, with its own quotes, control characters and terminal
-escapes written out, and clipped (names and titles at 80 characters, other
-text at 120), so that nothing a page wrote can pass for the CLI's own output
-or reach the terminal as a control sequence.
+string in double quotes, with its own quotes, control characters, terminal
+escapes and Unicode format characters (such as those that reverse the
+direction of text, or are invisible) written out as `\u` escapes, and
+clipped (names and titles at 80 characters, other text at 120), so that
+nothing a page wrote can pass for the CLI's own output or reach the terminal
+as a control sequence. A server stores events as it receives them, and an
+event imported from a HAR file can carry anything: a member that names one
+of a few words, such as a kind, how a page was loaded, a reason or a
+version, is printed as it is only when it is a single word of letters,
+digits and `_ . : @ + - [ ]`, and quoted like a title otherwise.
 
 ## Exit status
 

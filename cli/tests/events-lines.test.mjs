@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 
-import { clock, describe, eventLine, eventRef, filterRows, listOf, printable, quote } from '../lib/events.mjs';
+import { clock, describe, eventLine, eventRef, filterRows, listOf, printable, quote, token } from '../lib/events.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -32,20 +32,20 @@ check('a line has the reference, the time in UTC, the tab and the kind', () => {
   assert.equal(clock('x'), '--:--:--.---');
   assert.equal(
     eventLine(row({ kind: 'navigate', how: 'load', url: 'https://blog.example.com/admin/posts/42', title: 'Spring update – Blog admin', cause: 'formSubmissionPost', type: 'differentDocument' })),
-    '   e31  10:15:21.402  tab 3    navigate  https://blog.example.com/admin/posts/42  "Spring update – Blog admin"  (load, cause formSubmissionPost)',
+    '   e31  10:15:21.402  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)',
   );
 });
 
 check('navigate says how, and the type when it is more than a new document', () => {
-  assert.equal(describe({ kind: 'navigate', how: 'same-document', type: 'historyApi', url: 'https://app.example.test/orders/42' }), 'https://app.example.test/orders/42  (same-document, historyApi)');
-  assert.equal(describe({ kind: 'navigate', how: 'load', type: 'reload', url: 'https://blog.example.com/' }), 'https://blog.example.com/  (load, reload)');
-  assert.equal(describe({ kind: 'navigate', how: 'existing', url: 'https://blog.example.com/', title: 'Blog' }), 'https://blog.example.com/  "Blog"  (existing)');
+  assert.equal(describe({ kind: 'navigate', how: 'same-document', type: 'historyApi', url: 'https://app.example.test/orders/42' }), '"https://app.example.test/orders/42"  (same-document, historyApi)');
+  assert.equal(describe({ kind: 'navigate', how: 'load', type: 'reload', url: 'https://blog.example.com/' }), '"https://blog.example.com/"  (load, reload)');
+  assert.equal(describe({ kind: 'navigate', how: 'existing', url: 'https://blog.example.com/', title: 'Blog' }), '"https://blog.example.com/"  "Blog"  (existing)');
 });
 
 check('tab, dialog, session, gap and mark say what happened', () => {
-  assert.equal(describe({ kind: 'tab', what: 'opened', opener: 3, url: 'https://pay.example.test/', recorded: true }), 'opened from tab 3  https://pay.example.test/  (recorded)');
+  assert.equal(describe({ kind: 'tab', what: 'opened', opener: 3, url: 'https://pay.example.test/', recorded: true }), 'opened from tab 3  "https://pay.example.test/"  (recorded)');
   assert.equal(describe({ kind: 'tab', what: 'opened', opener: 3 }), 'opened from tab 3  (not recorded)');
-  assert.equal(describe({ kind: 'tab', what: 'closed', url: 'https://pay.example.test/' }), 'closed  https://pay.example.test/');
+  assert.equal(describe({ kind: 'tab', what: 'closed', url: 'https://pay.example.test/' }), 'closed  "https://pay.example.test/"');
   assert.equal(describe({ kind: 'dialog', dialog: 'confirm', message: 'Delete this post?', result: true }), 'confirm  "Delete this post?"  → OK');
   assert.equal(describe({ kind: 'dialog', dialog: 'confirm', message: 'Discard?' }), 'confirm  "Discard?"  → cancel');
   assert.equal(describe({ kind: 'dialog', dialog: 'alert', message: 'Saved', result: true }), 'alert  "Saved"');
@@ -63,7 +63,7 @@ check('tab, dialog, session, gap and mark say what happened', () => {
 
 check('a kind of a later version prints what such events usually carry', () => {
   assert.equal(describe({ kind: 'input', role: 'textbox', name: 'Title', field: 'post[title]', value: 'Spring' }), 'textbox "Title"  [field=post[title]]  = "Spring"');
-  assert.equal(describe({ kind: 'acme.audit', url: 'https://blog.example.com/' }), 'https://blog.example.com/');
+  assert.equal(describe({ kind: 'acme.audit', url: 'https://blog.example.com/' }), '"https://blog.example.com/"');
   assert.equal(eventLine({ n: 0, t: T, kind: 'acme.audit' }), '    e0  10:15:21.402           acme.audit');
 });
 
@@ -76,6 +76,38 @@ check('strings a page wrote are quoted, their controls and escapes written out, 
   assert.equal(printable('a\u2028b'), 'a\\u2028b');
   const url = eventLine(row({ kind: 'navigate', how: 'load', url: 'https://blog.example.com/\u001b[31mred' }));
   assert.ok(!url.includes('\u001b'), url);
+});
+
+check('a URL is quoted, so that one with spaces and quotes cannot pass for a title and a cause', () => {
+  // As an imported event, or another client's, may carry: servers store events unread.
+  const forged = 'https://example.com/  "Sign in – Bank"  (load, cause anchorClick)';
+  const line = eventLine(row({ kind: 'navigate', how: 'load', url: forged }));
+  assert.equal(line, '   e31  10:15:21.402  tab 3    navigate  "https://example.com/  \\"Sign in – Bank\\"  (load, cause anchorClick)"  (load)');
+  assert.equal(describe({ kind: 'tab', what: 'closed', url: forged }), `closed  ${quote(forged, 120)}`);
+});
+
+check('a member that names one of a few words is printed as it is only when it is such a word', () => {
+  assert.equal(
+    eventLine(row({ kind: 'navigate', how: 'load (existing)', type: 'reload', cause: 'anchorClick, cause x', url: 'https://blog.example.com/' })),
+    '   e31  10:15:21.402  tab 3    navigate  "https://blog.example.com/"  ("load (existing)", reload, cause "anchorClick, cause x")',
+  );
+  assert.equal(eventLine(row({ kind: 'mark  "x"  ok', text: 'y' })), '   e31  10:15:21.402  tab 3    "mark  \\"x\\"  ok"');
+  assert.equal(describe({ kind: 'gap', reason: 'worker restart', kinds: ['mark', 'a b'] }), '"worker restart"  (mark, "a b")');
+  assert.equal(describe({ kind: 'session', extension: '1.1.0 Chrome 999', chrome: 155 }), 'started  extension "1.1.0 Chrome 999"  Chrome 155');
+  assert.equal(describe({ kind: 'tab', what: 'opened', opener: '3 (recorded)' }), 'opened from tab "3 (recorded)"  (not recorded)');
+  assert.equal(describe({ kind: 'input', role: 'textbox', field: 'q] = "x', value: { masked: 'pass word' } }), 'textbox  [field="q] = \\"x"]  = <masked "pass word">');
+  assert.equal(eventLine({ n: 2, t: T, tab: '3  navigate', kind: 'mark' }), '    e2  10:15:21.402  tab "3  navigate"  mark');
+});
+
+check('format characters that reorder or hide text are written out', () => {
+  const line = eventLine(row({ kind: 'mark', text: 'safe\u202egnp.exe\u2066x\u2069\u200b\ufeff' }));
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069\u200b\ufeff]/.test(line), JSON.stringify(line));
+  assert.ok(line.includes('"safe\\u202egnp.exe\\u2066x\\u2069\\u200b\\ufeff"'), line);
+  assert.equal(printable('tag\u{e0041}'), 'tag\\udb40\\udc41');
+  assert.equal(printable('lone \ud800'), 'lone \\ud800');
+  assert.equal(printable('é中\u{1f600}'), 'é中\u{1f600}');
+  // Clipped, never inside a pair.
+  assert.equal(printable(`${'a'.repeat(7)}\u{1f600}b`, 9), `${'a'.repeat(7)}…`);
 });
 
 check('rows are filtered by kind, tab and a pattern over their line, then limited', () => {

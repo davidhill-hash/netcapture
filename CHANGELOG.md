@@ -112,8 +112,11 @@ project uses [Semantic Versioning](https://semver.org/).
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
-  Strings a page wrote are printed quoted, with control characters and
-  terminal escapes written out. Against a server without the `events`
+  Strings a page wrote, URLs among them, are printed quoted, with control
+  characters, terminal escapes and Unicode format characters written out,
+  and any other member is printed as it is only when it is a single plain
+  word, so that an imported event cannot print as something it is not.
+  Against a server without the `events`
   feature, both say that it does not store page activity, and exit 1.
   `netcapture list` gives a finished capture's number of events, and
   `netcapture status` what the server offers: its features, views and
