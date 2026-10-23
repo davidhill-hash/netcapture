@@ -89,26 +89,28 @@ project uses [Semantic Versioning](https://semver.org/).
   page shown, with the document's title, Chrome's navigation type, what the
   page did to cause it (`anchorClick`, `formSubmissionPost`, ...) and the
   `_requestId` of the document's request; `tab` when a recorded tab, or a
-  tab one opened, is opened, brought to the front or closed; `dialog` for `alert()`, `confirm()`, `prompt()` and
-  leave-page prompts, with how they were answered, a prompt's answer masked
-  when it asks for a credential; `session` at Start and at every resume,
-  with the policy; `gap` after a service worker restart, an extension
-  reload, or a server that did not keep events; and `mark`, from the popup's
-  new **Mark** button, with an optional note, naming the tab it was clicked
-  over when the capture records that tab. A tab whose debugging banner is
-  dismissed, or that goes to the netcapture server, is recorded no more, its
-  tab events included. docs/events.md describes every kind. Events go with
-  the chunks to a server that offers the `events` feature, which counts them
-  in its reply, and the finish counts every event recorded, those the server
-  did not keep included. A server without the feature, such as one of
-  release 1.0, is sent none: they stay in the browser, the popup says so,
-  before Start too, and **Save .har** saves them as `log._events`, until the
-  next capture starts or **Discard**. A reply that does not count the events
-  it was sent keeps them in the browser, records a gap and sends that server
-  no more, and so does a server that stops listing the feature mid-capture. The popup counts a capture's events. Actions alone is Custom: the
-  Light preset, which it makes, is offered with the timeline that reads it,
-  in a later version. Page activity is recorded on every site for now
-  (`pages: "all"` in the policy).
+  tab one opened, is opened, brought to the front or closed; `dialog` for
+  `alert()`, `confirm()`, `prompt()` and leave-page prompts, with how they
+  were answered, a prompt's answer masked when it asks for a credential;
+  `session` at Start and at every resume, with the policy; `gap` after a
+  service worker restart, an extension reload, or a server that did not keep
+  events; and `mark`, from the popup's new **Mark** button, with an optional
+  note, naming the tab it was clicked over when the capture records that
+  tab. A tab whose debugging banner is dismissed, or that goes to the
+  netcapture server, is recorded no more, its tab events included.
+  docs/events.md describes every kind. Events go with the chunks to a server
+  that offers the `events` feature, which counts them in its reply, and the
+  finish counts every event recorded, those the server did not keep
+  included. A server without the feature, such as one of release 1.0, is
+  sent none: they stay in the browser, the popup says so, before Start too,
+  and **Save .har** saves them as `log._events`, until the next capture
+  starts or **Discard**. A reply that does not count the events it was sent
+  keeps them in the browser, records a gap and sends that server no more,
+  and so does a server that stops listing the feature mid-capture. The popup
+  counts a capture's events. Actions alone is Custom: the Light preset,
+  which it makes, is offered with the timeline that reads it, in a later
+  version. Page activity is recorded on every site for now (`pages: "all"`
+  in the policy).
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
@@ -116,11 +118,10 @@ project uses [Semantic Versioning](https://semver.org/).
   characters, terminal escapes and Unicode format characters written out,
   and any other member is printed as it is only when it is a single plain
   word, so that an imported event cannot print as something it is not.
-  Against a server without the `events`
-  feature, both say that it does not store page activity, and exit 1.
-  `netcapture list` gives a finished capture's number of events, and
-  `netcapture status` what the server offers: its features, views and
-  request limit.
+  Against a server without the `events` feature, both say that it does not
+  store page activity, and exit 1. `netcapture list` gives a finished
+  capture's number of events, and `netcapture status` what the server
+  offers: its features, views and request limit.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
