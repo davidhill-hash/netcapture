@@ -3408,6 +3408,40 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 }
 
 {
+  // A few events, and nothing else: they are uploaded once the first of
+  // them has waited EVENTS_FLUSH.ms, without Push now, the alarm, or 200 of
+  // them. A worker of its own, whose delay is shortened.
+  const current = await import('../background.js?events-flush');
+  current.EVENTS_FLUSH.ms = 100;
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'events-timer', project: 'blog' });
+  const { captureId } = capture;
+  await until(() => sentEvents(captureId).some((e) => e.kind === 'session'), 'the session uploaded');
+  // Once nothing is waiting, and no delay set for what waited is still running.
+  for (let deadline = Date.now() + 5_000; (await queuedEvents(captureId)).length && Date.now() < deadline; ) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const posted = chunks(captureId).length;
+  const at = Date.now();
+  await send({ type: 'mark', text: 'waits at most the delay', windowId: 1 });
+  const marked = (e) => e.kind === 'mark' && e.text === 'waits at most the delay';
+  await until(() => sentEvents(captureId).some(marked), 'the mark uploaded after the delay', 3_000);
+  const took = Date.now() - at;
+  const carried = chunks(captureId).slice(posted).filter((c) => (c.events ?? []).some(marked));
+  await stopAndDrain();
+  current.EVENTS_FLUSH.ms = 10_000;
+
+  check('a few events are uploaded once the first has waited the delay, with no Push now, alarm, or 200 of them', () => {
+    assert.equal(carried.length, 1);
+    assert.ok(took >= 90, `uploaded ${took} ms after the mark`);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // The worker restarts mid-capture, and then the extension is reloaded,
   // which also clears chrome.storage.session.
   server.features = ['policy', 'events'];

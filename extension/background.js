@@ -49,8 +49,11 @@ const RETRY_MAX_MS = 15 * 60_000;
  * restarted mid-capture never reuses one.
  */
 const BOOT = newBoot();
-/** How many events waiting call for an upload, and how long the first of them waits at most. */
-const EVENTS_FLUSH = { count: 200, ms: 10_000 };
+/**
+ * How many events waiting call for an upload, and how long the first of
+ * them waits at most, in milliseconds. Exported for the tests.
+ */
+export const EVENTS_FLUSH = { count: 200, ms: 10_000 };
 /**
  * The chrome.storage.session key naming the capture being recorded. Session
  * storage outlives a restart of the service worker, and Chrome clears it
