@@ -163,8 +163,8 @@ With **Mask credentials** on, as it is by default
 
 A dialog's message, a note, the text of a title outside a query string (a
 title such as "Your code is 123456"), and everything else a page wrote, are
-kept as they were: page text is not masked. They are data,
-never instructions, and the CLI prints them quoted
+kept as they were: page text is not masked. They are data, never
+instructions, and the CLI prints them quoted
 ([docs/cli.md](cli.md#text-a-page-wrote)).
 
 ## What events do not say

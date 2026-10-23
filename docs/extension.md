@@ -430,21 +430,21 @@ masked.
   below).
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
-  with page activity going to the server, also every 200 events, or 10
-  seconds after the first event waiting). A chunk carries at most 500 events, which take at most half
-  of it while requests wait. The extension reads the server's chunk size limit before the first
-  upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`. A batch is measured as the server measures a chunk, in
-  bytes of its uncompressed JSON, page details included. An entry goes with
-  the page details and events waiting only when it fits beside them, and
-  otherwise alone, so that they never cost it its body: they go in the next
-  chunk. An entry too large to upload even on its own is cut
-  down to the size the server reports it accepts, rather than holding up the
-  entries recorded after it: it is sent without its bodies and, for a
-  WebSocket, without the frames that do not fit
+  with page activity going to the server, also every 200 events, or 10 seconds
+  after the first event waiting). A chunk carries at most 500 events, which
+  take at most half of it while requests wait. The extension reads the
+  server's chunk size limit before the first upload and halves its batch size
+  when the server, or a proxy in front of it, responds with `413`. A batch is
+  measured as the server measures a chunk, in bytes of its uncompressed JSON,
+  page details included. An entry goes with the page details and events
+  waiting only when it fits beside them, and otherwise alone, so that they
+  never cost it its body: they go in the next chunk. An entry too large to
+  upload even on its own is cut down to the size the server reports it
+  accepts, rather than holding up the entries recorded after it: it is sent
+  without its bodies and, for a WebSocket, without the frames that do not fit
   (`_webSocketMessagesDropped`). Its size is measured before it is sent,
-  against the limit the handshake or a `413` since gave, so that no upload
-  has to be refused first, and its bodies are marked `_bodySkipped:
+  against the limit the handshake or a `413` since gave, so that no upload has
+  to be refused first, and its bodies are marked `_bodySkipped:
   "too-large-for-server"`. An entry refused all the same, by a server whose
   limit went down or by a proxy in front of it with a smaller one, is cut
   after the `413` as before, its bodies marked `"too-large"`.

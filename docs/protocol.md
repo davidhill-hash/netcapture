@@ -452,9 +452,8 @@ Merges `endedAt`, `entries` and `chunks` into the metadata and sets `status` to
 
 A server with the [`events`](#events) feature also merges `events`, the
 number of events the client recorded for the capture, when it is an integer
-of 0 or more. Any
-other value, or none, leaves the stored count as it was, and is never a
-reason to refuse the `finish`.
+of 0 or more. Any other value, or none, leaves the stored count as it was,
+and is never a reason to refuse the `finish`.
 
 ```
 200 { "ok": true, "capture": { ...metadata... } }
