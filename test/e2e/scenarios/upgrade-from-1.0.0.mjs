@@ -520,6 +520,8 @@ async function caseB(t, site) {
   const expected = {
     ...Object.fromEntries(PINNED_SETTINGS.map((k) => [k, settingsAtClose[k] ?? DEFAULTS[k]])),
     record: recordOf(settingsAtClose),
+    // Begun before page sites could be chosen: every site, as it recorded.
+    pages: 'all',
   };
   const pinned = (await c.ext.recorderState()).settings;
   const migrated = (await c.ext.getSettings(['record'])).record;
