@@ -582,6 +582,66 @@ const pages = {
     ),
 
   /**
+   * What the page agent records (page/agent.js), one control for each thing
+   * a descriptor says: a button with a test id, one named by aria-label, an
+   * input button named by its value, plain text, a form with a label, a
+   * password field and a _method override (its submit stays on the page), a
+   * table row, a scroller, open, closed and slotted shadow DOM, an element
+   * Settings' pageIgnore keeps out (.private), an editable region with text
+   * in it, and two frames: one of pay.example.test, which is the same site,
+   * and one of the site's own address, another site, so an out-of-process
+   * frame. window.fakeClick() clicks Save from the page's script, an event
+   * that is not trusted. The page is tall enough to scroll. Ready when
+   * both frames have loaded (body data-ready).
+   */
+  agent: ({ token, payFrame, otherFrame }) =>
+    html(
+      `Agent ${token}`,
+      `<header><nav aria-label="Primary"><a id="home" href="#top">Home</a></nav></header>
+       <main>
+         <h1>Agent</h1>
+         <p>
+           <button id="save" data-testid="save-post">Save</button>
+           <button id="close" aria-label="Close dialog">x</button>
+           <input type="button" id="publish" value="Publish">
+           <span id="plain">Plain words ${token}</span>
+         </p>
+         <form id="edit" aria-label="Edit post" method="post" action="/agent-post?token=${token}&amp;password=fixture-${token}">
+           <input type="hidden" name="_method" value="patch">
+           <label for="title">Title</label> <input id="title" name="post[title]" placeholder="Post title">
+           <label for="secret">Password</label> <input id="secret" type="password" name="password" autocomplete="current-password">
+           <button id="update" type="submit">Update</button>
+         </form>
+         <table aria-label="Posts"><tbody><tr id="row"><td>Spring update</td><td><button id="row-edit">Edit</button></td></tr></tbody></table>
+         <div id="scroller" aria-label="Log" tabindex="0" style="height:80px;width:300px;overflow:auto"><div style="height:2000px">log</div></div>
+         <open-widget id="open" style="display:block;width:200px"></open-widget>
+         <closed-widget id="closed" style="display:block;width:200px"></closed-widget>
+         <slot-widget id="slotted" style="display:block;width:200px"><span>Slotted label</span></slot-widget>
+         <div class="private"><button id="private">Account ${token}</button></div>
+         <div id="editor" contenteditable="true" style="min-height:24px">draft written in ${token}</div>
+         <iframe id="pay" src="${payFrame}" width="320" height="120"></iframe>
+         <iframe id="other" src="${otherFrame}" width="320" height="120"></iframe>
+         <div style="height:3000px"></div>
+       </main>`,
+      `const shadow = (name, mode, markup) => customElements.define(name, class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode }).innerHTML = markup; }
+       });
+       shadow('open-widget', 'open', '<button style="display:block;width:100%">Open inner</button>');
+       shadow('closed-widget', 'closed', '<button style="display:block;width:100%">Closed inner</button>');
+       shadow('slot-widget', 'open', '<button style="display:block;width:100%"><slot></slot></button>');
+       document.getElementById('edit').addEventListener('submit', (e) => { e.preventDefault(); document.body.dataset.submitted = String(Number(document.body.dataset.submitted || 0) + 1); });
+       window.fakeClick = () => document.getElementById('save').click();
+       const frames = [...document.querySelectorAll('iframe')];
+       Promise.all(frames.map((f) => new Promise((r) => (f.contentDocument?.readyState === 'complete' && f.src === f.contentWindow?.location.href ? r() : f.addEventListener('load', r, { once: true }))))).then(() => (document.body.dataset.ready = 'yes'));`,
+    ),
+  /** A frame of /agent: a button, and a card number field. */
+  agentFrame: ({ token }) =>
+    html(
+      `Pay ${token}`,
+      `<button id="pay-button">Pay now</button> <label for="card">Card number</label> <input id="card" name="cardnumber" autocomplete="cc-number">`,
+    ),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -786,6 +846,20 @@ function routes(site) {
   r.set('/activity-popup', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityPopup({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-ahead', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityAhead({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-leave', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityLeave({ token: params(url).text('token', 'act') }), cacheable));
+  // The page agent's pages (see pages.agent).
+  r.set('/agent', (req, res, url, { host }) => {
+    const token = params(url).text('token', 'agent');
+    sendHtml(
+      res,
+      pages.agent({
+        token,
+        payFrame: `${site.origin('pay')}/agent-frame?token=${token}`,
+        // The site's own address: another site than example.test, so Chrome runs it in a process of its own.
+        otherFrame: `http://127.0.0.1:${site.hosts[host].port}/agent-frame?token=${token}-other`,
+      }),
+    );
+  });
+  r.set('/agent-frame', (req, res, url) => sendHtml(res, pages.agentFrame({ token: params(url).text('token', 'agent') })));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

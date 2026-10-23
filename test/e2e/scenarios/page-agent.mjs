@@ -1,0 +1,414 @@
+// The page agent in real Chrome (extension/page/agent.js): with Actions on,
+// what a person does on the fixture site's agent page is recorded as click,
+// submit, key and scroll events, each with a description of its target, and
+// reaches the reference server and the CLI. The descriptors themselves are
+// checked first, element by element, through page/describe.js in the
+// agent's own isolated world, open, closed and slotted shadow DOM among
+// them. Then: arming only on the page sites, not in a tab of another site,
+// not in the netcapture server's frames; a frame of the same site and an
+// out-of-process frame of another, each named by the debugger's frame id;
+// nothing typed and no event the page made itself recorded; a selector in
+// Settings that the page cannot read left out, not failing the others; and
+// the agent carrying on after a worker restart and an extension reload, and
+// gone after Stop.
+//
+//   node test/e2e/scenarios/page-agent.mjs
+
+import * as h from '../lib/index.mjs';
+
+const PROJECT = 'blog';
+
+await h.scenario('page-agent', async (t) => {
+  const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
+  const site = await h.startFixtureSite();
+  const { browser, ext } = await h.launchChrome();
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: ['.private', 'not a [selector'] });
+  const token = h.token('agt');
+  /** What is typed: never in what is recorded. */
+  const TYPED = `typed-${token}`;
+  const PASSWORD = `pw-${token}`;
+  const CARD = '4242 4242 4242 4242';
+  const ready = (p) => p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 15_000 });
+
+  // A page of another site, open before Start, then the page under test,
+  // opened last, whose site Start takes.
+  const other = await h.openPage(browser, site.url(`/agent?token=${token}-app`, 'app'));
+  await ready(other);
+  const agentUrl = site.url(`/agent?token=${token}`);
+  const page = await h.openPage(browser, agentUrl);
+  await ready(page);
+  const tabId = await ext.tabIdOf(page);
+  const otherTab = await ext.tabIdOf(other);
+
+  await ext.chooseRecording({ actions: true });
+  const started = await ext.startCapture({ label: 'page agent', project: PROJECT });
+  const { captureId } = started.state;
+  await ext.waitForAttached([tabId, otherTab]);
+  t.check('the capture records page activity on the blog only', h.canonical(started.state.policy?.pages) === h.canonical(['blog.example.test']), JSON.stringify(started.state.policy?.pages));
+
+  /** Every frame of a tab, with its agent's state, as the agent's own world sees it. */
+  const agents = (tab) =>
+    ext.evaluate(async (id) => {
+      const results = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, func: () => ({ url: location.href, agent: globalThis.__netcapture?.state?.() ?? null }) });
+      return results.map((r) => r.result);
+    }, tab);
+  const armedTop = await h.waitFor(async () => (await agents(tabId)).find((f) => f.url === agentUrl && f.agent?.state === 'armed' && f.agent.ready), { what: 'the agent armed in the page open before Start' });
+  t.check('the agent is injected into a tab open before Start, and arms there', Boolean(armedTop), JSON.stringify(armedTop));
+  const registered = await ext.evaluate(() => chrome.scripting.getRegisteredContentScripts());
+  t.check(
+    'it is registered for every frame of every page, the server excepted, in an isolated world',
+    registered.length === 1 &&
+      registered[0].id === 'netcapture-page' &&
+      h.canonical(registered[0].js) === h.canonical(['mask.js', 'page/describe.js', 'page/agent.js']) &&
+      h.canonical(registered[0].excludeMatches) === h.canonical([`${ref.url}/*`]) &&
+      registered[0].allFrames === true &&
+      registered[0].world === 'ISOLATED',
+    JSON.stringify(registered),
+  );
+
+  // --- descriptors, element by element ---------------------------------------------
+  // Each is found from the document by selectors, going into a shadow root
+  // between them, and described as the agent would describe it.
+  const describeIn = (tab, paths) =>
+    ext.evaluate(
+      async (id, list) => {
+        const [result] = await chrome.scripting.executeScript({
+          target: { tabId: id },
+          args: [list],
+          func: (wanted) => {
+            const D = globalThis.netcaptureDescribe;
+            const ignore = D.ignoreSelector(['.private']);
+            return wanted.map((path) => {
+              let el = document.querySelector(path[0]);
+              for (const sel of path.slice(1)) {
+                const root = el?.shadowRoot ?? chrome.dom.openOrClosedShadowRoot(el);
+                el = root?.querySelector(sel) ?? null;
+              }
+              return el ? D.describe(el, { ignore, maskUrl: globalThis.netcaptureMask.maskUrl }) : null;
+            });
+          },
+        });
+        return result.result;
+      },
+      tab,
+      paths,
+    );
+  const CASES = {
+    save: ['#save'],
+    close: ['#close'],
+    publish: ['#publish'],
+    plain: ['#plain'],
+    title: ['#title'],
+    secret: ['#secret'],
+    rowEdit: ['#row-edit'],
+    home: ['#home'],
+    open: ['#open', 'button'],
+    closed: ['#closed', 'button'],
+    slotted: ['#slotted', 'button'],
+    slottedText: ['#slotted span'],
+    privateButton: ['#private'],
+    editor: ['#editor'],
+    scroller: ['#scroller'],
+    update: ['#update'],
+  };
+  const results = await describeIn(tabId, Object.values(CASES));
+  const d = Object.fromEntries(Object.keys(CASES).map((name, i) => [name, results[i]]));
+  const pick = (desc, keys) => Object.fromEntries(keys.filter((k) => desc && k in desc).map((k) => [k, desc[k]]));
+  t.check(
+    "a button is named by its content, or its aria-label, an input button by its value, with its test id",
+    h.canonical(pick(d.save, ['role', 'name', 'nameFrom', 'tag', 'testId', 'context'])) ===
+      h.canonical({ role: 'button', name: 'Save', nameFrom: 'contents', tag: 'button', testId: 'save-post', context: ['main'] }) &&
+      h.canonical(pick(d.close, ['name', 'nameFrom'])) === h.canonical({ name: 'Close dialog', nameFrom: 'aria-label' }) &&
+      h.canonical(pick(d.publish, ['role', 'name', 'nameFrom', 'type'])) === h.canonical({ role: 'button', name: 'Publish', nameFrom: 'value', type: 'button' }),
+    JSON.stringify({ save: d.save, close: d.close, publish: d.publish }),
+  );
+  t.check('plain text with no control around it is described by its words', d.plain?.name === `Plain words ${token}` && d.plain.tag === 'span' && !d.plain.role, JSON.stringify(d.plain));
+  t.check(
+    'a field is named by its label, never its value, with its name, placeholder, form (action masked) and context',
+    h.canonical(pick(d.title, ['role', 'name', 'nameFrom', 'field', 'placeholder', 'context'])) ===
+      h.canonical({ role: 'textbox', name: 'Title', nameFrom: 'label', field: 'post[title]', placeholder: 'Post title', context: ['main', 'form "Edit post"'] }) &&
+      d.title.form?.name === 'Edit post' &&
+      d.title.form.method === 'POST' &&
+      d.title.form.action === site.url(`/agent-post?token=${token}&password=%5Bmasked%3Apassword%5D`),
+    JSON.stringify(d.title),
+  );
+  t.check('a password field says what it is, by its label and autocomplete', d.secret?.name === 'Password' && d.secret.autocomplete === 'current-password', JSON.stringify(d.secret));
+  t.check(
+    'a button in a table row has the row, and the table, as its context; a link in a nav its landmarks',
+    h.canonical(d.rowEdit?.context) === h.canonical(['main', 'table "Posts"', 'row "Spring update Edit"']) && h.canonical(d.home?.context) === h.canonical(['banner', 'navigation "Primary"']),
+    JSON.stringify({ row: d.rowEdit, home: d.home }),
+  );
+  t.check(
+    'shadow DOM is read as rendered: open and closed roots, and a slot by what is assigned to it',
+    d.open?.name === 'Open inner' &&
+      d.open.shadow === 'open' &&
+      d.closed?.name === 'Closed inner' &&
+      d.closed.shadow === 'closed' &&
+      d.slotted?.name === 'Slotted label' &&
+      d.slottedText?.name === 'Slotted label' &&
+      d.slottedText.role === 'button',
+    JSON.stringify({ open: d.open, closed: d.closed, slotted: d.slotted, slottedText: d.slottedText }),
+  );
+  t.check('an element Settings say never to describe is only {ignored: true}', h.canonical(d.privateButton) === h.canonical({ ignored: true }), JSON.stringify(d.privateButton));
+  t.check(
+    "an editable region's text is never its name",
+    d.editor?.role === 'textbox' && !JSON.stringify(d.editor).includes('draft written'),
+    JSON.stringify(d.editor),
+  );
+  t.check(
+    'every descriptor has a rect in the frame and is at most 1.5 KB',
+    Object.values(d).every((x) => x && (x.ignored || (Array.isArray(x.rect) && x.rect.length === 4)) && Buffer.byteLength(JSON.stringify(x)) <= 1536),
+    Object.entries(d).map(([k, v]) => `${k} ${Buffer.byteLength(JSON.stringify(v))}`).join(', '),
+  );
+
+  // --- what a person does ---------------------------------------------------------------
+  // On the page loaded again, so that its document and frames are recorded
+  // too, and its agents come from the registered script, at document_start.
+  await page.reload();
+  await ready(page);
+  const rearmed = await h.waitFor(
+    async () => {
+      const frames = await agents(tabId);
+      return frames.filter((f) => f.agent?.ready).length >= 1 ? frames : null;
+    },
+    { what: 'the agent armed in the page loaded again' },
+  );
+  t.check(
+    'a document loaded while recording gets the registered agent, which arms in the top frame; its subframes stay dormant until used',
+    rearmed.find((f) => f.url === agentUrl)?.agent?.state === 'armed' && rearmed.filter((f) => f.url !== agentUrl).every((f) => f.agent?.state === 'dormant'),
+    JSON.stringify(rearmed),
+  );
+  const wait = (match, what) => ext.waitForEvent(match, { server: ref, project: PROJECT, what });
+  const before = Date.now();
+  await page.click('#save');
+  const save = await wait((e) => e.kind === 'click' && e.name === 'Save', 'the click on Save');
+  await page.click('#close', { button: 'right' });
+  const right = await wait((e) => e.kind === 'click' && e.name === 'Close dialog', 'the right click');
+  await page.click('#publish', { count: 2 });
+  const doubles = await h.waitFor(async () => {
+    const clicks = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'click' && e.name === 'Publish');
+    return clicks.length >= 2 ? clicks : null;
+  }, { what: 'the double click' });
+  // A page's own click on Save, which is not one a person made.
+  await page.evaluate(() => window.fakeClick());
+  // Enter on a focused button: the key, and the click it makes.
+  await page.focus('#save');
+  await page.keyboard.press('Enter');
+  const enterClick = await wait((e) => e.kind === 'click' && e.name === 'Save' && e.count === 0, 'the click Enter made');
+  // Typing in a field, then Enter, which submits its form.
+  await page.click('#title');
+  await page.keyboard.type(TYPED);
+  await page.keyboard.press('Escape');
+  await page.keyboard.down('Control');
+  await page.keyboard.press('KeyK');
+  await page.keyboard.up('Control');
+  await page.keyboard.press('Enter');
+  const implicit = await wait((e) => e.kind === 'submit', 'the submit Enter made');
+  // A password, with an arrow and a Tab in it.
+  await page.click('#secret');
+  await page.keyboard.type(PASSWORD);
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Tab');
+  await wait((e) => e.kind === 'key' && e.key === 'Tab' && e.name === 'Password', 'the Tab in the password');
+  await page.click('#update');
+  const submits = await h.waitFor(async () => {
+    const all = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'submit');
+    return all.length >= 2 ? all : null;
+  }, { what: 'the submit by the button' });
+  await page.click('#row-edit');
+  await page.click('#open');
+  await page.click('#closed');
+  await page.click('#slotted');
+  await page.click('#private');
+  await page.click('#editor');
+  await page.keyboard.type(` more ${TYPED}`);
+  // A scroller, then the page.
+  await page.hover('#scroller');
+  await page.mouse.wheel({ deltaY: 400 });
+  const inner = await wait((e) => e.kind === 'scroll' && e.name === 'Log', 'the scroll in the log');
+  await page.mouse.move(640, 700);
+  await page.mouse.wheel({ deltaY: 900 });
+  const outer = await wait((e) => e.kind === 'scroll' && e.role === 'document', 'the scroll of the page');
+  await page.evaluate(() => window.scrollTo(0, 0));
+
+  // --- frames -----------------------------------------------------------------------------
+  const payFrame = page.frames().find((f) => f.url().startsWith(site.url('/agent-frame', 'pay')));
+  const otherFrame = page.frames().find((f) => f.url().includes('127.0.0.1') && f.url().includes('/agent-frame'));
+  // The debugger's frame ids, as puppeteer holds them.
+  const [topFrameId, payFrameId, oopFrameId] = [page.mainFrame(), payFrame, otherFrame].map((f) => f?._id);
+  await payFrame.click('#pay-button');
+  const pay = await wait((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.includes('pay.example.test'), 'the click in the pay frame');
+  await payFrame.click('#card');
+  await page.keyboard.type(CARD);
+  await otherFrame.click('#pay-button');
+  const oop = await wait((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.includes('127.0.0.1'), 'the click in the out-of-process frame');
+
+  // --- another site ----------------------------------------------------------------------
+  await other.bringToFront();
+  await other.click('#save');
+  await other.click('#title');
+  await other.keyboard.press('Enter');
+  // A click on another site has no event to wait for: the window gives one
+  // time to arrive, as the clicks above did within it.
+  await h.observationWindow(1500);
+  await page.bringToFront();
+  const otherAgents = await agents(otherTab);
+
+  t.check(
+    'a click is an event at its pointerdown, with the button, the count, the position and the target',
+    save.top === true &&
+      save.tab === tabId &&
+      save.url === agentUrl &&
+      save.button === 0 &&
+      save.count === 1 &&
+      Number.isInteger(save.x) &&
+      Number.isInteger(save.y) &&
+      save.role === 'button' &&
+      save.t >= before - 100 &&
+      save.t <= Date.now(),
+    JSON.stringify(save),
+  );
+  t.check('a right click is button 2; a double click two clicks, the second count 2', right.button === 2 && h.canonical(doubles.map((c) => c.count)) === h.canonical([1, 2]), JSON.stringify({ right, doubles }));
+  t.check('a click Enter makes on a button is count 0, with no position', enterClick.x === undefined && enterClick.y === undefined, JSON.stringify(enterClick));
+
+  const events = await ext.capturedEvents({ server: ref, project: PROJECT });
+  const keys = events.filter((e) => e.kind === 'key');
+  t.check(
+    'keys are the named ones and chords, never a typed character, and in a password only Enter and Tab',
+    h.canonical(keys.map((k) => [k.key, k.mods ?? [], k.name])) ===
+      h.canonical([
+        ['Enter', [], 'Save'],
+        ['Escape', [], 'Title'],
+        ['k', ['ctrl'], 'Title'],
+        ['Enter', [], 'Title'],
+        ['Tab', [], 'Password'],
+      ]),
+    JSON.stringify(keys.map((k) => [k.key, k.mods, k.name])),
+  );
+  const [first, second] = submits;
+  t.check(
+    "a submit names its form, method, action (masked) and the _method it asks for, with its submitter, by Enter or by the button",
+    implicit.id === first.id &&
+      [first, second].every(
+        (s) => s.name === 'Edit post' && s.method === 'POST' && s.action === `/agent-post?token=${token}&password=%5Bmasked%3Apassword%5D` && s.override === 'PATCH',
+      ),
+    JSON.stringify(submits),
+  );
+  const shadowClicks = events.filter((e) => e.kind === 'click' && ['Open inner', 'Closed inner', 'Slotted label'].includes(e.name)).map((e) => e.name);
+  t.check('clicks in open, closed and slotted shadow DOM name the element inside', h.canonical(shadowClicks) === h.canonical(['Open inner', 'Closed inner', 'Slotted label']), JSON.stringify(shadowClicks));
+  const ignored = events.filter((e) => e.kind === 'click' && !e.role && !e.name && e.x !== undefined);
+  t.check('a click on an element never described is recorded without what it says', ignored.length === 1, JSON.stringify(ignored));
+  t.check(
+    'a scroll gives where the scroller came to rest and how far it goes: an element, and the page',
+    inner.y > 0 && inner.maxY === 2000 - 80 && outer.y > 0 && outer.maxY > outer.y,
+    JSON.stringify({ inner, outer }),
+  );
+  t.check(
+    'nothing of a tab of another site is recorded, and no agent arms there',
+    !events.some((e) => e.tab === otherTab) && otherAgents.every((f) => f.agent === null || f.agent.state !== 'armed'),
+    JSON.stringify({ events: events.filter((e) => e.tab === otherTab), agents: otherAgents }),
+  );
+  const clicksOnSave = events.filter((e) => e.kind === 'click' && e.name === 'Save');
+  t.check("a click the page's script made is not recorded", clicksOnSave.length === 2, JSON.stringify(clicksOnSave.map((e) => [e.count, e.t])));
+
+  // --- the netcapture server ------------------------------------------------------------
+  await page.goto(site.url(`/server-frame?port=${new URL(ref.url).port}`));
+  await h.pageDone(page);
+  const serverFrame = page.frames().find((f) => f.url().startsWith(ref.url));
+  await serverFrame.click('body');
+  const serverAgents = await agents(tabId);
+  await h.observationWindow(1000);
+  const afterServer = await ext.capturedEvents({ server: ref, project: PROJECT });
+  t.check(
+    "no agent runs in the netcapture server's frame, and nothing of it is recorded",
+    serverAgents.filter((f) => f.url.startsWith(ref.url)).every((f) => f.agent === null) && !afterServer.some((e) => e.url?.startsWith(ref.url)),
+    JSON.stringify({ agents: serverAgents, events: afterServer.filter((e) => e.url?.startsWith(ref.url)) }),
+  );
+
+  // --- a worker restart and an extension reload --------------------------------------------
+  await page.goto(agentUrl);
+  await ready(page);
+  await h.waitFor(async () => (await agents(tabId)).find((f) => f.url === agentUrl && f.agent?.ready), { what: 'the agent armed again' });
+  await ext.closePopup();
+  await ext.waitForPersisted();
+  await ext.restartWorker();
+  const resumed = await wait((e) => e.kind === 'session' && e.resumed === true, 'the resumed session');
+  await page.click('#publish');
+  const afterRestart = await wait((e) => e.kind === 'click' && e.name === 'Publish' && e.id.startsWith(`${resumed.boot}.`), 'a click after the restart');
+  t.check('after a worker restart the agent reconnects, and its clicks are recorded by the new worker', Boolean(afterRestart), JSON.stringify(afterRestart));
+
+  await ext.waitForPersisted();
+  await ext.reloadExtension();
+  const reloaded = await wait((e) => e.kind === 'session' && e.resumed === true && e.boot !== resumed.boot, 'the session after the reload');
+  await ext.waitForAttached([tabId]);
+  const afterReloadAgents = await h.waitFor(
+    async () => {
+      const frames = await agents(tabId);
+      return frames.find((f) => f.url === agentUrl && f.agent?.ready) ? frames : null;
+    },
+    { what: 'an agent armed after the reload' },
+  );
+  await page.click('#close');
+  const afterReload = await wait((e) => e.kind === 'click' && e.name === 'Close dialog' && e.id.startsWith(`${reloaded.boot}.`), 'a click after the reload');
+  const reloadClicks = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'click' && e.name === 'Close dialog' && e.t >= afterReload.t - 1);
+  t.check(
+    'after an extension reload a new agent replaces the orphaned one, and each click is recorded once',
+    Boolean(afterReload) && reloadClicks.length === 1,
+    JSON.stringify({ afterReload, reloadClicks, frames: afterReloadAgents }),
+  );
+
+  // --- Stop ---------------------------------------------------------------------------------
+  const stopped = await ext.stopCapture();
+  const atStop = await agents(tabId);
+  const scriptsAfter = await ext.evaluate(() => chrome.scripting.getRegisteredContentScripts());
+  await page.click('#save');
+  await h.observationWindow(1000);
+  const json = JSON.parse(await h.cli(['events', captureId, '--project', PROJECT, '--format', 'json'], { url: ref.url }));
+  const lines = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'click,submit,key,scroll'], { url: ref.url });
+  const har = await h.cliGetHar(captureId, { url: ref.url, project: PROJECT });
+  const stored = await ext.storedText();
+  const all = json.events;
+  t.check(
+    'Stop disarms every agent and unregisters the script; a click after it is not recorded',
+    atStop.every((f) => f.agent === null || f.agent.state !== 'armed') && scriptsAfter.length === 0 && !all.some((e) => e.t > Date.parse(stopped.state.endedAt ?? 0) && e.kind === 'click'),
+    JSON.stringify({ atStop, scriptsAfter }),
+  );
+  // The index once everything is uploaded.
+  const index = await h.serverIndex({ url: ref.url, captureId, project: PROJECT });
+  const docRow = (match) => index.find((r) => r.url && match(r.url) && r.type === 'Document');
+
+  const agentDoc = docRow((u) => u === agentUrl);
+  t.check(
+    "it is joined to the page's document by its frame and page",
+    save.frame && save.frame === agentDoc?.frame && save.page === agentDoc?.page,
+    JSON.stringify({ frame: save.frame, page: save.page, agentDoc, documents: index.filter((r) => r.type === 'Document').map((r) => [r.url, r.frame, r.page]) }),
+  );
+  // The out-of-process frame's document request went with the worker restart
+  // (docs/extension.md, Limitations): its frame is the one Chrome gave
+  // puppeteer, which has the debugger's ids.
+  const payDoc = docRow((u) => u.startsWith(site.url('/agent-frame', 'pay')));
+  t.check(
+    "a click in a frame is the frame's, joined to its document by frame id, the same site and an out-of-process frame of another",
+    !pay.top && pay.frame && pay.frame === payDoc?.frame && pay.frame === payFrameId && !oop.top && oop.frame && oop.frame === oopFrameId && save.frame === topFrameId,
+    JSON.stringify({ pay: [pay.frame, pay.url], payDoc: payDoc?.frame, payFrameId, oop: [oop.frame, oop.url], oopFrameId, top: [save.frame, topFrameId] }),
+  );
+  const bytes = (e) => Buffer.byteLength(JSON.stringify(e));
+  t.check('every row is within 2,048 bytes, and every event, with its target, within 16 KB', all.every((e) => bytes(e) <= 2048), String(Math.max(...all.map(bytes))));
+  const whole = har.log._events ?? [];
+  t.check('the HAR download carries the targets', whole.some((e) => e.kind === 'click' && e.detail?.target?.testId === 'save-post') && whole.every((e) => bytes(e) <= 16_384), String(whole.length));
+  // Typed: nowhere at all. The page's own text, its form's unmasked action
+  // and its editor's draft, is in the HTML the network recorded, and in no event.
+  const places = [JSON.stringify(har), stored, lines].map((text) => [TYPED, PASSWORD, CARD, '4242424242424242'].filter((secret) => text.includes(secret)));
+  const inEvents = [`fixture-${token}`, 'draft written'].filter((text) => JSON.stringify(whole).includes(text));
+  t.check(
+    'nothing typed, no password and no card number is anywhere in the extension or on the server, and no event has the unmasked action or the editor\'s text',
+    places.every((found) => found.length === 0) && inEvents.length === 0,
+    JSON.stringify({ places, inEvents }),
+  );
+  t.check(
+    'events prints each action on one line, with its target',
+    lines.includes('click     button "Save"') && lines.includes('submit    form "Edit post"') && lines.includes('key       Enter') && lines.includes('scroll'),
+    lines.split('\n').slice(0, 12).join(' | '),
+  );
+  t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
+});

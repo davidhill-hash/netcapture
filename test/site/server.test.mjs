@@ -312,6 +312,18 @@ try {
     assert.deepEqual(rules, { prerender: [{ source: 'list', urls: ['/activity-next?token=ac&ahead=1'] }] });
   });
 
+  await check("/agent has a control for each part of a descriptor, and frames of pay.example.test and of the site's address", async () => {
+    const page = await (await fetch(local('/agent?token=ag'))).text();
+    assert.ok(page.includes('<title>Agent ag</title>'), page);
+    for (const part of ['id="save" data-testid="save-post"', 'aria-label="Close dialog"', 'value="Publish"', 'name="_method" value="patch"', 'type="password"', 'contenteditable="true"', 'class="private"', "attachShadow({ mode })", 'aria-label="Posts"', 'id="scroller"']) {
+      assert.ok(page.includes(part), part);
+    }
+    assert.ok(page.includes(`src="http://pay.example.test:${site.hosts.pay.port}/agent-frame?token=ag"`), page);
+    assert.ok(page.includes(`src="http://127.0.0.1:${site.hosts.blog.port}/agent-frame?token=ag-other"`), page);
+    const frame = await (await fetch(local('/agent-frame?token=ag', 'pay'))).text();
+    assert.ok(frame.includes('<title>Pay ag</title>') && frame.includes('id="pay-button"') && frame.includes('autocomplete="cc-number"'), frame);
+  });
+
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
     const page = await (await fetch(local('/activity-leave?token=ac'))).text();
     assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);
