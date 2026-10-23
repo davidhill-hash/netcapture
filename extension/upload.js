@@ -160,7 +160,15 @@ export class Uploader {
     return `${this.base}/api/ingest`;
   }
 
-  async post(payload) {
+  /**
+   * POST `payload` and resolve to the server's reply. A reply that cannot be
+   * read, or is not JSON, reads as {}: a server of 1.0 says nothing in it
+   * that a client needs. With `replyNeeded`, as for a chunk that carries
+   * events, whose reply counts them, it fails instead, as a request without
+   * an answer does: an unread reply says nothing of whether the server kept
+   * them, and the chunk is sent again.
+   */
+  async post(payload, { replyNeeded = false } = {}) {
     if (!this.enabled) throw new Error('uploads are off');
     const body = await gzip(JSON.stringify(payload));
     // A chunk can be megabytes even compressed, so its time grows with its
@@ -221,7 +229,12 @@ export class Uploader {
       }
       throw new Error(`ingest ${res.status}: ${detail.slice(0, 200)}`);
     }
-    return res.json().catch(() => ({}));
+    if (!replyNeeded) return res.json().catch(() => ({}));
+    try {
+      return await res.json();
+    } catch (err) {
+      throw new Error(`the server's reply could not be read (${String(err?.message || err)}); the chunk is sent again`);
+    }
   }
 
   /**
@@ -238,10 +251,11 @@ export class Uploader {
   /**
    * Send a chunk. `events`, when given, goes in its `events` field: the
    * caller gives them only to a server that lists the events feature, and
-   * reads the reply's count of them (see uploadQueued() in background.js).
+   * reads the reply's count of them (see uploadQueued() in background.js),
+   * so a reply that cannot be read fails the chunk (see post()).
    */
   chunk(captureId, seq, entries, pages, events = undefined) {
-    return this.post(this.chunkPayload(captureId, seq, entries, pages, events));
+    return this.post(this.chunkPayload(captureId, seq, entries, pages, events), { replyNeeded: events !== undefined });
   }
 
   chunkPayload(captureId, seq, entries, pages, events = undefined) {

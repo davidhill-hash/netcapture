@@ -292,6 +292,8 @@ the server, which `netcapture get` downloads. Should a server that offers
 the feature take a chunk without counting its events, as one rolled back to
 an earlier version does, the extension keeps those events, records a gap,
 sends that server no more events for the capture, and says so in the popup.
+A reply that cannot be read, as when the connection drops while it arrives,
+says neither: the chunk is sent again, as one with no answer is.
 
 ## Credential masking
 

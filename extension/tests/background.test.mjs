@@ -217,6 +217,12 @@ const server = {
    * without it, whose handshake the client has already read.
    */
   countEvents: true,
+  /**
+   * A test of a request's body, for one the server stores and answers 200,
+   * and whose reply is then cut off as it is read, as when the connection
+   * drops.
+   */
+  breakReply: null,
 };
 /**
  * Hold a request until answer(), or `ms` have passed. One its client gives up
@@ -272,6 +278,17 @@ globalThis.fetch = async (_url, init = {}) => {
   if (server.loseAnswer?.(body)) {
     await stall(init);
     throw new Error('the answer was lost');
+  }
+  if (server.breakReply?.(body)) {
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"ok":true,"se'));
+          controller.error(new Error('connection reset'));
+        },
+      }),
+      { status: 200 },
+    );
   }
   const counted = body.op === 'chunk' && server.features?.includes('events') && server.countEvents;
   return Response.json({ ok: true, ...(counted ? { events: Array.isArray(body.events) ? body.events.length : 0 } : {}) });
@@ -3068,6 +3085,44 @@ const eventSeen = async (captureId, match, what) => {
     assert.equal(finishOf(captureId)?.events, kept.length));
   await send({ type: 'discard', captureId });
   server.countEvents = true;
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // The server stores a chunk with events and answers 200, and the
+  // connection drops while its reply is read: nothing says whether it kept
+  // the events, so the chunk is sent again, and no gap is recorded.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'reply-cut-off', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await send({ type: 'mark', text: 'before the drop', windowId: 1 });
+  await record(entry('reply-cut-off'));
+  server.breakReply = (body) => body.op === 'chunk' && body.captureId === captureId;
+  const dropped = await send({ type: 'flush' });
+  server.breakReply = null;
+  const afterDrop = await store.getCapture(captureId);
+  const sentTwice = chunks(captureId).at(-1);
+  const pushed = await send({ type: 'flush' });
+  const again = chunks(captureId).at(-1);
+  const left = await queuedEvents(captureId);
+  await stopAndDrain();
+
+  check('a chunk with events whose reply cannot be read is an upload that failed, and the server keeps events still', () => {
+    assert.match(dropped.lastError ?? '', /reply could not be read/);
+    assert.equal(afterDrop.eventsRefused, false);
+    assert.equal(dropped.eventsHeld, null);
+  });
+  check('it is sent again as it was, under the same seq, and its events are not kept here', () => {
+    assert.equal(again.seq, sentTwice.seq);
+    assert.deepEqual(again.events.map((e) => e.id), sentTwice.events.map((e) => e.id));
+    assert.ok(again.events.some((e) => e.kind === 'mark' && e.text === 'before the drop'));
+    assert.equal(pushed.lastError, null);
+    assert.deepEqual(left, []);
+    assert.ok(!sentEvents(captureId).some((e) => e.kind === 'gap'), JSON.stringify(sentEvents(captureId).map((e) => e.kind)));
+  });
   storage.record = null;
   server.features = null;
 }

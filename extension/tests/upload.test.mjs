@@ -24,7 +24,9 @@ globalThis.fetch = async (_url, init = {}) => {
     if (!server.caps) throw new TypeError('fetch failed');
     return server.caps instanceof Response ? server.caps : Response.json(server.caps);
   }
-  server.posts.push(JSON.parse(gunzipSync(Buffer.from(init.body)).toString()));
+  const body = JSON.parse(gunzipSync(Buffer.from(init.body)).toString());
+  server.posts.push(body);
+  if (server.reply) return server.reply(body);
   return Response.json({ ok: true });
 };
 
@@ -145,6 +147,46 @@ for (const [label, answer, expected] of [
     const full = uploader.chunkOverhead(capture.captureId, 3, [], events);
     assert.equal(full, Buffer.byteLength(JSON.stringify(uploader.chunkPayload(capture.captureId, 3, [], [], events))));
   });
+}
+
+{
+  // A server that stores a chunk and answers 200, whose reply is then cut
+  // off as it is read, or is not JSON.
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, maxChunkBytes: 20_000_000, features: ['events'] };
+  await uploader.handshake();
+  const events = [{ id: 'k3f9qa.1', kind: 'mark', t: 1_789_208_121_004.3, tab: 3 }];
+  const cutOff = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"ok":true,"seq":1,"entr'));
+          controller.error(new Error('connection reset'));
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  const outcome = async (promise) => promise.then((reply) => ({ reply }), (err) => ({ err }));
+  const results_ = {};
+  for (const [label, answer] of [['cut off', cutOff], ['not JSON', () => new Response('<p>ok</p>', { status: 200 })]]) {
+    server.reply = answer;
+    results_[label] = {
+      withEvents: await outcome(uploader.chunk(capture.captureId, 1, [], [], events)),
+      without: await outcome(uploader.chunk(capture.captureId, 1, [], [])),
+      start: await outcome(uploader.start(capture)),
+    };
+  }
+  server.reply = null;
+  for (const [label, got] of Object.entries(results_)) {
+    check(`a chunk with events whose reply is ${label} fails, to be sent again`, () => {
+      assert.ok(got.withEvents.err, JSON.stringify(got.withEvents.reply));
+      assert.match(got.withEvents.err.message, /reply could not be read/);
+    });
+    check(`a chunk without events, and a start, whose reply is ${label} succeed, as with a server of 1.0`, () => {
+      assert.deepEqual(got.without.reply, {});
+      assert.deepEqual(got.start.reply, {});
+    });
+  }
 }
 
 console.log('upload');
