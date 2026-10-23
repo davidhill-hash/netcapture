@@ -305,6 +305,13 @@ await h.scenario('page-events', async (t) => {
     JSON.stringify({ resumed, gap }),
   );
 
+  const existingByTab = {};
+  for (const e of events) if (e.kind === 'navigate' && e.how === 'existing') existingByTab[e.tab] = (existingByTab[e.tab] ?? 0) + 1;
+  t.check(
+    'each tab open at Start is navigate how existing once, not again after the worker restart or the reload',
+    existingByTab[tabId] === 1 && Object.values(existingByTab).every((n) => n === 1),
+    JSON.stringify(existingByTab),
+  );
   t.check(
     'an extension reload records a resumed session of its own and an extension-reloaded gap, and recording goes on',
     reloadedSession.boot !== session.boot &&

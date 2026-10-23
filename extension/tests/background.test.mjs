@@ -3566,7 +3566,9 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   await import('../background.js?events-reloaded');
   await until(() => server.handshakes > handshakes, 'the reloaded worker\'s resume');
   const reloadGap = await eventSeen(captureId, (e) => e.kind === 'gap' && e.reason === 'extension-reloaded', 'the gap of the reload');
+  // Stop waits for each resume, which attaches the tabs again, to be done.
   await stopAndDrain();
+  const existing = sentEvents(captureId).filter((e) => e.kind === 'navigate' && e.how === 'existing');
 
   check('a resumed capture records a session, resumed, with the policy it pinned', () => {
     assert.deepEqual(resumed.detail, { policy: capture.policy });
@@ -3579,6 +3581,8 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     assert.ok(aliveAt >= capture.startedAt, `${aliveAt} >= ${capture.startedAt}`);
   });
   check('a reloaded extension, whose session storage Chrome cleared, says so', () => assert.equal(reloadGap.since !== undefined, true));
+  check('the tabs open at Start are navigate how existing once, not again at each resume', () =>
+    assert.deepEqual(existing.map((e) => e.tab).sort(), [7, 9], JSON.stringify(existing)));
   storage.record = null;
   server.features = null;
 }
