@@ -380,6 +380,30 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   check('nothing is recorded after Stop', () => assert.equal(events.length, atStop));
 }
 
+{
+  // A dialog of the netcapture server's own pages, or of a document the
+  // exclude filter leaves out (the stand-in excludes /analytics/), is not
+  // recorded, open or closed; one of a recorded page, in the same tab, is.
+  const { recorder, events } = makeRecorder();
+  const dialog = async (url, message) => {
+    await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url, message, type: 'prompt', defaultPrompt: '' });
+    await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true, userInput: `${message} answer` });
+  };
+  await dialog(`${SERVER}/captures?token=x`, 'Delete this capture?');
+  await dialog('https://blog.example.com/analytics/report?user=jane', 'Your account number');
+  await dialog('https://blog.example.com/admin/posts', 'New title');
+  // Open at Stop, on the server and on an excluded page.
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url: `${SERVER}/captures`, message: 'Leave the server?', type: 'confirm' });
+  await recorder.handleEvent({ tabId: 8 }, 'Page.javascriptDialogOpening', { url: 'https://blog.example.com/analytics/', message: 'Still there?', type: 'alert' });
+  await recorder.drain();
+  check('a dialog on the netcapture server or an excluded page is not recorded, closed or open at Stop', () => {
+    assert.deepEqual(events.map((e) => [e.kind, e.message, e.value]), [['dialog', 'New title', 'New title answer']]);
+    for (const hidden of ['captures', 'analytics', 'Delete this capture', 'account number', 'Leave the server', 'Still there']) {
+      assert.ok(!JSON.stringify(events).includes(hidden), hidden);
+    }
+  });
+}
+
 // --- tabs -----------------------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();
