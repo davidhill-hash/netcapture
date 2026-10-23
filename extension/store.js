@@ -162,9 +162,11 @@ function wrap(request) {
  * For page activity: `uploadedEvents` counts the events the server
  * acknowledged; `eventsRefused` is set once a server took a chunk without
  * counting its events, after which none is sent to it (see commitBatch());
- * and `finished` once the server acknowledged `finish` while events it does
- * not keep are still queued here. Such a capture has nothing left to upload,
- * and its record stays, with those events, for Save .har.
+ * `serverEvents` says whether the server keeps events, as the last
+ * handshake its uploads went by said, and is null until one has; and
+ * `finished` is set once the server acknowledged `finish` while events it
+ * does not keep are still queued here. Such a capture has nothing left to
+ * upload, and its record stays, with those events, for Save .har.
  */
 export function newCapture({ captureId, project, label = '', startedAt = null, settings, uploadEnabled, unsentStart = null }) {
   return {
@@ -182,6 +184,7 @@ export function newCapture({ captureId, project, label = '', startedAt = null, s
     uploaded: 0,
     uploadedEvents: 0,
     eventsRefused: false,
+    serverEvents: null,
     finished: false,
     pin: null,
     failures: 0,
@@ -395,6 +398,12 @@ async function readUntil(db, name, captureId, enough) {
     };
   });
   return rows;
+}
+
+/** A capture's oldest queued events, at most `limit` of them. */
+export async function oldestEvents(captureId, limit) {
+  const db = await openDb();
+  return (await readUntil(db, 'events', captureId, (taken) => taken >= limit)).map((row) => row.value);
 }
 
 /**

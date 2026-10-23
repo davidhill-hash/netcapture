@@ -1044,15 +1044,55 @@ function uploadable(record) {
  * list the events feature), 'refused' when it took a chunk without counting
  * its events (see uploadQueued()), or null. Only for a capture that records
  * page activity, and uploads.
+ *
+ * Whether the server keeps events is what uploads go by: what its handshake
+ * says now, in this worker, else what the last one an upload went by said,
+ * which the capture's record keeps once its context is gone, as after its
+ * finish or a worker restart (see noteServerEvents()), else what the server
+ * offered when the capture started. Not known, as when no handshake has
+ * answered yet, it is not said to be held: nothing is sent meanwhile.
  */
 function eventsHeld(record) {
   if (record?.policy?.actions !== true || !record.uploadEnabled) return null;
   if (record.eventsRefused) return 'refused';
-  const offered = record.policy.server;
-  if (offered && typeof offered === 'object') return offered.events ? null : 'server';
-  // Not known at Start: what a handshake since has said.
+  return serverKeepsEvents(record) === false ? 'server' : null;
+}
+
+/** Whether a capture's server keeps events, as eventsHeld() reads it: true, false, or null when not known. */
+function serverKeepsEvents(record) {
   const ctx = contexts.get(record.captureId);
-  return ctx?.handshaken && !ctx.uploader.features.includes('events') ? 'server' : null;
+  if (ctx?.handshaken) return ctx.uploader.features.includes('events');
+  if (typeof record.serverEvents === 'boolean') return record.serverEvents;
+  return offeredAtStart(record);
+}
+
+/** Whether a capture's server offered events when it started, as its policy pinned: null when it did not answer. */
+function offeredAtStart(record) {
+  const offered = record.policy?.server;
+  return offered && typeof offered === 'object' ? Boolean(offered.events) : null;
+}
+
+/**
+ * Keep on a capture's record whether its server keeps events, as the
+ * handshake its uploads go by says: what the popup shows once the capture's
+ * context is gone (see eventsHeld()). Only for a capture that records page
+ * activity. Resolves to the record.
+ *
+ * A server that kept the capture's events and no longer lists the feature,
+ * as one whose operator turned it off, is sent no more of them: they stay
+ * here, and a gap says so, as for a server that took a chunk without
+ * counting its events (see refusedEvents()).
+ */
+async function noteServerEvents(record, ctx) {
+  if (record.policy?.actions !== true) return record;
+  const keeps = ctx.uploader.features.includes('events');
+  if (record.serverEvents === keeps) return record;
+  const kept = typeof record.serverEvents === 'boolean' ? record.serverEvents : offeredAtStart(record);
+  const updated = (await store.updateCapture(record.captureId, { serverEvents: keeps })) ?? record;
+  if (kept === true && !keeps && !record.eventsRefused) {
+    await refusedEvents(record.captureId, await store.oldestEvents(record.captureId, MAX_BATCH_EVENTS));
+  }
+  return updated;
 }
 
 /** The events a batch carries, for its chunk's events field, or undefined when it carries none. */
@@ -1295,6 +1335,8 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
     await ctx.pinning;
     record = (await store.getCapture(captureId)) ?? record;
   }
+  // Whether the events go, as this handshake says, kept for the popup.
+  record = await noteServerEvents(record, ctx);
 
   let batch = null;
   let sent = null; // the seq the batch went out under
@@ -1334,7 +1376,9 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       ctx.pendingEvents = Math.max(0, ctx.pendingEvents - batch.events.length);
       // Discarded meanwhile.
       if (!record) return null;
-      if (refused) await refusedEvents(captureId, batch.events);
+      // A batch pinned with events goes with them to a server that withdrew
+      // the feature since, whose gap noteServerEvents() recorded already.
+      if (refused && record.serverEvents !== false) await refusedEvents(captureId, batch.events);
       await reflect(record, { lastError: null, retryAt: null });
       if (!final && batch.entries.length < ctx.config.flushEntries && batch.events.length < MAX_BATCH_EVENTS) return null;
       if (Date.now() > deadline) return null;
@@ -1438,10 +1482,11 @@ let serverGaps = 0;
  */
 async function refusedEvents(captureId, events) {
   const times = events.map((e) => e?.t).filter((t) => typeof t === 'number');
+  const kinds = [...new Set(events.map((e) => e?.kind).filter((kind) => typeof kind === 'string'))];
   const fields = {
     reason: 'server-unsupported',
-    since: times.length ? Math.min(...times) : null,
-    kinds: [...new Set(events.map((e) => e?.kind).filter((kind) => typeof kind === 'string'))],
+    ...(times.length ? { since: Math.min(...times) } : {}),
+    ...(kinds.length ? { kinds } : {}),
   };
   if (live?.captureId === captureId && live.page && !live.page.closed) return live.page.gap(fields);
   await store.appendEvent(captureId, { id: `${BOOT}.s${++serverGaps}`, kind: 'gap', t: Date.now(), ...fields });

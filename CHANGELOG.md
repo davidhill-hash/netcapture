@@ -105,7 +105,7 @@ project uses [Semantic Versioning](https://semver.org/).
   before Start too, and **Save .har** saves them as `log._events`, until the
   next capture starts or **Discard**. A reply that does not count the events
   it was sent keeps them in the browser, records a gap and sends that server
-  no more. The popup counts a capture's events. Actions alone is Custom: the
+  no more, and so does a server that stops listing the feature mid-capture. The popup counts a capture's events. Actions alone is Custom: the
   Light preset, which it makes, is offered with the timeline that reads it,
   in a later version. Page activity is recorded on every site for now
   (`pages: "all"` in the policy).

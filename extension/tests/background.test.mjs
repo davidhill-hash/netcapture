@@ -3090,6 +3090,122 @@ const eventSeen = async (captureId, match, what) => {
 }
 
 {
+  // A Start whose handshake does not answer pins the server's offer as
+  // unknown. The server then answers without the events feature, as a
+  // server of 1.0 that was slow does: the events stay here, and the popup
+  // says so also once the capture is finished, its upload context gone.
+  Object.assign(upload.TIMEOUTS, { get: 50 });
+  server.features = ['policy'];
+  storage.record = ACTIONS;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const starting = send({ type: 'start', label: 'unknown-then-none', project: 'blog' });
+  // within() holds a timer: the request's own time limit does not keep Node running.
+  await within(starting, 2_000);
+  const capture = await starting;
+  const { captureId } = capture;
+  server.stalls = false;
+  answer();
+  Object.assign(upload.TIMEOUTS, defaultTimeouts);
+  await send({ type: 'mark', text: 'after an unknown start', windowId: 1 });
+  await record(entry('unknown-then-none'));
+  const during = await send({ type: 'flush' });
+  const stopped = await stopAndDrain();
+  const kept = await store.getCapture(captureId);
+  const waiting = stopped.waiting.find((w) => w.captureId === captureId);
+
+  check('a server unknown at Start that answers without the feature holds the events, and the popup says so', () => {
+    assert.equal(capture.policy?.server, 'unknown');
+    assert.equal(during.eventsHeld, 'server');
+    for (const chunk of chunks(captureId)) assert.equal('events' in chunk, false);
+  });
+  check('also once the capture is finished, as the record says', () => {
+    assert.equal(kept?.finished, true);
+    assert.equal(kept.serverEvents, false);
+    assert.equal(stopped.eventsHeld, 'server');
+    assert.equal(waiting?.eventsHeld, 'server');
+  });
+  await send({ type: 'discard', captureId });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A capture whose server kept its events, and whose operator then turns
+  // the feature off: the worker restarts, and its handshake no longer lists
+  // it. What is recorded from then on stays here, a gap says so, and so does
+  // the popup, while recording and once the capture is finished.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'withdrawn', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await send({ type: 'mark', text: 'kept by the server', windowId: 1 });
+  await send({ type: 'flush' });
+  server.features = ['policy'];
+  const handshakes = server.handshakes;
+  await import('../background.js?withdrawn');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await send({ type: 'mark', text: 'after the feature went', windowId: 1 });
+  await record(entry('withdrawn-1'));
+  const during = await send({ type: 'flush' });
+  const stopped = await stopAndDrain();
+  const kept = await queuedEvents(captureId);
+  const sent = sentEvents(captureId);
+  const waiting = stopped.waiting.find((w) => w.captureId === captureId);
+  const gap = kept.find((e) => e.kind === 'gap' && e.reason === 'server-unsupported');
+
+  check('a server that no longer lists the feature is sent no more events: they stay here, and a gap says so', () => {
+    assert.ok(sent.some((e) => e.kind === 'mark' && e.text === 'kept by the server'));
+    assert.ok(!sent.some((e) => e.kind === 'mark' && e.text === 'after the feature went'));
+    assert.ok(kept.some((e) => e.kind === 'mark' && e.text === 'after the feature went'));
+    assert.ok(gap, JSON.stringify(kept.map((e) => [e.kind, e.reason])));
+    assert.ok(gap.kinds?.includes('session'), JSON.stringify(gap));
+    assert.equal(kept.filter((e) => e.kind === 'gap' && e.reason === 'server-unsupported').length, 1);
+  });
+  check('the popup says so while recording, and once the capture is finished', () => {
+    assert.equal(during.eventsHeld, 'server');
+    assert.equal(stopped.eventsHeld, 'server');
+    assert.equal(waiting?.eventsHeld, 'server');
+  });
+  await send({ type: 'discard', captureId });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // The reverse: a server that did not keep events at Start, and lists the
+  // feature by the time a restarted worker asks. The events go to it, and
+  // the popup does not say they stay here.
+  server.features = ['policy'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'offered-later', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await send({ type: 'mark', text: 'before the feature', windowId: 1 });
+  const before = await send({ type: 'flush' });
+  server.features = ['policy', 'events'];
+  const handshakes = server.handshakes;
+  await import('../background.js?offered-later');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await send({ type: 'mark', text: 'after the feature', windowId: 1 });
+  const during = await send({ type: 'flush' });
+  const stopped = await stopAndDrain();
+  const sent = sentEvents(captureId);
+
+  check('a server that lists the feature by the next handshake is sent the events, and the popup says nothing', () => {
+    assert.equal(capture.policy?.server?.events, false);
+    assert.equal(before.eventsHeld, 'server');
+    assert.equal(during.eventsHeld, null);
+    assert.equal(stopped.eventsHeld, null);
+    assert.ok(sent.some((e) => e.kind === 'mark' && e.text === 'before the feature'));
+    assert.ok(sent.some((e) => e.kind === 'mark' && e.text === 'after the feature'));
+    assert.deepEqual(stopped.waiting.filter((w) => w.captureId === captureId), []);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // The server stores a chunk with events and answers 200, and the
   // connection drops while its reply is read: nothing says whether it kept
   // the events, so the chunk is sent again, and no gap is recorded.

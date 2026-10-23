@@ -293,7 +293,12 @@ the feature take a chunk without counting its events, as one rolled back to
 an earlier version does, the extension keeps those events, records a gap,
 sends that server no more events for the capture, and says so in the popup.
 A reply that cannot be read, as when the connection drops while it arrives,
-says neither: the chunk is sent again, as one with no answer is.
+says neither: the chunk is sent again, as one with no answer is. Whether the
+server keeps events is what its latest answer to the handshake says, also
+when that differs from what it offered at Start: a server that did not
+answer at Start, or lists the feature only later, is taken at its word, and
+one that stops listing it after it kept some of the capture's events, as when
+its operator turns the feature off, is sent no more, with a gap to say so.
 
 ## Credential masking
 
