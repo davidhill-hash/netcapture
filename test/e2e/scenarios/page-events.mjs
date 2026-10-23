@@ -197,6 +197,7 @@ await h.scenario('page-events', async (t) => {
   const index = await h.serverIndex({ url: ref.url, captureId, project: PROJECT });
   const json = JSON.parse(await h.cli(['events', captureId, '--project', PROJECT, '--format', 'json'], { url: ref.url }));
   const text = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'navigate'], { url: ref.url });
+  const dialogText = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'dialog'], { url: ref.url });
   const sessionWhole = JSON.parse(await h.cli(['event', captureId, `e${json.events.find((e) => e.id === session.id).n}`, '--project', PROJECT], { url: ref.url }));
   const listed = h.parseList(await h.cli(['list', '--project', PROJECT], { url: ref.url })).find((r) => r.id === captureId);
   const har = await h.cliGetHar(captureId, { url: ref.url, project: PROJECT });
@@ -252,7 +253,7 @@ await h.scenario('page-events', async (t) => {
   );
   const passwordWhole = JSON.parse(await h.cli(['event', captureId, String(json.events.find((e) => e.id === passwordDialog.id).n), '--project', PROJECT], { url: ref.url }));
   const stored = await ext.storedText();
-  const anywhere = [JSON.stringify(har), stored, text].filter((s) => s.includes(SECRET_ANSWER)).length;
+  const anywhere = [JSON.stringify(har), stored, text, dialogText].filter((s) => s.includes(SECRET_ANSWER)).length;
   t.check(
     'the answer to a prompt that asks for a password is masked, and is nowhere in the extension or on the server',
     h.canonical(passwordWhole.value) === h.canonical({ masked: 'password' }) && anywhere === 0,
@@ -361,10 +362,18 @@ await h.scenario('page-events', async (t) => {
     JSON.stringify({ listed: listed?.events, har: har.log._events?.length, state: stopped.state.events, popup: popupAfter.events, beforeRestart }),
   );
   t.check(
-    'events reads them back: one line each, in order, the masked answer as such',
+    'events reads them back: one line each, in order',
     text.split('\n')[0] === `${events.filter((e) => e.kind === 'navigate').length} of ${events.length} events (navigate)` &&
       text.includes(`"Next ${token}"  (load, cause formSubmissionPost)`),
     text.split('\n').slice(0, 4).join(' | '),
+  );
+  const passwordLine = dialogText.split('\n').find((line) => line.includes(`"Enter your password for ${token}"`)) ?? '';
+  t.check(
+    'events prints the masked answer of the password prompt as such, and never the answer',
+    dialogText.split('\n')[0] === `${dialogs.length} of ${events.length} events (dialog)` &&
+      passwordLine.endsWith('= <masked password>') &&
+      !dialogText.includes(SECRET_ANSWER),
+    passwordLine || dialogText.split('\n').slice(0, 8).join(' | '),
   );
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });
