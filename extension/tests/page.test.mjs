@@ -193,6 +193,36 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   env.tabs.clear();
 }
 
+{
+  // A single-page app's router moves to a view the exclude filter leaves out
+  // (the stand-in excludes /analytics/) while the load before it waits for
+  // its title: the title the tab shows by then is the excluded view's.
+  const { recorder, events, env } = makeRecorder({ waits: { load: 60_000, sameDocument: 60_000 } });
+  env.tabs.set(7, { url: 'https://app.example.test/', title: 'App' });
+  await navigated(recorder, { url: 'https://app.example.test/' });
+  env.tabs.set(7, { url: 'https://app.example.test/analytics/settings', title: 'Account settings - Jane Doe' });
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://app.example.test/analytics/settings', navigationType: 'historyApi' });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  check('a load whose page moves to an excluded view before its title is read is recorded without a title', () =>
+    assert.deepEqual(events.map((e) => [e.how, e.url, e.title ?? null]), [['load', 'https://app.example.test/', null]]));
+
+  // A route change waiting for its title, then another route change to an
+  // excluded view within the wait.
+  env.tabs.set(7, { url: 'https://app.example.test/orders', title: 'Orders' });
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://app.example.test/orders', navigationType: 'historyApi' });
+  env.tabs.set(7, { url: 'https://app.example.test/analytics/profile', title: 'Profile - Jane Doe' });
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://app.example.test/analytics/profile', navigationType: 'historyApi' });
+  await recorder.drain();
+  check('so is a route change, and no title or URL of the excluded view is recorded', () => {
+    assert.deepEqual(events.map((e) => [e.how, e.url, e.title ?? null]), [
+      ['load', 'https://app.example.test/', null],
+      ['same-document', 'https://app.example.test/orders', null],
+    ]);
+    assert.ok(!JSON.stringify(events).includes('Jane Doe'), JSON.stringify(events));
+  });
+}
+
 // --- navigate: the back/forward cache, the same document, tabs open at Start --------
 {
   const { recorder, events, env } = makeRecorder();

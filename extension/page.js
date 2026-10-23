@@ -437,11 +437,17 @@ export class PageRecorder {
     const document = tab.document;
     if ((await this.mainFrameOf(tabId)) !== params.frameId) return;
     const raw = params.url ?? '';
+    tab.url = raw;
+    if (!this.recordable(raw)) {
+      // A view the exclude filter leaves out: what still waits for its title
+      // is recorded without one, since the title the tab shows now is that
+      // view's.
+      if (tab.document === document) for (const item of [...tab.pending]) this.release(tabId, item, { title: false });
+      return;
+    }
     // The document is the same, so a navigation still waiting for its title
     // reads it at this URL now.
     if (tab.document === document) for (const item of tab.pending) item.url = raw;
-    tab.url = raw;
-    if (!this.recordable(raw)) return;
     const fields = {
       kind: 'navigate',
       t: now,

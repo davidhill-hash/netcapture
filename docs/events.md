@@ -81,7 +81,7 @@ The tab's top-level document changed.
 | `type` | Chrome's navigation type, when it reports one: for a load, `differentDocument`, `reload`, `historyDifferentDocument` and others; for a route change, `historyApi`, `fragment` or `other` |
 | `cause` | Why the page asked for the navigation, when it did, within the 5 seconds before: `anchorClick`, `formSubmissionGet`, `formSubmissionPost`, `scriptInitiated`, `metaTagRefresh`, `reload` and others. A navigation the browser makes itself, from the address bar or the back button, has none. |
 | `req` | The `_requestId` of the document's request: every hop of a redirect has it, the POST of a form and the page it was redirected to included |
-| `title` | The document's title, read once its head is (at `DOMContentLoaded`, or 3 seconds after the navigation), and for a route change a second after it, when single-page apps have set the title of the new view. Masked as URLs are. Absent when the page has none, or the tab showed another page by then. |
+| `title` | The document's title, read once its head is (at `DOMContentLoaded`, or 3 seconds after the navigation), and for a route change a second after it, when single-page apps have set the title of the new view. Masked as URLs are. Absent when the page has none, or when by then the tab showed another page, or a view of the same page that the **Never record URLs matching** filter leaves out. |
 
 No navigation is recorded to `about:blank`, to the netcapture server, or to a
 document the **Never record URLs matching** filter leaves out.
