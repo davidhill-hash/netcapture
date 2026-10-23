@@ -214,7 +214,8 @@ const server = {
    * With the events feature listed, whether a chunk's reply counts its
    * events, as the feature says it must. false is a server that lists the
    * feature and does not keep events, as one rolled back to a version
-   * without it, whose handshake the client has already read.
+   * without it, whose handshake the client has already read. A function
+   * of the number a chunk carried gives the count the reply says.
    */
   countEvents: true,
   /**
@@ -291,7 +292,8 @@ globalThis.fetch = async (_url, init = {}) => {
     );
   }
   const counted = body.op === 'chunk' && server.features?.includes('events') && server.countEvents;
-  return Response.json({ ok: true, ...(counted ? { events: Array.isArray(body.events) ? body.events.length : 0 } : {}) });
+  const stored = Array.isArray(body.events) ? body.events.length : 0;
+  return Response.json({ ok: true, ...(counted ? { events: typeof server.countEvents === 'function' ? server.countEvents(stored) : stored } : {}) });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
 /** The JSON a request carries, as the server reads it, or null for one without a body. */
@@ -3181,6 +3183,44 @@ const eventSeen = async (captureId, match, what) => {
     assert.equal(finishOf(captureId)?.events, kept.length));
   await send({ type: 'discard', captureId });
   server.countEvents = true;
+  storage.record = null;
+  server.features = null;
+}
+
+for (const [label, count] of [
+  ['0', () => 0],
+  ['one fewer than it was sent', (n) => n - 1],
+]) {
+  // A server that lists the feature and counts the wrong number of events
+  // in its reply, as a third-party one might, or one echoing a stale count:
+  // the events stay here, a gap says so, and none is sent to it again.
+  server.features = ['policy', 'events'];
+  server.countEvents = count;
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: `miscounted-${label.split(' ')[0]}`, project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await send({ type: 'mark', text: 'miscounted', windowId: 1 });
+  await send({ type: 'flush' });
+  await send({ type: 'mark', text: 'after the miscount', windowId: 1 });
+  await record(entry(`miscounted-${label.split(' ')[0]}`));
+  await send({ type: 'flush' });
+  const during = await send({ type: 'status' });
+  const kept = await queuedEvents(captureId);
+  const record_ = await store.getCapture(captureId);
+  const carried = chunks(captureId).filter((c) => (c.events ?? []).length > 0);
+  server.countEvents = true;
+  await stopAndDrain();
+  await send({ type: 'discard', captureId });
+
+  check(`a reply that counts ${label} of the events a chunk carried keeps them here, with a gap, and sends no more`, () => {
+    assert.ok(kept.some((e) => e.kind === 'mark' && e.text === 'miscounted'), JSON.stringify(kept.map((e) => e.kind)));
+    assert.ok(kept.some((e) => e.kind === 'mark' && e.text === 'after the miscount'));
+    assert.ok(kept.some((e) => e.kind === 'gap' && e.reason === 'server-unsupported'));
+    assert.equal(record_.eventsRefused, true);
+    assert.equal(carried.length, 1, JSON.stringify(carried.map((c) => c.seq)));
+    assert.equal(during.eventsHeld, 'refused');
+  });
   storage.record = null;
   server.features = null;
 }
