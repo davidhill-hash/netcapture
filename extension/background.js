@@ -678,6 +678,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     /** Events queued since the last upload, and the timer that uploads them. See queueEvent(). */
     pendingEvents: 0,
     eventTimer: null,
+    /** The record's eventsRefused, for sendsEvents(). */
+    eventsRefused: Boolean(prior?.eventsRefused),
   };
   contexts.set(captureId, ctx);
 
@@ -905,15 +907,19 @@ function sendSession(run, policy, { t } = {}) {
 /**
  * Queue an event the page recorder made, after the writes before it, and
  * call for an upload once EVENTS_FLUSH.count are waiting, or
- * EVENTS_FLUSH.ms after the first of them.
+ * EVENTS_FLUSH.ms after the first of them, when the capture's uploads send
+ * its events (see sendsEvents()). Events that stay here call for none: the
+ * chunk such a call sends carries only the few entries queued by then, and
+ * the entries' own triggers and the alarm decide.
  */
 function queueEvent(run, event) {
   const { captureId, ctx } = run;
   run.writes = run.writes.then(async () => {
     await store.appendEvent(captureId, event);
+    await writeState({ events: run.eventsBefore + run.page.stats.events }, { captureId });
+    if (!sendsEvents(ctx)) return;
     // Counted once stored, so that the upload it calls for finds it queued.
     ctx.pendingEvents += 1;
-    await writeState({ events: run.eventsBefore + run.page.stats.events }, { captureId });
     if (ctx.pendingEvents >= EVENTS_FLUSH.count) {
       flushSoon(captureId);
     } else if (!ctx.eventTimer) {
@@ -1098,6 +1104,15 @@ async function noteServerEvents(record, ctx) {
   return updated;
 }
 
+/**
+ * Whether a capture's uploads send its events, as far as its upload context
+ * knows: its server's handshake lists the events feature, and the capture
+ * has not had a chunk taken without its events counted (see uploadQueued()).
+ */
+function sendsEvents(ctx) {
+  return Boolean(ctx.handshaken && ctx.uploader.features.includes('events') && !ctx.eventsRefused);
+}
+
 /** The events a batch carries, for its chunk's events field, or undefined when it carries none. */
 const eventsOf = (batch) => (batch.eventKeys?.length ? batch.events : undefined);
 
@@ -1125,6 +1140,7 @@ async function contextFor(record) {
       pendingBytes: 0,
       pendingEvents: 0,
       eventTimer: null,
+      eventsRefused: Boolean(record.eventsRefused),
     };
     contexts.set(record.captureId, ctx);
   } else if (ctx.uploader.secret !== config.ingestSecret) {
@@ -1349,7 +1365,8 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       // Events go only to a server that keeps them: one that lists the
       // events feature, and has not since taken a chunk without counting
       // its events. Otherwise they stay queued here, for Save .har.
-      const withEvents = ctx.uploader.features.includes('events') && !record.eventsRefused;
+      ctx.eventsRefused = Boolean(record.eventsRefused);
+      const withEvents = sendsEvents(ctx);
       if (!withEvents) ctx.pendingEvents = 0;
       // The batch pinned for the next seq, or a new one pinned now (see
       // store.pinBatch()). maxBatchBytes is the whole chunk, as the server
@@ -1379,6 +1396,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       ctx.pendingEvents = Math.max(0, ctx.pendingEvents - batch.events.length);
       // Discarded meanwhile.
       if (!record) return null;
+      ctx.eventsRefused = Boolean(record.eventsRefused);
       // A batch pinned with events goes with them to a server that withdrew
       // the feature since, whose gap noteServerEvents() recorded already.
       if (refused && record.serverEvents !== false) await refusedEvents(captureId, batch.events);

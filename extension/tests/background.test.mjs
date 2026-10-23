@@ -3442,6 +3442,65 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 }
 
 {
+  // Events that stay in this browser call for no upload: against a server
+  // without the feature, and once a server has taken a chunk without
+  // counting its events. Every upload would carry only the few entries
+  // queued by then. A worker of its own, whose delay and count are
+  // shortened.
+  const current = await import('../background.js?events-held-timer');
+  Object.assign(current.EVENTS_FLUSH, { ms: 50, count: 3 });
+  storage.record = ACTIONS;
+  /** Chunks a capture's server received while `act` ran, and for a while after, when the delay had long run out. */
+  const chunksDuring = async (captureId, act) => {
+    for (let deadline = Date.now() + 5_000; (await store.getCapture(captureId))?.unsentStart && Date.now() < deadline; ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const before = chunks(captureId).length;
+    await act();
+    // The window gives the delay, 50 ms, six times over to call for an upload.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return chunks(captureId).length - before;
+  };
+  // A request or two, then the marks: what an upload they called for would send.
+  const marks = async (n) => {
+    for (const path of ['held-a', 'held-b']) await record(entry(path));
+    for (let i = 0; i < n; i++) await send({ type: 'mark', text: `held ${i}`, windowId: 1 });
+  };
+
+  server.features = ['policy'];
+  const held = await send({ type: 'start', label: 'held-no-timer', project: 'blog' });
+  const withoutFeature = await chunksDuring(held.captureId, () => marks(5));
+  await stopAndDrain();
+  await send({ type: 'discard', captureId: held.captureId });
+
+  server.features = ['policy', 'events'];
+  server.countEvents = false;
+  const refused = await send({ type: 'start', label: 'refused-no-timer', project: 'blog' });
+  await send({ type: 'mark', text: 'refused', windowId: 1 });
+  await send({ type: 'flush' });
+  const afterRefusal = await chunksDuring(refused.captureId, () => marks(5));
+  const refusedRecord = await store.getCapture(refused.captureId);
+  server.countEvents = true;
+  await stopAndDrain();
+  await send({ type: 'discard', captureId: refused.captureId });
+
+  const kept = await send({ type: 'start', label: 'kept-timer', project: 'blog' });
+  const withFeature = await chunksDuring(kept.captureId, () => marks(1));
+  await stopAndDrain();
+  Object.assign(current.EVENTS_FLUSH, { ms: 10_000, count: 200 });
+
+  check('events kept in this browser call for no upload, by their number or their wait', () => {
+    assert.equal(withoutFeature, 0);
+    assert.equal(refusedRecord.eventsRefused, true);
+    assert.equal(afterRefusal, 0);
+  });
+  check('while those that go to the server do', () => assert.equal(withFeature, 1));
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // The worker restarts mid-capture, and then the extension is reloaded,
   // which also clears chrome.storage.session.
   server.features = ['policy', 'events'];
