@@ -210,6 +210,9 @@ await h.scenario('page-agent', async (t) => {
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Tab');
   await wait((e) => e.kind === 'key' && e.key === 'Tab' && e.name === 'Password', 'the Tab in the password');
+  // A label passes its click on to its field: one click, the label's.
+  await page.click('label[for=title]');
+  await page.click('#remember-text');
   await page.click('#update');
   const submits = await h.waitFor(async () => {
     const all = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'submit');
@@ -293,6 +296,20 @@ await h.scenario('page-agent', async (t) => {
         (s) => s.name === 'Edit post' && s.method === 'POST' && s.action === `/agent-post?token=${token}&password=%5Bmasked%3Apassword%5D` && s.override === 'PATCH',
       ),
     JSON.stringify(submits),
+  );
+  const labelClicks = events.filter((e) => e.kind === 'click' && ['Title', 'Remember me'].includes(e.name)).map((e) => [e.name, e.role ?? null, e.detail?.target?.tag]);
+  t.check(
+    'a click on a label is one click, the label\'s, not also one on the field it passes the click to',
+    h.canonical(labelClicks) === h.canonical([['Title', 'textbox', 'input'], ['Title', null, 'label'], ['Remember me', null, 'label']]),
+    JSON.stringify(labelClicks),
+  );
+  // Chrome submits a form for Enter in its field by clicking its default
+  // button, a click it marks trusted: count 0, as a key makes it.
+  const updateClicks = events.filter((e) => e.kind === 'click' && e.name === 'Update').map((e) => e.count);
+  t.check(
+    'Enter in a field submits its form with a click on its default button, count 0; the button clicked is count 1',
+    h.canonical(updateClicks) === h.canonical([0, 1]),
+    JSON.stringify(updateClicks),
   );
   const shadowClicks = events.filter((e) => e.kind === 'click' && ['Open inner', 'Closed inner', 'Slotted label'].includes(e.name)).map((e) => e.name);
   t.check('clicks in open, closed and slotted shadow DOM name the element inside', h.canonical(shadowClicks) === h.canonical(['Open inner', 'Closed inner', 'Slotted label']), JSON.stringify(shadowClicks));

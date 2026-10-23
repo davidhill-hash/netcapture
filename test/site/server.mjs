@@ -585,7 +585,8 @@ const pages = {
    * What the page agent records (page/agent.js), one control for each thing
    * a descriptor says: a button with a test id, one named by aria-label, an
    * input button named by its value, plain text, a form with a label, a
-   * password field and a _method override (its submit stays on the page), a
+   * password field, a checkbox inside its label, and a _method override (its
+   * submit stays on the page), a
    * table row, a scroller, open, closed and slotted shadow DOM, an element
    * Settings' pageIgnore keeps out (.private), an editable region with text
    * in it, and two frames: one of pay.example.test, which is the same site,
@@ -610,6 +611,7 @@ const pages = {
            <input type="hidden" name="_method" value="patch">
            <label for="title">Title</label> <input id="title" name="post[title]" placeholder="Post title">
            <label for="secret">Password</label> <input id="secret" type="password" name="password" autocomplete="current-password">
+           <label id="remember-label"><input type="checkbox" id="remember" name="remember"> <span id="remember-text">Remember me</span></label>
            <button id="update" type="submit">Update</button>
          </form>
          <table aria-label="Posts"><tbody><tr id="row"><td>Spring update</td><td><button id="row-edit">Edit</button></td></tr></tbody></table>

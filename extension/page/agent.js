@@ -94,13 +94,15 @@
   let attempt = 0;
   let reconnectTimer = null;
   let said = false;
-  /** Actions waiting for the port: { item, chars, els }. */
+  /** Actions waiting for the port: { item, els }, as send() holds them. */
   let buffer = [];
   let bufferChars = 0;
   let overflow = null;
   let batch = [];
   let batchTimer = null;
   let pointer = null;
+  /** The last click sent: { el, label, when }, for the click a <label> passes on to its field. */
+  let lastClick = null;
   let scrolls = new WeakMap();
   const stats = {};
 
@@ -170,7 +172,7 @@
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', () => describe.notePasswords(root.document), { once: true });
     else describe.notePasswords(root.document);
     // What a pending subframe recorded before it knew what to leave out.
-    for (const held of buffer) refilter(held);
+    for (const held of [...buffer, ...batch]) refilter(held);
     connect();
   }
 
@@ -287,8 +289,16 @@
     let el = p?.el;
     if (!target) {
       el = describe.targetOf(event, { point: event.detail > 0 ? [event.clientX, event.clientY] : null });
+      // A click on a <label> is passed on to its field as a click of its
+      // own, with no pointerdown: the person made one click, recorded once.
+      const now = performance.now();
+      if (lastClick?.label && lastClick.el !== el && now - lastClick.when < 100 && lastClick.label.control === el) {
+        lastClick = null;
+        return;
+      }
       target = describe.describe(el, describeOptions());
     }
+    lastClick = { el, label: el?.closest?.('label') ?? null, when: performance.now() };
     const fromPointer = Boolean(p) || event.detail > 0;
     send(
       {

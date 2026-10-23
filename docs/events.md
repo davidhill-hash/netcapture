@@ -168,7 +168,11 @@ described.
 | `x`, `y` | Where, in CSS pixels in the frame's viewport |
 
 A double click is two clicks, the second with `count` 2; a right click is one
-click, with `button` 2.
+click, with `button` 2. A click on a `<label>` is the label's, once: Chrome
+passes it on to the label's field as a click of its own, which is not
+recorded. Enter in a field that submits its form is also a click on the
+form's default button, `count` 0, before the `submit`: Chrome submits the
+form by clicking it.
 
 ### `submit`
 
