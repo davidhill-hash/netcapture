@@ -312,6 +312,12 @@ try {
     assert.deepEqual(rules, { prerender: [{ source: 'list', urls: ['/activity-next?token=ac&ahead=1'] }] });
   });
 
+  await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
+    const page = await (await fetch(local('/activity-leave?token=ac'))).text();
+    assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);
+    assert.ok(page.includes("addEventListener('beforeunload'") && page.includes('event.preventDefault()'), page);
+  });
+
   await check('/status/<code> and an unknown path', async () => {
     assert.equal((await fetch(local('/status/503'))).status, 503);
     assert.equal((await fetch(local('/nope'))).status, 404);

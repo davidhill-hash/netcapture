@@ -2953,6 +2953,52 @@ const eventSeen = async (captureId, match, what) => {
 }
 
 {
+  // Stop while a dialog is open, and while a navigation still waits for its
+  // document's title: both are recorded at Stop, the dialog as open, and
+  // nothing the debugger or the tabs report after Stop is.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'stop-with-dialog', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const T = { tabId: 7 };
+  // No DOMContentLoaded: the navigation waits up to 3 s for its title.
+  listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'SLOW', url: 'https://example.com/slow' }, type: 'Navigation' });
+  Object.assign(tabs[0], { url: 'https://example.com/slow', title: 'Slow page' });
+  listeners.debuggerEvent(T, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave without saving?', url: 'https://example.com/slow' });
+  const stopped = await send({ type: 'stop' });
+  // Answered, and the tab brought to the front, after Stop.
+  listeners.debuggerEvent(T, 'Page.javascriptDialogClosed', { result: true, userInput: '' });
+  listeners.tabActivated({ tabId: 7, windowId: 1 });
+  await drained(captureId);
+  // Time for anything still waiting, such as the title's 3 s, to have been recorded.
+  await new Promise((resolve) => setTimeout(resolve, 3_200));
+  const sent = sentEvents(captureId);
+  const left = await queuedEvents(captureId);
+  const dialogs = sent.filter((e) => e.kind === 'dialog');
+  const slow = sent.filter((e) => e.kind === 'navigate' && e.url === 'https://example.com/slow');
+
+  check('Stop records a dialog still open as open', () => {
+    assert.equal(stopped.recording, false);
+    assert.deepEqual(
+      dialogs.map((d) => [d.dialog, d.message, d.open, d.result]),
+      [['confirm', 'Leave without saving?', true, undefined]],
+    );
+  });
+  check('and a navigation still waiting for its title, with it, at once', () =>
+    assert.deepEqual(slow.map((e) => [e.how, e.title]), [['load', 'Slow page']]));
+  check('nothing reported after Stop is recorded, and nothing reaches the stopped capture later', () => {
+    assert.ok(!sent.some((e) => e.kind === 'tab'), JSON.stringify(sent.map((e) => e.kind)));
+    assert.deepEqual(left, []);
+    assert.equal(finishOf(captureId)?.events, sent.length);
+  });
+  tabs[0].url = 'https://example.com/';
+  delete tabs[0].title;
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // The person turns down the debugging banner of tab 9: the capture stops
   // recording it, its tab events and a Mark over it included.
   server.features = ['policy', 'events'];

@@ -27,10 +27,13 @@ await h.scenario('page-events', async (t) => {
   const page = await h.openPage(browser, activity);
   await ready(page);
   const tabId = await ext.tabIdOf(page);
-  // Every dialog the page opens is answered here, as a person would.
+  // Every dialog the page opens is answered here, as a person would: at
+  // once, or once `until` resolves; `shown` is called when it opens.
   const answers = [];
   page.on('dialog', async (dialog) => {
     const answer = answers.shift() ?? { accept: true };
+    answer.shown?.(dialog.type());
+    if (answer.until) await answer.until;
     await (answer.accept ? dialog.accept(answer.text) : dialog.dismiss());
   });
 
@@ -155,7 +158,40 @@ await h.scenario('page-events', async (t) => {
   await ready(page);
   const afterReload = await wait((e) => e.kind === 'navigate' && e.how === 'load' && e.t > reloadGap.t && e.url === activity, 'a navigation after the reload');
 
+  // --- the prompt to leave a page, and Stop while a dialog is open ---------------------
+  // A page that asks before it is left, as an editor with unsaved changes
+  // does: the click on its link gives it the user activation Chrome wants
+  // before it shows the prompt, which is accepted.
+  await page.goto(site.url(`/activity-leave?token=${token}`));
+  await ready(page);
+  answers.push({ accept: true });
+  await Promise.all([page.waitForNavigation(), page.click('#away')]);
+  await ready(page);
+  const leftUrl = site.url(`/activity-next?token=${token}&left=1`);
+  const leave = await wait((e) => e.kind === 'dialog' && e.dialog === 'beforeunload', 'the prompt to leave');
+  const left = await wait((e) => e.kind === 'navigate' && e.url === leftUrl, 'the page it left for');
+  await page.goto(activity);
+  await ready(page);
+  await wait((e) => e.kind === 'navigate' && e.t > left.t && e.url === activity, 'the way back to the activity page');
+  // A confirm() still open when Stop is clicked: the popup is opened first,
+  // as the toolbar's would be over the dialog, and the dialog answered only
+  // once Stop is done.
+  await ext.openPopup();
+  let showed;
+  let release;
+  const dialogShown = new Promise((resolve) => (showed = resolve));
+  answers.push({ accept: true, shown: showed, until: new Promise((resolve) => (release = resolve)) });
+  // The click returns once the dialog is closed.
+  const clicking = page.click('#confirm').catch((err) => err);
+  const shownType = await dialogShown;
+  // Chrome tells the worker of the dialog as it tells puppeteer: the window
+  // gives that event time to arrive.
+  await h.observationWindow(500);
+
   const stopped = await ext.stopCapture();
+  release();
+  const clicked = await clicking;
+  t.check('the confirm() open at Stop was shown, and is answered after it', shownType === 'confirm' && !(clicked instanceof Error), String(clicked ?? shownType));
   const popupAfter = await ext.readPopup();
   const queue = await ext.queueCounts();
   const index = await h.serverIndex({ url: ref.url, captureId, project: PROJECT });
@@ -279,6 +315,23 @@ await h.scenario('page-events', async (t) => {
       afterReload.id.startsWith(`${reloadedSession.boot}.`) &&
       afterReload.title === `Activity ${token}`,
     JSON.stringify({ reloadedSession, reloadGap, afterReload }),
+  );
+
+  t.check(
+    'the prompt to leave a page is dialog beforeunload, accepted, before the page it left for',
+    leave.result === true && !leave.open && leave.url === site.url(`/activity-leave?token=${token}`) && leave.t <= left.t,
+    JSON.stringify({ leave, left }),
+  );
+  const deletes = events.filter((e) => e.kind === 'dialog' && e.message === `Delete ${token}?`);
+  t.check(
+    'a confirm() still open at Stop is recorded at Stop, as open, and its answer after Stop is not',
+    deletes.length === 2 &&
+      deletes[0].open === undefined &&
+      deletes[1].open === true &&
+      deletes[1].result === undefined &&
+      deletes[1].t >= left.t &&
+      events.at(-1).id === deletes[1].id,
+    JSON.stringify({ deletes, last: events.at(-1) }),
   );
 
   // --- what reached the server -------------------------------------------------------------

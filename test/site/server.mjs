@@ -558,6 +558,18 @@ const pages = {
     html(`Next ${token}`, `<p>next</p><p><a id="back" href="javascript:history.back()">back</a></p>`, 'document.body.dataset.ready = "yes";'),
   activityPopup: ({ token }) => html(`Popup ${token}`, '<p>popup</p>', 'document.body.dataset.ready = "yes";'),
   /**
+   * A page that asks before it is left, as an editor with unsaved changes
+   * does: its link #away goes to /activity-next?token=<token>&left=1, and
+   * Chrome shows the prompt to leave once the page has been clicked.
+   */
+  activityLeave: ({ token }) =>
+    html(
+      `Leave ${token}`,
+      `<p><a id="away" href="/activity-next?token=${token}&amp;left=1">away</a></p>`,
+      `addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = ''; });
+       document.body.dataset.ready = "yes";`,
+    ),
+  /**
    * A page whose speculation rules ask Chrome to prerender the page its link
    * #ahead goes to, /activity-next?token=<token>&ahead=1.
    */
@@ -773,6 +785,7 @@ function routes(site) {
   r.set('/activity-next', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityNext({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-popup', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityPopup({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-ahead', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityAhead({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity-leave', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityLeave({ token: params(url).text('token', 'act') }), cacheable));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);
