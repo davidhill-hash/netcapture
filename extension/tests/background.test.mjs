@@ -2903,9 +2903,9 @@ const eventSeen = async (captureId, match, what) => {
   const sent = sentEvents(captureId);
   const kinds = sent.map((e) => (e.kind === 'navigate' ? `navigate ${e.how}` : e.kind === 'tab' ? `tab ${e.what}` : e.kind));
 
-  check("the policy pins Actions on, on every site, and the session event carries it", () => {
+  check("the policy pins Actions on, on the active tab's site, and the session event carries it", () => {
     assert.equal(capture.policy?.actions, true);
-    assert.equal(capture.policy.pages, 'all');
+    assert.deepEqual(capture.policy.pages, ['example.com']);
     assert.equal('off' in capture.policy, false);
     assert.deepEqual(session.detail, { policy: capture.policy });
     assert.equal(session.extension, '0.0.0-test');
@@ -2951,6 +2951,49 @@ const eventSeen = async (captureId, match, what) => {
   delete tabs[0].title;
   tabs[0].url = 'https://example.com/';
   tabs.forEach((t, i) => (t.active = wasActive[i]));
+  server.features = null;
+}
+
+{
+  // The sites page activity is recorded on, as Start is asked for them: those
+  // the popup sends, made valid, or all; and the active tab's own when the
+  // popup sends none, which is none for a new tab page.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const T = { tabId: 7 };
+  const chosen = await send({ type: 'start', label: 'sites-chosen', project: 'blog', pages: ['Blog.Example.test', 'https://example.com/x', 'no site here'] });
+  await eventSeen(chosen.captureId, (e) => e.kind === 'session', 'the session');
+  // A page of another site, then one of the sites.
+  listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'OFF', url: 'https://shop.example.org/cart' }, type: 'Navigation' });
+  listeners.debuggerEvent(T, 'Page.domContentEventFired', { timestamp: 1 });
+  listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'ON', url: 'https://example.com/back' }, type: 'Navigation' });
+  listeners.debuggerEvent(T, 'Page.domContentEventFired', { timestamp: 2 });
+  await eventSeen(chosen.captureId, (e) => e.kind === 'navigate' && e.url === 'https://example.com/back', 'the navigation back to the sites');
+  const chosenStatus = await send({ type: 'status' });
+  await stopAndDrain();
+  const chosenEvents = sentEvents(chosen.captureId);
+  const all = await send({ type: 'start', label: 'sites-all', project: 'blog', pages: 'all' });
+  await stopAndDrain();
+  const wasActive = tabs.map((t) => t.active);
+  const newTab = { id: 51, active: true, url: 'chrome://newtab/' };
+  tabs.forEach((t) => (t.active = false));
+  tabs.push(newTab);
+  const none = await send({ type: 'start', label: 'sites-none', project: 'blog' });
+  await stopAndDrain();
+  tabs.splice(tabs.indexOf(newTab), 1);
+  tabs.forEach((t, i) => (t.active = wasActive[i]));
+
+  check('Start pins the page sites it is sent, made valid, in the policy and the settings a resume keeps', () => {
+    assert.deepEqual(chosen.policy.pages, ['blog.example.test', 'example.com']);
+    assert.deepEqual(chosenStatus.settings.pages, ['blog.example.test', 'example.com']);
+  });
+  check('and records nothing of a page on another site', () => {
+    assert.ok(!JSON.stringify(chosenEvents).includes('shop.example.org'), JSON.stringify(chosenEvents.map((e) => e.url)));
+    assert.ok(chosenEvents.some((e) => e.kind === 'navigate' && e.url === 'https://example.com/back'));
+  });
+  check('all sites are pinned as all', () => assert.equal(all.policy.pages, 'all'));
+  check('with no sites sent, a new tab page as the active tab gives no site', () => assert.deepEqual(none.policy.pages, []));
+  storage.record = null;
   server.features = null;
 }
 
@@ -3043,13 +3086,14 @@ const eventSeen = async (captureId, match, what) => {
   storage.scope = 'active-tab';
   const wasActive = tabs.map((t) => t.active);
   tabs.forEach((t) => (t.active = t.id === 7));
-  const one = await send({ type: 'start', label: 'opened-active-tab', project: 'blog' });
+  // On every site, so that a tab opened for another site says where it went.
+  const one = await send({ type: 'start', label: 'opened-active-tab', project: 'blog', pages: 'all' });
   listeners.tabCreated({ id: 41, active: false, url: '', pendingUrl: 'https://pay.example.test/checkout', openerTabId: 7 });
   const fromActive = await eventSeen(one.captureId, (e) => e.kind === 'tab' && e.what === 'opened' && e.tab === 41, 'the tab opened by the active tab');
   const attachedOne = held.has(41);
   await stopAndDrain();
   storage.scope = 'all-tabs';
-  const every = await send({ type: 'start', label: 'opened-all-tabs', project: 'blog' });
+  const every = await send({ type: 'start', label: 'opened-all-tabs', project: 'blog', pages: 'all' });
   listeners.tabCreated({ id: 42, active: false, url: '', pendingUrl: 'https://pay.example.test/checkout', openerTabId: 7 });
   listeners.tabCreated({ id: 43, active: false, url: '', pendingUrl: 'https://netcapture.example.test/captures', openerTabId: 7 });
   listeners.tabCreated({ id: 44, active: false, url: 'chrome://newtab/', openerTabId: 7 });

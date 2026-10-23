@@ -109,8 +109,15 @@ project uses [Semantic Versioning](https://semver.org/).
   and so does a server that stops listing the feature mid-capture. The popup
   counts a capture's events. Actions alone is Custom: the Light preset,
   which it makes, is offered with the timeline that reads it, in a later
-  version. Page activity is recorded on every site for now (`pages: "all"`
-  in the policy).
+  version.
+- Page activity is recorded only on the sites chosen when recording starts.
+  With Actions on, the popup's **Pages on** line proposes the site of the
+  active tab, its host without a leading `www.`, and **change** takes other
+  sites or **All sites**. A site takes in the names under it. In a tab whose
+  page is on another site nothing of the page is recorded: no navigation,
+  dialog or tab event, and a Mark there records only the moment and its
+  note. The policy pins the sites as `pages`, and `netcapture index` prints
+  them; a capture resumed after a restart keeps them.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.

@@ -57,11 +57,14 @@ before.
 3. Optionally enter a **label** describing the capture.
 4. Optionally choose what to **Record** (see [Settings](#settings)). The
    choice is saved at once, and is also the one in Settings.
-5. Click **Start recording**. Chrome shows a "started debugging this browser"
+5. With **Actions** on, check the **Pages on** line: page activity is
+   recorded on the site of the active tab, or on the sites chosen with
+   **change** (see [Page sites](#page-sites)).
+6. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-6. With **Actions** on, click **Mark** at a moment worth finding again, with
+7. With **Actions** on, click **Mark** at a moment worth finding again, with
    a note if you like (see [Page activity](#page-activity)).
-7. Click **Stop recording** when done. Stop answers once the tabs are
+8. Click **Stop recording** when done. Stop answers once the tabs are
    detached; what has not been uploaded yet goes up afterwards, and the
    capture is finished on the server once it is all there. A new capture can
    be started meanwhile.
@@ -181,7 +184,7 @@ has answered (see [Reliability](#reliability)).
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
 | `actions` | Whether page activity was recorded (**Actions**; see [Page activity](#page-activity)) |
 | `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
-| `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was. This version records it on every site, `"all"`; choosing the sites at Start comes later |
+| `pages` | The sites page activity was recorded on (see [Page sites](#page-sites)), or `"all"`. Present only when page activity was |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
 | `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
 | `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
@@ -274,9 +277,33 @@ each kind.
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.
 
-Clicks and typing are not recorded yet, and page activity is recorded on every
-site a recorded tab shows; later versions add both. The popup counts the
-events recorded.
+Clicks and typing are not recorded yet; later versions add them. The popup
+counts the events recorded.
+
+### Page sites
+
+Page activity is recorded only in tabs whose top-level page is on the sites
+chosen when recording starts. The network is recorded as **Tabs** and the
+URL filters say, whatever the sites.
+
+- **The Pages line.** With Actions on, the popup shows **Pages on:** and the
+  site of the active tab, its host without a leading `www.`, such as
+  `blog.example.com`. **change** opens a box for other sites, separated by
+  commas, and **All sites**. The choice is for the next capture only: the
+  popup proposes the active tab's site again each time it opens. A tab that
+  shows no site, such as a new tab page, proposes none, and page activity is
+  then recorded nowhere until a site is chosen. While recording, the line
+  shows the sites the capture started with.
+- **Matching.** A site takes in the names under it: `example.com` is
+  `example.com`, `www.example.com` and `shop.example.com`, and not
+  `notexample.com`. The scheme and the port do not count.
+- **What is left out.** In a tab whose page is on another site, nothing of
+  the page is recorded: no navigation, dialog or tab event, and a Mark over
+  it records only the moment and the note. Every frame of a page on the
+  sites is recorded, frames of other sites, such as a payment form,
+  included.
+- **The policy** pins the sites, as `pages`, and a resumed capture keeps
+  them.
 
 **Where they go.** Events are queued with the requests and uploaded with them
 to a server that offers the [`events` feature](protocol.md#events), which

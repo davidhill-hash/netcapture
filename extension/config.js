@@ -4,7 +4,7 @@
 // opt-in.
 
 import { BAKED_SERVER_BASE } from './baked.js';
-import { bodyCeiling, legacyMirror, normalizeRecord, recordFromLegacy } from './policy.js';
+import { bodyCeiling, legacyMirror, normalizePages, normalizeRecord, recordFromLegacy } from './policy.js';
 
 export const DEFAULTS = {
   /**
@@ -169,6 +169,9 @@ export const PINNED_SETTINGS = [
   'scope',
   'flushEntries',
   'flushBytes',
+  // Not a setting: the sites page activity is recorded on, chosen at Start
+  // (see captureConfig()).
+  'pages',
 ];
 
 /**
@@ -204,12 +207,15 @@ export function pinSettings(config) {
 /**
  * The config a capture records with.
  *
- * A new capture takes the stored settings and the project picked for it. A
- * resumed one keeps the project and the settings it started with. A capture
- * started by 1.0.0 saved no settings, so it resumes with the current ones, as
- * it did before.
+ * A new capture takes the stored settings, the project picked for it and the
+ * sites its page activity is recorded on (`pages`, a list of sites or 'all';
+ * see normalizePages() in policy.js), which Start chooses. A resumed one
+ * keeps the project, the settings and the sites it started with; one that
+ * pinned no sites, begun before they could be chosen, records every site, as
+ * it did. A capture started by 1.0.0 saved no settings, so it resumes with
+ * the current ones, as it did before.
  */
-export function captureConfig(stored, { project = null, resume = null } = {}) {
+export function captureConfig(stored, { project = null, resume = null, pages = 'all' } = {}) {
   const pinned = resume?.settings || null;
   return {
     ...stored,
@@ -218,6 +224,7 @@ export function captureConfig(stored, { project = null, resume = null } = {}) {
     // record they make is what it records with.
     ...(pinned && !pinned.record ? { record: recordFromLegacy(pinned) } : {}),
     project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
+    pages: normalizePages(resume ? (pinned?.pages ?? 'all') : pages),
   };
 }
 

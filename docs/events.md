@@ -83,22 +83,24 @@ The tab's top-level document changed.
 | `req` | The `_requestId` of the document's request: every hop of a redirect has it, the POST of a form and the page it was redirected to included |
 | `title` | The document's title, read once its head is (at `DOMContentLoaded`, or 3 seconds after the navigation), and for a route change a second after it, when single-page apps have set the title of the new view. Masked as URLs are. Absent when the page has none, or when by then the tab showed another page, or a view of the same page that the **Never record URLs matching** filter leaves out. |
 
-No navigation is recorded to `about:blank`, to the netcapture server, or to a
-document the **Never record URLs matching** filter leaves out.
+No navigation is recorded to `about:blank`, to the netcapture server, to a
+document the **Never record URLs matching** filter leaves out, or to a page
+on another site than the [page sites](extension.md#page-sites).
 
 ### `tab`
 
 A tab the capture records, or one such a tab opened, was opened, brought to
-the front or closed. A tab whose debugging banner the person dismissed, or
-that went to the netcapture server, is recorded no more, its tab events
-included, until it is recorded again.
+the front or closed, while it showed a page on the page sites, or, for
+`opened`, when a page on them opened it. A tab whose debugging banner the
+person dismissed, or that went to the netcapture server, is recorded no
+more, its tab events included, until it is recorded again.
 
 | Member | Meaning |
 |---|---|
 | `what` | `opened`, `activated` or `closed` |
 | `opener` | For `opened`: the tab that opened it |
 | `recorded` | For `opened`: `true` when the capture records it, as with **Tabs** set to every tab. With **Tabs** set to the active tab, the tabs it opens are reported and not recorded. |
-| `url` | The URL it showed: when opened, as Chrome knew it then, and the last one when closed |
+| `url` | The URL it showed: when opened, as Chrome knew it then, and the last one when closed. Absent for a page on another site than the page sites |
 
 ### `dialog`
 
@@ -118,7 +120,8 @@ it closes. The extension never answers one: the person does.
 The popup's **Mark** was clicked: a moment the person wanted to find again.
 `text` is the note typed with it, at most 500 characters, if any; `tab`,
 `url` and `page` are those of the tab the popup was opened over, when the
-capture records that tab, and absent otherwise.
+capture records that tab and it shows a page on the page sites, and absent
+otherwise.
 
 ### `gap`
 
@@ -171,9 +174,12 @@ instructions, and the CLI prints them quoted
 
 - **Clicks, typing and what was on screen.** Not recorded yet. Later versions
   record them as further kinds.
-- **Which sites.** Page activity is recorded on every site a recorded tab
-  shows (the policy's `pages` is `"all"`). Choosing the sites at Start comes
-  later.
+- **Other sites.** Page activity is recorded only in tabs whose top-level
+  page is on the sites chosen when recording started, the policy's `pages`
+  ([docs/extension.md](extension.md#page-sites)): a navigation to another
+  site, a dialog there, and a tab that shows one are not recorded, and a
+  tab such a page opens is reported without its URL. A capture recorded
+  before sites could be chosen has `pages` `"all"`.
 - **Prerendering.** Chrome does not prerender in a tab being recorded
   ([docs/extension.md](extension.md#limitations)), so `navigate` how
   `prerender` follows Chrome's protocol as documented, and has not been seen

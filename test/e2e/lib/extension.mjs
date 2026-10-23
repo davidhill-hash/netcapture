@@ -434,6 +434,17 @@ export class Extension {
         // Page activity: the events counter, and Mark, shown for a capture
         // that records it; the note that it stays in this browser.
         events: $('#events') && visible('dd.events') ? num('#events') : null,
+        // The Pages line, shown when page activity is recorded; null in a
+        // release without it, or when it is hidden.
+        pages: $('#pages') && visible('#pages')
+          ? {
+              text: $('#pagesText').textContent,
+              change: visible('#pagesChange'),
+              editing: visible('#pagesEdit'),
+              input: $('#pagesInput').value,
+              all: $('#pagesAll').checked,
+            }
+          : null,
         mark: visible('#markRow'),
         pageNote: visible('#pageNote') ? $('#pageNote').textContent : null,
         maskNotice: visible('#maskNotice') ? $('#maskNoticeText').textContent.replace(/\s+/g, ' ').trim() : null,
@@ -548,6 +559,26 @@ export class Extension {
       }, { timeout: 5000, what: `Actions ${actions} saved` });
     }
     return (await this.getSettings(['record'])).record;
+  }
+
+  /**
+   * Choose the sites the next capture records page activity on, in the
+   * popup's Pages line, as a person does: change, then All sites, or the
+   * sites typed in its box (a list, joined with commas). The choice holds
+   * while the popup stays open; resolves to what the popup shows then.
+   */
+  async choosePages(pages, { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
+    await this.waitForPopup((p) => p.pages?.change, { what: 'the Pages line' });
+    if (!(await this.readPopup()).pages.editing) await page.click('#pagesChange');
+    const all = pages === 'all';
+    if ((await page.$eval('#pagesAll', (el) => el.checked)) !== all) await page.click('#pagesAll');
+    if (!all) {
+      await page.$eval('#pagesInput', (el) => (el.value = ''));
+      await page.type('#pagesInput', pages.join(', '));
+    }
+    const want = all ? 'all sites' : pages.join(', ');
+    return this.waitForPopup((p) => p.pages?.text === want, { what: `the Pages line showing ${want}` });
   }
 
   /**

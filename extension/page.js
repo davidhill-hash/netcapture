@@ -14,6 +14,13 @@
 // Nothing here reaches the page: the debugger sees navigations, dialogs and
 // targets without any script running in it, and its Page domain is already
 // enabled for the network capture.
+//
+// Page activity is recorded only in tabs whose top-level document is on the
+// capture's page sites (the policy's `pages`; see onPageSites() in
+// policy.js), which Start chose: a navigation to another site, a dialog
+// there, a tab showing one, are not recorded.
+
+import { onPageSites } from './policy.js';
 
 /** The most a row (an event without its detail) takes, in UTF-8 bytes of its JSON. */
 export const EVENT_ROW_MAX_BYTES = 2048;
@@ -131,6 +138,8 @@ export class PageRecorder {
    *        the document request of a navigation, as the capture holds it
    * @param {(url: string) => boolean} [opts.onServer]  a URL on the netcapture server, never recorded
    * @param {(url: string) => boolean} [opts.excluded]  a document the exclude filter leaves out
+   * @param {'all'|string[]} [opts.pages]  the page sites, made valid (see normalizePages() in policy.js)
+   * @param {(tabId: number) => void} [opts.onLeave]  a tab's top-level document is no longer one recorded
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
@@ -147,6 +156,8 @@ export class PageRecorder {
     documentRequest = () => null,
     onServer = () => false,
     excluded = () => false,
+    pages = 'all',
+    onLeave = () => {},
     tabInfo = async () => null,
     send = async () => null,
     onEvent,
@@ -154,7 +165,10 @@ export class PageRecorder {
     waits = TITLE_WAITS,
     tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, tabInfo, send, onEvent, now, waits, tabReadMs });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, tabInfo, send, onEvent, now, waits, tabReadMs });
+    this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
+    /** With every site, tab events follow the tabs alone, as before sites could be chosen. */
+    this.allSites = this.pages === 'all';
     this.counter = 0;
     this.stats = { events: 0 };
     /** Set by drain(): nothing is recorded after Stop. */
@@ -204,13 +218,30 @@ export class PageRecorder {
     return typeof raw === 'string' && raw ? clip(this.maskUrl(raw), URL_MAX_CHARS) : undefined;
   }
 
+  /** Whether a page at `url` is on the capture's page sites. */
+  onSites(url) {
+    return onPageSites(url, this.pages);
+  }
+
   /**
    * Whether a top-level document at `url` is page activity this capture
    * records: not an empty tab, not the netcapture server, not left out by the
-   * exclude filter, which applies to documents as well as requests.
+   * exclude filter, which applies to documents as well as requests, and on
+   * the page sites.
    */
   recordable(url) {
-    return typeof url === 'string' && url !== '' && url !== 'about:blank' && !this.onServer(url) && !this.excluded(url);
+    return (
+      typeof url === 'string' && url !== '' && url !== 'about:blank' && !this.onServer(url) && !this.excluded(url) && this.onSites(url)
+    );
+  }
+
+  /**
+   * Whether a tab event of a tab whose page is at `url` is recorded: with
+   * every site, whatever it shows; with sites chosen, when it shows one of
+   * them.
+   */
+  tabRecorded(url) {
+    return this.allSites || this.recordable(url);
   }
 
   /** The URL a tab event carries for a tab at `raw`: none for one whose page is not recorded. */
@@ -377,7 +408,10 @@ export class PageRecorder {
     this.started.delete(`${tabId}:${frame.loaderId}`);
     const raw = `${frame.url ?? ''}${frame.urlFragment ?? ''}`;
     tab.url = raw;
-    if (!this.recordable(raw)) return;
+    if (!this.recordable(raw)) {
+      this.onLeave(tabId);
+      return;
+    }
     const backForward = params.type === 'BackForwardCacheRestore';
     // The document request this navigation loaded: its request id is the
     // navigation's loader id. A page restored from the back/forward cache
@@ -507,7 +541,10 @@ export class PageRecorder {
     this.supersede(tabId);
     tab.mainFrame = prerender.targetId;
     tab.url = prerender.url;
-    if (!this.recordable(prerender.url)) return;
+    if (!this.recordable(prerender.url)) {
+      this.onLeave(tabId);
+      return;
+    }
     const fields = {
       kind: 'navigate',
       t: now,
@@ -548,6 +585,8 @@ export class PageRecorder {
 
   emitDialog(open, closed) {
     if (open.url && (this.onServer(open.url) || this.excluded(open.url))) return;
+    // A dialog of a page on another site than the page sites, whatever its frame.
+    if (!this.allSites && !this.recordable(this.tabs.get(open.tabId)?.url || open.url)) return;
     const message = clip(open.message, MESSAGE_MAX_CHARS);
     const answered = open.type === 'prompt' && closed?.result === true ? this.answer(message, closed.userInput) : {};
     const main = this.tabs.get(open.tabId)?.mainFrame;
@@ -602,10 +641,13 @@ export class PageRecorder {
   async tabOpened(tab, { recorded = false } = {}) {
     if (tab?.id == null || (!recorded && !this.recorded.has(tab.openerTabId))) return;
     const t = this.now();
+    const opener = this.recorded.has(tab.openerTabId) ? this.tabs.get(tab.openerTabId)?.url : undefined;
     this.known.add(tab.id);
     if (recorded) this.recorded.add(tab.id);
     const raw = tab.pendingUrl || tab.url || '';
     if (raw) this.tab(tab.id).url = raw;
+    // With sites chosen: opened from a page on them, or for one.
+    if (!this.allSites && !this.recordable(opener) && !this.recordable(raw)) return;
     this.emit({ kind: 'tab', t, tab: tab.id, url: this.tabUrl(raw), what: 'opened', opener: tab.openerTabId, recorded });
   }
 
@@ -625,6 +667,7 @@ export class PageRecorder {
     const info = await this.readTab(tabId);
     const tab = this.tab(tabId);
     if (info?.url) tab.url = info.url;
+    if (!this.tabRecorded(tab.url)) return;
     this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'activated' });
   }
 
@@ -633,7 +676,7 @@ export class PageRecorder {
     const t = this.now();
     const tab = this.tab(tabId);
     this.supersede(tabId);
-    this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'closed' });
+    if (this.tabRecorded(tab.url)) this.emit({ kind: 'tab', t, tab: tabId, url: this.tabUrl(tab.url), page: this.page(tabId), what: 'closed' });
     this.untrack(tabId);
   }
 
@@ -693,8 +736,10 @@ export class PageRecorder {
    */
   async mark({ tabId = null, text = '' } = {}) {
     const t = this.now();
-    const tab = tabId != null && this.recorded.has(tabId) ? tabId : null;
+    let tab = tabId != null && this.recorded.has(tabId) ? tabId : null;
     const info = tab != null ? await this.readTab(tab) : null;
+    // Over a page of another site than the page sites: only the moment and the note.
+    if (tab != null && !this.allSites && !this.recordable(info?.url ?? this.tabs.get(tab)?.url)) tab = null;
     return this.emit({
       kind: 'mark',
       t,

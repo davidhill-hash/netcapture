@@ -46,6 +46,10 @@
       details > summary { cursor: pointer; color: #6e6e73; font-size: 12px; }
       details .field { margin-top: 6px; }
       .field label.inline { display: flex; gap: 6px; align-items: center; margin: 0; color: inherit; font-size: 13px; text-transform: none; letter-spacing: 0; }
+      .pages { margin-top: 8px; font-size: 12px; color: #6e6e73; word-break: break-word; }
+      .pages b { color: #1d1d1f; font-weight: 500; }
+      #pagesEdit { margin-top: 6px; }
+      #pagesEdit .field { margin-top: 6px; }
       #markRow input { flex: 2; }
       #markRow button { flex: 1; }
       .hidden { display: none; }
@@ -90,6 +94,14 @@
         <div class="summary">Navigations, tabs, dialogs and marks</div>
       </div>
     </details>
+
+    <div class="pages hidden" id="pages">
+      <div>Pages on: <b id="pagesText"></b> <a href="#" id="pagesChange">change</a></div>
+      <div class="hidden" id="pagesEdit">
+        <input type="text" id="pagesInput" placeholder="example.com, shop.example.org" />
+        <div class="field"><label class="inline"><input type="checkbox" id="pagesAll" /> All sites</label></div>
+      </div>
+    </div>
 
     <div class="muted privacy"><a href="#" id="privacy"></a></div>
     <div class="muted hidden" id="pageNote"></div>

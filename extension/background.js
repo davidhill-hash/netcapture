@@ -16,7 +16,7 @@
 // feature), and stay in this browser, for Save .har, otherwise.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { resolvePolicy } from './policy.js';
+import { normalizePages, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
@@ -602,7 +602,7 @@ function urlFilter(config) {
   };
 }
 
-async function start({ label, project = null, windowId = null, resume = null, stopSignal = null }) {
+async function start({ label, project = null, windowId = null, resume = null, stopSignal = null, pages = undefined }) {
   if (live) return status();
 
   // The project and the settings are fixed here, and a resume takes them from
@@ -654,6 +654,14 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // gone it falls back to the active one.
   const startTab =
     resume?.activeTabId != null ? await chrome.tabs.get(resume.activeTabId).catch(() => null) : null;
+  // The sites page activity is recorded on: those the popup asked for, or by
+  // default the site of the active tab, or none when it shows no site, such
+  // as a new tab page. A resumed capture keeps those it started with (see
+  // captureConfig()).
+  if (!resume) {
+    const site = siteOf(activeTab?.url);
+    config.pages = normalizePages(pages ?? (site ? [site] : []));
+  }
 
   /** How this capture is uploaded, while recording and after Stop. See contextFor(). */
   const ctx = {
@@ -764,6 +772,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
       onServer: (url) => run.capture.onServer(url),
       // The exclude filter leaves out documents too, the include filter only requests.
       excluded: (url) => exclude.some((match) => match(url)),
+      // As the capture's policy pins them, or will.
+      pages: prior?.policy?.pages ?? config.pages,
       tabInfo: (tabId) => chrome.tabs.get(tabId),
       // Every command the recorder sends while recording has a time limit.
       send: sendCommandWithin,
@@ -1241,6 +1251,7 @@ async function pinPolicy(captureId, ctx) {
     settings: maskedThroughout ? ctx.config : { ...ctx.config, maskCredentials: false },
     maskRules: MASK_RULES,
     server: !uploader.enabled ? null : ctx.handshaken ? { features: uploader.features, maxChunkBytes: uploader.maxChunkBytes } : 'unknown',
+    pages: ctx.config.pages,
     extension: chrome.runtime.getManifest().version,
     chrome: chromeVersion(),
   });
@@ -1843,7 +1854,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return status();
       case 'start': {
         const stopSignal = stopAsked.signal;
-        return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, stopSignal }));
+        return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, pages: msg.pages, stopSignal }));
       }
       case 'setProject': {
         // Refused while recording because start() pins the project.

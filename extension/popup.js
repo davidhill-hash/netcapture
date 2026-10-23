@@ -1,5 +1,6 @@
 import { BAKED_SERVER_BASE } from './baked.js';
 import { loadRecord, saveRecord } from './config.js';
+import { normalizePages, pagesLabel, siteOf } from './policy.js';
 import { recordAfter, showRecord, switchesOf } from './record-controls.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -82,6 +83,77 @@ for (const control of switchesOf(recordControls)) {
     shownRecord = await saveRecord(next);
     showRecord(recordControls, shownRecord);
     if (custom) $('#streams').open = true;
+    // The Pages line, with page activity switched on or off.
+    await paintPages({}, shownRecord);
+  });
+}
+
+// --- page sites -----------------------------------------------------------------
+//
+// Page activity is recorded only on the sites chosen at Start: by default the
+// site of the active tab, which the popup proposes each time it opens, and
+// the person can change it, or choose All sites, until Start. The choice is
+// for that recording only, and is not saved.
+
+/** What the person made of the sites since the popup opened: null to keep the proposal. */
+let pagesChoice = null;
+/** The sites the Pages line shows, which Start is sent. */
+let shownPages = [];
+
+/** Whether a record, or a pinned policy, records page activity. */
+const pageStreamsOn = (record) =>
+  ['actions', 'outlines', 'snapshots', 'screenshots'].some((name) => record?.[name] === true) ||
+  ['console', 'storage'].some((name) => typeof record?.[name] === 'string' && record[name] !== 'off');
+
+/** The site of the tab Start takes: the active tab of the toolbar's window. */
+async function proposedPages() {
+  const windowId = await toolbarWindowId();
+  const [tab] = await chrome.tabs.query(windowId != null ? { active: true, windowId } : { active: true, lastFocusedWindow: true }).catch(() => []);
+  const site = siteOf(tab?.url);
+  return site ? [site] : [];
+}
+
+/**
+ * The Pages line: while recording the sites the capture pinned; otherwise
+ * those the next capture would record on, with change, which opens a box for
+ * the sites and All sites. Shown whenever page activity is recorded.
+ */
+async function paintPages(state, record) {
+  const recording = Boolean(state.recording);
+  const pinned = recording ? (state.policy ?? state.settings?.record) : null;
+  const on = pageStreamsOn(recording ? pinned : record);
+  $('#pages').classList.toggle('hidden', !on);
+  if (!on) return;
+  if (recording) {
+    const pages = state.policy?.pages ?? state.settings?.pages ?? 'all';
+    $('#pagesText').textContent = pagesLabel(pages);
+    $('#pagesChange').classList.add('hidden');
+    $('#pagesEdit').classList.add('hidden');
+    return;
+  }
+  $('#pagesChange').classList.remove('hidden');
+  shownPages = pagesChoice ? (pagesChoice.all ? 'all' : normalizePages(pagesChoice.text)) : await proposedPages();
+  $('#pagesText').textContent = pagesLabel(shownPages);
+  // Not while the person is typing the sites.
+  if (document.activeElement !== $('#pagesInput')) {
+    $('#pagesInput').value = shownPages === 'all' ? '' : shownPages.join(', ');
+    $('#pagesAll').checked = shownPages === 'all';
+  }
+  $('#pagesInput').disabled = $('#pagesAll').checked;
+}
+
+$('#pagesChange').addEventListener('click', (event) => {
+  event.preventDefault();
+  const edit = $('#pagesEdit');
+  edit.classList.toggle('hidden');
+  if (!edit.classList.contains('hidden') && !$('#pagesAll').checked) $('#pagesInput').focus();
+});
+for (const control of [$('#pagesInput'), $('#pagesAll')]) {
+  control.addEventListener(control.type === 'checkbox' ? 'change' : 'input', () => {
+    pagesChoice = { all: $('#pagesAll').checked, text: $('#pagesInput').value };
+    shownPages = pagesChoice.all ? 'all' : normalizePages(pagesChoice.text);
+    $('#pagesText').textContent = pagesLabel(shownPages);
+    $('#pagesInput').disabled = pagesChoice.all;
   });
 }
 
@@ -327,6 +399,7 @@ async function refresh() {
   ]);
   paintSetup(settings);
   paintRecord(state || {}, record);
+  await paintPages(state || {}, record);
   paintPageNote(state || {}, record, settings);
   paintMaskNotice(settings);
   paintPrivacy(state?.recording && state.settings ? state.settings : settings);
@@ -404,9 +477,13 @@ $('#newProject').addEventListener('blur', () => commitNewProject());
  * the focus since, as automation does. Undefined when this page is open in a
  * tab of its own rather than as the toolbar popup.
  */
-async function toolbarWindowId() {
-  if (await chrome.tabs.getCurrent().catch(() => null)) return undefined;
-  return (await chrome.windows.getCurrent().catch(() => null))?.id;
+let toolbarWindow = null;
+function toolbarWindowId() {
+  toolbarWindow ??= (async () => {
+    if (await chrome.tabs.getCurrent().catch(() => null)) return undefined;
+    return (await chrome.windows.getCurrent().catch(() => null))?.id;
+  })();
+  return toolbarWindow;
 }
 
 $('#toggle').addEventListener('click', async () => {
@@ -426,6 +503,8 @@ $('#toggle').addEventListener('click', async () => {
         // filed under what the picker shows.
         project: typed || (picked && picked !== NEW ? picked : undefined),
         windowId: await toolbarWindowId(),
+        // The sites the Pages line shows, when it is shown.
+        ...($('#pages').classList.contains('hidden') ? {} : { pages: shownPages }),
       }),
     );
   } finally {

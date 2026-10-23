@@ -539,6 +539,120 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   check('the reasons for navigations not committed are kept for the latest frames only', () => assert.ok(recorder.requested.size <= 50, String(recorder.requested.size)));
 }
 
+// --- page sites --------------------------------------------------------------------------
+{
+  // Page activity is recorded only in tabs whose page is on the sites chosen
+  // at Start: blog.example.com, and so www.blog.example.com too.
+  const left = [];
+  const { recorder, events, env } = makeRecorder({ pages: ['blog.example.com'], onLeave: (tabId) => left.push(tabId) });
+  recorder.track(7);
+  env.tabs.set(7, { url: 'https://blog.example.com/drafts', title: 'Drafts' });
+  await navigated(recorder, { url: 'https://blog.example.com/drafts', loaderId: 'S1' });
+  await contentLoaded(recorder);
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Saved', url: 'https://blog.example.com/drafts' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true });
+  // Off to another site: no navigate, no dialog, no route change.
+  env.tabs.set(7, { url: 'https://shop.example.org/cart', title: 'Cart' });
+  await navigated(recorder, { url: 'https://shop.example.org/cart', loaderId: 'S2' });
+  await contentLoaded(recorder);
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://shop.example.org/cart#pay', navigationType: 'fragment' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Pay now?', url: 'https://shop.example.org/cart' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true });
+  await recorder.mark({ tabId: 7, text: 'over the shop' });
+  // And back, under a name of the site's.
+  env.tabs.set(7, { url: 'https://www.blog.example.com/posts', title: 'Posts' });
+  await navigated(recorder, { url: 'https://www.blog.example.com/posts', loaderId: 'S3' });
+  await contentLoaded(recorder);
+  await recorder.mark({ tabId: 7, text: 'over the blog' });
+  await recorder.settled();
+
+  check('navigations and dialogs are recorded on the page sites and their subdomains only', () =>
+    assert.deepEqual(
+      events
+        .filter((e) => e.kind !== 'mark')
+        .map((e) => [e.kind, e.url])
+        .sort(),
+      [
+        ['dialog', 'https://blog.example.com/drafts'],
+        ['navigate', 'https://blog.example.com/drafts'],
+        ['navigate', 'https://www.blog.example.com/posts'],
+      ],
+    ));
+  check('nothing of the other site is recorded, its title and messages included', () => {
+    const text = JSON.stringify(events);
+    for (const word of ['shop.example.org', 'Cart', 'Pay now']) assert.ok(!text.includes(word), word);
+  });
+  check('a Mark over a page of another site names no tab, URL or page', () => {
+    const [shop, blog] = events.filter((e) => e.kind === 'mark');
+    assert.deepEqual(rowOf(shop), { id: shop.id, kind: 'mark', t: env.clock, text: 'over the shop' });
+    assert.equal(blog.tab, 7);
+    assert.equal(blog.url, 'https://www.blog.example.com/posts');
+  });
+  check('a tab whose page leaves the sites is said to, for its agents to be disarmed', () => assert.deepEqual(left, [7]));
+}
+
+{
+  const { recorder, events, env } = makeRecorder({ pages: ['blog.example.com'] });
+  env.tabs.set(7, { url: 'https://blog.example.com/admin', title: 'Admin' });
+  env.tabs.set(8, { url: 'https://shop.example.org/', title: 'Shop' });
+  env.tabs.set(9, { url: 'chrome://newtab/', title: 'New Tab' });
+  recorder.track(7);
+  recorder.track(8);
+  await recorder.existing(7);
+  await recorder.existing(8);
+  // A tab the blog opens, for another site; one the person opens; a tab of
+  // the other site that opens one of the blog.
+  await recorder.tabOpened({ id: 10, openerTabId: 7, pendingUrl: 'https://pay.example.test/checkout' }, { recorded: true });
+  await recorder.tabOpened({ id: 9, url: 'chrome://newtab/' }, { recorded: true });
+  await recorder.tabOpened({ id: 11, openerTabId: 8, pendingUrl: 'https://blog.example.com/share' }, { recorded: true });
+  await recorder.tabActivated(8);
+  await recorder.tabActivated(10);
+  await recorder.tabActivated(7);
+  recorder.tabUpdated(9, 'https://blog.example.com/new');
+  env.tabs.set(9, { url: 'https://blog.example.com/new', title: 'New' });
+  await recorder.tabActivated(9);
+  await recorder.tabClosed(10);
+  await recorder.tabClosed(8);
+  await recorder.tabClosed(7);
+
+  check('a tab open at Start is navigate how existing only when its page is on the sites', () =>
+    assert.deepEqual(events.filter((e) => e.kind === 'navigate').map((e) => [e.tab, e.how]), [[7, 'existing']]));
+  check('tab events are recorded for tabs on the sites, and for tabs their pages open, without another site\'s URL', () =>
+    assert.deepEqual(
+      events.filter((e) => e.kind === 'tab').map((e) => [e.what, e.tab, e.url ?? null]),
+      [
+        ['opened', 10, null],
+        ['opened', 11, 'https://blog.example.com/share'],
+        ['activated', 7, 'https://blog.example.com/admin'],
+        ['activated', 9, 'https://blog.example.com/new'],
+        ['closed', 7, 'https://blog.example.com/admin'],
+      ],
+    ));
+}
+
+{
+  // Every site, as a capture of an earlier version recorded, and the
+  // default: what the tests above check.
+  const { recorder, events, env } = makeRecorder({ pages: 'all' });
+  env.tabs.set(8, { url: 'https://shop.example.org/', title: 'Shop' });
+  recorder.track(8);
+  await recorder.existing(8);
+  check('with all sites, every site is recorded', () => assert.deepEqual(events.map((e) => [e.kind, e.url]), [['navigate', 'https://shop.example.org/']]));
+}
+
+{
+  // No site at all, as when recording started on a new tab page: nothing of
+  // any page, and the recording itself still.
+  const { recorder, events, env } = makeRecorder({ pages: [] });
+  recorder.track(7);
+  await recorder.existing(7);
+  await navigated(recorder, { url: 'https://blog.example.com/drafts' });
+  await contentLoaded(recorder);
+  recorder.session({ extension: '1.1.0' });
+  await recorder.settled();
+  check('with no site, no page activity is recorded, and the session is', () => assert.deepEqual(events.map((e) => e.kind), ['session']));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();
