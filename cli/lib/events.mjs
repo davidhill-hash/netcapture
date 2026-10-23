@@ -72,6 +72,21 @@ function value(v) {
 }
 
 const str = (v) => typeof v === 'string' && v !== '';
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/** An action's target as its row names it: its role and its name, and for some its field. */
+function target(row, { field = false } = {}) {
+  const parts = [];
+  const named = [str(row.role) ? token(row.role) : '', str(row.name) ? quote(row.name) : ''].filter(Boolean).join(' ');
+  if (named) parts.push(named);
+  if (field && str(row.field)) parts.push(`[field=${token(row.field, NAME_CHARS)}]`);
+  return parts;
+}
+
+/** A path a page wrote, as a submit's action: as it is when it is plain, quoted otherwise. */
+const path = (value) => (/^[\x21-\x7e]+$/.test(value) && !/[()"\\]/.test(value) && value.length <= TEXT_CHARS ? value : quote(value, TEXT_CHARS));
+
+const KEY_MODS = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Meta' };
 
 /** What a row says about itself, after its kind: per kind, and in general for kinds of later versions. */
 export function describe(row) {
@@ -118,6 +133,34 @@ export function describe(row) {
     case 'mark':
       if (str(row.text)) parts.push(quote(row.text, TEXT_CHARS));
       break;
+    case 'click': {
+      parts.push(...target(row, { field: true }));
+      // A target never described says nothing: where it was, then.
+      if (!parts.length && num(row.x) && num(row.y)) parts.push(`at ${token(row.x, 12)},${token(row.y, 12)}`);
+      const how = row.button === 2 ? 'right' : row.button === 1 ? 'middle' : row.count === 2 ? 'double' : row.count === 0 ? 'keyboard' : null;
+      if (how) parts.push(`(${how})`);
+      break;
+    }
+    case 'submit': {
+      parts.push(str(row.name) ? `form ${quote(row.name)}` : 'form');
+      const how = [[str(row.method) ? token(row.method) : '', str(row.action) ? path(row.action) : ''].filter(Boolean).join(' ')];
+      if (str(row.override)) how.push(`override ${token(row.override)}`);
+      if (how[0] || how.length > 1) parts.push(`(${how.filter(Boolean).join(', ')})`);
+      break;
+    }
+    case 'key': {
+      const mods = Array.isArray(row.mods) ? row.mods.filter((m) => Object.hasOwn(KEY_MODS, m)).map((m) => KEY_MODS[m]) : [];
+      const key = str(row.key) ? token(row.key) : '?';
+      parts.push(mods.length ? `${mods.join('+')}+${key}` : key);
+      const where = target(row);
+      if (where.length) parts.push(`in ${where.join(' ')}`);
+      break;
+    }
+    case 'scroll': {
+      parts.push(...target(row));
+      if (num(row.x) && num(row.y)) parts.push(`to ${token(row.x, 12)},${token(row.y, 12)}${num(row.maxY) ? ` of ${token(row.maxY, 12)}` : ''}`);
+      break;
+    }
     default: {
       // A kind of a later version, or of another recorder: what most kinds carry.
       if (str(row.role) || str(row.name)) parts.push([str(row.role) ? token(row.role) : '', str(row.name) ? quote(row.name) : ''].filter(Boolean).join(' '));

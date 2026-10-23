@@ -153,6 +153,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
+  A click prints its target (`button "Save"`, and `(right)`, `(double)` or
+  `(keyboard)` when it was one), a submit its form, method, action and
+  override, a key its modifiers and what it was pressed in
+  (`Ctrl+s  in textbox "Title"`), a scroll where it came to rest.
   Strings a page wrote, URLs among them, are printed quoted, with control
   characters, terminal escapes and Unicode format characters written out,
   and any other member is printed as it is only when it is a single plain

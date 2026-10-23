@@ -61,6 +61,43 @@ check('tab, dialog, session, gap and mark say what happened', () => {
   assert.equal(describe({ kind: 'mark' }), '');
 });
 
+check('a click names its target, and says when it was not a plain left click', () => {
+  assert.equal(describe({ kind: 'click', role: 'button', name: 'Save', button: 0, count: 1, x: 140, y: 352 }), 'button "Save"');
+  assert.equal(describe({ kind: 'click', role: 'textbox', name: 'Title', field: 'post[title]', button: 0, count: 1 }), 'textbox "Title"  [field=post[title]]');
+  assert.equal(describe({ kind: 'click', role: 'button', name: 'Close', button: 2 }), 'button "Close"  (right)');
+  assert.equal(describe({ kind: 'click', role: 'link', name: 'Open', button: 1, count: 1 }), 'link "Open"  (middle)');
+  assert.equal(describe({ kind: 'click', role: 'button', name: 'Publish', button: 0, count: 2 }), 'button "Publish"  (double)');
+  assert.equal(describe({ kind: 'click', role: 'button', name: 'Save', button: 0, count: 0 }), 'button "Save"  (keyboard)');
+  // A target never described: where the click was, only.
+  assert.equal(describe({ kind: 'click', button: 0, count: 1, x: 12, y: 30 }), 'at 12,30');
+  assert.equal(
+    eventLine(row({ kind: 'click', role: 'link', name: 'Edit', button: 0, count: 1 })),
+    '   e31  10:15:21.402  tab 3    click     link "Edit"',
+  );
+});
+
+check('a submit names its form, method, action and the method it asks for', () => {
+  assert.equal(
+    describe({ kind: 'submit', name: 'Edit post', method: 'POST', action: '/admin/posts/42', override: 'PATCH' }),
+    'form "Edit post"  (POST /admin/posts/42, override PATCH)',
+  );
+  assert.equal(describe({ kind: 'submit', method: 'GET', action: '/search?q=' }), 'form  (GET /search?q=)');
+  // An action is a string the page wrote: quoted unless it is a plain path.
+  assert.equal(describe({ kind: 'submit', method: 'POST', action: '/a b) (forged' }), 'form  (POST "/a b) (forged")');
+});
+
+check('a key says which, with its modifiers, and what it was pressed in', () => {
+  assert.equal(describe({ kind: 'key', key: 'Enter', role: 'textbox', name: 'Title' }), 'Enter  in textbox "Title"');
+  assert.equal(describe({ kind: 'key', key: 'k', mods: ['ctrl', 'shift'], role: 'textbox', name: 'Title' }), 'Ctrl+Shift+k  in textbox "Title"');
+  assert.equal(describe({ kind: 'key', key: 'Escape' }), 'Escape');
+  assert.equal(describe({ kind: 'key', key: 'Enter  in button "Pay"' }), '"Enter  in button \\"Pay\\""');
+});
+
+check('a scroll says where its scroller came to rest, and how far it goes', () => {
+  assert.equal(describe({ kind: 'scroll', role: 'document', x: 0, y: 1200, maxY: 4000 }), 'document  to 0,1200 of 4000');
+  assert.equal(describe({ kind: 'scroll', role: 'list', name: 'Posts', x: 0, y: 80 }), 'list "Posts"  to 0,80');
+});
+
 check('a kind of a later version prints what such events usually carry', () => {
   assert.equal(describe({ kind: 'input', role: 'textbox', name: 'Title', field: 'post[title]', value: 'Spring' }), 'textbox "Title"  [field=post[title]]  = "Spring"');
   assert.equal(describe({ kind: 'acme.audit', url: 'https://blog.example.com/' }), '"https://blog.example.com/"');
