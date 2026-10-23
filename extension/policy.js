@@ -257,6 +257,92 @@ function serverPart(server) {
   };
 }
 
+// --- page sites ------------------------------------------------------------------
+//
+// Page activity is recorded only in tabs whose top-level document is on the
+// sites chosen when recording starts (the policy's `pages`): by default the
+// site of the active tab, or every site. A site is a host name, and a page is
+// on it when its host is that name or a name under it: example.com takes in
+// www.example.com and shop.example.com, and not notexample.com. The network
+// is recorded whatever the sites (see Tabs and the URL filters).
+
+/** The most sites a capture keeps, and the longest name a site can have. */
+const MAX_PAGE_SITES = 50;
+const MAX_SITE_CHARS = 253;
+const WEB_SCHEMES = new Set(['http:', 'https:', 'ws:', 'wss:']);
+
+/** The host of a web URL, lower-cased, without a trailing dot; null for any other URL. */
+function hostOf(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url ?? ''));
+  } catch {
+    return null;
+  }
+  if (!WEB_SCHEMES.has(parsed.protocol)) return null;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  return host || null;
+}
+
+/**
+ * The site proposed for the page at `url` when recording starts: its host
+ * without a leading `www.`, so that the site's other names are taken in.
+ * Null for a page that has no host, such as a new tab page, about:blank or a
+ * file.
+ */
+export function siteOf(url) {
+  const host = hostOf(url);
+  if (!host) return null;
+  return host.startsWith('www.') && host.length > 4 ? host.slice(4) : host;
+}
+
+/** One site as a person wrote it, as a host name; null when it is none. */
+function siteFrom(raw) {
+  if (typeof raw !== 'string') return null;
+  let text = raw.trim().toLowerCase();
+  if (!text) return null;
+  // A URL pasted whole names its host; otherwise what follows the host goes.
+  if (!text.includes('://')) text = `http://${text.replace(/^\*?\./, '')}`;
+  const host = hostOf(text);
+  if (!host || host.length > MAX_SITE_CHARS || !/^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])$/.test(host)) return null;
+  return host;
+}
+
+/**
+ * Page sites made valid: 'all', or a list of host names, each once, at most
+ * MAX_PAGE_SITES. `input` is a list, or text with the sites separated by
+ * commas, spaces or lines, as a person types them; 'all' anywhere in it is
+ * every site. What is no host is dropped, so that nothing left is no site,
+ * never every site.
+ */
+export function normalizePages(input) {
+  if (input === 'all') return 'all';
+  const items = typeof input === 'string' ? input.split(/[\s,]+/) : Array.isArray(input) ? input : [];
+  if (items.some((item) => typeof item === 'string' && item.trim().toLowerCase() === 'all')) return 'all';
+  const out = [];
+  for (const item of items) {
+    const site = siteFrom(item);
+    if (site && !out.includes(site)) out.push(site);
+    if (out.length === MAX_PAGE_SITES) break;
+  }
+  return out;
+}
+
+/** Whether the page at `url` is on `pages`: 'all', or a list of sites (see normalizePages()). */
+export function onPageSites(url, pages) {
+  if (pages === 'all') return true;
+  if (!Array.isArray(pages)) return false;
+  const host = hostOf(url);
+  if (!host) return false;
+  return pages.some((site) => host === site || host.endsWith(`.${site}`));
+}
+
+/** Page sites as the popup and the policy line name them. */
+export function pagesLabel(pages) {
+  if (pages === 'all') return 'all sites';
+  return Array.isArray(pages) && pages.length ? pages.join(', ') : 'no site';
+}
+
 /**
  * The policy a capture pins at Start.
  *
@@ -305,7 +391,7 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
     maxBodyBytes: chosen.maxBodyBytes,
     bodyCeiling: bodyCeiling(chosen.maxBodyBytes),
     ...resolved,
-    ...(anyPageStream ? { pages: Array.isArray(pages) ? [...pages] : 'all' } : {}),
+    ...(anyPageStream ? { pages: normalizePages(pages) } : {}),
     maskCredentials: masked,
     ...(masked && maskRules !== null ? { maskRules } : {}),
     redactSecrets: Boolean(settings.redactSecrets),
@@ -417,7 +503,7 @@ export function policyLine(capture) {
     return `not recorded${bodies}`;
   }
   const parts = [policy.preset === undefined ? 'no preset' : labelOf(policy.preset)];
-  if (Array.isArray(policy.pages)) parts.push(`pages ${printable(policy.pages.join(', '))}`);
+  if (Array.isArray(policy.pages)) parts.push(`pages ${policy.pages.length ? printable(policy.pages.join(', ')) : 'no site'}`);
   else if (policy.pages === 'all') parts.push('pages all sites');
   if (policy.bodies === 'none') parts.push('bodies none');
   else if (policy.bodies !== undefined) {
