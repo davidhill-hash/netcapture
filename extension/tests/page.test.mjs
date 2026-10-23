@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { Capture } from '../capture.js';
 import { DEFAULTS } from '../config.js';
-import { EVENT_ROW_MAX_BYTES, PAGE_EVENTS, PageRecorder, newBoot } from '../page.js';
+import { AGENT_LIMITS, DESCRIPTOR_MAX_BYTES, EVENT_MAX_BYTES, EVENT_ROW_MAX_BYTES, PAGE_EVENTS, PageRecorder, newBoot } from '../page.js';
 // A classic script that defines globalThis.netcaptureMask.
 import '../mask.js';
 
@@ -651,6 +651,313 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   recorder.session({ extension: '1.1.0' });
   await recorder.settled();
   check('with no site, no page activity is recorded, and the session is', () => assert.deepEqual(events.map((e) => e.kind), ['session']));
+}
+
+// --- the agent's actions -------------------------------------------------------------------
+//
+// What page/agent.js reports from a frame, as background.js hands it over:
+// the frame it came from (Chrome's frame id, 0 for the top frame, and its
+// URL) and one item. The recorder makes the event: its envelope, the row
+// fields its kind has, and the descriptors in its detail, each checked.
+
+const TOP = { tabId: 7, frameId: 0, url: 'https://blog.example.com/admin/posts' };
+const SAVE = {
+  role: 'button',
+  name: 'Save',
+  nameFrom: 'contents',
+  tag: 'button',
+  type: 'submit',
+  testId: 'save-post',
+  form: { name: 'Edit post', method: 'POST', action: 'https://blog.example.com/admin/posts/42' },
+  context: ['main', 'form "Edit post"'],
+  rect: [120, 340, 64, 28],
+};
+const agentRecorder = (overrides = {}) => {
+  const made = makeRecorder({ agents: true, pages: ['blog.example.com'], ...overrides });
+  made.recorder.track(7);
+  made.recorder.tab(7).url = 'https://blog.example.com/admin/posts';
+  made.recorder.tab(7).mainFrame = 'MAIN';
+  return made;
+};
+
+{
+  const { recorder } = agentRecorder();
+  const may = (topUrl, frameUrl = topUrl, frameOrigin = undefined) => recorder.agentMayArm({ topUrl, frameUrl, frameOrigin });
+  check('an agent may arm in a page on the sites, and in any frame of it but the server and excluded ones', () => {
+    assert.equal(may('https://blog.example.com/admin'), true);
+    assert.equal(may('https://www.blog.example.com/admin'), true);
+    assert.equal(may('https://blog.example.com/admin', 'https://pay.example.test/card'), true);
+    assert.equal(may('https://blog.example.com/admin', 'about:blank', 'https://blog.example.com'), true);
+    assert.equal(may('https://blog.example.com/admin', 'about:srcdoc'), true);
+    assert.equal(may('https://shop.example.org/'), false);
+    assert.equal(may('https://blog.example.com/analytics/x'), false);
+    assert.equal(may('https://blog.example.com/admin', 'https://blog.example.com/analytics/frame'), false);
+    assert.equal(may('https://blog.example.com/admin', `${SERVER}/captures`), false);
+    // A frame of the server that shows about:blank is the server's all the same.
+    assert.equal(may('https://blog.example.com/admin', 'about:blank', SERVER), false);
+    assert.equal(may(`${SERVER}/captures`), false);
+    assert.equal(may('about:blank'), false);
+    assert.equal(may(undefined), false);
+  });
+  const { recorder: off } = makeRecorder({ agents: false });
+  check('with no page stream that needs the agent, none arms', () => assert.equal(off.agentMayArm({ topUrl: 'https://blog.example.com/', frameUrl: 'https://blog.example.com/' }), false));
+}
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const at = env.clock - 250.5;
+  recorder.agentAction(TOP, { kind: 'click', at, button: 0, count: 1, x: 140.4, y: 352.6, target: SAVE });
+  const [click] = events;
+  check('a click is an event at the pointerdown, with the row fields of its kind and the target in its detail', () =>
+    assert.deepEqual(click, {
+      id: 'k3f9qa.1',
+      kind: 'click',
+      t: at,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: 'https://blog.example.com/admin/posts',
+      page: 'page_a1b2c3d4_1',
+      button: 0,
+      count: 1,
+      x: 140,
+      y: 353,
+      role: 'button',
+      name: 'Save',
+      detail: { target: SAVE },
+    }));
+  check('an event of an agent is within the sizes the protocol allows', () => {
+    assert.ok(bytes(rowOf(click)) <= EVENT_ROW_MAX_BYTES);
+    assert.ok(bytes(click) <= EVENT_MAX_BYTES);
+  });
+
+  // After a route change the top frame's URL is the one the tab shows now.
+  recorder.tab(7).url = 'https://blog.example.com/admin/posts?page=2#list';
+  recorder.agentAction(TOP, { kind: 'click', at, button: 2, x: 1, y: 2, target: { role: 'link', name: 'Next', tag: 'a', field: 'next' } });
+  check("a click names the URL the tab shows, masked, and a right click's button", () => {
+    const right = events.at(-1);
+    assert.equal(right.url, 'https://blog.example.com/admin/posts?page=2#list');
+    assert.deepEqual([right.button, right.count, right.field, right.role, right.name], [2, undefined, 'next', 'link', 'Next']);
+  });
+  recorder.tab(7).url = 'https://blog.example.com/admin/posts';
+
+  // A click from the keyboard: no pointer, count 0, no position.
+  recorder.agentAction(TOP, { kind: 'click', at, button: 0, count: 0, target: SAVE });
+  check('a click made from the keyboard has count 0 and no position', () => {
+    const e = events.at(-1);
+    assert.deepEqual([e.count, 'x' in e, 'y' in e], [0, false, false]);
+  });
+
+  recorder.agentAction(TOP, {
+    kind: 'submit',
+    at,
+    method: 'POST',
+    action: '/admin/posts/42?password=%5Bmasked%3Apassword%5D',
+    override: 'PATCH',
+    target: { role: 'form', name: 'Edit post', tag: 'form', form: SAVE.form },
+    submitter: SAVE,
+  });
+  check('a submit names the form, its method, its action and the method it asks for, with the form and the submitter', () => {
+    const e = events.at(-1);
+    assert.deepEqual(rowOf(e), {
+      id: e.id,
+      kind: 'submit',
+      t: at,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: 'https://blog.example.com/admin/posts',
+      page: 'page_a1b2c3d4_1',
+      name: 'Edit post',
+      method: 'POST',
+      action: '/admin/posts/42?password=%5Bmasked%3Apassword%5D',
+      override: 'PATCH',
+    });
+    assert.deepEqual(e.detail, { target: { role: 'form', name: 'Edit post', tag: 'form', form: SAVE.form }, submitter: SAVE });
+  });
+
+  for (const [key, mods] of [['Enter', []], ['Tab', ['shift']], ['s', ['ctrl']], ['K', ['meta', 'shift']], ['F5', []], ['ArrowDown', ['alt']]]) {
+    recorder.agentAction(TOP, { kind: 'key', at, key, mods, target: { role: 'textbox', name: 'Title', tag: 'input', field: 'post[title]' } });
+  }
+  // Never a printable key on its own, a modifier, or a name of the page's making.
+  for (const [key, mods] of [['a', []], ['a', ['shift']], ['Control', ['ctrl']], ['Backspace', []], ['x'.repeat(40), ['ctrl']], [42, []]]) {
+    recorder.agentAction(TOP, { kind: 'key', at, key, mods, target: { role: 'textbox' } });
+  }
+  check('keys are the named ones and chords, with their modifiers in a fixed order; nothing a person types', () =>
+    assert.deepEqual(
+      events.filter((e) => e.kind === 'key').map((e) => [e.key, e.mods ?? [], e.role, e.name, e.detail.target.field]),
+      [
+        ['Enter', [], 'textbox', 'Title', 'post[title]'],
+        ['Tab', ['shift'], 'textbox', 'Title', 'post[title]'],
+        ['s', ['ctrl'], 'textbox', 'Title', 'post[title]'],
+        ['K', ['shift', 'meta'], 'textbox', 'Title', 'post[title]'],
+        ['F5', [], 'textbox', 'Title', 'post[title]'],
+        ['ArrowDown', ['alt'], 'textbox', 'Title', 'post[title]'],
+      ],
+    ));
+
+  recorder.agentAction(TOP, { kind: 'scroll', at, x: 0, y: 1200.7, maxY: 4000, target: { role: 'document' } });
+  recorder.agentAction(TOP, { kind: 'scroll', at, x: -5, y: 'far', maxY: 10, target: { role: 'list', name: 'Posts' } });
+  check('a scroll gives the position it came to and how far it can go, rounded; nothing that is no position', () =>
+    assert.deepEqual(
+      events.filter((e) => e.kind === 'scroll').map((e) => [e.x, e.y, e.maxY, e.role, e.name]),
+      [
+        [0, 1201, 4000, 'document', undefined],
+        [undefined, undefined, 10, 'list', 'Posts'],
+      ],
+    ));
+
+  const before = events.length;
+  recorder.agentAction(TOP, { kind: 'click', at, target: { ignored: true, name: 'Account 1234', role: 'button' } });
+  check('an ignored target is {ignored: true}, with nothing of it in the row', () => {
+    const e = events.at(-1);
+    assert.equal(events.length, before + 1);
+    assert.deepEqual(e.detail, { target: { ignored: true } });
+    assert.deepEqual(['role' in e, 'name' in e, 'field' in e], [false, false, false]);
+  });
+
+  // What an agent sends is checked, not taken as it is.
+  recorder.agentAction(TOP, {
+    kind: 'click',
+    at: Number.NaN,
+    button: 9,
+    count: 'two',
+    x: Infinity,
+    target: {
+      role: 'button<script>',
+      name: 'n'.repeat(500),
+      nameFrom: 'whatever',
+      tag: 'button',
+      state: ['checked', 'hacked', 'checked'],
+      rect: [1, 2, 'x', 4],
+      shadow: 'ajar',
+      form: { name: 'f', method: 'PUT', action: 'a'.repeat(900), extra: 1 },
+      context: ['main', 42, 'c'.repeat(300), 'd', 'e', 'f'],
+      __proto__: { injected: true },
+      onclick: 'alert(1)',
+    },
+  });
+  const odd = events.at(-1);
+  check("an agent's fields are checked: unknown ones dropped, strings clipped, enums kept to what they name", () => {
+    assert.equal(odd.t, env.clock);
+    assert.deepEqual(['button' in odd, 'count' in odd, 'x' in odd], [false, false, false]);
+    const target = odd.detail.target;
+    assert.deepEqual(Object.keys(target).sort(), ['context', 'form', 'name', 'state', 'tag']);
+    assert.equal(target.name.length, 160);
+    assert.deepEqual(target.state, ['checked']);
+    assert.deepEqual(Object.keys(target.form).sort(), ['action', 'name']);
+    assert.equal(target.context.length, 4);
+    assert.ok(target.context.every((c) => typeof c === 'string' && c.length <= 120));
+    assert.ok(bytes(target) <= DESCRIPTOR_MAX_BYTES);
+    assert.equal(odd.role, undefined);
+  });
+  const many = { ...SAVE, context: Array.from({ length: 4 }, () => 'x'.repeat(120)), label: 'l'.repeat(160), placeholder: 'p'.repeat(160), id: 'i'.repeat(160), testId: 't'.repeat(160), field: 'f'.repeat(160), autocomplete: 'a'.repeat(100), name: 'n'.repeat(160) };
+  recorder.agentAction(TOP, { kind: 'click', at, target: many });
+  check('a descriptor larger than 1.5 KB gives up its least telling parts', () => {
+    const target = events.at(-1).detail.target;
+    assert.ok(bytes(target) <= DESCRIPTOR_MAX_BYTES, String(bytes(target)));
+    assert.equal(target.role, 'button');
+    assert.ok(target.name.length > 0);
+  });
+
+  const count = events.length;
+  for (const item of [null, 'click', { kind: 'navigate', at }, { kind: 'click', at, target: 'button' }, { kind: 'submit', at, method: 'POST' }]) recorder.agentAction(TOP, item);
+  check('an item of no kind an agent records, or with no target, is not recorded', () => assert.equal(events.length, count));
+}
+
+{
+  // Frames: Chrome's frame ids are not the debugger's, so a frame's is found
+  // by its URL among the frames the debugger reported in that tab.
+  const { recorder, events } = agentRecorder();
+  const frame = (id, url, parentId = 'MAIN') => recorder.handleEvent(TAB, 'Page.frameNavigated', { frame: { id, parentId, loaderId: `L${id}`, url }, type: 'Navigation' });
+  await frame('PAY', 'https://pay.example.test/card');
+  await frame('AD1', 'https://ads.example.net/slot');
+  await frame('AD2', 'https://ads.example.net/slot');
+  // An out-of-process frame reports itself on a session of its own.
+  await recorder.handleEvent({ tabId: 7, sessionId: 'S-oop' }, 'Page.frameNavigated', { frame: { id: 'OOP', parentId: 'MAIN', loaderId: 'LO', url: 'https://maps.example.org/embed' }, type: 'Navigation' });
+  const click = (url) => recorder.agentAction({ tabId: 7, frameId: 31, url }, { kind: 'click', at: 1, target: { role: 'button', name: 'Pay' } });
+  click('https://pay.example.test/card#cvc');
+  click('https://ads.example.net/slot');
+  click('https://unknown.example.com/');
+  click('https://maps.example.org/embed');
+  await recorder.handleEvent(TAB, 'Page.frameDetached', { frameId: 'PAY', reason: 'remove' });
+  click('https://pay.example.test/card');
+  check('a frame is named when exactly one frame of the tab shows its URL, and is not the top', () =>
+    assert.deepEqual(events.map((e) => [e.frame, e.top, e.url]), [
+      ['PAY', undefined, 'https://pay.example.test/card#cvc'],
+      [undefined, undefined, 'https://ads.example.net/slot'],
+      [undefined, undefined, 'https://unknown.example.com/'],
+      ['OOP', undefined, 'https://maps.example.org/embed'],
+      [undefined, undefined, 'https://pay.example.test/card'],
+    ]));
+  // A new document in the top frame takes its frames with it.
+  await navigated(recorder, { url: 'https://blog.example.com/next', loaderId: 'N2' });
+  click('https://maps.example.org/embed');
+  check("a top-level navigation forgets the old document's frames", () => assert.equal(events.at(-1).frame, undefined));
+}
+
+{
+  // Recorded only while the tab's page is on the sites and not excluded,
+  // whenever the agent's message arrives.
+  const { recorder, events } = agentRecorder();
+  recorder.tab(7).url = 'https://shop.example.org/cart';
+  recorder.agentAction(TOP, { kind: 'click', at: 1, target: SAVE });
+  recorder.tab(7).url = 'https://blog.example.com/analytics/view';
+  recorder.agentAction(TOP, { kind: 'click', at: 1, target: SAVE });
+  recorder.tab(7).url = 'https://blog.example.com/admin';
+  recorder.agentAction({ ...TOP, frameId: 4, url: `${SERVER}/captures` }, { kind: 'click', at: 1, target: SAVE });
+  recorder.agentAction({ ...TOP, frameId: 4, url: 'https://blog.example.com/analytics/frame' }, { kind: 'click', at: 1, target: SAVE });
+  recorder.agentAction({ tabId: 8, frameId: 0, url: 'https://blog.example.com/' }, { kind: 'click', at: 1, target: SAVE });
+  check('nothing is recorded from a page that left the sites, an excluded view or frame, the server, or a tab not recorded', () => assert.deepEqual(events, []));
+  await recorder.drain();
+  recorder.agentAction(TOP, { kind: 'click', at: 1, target: SAVE });
+  check('nor after Stop', () => assert.deepEqual(events, []));
+}
+
+{
+  // A tab's agents may report 20 actions a second, in bursts of up to 100;
+  // what is over is not recorded, and a gap says so, at most once a second.
+  const { recorder, events, env } = agentRecorder({ limits: { ...AGENT_LIMITS, gapMs: 20 } });
+  for (let i = 0; i < 130; i++) recorder.agentAction(TOP, { kind: 'key', at: env.clock, key: 'Tab', mods: [], target: { role: 'link' } });
+  recorder.agentAction(TOP, { kind: 'scroll', at: env.clock, x: 0, y: 1, target: { role: 'document' } });
+  await sleep(40);
+  env.clock += 1000;
+  for (let i = 0; i < 25; i++) recorder.agentAction(TOP, { kind: 'click', at: env.clock, target: SAVE });
+  await sleep(40);
+  const keys = events.filter((e) => e.kind === 'key').length;
+  const clicks = events.filter((e) => e.kind === 'click').length;
+  const gaps = events.filter((e) => e.kind === 'gap');
+  check('a burst is recorded up to 100, and 20 a second after it', () => assert.deepEqual([keys, clicks], [100, 20]));
+  check('what was over is a rate-limit gap per second, with how many and which kinds, in that tab', () =>
+    assert.deepEqual(
+      gaps.map((g) => [g.reason, g.tab, g.dropped, g.kinds, typeof g.since]),
+      [
+        ['rate-limit', 7, 31, ['key', 'scroll'], 'number'],
+        ['rate-limit', 7, 5, ['click'], 'number'],
+      ],
+    ));
+}
+
+{
+  // What the agent itself could not keep while the worker was away.
+  const { recorder, events, env } = agentRecorder();
+  recorder.agentAction(TOP, { kind: 'gap', reason: 'queue-full', since: env.clock - 5000, dropped: 12, kinds: ['click', 'scroll', 'evil kind!'] });
+  recorder.agentAction(TOP, { kind: 'gap', reason: 'worker-restart', dropped: 1 });
+  check("an agent's overflow is a queue-full gap, with when it began, how many and which kinds", () =>
+    assert.deepEqual(events.map((e) => [e.kind, e.reason, e.tab, e.since, e.dropped, e.kinds]), [['gap', 'queue-full', 7, env.clock - 5000, 12, ['click', 'scroll']]]));
+}
+
+{
+  const { recorder, events, env } = agentRecorder({ maskUrl: (url) => url, mask: null });
+  recorder.tab(7).url = 'https://blog.example.com/login?password=hunter2';
+  recorder.agentAction(TOP, { kind: 'click', at: env.clock, target: SAVE });
+  const { recorder: masked, events: maskedEvents } = agentRecorder();
+  masked.tab(7).url = 'https://blog.example.com/login?password=hunter2';
+  masked.agentAction(TOP, { kind: 'click', at: env.clock, target: SAVE });
+  check("an action's URL is masked as the capture masks URLs", () => {
+    assert.equal(events[0].url, 'https://blog.example.com/login?password=hunter2');
+    assert.equal(maskedEvents[0].url, 'https://blog.example.com/login?password=%5Bmasked%3Apassword%5D');
+  });
 }
 
 // --- session, gap and mark --------------------------------------------------------------

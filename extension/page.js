@@ -1,8 +1,9 @@
 // Page activity recorded from the debugger connection the extension already
 // holds: navigations, tabs, dialogs and prerender activations, as events, and
-// the session, gap and mark events around them. Built like capture.js, and
-// as pure: every Chrome dependency is an argument, so the translation runs
-// in Node (tests/page.test.mjs).
+// the session, gap and mark events around them; and the actions the page
+// agent reports from the page (page/agent.js): clicks, submits, keys and
+// scrolls. Built like capture.js, and as pure: every Chrome dependency is an
+// argument, so the translation runs in Node (tests/page.test.mjs).
 //
 // An event is a JSON object (docs/protocol.md, the events feature; the kinds
 // are docs/events.md): `id`, `kind` and `t`, in milliseconds since the epoch
@@ -24,6 +25,17 @@ import { onPageSites } from './policy.js';
 
 /** The most a row (an event without its detail) takes, in UTF-8 bytes of its JSON. */
 export const EVENT_ROW_MAX_BYTES = 2048;
+/** The most an event takes, its detail included (docs/protocol.md). */
+export const EVENT_MAX_BYTES = 16_384;
+/** The most a target descriptor takes, as page/describe.js keeps it. */
+export const DESCRIPTOR_MAX_BYTES = 1536;
+/**
+ * What a tab's agents may report: `rate` actions a second, in bursts of up
+ * to `burst`, and a gap for what is over at most every `gapMs`.
+ */
+export const AGENT_LIMITS = Object.freeze({ rate: 20, burst: 100, gapMs: 1000 });
+/** The most frames a tab's frame map keeps, by the URL they show. */
+const FRAMES_KEPT = 200;
 const URL_MAX_CHARS = 2048;
 const TITLE_MAX_CHARS = 300;
 const MESSAGE_MAX_CHARS = 500;
@@ -106,6 +118,113 @@ function fitRow(event) {
   }
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** A string an agent sent, clipped to `max`, or undefined when it is not one or is empty. */
+function text(value, max) {
+  return typeof value === 'string' && value !== '' ? clip(value, max) : undefined;
+}
+
+/** A finite number an agent sent, rounded, within [min, max]; undefined otherwise. */
+function whole(value, min = -1e9, max = 1e9) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  const n = Math.round(value);
+  return n >= min && n <= max ? n : undefined;
+}
+
+const NAME_FROM = new Set(['labelledby', 'aria-label', 'label', 'contents', 'value', 'alt', 'placeholder', 'title']);
+const STATES = ['required', 'disabled', 'checked', 'expanded', 'selected', 'readonly', 'invalid'];
+const METHODS = new Set(['GET', 'POST', 'DIALOG']);
+
+/**
+ * A target descriptor as page/describe.js makes it, read member by member:
+ * what is not a member of a descriptor, or not of its kind, is left out, and
+ * strings are clipped. Kept within DESCRIPTOR_MAX_BYTES by giving up the
+ * least telling members first.
+ */
+function descriptor(raw) {
+  if (raw.ignored === true) return { ignored: true };
+  const d = {};
+  const role = text(raw.role, 40);
+  if (role && /^[a-z-]{2,40}$/.test(role)) d.role = role;
+  for (const [key, max] of [['name', 160], ['tag', 40], ['type', 40], ['field', 160], ['id', 160], ['autocomplete', 100], ['placeholder', 160], ['testId', 160], ['label', 160]]) {
+    const value = text(raw[key], max);
+    if (value !== undefined) d[key] = value;
+  }
+  if (d.tag && !/^[a-z][a-z0-9-]{0,39}$/.test(d.tag)) delete d.tag;
+  if (NAME_FROM.has(raw.nameFrom)) d.nameFrom = raw.nameFrom;
+  if (Array.isArray(raw.state)) {
+    const states = STATES.filter((state) => raw.state.includes(state));
+    if (states.length) d.state = states;
+  }
+  if (isObject(raw.form)) {
+    const form = { name: text(raw.form.name, 160), id: text(raw.form.id, 160), method: METHODS.has(raw.form.method) ? raw.form.method : undefined, action: text(raw.form.action, 300) };
+    for (const key of Object.keys(form)) if (form[key] === undefined) delete form[key];
+    if (Object.keys(form).length) d.form = form;
+  }
+  if (Array.isArray(raw.context)) {
+    const context = raw.context.filter((c) => typeof c === 'string' && c !== '').slice(0, 4).map((c) => clip(c, 120));
+    if (context.length) d.context = context;
+  }
+  if (Array.isArray(raw.rect) && raw.rect.length === 4 && raw.rect.every((n) => typeof n === 'number' && Number.isFinite(n))) d.rect = raw.rect.map(Math.round);
+  if (raw.shadow === 'open' || raw.shadow === 'closed') d.shadow = raw.shadow;
+  for (const key of ['context', 'label', 'placeholder', 'testId', 'autocomplete', 'id', 'form']) {
+    if (bytesOf(d) <= DESCRIPTOR_MAX_BYTES) break;
+    delete d[key];
+  }
+  return d;
+}
+
+const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'OS']);
+const MODS = ['ctrl', 'alt', 'shift', 'meta'];
+
+/**
+ * Each kind of action: `read` gives the row fields it has, from what the
+ * agent sent, or null for an action of that kind that is not recorded; the
+ * members of its target named in `target` are added to the row.
+ */
+const AGENT_KINDS = Object.freeze({
+  click: {
+    target: ['role', 'name', 'field'],
+    read: (item) => ({
+      button: whole(item.button, 0, 4),
+      count: whole(item.count, 0, 10),
+      x: whole(item.x),
+      y: whole(item.y),
+    }),
+  },
+  submit: {
+    target: ['name'],
+    read: (item) => ({
+      method: METHODS.has(item.method) ? item.method : undefined,
+      action: text(item.action, 200),
+      override: typeof item.override === 'string' && /^[A-Z]{1,16}$/.test(item.override) ? item.override : undefined,
+    }),
+  },
+  key: {
+    target: ['role', 'name'],
+    read: (item) => {
+      const mods = Array.isArray(item.mods) ? MODS.filter((m) => item.mods.includes(m)) : [];
+      const key = typeof item.key === 'string' ? item.key : '';
+      const named = NAMED_KEYS.has(key) || /^F(?:[1-9]|1[0-2])$/.test(key);
+      // A chord: a key held with Ctrl or Meta, never a modifier alone. Never
+      // a key a person types into a page.
+      const chord = (mods.includes('ctrl') || mods.includes('meta')) && key.length > 0 && key.length <= 16 && !MODIFIER_KEYS.has(key);
+      if (!named && !chord) return null;
+      return { key, mods: mods.length ? mods : undefined };
+    },
+  },
+  scroll: {
+    target: ['role', 'name'],
+    read: (item) => ({
+      x: whole(item.x, 0),
+      y: whole(item.y, 0),
+      maxY: whole(item.maxY, 0),
+    }),
+  },
+});
+
 /**
  * The debugger events PageRecorder reads; it ignores every other. A caller
  * that hands it the debugger's events can leave out the rest, the network's
@@ -116,6 +235,7 @@ export const PAGE_EVENTS = Object.freeze(
     'Page.frameStartedNavigating',
     'Page.frameRequestedNavigation',
     'Page.frameNavigated',
+    'Page.frameDetached',
     'Page.navigatedWithinDocument',
     'Page.domContentEventFired',
     'Page.javascriptDialogOpening',
@@ -140,6 +260,8 @@ export class PageRecorder {
    * @param {(url: string) => boolean} [opts.excluded]  a document the exclude filter leaves out
    * @param {'all'|string[]} [opts.pages]  the page sites, made valid (see normalizePages() in policy.js)
    * @param {(tabId: number) => void} [opts.onLeave]  a tab's top-level document is no longer one recorded
+   * @param {boolean} [opts.agents]  a page stream the agent records is on (see agentMayArm())
+   * @param {{rate: number, burst: number, gapMs: number}} [opts.limits]  see AGENT_LIMITS
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
@@ -158,6 +280,8 @@ export class PageRecorder {
     excluded = () => false,
     pages = 'all',
     onLeave = () => {},
+    agents = false,
+    limits = AGENT_LIMITS,
     tabInfo = async () => null,
     send = async () => null,
     onEvent,
@@ -167,6 +291,11 @@ export class PageRecorder {
   }) {
     Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, tabInfo, send, onEvent, now, waits, tabReadMs });
     this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
+    this.agents = Boolean(agents);
+    this.limits = limits;
+    /** Per tab: the token bucket of its agents' actions, and the gap of what it let through no more. */
+    this.buckets = new Map();
+    this.limited = new Map();
     /** With every site, tab events follow the tabs alone, as before sites could be chosen. */
     this.allSites = this.pages === 'all';
     this.counter = 0;
@@ -252,7 +381,9 @@ export class PageRecorder {
   tab(tabId) {
     let tab = this.tabs.get(tabId);
     if (!tab) {
-      tab = { mainFrame: null, url: null, pending: [], document: 0, frameTree: null };
+      // `frames`: the tab's other frames, as the debugger reported them, by
+      // id, with the URL each shows, for the agent's actions (see frameOf()).
+      tab = { mainFrame: null, url: null, pending: [], document: 0, frameTree: null, frames: new Map() };
       this.tabs.set(tabId, tab);
     }
     return tab;
@@ -348,7 +479,10 @@ export class PageRecorder {
       case 'Page.frameRequestedNavigation':
         return this.onRequestedNavigation(source, params);
       case 'Page.frameNavigated':
+        this.noteFrame(source, params.frame);
         return this.onFrameNavigated(source, params);
+      case 'Page.frameDetached':
+        return this.onFrameDetached(source, params);
       case 'Page.navigatedWithinDocument':
         return this.onWithinDocument(source, params);
       case 'Page.domContentEventFired':
@@ -400,6 +534,9 @@ export class PageRecorder {
     const tabId = source.tabId;
     const tab = this.tab(tabId);
     if (frame.id) tab.mainFrame = frame.id;
+    // A document of its own, with frames of its own, unless it came back
+    // from the back/forward cache with them.
+    if (params.type !== 'BackForwardCacheRestore') tab.frames.clear();
     this.supersede(tabId);
     const now = this.now();
     const asked = this.requested.get(`${tabId}:${frame.id}`);
@@ -435,6 +572,23 @@ export class PageRecorder {
     // A restored page has its title already; a loading one once its head is read.
     if (backForward) return this.release(tabId, { fields, url: raw });
     this.hold(tabId, { fields, url: raw, load: true }, this.waits.load);
+  }
+
+  /** A frame other than the top one committed a document: keep its URL, for the agent's actions in it. */
+  noteFrame(source, frame) {
+    if (!frame?.id || (!source.sessionId && !frame.parentId)) return;
+    // A page Chrome prerenders is no frame of the tab until it is shown.
+    if (source.sessionId && this.prerenders.has(`${source.tabId}:${source.sessionId}`)) return;
+    const frames = this.tab(source.tabId).frames;
+    frames.delete(frame.id);
+    frames.set(frame.id, withoutHash(frame.url));
+    if (frames.size > FRAMES_KEPT) frames.delete(frames.keys().next().value);
+  }
+
+  /** A frame went; one swapped to another process goes on under its id. */
+  onFrameDetached(source, params) {
+    if (params.reason === 'swap' || !params.frameId) return;
+    this.tabs.get(source.tabId)?.frames.delete(params.frameId);
   }
 
   onContentLoaded(source) {
@@ -717,6 +871,141 @@ export class PageRecorder {
     });
   }
 
+  // --- the page agent ------------------------------------------------------------------------
+  //
+  // page/agent.js runs in every frame, in the extension's isolated world, and
+  // does nothing until the worker arms it. background.js asks agentMayArm()
+  // whether it may, after checking that the tab is one the capture records,
+  // and hands what an armed agent reports to agentAction(), one item at a
+  // time, with the frame it came from: { tabId, frameId, url }, frameId being
+  // Chrome's (0 for the top frame), url the frame's as Chrome gave it.
+  //
+  // Nothing an agent sends is taken as it is: each kind's fields are read
+  // one by one, checked and clipped, and a descriptor keeps only the members
+  // a descriptor has.
+
+  /**
+   * Whether an agent may arm in a frame whose tab shows `topUrl`: a page
+   * stream that needs it is on, the tab's page is one this capture records
+   * (on the page sites, not excluded, not the netcapture server), and the
+   * frame is neither excluded nor the server's, by its URL or, for a frame
+   * that shows about:blank, its origin.
+   */
+  agentMayArm({ topUrl, frameUrl, frameOrigin } = {}) {
+    if (!this.agents || this.closed || !this.recordable(topUrl)) return false;
+    if (typeof frameUrl === 'string' && frameUrl && (this.onServer(frameUrl) || this.excluded(frameUrl))) return false;
+    return !(typeof frameOrigin === 'string' && frameOrigin && this.onServer(frameOrigin));
+  }
+
+  /**
+   * The debugger's id of the frame an agent's action came from: the tab's top
+   * frame, or the one frame of the tab that shows the frame's URL. Undefined
+   * when several or none do: the action is then the tab's.
+   */
+  frameOf(source) {
+    const tab = this.tabs.get(source.tabId);
+    if (!tab) return undefined;
+    if (source.frameId === 0) return tab.mainFrame ?? undefined;
+    const url = withoutHash(source.url);
+    let found;
+    for (const [id, shown] of tab.frames) {
+      if (shown !== url) continue;
+      if (found) return undefined;
+      found = id;
+    }
+    return found;
+  }
+
+  /** Take one action of a tab's agents from its bucket; false when there is none left, and the action is not recorded. */
+  take(tabId, kind) {
+    const now = this.now();
+    const { rate, burst } = this.limits;
+    const bucket = this.buckets.get(tabId) ?? { tokens: burst, at: now };
+    bucket.tokens = Math.min(burst, bucket.tokens + (Math.max(0, now - bucket.at) / 1000) * rate);
+    bucket.at = now;
+    this.buckets.set(tabId, bucket);
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      return true;
+    }
+    let limited = this.limited.get(tabId);
+    if (!limited) {
+      limited = { since: now, dropped: 0, kinds: new Set(), timer: setTimeout(() => this.limitGap(tabId), this.limits.gapMs) };
+      this.limited.set(tabId, limited);
+    }
+    limited.dropped += 1;
+    limited.kinds.add(kind);
+    return false;
+  }
+
+  /** The gap of the actions a tab's bucket let through no more. */
+  limitGap(tabId) {
+    const limited = this.limited.get(tabId);
+    if (!limited) return;
+    clearTimeout(limited.timer);
+    this.limited.delete(tabId);
+    this.gap({ reason: 'rate-limit', since: limited.since, dropped: limited.dropped, kinds: [...limited.kinds], tab: tabId });
+  }
+
+  /**
+   * Record what an armed agent reported: a click, a submit, a key or a
+   * scroll (see AGENT_KINDS), or the gap of what it could not keep. Not
+   * recorded from a tab the capture does not record, a page that is no
+   * longer on the sites or is excluded, as after a route change, or a frame
+   * of the server or an excluded one. Returns the event, or null.
+   */
+  agentAction(source, item) {
+    if (this.closed || !source || !isObject(item) || !this.recorded.has(source.tabId)) return null;
+    const tab = this.tabs.get(source.tabId);
+    const top = source.frameId === 0;
+    const pageUrl = tab?.url || (top ? source.url : source.topUrl);
+    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: top ? pageUrl : source.url })) return null;
+    if (item.kind === 'gap') return this.agentGap(source.tabId, item);
+    const kind = Object.hasOwn(AGENT_KINDS, item.kind) ? AGENT_KINDS[item.kind] : null;
+    const target = isObject(item.target) ? descriptor(item.target) : null;
+    const fields = kind && target ? kind.read(item) : null;
+    if (!fields || !this.take(source.tabId, item.kind)) return null;
+    const detail = { target };
+    if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter);
+    // What the row says of the target: nothing of one the page sites' ignore list keeps out.
+    const shown = target.ignored ? {} : Object.fromEntries(kind.target.map((key) => [key, target[key]]));
+    return this.emit({
+      kind: item.kind,
+      t: this.agentTime(item.at),
+      tab: source.tabId,
+      frame: this.frameOf(source),
+      top,
+      url: this.url(top ? pageUrl : source.url),
+      page: this.page(source.tabId),
+      ...fields,
+      ...shown,
+      detail,
+    });
+  }
+
+  /**
+   * When an agent's action happened: the time it measured from the event,
+   * on this clock, unless that is no time or is far from now, when the time
+   * it arrived.
+   */
+  agentTime(at) {
+    const now = this.now();
+    return typeof at === 'number' && Number.isFinite(at) && at > now - 10 * 60_000 && at < now + 5000 ? at : now;
+  }
+
+  /** What an agent could not keep while it could not reach the worker: a queue-full gap. */
+  agentGap(tabId, item) {
+    if (item.reason !== 'queue-full') return null;
+    const kinds = Array.isArray(item.kinds) ? item.kinds.filter((k) => typeof k === 'string' && /^[a-z]{1,20}$/.test(k)).slice(0, 10) : [];
+    return this.gap({
+      reason: 'queue-full',
+      since: typeof item.since === 'number' && Number.isFinite(item.since) ? item.since : null,
+      dropped: Number.isSafeInteger(item.dropped) && item.dropped > 0 ? item.dropped : null,
+      kinds: kinds.length ? kinds : null,
+      tab: tabId,
+    });
+  }
+
   // --- the recording ----------------------------------------------------------------------
 
   /** Recording started, or resumed: the boot, the versions, and the policy it records with. */
@@ -724,9 +1013,9 @@ export class PageRecorder {
     return this.emit({ kind: 'session', t, boot: this.boot, resumed, extension, chrome, detail: policy ? { policy } : undefined });
   }
 
-  /** Something was not recorded: why, since when, and what. */
-  gap({ t = this.now(), reason, since = null, kinds = null, dropped = null } = {}) {
-    return this.emit({ kind: 'gap', t, reason, since, kinds, dropped });
+  /** Something was not recorded: why, since when, what, and in which tab. */
+  gap({ t = this.now(), reason, since = null, kinds = null, dropped = null, tab = null } = {}) {
+    return this.emit({ kind: 'gap', t, tab, reason, since, kinds, dropped });
   }
 
   /**
@@ -756,6 +1045,7 @@ export class PageRecorder {
    * recorded after.
    */
   async drain() {
+    for (const tabId of [...this.limited.keys()]) this.limitGap(tabId);
     for (const [tabId, tab] of this.tabs) for (const item of [...tab.pending]) this.release(tabId, item);
     for (const open of this.dialogs.values()) this.emitDialog(open, null);
     this.dialogs.clear();
