@@ -67,6 +67,12 @@ export const DEFAULTS = {
   maskCredentials: true,
   /** true replaces cookie and authorization header values with [redacted]. */
   redactSecrets: false,
+  /**
+   * CSS selectors, one per line in Settings: an element matching one, or
+   * inside one, is never described in page activity, only said to be
+   * ignored (see page/describe.js).
+   */
+  pageIgnore: [],
 
   /** Record every tab, or only the one active when the capture started. */
   scope: 'all-tabs',
@@ -166,6 +172,7 @@ export const PINNED_SETTINGS = [
   'excludeUrls',
   'maskCredentials',
   'redactSecrets',
+  'pageIgnore',
   'scope',
   'flushEntries',
   'flushBytes',

@@ -85,12 +85,14 @@
       <input type="checkbox" id="actions" />
       <span>Actions
         <div class="hint">
-          Records what happens on the page as Chrome's debugger reports it:
-          navigations, with the page's title, tabs opened, brought to the
-          front and closed, dialogs, and the marks added with the popup's
-          Mark. Sent to a server that keeps page activity, and otherwise kept
-          in this browser for “Save .har”. Clicks and typing are not recorded
-          yet.
+          Records what happens on the page: navigations, with the page's
+          title, tabs opened, brought to the front and closed, dialogs, and
+          the marks added with the popup's Mark, as Chrome's debugger reports
+          them; and clicks, form submits, keys and scrolls, with what they
+          were on, from a script the extension runs in the page, out of the
+          page's reach. Only on the sites chosen when recording starts. What
+          is typed is not recorded. Sent to a server that keeps page
+          activity, and otherwise kept in this browser for “Save .har”.
         </div>
       </span>
     </div>
@@ -123,6 +125,14 @@
         </div>
       </span>
     </div>
+    <label>Never describe elements matching
+      <div class="hint">
+        CSS selectors, one per line. With Actions on, a click, key or scroll on
+        an element that matches one, or inside one, is recorded as ignored,
+        with nothing of what the element says or where it is on the page.
+      </div>
+      <textarea id="pageIgnore" placeholder=".account-number&#10;[data-private]"></textarea>
+    </label>
     <div class="check">
       <input type="checkbox" id="redactSecrets" />
       <span>Redact cookies and auth headers

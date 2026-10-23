@@ -153,6 +153,13 @@ check('a resumed capture keeps its page sites, and one that pinned none records 
   assert.equal(captureConfig({ ...DEFAULTS }, { resume: { project: 'blog', settings: before } }).pages, 'all');
 });
 
+check('the selectors never described are a setting, empty by default, pinned for the capture', () => {
+  assert.deepEqual(DEFAULTS.pageIgnore, []);
+  const settings = pinSettings({ ...DEFAULTS, pageIgnore: ['.account'] });
+  assert.deepEqual(settings.pageIgnore, ['.account']);
+  assert.deepEqual(captureConfig({ ...DEFAULTS, pageIgnore: ['.other'] }, { resume: { project: 'blog', settings } }).pageIgnore, ['.account']);
+});
+
 check('the pinned settings never carry the secret', () => {
   assert.ok(!('ingestSecret' in pinSettings({ ...DEFAULTS, ingestSecret: 's' })));
 });

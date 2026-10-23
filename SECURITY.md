@@ -42,6 +42,15 @@ usually act as the recorded user until those sessions expire.
   is a page title, by the same rules, as if it were a URL: the credentials
   of a query string in it, such as `?otp=123456`, and nothing else. A
   prompt's answer is masked when the prompt asks for a credential.
+- **The page agent.** With **Actions** on, the extension runs a content
+  script in the pages it records, in an isolated world that page scripts
+  cannot reach, and only on the sites chosen at Start; it never runs on the
+  netcapture server's pages. It records clicks, form submits, named keys and
+  scrolls, with the text a page shows on the element acted on, and never what
+  is typed, a key that types a character, mouse movement or the clipboard; in
+  a field that holds a credential, only Enter and Tab. **Never describe
+  elements matching** keeps chosen parts of a page out of its descriptions.
+  See [The page agent](docs/extension.md#the-page-agent).
 
 ## What credential masking does not cover
 
@@ -62,8 +71,10 @@ setting says:
 - **Binary request bodies**, other than the text fields of a multipart form.
 - **Page text in page activity**, with **Actions** on: dialog messages, the
   notes added with Mark, the text of a page title outside a query string (a
-  title such as "Your code is 123456" is kept as it is), and a prompt's
-  answer when the prompt does not say it asks for a credential.
+  title such as "Your code is 123456" is kept as it is), a prompt's answer
+  when the prompt does not say it asks for a credential, and the names,
+  labels and table rows in the descriptions of what was clicked, such as a
+  button labelled with an account number.
 - **Captures made with masking off**, and with versions before it (1.0.x).
 
 ## Recommendations

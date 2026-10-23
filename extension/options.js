@@ -54,6 +54,7 @@ async function load() {
   // On unless turned off: a missing key reads as on (see config.js).
   document.getElementById('maskCredentials').checked = s.maskCredentials !== false;
   document.getElementById('redactSecrets').checked = Boolean(s.redactSecrets);
+  document.getElementById('pageIgnore').value = (s.pageIgnore || []).join('\n');
   paintKnownProjects(s.projects || []);
 
   // Offer projects the server knows about but this browser has never recorded
@@ -86,6 +87,7 @@ document.getElementById('save').addEventListener('click', async () => {
     excludeUrls: lines(document.getElementById('excludeUrls').value),
     maskCredentials: document.getElementById('maskCredentials').checked,
     redactSecrets: document.getElementById('redactSecrets').checked,
+    pageIgnore: lines(document.getElementById('pageIgnore').value),
   });
   if (recordChanged) await saveRecord(draft);
   // selectProject is the single writer for `project` and its place in the

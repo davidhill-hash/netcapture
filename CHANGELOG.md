@@ -118,6 +118,38 @@ project uses [Semantic Versioning](https://semver.org/).
   dialog or tab event, and a Mark there records only the moment and its
   note. The policy pins the sites as `pages`, and `netcapture index` prints
   them; a capture resumed after a restart keeps them.
+- With Actions on, a page agent records what a person does on the page:
+  `click` (with the button, the click count and where), `submit` (the form's
+  name, method, masked action and the `_method` it asks for, and the button
+  that submitted it), `key` (Enter, Escape, Tab, the arrows, Page Up and
+  Down, Home and End, F1 to F12, and shortcuts with Ctrl or Meta, never a
+  key that types a character, and in a field that holds a credential only
+  Enter and Tab) and `scroll` (where a scroller came to rest, at most once a
+  second each). Each carries a description of its target in
+  `detail.target`: its role and approximate accessible name, its element,
+  field name, id, test id, label, state, form, the landmarks and table row it
+  is in, its box, and whether it is in a shadow root, read through open and
+  closed shadow roots and slots, never from a field's value or an editable
+  region's text, and without a CSS selector. The agent is a content script in
+  an isolated world that page scripts cannot reach, registered for every
+  frame while such a capture records, and injected into the tabs open at
+  Start; it does nothing until the service worker arms it, which it does only
+  in a recorded tab whose page is on the page sites, never in a frame of the
+  netcapture server or one the exclude filter leaves out. A tab let go, or
+  whose page leaves the sites, is disarmed, and so is every agent at Stop,
+  after it hands over what it holds. Agents reconnect after a service worker
+  restart, holding up to 200 actions meanwhile, and are replaced after an
+  extension reload. The service worker checks every member an agent sends,
+  names the debugger's frame of the action, and records at most 20 actions a
+  second per tab after a burst of 100; `gap` gets the reasons `rate-limit`
+  and `queue-full`, with `dropped` and `tab`. Only actions a person made are
+  recorded, not events a page's script dispatched. What is typed is not
+  recorded yet. The extension needs the `scripting` permission for it, which
+  adds no install warning.
+- **Never describe elements matching**, a Privacy setting: CSS selectors of
+  elements the page agent describes only as `{"ignored": true}`, with
+  nothing of what they say or where they are. The policy counts them as
+  `pageIgnore`.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.

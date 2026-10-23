@@ -624,6 +624,13 @@ check('the policy line names the page sites: all, those chosen, or none', () => 
   assert.equal(policyLine({ policy: resolvePolicy({ record: light, settings: SETTINGS, pages: [] }) }), 'Light · pages no site · bodies text ≤2M · actions · credentials masked · cookies kept');
 });
 
+check('the policy counts the selectors never described, with page activity on, and does not list them', () => {
+  const light = presetRecord('light');
+  assert.equal(resolvePolicy({ record: light, settings: { ...SETTINGS, pageIgnore: ['.account', '#billing', '  '] } }).pageIgnore, 2);
+  assert.equal(resolvePolicy({ record: light, settings: SETTINGS }).pageIgnore, 0);
+  assert.equal('pageIgnore' in resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, pageIgnore: ['.account'] } }), false);
+});
+
 check('the policy pins the page sites made valid', () => {
   const policy = resolvePolicy({ record: presetRecord('light'), settings: SETTINGS, pages: ['Blog.Example.com', 'https://shop.example.org/cart', 'not a site'] });
   assert.deepEqual(policy.pages, ['blog.example.com', 'shop.example.org']);

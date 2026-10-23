@@ -4,9 +4,10 @@
 // to network data before it is stored.
 //
 // The service worker imports it as a side-effect module (capture.js does),
-// and the tests load it through node:vm. It is a classic script so that a
-// content script, or the CLI, can load this same file as it is when one needs
-// it; none does yet. It defines globalThis.netcaptureMask and nothing else,
+// the page agent loads it as the first of its content scripts (see
+// page/agent.js), to mask the URLs it sends, and the tests load it through
+// node:vm. It is a classic script so that each loads this same file as it
+// is, as the CLI can. It defines globalThis.netcaptureMask and nothing else,
 // and uses no API beyond the language except atob and btoa, for Basic
 // credentials.
 //

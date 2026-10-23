@@ -347,7 +347,8 @@ export function pagesLabel(pages) {
  * The policy a capture pins at Start.
  *
  * `record` is the person's choice (see normalizeRecord()); `settings` holds
- * maskCredentials, redactSecrets, scope, includeUrls and excludeUrls;
+ * maskCredentials, redactSecrets, scope, includeUrls, excludeUrls and
+ * pageIgnore;
  * `maskRules` is the version of the masking rules (RULES in mask.js), pinned
  * when credentials are masked, so that an entry without `_masked` reads as
  * one in which those rules found nothing; `server` is the handshake's
@@ -392,6 +393,9 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
     bodyCeiling: bodyCeiling(chosen.maxBodyBytes),
     ...resolved,
     ...(anyPageStream ? { pages: normalizePages(pages) } : {}),
+    // How many selectors keep elements from being described: their number,
+    // not the selectors, which can name what a page holds.
+    ...(anyPageStream ? { pageIgnore: (settings.pageIgnore ?? []).filter((s) => typeof s === 'string' && s.trim()).length } : {}),
     maskCredentials: masked,
     ...(masked && maskRules !== null ? { maskRules } : {}),
     redactSecrets: Boolean(settings.redactSecrets),

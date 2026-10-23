@@ -44,6 +44,12 @@ const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
 const scheduled = new Set(); // names of the alarms set
 const keepalive = { open: false, opened: 0, hold: null }; // the offscreen document that keeps the worker alive
+const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
+/** The content scripts registered (chrome.scripting), by id, and every executeScript asked for. */
+const registered = new Map();
+const injections = [];
+/** Messages the worker sent to tabs' content scripts: { tabId, msg }. */
+const tabMessages = [];
 const reply = (done, result, error) => {
   chrome.runtime.lastError = error ? { message: error } : undefined;
   try {
@@ -57,6 +63,8 @@ const notAttached = (tabId) => `Debugger is not attached to the tab with id: ${t
 globalThis.chrome = {
   runtime: {
     lastError: undefined,
+    id: EXTENSION_ID,
+    getURL: (path = '') => `chrome-extension://${EXTENSION_ID}/${path}`,
     onConnect: event('connect'),
     onMessage: event('message'),
     onInstalled: event('installed'),
@@ -172,7 +180,60 @@ globalThis.chrome = {
     onDetach: event('debuggerDetach'),
   },
   downloads: { download: async (options) => downloads.push(options) },
+  scripting: {
+    registerContentScripts: async (scripts) => {
+      for (const script of scripts) {
+        if (registered.has(script.id)) throw new Error(`Duplicate script ID '${script.id}'`);
+        registered.set(script.id, structuredClone(script));
+      }
+    },
+    unregisterContentScripts: async ({ ids } = {}) => {
+      const known = (ids ?? [...registered.keys()]).filter((id) => registered.has(id));
+      if (ids && known.length !== ids.length) throw new Error(`Nonexistent script ID '${ids.find((id) => !registered.has(id))}'`);
+      for (const id of known) registered.delete(id);
+    },
+    getRegisteredContentScripts: async ({ ids } = {}) => [...registered.values()].filter((s) => !ids || ids.includes(s.id)).map((s) => structuredClone(s)),
+    executeScript: async (injection) => {
+      injections.push(structuredClone(injection));
+      return [];
+    },
+  },
 };
+chrome.tabs.sendMessage = async (tabId, msg) => {
+  tabMessages.push({ tabId, msg: structuredClone(msg) });
+};
+
+/**
+ * A runtime port, as an agent's end and the worker's see it: the worker's
+ * postMessage() lands in `sent`, its disconnect() closes the port without
+ * telling itself; post() is the agent sending, drop() the agent's end going,
+ * which the worker hears.
+ */
+function fakePort(name, sender) {
+  const messageListeners = [];
+  const disconnectListeners = [];
+  const port = {
+    name,
+    sender,
+    sent: [],
+    disconnected: false,
+    onMessage: { addListener: (fn) => messageListeners.push(fn) },
+    onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+    postMessage: (msg) => {
+      if (port.disconnected) throw new Error('Attempting to use a disconnected port object');
+      port.sent.push(structuredClone(msg));
+    },
+    disconnect: () => void (port.disconnected = true),
+    post: (msg) => {
+      if (!port.disconnected) for (const fn of messageListeners) fn(structuredClone(msg));
+    },
+    drop: () => {
+      port.disconnected = true;
+      for (const fn of disconnectListeners) fn(port);
+    },
+  };
+  return port;
+}
 
 // --- a netcapture server ------------------------------------------------------
 const server = {
@@ -3461,6 +3522,248 @@ for (const [label, count] of [
   });
   storage.record = null;
   server.features = null;
+}
+
+// --- the page agent ------------------------------------------------------------
+/** What a content script in frame `frameId` of tab `tabId` is, as Chrome names it. */
+const contentScript = ({ tabId = 7, frameId = 0, url = 'https://example.com/', tabUrl = url, origin = new URL(url).origin } = {}) => ({
+  id: EXTENSION_ID,
+  tab: { id: tabId, url: tabUrl },
+  frameId,
+  url,
+  origin,
+  documentLifecycle: 'active',
+});
+/** An agent's hello by runtime.sendMessage; resolves to the worker's answer, or 'no answer' when it gives none. */
+const helloFrom = (sender, extra = {}) =>
+  new Promise((resolve) => {
+    const answered = listeners.message({ t: 'hello', url: sender.url, top: sender.frameId === 0, path: [], prerendering: false, ...extra }, sender, resolve);
+    if (answered !== true) resolve('no answer');
+  });
+/** An armed agent's port, opened and said hello on; resolves once the worker answered it. */
+const agentPortFrom = async (sender) => {
+  const port = fakePort('netcapture-page', sender);
+  listeners.connect(port);
+  port.post({ t: 'hello', url: sender.url, top: sender.frameId === 0, path: [], prerendering: false });
+  await until(() => port.sent.length > 0 || port.disconnected, 'the answer to the port hello');
+  return port;
+};
+const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/agent.js'];
+const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20, 60, 24] };
+
+{
+  // Network only: no agent at all.
+  server.features = ['policy', 'events'];
+  const before = injections.length;
+  await send({ type: 'start', label: 'no-agent', project: 'blog' });
+  const hello = await helloFrom(contentScript());
+  await stopAndDrain();
+  check('without Actions no agent is registered or injected, and none arms', () => {
+    assert.equal(registered.size, 0);
+    assert.equal(injections.length, before);
+    assert.deepEqual(hello, { arm: false });
+  });
+  server.features = null;
+}
+
+{
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  storage.pageIgnore = ['.account', '#billing'];
+  tabs[0].title = 'Example Domain';
+  const wasActive = tabs.map((t) => t.active);
+  tabs.forEach((t) => (t.active = t.id === 7));
+  const injected = injections.length;
+  const messaged = tabMessages.length;
+  const capture = await send({ type: 'start', label: 'agent', project: 'blog' });
+  const { captureId } = capture;
+  const script = registered.get('netcapture-page');
+  await until(() => injections.length >= injected + 2, 'the agent injected into the attached tabs');
+  const atStart = injections.slice(injected);
+  const rechecks = tabMessages.slice(messaged).filter((m) => m.msg.t === 'recheck');
+
+  check('Start registers the agent for every frame of every page, in an isolated world, but the server', () =>
+    assert.deepEqual(script, {
+      id: 'netcapture-page',
+      js: AGENT_FILES,
+      matches: ['<all_urls>'],
+      excludeMatches: ['https://netcapture.example.test/*'],
+      allFrames: true,
+      matchOriginAsFallback: true,
+      runAt: 'document_start',
+      world: 'ISOLATED',
+      persistAcrossSessions: false,
+    }));
+  check('and injects it into every frame of the tabs attached, and asks the agents there to say hello', () => {
+    assert.deepEqual(
+      atStart.map((i) => [i.target.tabId, i.target.allFrames, i.files, i.injectImmediately]).sort(),
+      [
+        [7, true, AGENT_FILES, true],
+        [9, true, AGENT_FILES, true],
+      ],
+    );
+    assert.deepEqual([...new Set(rechecks.map((m) => m.tabId))].sort(), [7, 9]);
+  });
+
+  const top = await helloFrom(contentScript());
+  const frame = await helloFrom(contentScript({ frameId: 3, url: 'https://pay.example.test/card', tabUrl: 'https://example.com/' }));
+  const blank = await helloFrom(contentScript({ frameId: 4, url: 'about:blank', origin: 'https://example.com', tabUrl: 'https://example.com/' }));
+  const serverFrame = await helloFrom(contentScript({ frameId: 5, url: 'https://netcapture.example.test/captures', tabUrl: 'https://example.com/' }));
+  const serverBlank = await helloFrom(contentScript({ frameId: 6, url: 'about:blank', origin: 'https://netcapture.example.test', tabUrl: 'https://example.com/' }));
+  const unattached = await helloFrom(contentScript({ tabId: 77, url: 'https://example.com/' }));
+  const offSite = await helloFrom(contentScript({ tabId: 9, url: 'https://shop.example.org/', tabUrl: 'https://shop.example.org/' }));
+  const prerendering = await helloFrom(contentScript(), { prerendering: true });
+  check('an agent arms in a tab the capture records, on the sites, in its top frame and in frames of other sites, with what never to describe', () => {
+    assert.deepEqual(top, { arm: true, boot: top.boot, policy: { actions: true, maskCredentials: true }, ignore: ['.account', '#billing'] });
+    assert.match(top.boot, /^[0-9a-z]{6}$/);
+    assert.equal(frame.arm, true);
+    assert.equal(blank.arm, true);
+  });
+  check('never in a frame of the netcapture server, by its URL or its origin, a tab not recorded, another site, or a prerender', () =>
+    assert.deepEqual([serverFrame, serverBlank, unattached, offSite, prerendering], Array(5).fill({ arm: false })));
+
+  // A content script may say hello, and nothing else.
+  const stopped = await new Promise((resolve) => {
+    const answered = listeners.message({ type: 'stop' }, contentScript(), resolve);
+    if (answered !== true) resolve('no answer');
+  });
+  const still = await send({ type: 'status' });
+  check("a content script's other messages are not answered, nor acted on", () => {
+    assert.equal(stopped, 'no answer');
+    assert.equal(still.recording, true);
+  });
+  // The popup in a tab of its own is the extension's page, not a content script.
+  const popupInTab = await new Promise((resolve) => listeners.message({ type: 'status' }, { id: EXTENSION_ID, tab: { id: 60 }, url: chrome.runtime.getURL('popup.html') }, resolve));
+  check('an extension page in a tab is answered as the popup', () => assert.equal(popupInTab.captureId, captureId));
+
+  // An armed agent's port.
+  const port = await agentPortFrom(contentScript());
+  const t = Date.now() - 40;
+  port.post({ t: 'acts', items: [{ kind: 'click', at: t, button: 0, count: 1, x: 12, y: 30, target: SAVE_BUTTON }] });
+  const click = await eventSeen(captureId, (e) => e.kind === 'click', 'the click');
+  const refusedPort = await agentPortFrom(contentScript({ tabId: 77 }));
+  check('a port says hello again and is armed; what it sends is recorded as events', () => {
+    assert.deepEqual(port.sent[0], { t: 'arm', arm: true, boot: top.boot, policy: { actions: true, maskCredentials: true }, ignore: ['.account', '#billing'] });
+    assert.deepEqual(
+      [click.tab, click.top, click.url, click.t, click.button, click.count, click.role, click.name, click.detail?.target],
+      [7, true, 'https://example.com/', t, 0, 1, 'button', 'Save', SAVE_BUTTON],
+    );
+  });
+  check('a port from a tab not recorded is told to disarm, and let go', () => {
+    assert.deepEqual(refusedPort.sent, [{ t: 'disarm' }]);
+    assert.equal(refusedPort.disconnected, true);
+  });
+
+  // The person turns down tab 9's debugging banner.
+  const port9 = await agentPortFrom(contentScript({ tabId: 9, url: 'https://example.com/other' }));
+  const beforeRefusal = tabMessages.length;
+  held.delete(9);
+  listeners.debuggerDetach({ tabId: 9 }, 'canceled_by_user');
+  port9.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), target: SAVE_BUTTON }] });
+  const again9 = await helloFrom(contentScript({ tabId: 9, url: 'https://example.com/other' }));
+  check("a tab whose banner was turned down has its agents disarmed, over their ports and by message, and they arm no more", () => {
+    assert.deepEqual(port9.sent.at(-1), { t: 'disarm' });
+    assert.equal(port9.disconnected, true);
+    assert.ok(tabMessages.slice(beforeRefusal).some((m) => m.tabId === 9 && m.msg.t === 'disarm'));
+    assert.deepEqual(again9, { arm: false });
+  });
+
+  // Tab 7's page leaves the sites.
+  const beforeLeave = tabMessages.length;
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'AWAY', url: 'https://shop.example.org/' }, type: 'Navigation' });
+  await until(() => tabMessages.slice(beforeLeave).some((m) => m.tabId === 7 && m.msg.t === 'disarm'), "tab 7's agents disarmed");
+  check("a tab whose page leaves the sites has its agents disarmed", () => {
+    assert.deepEqual(port.sent.at(-1), { t: 'disarm' });
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'BACK', url: 'https://example.com/back' }, type: 'Navigation' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.domContentEventFired', { timestamp: 3 });
+  await eventSeen(captureId, (e) => e.kind === 'navigate' && e.url === 'https://example.com/back', 'the way back');
+
+  // Stop: the armed agents hand over what they hold, are disarmed, and the script is unregistered.
+  const last = await agentPortFrom(contentScript({ url: 'https://example.com/back' }));
+  last.postMessage = ((original) => (msg) => {
+    original(msg);
+    if (msg.t === 'final') {
+      last.post({ t: 'acts', items: [{ kind: 'scroll', at: Date.now(), x: 0, y: 900, maxY: 3000, target: { role: 'document' } }] });
+      last.post({ t: 'flushed' });
+      last.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), target: { role: 'button', name: 'After flushed' } }] });
+    }
+  })(last.postMessage);
+  const beforeStop = tabMessages.length;
+  await stopAndDrain();
+  const afterStop = await helloFrom(contentScript({ url: 'https://example.com/back' }));
+  const sent = sentEvents(captureId);
+  check('Stop asks the armed agents for what they hold, records it, and then nothing more', () => {
+    assert.ok(last.sent.some((m) => m.t === 'final'));
+    assert.ok(sent.some((e) => e.kind === 'scroll' && e.y === 900), JSON.stringify(sent.map((e) => e.kind)));
+    assert.ok(!sent.some((e) => e.name === 'After flushed'));
+  });
+  check('then disarms them, unregisters the script, and arms none after', () => {
+    assert.deepEqual(last.sent.at(-1), { t: 'disarm' });
+    assert.equal(last.disconnected, true);
+    assert.ok(tabMessages.slice(beforeStop).some((m) => m.tabId === 7 && m.msg.t === 'disarm'));
+    assert.equal(registered.size, 0);
+    assert.deepEqual(afterStop, { arm: false });
+  });
+  check("no click from a tab whose banner was turned down, or a page off the sites, was recorded", () =>
+    assert.deepEqual(sent.filter((e) => e.kind === 'click').map((e) => e.tab), [7]));
+  check('the policy counts the selectors never described', () => assert.equal(capture.policy.pageIgnore, 2));
+  delete storage.pageIgnore;
+  tabs.forEach((t, i) => (t.active = wasActive[i]));
+  delete tabs[0].title;
+  tabs[0].url = 'https://example.com/';
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A worker restart while the agent records: the new worker registers the
+  // script again and injects it into the tabs it takes over, and an agent
+  // whose port dropped reconnects, and is armed once the resume is done.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'agent-restart', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const oldPort = await agentPortFrom(contentScript());
+  const injected = injections.length;
+  // The script as an extension reload leaves it: gone.
+  registered.clear();
+  const handshakes = server.handshakes;
+  await import('../background.js?agent-restart');
+  oldPort.drop();
+  // The agent reconnects at once, while the new worker is still resuming.
+  const reconnected = fakePort('netcapture-page', contentScript());
+  listeners.connect(reconnected);
+  reconnected.post({ t: 'hello', url: 'https://example.com/', top: true, path: [], prerendering: false });
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await until(() => reconnected.sent.length > 0, 'the answer to the reconnected port');
+  await until(() => injections.length >= injected + 2, 'the agent injected again');
+  reconnected.post({ t: 'acts', items: [{ kind: 'key', at: Date.now(), key: 'Enter', mods: [], target: { role: 'textbox', name: 'Search' } }] });
+  const key = await eventSeen(captureId, (e) => e.kind === 'key', 'the key after the restart');
+  const script = registered.get('netcapture-page');
+  await stopAndDrain();
+  const session = sentEvents(captureId).find((e) => e.kind === 'session' && e.resumed);
+  check('a restarted worker registers the agent again and injects it into the tabs it takes over', () => {
+    assert.deepEqual(script?.js, AGENT_FILES);
+    assert.deepEqual(injections.slice(injected).map((i) => i.target.tabId).sort(), [7, 9]);
+  });
+  check('an agent that reconnects meanwhile is armed once the capture has resumed, with the new boot, and recorded', () => {
+    assert.equal(reconnected.sent[0].t, 'arm');
+    assert.equal(reconnected.sent[0].boot, session.boot);
+    assert.equal(key.id.split('.')[0], session.boot);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A worker that starts with no capture recording lets go of a registration left behind.
+  registered.set('netcapture-page', { id: 'netcapture-page', js: AGENT_FILES });
+  await import('../background.js?agent-leftover');
+  await send({ type: 'status' });
+  await until(() => registered.size === 0, 'the leftover registration removed');
+  check('a worker with nothing recording unregisters an agent left registered', () => assert.equal(registered.size, 0));
 }
 
 // --- an entry that fits the server only on its own, beside waiting events ----
