@@ -897,6 +897,49 @@ const agentRecorder = (overrides = {}) => {
 }
 
 {
+  // A tab open at Start, whose frames loaded before the debugger was
+  // attached: the frame tree names them, the out-of-process ones among
+  // them as the targets Chrome attaches.
+  const { recorder, events, env, sent } = makeRecorder({ agents: true, pages: ['blog.example.com'] });
+  env.frameTree = {
+    frameTree: {
+      frame: { id: 'MAIN', url: 'https://blog.example.com/admin' },
+      childFrames: [
+        { frame: { id: 'PAY', parentId: 'MAIN', url: 'https://pay.example.test/card' }, childFrames: [{ frame: { id: 'INNER', parentId: 'PAY', url: 'https://pay.example.test/inner' } }] },
+      ],
+    },
+  };
+  recorder.track(7);
+  recorder.tab(7).url = 'https://blog.example.com/admin';
+  await recorder.learnFrames(7);
+  await recorder.handleEvent(TAB, 'Target.attachedToTarget', { sessionId: 'S-map', targetInfo: { targetId: 'MAP', type: 'iframe', url: 'https://maps.example.org/embed#z' }, waitingForDebugger: false });
+  const click = (frameId, url) => recorder.agentAction({ tabId: 7, frameId, url }, { kind: 'click', at: env.clock, target: { role: 'button' } });
+  click(0, 'https://blog.example.com/admin');
+  click(3, 'https://pay.example.test/card');
+  click(4, 'https://pay.example.test/inner');
+  click(5, 'https://maps.example.org/embed');
+  await recorder.handleEvent(TAB, 'Target.targetInfoChanged', { targetInfo: { targetId: 'MAP', type: 'iframe', url: 'https://maps.example.org/route' } });
+  click(5, 'https://maps.example.org/route');
+  await recorder.handleEvent(TAB, 'Target.detachedFromTarget', { sessionId: 'S-map', targetId: 'MAP' });
+  click(5, 'https://maps.example.org/route');
+  check('the frames of a page loaded before the attach are learnt from its frame tree and its targets', () =>
+    assert.deepEqual(events.map((e) => e.frame), ['MAIN', 'PAY', 'INNER', 'MAP', 'MAP', undefined]));
+  check('the frame tree is asked for once, with a time limit', () => assert.equal(sent.filter((c) => c.method === 'Page.getFrameTree').length, 1));
+
+  // An out-of-process frame attached before it loaded, with no URL, whose
+  // document request its parent's session reports, and that Chrome
+  // redirects.
+  await recorder.handleEvent(TAB, 'Target.attachedToTarget', { sessionId: 'S-late', targetInfo: { targetId: 'LATE', type: 'iframe', url: '' }, waitingForDebugger: false });
+  await recorder.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'LATE', loaderId: 'LATE', frameId: 'LATE', type: 'Document', request: { url: 'https://login.example.net/start' } });
+  await recorder.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'LATE', loaderId: 'LATE', frameId: 'LATE', type: 'Document', request: { url: 'https://login.example.net/form?x=1' }, redirectResponse: { status: 302 } });
+  // The top frame's own next document is no subframe.
+  await recorder.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'TOP2', loaderId: 'TOP2', frameId: 'MAIN', type: 'Document', request: { url: 'https://blog.example.com/next' } });
+  click(6, 'https://login.example.net/form?x=1');
+  click(7, 'https://blog.example.com/next');
+  check("a frame's document request names the URL it loads, its last hop's", () => assert.deepEqual(events.slice(-2).map((e) => e.frame), ['LATE', undefined]));
+}
+
+{
   // Recorded only while the tab's page is on the sites and not excluded,
   // whenever the agent's message arrives.
   const { recorder, events } = agentRecorder();

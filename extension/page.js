@@ -498,7 +498,7 @@ export class PageRecorder {
       case 'Target.detachedFromTarget':
         return this.onDetachedFromTarget(source, params);
       case 'Network.requestWillBeSent':
-        return this.onPrerenderRequest(source, params);
+        return this.onDocumentRequest(source, params);
       default:
         return undefined;
     }
@@ -605,15 +605,38 @@ export class PageRecorder {
   async mainFrameOf(tabId) {
     const tab = this.tab(tabId);
     if (tab.mainFrame) return tab.mainFrame;
+    await this.learnFrames(tabId);
+    return tab.mainFrame;
+  }
+
+  /**
+   * Ask a tab for its frame tree, once at a time, for its top frame and the
+   * frames under it with the URLs they show: what a tab open before Start,
+   * or taken over after a worker restart, loaded before the debugger saw it.
+   * Frames the debugger has reported since are kept as it reported them.
+   */
+  learnFrames(tabId) {
+    const tab = this.tab(tabId);
+    const document = tab.document;
     tab.frameTree ??= this.send({ tabId }, 'Page.getFrameTree')
-      .then((result) => result?.frameTree?.frame?.id ?? null)
-      .catch(() => null)
+      .then((result) => {
+        const tree = result?.frameTree;
+        if (!tree?.frame?.id || tab.document !== document) return;
+        if (!tab.mainFrame) tab.mainFrame = tree.frame.id;
+        const walk = (node, depth) => {
+          for (const child of Array.isArray(node?.childFrames) ? node.childFrames : []) {
+            const frame = child?.frame;
+            if (frame?.id && !tab.frames.has(frame.id) && tab.frames.size < FRAMES_KEPT) tab.frames.set(frame.id, withoutHash(frame.url));
+            if (depth < 16) walk(child, depth + 1);
+          }
+        };
+        walk(tree, 0);
+      })
+      .catch(() => {})
       .finally(() => {
         tab.frameTree = null;
       });
-    const id = await tab.frameTree;
-    if (id && !tab.mainFrame) tab.mainFrame = id;
-    return tab.mainFrame;
+    return tab.frameTree;
   }
 
   /** A route change of a single-page app: pushState, replaceState, a fragment. */
@@ -662,8 +685,34 @@ export class PageRecorder {
 
   onAttachedToTarget(source, params) {
     const info = params.targetInfo;
-    if (!params.sessionId || info?.type !== 'page' || info.subtype !== 'prerender') return;
+    if (!params.sessionId) return;
+    // An out-of-process frame: its target id is its frame id, for the agent's actions in it.
+    if (info?.type === 'iframe' && info.targetId) {
+      const tab = this.tab(source.tabId);
+      tab.sessions ??= new Map();
+      tab.sessions.set(params.sessionId, info.targetId);
+      if (info.url) this.noteFrame(source, { id: info.targetId, parentId: 'target', url: info.url });
+      return;
+    }
+    if (info?.type !== 'page' || info.subtype !== 'prerender') return;
     this.prerenders.set(`${source.tabId}:${params.sessionId}`, { targetId: info.targetId, url: info.url, req: null });
+  }
+
+  /**
+   * A document request: of a frame other than the top one, the URL that
+   * frame is loading, for the agent's actions in it (an out-of-process
+   * frame's starts on its parent's session, before the frame's own session
+   * can report it); of a page being prerendered, the request its navigate
+   * names when it is shown.
+   */
+  onDocumentRequest(source, params) {
+    if (params.type === 'Document' && params.frameId && !(source.sessionId && this.prerenders.has(`${source.tabId}:${source.sessionId}`))) {
+      const tab = this.tabs.get(source.tabId);
+      if (tab && tab.mainFrame && params.frameId !== tab.mainFrame && typeof params.request?.url === 'string') {
+        this.noteFrame(source, { id: params.frameId, parentId: 'request', url: params.request.url });
+      }
+    }
+    this.onPrerenderRequest(source, params);
   }
 
   /** The prerendering page's document request, which its navigate names when it is shown. */
@@ -676,6 +725,8 @@ export class PageRecorder {
   onTargetInfoChanged(source, params) {
     const info = params.targetInfo;
     if (!info?.targetId) return;
+    const frames = this.tabs.get(source.tabId)?.frames;
+    if (info.type === 'iframe' && info.url && frames?.has(info.targetId)) this.noteFrame(source, { id: info.targetId, parentId: 'target', url: info.url });
     for (const [key, prerender] of this.prerenders) {
       if (prerender.targetId !== info.targetId || !key.startsWith(`${source.tabId}:`)) continue;
       if (info.url) prerender.url = info.url;
@@ -686,7 +737,14 @@ export class PageRecorder {
   }
 
   onDetachedFromTarget(source, params) {
-    if (params.sessionId) this.prerenders.delete(`${source.tabId}:${params.sessionId}`);
+    if (!params.sessionId) return;
+    this.prerenders.delete(`${source.tabId}:${params.sessionId}`);
+    const tab = this.tabs.get(source.tabId);
+    const frame = tab?.sessions?.get(params.sessionId);
+    if (frame) {
+      tab.sessions.delete(params.sessionId);
+      tab.frames.delete(frame);
+    }
   }
 
   activated(tabId, prerender) {
