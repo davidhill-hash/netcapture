@@ -116,20 +116,28 @@ await h.scenario('events-held', async (t) => {
   await ext.pushNow();
   const gap = await ext.waitForEvent((e) => e.kind === 'gap', { what: 'the gap' });
   const note = await ext.waitForPopup((p) => p.pageNote !== null, { what: 'the note' });
+  // More recorded after the refusal, a page and a mark, and pushed: the
+  // chunks that carry it are the ones sent after the gap.
+  await page.goto(site.url(`/activity?token=${token}&after=gap`));
+  await ready(page);
+  await ext.waitForEvent((e) => e.kind === 'navigate' && e.url?.endsWith('&after=gap'), { what: 'the page after the gap' });
+  await ext.mark('third');
+  await ext.pushNow();
   const sentAfter = proxy.rows.filter((r) => r.op === 'chunk' && r.captureId === captureId && r.at > (gap.t ?? 0));
   t.check(
     'a reply that does not count the events keeps them here, records a gap, and none is sent to that server again',
-    gap.reason === 'server-unsupported' && sentAfter.every((r) => !r.fields.includes('events')) && note.pageNote === REFUSED,
+    gap.reason === 'server-unsupported' && sentAfter.length > 0 && sentAfter.every((r) => !r.fields.includes('events')) && note.pageNote === REFUSED,
     JSON.stringify({ gap, after: sentAfter.map((r) => r.fields), note: note.pageNote }),
   );
   await ext.stopCapture();
   const savedRefused = await ext.saveHar({ captureId });
   const local = savedRefused.har?.log._events ?? [];
   t.check(
-    'Save .har has what the server did not keep: the second mark, the route and the gap',
+    'Save .har has what the server did not keep: the second mark, the route, the gap, and what came after',
     local.some((e) => e.kind === 'mark' && e.text === 'second') &&
       local.some((e) => e.kind === 'navigate' && e.how === 'same-document') &&
       local.some((e) => e.kind === 'gap' && e.reason === 'server-unsupported') &&
+      local.some((e) => e.kind === 'mark' && e.text === 'third') &&
       !local.some((e) => e.kind === 'mark' && e.text === 'first'),
     JSON.stringify(local.map((e) => e.kind)),
   );
