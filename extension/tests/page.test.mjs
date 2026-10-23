@@ -179,6 +179,25 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 }
 
 {
+  // A title is masked as a URL is, as SECURITY.md and docs/events.md say:
+  // the credentials of a query string in it, and nothing else of its text.
+  const { recorder, events, env } = makeRecorder();
+  const titles = ['Sign in ?otp=123456', 'Your code is 123456', 'Search ?q=4111111111111111'];
+  for (const [i, title] of titles.entries()) {
+    env.tabs.set(7, { url: `https://blog.example.com/t${i}`, title });
+    await navigated(recorder, { url: `https://blog.example.com/t${i}`, loaderId: `T${i}` });
+    await contentLoaded(recorder);
+    await recorder.settled();
+  }
+  check("a title's query string has its credentials masked, and the rest of its text is kept", () =>
+    assert.deepEqual(events.map((e) => e.title), [
+      'Sign in ?otp=%5Bmasked%3Aone-time-code%5D',
+      'Your code is 123456',
+      'Search ?q=%5Bmasked%3Acard%5D',
+    ]));
+}
+
+{
   const { recorder, events, env } = makeRecorder();
   await navigated(recorder, { url: `${SERVER}/captures` });
   await navigated(recorder, { url: 'https://blog.example.com/analytics/beacon.html' });

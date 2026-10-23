@@ -322,8 +322,10 @@ them in headers.
   titles of the capture's pages, which are their URLs. A login form sent with
   GET puts the password in the next page's URL, and so in the `Referer` and
   initiator of everything that page loads;
-- the URLs and page titles in [page activity](#page-activity), and a
-  prompt's answer when the prompt asks for a credential;
+- the URLs in [page activity](#page-activity), and a navigation's title by
+  the same rules, as if it were a URL: the credentials of a query string in
+  it, and nothing else of its text; and a prompt's answer when the prompt
+  asks for a credential;
 - request headers: the password of `Basic` credentials in `Authorization` and
   `Proxy-Authorization`, which are encoded again as
   `user:[masked:password]`, and the value of a header that is not a standard

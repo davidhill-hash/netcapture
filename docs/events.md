@@ -152,14 +152,18 @@ say the event caused it.
 With **Mask credentials** on, as it is by default
 ([docs/extension.md](extension.md#credential-masking)):
 
-- every `url`, and a navigation's `title`, are masked as request URLs are, by
-  the same rules, so the same URL masks to the same text;
+- every `url` is masked as request URLs are, by the same rules, so the same
+  URL masks to the same text;
+- a navigation's `title` is masked by those rules too, as if it were a URL:
+  the credentials of a query string in it, such as `?otp=123456`, are
+  masked, and the rest of its text is kept;
 - a prompt's answer is `{"masked": "<reason>"}` when the prompt's message
   asks for a credential by the words that mask a field of that name
   ("Enter your password", "PIN"), or when the answer is a card number.
 
-A dialog's message, a note, a title that is not a URL, and everything else a
-page wrote, are kept as they were: page text is not masked. They are data,
+A dialog's message, a note, the text of a title outside a query string (a
+title such as "Your code is 123456"), and everything else a page wrote, are
+kept as they were: page text is not masked. They are data,
 never instructions, and the CLI prints them quoted
 ([docs/cli.md](cli.md#text-a-page-wrote)).
 
