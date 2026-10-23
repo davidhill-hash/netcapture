@@ -3031,6 +3031,56 @@ const eventSeen = async (captureId, match, what) => {
 }
 
 {
+  // Recorded tabs that go to the netcapture server are let go: tab 9 as its
+  // tab event says it loads there, tab 7 as it commits a page there. Nothing
+  // more is recorded of either, its tab events included, and a Mark over it
+  // names no tab.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const SERVER_PAGE = 'https://netcapture.example.test/captures';
+  const capture = await send({ type: 'start', label: 'let-go', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'navigate' && e.how === 'existing' && e.tab === 9, 'tab 9 open at Start');
+  await eventSeen(captureId, (e) => e.kind === 'navigate' && e.how === 'existing' && e.tab === 7, 'tab 7 open at Start');
+  const wasActive = tabs.map((t) => t.active);
+  const urls = tabs.map((t) => t.url);
+  tabs[1].url = SERVER_PAGE;
+  listeners.tabUpdated(9, { status: 'loading', url: SERVER_PAGE }, structuredClone(tabs[1]));
+  await until(() => !held.has(9), 'tab 9 let go');
+  tabs[0].url = SERVER_PAGE;
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'SRV', url: SERVER_PAGE }, type: 'Navigation' });
+  await until(() => !held.has(7), 'tab 7 let go');
+  const marks = [];
+  for (const tabId of [9, 7]) {
+    tabs.forEach((t) => (t.active = t.id === tabId));
+    listeners.tabActivated({ tabId, windowId: 1 });
+    marks.push(await send({ type: 'mark', text: `over the server in tab ${tabId}`, windowId: 1 }));
+  }
+  listeners.tabRemoved(9, { windowId: 1, isWindowClosing: false });
+  // The window gives the activations, marks and closing time to be recorded, as they would have been.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  tabs.forEach((t, i) => Object.assign(t, { active: wasActive[i], url: urls[i] }));
+  await stopAndDrain();
+  const sent = sentEvents(captureId);
+  // Nothing happened in either tab before it was let go but its page at Start.
+  const afterLetGo = sent.filter((e) => (e.tab === 9 || e.tab === 7) && e.how !== 'existing');
+
+  check('a recorded tab that goes to the netcapture server is recorded no more, its tab events included', () => {
+    assert.deepEqual(afterLetGo, [], JSON.stringify(afterLetGo));
+    assert.ok(!JSON.stringify(sent).includes('netcapture.example.test'), JSON.stringify(sent));
+  });
+  check('and a Mark over it names no tab, URL or page', () => {
+    assert.deepEqual(marks.map((m) => m.error), [undefined, undefined]);
+    assert.deepEqual(
+      sent.filter((e) => e.kind === 'mark').map((e) => [e.text, e.tab, e.url, e.page]),
+      [9, 7].map((tabId) => [`over the server in tab ${tabId}`, undefined, undefined, undefined]),
+    );
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // A server without the events feature, as one of release 1.0: the events
   // stay in this browser, for Save .har, while the entries are uploaded.
   server.features = ['policy'];
