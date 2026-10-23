@@ -642,6 +642,62 @@ const pages = {
     ),
 
   /**
+   * A server-rendered admin page, for what the agent's listeners cost: a
+   * search form and a table of `rows` posts, each with a checkbox, a link,
+   * an author, a status and Edit and Delete buttons in nested markup.
+   */
+  adminPosts: ({ token, rows }) => {
+    const row = (i) =>
+      `<tr><td><input type="checkbox" name="select" value="${i}" aria-label="Select post ${i}"></td>` +
+      `<td><a href="/admin/posts/${i}/edit?token=${token}" class="title"><span class="t">Post ${i} about spring</span></a></td>` +
+      `<td><span class="author"><span class="avatar"></span><span>Author ${i % 17}</span></span></td>` +
+      `<td><span class="badge status-${i % 3}">${['draft', 'published', 'scheduled'][i % 3]}</span></td>` +
+      `<td class="actions"><div class="group"><button class="edit" data-testid="edit-${i}"><span class="icon"></span><span>Edit</span></button>` +
+      `<button class="delete" data-testid="delete-${i}"><span class="icon"></span><span>Delete</span></button></div></td></tr>`;
+    return html(
+      `Posts ${token}`,
+      `<header><nav aria-label="Admin"><a href="/admin?token=${token}">Dashboard</a> <a href="/admin/posts?token=${token}">Posts</a></nav></header>
+       <main><h1>Posts</h1>
+         <form role="search" method="get" action="/admin/posts"><label>Search <input type="search" name="q" id="q"></label><button id="go">Search</button></form>
+         <table aria-label="Posts"><thead><tr><th></th><th>Title</th><th>Author</th><th>Status</th><th></th></tr></thead>
+         <tbody>${Array.from({ length: rows }, (_, i) => row(i)).join('')}</tbody></table>
+       </main>`,
+      `document.querySelector('form[role=search]').addEventListener('submit', (e) => e.preventDefault());
+       document.body.dataset.ready = 'yes';`,
+    );
+  },
+
+  /**
+   * A client-rendered app view, for the same: `rows` cards built by script,
+   * each a chain of nested wrappers around a heading, some text and a
+   * custom button whose open shadow root slots its label, in a scrolling
+   * list.
+   */
+  appView: ({ token, rows }) =>
+    html(
+      `App ${token}`,
+      '<div id="app"></div>',
+      `customElements.define('app-button', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button part="b"><span class="i"></span><slot></slot></button>'; }
+       });
+       const app = document.getElementById('app');
+       const list = document.createElement('div');
+       list.id = 'list';
+       list.setAttribute('role', 'list');
+       list.style.cssText = 'height:600px;overflow:auto';
+       for (let i = 0; i < ${rows}; i++) {
+         let node = document.createElement('div');
+         node.setAttribute('role', 'listitem');
+         node.className = 'card';
+         list.appendChild(node);
+         for (let d = 0; d < 6; d++) { const inner = document.createElement('div'); inner.className = 'wrap-' + d; node.appendChild(inner); node = inner; }
+         node.innerHTML = '<h3>Order ' + i + '</h3><p>Two items, shipped to the office, <b>paid</b>.</p><app-button data-testid="open-' + i + '">Open order ' + i + '</app-button>';
+       }
+       app.appendChild(list);
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -860,6 +916,10 @@ function routes(site) {
     );
   });
   r.set('/agent-frame', (req, res, url) => sendHtml(res, pages.agentFrame({ token: params(url).text('token', 'agent') })));
+  r.set('/admin/posts', (req, res, url) =>
+    sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
+  );
+  r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

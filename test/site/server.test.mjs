@@ -324,6 +324,15 @@ try {
     assert.ok(frame.includes('<title>Pay ag</title>') && frame.includes('id="pay-button"') && frame.includes('autocomplete="cc-number"'), frame);
   });
 
+  await check('/admin/posts renders as many rows as asked for, and /app builds as many cards', async () => {
+    const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
+    assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);
+    assert.ok(posts.includes('data-testid="delete-6"') && !posts.includes('data-testid="delete-7"'));
+    const app = await (await fetch(local('/app?token=ap&rows=9', 'app'))).text();
+    assert.ok(app.includes('<title>App ap</title>') && app.includes('i < 9;') && app.includes("customElements.define('app-button'"), app);
+    assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
+  });
+
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
     const page = await (await fetch(local('/activity-leave?token=ac'))).text();
     assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);

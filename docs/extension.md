@@ -381,6 +381,38 @@ region, a key that types a character, mouse movement, hover, selection or the
 clipboard. A descriptor never takes a field's value or an editable region's
 text as a name.
 
+#### What the agent costs
+
+The agent works inside the page's own event dispatch, on its main thread, so
+its listeners are kept short: a descriptor's walk up the page, and its read of
+an element's text, stop after a fixed number of elements, and nothing waits on
+the network or the service worker. The `agent-cost` browser test
+([test/e2e/README.md](../test/e2e/README.md)) measures each listener, as the
+time it takes from the event to its return, on two pages of the fixture
+site: a server-rendered table of 500 posts (10,026 elements) and a
+client-rendered app of 2,000 cards with shadow DOM (22,009 elements), over
+150 clicks, 75 keys and about 180 scrolls on each. On an Apple A18 Pro with
+Chrome 155 on macOS, over two runs:
+
+| Listener | What it does | Table: mean, 95th percentile, largest | App: mean, 95th percentile, largest |
+|---|---|---|---|
+| `pointerdown` | Finds and describes the target | 0.22 ms, 0.4 ms, 2.9 ms | 0.15 ms, 0.3 ms, 1.5 ms |
+| `keydown` | Describes the focused element, for the keys it records | 0.13 ms, 0.3 ms, 0.4 ms | 0.06 ms, 0.2 ms, 0.6 ms |
+| `click` | Sends the click, with what `pointerdown` found | 0.03 ms, 0.1 ms, 1.0 ms | 0.03 ms, 0.1 ms, 0.2 ms |
+| `scrollend` | Describes the scroller, at most once a second | 0.01 ms, 0.1 ms, 0.4 ms | 0.02 ms, 0.1 ms, 1.2 ms |
+
+With the page's main thread slowed four times, as Chrome's developer tools
+emulate a slower machine, `pointerdown` took 0.55 to 0.86 ms on average, at
+most 1.8 ms, `keydown` at most 1.4 ms, and no call more than 4.6 ms. That is an estimate for mid-range
+hardware, not a measurement of it. A descriptor alone, timed over 600
+elements at once, takes 62 µs on the table and 29 µs on the app;
+`pointerdown` takes longer because reading an element's box makes Chrome
+apply the hover styles the pointer has just changed. Chrome gives a page that
+is not cross-origin isolated `performance.now()` in steps of 0.1 ms, so a
+single call under that reads as 0, and the means are of such readings. The
+test fails if a listener's 95th percentile is over 8 ms or a call over
+100 ms.
+
 ## Credential masking
 
 With **Mask credentials** on, as it is unless turned off, the secrets a person
