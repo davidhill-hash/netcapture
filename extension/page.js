@@ -167,7 +167,13 @@ export class PageRecorder {
      * one can tell the next has replaced it.
      */
     this.tabs = new Map();
-    /** Tabs that are recorded, or that a recorded tab opened. See track(). */
+    /** Tabs the capture records. See track(). */
+    this.recorded = new Set();
+    /**
+     * Tabs whose tab events are reported: those it records, and those a
+     * recorded tab opened, which it may not record. A tab reported only for
+     * its opener makes none of the tabs it opens known in turn.
+     */
     this.known = new Set();
     /** Chrome's reason for a navigation a frame asked for: `${tabId}:${frameId}` -> { reason, at }. */
     this.requested = new Map();
@@ -572,18 +578,26 @@ export class PageRecorder {
   // --- tabs -----------------------------------------------------------------------------
   //
   // Opened, activated and closed, for the tabs a capture records and the tabs
-  // they open, which it may not record (with Tabs set to the active tab). Which
-  // tabs are recorded is background.js's to say.
+  // they open, which it may not record (with Tabs set to the active tab), and
+  // not for the tabs those open in turn. Which tabs are recorded is
+  // background.js's to say.
 
   /** A tab the capture records. */
   track(tabId) {
+    this.recorded.add(tabId);
     this.known.add(tabId);
   }
 
+  /**
+   * A tab opened: reported when the capture records it, or when a tab it
+   * records opened it. A tab reported only for its opener is not recorded,
+   * so the tabs it opens, which may show anything, are not reported.
+   */
   async tabOpened(tab, { recorded = false } = {}) {
-    if (tab?.id == null || (!recorded && !this.known.has(tab.openerTabId))) return;
+    if (tab?.id == null || (!recorded && !this.recorded.has(tab.openerTabId))) return;
     const t = this.now();
     this.known.add(tab.id);
+    if (recorded) this.recorded.add(tab.id);
     const raw = tab.pendingUrl || tab.url || '';
     if (raw) this.tab(tab.id).url = raw;
     this.emit({ kind: 'tab', t, tab: tab.id, url: this.tabUrl(raw), what: 'opened', opener: tab.openerTabId, recorded });
@@ -626,6 +640,7 @@ export class PageRecorder {
    */
   untrack(tabId) {
     if (this.tabs.has(tabId)) this.supersede(tabId);
+    this.recorded.delete(tabId);
     this.known.delete(tabId);
     this.tabs.delete(tabId);
     const ofTab = (key) => key.startsWith(`${tabId}:`);
@@ -672,7 +687,7 @@ export class PageRecorder {
    */
   async mark({ tabId = null, text = '' } = {}) {
     const t = this.now();
-    const tab = tabId != null && this.known.has(tabId) ? tabId : null;
+    const tab = tabId != null && this.recorded.has(tabId) ? tabId : null;
     const info = tab != null ? await this.readTab(tab) : null;
     return this.emit({
       kind: 'mark',

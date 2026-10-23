@@ -388,6 +388,49 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 }
 
 {
+  // With Tabs set to the active tab: tab 7 is recorded, the tab it opens is
+  // reported and not recorded, and what that tab opens in turn, the person's
+  // webmail or bank, is neither.
+  const { recorder, events, env } = makeRecorder();
+  env.tabs.set(8, { url: 'https://pay.example.test/checkout', title: 'Pay' });
+  env.tabs.set(9, { url: 'https://bank.example.test/accounts', title: 'Accounts' });
+  recorder.track(7);
+  await recorder.tabOpened({ id: 8, openerTabId: 7, pendingUrl: 'https://pay.example.test/checkout' }, { recorded: false });
+  await recorder.tabOpened({ id: 9, openerTabId: 8, pendingUrl: 'https://bank.example.test/login' }, { recorded: false });
+  recorder.tabUpdated(9, 'https://bank.example.test/accounts');
+  await recorder.tabActivated(9);
+  await recorder.mark({ tabId: 8, text: 'over the reported tab' });
+  await recorder.tabClosed(9);
+  await recorder.tabActivated(8);
+  await recorder.tabClosed(8);
+  check('a tab opened by a tab reported only for its opener is not reported, nor anything of it', () => {
+    assert.ok(!events.some((e) => e.tab === 9), JSON.stringify(events));
+    assert.ok(!JSON.stringify(events).includes('bank.example.test'), JSON.stringify(events));
+  });
+  check('the reported tab itself is opened, activated and closed', () =>
+    assert.deepEqual(events.filter((e) => e.kind === 'tab').map((e) => [e.what, e.tab, e.recorded ?? false]), [
+      ['opened', 8, false],
+      ['activated', 8, false],
+      ['closed', 8, false],
+    ]));
+  check('a Mark over a tab reported and not recorded names no tab, URL or page', () => {
+    const mark = events.find((e) => e.kind === 'mark');
+    assert.deepEqual(rowOf(mark), { id: mark.id, kind: 'mark', t: env.clock, text: 'over the reported tab' });
+  });
+}
+
+{
+  // With Tabs set to every tab, a tab a recorded tab opens is recorded, and
+  // so the tabs it opens are reported.
+  const { recorder, events } = makeRecorder();
+  recorder.track(7);
+  await recorder.tabOpened({ id: 8, openerTabId: 7, pendingUrl: 'https://pay.example.test/checkout' }, { recorded: true });
+  await recorder.tabOpened({ id: 9, openerTabId: 8, pendingUrl: 'https://pay.example.test/receipt' }, { recorded: false });
+  check('a tab opened by a recorded tab that was opened in turn is reported', () =>
+    assert.deepEqual(events.map((e) => [e.what, e.tab, e.opener]), [['opened', 8, 7], ['opened', 9, 8]]));
+}
+
+{
   // A tab the capture stops recording: its debugging banner turned down, or
   // gone to the netcapture server. Nothing more is recorded of it until it
   // is recorded again.

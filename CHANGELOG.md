@@ -88,8 +88,8 @@ project uses [Semantic Versioning](https://semver.org/).
   route change, page restored from the back/forward cache, and prerendered
   page shown, with the document's title, Chrome's navigation type, what the
   page did to cause it (`anchorClick`, `formSubmissionPost`, ...) and the
-  `_requestId` of the document's request; `tab` for tabs opened, brought to
-  the front and closed; `dialog` for `alert()`, `confirm()`, `prompt()` and
+  `_requestId` of the document's request; `tab` when a recorded tab, or a
+  tab one opened, is opened, brought to the front or closed; `dialog` for `alert()`, `confirm()`, `prompt()` and
   leave-page prompts, with how they were answered, a prompt's answer masked
   when it asks for a credential; `session` at Start and at every resume,
   with the policy; `gap` after a service worker restart, an extension
