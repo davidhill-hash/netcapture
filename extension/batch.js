@@ -55,11 +55,15 @@ export const MAX_BATCH_EVENTS = 500;
  *   take at most half of the budget, so a burst of page activity never
  *   holds the requests back; otherwise events take what the pages leave. A
  *   batch may carry events and nothing else.
- * - The oldest entry always goes, even over the budget, alone with the pages
- *   and events: an entry the server refuses on its own size is then cut down
- *   to the limit its 413 states (see fitEntry() in capture.js) rather than
- *   holding up every entry behind it. Further entries go while they fit, up
- *   to `maxEntries`.
+ * - While an entry waits, pages and events also take no more than the
+ *   oldest entry leaves of the budget, so that it goes with them only when
+ *   it fits beside them. An entry larger than the budget goes alone: a body
+ *   that fits the server's limit on its own is never cut for the pages and
+ *   events beside it, which can always go in the next chunk.
+ * - The oldest entry always goes, even over the budget: an entry the server
+ *   refuses on its own size is then cut down to the limit its 413 states
+ *   (see fitEntry() in capture.js) rather than holding up every entry behind
+ *   it. Further entries go while they fit, up to `maxEntries`.
  * - With no entry waiting, the oldest page always goes, and so does the
  *   oldest event.
  *
@@ -72,7 +76,10 @@ export function selectBatch({ entries, pages, events = [], budget, maxEntries = 
   let entryCount = 0;
   const cost = (size, count) => size + (count ? 1 : 0);
 
-  const pageBudget = entries.length || events.length ? budget / 2 : budget;
+  // What pages and events may take beside a waiting entry: nothing beside
+  // one larger than the budget.
+  const beside = entries.length ? Math.min(budget / 2, budget - entries[0]) : budget;
+  const pageBudget = entries.length ? beside : events.length ? budget / 2 : budget;
   while (pageCount < pages.length) {
     const next = cost(pages[pageCount], pageCount);
     if (bytes + next > pageBudget && (pageCount || entries.length)) break;
@@ -80,7 +87,7 @@ export function selectBatch({ entries, pages, events = [], budget, maxEntries = 
     pageCount += 1;
   }
 
-  const eventBudget = entries.length ? budget / 2 : budget;
+  const eventBudget = beside;
   while (eventCount < events.length && eventCount < maxEvents) {
     const next = cost(events[eventCount], eventCount);
     if (bytes + next > eventBudget && (eventCount || entries.length)) break;

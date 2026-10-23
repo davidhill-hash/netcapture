@@ -67,8 +67,10 @@ check('pages count against the budget, and take at most half of it while entries
   assert.deepEqual(batch, { entries: 1, pages: 2, events: 0, bytes: 701 });
 });
 
-check('the oldest entry goes with the pages even when together they are over the budget', () => {
-  assert.deepEqual(selectBatch({ entries: [900], pages: [400], budget: 1000 }), { entries: 1, pages: 1, events: 0, bytes: 1300 });
+check('pages that do not fit beside the oldest entry wait, and the entry goes', () => {
+  assert.deepEqual(selectBatch({ entries: [900], pages: [400], budget: 1000 }), { entries: 1, pages: 0, events: 0, bytes: 900 });
+  // What the entry leaves, 100, takes the first page and not the second (100 + 1 + 60).
+  assert.deepEqual(selectBatch({ entries: [900], pages: [60, 60], budget: 1000 }), { entries: 1, pages: 1, events: 0, bytes: 960 });
 });
 
 check('pages take the whole budget when no entry waits', () =>
@@ -151,6 +153,39 @@ check('the oldest event goes even when it alone is over the budget, when no entr
 
 check('an event that does not fit beside waiting entries waits, and the oldest entry goes', () =>
   assert.deepEqual(selectBatch({ entries: [300], pages: [], events: [600], budget: 1000 }), { entries: 1, pages: 0, events: 0, bytes: 300 }));
+
+check('an entry larger than the budget goes alone, without the pages and events waiting', () => {
+  // As a 3.9 MB body on Vercel, which takes 4,000,000 bytes a chunk: with
+  // 120 KB of events beside it the chunk would be over, and the body cut.
+  assert.deepEqual(selectBatch({ entries: [3_900_000, 10], pages: [500], events: Array(300).fill(400), budget: 1_500_000 }), {
+    entries: 1,
+    pages: 0,
+    events: 0,
+    bytes: 3_900_000,
+  });
+});
+
+check('events beside an entry take no more than it leaves of the budget', () => {
+  // The entry leaves 200: 100 + 1 + 100 would be 201.
+  assert.deepEqual(selectBatch({ entries: [800], pages: [], events: [100, 100, 100], budget: 1000 }), { entries: 1, pages: 0, events: 1, bytes: 900 });
+});
+
+check('a batch whose oldest entry fits the budget fits it, whatever waits beside', () => {
+  let seed = 7;
+  const random = (n) => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return 1 + (seed % n);
+  };
+  for (let run = 0; run < 2000; run++) {
+    const budget = 200 + random(5000);
+    const entries = Array.from({ length: random(6) }, () => random(budget));
+    const pages = Array.from({ length: random(6) - 1 }, () => random(budget));
+    const events = Array.from({ length: random(30) - 1 }, () => random(400));
+    const batch = selectBatch({ entries, pages, events, budget });
+    assert.ok(batch.bytes <= budget, JSON.stringify({ budget, entries, pages, events, batch }));
+    assert.equal(batch.entries >= 1, true);
+  }
+});
 
 check("a batch's bytes plus its envelope are exactly the chunk's size, events included", () => {
   const envelope = { op: 'chunk', captureId: '20261015-120000-café', project: 'acme-shop', seq: 3 };

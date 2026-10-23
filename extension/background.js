@@ -1346,24 +1346,29 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       const halved = () =>
         Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
       if (batch?.entries.length === 1) {
-        // A batch of one is refused for its entry's own size, and pinBatch
-        // always takes the oldest entry, so a smaller batch cannot help: the
-        // entry would be refused forever and hold up the queue. A copy cut
-        // down to fit is stored in its place instead, and the batch size is
-        // not halved, since it was not the cause. A server's 413 says what it
-        // accepts, so the copy keeps everything up to that, less the rest of
-        // the chunk; pages recorded before the retry can still tip it over,
-        // and the next 413 then cuts it again. A proxy's 413 says nothing, so
-        // the copy is cut to half the batch size, halving on each further 413.
-        let room;
+        // A batch of one entry is refused for that entry's size, or for the
+        // pages and events beside it, and pinBatch always takes the oldest
+        // entry, so a smaller batch alone cannot help: the entry would be
+        // refused forever and hold up the queue. It is cut down only when it
+        // does not fit on its own, and a copy cut down to fit is stored in
+        // its place; what is beside it can always go in the next chunk (see
+        // selectBatch()). A server's 413 says what it accepts, so the entry
+        // is cut only when it is larger than that, alone in a chunk, and the
+        // copy keeps everything up to it. The batch size is not halved, since
+        // it was not the cause. A proxy's 413 says nothing: the batch size is
+        // halved, which sends the entry alone, and only an entry refused alone
+        // is cut to half the batch size, halving on each further 413.
+        let room = null;
         if (err.maxChunkBytes) {
           ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, err.maxChunkBytes);
-          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, sent.seq, batch.pages, eventsOf(batch));
+          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, sent.seq);
         } else {
           ctx.maxBatchBytes = halved();
-          room = ctx.maxBatchBytes;
+          if (!batch.pages.length && !batch.events.length) room = ctx.maxBatchBytes;
         }
-        await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
+        if (room != null && byteSize(batch.entries[0]) > room) {
+          await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
+        }
       } else {
         // Halve the limit, so that the retry picks a smaller batch.
         ctx.maxBatchBytes = halved();
@@ -1390,20 +1395,31 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
  * keeps, up to 32 MiB, and a server on Vercel takes 4,000,000 bytes. Sent as
  * it is, the entry was refused with a 413 first, and the refusal of a
  * platform in front of the server, which names no limit, halved the batch
- * size for the rest of the capture as well. The entry goes alone (see
- * store.pinBatch()), so nothing else in the batch is the cause. It is cut
- * as after a 413 (see fitEntry()), with its bodies marked
+ * size for the rest of the capture as well. An entry larger than the batch
+ * size goes alone (see selectBatch()), so nothing else in the batch is the
+ * cause. It is cut as after a 413 (see fitEntry()), with its bodies marked
  * 'too-large-for-server', and stored in its place. A batch that could never
  * fit was never stored by the server, so the batch pinned again under the
  * same seq, led by the cut copy with what fits after it, replaces nothing.
  * One that cannot be cut further is sent as it is.
+ *
+ * An entry that fits on its own is never cut for what is beside it. A batch
+ * pinned before the limit came down can be over it with its pages and
+ * events alone to blame: it is pinned again, within the limit, which leaves
+ * them for the next chunk.
  */
 async function fitBeforeSend(captureId, ctx, batch) {
   if (batch.entries.length !== 1) return false;
-  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq, batch.pages, eventsOf(batch));
+  const limit = ctx.uploader.maxChunkBytes;
   const [entry] = batch.entries;
   const size = byteSize(entry);
-  if (size <= room) return false;
+  if (size <= limit - ctx.uploader.chunkOverhead(captureId, batch.seq, batch.pages, eventsOf(batch))) return false;
+  const room = limit - ctx.uploader.chunkOverhead(captureId, batch.seq);
+  if (size <= room) {
+    ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, limit);
+    await store.unpin(captureId);
+    return true;
+  }
   const cut = fitEntry(entry, room, 'too-large-for-server');
   if (byteSize(cut) >= size) return false;
   await store.replaceEntry(captureId, batch.keys[0], cut);

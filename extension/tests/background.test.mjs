@@ -3072,6 +3072,151 @@ const eventSeen = async (captureId, match, what) => {
   server.features = null;
 }
 
+// --- an entry that fits the server only on its own, beside waiting events ----
+/** Queue `n` events of about `size` bytes each for a capture, as the page recorder queues them. */
+const queueEvents = async (captureId, n, text) => {
+  for (let i = 0; i < n; i++) await store.appendEvent(captureId, { id: `beside.${i}`, kind: 'mark', t: Date.now(), text: text(i) });
+};
+const bodyEntry = (path, text) => ({ ...entry(path), response: { status: 200, headers: [], content: { size: text.length, mimeType: 'text/plain', text } } });
+const sentEntry = (captureId, path) => chunks(captureId).flatMap((c) => c.entries).find((e) => e.request.url.endsWith(`/${path}`));
+const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.some((e) => e.request.url.endsWith(`/${path}`)));
+
+{
+  // A server on Vercel takes 4,000,000 bytes a chunk, as its handshake says.
+  // A 3.9 MB response fits on its own; with 300 events beside it, about
+  // 125 KB, the chunk would not, and the response would lose its body.
+  server.features = ['policy', 'events'];
+  server.maxChunkBytes = 4_000_000;
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'alone-before-send', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await record(bodyEntry('big.json', 'j'.repeat(3_900_000)));
+  await queueEvents(captureId, 300, () => 'm'.repeat(360));
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
+  const big = sentEntry(captureId, 'big.json');
+  await stopAndDrain();
+
+  check('a body that fits the server on its own goes whole, alone, and the events beside it go next', () => {
+    assert.equal(server.tooLarge, refusals);
+    assert.equal(big?.response.content.text.length, 3_900_000);
+    assert.equal(big.response.content._bodySkipped, undefined);
+    assert.equal('events' in carries(captureId, 'big.json'), false);
+    assert.equal(sentEvents(captureId).filter((e) => e.id.startsWith('beside.')).length, 300);
+    assert.equal(pushed.pending, 0);
+  });
+  server.maxChunkBytes = 20_000_000;
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // The server's limit went down to 1,000,000 bytes after the handshake: a
+  // 950 KB response and the events beside it are refused together, and the
+  // 413 says the limit, which the response fits on its own.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'alone-after-413', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  server.maxChunkBytes = 1_000_000;
+  await record(bodyEntry('report.json', 'r'.repeat(950_000)));
+  await queueEvents(captureId, 300, () => 'm'.repeat(360));
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
+  const report = sentEntry(captureId, 'report.json');
+  await stopAndDrain();
+  server.maxChunkBytes = 20_000_000;
+
+  check("a 413 that names a limit the entry fits on its own does not cut it: what was beside it waits", () => {
+    assert.equal(server.tooLarge - refusals, 1);
+    assert.equal(report?.response.content.text.length, 950_000);
+    assert.equal(report.response.content._bodySkipped, undefined);
+    assert.equal(sentEvents(captureId).filter((e) => e.id.startsWith('beside.')).length, 300);
+    assert.equal(pushed.pending, 0);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A proxy in front takes 1,000,000 compressed bytes and says no limit. A
+  // response of random text, about 900 KB compressed, fits on its own, and
+  // not with the 300 events beside it, about 215 KB more.
+  server.features = ['policy', 'events'];
+  server.proxyMaxBytes = 1_000_000;
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'alone-after-proxy', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const text = randomBytes(900_000).toString('base64');
+  await record(bodyEntry('upload.bin', text));
+  await queueEvents(captureId, 300, () => randomBytes(675).toString('base64'));
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
+  const upload = sentEntry(captureId, 'upload.bin');
+  await stopAndDrain();
+  server.proxyMaxBytes = Infinity;
+
+  check("a proxy's 413 for an entry with events beside it sends the entry alone, whole, rather than cutting it", () => {
+    assert.equal(server.tooLarge - refusals, 1);
+    assert.equal(upload?.response.content.text, text);
+    assert.equal(upload.response.content._bodySkipped, undefined);
+    assert.equal(sentEvents(captureId).filter((e) => e.id.startsWith('beside.')).length, 300);
+    assert.equal(pushed.pending, 0);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A batch pinned before the server's limit came down: a 950 KB response
+  // and 300 events, whose chunk the server stored and whose answer was lost.
+  // The next worker's handshake says 1,000,000 bytes, which the response fits
+  // on its own and not with the events pinned beside it.
+  Object.assign(upload.TIMEOUTS, { get: 50, post: 100 });
+  const awake = setInterval(() => {}, 1_000);
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'pinned-before-limit', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  await record(bodyEntry('pinned.json', 'p'.repeat(950_000)));
+  await queueEvents(captureId, 300, () => 'm'.repeat(360));
+  server.loseAnswer = (body) => body.op === 'chunk' && body.captureId === captureId && body.entries.some((e) => e.request.url.endsWith('/pinned.json'));
+  await send({ type: 'flush' });
+  server.loseAnswer = null;
+  const lost = carries(captureId, 'pinned.json');
+  server.maxChunkBytes = 1_000_000;
+  const handshakes = server.handshakes;
+  await import('../background.js?pinned-before-limit');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const refusals = server.tooLarge;
+  const pushed = await send({ type: 'flush' });
+  await stopAndDrain();
+  clearInterval(awake);
+  Object.assign(upload.TIMEOUTS, defaultTimeouts);
+  server.maxChunkBytes = 20_000_000;
+  // What the server holds: the last chunk sent under each seq.
+  const stored = new Map(chunks(captureId).map((c) => [c.seq, c]));
+  const pinned = [...stored.values()].flatMap((c) => c.entries).find((e) => e.request.url.endsWith('/pinned.json'));
+  const beside = [...stored.values()].flatMap((c) => c.events ?? []).filter((e) => e.id.startsWith('beside.'));
+
+  check('a pinned batch over a limit that came down since is pinned again, its entry whole, not cut for the events beside it', () => {
+    assert.equal(lost?.events?.length > 0, true);
+    assert.equal(server.tooLarge, refusals);
+    assert.equal(stored.get(lost.seq).entries[0].request.url.endsWith('/pinned.json'), true);
+    assert.equal(pinned?.response.content.text.length, 950_000);
+    assert.equal(pinned.response.content._bodySkipped, undefined);
+    assert.equal(new Set(beside.map((e) => e.id)).size, 300);
+    assert.equal(beside.length, 300);
+    assert.equal(pushed.pending, 0);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
 {
   // Page activity comes in bursts: 200 events waiting call for an upload,
   // without the alarm.

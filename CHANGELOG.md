@@ -175,7 +175,10 @@ project uses [Semantic Versioning](https://semver.org/).
   sent, against the limit the handshake or a `413` since gave, and sent
   without its bodies, marked `_bodySkipped: "too-large-for-server"`, rather
   than refused first. On Vercel, the platform's own `413` for such an entry
-  named no limit and halved the batch size for the rest of the capture.
+  named no limit and halved the batch size for the rest of the capture. An
+  entry that fits on its own goes alone when the page details and events
+  waiting would not fit beside it, rather than being sent with them and
+  losing its bodies to the `413`, or to the measure before the send.
 - Settings keep what captures record as one record, which settings of
   release 1.0 are read into once, and which writes the two settings of 1.0
   back with every change, for a rollback: the largest body at most

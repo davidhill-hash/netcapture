@@ -426,7 +426,10 @@ masked.
   of it while requests wait. The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
   responds with `413`. A batch is measured as the server measures a chunk, in
-  bytes of its uncompressed JSON, page details included. An entry too large to upload even on its own is cut
+  bytes of its uncompressed JSON, page details included. An entry goes with
+  the page details and events waiting only when it fits beside them, and
+  otherwise alone, so that they never cost it its body: they go in the next
+  chunk. An entry too large to upload even on its own is cut
   down to the size the server reports it accepts, rather than holding up the
   entries recorded after it: it is sent without its bodies and, for a
   WebSocket, without the frames that do not fit
