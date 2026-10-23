@@ -3033,6 +3033,46 @@ const eventSeen = async (captureId, match, what) => {
 }
 
 {
+  // Whether a tab a recorded tab opens is recorded: with Tabs set to the
+  // active tab it is reported and not recorded, and with Tabs set to every
+  // tab it is recorded, unless it opens on the netcapture server or a page
+  // Chrome will not let the extension debug.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const scopeBefore = storage.scope;
+  storage.scope = 'active-tab';
+  const wasActive = tabs.map((t) => t.active);
+  tabs.forEach((t) => (t.active = t.id === 7));
+  const one = await send({ type: 'start', label: 'opened-active-tab', project: 'blog' });
+  listeners.tabCreated({ id: 41, active: false, url: '', pendingUrl: 'https://pay.example.test/checkout', openerTabId: 7 });
+  const fromActive = await eventSeen(one.captureId, (e) => e.kind === 'tab' && e.what === 'opened' && e.tab === 41, 'the tab opened by the active tab');
+  const attachedOne = held.has(41);
+  await stopAndDrain();
+  storage.scope = 'all-tabs';
+  const every = await send({ type: 'start', label: 'opened-all-tabs', project: 'blog' });
+  listeners.tabCreated({ id: 42, active: false, url: '', pendingUrl: 'https://pay.example.test/checkout', openerTabId: 7 });
+  listeners.tabCreated({ id: 43, active: false, url: '', pendingUrl: 'https://netcapture.example.test/captures', openerTabId: 7 });
+  listeners.tabCreated({ id: 44, active: false, url: 'chrome://newtab/', openerTabId: 7 });
+  const opened = {};
+  for (const id of [42, 43, 44]) opened[id] = await eventSeen(every.captureId, (e) => e.kind === 'tab' && e.what === 'opened' && e.tab === id, `tab ${id} opened`);
+  await stopAndDrain();
+  tabs.forEach((t, i) => (t.active = wasActive[i]));
+  storage.scope = scopeBefore;
+
+  check('with Tabs set to the active tab, a tab it opens is reported, not recorded', () => {
+    assert.deepEqual([fromActive.opener, fromActive.url, 'recorded' in fromActive], [7, 'https://pay.example.test/checkout', false]);
+    assert.equal(attachedOne, false);
+  });
+  check('with Tabs set to every tab, it is recorded, unless it opens on the netcapture server or a page Chrome refuses', () => {
+    assert.equal(opened[42].recorded, true);
+    assert.deepEqual([opened[43].recorded, opened[43].url], [undefined, undefined]);
+    assert.equal(opened[44].recorded, undefined);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // Recorded tabs that go to the netcapture server are let go: tab 9 as its
   // tab event says it loads there, tab 7 as it commits a page there. Nothing
   // more is recorded of either, its tab events included, and a Mark over it
