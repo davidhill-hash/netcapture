@@ -272,8 +272,13 @@ check('XML: a value is read as a parser reads it: the five named references, and
   const r = M.maskText(body, 'application/xml');
   assert.equal(r.text, body.replace('&#52;&#x32;42424242424242', '[masked:card]'));
   same(r.masked, [{ path: '/checkout/pay', reason: 'card' }]);
+  // A number may have any number of leading zeros, as XML allows.
+  same(xmlValues('<a k="&#00000038;">&#x0000026; &#0000000000000065;</a>'), [
+    ['/a/@k', '&'],
+    ['/a', '& A'],
+  ]);
   // What is no reference stays as it is written: a bare &, a number no character has, an unclosed one.
-  same(xmlValues('<a>x & y &#0; &#xD800; &#x110000; &amp</a>'), [['/a', 'x & y &#0; &#xD800; &#x110000; &amp']]);
+  same(xmlValues('<a>x & y &#0; &#000; &#xD800; &#x110000; &#00012345678; &amp</a>'), [['/a', 'x & y &#0; &#000; &#xD800; &#x110000; &#00012345678; &amp']]);
   const kept = '<a k="&#x26;&amp;">&lt;b&gt; &#160;</a>';
   assert.equal(M.maskText(kept, 'application/xml').text, kept);
 });
@@ -842,6 +847,8 @@ check('XML: a typed value is found whatever references or CDATA sections write i
     ['<k>Tr0ub4dor&#38;3</k>', `<k>${PW}</k>`],
     ['<k>Tr0ub4dor&#x26;3</k>', `<k>${PW}</k>`],
     ['<k>&#x54;r0ub4dor&#0038;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#00000038;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#x0000026;3</k>', `<k>${PW}</k>`],
     ['<k> <![CDATA[Tr0ub4dor&3]]> </k>', `<k> <![CDATA[${PW}]]> </k>`],
     ['<k>Tr0ub<![CDATA[4dor&]]>3</k>', `<k>${PW}</k>`],
     ['<k>Tr0ub4dor<![CDATA[&]]><!-- -->3</k>', `<k>${PW}</k>`],
@@ -901,6 +908,8 @@ check('a form value is also read as a legacy charset sends it: ISO-8859-1 and wi
   const multipart = `--${boundary}\r\nContent-Disposition: form-data; name="k"\r\n\r\n${references('пароль-1')}\r\n--${boundary}\r\nContent-Disposition: form-data; name="n"\r\n\r\nfish &#38; chips\r\n--${boundary}--\r\n`;
   assert.equal(M.maskText(multipart, `multipart/form-data; boundary=${boundary}`, LEGACY).text, multipart.replace(references('пароль-1'), PW));
   assert.equal(M.maskText(`user=ada\r\nk=${references('пароль-1')}\r\n`, 'text/plain', LEGACY).text, `user=ada\r\nk=${PW_URL}\r\n`);
+  // A reference's number may have leading zeros there too.
+  assert.equal(M.maskText(`user=ada\r\nk=${references('пароль-1').replaceAll('&#', '&#0000000')}\r\n`, 'text/plain', LEGACY).text, `user=ada\r\nk=${PW_URL}\r\n`);
   // Without the values, nothing is read otherwise.
   assert.equal(M.maskText(body, 'application/x-www-form-urlencoded').text, body);
   // Every character windows-1252 gives the bytes 0x80 to 0x9F, as TextDecoder reads them.

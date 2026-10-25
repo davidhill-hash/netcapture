@@ -678,10 +678,10 @@ that the body still reads:
   (`&#1087;`) such a form writes for a character its charset has not;
 - in XML, with its references decoded: the five names XML defines
   (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`), and characters by decimal
-  (`&#38;`) and hex (`&#x26;`) number. An element's text is all its
-  character data between two tags, its CDATA sections and the text around
-  them, which comments do not interrupt, and a value of several parts is
-  replaced whole. Line ends are read as line feeds, and in an attribute a
+  (`&#38;`) and hex (`&#x26;`) number, with any leading zeros. An element's
+  text is all its character data between two tags, its CDATA sections and
+  the text around them, which comments do not interrupt, and a value of
+  several parts is replaced whole. Line ends are read as line feeds, and in an attribute a
   tab or a line break as a space. A reference to a name XML does not define,
   as HTML has (`&eacute;`), is read as it is written, and stands for any one
   character when the value is compared with a typed one (see **Typed

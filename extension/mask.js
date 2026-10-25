@@ -559,7 +559,7 @@
     '\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
   /** Text whose characters are ISO-8859-1 bytes, read as windows-1252, which browsers send for ISO-8859-1 too: 0x80 to 0x9F are its letters and signs. */
   const cp1252 = (s) => s.replace(/[\x80-\x9f]/g, (c) => CP1252[c.charCodeAt(0) - 0x80]);
-  const NUMERIC_REFERENCE = /&#(?:(\d{1,7})|[xX]([0-9a-fA-F]{1,6}));/g;
+  const NUMERIC_REFERENCE = /&#(?:0*(\d{1,7})|[xX]0*([0-9a-fA-F]{1,6}));/g;
   /** Text with its numeric character references decoded, as a form's charset fallback writes them. */
   const numericReferences = (s) => s.replace(NUMERIC_REFERENCE, (m, d, x) => codePoint(d !== undefined ? parseInt(d, 10) : parseInt(x, 16)) ?? m);
 
@@ -863,7 +863,8 @@
     ['quot', '"'],
     ['apos', "'"],
   ]);
-  const REFERENCE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z_:][\w.:-]{0,63}));/y;
+  // A number may have any number of leading zeros, as XML allows: &#00038; is &.
+  const REFERENCE = /&(?:#0*(\d{1,7})|#[xX]0*([0-9a-fA-F]{1,6})|([A-Za-z_:][\w.:-]{0,63}));/y;
   /** The character a numeric reference's code point is, or null for one no character has. */
   const codePoint = (n) => (n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : null);
 
