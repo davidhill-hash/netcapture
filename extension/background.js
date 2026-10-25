@@ -15,8 +15,10 @@
 // the entries and go with the chunks to a server that keeps them (the events
 // feature), and stay in this browser, for Save .har, otherwise. The page
 // agent, a content script registered while such a capture records (see
-// page/agent.js), adds what a person does on the page: clicks, submits, keys
-// and scrolls, on the page sites only.
+// page/agent.js), adds what a person does on the page: clicks, submits, keys,
+// scrolls, what is typed or chosen, files and drags, on the page sites only,
+// and the live values of the fields being edited, with which the capture
+// masks credentials wherever a request sends them.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { normalizePages, pageIgnoreList, resolvePolicy, siteOf } from './policy.js';
@@ -630,7 +632,7 @@ async function registerAgent(run) {
     // A Chrome that cannot keep the secret from content scripts runs no
     // agent: nothing a person does is recorded, and a gap says so.
     run.agents = false;
-    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll'] });
+    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag'] });
     return;
   }
   const script = agentScript(run);
@@ -855,9 +857,11 @@ function agentPort(port) {
     }
     if (msg?.t === 'flushed') return binding.flushed?.();
     const { run } = binding;
-    if (msg?.t !== 'acts' || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
+    if ((msg?.t !== 'acts' && msg?.t !== 'live') || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
     // From a tab the capture no longer records, whenever it arrives: dropped.
     if (!run.attached.has(binding.tabId) || run.refused.has(binding.tabId)) return;
+    // The values of fields being edited, in memory only, for masking.
+    if (msg.t === 'live') return run.page.agentLive(binding, msg.items.slice(0, AGENT_ITEMS));
     for (const item of msg.items.slice(0, AGENT_ITEMS)) run.page.agentAction(binding, item);
   };
   port.onMessage.addListener((msg) => {
@@ -1132,6 +1136,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
     // meanwhile. Nothing waits for them but Stop, which waits at most
     // STOP_GRACE_MS (see sendCommand in cdp.js).
     send: sendCommand,
+    // What the page agent reported of the credential fields being edited,
+    // which are masked wherever a request sends them. None without Actions.
+    secrets: () => run.page?.secrets() ?? null,
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it

@@ -3710,6 +3710,39 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(refusedPort.disconnected, true);
   });
 
+  // What the agent reports of a field being edited: a one-time code, which
+  // the page then sends under a name that says nothing of it.
+  const CODE = '834291';
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:4', v: CODE, r: 'one-time-code', c: true, at: Date.now() }] });
+  refusedPort.post({ t: 'live', items: [{ f: 'q1w2e3:5', v: 'from-a-tab-not-recorded', r: 'password', at: Date.now() }] });
+  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', value: { masked: 'one-time-code' }, target: { role: 'textbox', name: 'Code', tag: 'input' } }] });
+  await eventSeen(captureId, (e) => e.kind === 'input', 'the commit');
+  bodies.verify1 = '{"ok":true}';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'verify1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: `https://example.com/api/verify?c=${CODE}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${CODE}","other":"from-a-tab-not-recorded"}`, hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'verify1', type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'verify1', timestamp: 1000.1, encodedDataLength: 11 });
+  let verify = null;
+  for (const deadline = Date.now() + 5000; !verify; await new Promise((resolve) => setTimeout(resolve, 2))) {
+    if (Date.now() > deadline) throw new Error('the verify request was not stored within 5 s');
+    const isVerify = (e) => e.request.url.startsWith('https://example.com/api/verify');
+    verify = (await store.readAll(captureId)).entries.find(isVerify) ?? chunks(captureId).flatMap((c) => c.entries ?? []).find(isVerify) ?? null;
+  }
+  check("a value an armed agent reports for a credential field is masked wherever the page sends it, before the entry is stored; a refused port's are not taken", () => {
+    assert.equal(verify.request.url, 'https://example.com/api/verify?c=%5Bmasked%3Aone-time-code%5D');
+    assert.equal(verify.request.postData.text, '{"code":"[masked:one-time-code]","other":"from-a-tab-not-recorded"}');
+  });
+  const allEvents = [...sentEvents(captureId), ...(await queuedEvents(captureId))];
+  check('a live value is never an event, and is in none', () => {
+    assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
+    assert.equal(JSON.stringify(allEvents).includes(CODE), false);
+  });
+
   // Chrome detaches tab 9, as when it gains another extension's frame, and
   // attaches it again a moment later. Its agent's port stays bound: what it
   // sends meanwhile is not recorded, and what it sends after is.
@@ -4004,7 +4037,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(registered.size, 0);
     assert.equal(injections.length, injected);
     assert.deepEqual(hello, { arm: false });
-    assert.deepEqual([gap.reason, gap.kinds], ['agent-unavailable', ['click', 'submit', 'key', 'scroll']]);
+    assert.deepEqual([gap.reason, gap.kinds], ['agent-unavailable', ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag']]);
   });
   delete accessLevels.refuse;
   storage.record = null;
