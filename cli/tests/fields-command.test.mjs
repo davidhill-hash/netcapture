@@ -74,33 +74,44 @@ const EVENTS = [
   { id: 'q7m2xa.7', kind: 'link', t: T + 9_200, tab: 3, e: 'q7m2xa.6', req: '100.3', at: 'body:$.post.title', match: 'exact' },
 ];
 
-async function upload(base, { events = true } = {}) {
+async function upload(base, { events = true, id = ID, pinned = policy, rows = EVENTS } = {}) {
   const post = async (body) => {
     const res = await fetch(`${base}/api/ingest`, {
       method: 'POST',
       headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' },
-      body: JSON.stringify({ project: PROJECT, captureId: ID, ...body }),
+      body: JSON.stringify({ project: PROJECT, captureId: id, ...body }),
     });
     const text = await res.text();
     assert.equal(res.status, 200, `${body.op}: ${text}`);
     return JSON.parse(text);
   };
-  await post({ op: 'start', label: 'new post', startedAt: new Date(T).toISOString(), scope: 'all-tabs', bodies: 'text', redacted: false, policy });
-  await post({ op: 'chunk', seq: 1, pages: [], entries: ENTRIES, ...(events ? { events: EVENTS } : {}) });
-  await post({ op: 'finish', endedAt: new Date(T + 60_000).toISOString(), entries: ENTRIES.length, chunks: 1, ...(events ? { events: EVENTS.length } : {}) });
+  await post({ op: 'start', label: 'new post', startedAt: new Date(T).toISOString(), scope: 'all-tabs', bodies: 'text', redacted: false, ...(pinned ? { policy: pinned } : {}) });
+  await post({ op: 'chunk', seq: 1, pages: [], entries: ENTRIES, ...(events ? { events: rows } : {}) });
+  await post({ op: 'finish', endedAt: new Date(T + 60_000).toISOString(), entries: ENTRIES.length, chunks: 1, ...(events ? { events: rows.length } : {}) });
 }
+
+// Captures that recorded no value links: Network only, and one without a
+// policy, as release 1.0 recorded, which says nothing of page activity.
+const NETWORK_ONLY = '20261016-111500-network-only';
+const NO_POLICY = '20261016-112000-no-policy';
+const networkPolicy = { v: 1, preset: 'network', bodies: 'text', maxBodyBytes: 2_000_000, bodyCeiling: 2_000_000, actions: false, maskCredentials: true, maskRules: 1 };
 
 const server = await startReferenceServer({ secret: SECRET, name: 'netcapture-fields-command-' });
 const bare = await startReferenceServer({ secret: SECRET, name: 'netcapture-fields-command-bare-', env: { NETCAPTURE_FEATURES: 'policy' } });
 try {
   await upload(server.base);
   await upload(bare.base, { events: false });
+  await upload(server.base, { id: NETWORK_ONLY, pinned: networkPolicy, rows: [] });
+  await upload(server.base, { id: NO_POLICY, pinned: null, rows: [] });
   const text = await cli(server.base, ['fields', ID]);
   const grep = await cli(server.base, ['fields', ID, '--grep', 'title']);
   const json = await cli(server.base, ['fields', ID, '--format', 'json']);
   const badFormat = await cli(server.base, ['fields', ID, '--format', 'yaml']);
   const links = await cli(server.base, ['events', ID, '--kind', 'link']);
   const refused = await cli(bare.base, ['fields', ID]);
+  const networkOnly = await cli(server.base, ['fields', NETWORK_ONLY]);
+  const networkJson = await cli(server.base, ['fields', NETWORK_ONLY, '--format', 'json']);
+  const noPolicy = await cli(server.base, ['fields', NO_POLICY]);
   const lines = (out) => out.stdout.trimEnd().split('\n');
 
   check('fields prints the requests that carry values, from link events and index rows, as r<n> and e<n>', () => {
@@ -119,6 +130,7 @@ try {
   check('--format json gives the map as data', () => {
     const parsed = JSON.parse(json.stdout);
     assert.equal(parsed.capture, ID);
+    assert.equal(parsed.recorded, true);
     assert.deepEqual(parsed.requests.map((r) => [r.n, r.req, r.method, r.fields.map((f) => [f.e, f.at, f.masked])]), [
       [1, '100.2', 'POST', [[1, 'form:session[email]', null], [2, 'form:session[password]', 'password']]],
       [2, '100.3', 'PATCH', [[5, 'body:$.post.title', null]]],
@@ -134,6 +146,12 @@ try {
       '    e4  11:00:05.100  tab 3    link      e2  form:session[password]  req 100.2  <masked password>',
       '    e6  11:00:09.200  tab 3    link      e5  body:$.post.title  req 100.3',
     ]);
+  });
+  check('a capture that recorded no page activity says value links were not recorded, with its policy, not that none were made', () => {
+    assert.equal(networkOnly.code, 0, networkOnly.stderr);
+    assert.deepEqual(lines(networkOnly), ['value links not recorded (policy: Network only · bodies text ≤2M · credentials masked)']);
+    assert.deepEqual(JSON.parse(networkJson.stdout), { capture: NETWORK_ONLY, recorded: false, requests: [] });
+    assert.deepEqual(lines(noPolicy), ['value links not recorded (policy: not recorded (bodies text))']);
   });
   check('a server without the events feature is refused, with the reason', () => {
     assert.equal(refused.code, 1);

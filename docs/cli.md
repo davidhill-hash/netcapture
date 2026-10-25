@@ -221,10 +221,17 @@ body. A request the index does not hold is `r?` with its request id.
 
 - `--grep` keeps the values whose line, or whose request's line, a
   case-insensitive regular expression finds.
-- `--format json` prints `{capture, requests}`: each request with its `n`,
-  `req`, `method` and `url`, and its `fields`, each with the event's `e`
-  (its n) and `id`, its `kind`, `role`, `name` and `field`, and the link's
-  `at`, `match` and `masked`.
+- `--format json` prints `{capture, recorded, requests}`: whether value
+  links were recorded (below), and each request with its `n`, `req`,
+  `method` and `url`, and its `fields`, each with the event's `e` (its n)
+  and `id`, its `kind`, `role`, `name` and `field`, and the link's `at`,
+  `match` and `masked`.
+
+Value links are recorded with page activity (Actions). A capture whose
+policy says it recorded none, such as one recorded Network only, or one
+of release 1.0, which has no policy, prints `value links not recorded
+(policy: Network only · bodies text ≤2M · credentials masked)` rather than
+that no request carries a value, and its JSON says `"recorded": false`.
 
 A link says that a request carried a value entered on the page, as a fact
 recorded when the request was sent; not that the action caused it. The

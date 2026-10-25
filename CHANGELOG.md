@@ -295,7 +295,8 @@ project uses [Semantic Versioning](https://semver.org/).
   file's name, and `<masked password>` for a credential; a redirect's
   values each under the hop they went in. It reads the capture's link
   events and index rows only, takes `--grep` and `--format json`, and
-  refuses a server without the `events` feature.
+  refuses a server without the `events` feature. A capture that recorded
+  no page activity says `value links not recorded`, with its policy.
   `netcapture events` prints a link with the `e<n>` of the event it links.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or

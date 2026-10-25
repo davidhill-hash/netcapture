@@ -17,7 +17,7 @@ import { policyLine, presetLabel } from '../extension/policy.js';
 // How a capture's page activity is printed.
 import { eventLine, eventRef, filterRows, idsOf, listOf } from './lib/events.mjs';
 // The map from the fields on screen to the fields of an API.
-import { fieldJson, fieldLines, fieldMap } from './lib/fields.mjs';
+import { fieldJson, fieldLines, fieldMap, linksRecorded } from './lib/fields.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROTOCOL_VERSION = 1;
@@ -304,7 +304,11 @@ async function fields(id) {
     api(withProject(id, project, '&view=index')).then((res) => res.json()),
   ]);
   const map = fieldMap(events.events, index.entries);
-  if (format === 'json') return console.log(JSON.stringify({ capture: events.capture, requests: fieldJson(map) }, null, 2));
+  // A capture that recorded no page activity has no links: they were not
+  // recorded, which is not that no value was sent.
+  const recorded = linksRecorded(index.capture) || map.requests.length > 0;
+  if (format === 'json') return console.log(JSON.stringify({ capture: events.capture, recorded, requests: fieldJson(map) }, null, 2));
+  if (!recorded) return console.log(`value links not recorded (policy: ${policyLine(index.capture)})`);
   for (const line of fieldLines(map, { grep })) console.log(line);
 }
 

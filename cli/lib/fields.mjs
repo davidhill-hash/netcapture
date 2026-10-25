@@ -98,6 +98,18 @@ export function fieldMap(events, entries) {
   return { requests: list };
 }
 
+/**
+ * Whether a capture recorded value links, by the policy it pinned
+ * (`capture` as view=index gives it): with page activity on, and not
+ * turned off. A capture of release 1.0 has no policy, and recorded none.
+ */
+export function linksRecorded(capture) {
+  const policy = capture?.policy;
+  if (!policy || typeof policy !== 'object') return false;
+  const off = policy.off && typeof policy.off === 'object' ? policy.off : {};
+  return policy.actions === true && !Object.hasOwn(off, 'actions');
+}
+
 /** What a value was entered in, as `events` names it: a field's role, name and field name; a file input; a prompt. */
 export function enteredIn(row) {
   if (!row) return 'an event not in the capture';

@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 
-import { enteredIn, fieldJson, fieldLines, fieldMap, linkNote, plain, requestLine } from '../lib/fields.mjs';
+import { enteredIn, fieldJson, fieldLines, fieldMap, linkNote, linksRecorded, plain, requestLine } from '../lib/fields.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -158,6 +158,14 @@ check('--format json gives each request with its row, and each link with what it
     ],
   });
   assert.equal(json.at(-1).n, null);
+});
+
+check('value links were recorded only by a capture whose policy has page activity on, and not turned off', () => {
+  assert.equal(linksRecorded({ policy: { v: 1, actions: true } }), true);
+  assert.equal(linksRecorded({ policy: { v: 1, actions: false } }), false);
+  assert.equal(linksRecorded({ policy: { v: 1, actions: true, off: { actions: 'extension' } } }), false);
+  assert.equal(linksRecorded({ bodies: 'text' }), false, 'a capture of release 1.0, with no policy');
+  assert.equal(linksRecorded(null), false);
 });
 
 console.log('fields lines');
