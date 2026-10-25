@@ -406,8 +406,10 @@ change what it reads, and it cannot change the page.
 - **Live values.** While a field is edited, the agent also sends the service
   worker the value it holds: a credential's at each input, before the
   page's own listeners can send it, as a one-time code that submits itself
-  on its last digit does, another's at most every 250 milliseconds, and
-  before each action. A paste into a credential field, or text dropped on
+  on its last digit does, also from the input that makes a field one by
+  what it holds, as the last digit of a card number typed into boxes that
+  say nothing does; another's at most every 250 milliseconds, and before
+  each action. A paste into a credential field, or text dropped on
   one, goes at once, as it is and without its spaces and dashes, since a
   page may take it itself and spread it over split boxes by script; the
   field and its form are read again once the page's listeners have run. On each
@@ -426,15 +428,15 @@ change what it reads, and it cannot change the page.
   on a channel of its own: before it masks a request, a frame the page
   sent, a WebSocket's URL, a navigation or a tab opened, it asks every
   armed agent to sync, and each answers on its port after every value it
-  sent before, and any still waiting. It asks the agents of every tab, not
-  only the one that sent it: a value typed in one tab masks them all, and
-  a page can hand a code typed in a popup to its opener. It waits first
-  for the agents on their way to being armed, which hold what they record
-  until they are: a frame's at its first action, and after a worker
-  restart those of the tabs the resumed capture takes over. What it masks
-  waits for that in memory, at most a second for those on their way and a
-  second for the answers, as from an agent whose page keeps its thread
-  busy.
+  sent before, and a credential's still waiting, without reading any
+  other. It asks the agents of every tab, not only the one that sent it: a
+  value typed in one tab masks them all, and a page can hand a code typed
+  in a popup to its opener. It waits first for the agents on their way to
+  being armed, which hold what they record until they are: a frame's at
+  its first action, and after a worker restart those of the tabs the
+  resumed capture takes over. What it masks waits for that in memory, at
+  most a second for those on their way and a second for the answers, as
+  from an agent whose page keeps its thread busy.
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits, keys, commits, files and drags at once, scrolls and the start of
   an input within 250 milliseconds, and those first when both wait, so that
@@ -492,7 +494,7 @@ on 2026-10-25, the ranges of the two:
 | `click` | Sends the click, with what `pointerdown` found; reads the credentials a password manager may have filled in | 0.15 to 0.16 ms, 0.3 ms, 0.6 ms | 0.08 ms, 0.2 ms, 0.7 ms |
 | `scrollend` | Describes the scroller, at most once a second | 0.02 ms, 0.1 ms, 0.2 ms | 0.02 to 0.03 ms, 0.1 ms, 1.7 ms |
 | `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.02 to 0.03 ms, 0.1 ms, 0.1 ms | 0.04 ms, 0.1 ms, 0.4 ms |
-| `input` | Begins the field's input, and queues its live value | 0.02 ms, 0.1 ms, 0.5 ms | 0.01 to 0.03 ms, 0.1 ms, 1.4 ms |
+| `input` | Begins the field's input, and queues its live value, or sends it at once when the field, or what it holds, makes it a credential's | 0.03 to 0.04 ms, 0.2 ms, 0.5 ms | 0.03 ms, 0.2 to 0.3 ms, 0.4 to 0.5 ms |
 | `change` | Commits a field, describing it (2 to 4 calls a run) | 0.10 to 0.20 ms, 0.3 ms, 0.3 ms | 0.20 ms, 0.3 ms, 0.3 ms |
 | `focusin` | Finds the shadow roots of the element focused, to listen on them, notes its password fields, and finds the split boxes the field is one of | 0.01 ms, 0.1 ms, 0.3 ms | 0.01 ms, 0.1 ms, 0.2 ms |
 | `focusout`, `pointerup` | Commit a field left; find a pointer drag | 0.00 ms, 0.0 ms, 0.1 ms | 0.00 ms, 0.0 ms, 0.1 ms |

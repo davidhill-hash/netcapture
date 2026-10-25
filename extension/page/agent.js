@@ -40,16 +40,18 @@
 // card number ...; see fieldReason() and its kin in page/describe.js) is
 // {masked: reason} before it leaves the page. The service worker still gets
 // it, as a live value, in memory only, to mask the network data that
-// carries it (see page.js and mask.js): the agent reports the value of the field being edited at each
-// input for a credential, before the page's own listeners can send it, and
-// at most every 250 ms otherwise, and before each action; on each submit,
-// and each click and Enter in a form, the values of the credential fields
-// of that form, which a password manager may have filled in with events of
-// its own; and on a paste or a drop of text into a credential field, what
-// it brings, at once, and the field and its form again once the page's own
-// listeners have run, which may have spread it over split boxes. The worker
-// masks what the page sent once the agent has answered a sync, after the
-// values it sent before and any still waiting, as the port keeps its order.
+// carries it (see page.js and mask.js): the agent reports the value of the
+// field being edited at each input for a credential, by what the field is
+// called, what it held, or, but in an editable region, what it holds,
+// before the page's own listeners can send it, and at most every 250 ms
+// otherwise, and before each action; on each submit, and each click and
+// Enter in a form, the values of the credential fields of that form, which
+// a password manager may have filled in with events of its own; and on a
+// paste or a drop of text into a credential field, what it brings, at once,
+// and the field and its form again once the page's own listeners have run,
+// which may have spread it over split boxes. The worker masks what a page
+// sent once the agent has answered a sync, after the values it sent before
+// and a credential's still waiting, as the port keeps its order.
 
 (function (root) {
   'use strict';
@@ -743,7 +745,24 @@
   function live(field, { commit = false } = {}) {
     const f = fieldId(field.el);
     const waiting = liveQueue.get(f);
-    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, Boolean(namedReason(field) ?? valueReasons.get(field.el)));
+    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, isCredential(field));
+  }
+
+  /**
+   * Whether a field's value is a credential's, and so goes to the worker at
+   * once: by what the field is called, or a value it held before, or, for a
+   * text field or split boxes, by what it holds now, as the last digit of a
+   * card number typed into boxes that say nothing makes it one. The page's
+   * own listeners, which run next, may send it there and then, and a dialog
+   * they open keeps the page's thread, the agent's too, from sending it
+   * later. An editable region's text is read only when it goes: a long one
+   * read at each input would cost the page.
+   */
+  function isCredential(field) {
+    if (namedReason(field) || valueReasons.has(field.el)) return true;
+    if (field.kind === 'editable') return false;
+    const value = valueOf(field);
+    return value.length <= LIVE_CHARS && describe.valueReason(field.boxes?.[0] ?? field.el, value) !== null;
   }
 
   /**
@@ -785,14 +804,25 @@
     return items;
   }
 
-  /** The live values waiting, to the worker. Kept, the latest of each field, while there is no port. */
-  function flushLive() {
-    clearTimeout(liveTimer);
-    liveTimer = null;
+  /**
+   * The live values waiting, to the worker. Kept, the latest of each field,
+   * while there is no port. With `credentials`, as for a sync, only those
+   * that are a credential's (see isCredential()), and a paste's: the others,
+   * which mask nothing, keep their time, and an editable region is not read
+   * for it.
+   */
+  function flushLive({ credentials = false } = {}) {
+    if (!credentials) {
+      clearTimeout(liveTimer);
+      liveTimer = null;
+    }
     if (!liveQueue.size || !port || !portReady) return;
     const items = [];
-    for (const [f, entry] of liveQueue) items.push(...liveItems(f, entry));
-    liveQueue = new Map();
+    for (const [f, entry] of liveQueue) {
+      if (credentials && !entry.item && !isCredential(entry.field)) continue;
+      items.push(...liveItems(f, entry));
+      liveQueue.delete(f);
+    }
     if (!items.length) return;
     try {
       port.postMessage({ t: 'live', items });
@@ -1306,13 +1336,17 @@
       } catch {
         // A page the agent did not foresee must never be broken by it.
       }
-      const ms = performance.now() - started;
-      const s = (stats[name] ??= { n: 0, ms: 0, max: 0, samples: new Float32Array(SAMPLES) });
-      s.samples[s.n % SAMPLES] = ms;
-      s.n += 1;
-      s.ms += ms;
-      if (ms > s.max) s.max = ms;
+      sample(name, performance.now() - started);
     };
+  }
+
+  /** A call of `name` that took `ms`, counted for stats(). */
+  function sample(name, ms) {
+    const s = (stats[name] ??= { n: 0, ms: 0, max: 0, samples: new Float32Array(SAMPLES) });
+    s.samples[s.n % SAMPLES] = ms;
+    s.n += 1;
+    s.ms += ms;
+    if (ms > s.max) s.max = ms;
   }
 
   const handlers = {
@@ -1509,16 +1543,21 @@
           // Gone meanwhile.
         }
         return;
-      case 'sync':
-        // What the page sent waits for this in the worker: the live values
-        // still waiting go, then the answer, after every value sent before.
-        flushLive();
+      case 'sync': {
+        // What a page sent waits for this in the worker: a credential's live
+        // value still waiting goes, then the answer, after every value sent
+        // before. It comes at every request and frame of the capture, so
+        // nothing else is read for it.
+        const started = performance.now();
+        flushLive({ credentials: true });
         try {
           from.postMessage({ t: 'synced', n: msg.n });
         } catch {
           // Gone meanwhile.
         }
+        sample('sync', performance.now() - started);
         return;
+      }
       default:
     }
   }
@@ -1538,10 +1577,11 @@
   // --- the namespace ---------------------------------------------------------------------
 
   /**
-   * What the listeners cost, per listener: calls, mean, median, 95th
-   * percentile and largest, in milliseconds, as performance.now() measures
-   * them, which Chrome rounds to 0.1 ms in a page that is not
-   * cross-origin isolated. With `reset`, counted afresh from then on.
+   * What the listeners cost, per listener, and the answers to the worker's
+   * syncs (`sync`): calls, mean, median, 95th percentile and largest, in
+   * milliseconds, as performance.now() measures them, which Chrome rounds to
+   * 0.1 ms in a page that is not cross-origin isolated. With `reset`,
+   * counted afresh from then on.
    */
   function statsOf({ reset = false } = {}) {
     const out = {};
@@ -1561,7 +1601,7 @@
       else if (state === 'dormant' && (isTop || said)) sayHello();
     },
     dispose,
-    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, top: isTop, frameIgnored: inIgnoredFrame() }),
+    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, live: liveQueue.size, top: isTop, frameIgnored: inIgnoredFrame() }),
     stats: statsOf,
     /**
      * For the worker, before it arms a frame below this one: this frame's

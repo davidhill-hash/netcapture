@@ -330,8 +330,24 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#pay');
   await waitCount(page, 'paid');
   // Four boxes that say nothing of a card: a card by the number they hold together.
+  // A listener of the extension's world on the last box, which runs after the
+  // agent's on the window and before any the page could add there, reads how
+  // many live values still wait to go to the service worker at each input.
+  await ext.evaluate(async (id) => {
+    await chrome.scripting.executeScript({
+      target: { tabId: id },
+      func: () => {
+        const waiting = (globalThis.__cardLiveWaiting = []);
+        document.getElementById('h4').addEventListener('input', () => waiting.push(globalThis.__netcapture?.state?.().live ?? null));
+      },
+    });
+  }, tabId);
   await page.click('#h1');
   await page.keyboard.type(S.card2);
+  const card2Waiting = await ext.evaluate(async (id) => {
+    const results = await chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__cardLiveWaiting ?? null });
+    return results[0]?.result;
+  }, tabId);
   await page.click('#pay2');
   await waitCount(page, 'paid2');
   // Filled in by the page's script while the agent records, as a password manager does, and sent as it is.
@@ -727,6 +743,11 @@ await h.scenario('page-inputs', async (t) => {
       row((p) => p.endsWith('kind=card2'))?.body === card2Groups.map((g, i) => `h${i + 1}=${g}`).join('&') &&
       card2Entry?.request.postData?.text === ['h1', 'h2', 'h3', 'h4'].map((f) => `${f}=%5Bmasked%3Acard%5D`).join('&'),
     JSON.stringify({ card2, recorded: card2Entry?.request.postData?.text }),
+  );
+  t.check(
+    "and the agent hands the number to the service worker at the input that makes it one, before the page's own listeners could send it: nothing waits to go after its last digit",
+    Array.isArray(card2Waiting) && card2Waiting.length === 4 && card2Waiting.at(-1) === 0,
+    JSON.stringify(card2Waiting),
   );
   const looseEntry = entry((u) => u.endsWith('kind=loose'));
   t.check(
