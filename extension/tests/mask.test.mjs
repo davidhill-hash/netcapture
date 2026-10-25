@@ -873,6 +873,12 @@ check('XML: a reference to a name XML does not define, as HTML has, can stand fo
   assert.ok(Date.now() - at < 1000, `${Date.now() - at} ms`);
 });
 
+check('JSON: values and names are read through their escapes, \\u ones included, as in a GraphQL string argument', () => {
+  assert.equal(live('{"k":"Tr0ub4dor\\u00263","m":"my\\u0020secret\\u0020pw","n":"\\u0070a\\"ss\\\\9"}'), `{"k":"${PW}","m":"${PW}","n":"${PW}"}`);
+  assert.equal(masked('{"p\\u0061ssword":"x","note":"\\u0034242 4242 4242 4242"}'), `{"p\\u0061ssword":"${PW}","note":"[masked:card]"}`);
+  assert.equal(M.maskText('mutation { login(k: "Tr0ub4dor\\u00263") { ok } }', 'application/graphql', LIVE).text, `mutation { login(k: "${PW}") { ok } }`);
+});
+
 /** A form's values as a page in a legacy charset writes the characters its charset has not: numeric character references. */
 const references = (s) => s.replace(/[^\x00-\x7f]/g, (c) => `&#${c.codePointAt(0)};`);
 const LEGACY = M.liveValues([
