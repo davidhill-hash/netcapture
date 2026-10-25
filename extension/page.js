@@ -1358,6 +1358,11 @@ export class PageRecorder {
     if (this.closed || !this.agents || !source || !Array.isArray(items) || !this.recorded.has(source.tabId)) return;
     if (!this.frameMayArm({ frameUrl: source.url, frameOrigin: source.origin, parentOrigin: source.parent })) return;
     const now = this.now();
+    // Value links hear of an edit only on a view the capture records, as
+    // its commit is: a value from another view only masks, and value links
+    // forgot the tab when it moved there (see left() and onWithinDocument()).
+    const pageUrl = this.tabs.get(source.tabId)?.url || (source.frameId === 0 ? source.url : source.topUrl);
+    const links = this.recordable(pageUrl) ? this.links : null;
     for (const item of items) {
       if (!isObject(item) || typeof item.f !== 'string' || !FIELD_ID.test(item.f)) continue;
       if (typeof item.v !== 'string' || item.v.length > LIVE.valueChars) continue;
@@ -1378,7 +1383,7 @@ export class PageRecorder {
       if (!field.edit || (field.edit.done && item.c !== true)) field.edit = { at: Math.min(this.agentTime(item.at), now), done: false };
       if (item.c === true) field.edit.done = true;
       // What the tab's requests send is kept for this edit's commit.
-      else this.links?.edited(source.tabId, key, field.edit.at);
+      else links?.edited(source.tabId, key, field.edit.at);
       this.fields.delete(key);
       this.fields.set(key, field);
       if (field.reason) this.fieldsVersion += 1;

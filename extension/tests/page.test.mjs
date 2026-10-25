@@ -1537,6 +1537,28 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
     assert.deepEqual(made.events.filter((e) => e.kind === 'link').map((l) => [l.req, l.at, l.match]), [['N1', 'body:$.t', 'exact']]));
 }
 
+{
+  // A value typed on a view the exclude filter leaves out only masks, as a
+  // live value from it is kept for (the stand-in excludes /analytics/):
+  // value links forgot the tab when it moved there, and do not hear of the
+  // edit, so what that view sends is not read for a commit to come.
+  let recorder;
+  const linker = new ValueLinker({ emit: (fields) => recorder.emit(fields), now: () => made.env.clock });
+  const made = agentRecorder({ links: linker });
+  ({ recorder } = made);
+  const T = made.env.clock;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: 'Spring', at: T }]);
+  const heard = linker.tabs.get(7)?.editedAt;
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://blog.example.com/analytics/done', navigationType: 'historyApi' });
+  made.env.clock = T + 100;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'new-password-typed', r: 'password', at: T + 100 }]);
+  check('value links hear of an edit on a view recorded, and not of one on a view the exclude filter leaves out, whose value still masks', () => {
+    assert.equal(heard, T);
+    assert.equal(linker.tabs.has(7), false);
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['new-password-typed']);
+  });
+}
+
 /**
  * A recorder of tab 7 with value links, on the recorder's clock: its
  * events, `links()` as `<e> <req> <at> <match>` lines, and `request()`,

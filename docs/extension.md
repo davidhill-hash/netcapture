@@ -566,7 +566,8 @@ from the fields on screen to the fields of the API
   worker hears meanwhile of an edit that began before it, as a page that
   sends what was pasted at once does before the edit is reported. A tab
   whose page goes where page activity is not recorded keeps nothing of
-  what was committed in it.
+  what was committed in it, and what is typed there, whose live values
+  still mask, is no edit for value links.
 - **Caps.** At most 20 links a request or frame, and 50,000 a capture; past
   them, a `gap` with the reason `cap` says how many were dropped.
 
