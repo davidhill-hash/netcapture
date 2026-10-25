@@ -478,7 +478,7 @@ on 2026-10-25, the ranges of the two:
 | `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.02 to 0.03 ms, 0.1 ms, 0.1 ms | 0.04 ms, 0.1 ms, 0.4 ms |
 | `input` | Begins the field's input, and queues its live value | 0.02 ms, 0.1 ms, 0.5 ms | 0.01 to 0.03 ms, 0.1 ms, 1.4 ms |
 | `change` | Commits a field, describing it (2 to 4 calls a run) | 0.10 to 0.20 ms, 0.3 ms, 0.3 ms | 0.20 ms, 0.3 ms, 0.3 ms |
-| `focusin` | Finds the split boxes the field is one of | 0.01 ms, 0.1 ms, 0.3 ms | 0.01 ms, 0.1 ms, 0.2 ms |
+| `focusin` | Finds the shadow roots of the element focused, to listen on them, notes its password fields, and finds the split boxes the field is one of | 0.01 ms, 0.1 ms, 0.3 ms | 0.01 ms, 0.1 ms, 0.2 ms |
 | `focusout`, `pointerup` | Commit a field left; find a pointer drag | 0.00 ms, 0.0 ms, 0.1 ms | 0.00 ms, 0.0 ms, 0.1 ms |
 
 Before the agent recorded inputs, a `click` on the table took 0.06 ms: since
