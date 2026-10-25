@@ -57,9 +57,10 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    the values of the fields being edited, which `page.js` keeps in memory
    only and `capture.js` masks every request with, whatever name a request
    sends them under. The debugger can report a request before the port
-   delivers the value it carries, so a request, a frame a page sent and a
-   navigation are masked once the tab's agents have answered a sync, which
-   the port delivers after every value sent before it.
+   delivers the value it carries, so a request, a frame a page sent, a
+   navigation and a tab opened are masked once the agents have answered a
+   sync, which each port delivers after every value sent before it: those
+   of every tab, and first those on their way to being armed.
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.

@@ -530,10 +530,10 @@ export class Capture {
    * @param {() => Array<{value: string, reason: string}>|null} [opts.secrets]
    *        the values the page agent reported for fields whose value is a
    *        credential, which the live-value rule masks (see page.js)
-   * @param {(tabId: number) => Promise<void>|null} [opts.synced]
-   *        settled once the page agents of tab `tabId` have handed over every
-   *        value they sent before it was asked for, or null when none is armed
-   *        there (see syncAgents() in background.js)
+   * @param {() => Promise<void>|null} [opts.synced]
+   *        settled once the page agents have handed over every value they
+   *        sent before it was asked for, or null when there is none to wait
+   *        for (see syncAgents() in background.js)
    */
   constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null }) {
     this.config = config;
@@ -643,22 +643,23 @@ export class Capture {
   }
 
   /**
-   * What to wait for before masking what tab `tabId` sent, or null when
-   * there is nothing to wait for: masking is off, or no page agent is armed
-   * there. Never rejects.
+   * What to wait for before masking what a page sent, or null when there is
+   * nothing to wait for: masking is off, or no page agent is armed or on its
+   * way. Never rejects.
    *
    * The agent sends a credential's value over its port before the page's
    * own listeners run, and so before the page can send it, but the debugger
    * reports what the page sends on a channel of its own, which may reach
    * the worker first: a one-time code a page sends the moment its last digit
    * is typed would be masked by the values known without it. Once this has
-   * settled, every value the agents sent before it was asked for is known.
+   * settled, every value the agents sent before it was asked for is known,
+   * those of every tab's agents, which mask what every tab sends.
    */
-  agentsSynced(tabId) {
+  agentsSynced() {
     if (!this.mask) return null;
     let wait = null;
     try {
-      wait = this.synced(tabId);
+      wait = this.synced();
     } catch (err) {
       console.warn('[har] agent sync', String(err));
     }
@@ -894,10 +895,10 @@ export class Capture {
     };
     this.pages.set(source.tabId, page);
     if (document) document.pageref = page.id;
-    // The URL may carry a value the tab's page agents sent before the
-    // navigation: the page is recorded once they have handed them over
-    // (see agentsSynced()), and its timings wait for it.
-    const synced = this.agentsSynced(source.tabId);
+    // The URL may carry a value a page agent sent before the navigation:
+    // the page is recorded once the agents have handed them over (see
+    // agentsSynced()), and its timings wait for it.
+    const synced = this.agentsSynced();
     if (synced) await synced;
     page.title = this.maskUrl(frame.url || 'about:blank');
     this.onPage({ ...page });
@@ -1137,13 +1138,13 @@ export class Capture {
   /**
    * Read what Chrome may soon discard, the post data and the response body,
    * then emit the hop, or keep it until its ExtraInfo events arrive. Either
-   * waits for its tab's page agents to have handed over the values they
-   * sent before it ended, which it may carry (see agentsSynced()).
+   * waits for the page agents to have handed over the values they sent
+   * before it ended, which it may carry (see agentsSynced()).
    */
   async finish(req, hop, { skipBody = false } = {}) {
     await this.fetchPostData(hop);
     if (!skipBody) hop.body = await this.readBody(hop);
-    const synced = this.agentsSynced(hop.tabId);
+    const synced = this.agentsSynced();
     if (synced) await synced;
     hop.ready = true;
     this.release(req, hop);
@@ -1262,11 +1263,11 @@ export class Capture {
       return;
     }
     // A frame the page sent is masked whole, before it is clipped, with the
-    // values the page agents of its tab had sent before it arrived: once
-    // they have handed them over, in its place among the socket's frames,
-    // which the socket's entry waits for (see agentsSynced()). Until then it
-    // is held in memory only, as a request body is until its response.
-    const synced = this.agentsSynced(socket.tabId);
+    // values the page agents had sent before it arrived: once they have
+    // handed them over, in its place among the socket's frames, which the
+    // socket's entry waits for (see agentsSynced()). Until then it is held
+    // in memory only, as a request body is until its response.
+    const synced = this.agentsSynced();
     if (!synced && !socket.masking) {
       this.maskSent(socket, message, index);
       return;
@@ -1301,6 +1302,12 @@ export class Capture {
   async emitWebSocket(socket, endTs) {
     // The frames it sent that wait to be masked, masked.
     while (socket.masking) await socket.masking;
+    // Its URL may carry a value a page agent sent before the page opened it,
+    // as a socket refused at once, which sends no frame, has only in its
+    // URL: masked once the agents have handed over what they sent before it
+    // closed (see agentsSynced()).
+    const synced = this.agentsSynced();
+    if (synced) await synced;
     // A socket that never reached its handshake (blocked, or failed to
     // connect) has nothing to measure from, so it gets 0 rather than NaN.
     const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;

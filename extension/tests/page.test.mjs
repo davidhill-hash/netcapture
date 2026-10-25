@@ -1678,5 +1678,44 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   });
 }
 
+{
+  // A page opens a tab at a URL that carries a one-time code, on its last
+  // digit, as a verification step may. Chrome reports the tab on a channel
+  // of its own, which can come before the agent's port delivers the value:
+  // the tab event is recorded once `synced` settles, which background.js
+  // settles once the agents have handed over every value they sent before.
+  const CODE = '831758';
+  let secrets = [];
+  const syncs = [];
+  const capture = new Capture({ config: { ...DEFAULTS }, matches: () => true, onEntry: () => {}, onPage: () => {}, send: async () => ({}), secrets: () => secrets });
+  const events = [];
+  const recorder = new PageRecorder({
+    boot: 't4b5xa',
+    maskUrl: (url) => capture.maskUrl(url),
+    mask: MASK,
+    onEvent: (e) => events.push(e),
+    synced: () => new Promise((resolve) => syncs.push(resolve)),
+  });
+  recorder.track(7, 'https://blog.example.com/sign-in');
+  const opened = recorder.tabOpened({ id: 12, openerTabId: 7, pendingUrl: `https://blog.example.com/verify?c=${CODE}` }, { recorded: true });
+  await sleep(5);
+  const meanwhile = events.length;
+  const asked = syncs.length;
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  for (const resolve of syncs.splice(0)) resolve();
+  await opened;
+  check("a tab opened at a URL that carries a value is recorded once the agents have synced, its URL masked by that value", () => {
+    assert.deepEqual([meanwhile, asked], [0, 1]);
+    assert.deepEqual(
+      events.map((e) => [e.kind, e.what, e.tab, e.url]),
+      [['tab', 'opened', 12, 'https://blog.example.com/verify?c=%5Bmasked%3Aone-time-code%5D']],
+    );
+  });
+  const quiet = new PageRecorder({ boot: 't4b5xb', maskUrl: (url) => capture.maskUrl(url), mask: MASK, onEvent: (e) => events.push(e), synced: () => new Promise(() => {}) });
+  quiet.track(7, 'https://blog.example.com/');
+  await quiet.tabOpened({ id: 13, openerTabId: 7, pendingUrl: '' }, { recorded: true });
+  check('a tab opened with no URL yet waits for nothing', () => assert.deepEqual(events.at(-1).tab, 13));
+}
+
 console.log('page');
 console.log(results.join('\n'));

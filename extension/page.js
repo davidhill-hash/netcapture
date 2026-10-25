@@ -416,10 +416,10 @@ export class PageRecorder {
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
    * @param {(event: object) => void} opts.onEvent
-   * @param {(tabId: number) => Promise<void>|null} [opts.synced]
-   *        settled once the page agents of tab `tabId` have handed over every
-   *        value they sent before it was asked for, or null when none is armed
-   *        there (see syncAgents() in background.js)
+   * @param {() => Promise<void>|null} [opts.synced]
+   *        settled once the page agents have handed over every value they
+   *        sent before it was asked for, or null when there is none to wait
+   *        for (see syncAgents() in background.js)
    * @param {() => number} [opts.now]
    * @param {{load: number, sameDocument: number}} [opts.waits]  see TITLE_WAITS
    * @param {number} [opts.tabReadMs]  see TAB_READ_MS
@@ -616,9 +616,9 @@ export class PageRecorder {
 
   /**
    * Record a held navigation now: with its title, unless its document is
-   * gone. Its URL, in `fields` as it was, is masked here, once the tab's
-   * page agents have handed over the values they sent before: the debugger
-   * can report a navigation to a URL that carries one first, as a GET form's
+   * gone. Its URL, in `fields` as it was, is masked here, once the page
+   * agents have handed over the values they sent before: the debugger can
+   * report a navigation to a URL that carries one first, as a GET form's
    * does (see Capture.agentsSynced()).
    */
   release(tabId, item, { title = true } = {}) {
@@ -628,12 +628,17 @@ export class PageRecorder {
     if (i !== -1) tab.pending.splice(i, 1);
     return this.watch(
       (async () => {
-        const synced = this.mask ? this.synced(tabId) : null;
-        if (synced) await synced;
+        await this.agentsSynced();
         const read = title ? await this.titleOf(tabId, item.url) : undefined;
         this.emit({ ...item.fields, url: this.url(item.fields.url), title: read });
       })(),
     );
+  }
+
+  /** Settled once the page agents have handed over the values they sent before, with Mask credentials on; at once otherwise. */
+  async agentsSynced() {
+    const synced = this.mask ? this.synced() : null;
+    if (synced) await synced;
   }
 
   /** A new document replaced a tab's last: what waited for that one's title is recorded without it. */
@@ -1040,7 +1045,11 @@ export class PageRecorder {
   /**
    * A tab opened: reported when the capture records it, or when a tab it
    * records opened it. A tab reported only for its opener is not recorded,
-   * so the tabs it opens, which may show anything, are not reported.
+   * so the tabs it opens, which may show anything, are not reported. Its
+   * URL is masked once the page agents have handed over the values they
+   * sent before: a page can open a tab at a URL that carries one, which
+   * Chrome reports on a channel of its own, as the debugger does a
+   * navigation (see release()).
    */
   async tabOpened(tab, { recorded = false } = {}) {
     if (tab?.id == null || (!recorded && !this.recorded.has(tab.openerTabId))) return;
@@ -1052,7 +1061,12 @@ export class PageRecorder {
     if (raw) this.tab(tab.id).url = raw;
     // With sites chosen: opened from a page on them, or for one.
     if (!this.allSites && !this.recordable(opener) && !this.recordable(raw)) return;
-    this.emit({ kind: 'tab', t, tab: tab.id, url: this.tabUrl(raw), what: 'opened', opener: tab.openerTabId, recorded });
+    await this.watch(
+      (async () => {
+        if (this.tabUrl(raw)) await this.agentsSynced();
+        this.emit({ kind: 'tab', t, tab: tab.id, url: this.tabUrl(raw), what: 'opened', opener: tab.openerTabId, recorded });
+      })(),
+    );
   }
 
   /**

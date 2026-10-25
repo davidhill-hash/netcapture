@@ -421,10 +421,17 @@ change what it reads, and it cannot change the page.
   names (see [Credential masking](#credential-masking)). What the page
   sends can reach the service worker first, since the debugger reports it
   on a channel of its own: before it masks a request, a frame the page
-  sent or a navigation, it asks the tab's armed agents to sync, and each
-  answers on its port after every value it sent before, and any still
-  waiting. What it masks waits for that in memory, at most a second for
-  an agent whose page keeps its thread busy.
+  sent, a WebSocket's URL, a navigation or a tab opened, it asks every
+  armed agent to sync, and each answers on its port after every value it
+  sent before, and any still waiting. It asks the agents of every tab, not
+  only the one that sent it: a value typed in one tab masks them all, and
+  a page can hand a code typed in a popup to its opener. It waits first
+  for the agents on their way to being armed, which hold what they record
+  until they are: a frame's at its first action, and after a worker
+  restart those of the tabs the resumed capture takes over. What it masks
+  waits for that in memory, at most a second for those on their way and a
+  second for the answers, as from an agent whose page keeps its thread
+  busy.
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits, keys, commits, files and drags at once, scrolls and the start of
   an input within 250 milliseconds, and those first when both wait, so that
@@ -442,14 +449,14 @@ change what it reads, and it cannot change the page.
   to 200 actions and sends them once it is back, reconnecting after half a
   second, then 1, 2 and every 5 seconds; what it could not hold is a gap.
 - **Worker restarts and extension reloads.** After a service worker restart
-  the agents carry on and reconnect, and the resumed capture registers the
-  script again and injects it into the tabs it takes over, where an agent
-  that is still alive keeps its place. An agent that says hello while its
-  tab is still being attached, at Start or after a restart, is answered
-  once the attach is done, waiting at most 5 seconds, so that it keeps what
-  it held. An extension reload or update cuts
-  every agent off from the extension: each takes itself apart at its next
-  event, and the resumed capture injects new ones.
+  the agents carry on and reconnect, asked to at once by the resumed
+  capture, which registers the script again and injects it into the tabs
+  it takes over, where an agent that is still alive keeps its place. An
+  agent that says hello while its tab is still being attached, at Start or
+  after a restart, is answered once the attach is done, waiting at most 5
+  seconds, so that it keeps what it held. An extension reload or update
+  cuts every agent off from the extension: each takes itself apart at its
+  next event, and the resumed capture injects new ones.
 - **Stop** asks the armed agents for the actions they still hold, the field
   being edited committed, waits at most half a second for them, records
   them, and disarms every agent.
@@ -621,10 +628,11 @@ every request with them, as their field's reason, whatever their name:
 
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
-port delivers it: each is masked once the tab's agents have answered a sync
-(see **Live values** in [The page agent](#the-page-agent)), so a one-time
-code a page sends the moment its last digit is typed is masked as one sent
-later.
+port delivers it, and Chrome the tab it opens: each is masked once the
+agents have answered a sync (see **Live values** in
+[The page agent](#the-page-agent)), so a one-time code a page sends the
+moment its last digit is typed is masked as one sent later, as is one typed
+in another tab.
 
 It uses each field's latest value, for 60 seconds, and the value it last
 committed, for 30 minutes, never what the field held on the way, and never

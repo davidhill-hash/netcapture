@@ -224,11 +224,17 @@ project uses [Semantic Versioning](https://semver.org/).
   `form.action` get the rule too, as the action of a form without one on
   that page, which is the page's URL. The debugger can report what a page
   sends before the agent's port delivers the value it carries, so a
-  request, a frame the page sent, a HAR page's title and a navigate are
-  masked once the tab's armed agents have answered a sync, which each
-  sends on its port after every value it sent before (at most a second):
-  a one-time code a page sends the moment its last digit is typed is
-  masked whichever reaches the service worker first.
+  request, a frame the page sent, a WebSocket's URL, a HAR page's title, a
+  navigate and a tab opened are masked once the armed agents have answered
+  a sync, which each sends on its port after every value it sent before:
+  those of every tab, since a value typed in one masks them all and a
+  verification popup can hand its code to its opener, and first those on
+  their way to being armed, which hold what they record until they are,
+  as a frame's agent does at its first action and every agent after a
+  worker restart, when the resumed capture asks them back at once. Each
+  wait is at most a second: a one-time code a page sends the moment its
+  last digit is typed is masked whichever reaches the service worker
+  first.
 - **Never describe elements matching**, a Privacy setting: CSS selectors of
   elements the page agent describes only as `{"ignored": true}`, with
   nothing of what they say or where they are, and whose text is in no other

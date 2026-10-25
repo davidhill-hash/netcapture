@@ -1434,15 +1434,18 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 // The page agent sends a credential's value over its port before the page's
 // own listeners can send it, but the debugger reports what the page sends on
 // a channel of its own, which can reach the worker first. A frame the page
-// sent, and a request, are masked once `synced` has settled, which
-// background.js settles once the tab's agents have handed over every value
-// they sent before it was asked for.
+// sent, a request and a WebSocket's URL are masked once `synced` has
+// settled, which background.js settles once the agents have handed over
+// every value they sent before it was asked for.
 
 {
   const CODE = '831758';
   const MASKED = '{"code":"[masked:one-time-code]"}';
   let secrets = [];
+  // The syncs asked and not answered yet, and whether the agents answer at
+  // once, as they do but while their port holds back what they sent.
   const syncs = [];
+  let answering = false;
   const entries = [];
   const capture = new Capture({
     config: { ...DEFAULTS },
@@ -1451,15 +1454,16 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     onPage: () => {},
     send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
     secrets: () => secrets,
-    synced: (tabId) => new Promise((resolve) => syncs.push({ tabId, resolve })),
+    synced: () => (answering ? Promise.resolve() : new Promise((resolve) => syncs.push(resolve))),
   });
-  // What the agent's port delivers: the value, then its answer to the syncs asked.
+  // What the agent's port delivers: the value, then its answer to the syncs asked, and to those to come.
   const valueArrives = () => {
     secrets = [{ value: CODE, reason: 'one-time-code' }];
     answer();
   };
   const answer = () => {
-    for (const sync of syncs.splice(0)) sync.resolve();
+    answering = true;
+    for (const resolve of syncs.splice(0)) resolve();
   };
   const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
   const socket = async (id, frames) => {
@@ -1492,13 +1496,14 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   const finished = post('race.2');
   await turn();
   const held = entries.length;
-  const asked = syncs.map((s) => s.tabId);
+  const asked = syncs.length;
   valueArrives();
   await Promise.all([closed, finished]);
   const [frames, request] = [entries.find((e) => e._resourceType === 'WebSocket'), entries.find((e) => e._resourceType === 'Fetch')];
-  check('a frame and a request that arrive before the value they carry wait for the agents of their tab, and leave nothing meanwhile', () => {
+  check('a frame and a request that arrive before the value they carry wait for the agents, and leave nothing meanwhile', () => {
     assert.equal(held, 0);
-    assert.deepEqual(asked, [7, 7, 7]);
+    // Each frame sent, and the request.
+    assert.equal(asked, 3);
   });
   check('then the frame is masked by it, the long one whole before it is clipped, each in its place', () => {
     const data = frames._webSocketMessages.map((m) => m.data);
@@ -1518,6 +1523,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 
   // The value first, then the frame and the request.
   entries.length = 0;
+  answering = false;
   secrets = [{ value: CODE, reason: 'one-time-code' }];
   const closedAfter = socket('race.3', [['send', `{"code":"${CODE}"}`]]);
   const finishedAfter = post('race.4');
@@ -1527,6 +1533,28 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   check('a value that arrives first masks them as well', () => {
     assert.equal(entries.find((e) => e._resourceType === 'WebSocket')._webSocketMessages[0].data, MASKED);
     assert.equal(entries.find((e) => e._resourceType === 'Fetch').request.postData.text, MASKED);
+  });
+
+  // A socket opened with the code in its URL and refused at once: it sends
+  // no frame, and is closed before the value arrives.
+  entries.length = 0;
+  answering = false;
+  secrets = [];
+  const refused = (async () => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'race.5', url: `wss://app.example.test/verify?code=${CODE}` });
+    await capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: 'race.5', timestamp: 8020, errorMessage: 'Connection refused' });
+    return capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'race.5', timestamp: 8020.1 });
+  })();
+  await turn();
+  const heldRefused = entries.length;
+  const askedRefused = syncs.length;
+  valueArrives();
+  await refused;
+  const refusedEntry = entries.find((e) => e._resourceType === 'WebSocket');
+  check('a socket that sent no frame, closed before the value its URL carries arrives, waits for the agents too, and its URL is masked by it', () => {
+    assert.deepEqual([heldRefused, askedRefused], [0, 1]);
+    assert.equal(refusedEntry.request.url, 'wss://app.example.test/verify?code=%5Bmasked%3Aone-time-code%5D');
+    assert.equal(JSON.stringify(refusedEntry).includes(CODE), false);
   });
 
   // With no agent armed in the tab there is nothing to wait for.
