@@ -251,9 +251,11 @@ commits when it loses the focus, when its value changes, when it has not
 been typed into for a second, and before any other action in its page: a
 click elsewhere, a key that is recorded, a submit, a drag, a file. That
 commit comes first, at the time of that action, so that what a click on
-Save sends has been committed before the click. A choice commits each time
-it changes. A commit that holds what the field's last commit held is not
-recorded again. For an option of a custom listbox, `detail.target` is the
+Save sends has been committed before the click. An edit is committed once,
+by whichever of these ends it first; the next edit of the field commits
+again, the same value too, as a message sent twice is. A choice commits each
+time it changes, a radio chosen again after another of its group included.
+For an option of a custom listbox, `detail.target` is the
 combobox that controls the listbox (by `aria-controls` or `aria-owns`), or
 else the listbox; the click on the option is recorded too, before it.
 

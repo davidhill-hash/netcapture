@@ -175,6 +175,9 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#featured');
   await page.click('#featured');
   await page.click('#vis-private');
+  // Chosen again after another of its group: a choice again.
+  await page.click('#vis-public');
+  await page.click('#vis-private');
   const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 10_000 }), page.click('#cover')]);
   await chooser.accept([filePath]);
   await wait((e) => e.kind === 'file' && e.via === 'picker', 'the file picked');
@@ -193,6 +196,13 @@ await h.scenario('page-inputs', async (t) => {
     await h.sleep(150);
   }
   await waitCount(page, 'looked');
+  // The same message sent twice: the page clears the field after each.
+  for (let i = 1; i <= 2; i++) {
+    await page.click('#say');
+    await page.keyboard.type('ok');
+    await page.keyboard.press('Enter');
+    await waitCount(page, 'said', i);
+  }
   await blur();
   await page.click('#body');
   await page.keyboard.type(TYPED.body);
@@ -380,6 +390,12 @@ await h.scenario('page-inputs', async (t) => {
       vis?.value === 'private' &&
       vis.checked === true,
     JSON.stringify({ status, featured, vis }),
+  );
+  t.check(
+    'a radio chosen again after another of its group commits again, and the same text typed again in a new edit is committed again',
+    h.canonical(commitOf('post[vis]').map((e) => e.value)) === h.canonical(['private', 'public', 'private']) &&
+      h.canonical(inputs.filter((e) => e.field === 'say').map((e) => [e.state, e.value])) === h.canonical([['start', undefined], ['commit', 'ok'], ['start', undefined], ['commit', 'ok']]),
+    JSON.stringify({ vis: commitOf('post[vis]').map((e) => e.value), say: inputs.filter((e) => e.field === 'say').map((e) => [e.state, e.value]) }),
   );
   const query = lastCommit('q');
   const lookups = har.log.entries.filter((e) => e.request.url.includes('/api/lookup?q='));

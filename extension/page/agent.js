@@ -143,7 +143,12 @@
   let deferred = new Set();
   /** The field being edited: { el, kind, boxes, started, timer, ignored }. See onInput(). */
   let edit = null;
-  /** What each field last committed, so that a commit with nothing new is not sent. */
+  /**
+   * What each field's edit last committed, so that the paths that end one
+   * edit (its change, the focus leaving it, an action, its second alone)
+   * commit it once. A new edit begins afresh: the same value typed again is
+   * committed again, as a message sent twice is.
+   */
   let committed = new WeakMap();
   /** Each field's id among the fields this agent reports, `${INSTANCE}:${n}`. */
   const fieldIds = new WeakMap();
@@ -792,17 +797,20 @@
 
   /**
    * Commit a field's value: an input event, and the value, live, to the
-   * worker first. Nothing when it is what the field last committed, and
-   * only the live value for an edit made inside an element never described.
+   * worker first. Nothing when its edit has committed it already, and only
+   * the live value for an edit made inside an element never described. A
+   * choice (`choice`) commits at each change, which only a change fires: a
+   * radio chosen again after another of its group is a choice again.
    */
-  function commitField(field, at, via) {
+  function commitField(field, at, via, { choice = false } = {}) {
     const el = field.el;
     const value = valueOf(field);
     const reason = reasonOf(field, value);
     const check = el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio');
-    const key = `${check ? el.checked : ''}\n${value}`;
-    if (committed.get(el) === key) return;
-    committed.set(el, key);
+    if (!choice) {
+      if (committed.get(el) === value) return;
+      committed.set(el, value);
+    }
     const item = { kind: 'input', at, state: 'commit', target: describeEl(el) };
     // A field never described is not recorded; its value may still mask what sends it.
     if (item.target.ignored || field.ignored) {
@@ -860,6 +868,7 @@
     const inIgnored = field.kind === 'editable' && typedInIgnored(field.el);
     if (!edit) {
       edit = { ...field, started: at, timer: null, ignored: inIgnored };
+      committed.delete(field.el);
       const target = describeEl(field.el);
       if (!target.ignored && !inIgnored) send({ kind: 'input', at, state: 'start', via: field.kind === 'editable' ? 'editable' : undefined, target }, [field.el], { batched: true });
     } else if (inIgnored) {
@@ -892,7 +901,7 @@
     if (field.kind === 'file') return onFiles(event, field.el, 'picker', field.el.files);
     if (field.kind === 'choice') {
       beforeAction(field.el, timeOf(event));
-      return commitField(field, timeOf(event));
+      return commitField(field, timeOf(event), undefined, { choice: true });
     }
     // A box of split boxes changes as the focus moves on to the next: the run commits when the focus leaves it.
     if (field.boxes) return;

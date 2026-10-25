@@ -349,6 +349,7 @@ try {
       '<select id="status"',
       'type="checkbox" id="featured"',
       'type="radio" id="vis-private"',
+      '<form id="chat" aria-label="Chat"><input id="say" name="say"',
       'type="file" id="cover"',
       'id="body" contenteditable="true"',
       'role="combobox" aria-label="Category" aria-controls="category-list"',

@@ -700,7 +700,8 @@ const pages = {
    * is (a label for it, a label around it, aria-label, aria-labelledby, a
    * placeholder only, a title only), a select, a checkbox, radios and a file
    * input, which Save sends as multipart; a search box that asks
-   * /api/lookup as it is typed into; an editable region; a custom combobox
+   * /api/lookup as it is typed into; a chat whose Enter sends what was
+   * typed and clears the field; an editable region; a custom combobox
    * whose listbox options have data-value, one whose option holds an
    * element of class private, one whose listbox is inside one, and one
    * named "Memorable word", whose options are credentials; an editable
@@ -744,6 +745,7 @@ const pages = {
            <p><button id="save">Save</button></p>
          </form>
          <form id="search" role="search" aria-label="Search" action="/api/sink"><input type="search" id="q" name="q" aria-label="Search posts" autocomplete="off"></form>
+         <form id="chat" aria-label="Chat"><input id="say" name="say" aria-label="Say" autocomplete="off"></form>
          <div id="body" contenteditable="true" role="textbox" aria-label="Body" style="min-height:24px;border:1px solid #888"></div>
          <div id="category" role="combobox" aria-label="Category" aria-controls="category-list" aria-expanded="false" tabindex="0">Choose</div>
          <ul id="category-list" role="listbox" aria-label="Categories" hidden>
@@ -811,6 +813,12 @@ const pages = {
        $('q').addEventListener('input', () => {
          clearTimeout(lookup);
          lookup = setTimeout(() => fetch('/api/lookup?q=' + encodeURIComponent($('q').value)).then((r) => r.text()).then(() => count('looked')), 80);
+       });
+       // A chat: Enter sends what was typed, and the field is cleared for the next.
+       $('chat').addEventListener('submit', () => {
+         const said = $('say').value;
+         $('say').value = '';
+         sink('chat', said).then(() => count('said'));
        });
        // Autosave: the post's title and the editor's text, while they change.
        let saved = '';
