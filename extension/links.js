@@ -363,8 +363,12 @@ export class ValueLinker {
      * held unread while the tab was not busy (see sent()).
      */
     this.tabs = new Map();
-    /** Links made, links dropped for a cap, and the comparisons of a leaf with a commit made to find them. */
-    this.stats = { links: 0, dropped: 0, compared: 0 };
+    /**
+     * Links made, links dropped for a cap, the comparisons of a leaf with a
+     * commit made to find them, and the commits looked through for those
+     * being edited when a request or frame started.
+     */
+    this.stats = { links: 0, dropped: 0, compared: 0, scanned: 0 };
     /** Per tab: the links dropped for a cap and not yet reported, { since, dropped, timer }. */
     this.capped = new Map();
     /**
@@ -503,6 +507,7 @@ export class ValueLinker {
     const index = this.indexOf(tab);
     const { skewMs } = this.limits;
     const editing = index.typing.filter((c) => item.start >= c.editAt - skewMs && item.start <= c.t + skewMs);
+    this.stats.scanned += index.typing.length;
     const reedited = this.reedited(tab, item);
     for (const leaf of item.leaves) {
       const best = new Map();

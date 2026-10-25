@@ -554,6 +554,8 @@ await (async () => {
     assert.deepEqual(links().map((l) => `${l.e} ${l.at} ${l.match}`), ['k3f9qa.8 body:$[4996] exact', 'k3f9qa.200 body:$[4997] typing']);
     assert.ok(linker.stats.compared <= 2 * LINKS.entryLeaves, String(linker.stats.compared));
   });
+  check('and the commits being edited when it started are looked for once for the request, not once for each of its leaves', () =>
+    assert.ok(linker.stats.scanned <= LINKS.commits, String(linker.stats.scanned)));
 }
 
 check('a commit with nothing to compare is not kept', () => {
