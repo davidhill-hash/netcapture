@@ -125,6 +125,9 @@ function text(value, max) {
   return typeof value === 'string' && value !== '' ? clip(value, max) : undefined;
 }
 
+/** URLs a frame shows that are not of the web: what the frame that made it wrote, with that frame's origin or an opaque one. */
+const LOCAL_SCHEME = /^(?:about|data|blob|filesystem|javascript):/i;
+
 /** The longest document URL an agent's action is taken with; a longer one is not one the agent read. */
 const AGENT_URL_CHARS = 16_384;
 
@@ -948,8 +951,10 @@ export class PageRecorder {
   // does nothing until the worker arms it. background.js asks agentMayArm()
   // whether it may, after checking that the tab is one the capture records,
   // and hands what an armed agent reports to agentAction(), one item at a
-  // time, with the frame it came from: { tabId, frameId, url }, frameId being
-  // Chrome's (0 for the top frame), url the frame's as Chrome gave it.
+  // time, with the frame it came from: { tabId, frameId, url, origin,
+  // parent }, frameId being Chrome's (0 for the top frame), url and origin
+  // the frame's as Chrome gave them, parent its parent's origin as the
+  // agent read it.
   //
   // Nothing an agent sends is taken as it is: each kind's fields are read
   // one by one, checked and clipped, and a descriptor keeps only the members
@@ -959,13 +964,24 @@ export class PageRecorder {
    * Whether an agent may arm in a frame whose tab shows `topUrl`: a page
    * stream that needs it is on, the tab's page is one this capture records
    * (on the page sites, not excluded, not the netcapture server), and the
-   * frame is neither excluded nor the server's, by its URL or, for a frame
-   * that shows about:blank, its origin.
+   * frame is neither excluded nor the server's, by its URL or its origin.
+   * A frame whose URL is not one of the web (about:blank, about:srcdoc,
+   * data:, blob:) shows what the frame that made it wrote: it is excluded
+   * when its origin is, as `<origin>/`, and an opaque one ("null") when its
+   * parent's origin is (`parentOrigin`, from the agent's
+   * location.ancestorOrigins).
    */
-  agentMayArm({ topUrl, frameUrl, frameOrigin } = {}) {
+  agentMayArm({ topUrl, frameUrl, frameOrigin, parentOrigin } = {}) {
     if (!this.agents || this.closed || !this.recordable(topUrl)) return false;
     if (typeof frameUrl === 'string' && frameUrl && (this.onServer(frameUrl) || this.excluded(frameUrl))) return false;
-    return !(typeof frameOrigin === 'string' && frameOrigin && this.onServer(frameOrigin));
+    if (typeof frameOrigin === 'string' && frameOrigin && this.onServer(frameOrigin)) return false;
+    if (typeof frameUrl === 'string' && LOCAL_SCHEME.test(frameUrl)) {
+      for (const origin of [frameOrigin, parentOrigin]) {
+        if (typeof origin !== 'string' || !origin || origin === 'null') continue;
+        if (this.onServer(origin) || this.excluded(`${origin}/`)) return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -1036,7 +1052,7 @@ export class PageRecorder {
     // opened, whose URL Chrome gave once.
     const at = agentUrl(item.url) ?? (top ? tab?.url || source.url : source.url);
     const pageUrl = tab?.url || (top ? at : source.topUrl);
-    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at })) return null;
+    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at, frameOrigin: source.origin, parentOrigin: source.parent })) return null;
     if (item.kind === 'gap') return this.agentGap(source.tabId, item);
     const kind = Object.hasOwn(AGENT_KINDS, item.kind) ? AGENT_KINDS[item.kind] : null;
     const target = isObject(item.target) ? descriptor(item.target) : null;

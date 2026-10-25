@@ -26,8 +26,9 @@ await h.scenario('page-agent', async (t) => {
   // open, before .private, which each must leave working; one it cannot
   // read at all; and one it reads, which matches nothing.
   const IGNORE = ['[data-account', 'a[title="x', '.a\\', '.private', '!!', 'not a [selector'];
-  // Never record: a view a frame's router goes to.
-  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: IGNORE, excludeUrls: ['excluded-view'] });
+  // Never record: a view a frame's router goes to, and a frame's host,
+  // whose srcdoc and data: frames are its own.
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: IGNORE, excludeUrls: ['excluded-view', 'cdn.example.test'] });
   const token = h.token('agt');
   /** What is typed: never in what is recorded. */
   const TYPED = `typed-${token}`;
@@ -328,6 +329,15 @@ await h.scenario('page-agent', async (t) => {
     hiddenClicks.push(await wait((e) => e.kind === 'click' && e.url?.includes(`token=${token}${['-hidden', '-cross'][i]}`), `the click in the ${['same-origin', 'cross-origin'][i]} frame never described`));
   }
   const hiddenAgents = (await agents(tabId)).filter((f) => f.url.includes('-hidden') || f.url.includes('-cross'));
+  // An excluded frame's own frames that are not of the web: a click in
+  // each has no event to wait for, and the window gives it time to arrive.
+  const innerFrames = await h.waitFor(() => {
+    const found = page.frames().filter((f) => f.parentFrame()?.url().includes('/agent-excluded') && ['about:srcdoc', 'data:'].some((u) => f.url().startsWith(u)));
+    return found.length === 2 ? found : null;
+  }, { what: "the excluded frame's srcdoc and data: frames" });
+  for (const frame of innerFrames) await frame.click('#inner');
+  await h.observationWindow(1500);
+  const innerAgents = (await agents(tabId)).filter((f) => f.url.startsWith('about:srcdoc') || f.url.startsWith('data:'));
 
   // --- another site ----------------------------------------------------------------------
   await other.bringToFront();
@@ -554,6 +564,13 @@ await h.scenario('page-agent', async (t) => {
       hiddenAgents.length === 2 &&
       hiddenAgents.every((f) => f.agent?.state === 'armed' && f.agent.frameIgnored === true),
     JSON.stringify({ hiddenClicks, hiddenAgents }),
+  );
+  t.check(
+    "an excluded frame's srcdoc and data: frames are excluded with it: their agents stay dormant and their clicks are not recorded",
+    !events.some((e) => /^(about|data):/.test(e.url ?? '') || e.url?.includes('cdn.example.test') || e.name?.startsWith('Inner') || e.name?.startsWith('Data')) &&
+      innerAgents.length === 2 &&
+      innerAgents.every((f) => f.agent && f.agent.state === 'dormant'),
+    JSON.stringify({ innerAgents, events: events.filter((e) => /^(about|data):/.test(e.url ?? '')) }),
   );
   const payClicks = events.filter((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.startsWith(site.origin('pay')));
   t.check(

@@ -312,7 +312,7 @@ try {
     assert.deepEqual(rules, { prerender: [{ source: 'list', urls: ['/activity-next?token=ac&ahead=1'] }] });
   });
 
-  await check("/agent has a control for each part of a descriptor, and frames of pay.example.test and of the site's address, and two in an element never described", async () => {
+  await check("/agent has a control for each part of a descriptor, and frames of pay.example.test and of the site's address, two in an element never described, and one with frames not of the web", async () => {
     const page = await (await fetch(local('/agent?token=ag'))).text();
     assert.ok(page.includes('<title>Agent ag</title>'), page);
     for (const part of ['id="save" data-testid="save-post"', 'aria-label="Close dialog"', 'value="Publish"', 'name="_method" value="patch"', 'type="password"', 'id="remember-text"', 'contenteditable="true"', 'class="private"', 'data-account="12"', 'aria-labelledby="acct"', 'id="acct-details"', "attachShadow({ mode })", 'aria-label="Posts"', 'id="scroller"', 'id="note-link"', '<form-widget id="shadow-form"', "shadow('scroll-widget', 'closed'", 'id="mention" contenteditable="false"', 'aria-labelledby="lab"', 'role="combobox"']) {
@@ -321,7 +321,10 @@ try {
     assert.ok(page.includes(`src="http://pay.example.test:${site.hosts.pay.port}/agent-frame?token=ag"`), page);
     assert.ok(page.includes(`src="http://127.0.0.1:${site.hosts.blog.port}/agent-frame?token=ag-other"`), page);
     assert.ok(page.includes('<div class="private"><iframe id="hidden" src="/agent-frame?token=ag-hidden"'), page);
-    assert.ok(page.includes(`src="http://cdn.example.test:${site.hosts.cdn.port}/agent-frame?token=ag-cross"`), page);
+    assert.ok(page.includes(`src="http://app.example.test:${site.hosts.app.port}/agent-frame?token=ag-cross"`), page);
+    assert.ok(page.includes(`src="http://cdn.example.test:${site.hosts.cdn.port}/agent-excluded?token=ag"`), page);
+    const excluded = await (await fetch(local('/agent-excluded?token=ag', 'cdn'))).text();
+    assert.ok(excluded.includes('srcdoc="<button id=&quot;inner&quot;>Inner ag</button>"') && excluded.includes('src="data:text/html,'), excluded);
     const frame = await (await fetch(local('/agent-frame?token=ag', 'pay'))).text();
     assert.ok(frame.includes('<title>Pay ag</title>') && frame.includes('id="pay-button"') && frame.includes('class="private"') && frame.includes('autocomplete="cc-number"'), frame);
   });

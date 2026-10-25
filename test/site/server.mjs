@@ -596,11 +596,13 @@ const pages = {
    * and frames: one of pay.example.test, which is the same site, one of
    * the site's own address, another site, so an out-of-process frame, and
    * inside an element pageIgnore keeps out one of the page's own origin
-   * and one of cdn.example.test. window.fakeClick() clicks Save from the
+   * and one of app.example.test, and one of cdn.example.test, which a
+   * scenario excludes, with a srcdoc and a data: frame of its own (see
+   * agentExcluded). window.fakeClick() clicks Save from the
    * page's script, an event that is not trusted. The page is tall enough to
    * scroll. Ready when every frame has loaded (body data-ready).
    */
-  agent: ({ token, payFrame, otherFrame, hiddenFrame }) =>
+  agent: ({ token, payFrame, otherFrame, hiddenFrame, excludedFrame }) =>
     html(
       `Agent ${token}`,
       `<header><nav aria-label="Primary"><a id="home" href="#top">Home</a></nav></header>
@@ -637,6 +639,7 @@ const pages = {
          <iframe id="pay" src="${payFrame}" width="320" height="120"></iframe>
          <iframe id="other" src="${otherFrame}" width="320" height="120"></iframe>
          <div class="private"><iframe id="hidden" src="/agent-frame?token=${token}-hidden" width="320" height="120"></iframe> <iframe id="hidden-cross" src="${hiddenFrame}" width="320" height="120"></iframe></div>
+         <iframe id="excluded" src="${excludedFrame}" width="660" height="160"></iframe>
          <div style="height:3000px"></div>
        </main>`,
       `const shadow = (name, mode, markup) => customElements.define(name, class extends HTMLElement {
@@ -673,6 +676,13 @@ const pages = {
        <form id="aimed" method="post" action="/agent-post"><button id="send-here" formaction="">Send here</button></form>`,
       `for (const form of document.forms) form.addEventListener('submit', (e) => e.preventDefault());
        document.body.dataset.ready = 'yes';`,
+    ),
+  /** A frame of /agent that a scenario excludes, with frames that are not of the web: a srcdoc one and a data: one, each with a button. */
+  agentExcluded: ({ token }) =>
+    html(
+      `Excluded ${token}`,
+      `<iframe id="inner-srcdoc" width="300" height="100" srcdoc="<button id=&quot;inner&quot;>Inner ${token}</button>"></iframe>
+       <iframe id="inner-data" width="300" height="100" src="data:text/html,<button id=&quot;inner&quot;>Data ${token}</button>"></iframe>`,
     ),
   /** A frame of /agent: a button in a list item beside text pageIgnore keeps out (.private), and a card number field. */
   agentFrame: ({ token }) =>
@@ -952,11 +962,13 @@ function routes(site) {
         payFrame: `${site.origin('pay')}/agent-frame?token=${token}`,
         // The site's own address: another site than example.test, so Chrome runs it in a process of its own.
         otherFrame: `http://127.0.0.1:${site.hosts[host].port}/agent-frame?token=${token}-other`,
-        hiddenFrame: `${site.origin('cdn')}/agent-frame?token=${token}-cross`,
+        hiddenFrame: `${site.origin('app')}/agent-frame?token=${token}-cross`,
+        excludedFrame: `${site.origin('cdn')}/agent-excluded?token=${token}`,
       }),
     );
   });
   r.set('/agent-frame', (req, res, url) => sendHtml(res, pages.agentFrame({ token: params(url).text('token', 'agent') })));
+  r.set('/agent-excluded', (req, res, url) => sendHtml(res, pages.agentExcluded({ token: params(url).text('token', 'agent') })));
   r.set('/agent-base', (req, res, url) => sendHtml(res, pages.agentBase({ token: params(url).text('token', 'agent') })));
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),

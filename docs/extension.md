@@ -346,20 +346,23 @@ change what it reads, and it cannot change the page.
   every frame of every page, cross-origin, `about:blank` and `srcdoc` frames
   included, but the netcapture server's, and injects it into the tabs it
   attaches, which loaded their pages before. Stop unregisters it.
-- **Dormant until armed.** Loaded, it only listens for the extension. A
-  page's top frame then asks to be armed; a frame inside it asks on its first
-  click, key or focus, and keeps that first action until it hears back. The
-  extension arms it only in a tab it records, whose page is on the
-  [page sites](#page-sites), in a frame that is not the netcapture server's
-  and that **Never record URLs matching** does not leave out. Anywhere else
-  it stays dormant, with no listener on the page. Before it arms a frame
-  inside the page, with **Never describe elements matching** set, the
-  extension asks every frame of the tab which of its own frames are inside
-  an element never described, since a frame cannot look past a parent of
-  another origin; a frame inside one, or one whose frames above do not
-  answer within 1.5 seconds, describes nothing. A tab let go, as when its
-  debugging banner is dismissed or it goes to the netcapture server, or
-  whose page leaves the sites, has its agents disarmed.
+- **Dormant until armed.** Loaded, it only listens for the extension. A page's
+  top frame then asks to be armed; a frame inside it asks on its first click,
+  key or focus, and keeps that first action until it hears back. The extension
+  arms it only in a tab it records, whose page is on the
+  [page sites](#page-sites), in a frame that is not the netcapture server's and that
+  **Never record URLs matching** does not leave out, by its URL or, for an
+  `about:blank`, `srcdoc`, `data:` or `blob:` frame, which shows what the
+  frame that made it wrote, by its origin, or its parent's when its own is
+  opaque: a pattern that matches an excluded frame's origin, such as its host,
+  keeps such frames out with it. Anywhere else it stays dormant, with no
+  listener on the page. Before it arms a frame inside the page, with **Never
+  describe elements matching** set, the extension asks every frame of the tab
+  which of its own frames are inside an element never described, since a frame
+  cannot look past a parent of another origin; a frame inside one, or one
+  whose frames above do not answer within 1.5 seconds, describes nothing. A
+  tab let go, as when its debugging banner is dismissed or it goes to the
+  netcapture server, or whose page leaves the sites, has its agents disarmed.
 - **Listening.** Armed, it listens on the page's window, before the page's own
   listeners, and without ever stopping or changing an event. A form's
   submit and a scroller's scrollend inside a shadow root stop at the root,

@@ -3621,6 +3621,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const blank = await helloFrom(contentScript({ frameId: 4, url: 'about:blank', origin: 'https://example.com', tabUrl: 'https://example.com/' }));
   const serverFrame = await helloFrom(contentScript({ frameId: 5, url: 'https://netcapture.example.test/captures', tabUrl: 'https://example.com/' }));
   const serverBlank = await helloFrom(contentScript({ frameId: 6, url: 'about:blank', origin: 'https://netcapture.example.test', tabUrl: 'https://example.com/' }));
+  const serverData = await helloFrom(contentScript({ frameId: 12, url: 'data:text/html,x', origin: 'null', tabUrl: 'https://example.com/' }), { parent: 'https://netcapture.example.test' });
   const unattached = await helloFrom(contentScript({ tabId: 77, url: 'https://example.com/' }));
   const offSite = await helloFrom(contentScript({ tabId: 9, url: 'https://shop.example.org/', tabUrl: 'https://shop.example.org/' }));
   const prerendering = await helloFrom(contentScript(), { prerendering: true });
@@ -3630,8 +3631,8 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(frame.arm, true);
     assert.equal(blank.arm, true);
   });
-  check('never in a frame of the netcapture server, by its URL or its origin, a tab not recorded, another site, or a prerender', () =>
-    assert.deepEqual([serverFrame, serverBlank, unattached, offSite, prerendering], Array(5).fill({ arm: false })));
+  check("never in a frame of the netcapture server, by its URL, its origin or, opaque, its parent's, a tab not recorded, another site, or a prerender", () =>
+    assert.deepEqual([serverFrame, serverBlank, serverData, unattached, offSite, prerendering], Array(6).fill({ arm: false })));
 
   // Frames inside an element never described: the top frame's frame 1 is,
   // and frame 2 of its frame 0, which is of another origin.

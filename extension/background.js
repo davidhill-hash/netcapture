@@ -643,7 +643,13 @@ function mayArm(run, sender, msg) {
   if (msg?.prerendering === true || sender.documentLifecycle === 'prerender') return false;
   const top = sender.frameId === 0;
   const topUrl = top ? sender.url : sender.tab.url || run.page.tabs.get(tabId)?.url;
-  return run.page.agentMayArm({ topUrl, frameUrl: sender.url, frameOrigin: sender.origin });
+  return run.page.agentMayArm({ topUrl, frameUrl: sender.url, frameOrigin: sender.origin, parentOrigin: parentOrigin(msg) });
+}
+
+/** The origin of a frame's parent, as its agent's hello gives it (location.ancestorOrigins), or undefined. */
+function parentOrigin(msg) {
+  const origin = msg?.parent;
+  return typeof origin === 'string' && origin.length <= 2048 && /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+$/i.test(origin) ? origin : undefined;
 }
 
 /** The selectors of Never describe elements matching, as agents are armed with them. */
@@ -749,7 +755,17 @@ function agentPort(port) {
       const answer = await armAnswer(run, sender, msg);
       if (gone) return;
       if (!answer) return refuseAgent(port);
-      binding = { run, port, tabId: sender.tab.id, frameId: sender.frameId, url: sender.url, topUrl: sender.tab.url, flushed: null };
+      binding = {
+        run,
+        port,
+        tabId: sender.tab.id,
+        frameId: sender.frameId,
+        url: sender.url,
+        origin: sender.origin,
+        parent: parentOrigin(msg),
+        topUrl: sender.tab.url,
+        flushed: null,
+      };
       run.ports.add(binding);
       port.postMessage({ t: 'arm', ...answer });
       return;

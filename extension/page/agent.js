@@ -140,7 +140,15 @@
     return path;
   }
 
-  const hello = () => ({ t: 'hello', url: root.location.href, top: isTop, path: framePath(), prerendering: Boolean(root.document.prerendering) });
+  /** The origin of this frame's parent, for a frame whose own origin is opaque, such as a data: frame. */
+  const parentOrigin = () => {
+    try {
+      return root.location.ancestorOrigins?.[0] ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const hello = () => ({ t: 'hello', url: root.location.href, top: isTop, path: framePath(), parent: isTop ? undefined : parentOrigin(), prerendering: Boolean(root.document.prerendering) });
 
   // --- arming -----------------------------------------------------------------------
 

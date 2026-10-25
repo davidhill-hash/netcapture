@@ -699,6 +699,25 @@ const agentRecorder = (overrides = {}) => {
     assert.equal(may('about:blank'), false);
     assert.equal(may(undefined), false);
   });
+  {
+    // Frames that are not of the web show what the frame that made them wrote.
+    const { recorder: shop, events } = agentRecorder({ excluded: (url) => typeof url === 'string' && url.includes('pay.example.test') });
+    const inFrame = (frameUrl, frameOrigin, parentOrigin) => shop.agentMayArm({ topUrl: 'https://blog.example.com/admin', frameUrl, frameOrigin, parentOrigin });
+    check("an about:blank, srcdoc, data: or blob: frame made by an excluded frame is excluded, by its origin or, opaque, by its parent's", () => {
+      assert.equal(inFrame('about:srcdoc', 'https://pay.example.test'), false);
+      assert.equal(inFrame('about:blank', 'https://pay.example.test', 'https://pay.example.test'), false);
+      assert.equal(inFrame('data:text/html,<button>Pay</button>', 'null', 'https://pay.example.test'), false);
+      assert.equal(inFrame('blob:https://pay.example.test/0f3c', 'https://pay.example.test'), false);
+      assert.equal(inFrame('about:srcdoc', 'https://blog.example.com', 'https://blog.example.com'), true);
+      assert.equal(inFrame('data:text/html,<p>x</p>', 'null', 'https://blog.example.com'), true);
+      assert.equal(inFrame('data:text/html,<p>x</p>', 'null'), true);
+      // One of the web is taken by its URL, whatever its parent.
+      assert.equal(inFrame('https://maps.example.org/embed', 'https://maps.example.org', 'https://pay.example.test'), true);
+    });
+    shop.agentAction({ tabId: 7, frameId: 9, url: 'about:srcdoc', origin: 'https://pay.example.test' }, { kind: 'click', at: 1, url: 'about:srcdoc', target: SAVE });
+    shop.agentAction({ tabId: 7, frameId: 10, url: 'data:text/html,x', origin: 'null', parent: 'https://pay.example.test' }, { kind: 'click', at: 1, target: SAVE });
+    check('nor is an action of such a frame recorded, whenever it arrives', () => assert.deepEqual(events, []));
+  }
   const { recorder: off } = makeRecorder({ agents: false });
   check('with no page stream that needs the agent, none arms', () => assert.equal(off.agentMayArm({ topUrl: 'https://blog.example.com/', frameUrl: 'https://blog.example.com/' }), false));
 }
