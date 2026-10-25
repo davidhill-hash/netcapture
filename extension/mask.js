@@ -21,6 +21,9 @@
 //   - A value that is a card number is masked whatever its name (the card
 //     rule): a brand's prefix and length, and the Luhn check.
 //   - The password of Basic credentials and of a URL's userinfo.
+//   - The values a person typed into a field whose value is a credential, as
+//     the page agent reports them (the live-value rule): wherever a request
+//     sends one, whatever its name. See liveValues().
 //
 // Masking splices: a tokenizer records where each value lies in the text,
 // and only those spans are replaced. Everything else keeps its exact bytes,
@@ -207,6 +210,115 @@
       else GROUPED.lastIndex = m.index + 1;
     }
     return found;
+  }
+
+  /**
+   * Whether text a person typed holds a card number: the whole of it, or,
+   * in text of at most FREE_TEXT_LIMIT characters, one written in groups.
+   * The page agent classifies a field by it (page/describe.js).
+   */
+  function cardIn(text) {
+    const s = String(text ?? '').trim();
+    if (isCardNumber(s)) return true;
+    return s.length <= FREE_TEXT_LIMIT && groupedCards(s).length > 0;
+  }
+
+  // --- the live-value rule -------------------------------------------------
+  //
+  // The page agent reports the values of the fields a person types a
+  // credential into (see page.js), and the service worker masks them wherever
+  // a request sends them, whatever the name it sends them under: a leaf of
+  // parsed text equal to one, in any of the forms it is encoded in, and in
+  // text of no format, one of at least LIVE_TEXT_MIN characters wherever it
+  // stands between characters that are neither letters nor digits. Values
+  // shorter than LIVE_MIN characters are never used: they are too common.
+
+  /** The shortest value the live-value rule uses. */
+  const LIVE_MIN = 4;
+  /** The shortest value it looks for inside text that reads as no format. */
+  const LIVE_TEXT_MIN = 6;
+  const REASON = /^[a-z][a-z-]{0,39}$/;
+  const EMPTY_LIVE = Object.freeze({ exact: new Map(), text: Object.freeze([]), bytes: Object.freeze([]), size: 0 });
+
+  /** text as the bytes of its UTF-8 encoding, one character each, as atob() gives a body's bytes. */
+  function utf8Bytes(text) {
+    let out = '';
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      if (c < 0x80) out += ch;
+      else if (c < 0x800) out += String.fromCharCode(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out += String.fromCharCode(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out += String.fromCharCode(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+
+  /**
+   * The values the live-value rule masks, made ready to match, from
+   * [{ value, reason }]: each value as it is, trimmed, URI-encoded, with +
+   * for its spaces, and JSON-escaped, so that one sent in any of these forms
+   * inside another is found; those long enough to look for inside text; and
+   * each as UTF-8 bytes, to look for in a binary body. What is not a string
+   * of at least LIVE_MIN characters with a reason is left out. The result is
+   * what maskText(), maskUrl(), maskFrame() and maskEntry() take as `live`.
+   */
+  function liveValues(list) {
+    if (!Array.isArray(list) || !list.length) return EMPTY_LIVE;
+    const reasons = new Map();
+    for (const item of list) {
+      const value = item?.value;
+      const reason = item?.reason;
+      if (typeof value !== 'string' || value.length < LIVE_MIN || typeof reason !== 'string' || !REASON.test(reason)) continue;
+      if (MARKER.test(value) || reasons.has(value)) continue;
+      reasons.set(value, reason);
+    }
+    if (!reasons.size) return EMPTY_LIVE;
+    const exact = new Map();
+    const text = [];
+    const bytes = [];
+    for (const [value, reason] of reasons) {
+      const hit = Object.freeze({ value, reason });
+      const encoded = encodeURIComponent(value);
+      for (const form of [value, value.trim(), encoded, encoded.replace(/%20/g, '+'), jsonEncode(value)]) {
+        if (form.length >= LIVE_MIN && !exact.has(form)) exact.set(form, hit);
+      }
+      if (value.length >= LIVE_TEXT_MIN) text.push(hit);
+      bytes.push({ hit, bytes: utf8Bytes(value) });
+    }
+    // The longest first, so that a value inside another is not replaced in it first.
+    text.sort((a, b) => b.value.length - a.value.length);
+    return Object.freeze({ exact, text: Object.freeze(text), bytes: Object.freeze(bytes), size: reasons.size });
+  }
+
+  /** `live` when it is what liveValues() makes, with something in it, else null. */
+  const liveOf = (live) => (live && typeof live === 'object' && typeof live.exact?.get === 'function' && live.size > 0 ? live : null);
+
+  /** The live value a leaf's value is, as it is or trimmed, or null. */
+  const liveHit = (live, value) => {
+    const text = String(value);
+    return live.exact.get(text) ?? live.exact.get(text.trim()) ?? null;
+  };
+
+  const ALNUM = /[\p{L}\p{N}]/u;
+
+  /**
+   * The live values of at least LIVE_TEXT_MIN characters inside text of no
+   * format, where each stands between characters that are neither letters
+   * nor digits, as edits, those that would cut into an edit already made left
+   * out.
+   */
+  function liveTextEdits(text, live, edits) {
+    const made = edits.slice();
+    for (const hit of live.text) {
+      for (let i = text.indexOf(hit.value); i !== -1; i = text.indexOf(hit.value, i + 1)) {
+        const end = i + hit.value.length;
+        if ((i > 0 && ALNUM.test(text[i - 1])) || (end < text.length && ALNUM.test(text[end]))) continue;
+        if (made.some((e) => i < e.end && end > e.start)) continue;
+        const edit = { start: i, end, text: marker(hit.reason), path: '', reason: hit.reason, live: hit.value };
+        made.push(edit);
+        edits.push(edit);
+      }
+    }
   }
 
   // --- views: a decoded value and where each of its characters came from ---
@@ -783,7 +895,7 @@
    * sent as `query`, JSON, or urlencoded fields. Its edits are in the value's
    * own coordinates, or null when it holds none of these.
    */
-  function nestedEdits(value, name) {
+  function nestedEdits(value, name, live) {
     if (value.length > PARSE_LIMIT) return null;
     let leaves = null;
     if (words(name).includes('query') && GRAPHQL_DOCUMENT.test(value)) leaves = graphqlLeaves(value);
@@ -791,30 +903,42 @@
     else if (FORM_SHAPE.test(value)) leaves = formLeaves(value);
     if (!leaves) return null;
     const edits = [];
-    for (const leaf of leaves) maskLeaf(leaf, edits, true);
+    for (const leaf of leaves) maskLeaf(leaf, edits, true, live);
     return edits;
   }
 
   /**
-   * Decide one leaf: masked whole by its name or as a card number, or, for a
-   * string, in parts: what a structure inside it masks, else card numbers
-   * written in groups within it. Pushes edits { start, end, text, path, reason }.
+   * Decide one leaf: masked whole by its name, as a card number, or as a
+   * live value (`live`, from liveValues(), or null), or, for a string, in
+   * parts: what a structure inside it masks, else card numbers written in
+   * groups within it. Pushes edits { start, end, text, path, reason }, and
+   * `live`, the value, for one the live-value rule made.
    */
-  function maskLeaf(leaf, edits, nested) {
+  function maskLeaf(leaf, edits, nested, live = null) {
     const { value } = leaf;
     if (value === '' || MARKER.test(value)) return;
-    const whole = (reason) => edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason), path: leaf.path, reason });
+    const whole = (reason, liveValue) =>
+      edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason), path: leaf.path, reason, ...(liveValue !== undefined ? { live: liveValue } : {}) });
     const reason = keyReason(leaf.name, leaf.parent, value);
     if (reason) return whole(reason);
     const cards = cardsAllowed(leaf.name, leaf.parent);
     if (cards && isCardNumber(value)) return whole('card');
+    const hit = live ? liveHit(live, value) : null;
+    if (hit) return whole(hit.reason, hit.value);
     const view = leaf.view;
     if (leaf.kind !== 'string' || !view) return;
     if (!nested) {
-      const inner = nestedEdits(value, leaf.name);
+      const inner = nestedEdits(value, leaf.name, live);
       if (inner) {
         for (const e of inner) {
-          edits.push({ start: view.at(e.start), end: view.at(e.end), text: view.encode(e.text), path: `${leaf.path}>${e.path}`, reason: e.reason });
+          edits.push({
+            start: view.at(e.start),
+            end: view.at(e.end),
+            text: view.encode(e.text),
+            path: `${leaf.path}>${e.path}`,
+            reason: e.reason,
+            ...(e.live !== undefined ? { live: e.live } : {}),
+          });
         }
         return;
       }
@@ -826,7 +950,11 @@
     }
   }
 
-  /** Apply edits to text: { text, changed, hits }, the hits as { path, reason } of the edits applied. */
+  /**
+   * Apply edits to text: { text, changed, hits }, the hits as { path,
+   * reason } of the edits applied, and `live`, the value, for those the
+   * live-value rule made.
+   */
   function splice(text, edits) {
     if (!edits.length) return { text, changed: false, hits: [] };
     edits.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -837,7 +965,7 @@
       if (e.start < at) continue; // inside one already replaced
       out += text.slice(at, e.start) + e.text;
       at = e.end;
-      hits.push({ path: e.path, reason: e.reason });
+      hits.push(e.live !== undefined ? { path: e.path, reason: e.reason, live: e.live } : { path: e.path, reason: e.reason });
     }
     out += text.slice(at);
     return { text: out, changed: out !== text, hits };
@@ -847,11 +975,14 @@
    * Mask a text sent in a request body or a WebSocket frame: JSON (whatever
    * its declared type, as GraphQL clients send it as text/plain), urlencoded,
    * multipart, XML or GraphQL, by its type or by how it reads. Text that is
-   * none of these, or longer than PARSE_LIMIT, gets the linear scans.
-   * Returns { text, changed, masked: [{ path, reason }] }, the paths relative
-   * to the body ('' for the body as a whole).
+   * none of these, or longer than PARSE_LIMIT, gets the linear scans and the
+   * live values looked for inside it. `live` is what liveValues() made, or
+   * null. Returns { text, changed, masked: [{ path, reason }] }, the paths
+   * relative to the body ('' for the body as a whole), and `live` on a hit
+   * of the live-value rule.
    */
-  function maskText(text, mimeType = '') {
+  function maskText(text, mimeType = '', live = null) {
+    live = liveOf(live);
     const type = String(mimeType || '').toLowerCase();
     const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
     let leaves = null;
@@ -864,10 +995,11 @@
     }
     const edits = [];
     if (leaves) {
-      for (const leaf of leaves) maskLeaf(leaf, edits, false);
+      for (const leaf of leaves) maskLeaf(leaf, edits, false, live);
     } else {
-      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true);
+      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live);
       for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
+      if (live) liveTextEdits(text, live, edits);
     }
     const out = splice(text, edits);
     return { text: out.text, changed: out.changed, masked: out.hits };
@@ -878,12 +1010,13 @@
   /**
    * Mask a URL: the password of its userinfo, and its query string's fields
    * by the key-name and card rules, nested JSON, GraphQL and fields
-   * included. A relative reference (a :path) is read as a path and a query.
+   * included, and by the live-value rule with `live`. A relative reference
+   * (a :path) is read as a path and a query.
    * URLs of other schemes (data:, blob:, about:) are left as they are.
    * Returns { text, changed, hits: [{ path, reason }] }: a query field's path
    * is its name, the userinfo's is "userinfo".
    */
-  function urlEdits(url) {
+  function urlEdits(url, live = null) {
     if (typeof url !== 'string' || !url) return { text: url, changed: false, hits: [] };
     const edits = [];
     let pos = 0;
@@ -906,19 +1039,23 @@
     const hash = url.indexOf('#', pos);
     const query = url.indexOf('?', pos);
     if (query !== -1 && (hash === -1 || query < hash)) {
-      for (const leaf of formLeaves(url, query + 1, hash === -1 ? url.length : hash)) maskLeaf(leaf, edits, false);
+      for (const leaf of formLeaves(url, query + 1, hash === -1 ? url.length : hash)) maskLeaf(leaf, edits, false, live);
     }
     return splice(url, edits);
   }
 
-  /** A URL with its credentials masked (see urlEdits). Deterministic: one URL always masks to the same text. */
-  const maskUrl = (url) => urlEdits(url).text;
+  /**
+   * A URL with its credentials masked (see urlEdits), and with `live`, from
+   * liveValues(), the live values in its query. Without them deterministic:
+   * one URL always masks to the same text.
+   */
+  const maskUrl = (url, live = null) => urlEdits(url, liveOf(live)).text;
 
   /** The URLs in a Link header, each <…> masked. */
-  function linkEdits(value) {
+  function linkEdits(value, live) {
     const edits = [];
     for (const m of value.matchAll(/<([^>]*)>/g)) {
-      const r = urlEdits(m[1]);
+      const r = urlEdits(m[1], live);
       if (r.changed) edits.push({ start: m.index + 1, end: m.index + 1 + m[1].length, text: r.text, path: '', reason: r.hits[0]?.reason ?? 'password' });
     }
     return splice(value, edits);
@@ -958,11 +1095,16 @@
   /** The netcapture server's secret, which is always redacted, whatever the settings (see capture.js). */
   const SECRET_HEADER = 'x-netcapture-secret';
 
-  /** What an entry lists in _masked: { at, reason } items, each once, at most MAX_MASKED. */
-  function maskedList(existing) {
+  /**
+   * What an entry lists in _masked: { at, reason } items, each once, at most
+   * MAX_MASKED. add() takes the live value of a hit of the live-value rule
+   * too, which it tells onLive(value, at).
+   */
+  function maskedList(existing, onLive = null) {
     const items = [];
     const seen = new Set();
-    const add = (at, reason) => {
+    const add = (at, reason, live) => {
+      if (live !== undefined && onLive) onLive(live, at);
       const key = `${at}\n${reason}`;
       if (seen.has(key) || items.length >= MAX_MASKED) return;
       seen.add(key);
@@ -975,11 +1117,12 @@
   const joinAt = (prefix, path) => (path ? `${prefix}:${path}` : prefix);
 
   /**
-   * Mask a list of HAR headers in place. Request headers get every rule;
-   * response headers only the URL rules (Location, Content-Location, Link).
-   * Resolves to whether a value changed.
+   * Mask a list of HAR headers in place. Request headers get every rule, the
+   * live-value rule on their whole values among them; response headers only
+   * the URL rules (Location, Content-Location, Link). Resolves to whether a
+   * value changed.
    */
-  function maskHeaders(headers, prefix, masked, request) {
+  function maskHeaders(headers, prefix, masked, request, live = null) {
     if (!Array.isArray(headers)) return false;
     let changed = false;
     for (const header of headers) {
@@ -992,22 +1135,29 @@
       } else if (value === '' || value === '[redacted]') {
         continue;
       } else if (URL_HEADERS.has(name)) {
-        const r = name === 'link' ? linkEdits(value) : urlEdits(value);
+        const r = name === 'link' ? linkEdits(value, request ? live : null) : urlEdits(value, request ? live : null);
         value = r.text;
-        for (const hit of r.hits) masked.add(at, hit.reason);
+        for (const hit of r.hits) masked.add(at, hit.reason, hit.live);
       } else if (!request) {
         continue;
-      } else if (name === 'authorization' || name === 'proxy-authorization') {
-        const basic = maskBasic(value);
-        if (basic != null) {
-          value = basic;
-          masked.add(at, 'password');
+      } else {
+        if (name === 'authorization' || name === 'proxy-authorization') {
+          const basic = maskBasic(value);
+          if (basic != null) {
+            value = basic;
+            masked.add(at, 'password');
+          }
+        } else if (!STANDARD_HEADERS.has(name) && !name.startsWith(':') && !name.startsWith('sec-') && !MARKER.test(value)) {
+          const reason = keyReason(name, '', value) ?? (cardsAllowed(name, '') && isCardNumber(value.trim()) ? 'card' : null);
+          if (reason) {
+            value = marker(reason);
+            masked.add(at, reason);
+          }
         }
-      } else if (!STANDARD_HEADERS.has(name) && !name.startsWith(':') && !name.startsWith('sec-') && !MARKER.test(value)) {
-        const reason = keyReason(name, '', value) ?? (cardsAllowed(name, '') && isCardNumber(value.trim()) ? 'card' : null);
-        if (reason) {
-          value = marker(reason);
-          masked.add(at, reason);
+        const hit = live && value === header.value && !MARKER.test(value) ? liveHit(live, value) : null;
+        if (hit) {
+          value = marker(hit.reason);
+          masked.add(at, hit.reason, hit.value);
         }
       }
       if (value !== header.value) {
@@ -1077,37 +1227,56 @@
   };
   const decodeQueryPart = (text) => percentView(text, 0, text.length, true).value;
 
-  /** Mask a request body (HAR postData) in place. Returns the masked byte length, or null when nothing changed. */
-  function maskPostData(post, masked) {
+  /**
+   * Mask a request body (HAR postData) in place. Returns the masked byte
+   * length, or null when nothing changed or the body was left out whole: a
+   * binary body that holds a live value (`live`) keeps no text, and says
+   * `_masked: 'whole'`, its size as it was sent.
+   */
+  function maskPostData(post, masked, live = null) {
     const base64 = post._encoding === 'base64';
     let text = post.text;
     if (base64) {
-      // Of binary bodies, only a multipart form's text fields are read: its
-      // bytes as one character each, which leaves ASCII as it is.
-      if (!boundaryOf(post.mimeType)) return null;
       try {
         text = root.atob(text);
       } catch {
         return null;
       }
+      // Of binary bodies, only a multipart form's text fields are read: its
+      // bytes as one character each, which leaves ASCII as it is. Any binary
+      // body is searched for the live values' bytes.
+      const r = boundaryOf(post.mimeType) ? maskText(text, post.mimeType, live) : { text, changed: false, masked: [] };
+      const found = live ? live.bytes.find((b) => r.text.includes(b.bytes)) : null;
+      for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason, hit.live);
+      if (found) {
+        post.text = '';
+        delete post._encoding;
+        delete post.params;
+        post._masked = 'whole';
+        masked.add('body', found.hit.reason, found.hit.value);
+        return null;
+      }
+      if (!r.changed) return null;
+      post.text = root.btoa(r.text);
+      return r.text.length;
     }
-    const r = maskText(text, post.mimeType);
+    const r = maskText(text, post.mimeType, live);
     if (!r.changed) return null;
-    for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason);
-    if (Array.isArray(post.params) && !base64) post.params = syncParams(post.params, text, r.text, decodeComponent);
-    post.text = base64 ? root.btoa(r.text) : r.text;
-    return base64 ? r.text.length : utf8Length(r.text);
+    for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason, hit.live);
+    if (Array.isArray(post.params)) post.params = syncParams(post.params, text, r.text, decodeComponent);
+    post.text = r.text;
+    return utf8Length(r.text);
   }
 
   /** The HAR header block size capture.js approximates, from the masked headers. */
   const headersSize = (headers) => headers.reduce((sum, h) => sum + String(h.name).length + String(h.value).length + 4, 0) + 2;
 
-  function maskUrlField(holder, key, at, masked) {
+  function maskUrlField(holder, key, at, masked, live = null) {
     if (!holder || typeof holder[key] !== 'string') return false;
-    const r = urlEdits(holder[key]);
+    const r = urlEdits(holder[key], live);
     if (!r.changed) return false;
     holder[key] = r.text;
-    for (const hit of r.hits) masked.add(at, hit.reason);
+    for (const hit of r.hits) masked.add(at, hit.reason, hit.live);
     return true;
   }
 
@@ -1122,25 +1291,30 @@
    *   Link, and redirectURL; _initiator's URL and stack frame URLs;
    *   _target.url; and the frames a WebSocket sent, unless `frames` is false
    *   (capture.js masks each as it arrives).
+   *
+   * With `live`, from liveValues(), the live-value rule applies to all of
+   * these too, and onLive(value, at) is told each live value that masked
+   * something, and where.
    */
-  function maskEntry(entry, { frames = true } = {}) {
+  function maskEntry(entry, { frames = true, live = null, onLive = null } = {}) {
     if (!entry || typeof entry !== 'object') return entry;
-    const masked = maskedList(entry._masked);
+    live = liveOf(live);
+    const masked = maskedList(entry._masked, typeof onLive === 'function' ? onLive : null);
     const request = entry.request;
     if (request && typeof request === 'object') {
       if (typeof request.url === 'string') {
         const before = request.url;
-        const r = urlEdits(before);
+        const r = urlEdits(before, live);
         if (r.changed) {
           request.url = r.text;
-          for (const hit of r.hits) masked.add(joinAt('url', hit.path), hit.reason);
+          for (const hit of r.hits) masked.add(joinAt('url', hit.path), hit.reason, hit.live);
           if (Array.isArray(request.queryString)) request.queryString = syncParams(request.queryString, queryOf(before), queryOf(r.text), decodeQueryPart);
         }
       }
-      let headersChanged = maskHeaders(request.headers, 'header', masked, true);
+      let headersChanged = maskHeaders(request.headers, 'header', masked, true, live);
       const post = request.postData;
       if (post && typeof post.text === 'string' && post.text) {
-        const bytes = maskPostData(post, masked);
+        const bytes = maskPostData(post, masked, live);
         if (bytes != null) {
           request.bodySize = bytes;
           for (const header of Array.isArray(request.headers) ? request.headers : []) {
@@ -1160,19 +1334,19 @@
     }
     const initiator = entry._initiator;
     if (initiator && typeof initiator === 'object') {
-      maskUrlField(initiator, 'url', 'initiator', masked);
+      maskUrlField(initiator, 'url', 'initiator', masked, live);
       // The stack and the async stacks it continues: frames, then each parent.
       for (let stack = initiator.stack; stack && typeof stack === 'object'; stack = stack.parent) {
-        for (const frame of Array.isArray(stack.callFrames) ? stack.callFrames : []) maskUrlField(frame, 'url', 'initiator', masked);
+        for (const frame of Array.isArray(stack.callFrames) ? stack.callFrames : []) maskUrlField(frame, 'url', 'initiator', masked, live);
       }
     }
-    maskUrlField(entry._target, 'url', 'target', masked);
+    maskUrlField(entry._target, 'url', 'target', masked, live);
     if (frames && Array.isArray(entry._webSocketMessages)) {
       entry._webSocketMessages.forEach((message, i) => {
-        const r = maskFrame(message);
+        const r = maskFrame(message, live);
         if (!r) return;
         message.data = r.text;
-        for (const hit of r.masked) masked.add(joinAt(`frame:${i}`, hit.path), hit.reason);
+        for (const hit of r.masked) masked.add(joinAt(`frame:${i}`, hit.path), hit.reason, hit.live);
       });
     }
     if (masked.items.length) entry._masked = masked.items;
@@ -1181,13 +1355,14 @@
 
   /**
    * Mask a WebSocket frame as HAR _webSocketMessages has it, { type, opcode,
-   * data }: only a text frame the page sent. Returns maskText()'s result when
-   * something was masked, else null.
+   * data }: only a text frame the page sent, with `live` by the live-value
+   * rule too. Returns maskText()'s result when something was masked, else
+   * null.
    */
-  function maskFrame(message) {
+  function maskFrame(message, live = null) {
     if (!message || message.type !== 'send' || typeof message.data !== 'string' || !message.data) return null;
     if (message.opcode != null && message.opcode !== 1) return null;
-    const r = maskText(message.data, '');
+    const r = maskText(message.data, '', live);
     return r.changed ? r : null;
   }
 
@@ -1195,10 +1370,14 @@
     RULES,
     MAX_MASKED,
     PARSE_LIMIT,
+    LIVE_MIN,
     marker,
     words,
     keyReason,
     isCardNumber,
+    cardsAllowed,
+    cardIn,
+    liveValues,
     maskUrl,
     maskText,
     maskFrame,

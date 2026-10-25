@@ -655,12 +655,182 @@ check('WebSocket frames: those the page sent are masked, frames received and bin
   assert.equal(frames._webSocketMessages[0].data, 'pin=1');
 });
 
+// --- the live-value rule ---------------------------------------------------------
+//
+// The values of the fields a person typed a credential into, as the page
+// agent reports them, are masked wherever a request sends them, whatever
+// the name it sends them under.
+
+const OTP = '834291';
+const LIVE = M.liveValues([
+  { value: 'Tr0ub4dor&3', reason: 'password' },
+  { value: OTP, reason: 'one-time-code' },
+  { value: 'my secret pw', reason: 'password' },
+  { value: '4242', reason: 'card' },
+  { value: 'pa"ss\\9', reason: 'password' },
+  // Too short to be used, ever.
+  { value: 'abc', reason: 'password' },
+  // Not values: left out.
+  { value: 42, reason: 'pin' },
+  { value: '', reason: 'pin' },
+  { value: 'no reason given', reason: 'Not A Reason!' },
+]);
+const OTP_MARK = '[masked:one-time-code]';
+const live = (text, type = '') => M.maskText(text, type, LIVE).text;
+
+check('liveValues keeps the values of 4 characters or more with a reason, and nothing else', () => {
+  assert.equal(LIVE.size, 5);
+  assert.equal(M.liveValues([]).size, 0);
+  assert.equal(M.liveValues(null).size, 0);
+});
+
+check("a leaf equal to a masked field's value is masked whatever its key: JSON, form, multipart, XML, GraphQL, one level inside a string", () => {
+  assert.equal(
+    live(`{"code":"${OTP}","n":${OTP},"q":"Tr0ub4dor&3","other":"${OTP}0","short":"abc"}`),
+    `{"code":"${OTP_MARK}","n":"${OTP_MARK}","q":"${PW}","other":"${OTP}0","short":"abc"}`,
+  );
+  assert.equal(live(`c=${OTP}&v=my+secret+pw&w=my%20secret%20pw&x=1`, 'application/x-www-form-urlencoded'), `c=${encodeURIComponent(OTP_MARK)}&v=${PW_URL}&w=${PW_URL}&x=1`);
+  const boundary = 'b0und';
+  const multipart = `--${boundary}\r\nContent-Disposition: form-data; name="code"\r\n\r\n${OTP}\r\n--${boundary}--\r\n`;
+  assert.equal(live(multipart, `multipart/form-data; boundary=${boundary}`), multipart.replace(OTP, OTP_MARK));
+  assert.equal(live(`<v><c>${OTP}</c><d k="Tr0ub4dor&amp;3">x</d></v>`, 'application/xml'), `<v><c>${OTP_MARK}</c><d k="Tr0ub4dor&amp;3">x</d></v>`);
+  const graphql = JSON.stringify({ query: `mutation { verify(code: "${OTP}") { ok } }` });
+  assert.equal(M.maskText(graphql, 'application/json', LIVE).text.includes(OTP), false);
+  assert.equal(live(JSON.stringify({ payload: JSON.stringify({ x: OTP }) })), JSON.stringify({ payload: JSON.stringify({ x: OTP_MARK }) }));
+});
+
+check('a value is found in its encoded forms too: URI-encoded, with + for spaces, JSON-escaped', () => {
+  assert.equal(live('{"a":"my%20secret%20pw","b":"my+secret+pw","c":"Tr0ub4dor%263"}'), `{"a":"${PW}","b":"${PW}","c":"${PW}"}`);
+  // 'pa"ss\9' JSON-escaped is pa\"ss\\9, sent here percent-encoded in a form.
+  assert.equal(live('d=pa%5C%22ss%5C%5C9&e=1', 'application/x-www-form-urlencoded'), `d=${PW_URL}&e=1`);
+});
+
+check('in parsed text a leaf is compared whole, trimmed: a value inside a longer leaf is not masked', () => {
+  assert.equal(live(`{"note":"the code ${OTP} was sent"}`), `{"note":"the code ${OTP} was sent"}`);
+  assert.equal(live(`{"code":" ${OTP} "}`), `{"code":"${OTP_MARK}"}`);
+});
+
+check('in text that reads as no format, a value of 6 characters or more is replaced inside it, at non-alphanumeric boundaries only', () => {
+  assert.equal(live(`my code is ${OTP}. thanks`, 'text/plain'), `my code is ${OTP_MARK}. thanks`);
+  assert.equal(live(`x${OTP} and ${OTP}9 and _${OTP}_`, 'text/plain'), `x${OTP} and ${OTP}9 and _${OTP_MARK}_`);
+  assert.equal(live('a pin of 4242 here', 'text/plain'), 'a pin of 4242 here');
+  assert.equal(live('said Tr0ub4dor&3, twice: Tr0ub4dor&3', 'text/plain'), `said ${PW}, twice: ${PW}`);
+});
+
+check('over 1 MB, the live-value pass runs on the text as it does on text of no format', () => {
+  const big = `{"pad":"${'x'.repeat(M.PARSE_LIMIT)}","k":"${OTP}"}`;
+  const out = M.maskText(big, 'application/json', LIVE).text;
+  assert.equal(out.includes(OTP), false);
+  assert.equal(out.length, big.length - OTP.length + OTP_MARK.length);
+});
+
+check('splicing still leaves every other byte as it was', () => {
+  const body = `{"n":12345678901234567890,"amount":1.50,"e":1e+3,"s":"a\\u00e9","c":"${OTP}"}`;
+  assert.equal(live(body), body.replace(`"${OTP}"`, `"${OTP_MARK}"`));
+});
+
+check('without live values, and with something that is not them, masking is as before', () => {
+  const body = `{"code":"${OTP}"}`;
+  assert.equal(M.maskText(body, 'application/json').text, body);
+  assert.equal(M.maskText(body, 'application/json', 3).text, body);
+  assert.equal(M.maskUrl(`https://blog.example.com/verify?c=${OTP}`, 0), `https://blog.example.com/verify?c=${OTP}`);
+});
+
+check('URLs: a query value equal to a live value is masked; the path is not', () => {
+  const url = `https://blog.example.com/verify/${OTP}?c=${OTP}&next=%2Fhome`;
+  assert.equal(M.maskUrl(url, LIVE), `https://blog.example.com/verify/${OTP}?c=${encodeURIComponent(OTP_MARK)}&next=%2Fhome`);
+  assert.equal(M.maskUrl(url), url);
+});
+
+check('request headers: a value equal to a live value is masked, whatever its name; response headers only as URLs', () => {
+  const entry = M.maskEntry(
+    {
+      request: {
+        url: 'https://blog.example.com/api/verify',
+        headers: [
+          { name: 'x-verify', value: OTP },
+          { name: 'authorization', value: 'Tr0ub4dor&3' },
+          { name: 'x-trace', value: `${OTP}-1` },
+          { name: 'referer', value: `https://blog.example.com/otp?c=${OTP}` },
+        ],
+      },
+      response: { headers: [{ name: 'x-echo', value: OTP }] },
+    },
+    { live: LIVE },
+  );
+  same(entry.request.headers.map((h) => h.value), [OTP_MARK, PW, `${OTP}-1`, `https://blog.example.com/otp?c=${encodeURIComponent(OTP_MARK)}`]);
+  assert.equal(entry.response.headers[0].value, OTP);
+  same(entry._masked, [
+    { at: 'header:x-verify', reason: 'one-time-code' },
+    { at: 'header:authorization', reason: 'password' },
+    { at: 'header:referer', reason: 'one-time-code' },
+  ]);
+});
+
+check('maskEntry says which live value masked what, and where', () => {
+  const hits = [];
+  M.maskEntry(
+    {
+      request: {
+        url: `https://blog.example.com/done?c=${OTP}`,
+        headers: [{ name: 'x-verify', value: 'my secret pw' }],
+        postData: { mimeType: 'application/json', text: `{"p":"Tr0ub4dor&3","password":"Tr0ub4dor&3"}` },
+      },
+      _webSocketMessages: [{ type: 'send', opcode: 1, data: `{"k":"${OTP}"}` }],
+    },
+    { live: LIVE, onLive: (value, at) => hits.push([value, at]) },
+  );
+  same(hits, [
+    [OTP, 'url:c'],
+    ['my secret pw', 'header:x-verify'],
+    ['Tr0ub4dor&3', 'body:$.p'],
+    [OTP, 'frame:0:$.k'],
+  ]);
+});
+
+check('a binary body that holds a live value is left out whole, as _masked whole; one that does not is kept', () => {
+  const binary = (bytes) => ({ request: { url: 'https://blog.example.com/up', headers: [], bodySize: bytes.length, postData: { mimeType: 'application/octet-stream', _encoding: 'base64', text: btoa(bytes) } } });
+  const hit = M.maskEntry(binary(`\x00\x01${OTP}\xff\xfe`), { live: LIVE });
+  same(hit.request.postData, { mimeType: 'application/octet-stream', text: '', _masked: 'whole' });
+  same(hit._masked, [{ at: 'body', reason: 'one-time-code' }]);
+  const miss = M.maskEntry(binary('\x00\x01\x02\xff'), { live: LIVE });
+  assert.equal(miss.request.postData.text, btoa('\x00\x01\x02\xff'));
+  assert.equal('_masked' in miss, false);
+  // A value is looked for in the bytes it is sent as: UTF-8.
+  const utf8 = M.liveValues([{ value: 'pässwörd', reason: 'password' }]);
+  const accented = M.maskEntry(binary(`\x00${unescape(encodeURIComponent('pässwörd'))}\x00`), { live: utf8 });
+  assert.equal(accented.request.postData._masked, 'whole');
+});
+
+check('frames the page sends: a live value is masked in them; maskFrame takes the values too', () => {
+  const r = M.maskFrame({ type: 'send', opcode: 1, data: `{"k":"${OTP}"}` }, LIVE);
+  assert.equal(r.text, `{"k":"${OTP_MARK}"}`);
+  assert.equal(M.maskFrame({ type: 'receive', opcode: 1, data: `{"k":"${OTP}"}` }, LIVE), null);
+});
+
 check('markers: [masked:<reason>], percent-encoded in URLs and forms, a JSON string in JSON, as it is in headers and XML', () => {
   assert.equal(M.marker('password'), PW);
   assert.equal(masked('{"pin":"1"}'), '{"pin":"[masked:pin]"}');
   assert.equal(masked('pin=1', 'application/x-www-form-urlencoded'), 'pin=%5Bmasked%3Apin%5D');
   assert.equal(masked('<a pin="1"/>', 'application/xml'), '<a pin="[masked:pin]"/>');
   assert.equal(M.RULES, 1);
+});
+
+// --- on-screen classification -------------------------------------------------------
+
+check('cardsAllowed: the card rule does not apply under identifier names', () => {
+  assert.equal(M.cardsAllowed('card', ''), true);
+  assert.equal(M.cardsAllowed('orderId', ''), false);
+  assert.equal(M.cardsAllowed('x', 'tracking'), false);
+});
+
+check('cardIn: whether text holds a card number, whole or written in groups', () => {
+  assert.equal(M.cardIn('4242 4242 4242 4242'), true);
+  assert.equal(M.cardIn('4242424242424242'), true);
+  assert.equal(M.cardIn('pay with 4242-4242-4242-4242 please'), true);
+  assert.equal(M.cardIn('pay with 4242424242424242 please'), false);
+  assert.equal(M.cardIn('4242 4242 4242 4241'), false);
+  assert.equal(M.cardIn(`${'x'.repeat(5000)} 4242 4242 4242 4242`), false);
 });
 
 check('the masker is a classic script that defines netcaptureMask and nothing else', () => {
