@@ -61,7 +61,12 @@ usually act as the recorded user until those sessions expire.
   holds a credential, only Enter and Tab, and with Mask credentials on, that
   field's value as `{"masked": "<reason>"}`. It hands the service worker the
   values of the credential fields being edited, which the worker keeps in
-  memory only, to mask the requests that send them. **Never describe
+  memory only, to mask the requests that send them. To record which request
+  sent which value entered on the page (value links), the worker compares
+  what was committed with what the tab's requests and WebSocket frames send,
+  as they were sent, before masking: it keeps what was committed for 30
+  minutes and what requests sent for a minute, credentials among them, in
+  memory only, and a link holds no value. **Never describe
   elements matching** keeps chosen parts of a page out of its descriptions.
   Chrome lets an extension's content scripts read its local storage, where
   the ingest secret is, unless told otherwise, so every service worker
