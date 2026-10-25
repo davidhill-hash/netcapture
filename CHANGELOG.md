@@ -187,8 +187,8 @@ project uses [Semantic Versioning](https://semver.org/).
   "Security answer"), when it is split boxes of one digit each with
   `inputmode="numeric"`, or when a card number was typed into it; a choice
   of a custom listbox when its combobox's name says so. The service worker
-  masks a commit it is sent unmasked when its value is a card number, or a
-  value typed into a credential field.
+  masks a commit it is sent unmasked when its value is a card number, but
+  under an identifier's name, or a value typed into a credential field.
 - The live-value rule, with Mask credentials and Actions on: the values
   typed into credential fields, which the page agent hands the service
   worker in memory only while they are edited (at most every 100 ms, before

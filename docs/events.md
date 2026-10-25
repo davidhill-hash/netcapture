@@ -395,8 +395,9 @@ With **Mask credentials** on, as it is by default
   - for an option of a custom listbox, a combobox or listbox whose name
     says so;
 - a commit the page agent did not mask is masked in the service worker when
-  its value is a card number, or a value typed into a credential field
-  elsewhere in the capture.
+  its value is a card number, unless the field's name or id says it holds
+  an identifier, or a value typed into a credential field elsewhere in the
+  capture.
 
 With Mask credentials off, values are recorded as they were typed,
 credentials included.

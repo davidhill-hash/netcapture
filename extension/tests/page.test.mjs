@@ -1198,12 +1198,14 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
   recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: ' Tr0ub4dor&3', target: TITLE });
   recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'just a title', target: TITLE });
+  // Under a name that says it is an identifier, a number that passes the card rule is not a card.
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242424242424242', target: { role: 'textbox', name: 'Order', tag: 'input', field: 'orderId' } });
   const { recorder: off, events: offEvents } = agentRecorder({ mask: null, maskUrl: (u) => u });
   off.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Tr0ub4dor&3', r: 'password', c: true, at: env.clock }]);
   off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
   off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'Tr0ub4dor&3', target: TITLE });
   check("with Mask credentials on, a value that is a card number, or a credential typed into another field, is masked here too", () =>
-    assert.deepEqual(events.map((e) => e.value), [{ masked: 'card' }, { masked: 'password' }, 'just a title']));
+    assert.deepEqual(events.map((e) => e.value), [{ masked: 'card' }, { masked: 'password' }, 'just a title', '4242424242424242']));
   check('with it off, values are recorded as typed', () => assert.deepEqual(offEvents.map((e) => e.value), ['4242 4242 4242 4242', 'Tr0ub4dor&3']));
 }
 

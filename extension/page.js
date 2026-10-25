@@ -1205,7 +1205,7 @@ export class PageRecorder {
     if (target?.ignored && (item.kind === 'input' || item.kind === 'file')) return null;
     let fields = kind.read(item);
     if (!fields) return null;
-    if (item.kind === 'input') fields = this.checkValue(fields);
+    if (item.kind === 'input') fields = this.checkValue(fields, target);
     if (!this.take(source.tabId, item.kind)) return null;
     const detail = kind.detail ? kind.detail(target, item) : { target };
     if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter);
@@ -1227,14 +1227,16 @@ export class PageRecorder {
 
   /**
    * A commit's value, checked again with Mask credentials on, as the network
-   * is masked: a card number, or a value typed into a field whose value is a
+   * is masked: a card number, unless the field's name or id says it holds
+   * an identifier, or a value typed into a field whose value is a
    * credential (secrets()), is masked here too, whatever the field the agent
    * read it from. What goes with a value that is masked is left out.
    */
-  checkValue(fields) {
+  checkValue(fields, target) {
     if (!this.mask || typeof fields.value !== 'string') return fields;
     const value = fields.value.trim();
-    const reason = this.mask.isCardNumber(value) ? 'card' : (this.secretValues().get(value) ?? null);
+    const cards = !target?.ignored && this.mask.cardsAllowed(target?.field ?? '', '') && this.mask.cardsAllowed(target?.id ?? '', '');
+    const reason = cards && this.mask.isCardNumber(value) ? 'card' : (this.secretValues().get(value) ?? null);
     if (!reason) return fields;
     return { ...fields, value: { masked: reason }, truncated: undefined, selected: undefined, optionValue: undefined };
   }
