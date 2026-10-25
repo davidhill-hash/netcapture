@@ -180,7 +180,7 @@
     config = {
       boot: typeof answer.boot === 'string' ? answer.boot : null,
       mask: answer.policy?.maskCredentials !== false,
-      ignore: describe.ignoreSelector(answer.ignore),
+      ignore: describe.ignoreSelectors(answer.ignore),
     };
   }
 
@@ -266,7 +266,7 @@
   // --- what is recorded -----------------------------------------------------------------
 
   const maskUrl = () => (config === null || config.mask ? mask?.maskUrl ?? null : null);
-  const describeOptions = () => ({ ignore: config?.ignore ?? '', maskUrl: maskUrl() });
+  const describeOptions = () => ({ ignore: config?.ignore ?? [], maskUrl: maskUrl() });
 
   function onPointerDown(event) {
     if (event.isPrimary === false) return;
@@ -527,7 +527,7 @@
 
   /** An action held before arming said what to leave out: its targets under the ignore list are ignored. */
   function refilter(held) {
-    if (!config?.ignore) return;
+    if (!config?.ignore.length) return;
     const [el, other] = held.els;
     if (el && describe.ignoredBy(el, config.ignore)) held.item.target = { ignored: true };
     if (other && held.item.submitter && describe.ignoredBy(other, config.ignore)) held.item.submitter = { ignored: true };

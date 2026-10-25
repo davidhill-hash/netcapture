@@ -22,7 +22,11 @@ await h.scenario('page-agent', async (t) => {
   const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
   const site = await h.startFixtureSite();
   const { browser, ext } = await h.launchChrome();
-  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: ['.private', 'not a [selector'] });
+  // Never describe: selectors Chrome reads only by closing what they leave
+  // open, before .private, which each must leave working; one it cannot
+  // read at all; and one it reads, which matches nothing.
+  const IGNORE = ['[data-account', 'a[title="x', '.a\\', '.private', '!!', 'not a [selector'];
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: IGNORE });
   const token = h.token('agt');
   /** What is typed: never in what is recorded. */
   const TYPED = `typed-${token}`;
@@ -71,13 +75,13 @@ await h.scenario('page-agent', async (t) => {
   // between them, and described as the agent would describe it.
   const describeIn = (tab, paths) =>
     ext.evaluate(
-      async (id, list) => {
+      async (id, list, selectors) => {
         const [result] = await chrome.scripting.executeScript({
           target: { tabId: id },
-          args: [list],
-          func: (wanted) => {
+          args: [list, selectors],
+          func: (wanted, never) => {
             const D = globalThis.netcaptureDescribe;
-            const ignore = D.ignoreSelector(['.private']);
+            const ignore = D.ignoreSelectors(never);
             return wanted.map((path) => {
               let el = document.querySelector(path[0]);
               for (const sel of path.slice(1)) {
@@ -92,7 +96,16 @@ await h.scenario('page-agent', async (t) => {
       },
       tab,
       paths,
+      IGNORE,
     );
+  const kept = await ext.evaluate(
+    async (id, selectors) => {
+      const [result] = await chrome.scripting.executeScript({ target: { tabId: id }, args: [selectors], func: (never) => [...globalThis.netcaptureDescribe.ignoreSelectors(never)] });
+      return result.result;
+    },
+    tabId,
+    IGNORE,
+  );
   const CASES = {
     save: ['#save'],
     close: ['#close'],
@@ -107,6 +120,7 @@ await h.scenario('page-agent', async (t) => {
     slotted: ['#slotted', 'button'],
     slottedText: ['#slotted span'],
     privateButton: ['#private'],
+    account: ['#account'],
     editor: ['#editor'],
     noteLink: ['#note-link'],
     mention: ['#mention'],
@@ -153,7 +167,13 @@ await h.scenario('page-agent', async (t) => {
       d.slottedText.role === 'button',
     JSON.stringify({ open: d.open, closed: d.closed, slotted: d.slotted, slottedText: d.slottedText }),
   );
-  t.check('an element Settings say never to describe is only {ignored: true}', h.canonical(d.privateButton) === h.canonical({ ignored: true }), JSON.stringify(d.privateButton));
+  t.check(
+    'an element Settings say never to describe is only {ignored: true}, each selector tested alone: one Chrome reads by closing its bracket matches, and does not stop the ones after it',
+    h.canonical(d.privateButton) === h.canonical({ ignored: true }) &&
+      h.canonical(d.account) === h.canonical({ ignored: true }) &&
+      h.canonical(kept) === h.canonical(IGNORE.filter((s) => s !== '!!')),
+    JSON.stringify({ privateButton: d.privateButton, account: d.account, kept }),
+  );
   t.check(
     "an editable region's text is never its name",
     d.editor?.role === 'textbox' && !JSON.stringify(d.editor).includes('draft written'),

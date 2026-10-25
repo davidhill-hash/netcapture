@@ -586,13 +586,13 @@ const pages = {
    * a descriptor says: a button with a test id, one named by aria-label, an
    * input button named by its value, plain text, a form with a label, a
    * password field, a checkbox inside its label, and a _method override (its
-   * submit stays on the page), a
-   * table row, a scroller, open, closed and slotted shadow DOM, an element
-   * Settings' pageIgnore keeps out (.private), an editable region with text
-   * in it, an editor whose list item holds a link and a mention chip, a
-   * button labelled by an editable span, a list item with a custom combobox
-   * showing its choice, and two frames: one of pay.example.test, which is the same site,
-   * and one of the site's own address, another site, so an out-of-process
+   * submit stays on the page), a table row, a scroller, open, closed and
+   * slotted shadow DOM, elements Settings' pageIgnore keeps out (.private,
+   * [data-account]), an editable region with text in it, an editor whose
+   * list item holds a link and a mention chip, a button labelled by an
+   * editable span, a list item with a custom combobox showing its choice,
+   * and two frames: one of pay.example.test, which is the same site, and
+   * one of the site's own address, another site, so an out-of-process
    * frame. window.fakeClick() clicks Save from the page's script, an event
    * that is not trusted. The page is tall enough to scroll. Ready when
    * both frames have loaded (body data-ready).
@@ -622,6 +622,7 @@ const pages = {
          <closed-widget id="closed" style="display:block;width:200px"></closed-widget>
          <slot-widget id="slotted" style="display:block;width:200px"><span>Slotted label</span></slot-widget>
          <div class="private"><button id="private">Account ${token}</button></div>
+         <p><button id="account" data-account="12">Account number ${token}</button></p>
          <div id="editor" contenteditable="true" style="min-height:24px">draft written in ${token}</div>
          <div id="notes" contenteditable="true"><ul><li>noted in ${token} <a id="note-link" href="#notes">link</a> <span id="mention" contenteditable="false" role="button">@chip-${token}</span></li></ul></div>
          <span id="lab" contenteditable="true">labelled in ${token}</span> <button id="labelled" aria-labelledby="lab">x</button>

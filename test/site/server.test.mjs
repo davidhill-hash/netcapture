@@ -315,7 +315,7 @@ try {
   await check("/agent has a control for each part of a descriptor, and frames of pay.example.test and of the site's address", async () => {
     const page = await (await fetch(local('/agent?token=ag'))).text();
     assert.ok(page.includes('<title>Agent ag</title>'), page);
-    for (const part of ['id="save" data-testid="save-post"', 'aria-label="Close dialog"', 'value="Publish"', 'name="_method" value="patch"', 'type="password"', 'id="remember-text"', 'contenteditable="true"', 'class="private"', "attachShadow({ mode })", 'aria-label="Posts"', 'id="scroller"', 'id="note-link"', 'id="mention" contenteditable="false"', 'aria-labelledby="lab"', 'role="combobox"']) {
+    for (const part of ['id="save" data-testid="save-post"', 'aria-label="Close dialog"', 'value="Publish"', 'name="_method" value="patch"', 'type="password"', 'id="remember-text"', 'contenteditable="true"', 'class="private"', 'data-account="12"', "attachShadow({ mode })", 'aria-label="Posts"', 'id="scroller"', 'id="note-link"', 'id="mention" contenteditable="false"', 'aria-labelledby="lab"', 'role="combobox"']) {
       assert.ok(page.includes(part), part);
     }
     assert.ok(page.includes(`src="http://pay.example.test:${site.hosts.pay.port}/agent-frame?token=ag"`), page);

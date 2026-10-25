@@ -520,14 +520,23 @@
     return found.reverse();
   }
 
-  /** Whether `el`, or what holds it up to the document, matches `selector` (the pageIgnore list, joined). */
-  function ignoredBy(el, selector) {
-    if (!selector) return false;
+  /**
+   * Whether `el`, or what holds it up to the document, through the hosts of
+   * the shadow roots it is in, matches one of `selectors` (the pageIgnore
+   * list, from ignoreSelectors()). Each selector is tested on its own, so
+   * that one cannot change what another matches, and one that cannot be
+   * tested counts as a match: an element is never described because a
+   * selector failed.
+   */
+  function ignoredBy(el, selectors) {
+    if (!Array.isArray(selectors) || !selectors.length) return false;
     for (let node = el; node; ) {
-      try {
-        if (closest.call(node, selector)) return true;
-      } catch {
-        return false;
+      for (const selector of selectors) {
+        try {
+          if (closest.call(node, selector)) return true;
+        } catch {
+          return true;
+        }
       }
       const scope = getRootNode.call(node);
       node = scope.nodeType === FRAGMENT ? scope.host : null;
@@ -536,10 +545,13 @@
   }
 
   /**
-   * The pageIgnore selectors the page can parse, joined into one, or '' for
-   * none. A selector it cannot parse is left out rather than failing the rest.
+   * The pageIgnore selectors the page can parse, each on its own, or [] for
+   * none. One it cannot parse is left out rather than failing the rest.
+   * They are never joined into one: Chrome closes a bracket or a string
+   * left open at the end of a selector, so `[data-account` alone matches
+   * what it says, but joined to the next it would swallow it.
    */
-  function ignoreSelector(selectors) {
+  function ignoreSelectors(selectors) {
     const valid = [];
     const probe = root.document?.createDocumentFragment();
     for (const raw of Array.isArray(selectors) ? selectors.slice(0, 100) : []) {
@@ -551,7 +563,7 @@
         // Not a selector this page's engine reads.
       }
     }
-    return valid.join(', ');
+    return Object.freeze(valid);
   }
 
   /** `d` cut down until its JSON is at most DESCRIPTOR_BYTES: the least telling parts first. */
@@ -572,12 +584,12 @@
 
   /**
    * Describe the element an event names (see targetOf()): the nearest
-   * interactive element from it, or it. `opts.ignore` is ignoreSelector()'s
+   * interactive element from it, or it. `opts.ignore` is ignoreSelectors()'s
    * result: an element under one of the selectors is described only as
    * `{ignored: true}`. `opts.maskUrl` masks the form's action (mask.js), or
    * is null with Mask credentials off.
    */
-  function describe(target, { ignore = '', maskUrl = null } = {}) {
+  function describe(target, { ignore = [], maskUrl = null } = {}) {
     let el = target;
     if (el && el.nodeType === TEXT) el = flatParent(el);
     if (el && el.nodeType === DOCUMENT) return { role: 'document' };
@@ -711,7 +723,7 @@
     nameOf,
     textOf,
     contextOf,
-    ignoreSelector,
+    ignoreSelectors,
     ignoredBy,
     fieldReason,
     notePasswords,
