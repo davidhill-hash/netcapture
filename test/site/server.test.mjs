@@ -364,6 +364,7 @@ try {
       'aria-label="Message" style="min-height:24px;border:1px solid #888">Hi <span class="private">acct-in</span></div>',
       '>tulip-in</li>',
       '<p class="private"><input id="iban"',
+      '<textarea id="letter" name="letter" aria-label="Letter"',
       'autocomplete="billing cc-number"',
       'autocomplete="section-a cc-csc"',
       'name="passwordConfirm"',

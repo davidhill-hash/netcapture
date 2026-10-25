@@ -782,13 +782,16 @@
     }
   }
 
+  /** A value clipped to what an input event records of it, VALUE_CHARS, never inside a surrogate pair. */
+  const clipped = (value) => (value.length > VALUE_CHARS ? value.slice(0, VALUE_CHARS).replace(/[\ud800-\udbff]$/, '') : value);
+
   /** A value as an input event carries it: { masked } with Mask credentials on for a credential, else clipped. */
   function shownValue(value, reason, item) {
     if (reason && masks()) {
       item.value = { masked: reason };
       return;
     }
-    item.value = value.length > VALUE_CHARS ? value.slice(0, VALUE_CHARS).replace(/[\ud800-\udbff]$/, '') : value;
+    item.value = clipped(value);
     if (value.length > VALUE_CHARS) item.truncated = true;
   }
 
@@ -816,7 +819,9 @@
   function commitField(field, at, via, { choice = false } = {}) {
     const el = field.el;
     const value = valueOf(field);
-    const reason = reasonOf(field, value);
+    // What is recorded of a long value is its start, which is classified too:
+    // a card number written in groups there is one, however long the rest.
+    const reason = reasonOf(field, value) ?? (value.length > VALUE_CHARS ? reasonOf(field, clipped(value)) : null);
     const check = el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio');
     if (!choice) {
       if (committed.get(el) === value) return;

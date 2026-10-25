@@ -1239,7 +1239,9 @@ export class PageRecorder {
 
   /**
    * A commit's value, checked again with Mask credentials on, as the network
-   * is masked: a card number, unless the field's name or id says it holds
+   * is masked: one that holds a card number, whole or, as a value of at most
+   * VALUE_MAX_CHARS is, written in groups in its text (as the agent's card
+   * rule reads a typed value), unless the field's name or id says it holds
    * an identifier, or a value typed into a field whose value is a
    * credential (secrets()), is masked here too, whatever the field the agent
    * read it from. What goes with a value that is masked is left out.
@@ -1248,7 +1250,7 @@ export class PageRecorder {
     if (!this.mask || typeof fields.value !== 'string') return fields;
     const value = fields.value.trim();
     const cards = !target?.ignored && this.mask.cardsAllowed(target?.field ?? '', '') && this.mask.cardsAllowed(target?.id ?? '', '');
-    const reason = cards && this.mask.isCardNumber(value) ? 'card' : (this.secretValues().get(value) ?? null);
+    const reason = cards && this.mask.cardIn(value) ? 'card' : (this.secretValues().get(value) ?? null);
     if (!reason) return fields;
     return { ...fields, value: { masked: reason }, truncated: undefined, selected: undefined, optionValue: undefined };
   }

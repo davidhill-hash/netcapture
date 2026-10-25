@@ -1235,8 +1235,13 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   off.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Tr0ub4dor&3', r: 'password', c: true, at: env.clock }]);
   off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
   off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'Tr0ub4dor&3', target: TITLE });
-  check("with Mask credentials on, a value that is a card number, or a credential typed into another field, is masked here too", () =>
-    assert.deepEqual(events.map((e) => e.value), [{ masked: 'card' }, { masked: 'password' }, 'just a title', '4242424242424242']));
+  // A card number written in groups in what is recorded of a long text, which the card rule did not see in the whole of it.
+  const note = `Please charge 4242 4242 4242 4242 for the order. ${'x'.repeat(4800)}`;
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: note.slice(0, 1000), truncated: true, target: { role: 'textbox', name: 'Note', tag: 'textarea', field: 'note' } });
+  check("with Mask credentials on, a value that is or holds a card number, or a credential typed into another field, is masked here too", () => {
+    assert.deepEqual(events.map((e) => e.value), [{ masked: 'card' }, { masked: 'password' }, 'just a title', '4242424242424242', { masked: 'card' }]);
+    assert.equal('truncated' in events.at(-1), false);
+  });
   check('with it off, values are recorded as typed', () => assert.deepEqual(offEvents.map((e) => e.value), ['4242 4242 4242 4242', 'Tr0ub4dor&3']));
 }
 

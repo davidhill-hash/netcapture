@@ -69,6 +69,7 @@ function secretsFor(token) {
     pin: digits(8),
     answer: `answer-${token}`,
     note: grouped(cardNumber('4')),
+    letterCard: grouped(cardNumber('4')),
     card: cardNumber('4'),
     cvc: digits(3),
     filled: `filled-${token}`,
@@ -282,6 +283,9 @@ await h.scenario('page-inputs', async (t) => {
   // --- credentials ------------------------------------------------------------------
   await page.click('#note');
   await page.keyboard.type(S.note);
+  // A card number at the start of a text longer than the card rule reads in a field's value (4 KB).
+  await page.click('#letter');
+  await page.keyboard.sendCharacter(`Please charge ${S.letterCard} for the order.\n${'and more. '.repeat(480)}`);
   await page.click('#user');
   await page.keyboard.type('ada');
   await page.click('#pw');
@@ -556,14 +560,15 @@ await h.scenario('page-inputs', async (t) => {
   // --- credentials -----------------------------------------------------------------------------
   t.section('credentials on screen');
   const masked = (e) => e?.value?.masked;
-  const login = { password: lastCommit('p'), pin: lastCommit('userPin'), answer: lastCommit('sa'), note: lastCommit('note') };
+  const login = { password: lastCommit('p'), pin: lastCommit('userPin'), answer: lastCommit('sa'), note: lastCommit('note'), letter: lastCommit('letter') };
   t.check(
-    "a password, a PIN by its field's name, a security answer by its label, and a card number typed into a note are masked, with no length",
+    "a password, a PIN by its field's name, a security answer by its label, and a card number typed into a note or at the start of a long letter are masked, with no length",
     h.canonical(Object.values(login).map((e) => [masked(e), Object.keys(e?.value ?? {}).length])) ===
       h.canonical([
         ['password', 1],
         ['pin', 1],
         ['credential', 1],
+        ['card', 1],
         ['card', 1],
       ]),
     JSON.stringify(login),

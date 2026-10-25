@@ -401,7 +401,9 @@ With **Mask credentials** on, as it is by default
     of them with `autocomplete="one-time-code"` (`one-time-code`), or any
     of them a credential field of its own;
   - one into which a card number was typed (`card`): the whole value, or in
-    text of at most 4 KB a number written in groups, unless the field's
+    text of at most 4 KB a number written in groups, and in a longer text
+    one written in groups in what is recorded of it, its first 1,000
+    characters, unless the field's
     name or id says it holds an identifier, such as an order id or a phone
     number. It stays one;
   - for an option of a custom listbox, a combobox or listbox whose name
@@ -410,7 +412,8 @@ With **Mask credentials** on, as it is by default
     box only, in the commit's `detail.option` (`{"role": "option"}`) and in
     the click on it;
 - a commit the page agent did not mask is masked in the service worker when
-  its value is a card number, unless the field's name or id says it holds
+  its value is a card number, or holds one written in groups, unless the
+  field's name or id says it holds
   an identifier, or a value typed into a credential field elsewhere in the
   capture.
 
