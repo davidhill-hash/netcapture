@@ -29,11 +29,42 @@ export function plain(value, max = TEXT_CHARS) {
 const masked = (reason) => `<masked ${token(reason)}>`;
 
 /**
+ * The hop of a request that a link's place is in, of its index rows
+ * `hops`, in index order: the hops of a redirect share their `req`, and a
+ * link names the request only. A place in the URL is in the first hop
+ * whose URL has it, a path segment (`path:<i>`) or a query field
+ * (`query:<name>`); one in the body, in the first hop that sent a body.
+ * The first hop, when none has it.
+ */
+export function hopOf(hops, at) {
+  if (hops.length < 2) return hops[0] ?? null;
+  // The place in the request, not what a string there holds (`form:data>$.slug`).
+  const place = String(at).split('>')[0];
+  const segment = /^path:(\d+)$/.exec(place);
+  const query = place.startsWith('query:') ? place.slice('query:'.length) : null;
+  const body = /^(?:form|part|body)(?::|$)/.test(place);
+  const has = (row) => {
+    if (body) return row.posted === true;
+    let url;
+    try {
+      url = new URL(row.url);
+    } catch {
+      return false;
+    }
+    if (segment) return Boolean(url.pathname.split('/').slice(1)[Number(segment[1])]);
+    if (query !== null) return url.searchParams.has(query);
+    return false;
+  };
+  return hops.find(has) ?? hops[0];
+}
+
+/**
  * The map: the requests that carry a value entered on the page, each with
  * the links to it, from the event rows (view=events) and the index rows
- * (view=index) of one capture. Requests are named by the first index row
- * with their `req`, in index order; a link to a request the index does not
- * hold comes last. Returns { requests: [{ row, req, links: [{ link, entered }] }] },
+ * (view=index) of one capture. Requests are named by their index rows, in
+ * index order: of a redirect's hops, the one each link's place is in (see
+ * hopOf()); a link to a request the index does not hold comes last.
+ * Returns { requests: [{ row, req, links: [{ link, entered }] }] },
  * `entered` being the row of the event the value was entered in, or null.
  */
 export function fieldMap(events, entries) {
@@ -42,15 +73,20 @@ export function fieldMap(events, entries) {
   for (const row of rows) if (str(row.id) && !byId.has(row.id)) byId.set(row.id, row);
   const byReq = new Map();
   for (const entry of Array.isArray(entries) ? entries : []) {
-    if (entry && str(entry.req) && !byReq.has(entry.req)) byReq.set(entry.req, entry);
+    if (!entry || !str(entry.req)) continue;
+    const hops = byReq.get(entry.req);
+    if (hops) hops.push(entry);
+    else byReq.set(entry.req, [entry]);
   }
   const requests = new Map();
   for (const link of rows) {
     if (link.kind !== 'link' || !str(link.req) || !str(link.at)) continue;
-    let request = requests.get(link.req);
+    const row = hopOf(byReq.get(link.req) ?? [], link.at);
+    const key = row ? row : link.req;
+    let request = requests.get(key);
     if (!request) {
-      request = { row: byReq.get(link.req) ?? null, req: link.req, links: [] };
-      requests.set(link.req, request);
+      request = { row, req: link.req, links: [] };
+      requests.set(key, request);
     }
     request.links.push({ link, entered: byId.get(link.e) ?? null });
   }

@@ -213,9 +213,11 @@ other than exactly as it was entered says how: `(other case)`, `(digits
 only)`, `(while typing)` for one the field held while it was typed into, as
 an autosave sends, `(prefix while typing)` for its start, as a typeahead
 asks, and `(option "<name>" = "<value>")` for a choice. A file input gives
-the files' names, and a credential `<masked …>`, never its value. A request
-of a redirect is the first of its hops; one the index does not hold is
-`r?` with its request id.
+the files' names, and a credential `<masked …>`, never its value. The hops
+of a redirect share their request id, and each value is listed under the
+hop it went in: one in the URL under the first hop whose URL has its path
+segment or query field, one in the body under the first hop that sent a
+body. A request the index does not hold is `r?` with its request id.
 
 - `--grep` keeps the values whose line, or whose request's line, a
   case-insensitive regular expression finds.

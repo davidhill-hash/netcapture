@@ -99,6 +99,23 @@ check('fields prints each request, then what each value was entered in, where it
   ]);
 });
 
+check("a redirect's links are each under the hop their place is in: a URL's in the first hop whose URL has it, a body's in the first that sent one", () => {
+  // GET /search?q=spring, answered 301 to /search/spring; POST /session, answered 302 to /admin.
+  const box = { n: 0, id: 'r9.1', kind: 'input', state: 'commit', role: 'searchbox', name: 'Search', field: 'q', value: 'spring' };
+  const hop = (n, req, at) => ({ n, id: `r9.${n + 1}`, kind: 'link', e: box.id, req, at, match: 'exact' });
+  const events = [box, hop(1, 'R12', 'query:q'), hop(2, 'R12', 'path:1'), hop(3, 'R30', 'form:q'), hop(4, 'R30', 'query:missing')];
+  const index = [
+    { n: 12, req: 'R12', method: 'GET', url: 'https://blog.example.com/search?q=spring', posted: false },
+    { n: 13, req: 'R12', method: 'GET', url: 'https://blog.example.com/search/spring', posted: false },
+    { n: 30, req: 'R30', method: 'POST', url: 'https://blog.example.com/session', posted: true },
+    { n: 31, req: 'R30', method: 'GET', url: 'https://blog.example.com/admin?q=spring', posted: false },
+  ];
+  assert.deepEqual(
+    fieldMap(events, index).requests.map((r) => [r.row.n, r.links.map((l) => l.link.at)]),
+    [[12, ['query:q']], [13, ['path:1']], [30, ['form:q', 'query:missing']]],
+  );
+});
+
 check('a masked choice says it was an option and nothing of it; an event not in the capture is named so', () => {
   assert.equal(linkNote({ match: 'option', masked: 'credential' }, { kind: 'input', via: 'option', value: { masked: 'credential' } }), '(option)  <masked credential>');
   assert.equal(enteredIn(null), 'an event not in the capture');
