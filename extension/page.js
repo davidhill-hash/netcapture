@@ -117,9 +117,9 @@ function compact(event) {
 /**
  * Keep a row within EVENT_ROW_MAX_BYTES by clipping its long strings, the
  * least useful first, each no shorter than its floor; a value clipped says
- * `truncated`. A file event's files that do not fit are left out of the
- * row, from the last, with `more` saying how many, and the detail has them
- * all.
+ * `truncated`. A file event's files, and a select's chosen options, that do
+ * not fit are left out of the row, from the last, their names clipped
+ * first, with `more` saying how many, and the detail has them all.
  */
 function fitRow(event) {
   const floors = [['title', 64], ['url', 256], ['message', 64], ['value', 64], ['text', 64], ['optionValue', 64]];
@@ -145,6 +145,15 @@ function fitRow(event) {
     while (size() > EVENT_ROW_MAX_BYTES && event.files.length > 1) {
       event.files.pop();
       event.more = all.length - event.files.length;
+    }
+  }
+  if (Array.isArray(event.selected) && size() > EVENT_ROW_MAX_BYTES) {
+    const all = event.selected;
+    event.detail = { ...event.detail, selected: all };
+    event.selected = all.map((name) => clip(name, 24));
+    while (size() > EVENT_ROW_MAX_BYTES && event.selected.length > 1) {
+      event.selected.pop();
+      event.more = all.length - event.selected.length;
     }
   }
 }

@@ -241,6 +241,7 @@ a custom listbox.
 | `value` | For a commit, what the field holds, at most 1,000 characters (`truncated` when clipped), or `{"masked": "<reason>"}` for a credential (see [What is masked](#what-is-masked)). A checkbox's or a radio's is the value its form sends for it, `on` unless the page gives another; a select's, its value; an editable region's, its text, a line break between its lines |
 | `checked` | `true` for a checkbox or a radio that is checked; absent when it is not |
 | `selected` | The names of a select's chosen options, at most 10 |
+| `more` | How many of them the row has no room for, when they do not fit in its 2,048 bytes: the row's names are then clipped, and `detail.selected` has them all |
 | `via` | `option`: an option of a custom listbox (an element with `role="option"`) clicked, or chosen with Enter through `aria-activedescendant`; `value` is then the option's name. `editable`: an editable region (`contenteditable`) |
 | `optionValue` | For `via: option`, the option's `data-value`, else its `value` attribute |
 | `detail.option` | For `via: option`, the option, by its `role`, `name`, `testId` and `field`; for a masked one, by its `role` only |

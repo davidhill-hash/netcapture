@@ -749,7 +749,16 @@ await h.scenario('page-inputs', async (t) => {
       .slice(0, 12)
       .join(' | '),
   );
-  t.check('every row is within 2,048 bytes and every event within 16 KB', events.every((e) => Buffer.byteLength(JSON.stringify(e)) <= 16_384), String(events.length));
+  const rowBytes = (e) => {
+    const { detail, ...row } = e;
+    return Buffer.byteLength(JSON.stringify(row));
+  };
+  const oversized = events.filter((e) => rowBytes(e) > 2048 || Buffer.byteLength(JSON.stringify(e)) > 16_384);
+  t.check(
+    'every row is within 2,048 bytes and every event within 16 KB',
+    events.length > 0 && oversized.length === 0,
+    JSON.stringify({ events: events.length, largestRow: Math.max(...events.map(rowBytes)), oversized: oversized.map((e) => e.id) }),
+  );
 
   // --- Mask credentials off -------------------------------------------------------------------------
   t.section('masking off');

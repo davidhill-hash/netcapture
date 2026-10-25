@@ -1179,6 +1179,21 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
     assert.deepEqual(select.selected.slice(0, 2), ['Published', 'x'.repeat(80)]);
   });
 
+  // Ten options of 80 characters of three bytes each are over 2 KB alone.
+  const TAGS = { role: 'listbox', name: '标签'.repeat(80), tag: 'select', field: 'post[tags][]' };
+  const tags = Array.from({ length: 10 }, (_, i) => `${i}${'标'.repeat(79)}`);
+  recorder.tab(7).url = `https://blog.example.com/admin/posts?q=${'x'.repeat(400)}`;
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'x'.repeat(200), selected: tags, target: TAGS });
+  recorder.tab(7).url = 'https://blog.example.com/admin/posts';
+  check("a select's chosen options that do not fit its row are left out of it, their names clipped first, with how many more, and the detail has them all", () => {
+    const e = events.at(-1);
+    assert.ok(bytes(rowOf(e)) <= EVENT_ROW_MAX_BYTES, String(bytes(rowOf(e))));
+    assert.ok(e.selected.length >= 1 && e.selected.every((name, i) => name === tags[i].slice(0, 24)));
+    assert.equal(e.selected.length + (e.more ?? 0), 10);
+    assert.deepEqual(e.detail.selected, tags);
+    assert.ok(bytes(e) <= EVENT_MAX_BYTES);
+  });
+
   const COMBO = { role: 'combobox', name: 'Category', tag: 'div', testId: 'category' };
   recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: 'Travel', optionValue: 'cat-7', option: { role: 'option', name: 'Travel', testId: 'opt-7', tag: 'li', rect: [1, 2, 3, 4] }, target: COMBO });
   recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'editable', value: 'Body text', target: { role: 'textbox', name: 'Body', tag: 'div' } });
