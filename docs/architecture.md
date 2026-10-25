@@ -60,7 +60,11 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    delivers the value it carries, so a request, a frame a page sent, a
    navigation and a tab opened are masked once the agents have answered a
    sync, which each port delivers after every value sent before it: those
-   of every tab, and first those on their way to being armed.
+   of every tab, and first those on their way to being armed. `links.js`
+   compares what was committed with what each request, and each WebSocket
+   frame a page sends, carries, just before `capture.js` masks them, and
+   records where each value went as `link` events
+   ([Value links](extension.md#value-links)).
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.

@@ -15,6 +15,7 @@ skips a kind it does not know.
 - [The envelope](#the-envelope)
 - [Kinds](#kinds)
 - [Actions on the page](#actions-on-the-page)
+- [Value links](#value-links)
 - [Target descriptors](#target-descriptors)
 - [Joining events to requests](#joining-events-to-requests)
 - [What is masked](#what-is-masked)
@@ -134,11 +135,11 @@ Something was not recorded.
 
 | Member | Meaning |
 |---|---|
-| `reason` | `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files or drags are recorded in the capture. |
-| `since` | When it began: for a restart, when the old worker last saved its state, at most about 30 seconds before it stopped; for `server-unsupported`, the earliest of the events the server did not keep; for `rate-limit` and `queue-full`, the first action not recorded |
-| `kinds` | For `server-unsupported`, `rate-limit`, `queue-full` and `agent-unavailable`: the kinds of the events not recorded |
-| `dropped` | For `rate-limit` and `queue-full`: how many |
-| `tab` | For `rate-limit` and `queue-full`: the tab they were in |
+| `reason` | `cap`: more was found than a capture keeps, as `link` events past their caps (see [Value links](#value-links)). `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files or drags are recorded in the capture. |
+| `since` | When it began: for a restart, when the old worker last saved its state, at most about 30 seconds before it stopped; for `server-unsupported`, the earliest of the events the server did not keep; for `rate-limit`, `queue-full` and `cap`, the first not recorded |
+| `kinds` | For `server-unsupported`, `rate-limit`, `queue-full`, `cap` and `agent-unavailable`: the kinds of the events not recorded |
+| `dropped` | For `rate-limit`, `queue-full` and `cap`: how many |
+| `tab` | For `rate-limit`, `queue-full` and `cap`: the tab they were in |
 
 What the debugger reported while no worker was running, such as a dialog
 opened and closed meanwhile, is not recorded.
@@ -313,6 +314,81 @@ drag with a click on what both elements are in; that click is not recorded.
 Files dropped from outside the page are a `file` event. Mouse movement is
 never recorded: a drag is one event, not a path.
 
+## Value links
+
+Which value a person entered on the page a request then sent, and where in
+the request: the map from the fields on screen to the fields of an API.
+The service worker finds them, with Actions on, by comparing what was
+committed (an `input` commit, a `file` event, a prompt's answer) with what
+the requests and WebSocket frames of the same tab send, as they were sent,
+before [masking](#what-is-masked). `netcapture fields` prints them
+([docs/cli.md](cli.md)).
+
+### `link`
+
+```json
+{"id": "q7m2xa.36", "kind": "link", "t": 1789208121031.8, "tab": 3,
+ "e": "q7m2xa.27", "req": "6120.311", "at": "form:post[title]", "match": "exact"}
+```
+
+| Member | Meaning |
+|---|---|
+| `e` | The `id` of the event the value was entered in |
+| `req` | The `_requestId` of the request that sent it, as index rows' `req`; for a WebSocket, the socket's |
+| `at` | Where the request sent it (below) |
+| `match` | How the two compare (below) |
+| `masked` | For a value that was masked, why (`password`, `one-time-code` ...), as the event it was entered in says. A link never carries a value |
+| `t` | The later of the value's commit and the request's start |
+
+`at` is one of:
+
+| `at` | Where |
+|---|---|
+| `query:<name>` | A field of the URL's query string |
+| `path:<i>` | The `i`-th segment of the URL's path, from 0: `/admin/posts/42` is `admin`, `posts`, `42` |
+| `form:<name>` | A field of a urlencoded body (`+` read as a space) |
+| `part:<name>` | A text part of a multipart body, or the file name of a file part |
+| `body:<path>` | A value of a JSON body, by its path (`$.post.title`, `$.tags[0]`), GraphQL variables among them (`$.variables.name`); a string argument written into a GraphQL document; an element or attribute of an XML body (`/post/title`) |
+| `body` | A body of no format, as `text/plain`, whole |
+| `ws:<i>:<path>` | A value of the `i`-th frame of a WebSocket, which the page sent, counted among the socket's frames as its entry's `_webSocketMessages` are |
+| `ws:<i>` | Such a frame of no format, whole |
+| `<at>><path>` | What a string there holds one level down, JSON, a GraphQL query or urlencoded fields: `form:data>$.slug`, `query:variables>$.id`, `body:$.query>colour` |
+
+`match` is one of:
+
+| `match` | The value sent is |
+|---|---|
+| `exact` | The value committed, both trimmed; for a checkbox, `true` or `false` as it was checked; for a file, its name |
+| `option` | A choice's: a select's value or the name of an option chosen, a custom listbox option's name or value |
+| `case` | The value, in other letter case |
+| `digits` | The value's digits, when it is made of digits and separators (spaces, `-`, `.`, `/`, `+`, parentheses) and has at least 6, as a phone or card number is sent without them |
+| `typing` | A value the field held while it was being typed into, as an autosave sends one |
+| `prefix` | At least the first 3 characters of what was being typed, sent while it was, within 10 seconds of it, as a typeahead asks |
+
+Which requests are compared:
+
+- A request links only to a value whose edit began before it started (20
+  milliseconds' leeway): the field's first input, or the commit, when
+  nothing was typed, as for a choice or a file. A request sent while a
+  field is typed into, as an autosave or a typeahead is, links once the
+  value is committed.
+- A value shorter than 4 characters, and a checkbox's state, link only to a
+  request that started within 10 seconds of the commit.
+- Of the commits of one field, a request links to the latest it started
+  after: a message typed and sent twice links each request to its own.
+- Each commit links to a request's place once, whatever its redirects.
+- Commits are compared for 30 minutes, at most 200 a tab, and what
+  requests sent for a minute, at most 2,000 values a tab. At most 20 links
+  a request (or WebSocket frame) and 50,000 a capture are recorded; those
+  over are a `gap` with the reason `cap`, kinds `link`.
+- Nothing compared is kept but in the service worker's memory: lost with
+  it, so that a value committed before a service worker restart is not
+  linked to a request after it.
+
+A link is a fact recorded when the request was sent: that request carried
+that value. It does not say the action caused the request, nor that the
+page did not have the value from elsewhere too.
+
 ## Target descriptors
 
 What the element an action happened to is, in the words a reader of the page
@@ -360,7 +436,8 @@ what is put into it. A descriptor has no CSS selector.
 | `tab` | `_tabId` (`tab`) |
 | `frame` | `_frameId` (`frame`) |
 | `page` | `pageref` (`page`) |
-| `navigate.req` | `_requestId` (`req`) |
+| `navigate.req`, `link.req` | `_requestId` (`req`) |
+| `link.e` | The `id` of another event |
 
 A server with the events feature gives index rows these fields, so the joins
 need no entry fetched. The requests made after a navigation, in its tab and
@@ -422,6 +499,10 @@ With **Mask credentials** on, as it is by default
   field's name or id says it holds
   an identifier, or a value typed into a credential field elsewhere in the
   capture.
+
+A value that is masked is still linked to the requests that sent it
+([Value links](#value-links)): the link says why it was masked, and holds no
+value, as no link does.
 
 With Mask credentials off, values are recorded as they were typed,
 credentials included.

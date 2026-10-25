@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import { Capture } from '../capture.js';
 import { DEFAULTS } from '../config.js';
+import { ValueLinker } from '../links.js';
 import { AGENT_LIMITS, DESCRIPTOR_MAX_BYTES, EVENT_MAX_BYTES, EVENT_ROW_MAX_BYTES, PAGE_EVENTS, PageRecorder, newBoot } from '../page.js';
 // A classic script that defines globalThis.netcaptureMask.
 import '../mask.js';
@@ -1413,6 +1414,120 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'new-password-typed', r: 'password', at: 1 }]);
   check('a live value is kept whatever view the tab shows when it arrives, one the exclude filter leaves out too', () =>
     assert.deepEqual(recorder.secrets().map((s) => s.value), ['831758', 'new-password-typed']));
+}
+
+// --- value links -------------------------------------------------------------------------
+//
+// What a person committed, handed to value links (links.js) with what the
+// agent's live values say of it: its value whole, a credential's in clear,
+// when its edit began, and what it held on the way. The links are events of
+// the recorder, and hold no value.
+
+{
+  let recorder;
+  const linker = new ValueLinker({ emit: (fields) => recorder.emit(fields), now: () => made.env.clock });
+  const made = agentRecorder({ links: linker });
+  ({ recorder } = made);
+  const { events, env } = made;
+  const T = env.clock;
+  const links = () => events.filter((e) => e.kind === 'link').map((l) => `${l.e} ${l.req} ${l.at} ${l.match}${l.masked ? ` masked:${l.masked}` : ''}`);
+  const idOf = (match) => events.find(match)?.id;
+  const request = (req, t, url, body, type = 'application/json') =>
+    linker.entry({ startedDateTime: new Date(t).toISOString(), request: { method: body == null ? 'GET' : 'POST', url, headers: [], postData: body == null ? undefined : { mimeType: type, text: body } }, _requestId: req, _tabId: 7 });
+
+  // The title: typed from T, its first input reported late, as the agent batches it, then committed.
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: 'Spring', at: T + 150 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T, state: 'start', f: 'k2m9ax:1', target: TITLE });
+  env.clock = T + 300;
+  request('A1', T - 50, 'https://blog.example.com/api/autosave', '{"title":"Spring"}');
+  request('A2', T + 200, 'https://blog.example.com/api/autosave', '{"title":"Spring"}');
+  env.clock = T + 900;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: 'Spring update', c: true, at: T + 900 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 900, state: 'commit', f: 'k2m9ax:1', value: 'Spring update', target: TITLE });
+  const title = idOf((e) => e.kind === 'input' && e.state === 'commit');
+  env.clock = T + 1500;
+  request('P1', T + 1400, 'https://blog.example.com/api/posts/42', '{"post":{"title":"Spring update"}}');
+  check("a commit links to the requests that sent its value: one sent while it was typed, at the commit, and one after", () =>
+    assert.deepEqual(links(), [`${title} A2 body:$.title typing`, `${title} P1 body:$.post.title exact`]));
+  check('a request sent before its edit began is not linked, nor is a live value an event', () => {
+    assert.ok(!links().some((l) => l.includes(' A1 ')));
+    assert.equal(events.filter((e) => e.kind === 'input').length, 2);
+  });
+
+  // A password: masked in its event, linked from its live value.
+  const KEY = { role: 'textbox', name: 'Key', tag: 'input', type: 'password', field: 'k2' };
+  env.clock = T + 2000;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'Tr0ub4dor&3', r: 'password', c: true, at: T + 2000 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 2000, state: 'commit', f: 'k2m9ax:2', value: { masked: 'password' }, target: KEY });
+  const key = idOf((e) => e.kind === 'input' && e.field === 'k2');
+  env.clock = T + 2200;
+  request('S1', T + 2100, 'https://blog.example.com/session', JSON.stringify({ user: 'ada', p: 'Tr0ub4dor&3' }));
+  check('a masked value is linked from its live value, with masked: <reason>, and its value is in no event', () => {
+    assert.ok(links().includes(`${key} S1 body:$.p exact masked:password`), links().join('\n'));
+    assert.ok(!JSON.stringify(events).includes('Tr0ub4dor'));
+  });
+
+  // A select's choice, a checkbox's state, an option of a custom listbox masked, files, a prompt's answer.
+  env.clock = T + 3000;
+  const STATUS = { role: 'combobox', name: 'Status', tag: 'select', field: 'post[status]' };
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'published', c: true, at: T + 3000 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 3000, state: 'commit', f: 'k2m9ax:3', value: 'published', selected: ['Published'], target: STATUS });
+  const status = idOf((e) => e.kind === 'input' && e.field === 'post[status]');
+  const FEATURED = { role: 'checkbox', name: 'Featured', tag: 'input', type: 'checkbox', field: 'post[featured]' };
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:4', v: 'on', c: true, at: T + 3010 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 3010, state: 'commit', f: 'k2m9ax:4', value: 'on', checked: true, target: FEATURED });
+  const featured = idOf((e) => e.kind === 'input' && e.field === 'post[featured]');
+  const WORD = { role: 'combobox', name: 'Memorable word' };
+  recorder.agentLive(TOP, [
+    { f: 'k2m9ax:5', v: 'rose', r: 'credential', c: true, at: T + 3020 },
+    { f: 'k2m9ax:6', v: 'w-rose-17', r: 'credential', c: true, at: T + 3020 },
+  ]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 3020, state: 'commit', f: 'k2m9ax:5', fv: 'k2m9ax:6', via: 'option', value: { masked: 'credential' }, target: WORD, option: { role: 'option' } });
+  const word = idOf((e) => e.kind === 'input' && e.via === 'option');
+  recorder.agentAction(TOP, { kind: 'file', at: T + 3030, via: 'picker', files: [{ name: 'cover.jpg', size: 2048, type: 'image/jpeg' }], target: { role: 'button', name: 'Cover image', tag: 'input', type: 'file', field: 'post[cover]' } });
+  const cover = idOf((e) => e.kind === 'file');
+  env.clock = T + 3500;
+  request('P2', T + 3100, 'https://blog.example.com/api/posts/42', JSON.stringify({ status: 'Published', featured: true, word: 'w-rose-17' }));
+  const boundary = 'nc7xq';
+  request('U1', T + 3200, 'https://blog.example.com/api/posts/42/cover', `--${boundary}\r\nContent-Disposition: form-data; name="cover"; filename="cover.jpg"\r\nContent-Type: image/jpeg\r\n\r\nJPEG\r\n--${boundary}--\r\n`, `multipart/form-data; boundary=${boundary}`);
+  check("a select links by its option's name or value, a checkbox by its state, a masked listbox's option by its value, a file by its name", () => {
+    const made = links();
+    for (const line of [`${status} P2 body:$.status option`, `${featured} P2 body:$.featured exact`, `${word} P2 body:$.word option masked:credential`, `${cover} U1 part:cover exact`]) {
+      assert.ok(made.includes(line), `${line}\n  in\n${made.join('\n')}`);
+    }
+    assert.ok(!JSON.stringify(events).includes('w-rose-17'));
+  });
+
+  await navigated(recorder, { url: 'https://blog.example.com/admin/posts' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url: 'https://blog.example.com/admin/posts', message: 'New tag', type: 'prompt', defaultPrompt: '' });
+  env.clock = T + 4000;
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true, userInput: 'gardening' });
+  const prompt = idOf((e) => e.kind === 'dialog');
+  env.clock = T + 4200;
+  request('G1', T + 4100, 'https://blog.example.com/graphql', JSON.stringify({ operationName: 'AddTag', query: 'mutation AddTag($name: String!) { addTag(name: $name) { id } }', variables: { name: 'gardening' } }));
+  check("a prompt's answer links as a field's value does: here to a GraphQL mutation's variables", () =>
+    assert.ok(links().includes(`${prompt} G1 body:$.variables.name exact`), links().join('\n')));
+
+  const before = links().length;
+  recorder.untrack(7);
+  request('X1', T + 4300, 'https://blog.example.com/api/posts/42', '{"post":{"title":"Spring update"}}');
+  check('a tab no longer recorded has nothing kept for value links', () => assert.equal(links().length, before));
+  await recorder.drain();
+  check('and after Stop nothing is linked', () => assert.equal(linker.closed, true));
+}
+
+{
+  // Without the field's id, as from an agent that does not send it, a commit links by the value its event shows.
+  let recorder;
+  const linker = new ValueLinker({ emit: (fields) => recorder.emit(fields), now: () => made.env.clock });
+  const made = agentRecorder({ links: linker });
+  ({ recorder } = made);
+  recorder.agentAction(TOP, { kind: 'input', at: made.env.clock, state: 'commit', value: 'Spring update', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: made.env.clock, state: 'commit', value: { masked: 'password' }, target: TITLE });
+  made.env.clock += 100;
+  linker.entry({ startedDateTime: new Date(made.env.clock).toISOString(), request: { method: 'POST', url: 'https://blog.example.com/x', headers: [], postData: { mimeType: 'application/json', text: '{"t":"Spring update"}' } }, _requestId: 'N1', _tabId: 7 });
+  check('a commit without its live value links by the value its event shows, and a masked one, which shows none, not at all', () =>
+    assert.deepEqual(made.events.filter((e) => e.kind === 'link').map((l) => [l.req, l.at, l.match]), [['N1', 'body:$.t', 'exact']]));
 }
 
 // --- session, gap and mark --------------------------------------------------------------

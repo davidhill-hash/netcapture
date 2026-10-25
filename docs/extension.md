@@ -279,6 +279,10 @@ see. [docs/events.md](events.md) describes each kind.
   what they dragged where, each with a description of what it was on: its
   role and name, as a screen reader would give them, its form, the
   landmarks and the table row it is in, and where it is on the page.
+- **Value links**: which value a person entered then went out in which
+  request, and where in it: a JSON path, a form or multipart field, a
+  query field, a path segment, a WebSocket frame
+  ([Value links](#value-links)).
 - **Marks**: while recording, the popup shows **Mark** and a box for a note.
   A mark records that moment, so that it can be found in the capture, and
   the tab the popup was opened over when the capture records that tab.
@@ -420,23 +424,26 @@ change what it reads, and it cannot change the page.
   `autocomplete` says one-time code or card. The service worker keeps them
   in memory only, never in an event, never stored, and lost with the
   worker: it masks with them the requests that send them, whatever their
-  names (see [Credential masking](#credential-masking)). It keeps those of
-  every frame armed in a tab it records, also once the page has moved on
-  within its document to a view the exclude filter leaves out, as it may
-  the moment it sends a code: a value only adds masking. What the page
-  sends can reach the service worker first, since the debugger reports it
-  on a channel of its own: before it masks a request, a frame the page
-  sent, a WebSocket's URL, a navigation or a tab opened, it asks every
-  armed agent to sync, and each answers on its port after every value it
-  sent before, and a credential's still waiting, without reading any
-  other. It asks the agents of every tab, not only the one that sent it: a
-  value typed in one tab masks them all, and a page can hand a code typed
-  in a popup to its opener. It waits first for the agents on their way to
-  being armed, which hold what they record until they are: a frame's at
-  its first action, and after a worker restart those of the tabs the
-  resumed capture takes over. What it masks waits for that in memory, at
-  most a second for those on their way and a second for the answers, as
-  from an agent whose page keeps its thread busy.
+  names (see [Credential masking](#credential-masking)), and compares them
+  with what requests send ([Value links](#value-links)). Each input names
+  its field by the id these values carry, which names nothing in the
+  page. It keeps those of every frame armed in a tab it records, also
+  once the page has moved on within its document to a view the exclude
+  filter leaves out, as it may the moment it sends a code: a value only
+  adds masking. What the page sends can reach the service worker first,
+  since the debugger reports it on a channel of its own: before it masks
+  a request, a frame the page sent, a WebSocket's URL, a navigation or a
+  tab opened, it asks every armed agent to sync, and each answers on its
+  port after every value it sent before, and a credential's still
+  waiting, without reading any other. It asks the agents of every tab, not
+  only the one that sent it: a value typed in one tab masks them all, and
+  a page can hand a code typed in a popup to its opener. It waits first
+  for the agents on their way to being armed, which hold what they record
+  until they are: a frame's at its first action, and after a worker
+  restart those of the tabs the resumed capture takes over. What it masks
+  waits for that in memory, at most a second for those on their way and a
+  second for the answers, as from an agent whose page keeps its thread
+  busy.
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits, keys, commits, files and drags at once, scrolls and the start of
   an input within 250 milliseconds, and those first when both wait, so that
@@ -518,6 +525,39 @@ changed. Chrome gives a page that is not cross-origin isolated
 `performance.now()` in steps of 0.1 ms, so a single call under that reads as
 0, and the means are of such readings. The test fails if a listener's 95th
 percentile is over 8 ms or a call over 100 ms.
+
+### Value links
+
+With Actions on, the service worker compares what a person committed with
+what the requests and WebSocket frames of the same tab send, and records
+where each value went as a `link` event ([docs/events.md](events.md#value-links)):
+`form:post[title]`, `body:$.variables.name`, `query:q`,
+`part:post[cover]`, `ws:3:$.text`. `netcapture fields` prints them as a map
+from the fields on screen to the fields of the API
+([docs/cli.md](cli.md)).
+
+- **Compared as sent.** A request, and a frame a page sent, is compared
+  just before it is masked, once the page agents have synced, so a
+  credential's value is linked too: the link says why it was masked and,
+  as every link, holds no value. A value is taken whole from its live
+  value, a credential's in clear, and otherwise as its `input` event has
+  it.
+- **Plain text, in memory only.** Values are compared trimmed, case-folded,
+  by their digits, as a choice's option, as held while being typed, or as a
+  prefix of what was being typed. What is compared is kept in the service
+  worker's memory and nowhere else: the last 200 commits of each tab for 30
+  minutes, and what its requests sent for a minute, at most 2,000 values a
+  tab, so that a request sent while a field is typed into, as an autosave
+  or a typeahead is, links once the value is committed. Of a request, at
+  most 5,000 values are read, from at most 1 MB of its body (a multipart
+  body's parts whatever its length).
+- **Only requests that could carry it.** A request links only to a value
+  whose edit began before it started; a value shorter than 4 characters,
+  and a checkbox's state, only within 10 seconds of the commit; and of the
+  commits of one field, only to the latest it started after. A request in a
+  tab where nothing was typed or chosen is not read at all.
+- **Caps.** At most 20 links a request or frame, and 50,000 a capture; past
+  them, a `gap` with the reason `cap` says how many were dropped.
 
 ## Credential masking
 
@@ -845,6 +885,14 @@ masked.
   be found, by the shadow root's host.
 - A scroll a page makes itself, as `scrollTo()` does, is recorded as one a
   person made: Chrome reports both alike.
+- A value the page changes before it sends it, beyond its letter case, its
+  spaces at either end and the separators of a number (a value hashed,
+  encrypted, reformatted as a date, or put together with others in one
+  string), is not linked to the request. Nor is one sent in a request
+  header, or by a request of another tab. A request that sends a value
+  the page also had from elsewhere is linked all the same. Value links do
+  not cross a service worker restart: a value committed before it is not
+  linked to a request after it.
 - A field is masked as a credential only when something says it is one: its
   type, its `autocomplete`, the words of its name, id or label, split boxes,
   or a card number typed into it. A page that gives a PIN field the name
@@ -863,7 +911,8 @@ masked.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with |
+| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with and for value links |
+| `links.js` | Value links: reads what each request and frame sends, compares it with what was committed, and makes `link` events. Pure, in memory only |
 | `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
 | `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
 | `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |

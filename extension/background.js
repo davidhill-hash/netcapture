@@ -25,6 +25,7 @@ import { normalizePages, pageIgnoreList, resolvePolicy, siteOf } from './policy.
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
+import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, newBoot } from './page.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
@@ -1315,6 +1316,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     capture: null,
     /** Page activity, with Actions on (see page.js). */
     page: null,
+    /** Value links, with Actions on (see links.js): what was committed, compared with what requests send. */
+    links: null,
     /** Whether the page agent records, with Actions on, and the ports of the armed ones. See injectAgent(). */
     agents: actions,
     ports: new Set(),
@@ -1337,6 +1340,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
   });
   live = run;
 
+  // Its link events are the page recorder's, made below.
+  if (actions) run.links = new ValueLinker({ emit: (fields) => run.page?.emit(fields) ?? null });
+
   run.capture = new Capture({
     config,
     matches: urlFilter(config),
@@ -1353,6 +1359,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
     // Settled once the agents have handed over the values they sent before
     // it was asked for, which a request or a frame may carry.
     synced: () => syncAgents(run),
+    // Handed each request and each frame a page sends just before they are
+    // masked, which is once the agents have synced.
+    links: run.links,
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it
@@ -1404,6 +1413,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
       onEnter: (tabId) => {
         if (run.agents && live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'recheck' });
       },
+      links: run.links,
       tabInfo: (tabId) => chrome.tabs.get(tabId),
       // Every command the recorder sends while recording has a time limit.
       send: sendCommandWithin,

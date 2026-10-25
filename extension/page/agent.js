@@ -51,7 +51,10 @@
 // and the field and its form again once the page's own listeners have run,
 // which may have spread it over split boxes. The worker masks what a page
 // sent once the agent has answered a sync, after the values it sent before
-// and a credential's still waiting, as the port keeps its order.
+// and a credential's still waiting, as the port keeps its order. An input
+// names its field by the id its live values carry (`f`), so that the worker
+// can compare what was typed, a credential's too, with what requests send
+// (value links, links.js); the id names nothing in the page.
 
 (function (root) {
   'use strict';
@@ -879,7 +882,7 @@
       if (committed.get(el) === value) return;
       committed.set(el, value);
     }
-    const item = { kind: 'input', at, state: 'commit', target: describeEl(el) };
+    const item = { kind: 'input', at, state: 'commit', f: fieldId(el), target: describeEl(el) };
     // A field never described is not recorded; its value may still mask what sends it.
     if (item.target.ignored || field.ignored) {
       live(field, { commit: true });
@@ -940,7 +943,7 @@
       edit = { ...field, started: at, timer: null, ignored: inIgnored };
       committed.delete(field.el);
       const target = describeEl(field.el);
-      if (!target.ignored && !inIgnored) send({ kind: 'input', at, state: 'start', via: field.kind === 'editable' ? 'editable' : undefined, target }, [field.el], { batched: true });
+      if (!target.ignored && !inIgnored) send({ kind: 'input', at, state: 'start', f: fieldId(field.el), via: field.kind === 'editable' ? 'editable' : undefined, target }, [field.el], { batched: true });
     } else if (inIgnored) {
       edit.ignored = true;
     }
@@ -1130,10 +1133,12 @@
     // Neither the chooser nor the option may be one never described, as a listbox put inside one.
     if (choice.target.ignored || choice.described.ignored) return;
     const reason = describe.choiceReason(chooser);
-    const item = { kind: 'input', at, state: 'commit', via: 'option', target: choice.target, option: choice.described };
+    const item = { kind: 'input', at, state: 'commit', f: fieldId(chooser), via: 'option', target: choice.target, option: choice.described };
     shownValue(name, reason, item);
     if (!(reason && masks()) && value) item.optionValue = value.slice(0, VALUE_CHARS);
     if (reason) {
+      // The option's value goes live under an id of its own, which the commit names for value links.
+      if (value) item.fv = fieldId(option);
       const now = Date.now();
       queueLive(fieldId(chooser), { item: { f: fieldId(chooser), v: name, r: reason, c: true, at: now } }, true);
       if (value) queueLive(fieldId(option), { item: { f: fieldId(option), v: value, r: reason, c: true, at: now } }, true);

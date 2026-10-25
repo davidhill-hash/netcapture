@@ -3727,12 +3727,13 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const CODE = '834291';
   port.post({ t: 'live', items: [{ f: 'q1w2e3:4', v: CODE, r: 'one-time-code', c: true, at: Date.now() }] });
   refusedPort.post({ t: 'live', items: [{ f: 'q1w2e3:5', v: 'from-a-tab-not-recorded', r: 'password', at: Date.now() }] });
-  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', value: { masked: 'one-time-code' }, target: { role: 'textbox', name: 'Code', tag: 'input' } }] });
-  await eventSeen(captureId, (e) => e.kind === 'input', 'the commit');
+  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', f: 'q1w2e3:4', value: { masked: 'one-time-code' }, target: { role: 'textbox', name: 'Code', tag: 'input' } }] });
+  const codeCommit = await eventSeen(captureId, (e) => e.kind === 'input', 'the commit');
   bodies.verify1 = '{"ok":true}';
   listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
     requestId: 'verify1',
-    wallTime: 1_756_000_000,
+    // Sent after the code was committed, as a request that carries it is.
+    wallTime: Date.now() / 1000 + 0.05,
     timestamp: 1000,
     type: 'Fetch',
     request: { url: `https://example.com/api/verify?c=${CODE}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${CODE}","other":"from-a-tab-not-recorded"}`, hasPostData: true },
@@ -3749,10 +3750,18 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(verify.request.url, 'https://example.com/api/verify?c=%5Bmasked%3Aone-time-code%5D');
     assert.equal(verify.request.postData.text, '{"code":"[masked:one-time-code]","other":"from-a-tab-not-recorded"}');
   });
+  await eventSeen(captureId, (e) => e.kind === 'link' && e.at === 'body:$.code', 'the link of the code to the body that sent it');
   const allEvents = [...sentEvents(captureId), ...(await queuedEvents(captureId))];
   check('a live value is never an event, and is in none', () => {
-    assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
+    assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab', 'link'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
     assert.equal(JSON.stringify(allEvents).includes(CODE), false);
+  });
+  check('the commit is linked to where the request sent the code, in its query and its body, as masked, by its request id', () => {
+    const made = allEvents.filter((e) => e.kind === 'link').map((e) => [e.e, e.req, e.at, e.match, e.masked, e.tab]);
+    assert.deepEqual(made, [
+      [codeCommit.id, 'verify1', 'query:c', 'exact', 'one-time-code', 7],
+      [codeCommit.id, 'verify1', 'body:$.code', 'exact', 'one-time-code', 7],
+    ]);
   });
 
   // A page that sends a one-time code the moment its last digit is typed:

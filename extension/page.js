@@ -4,7 +4,9 @@
 // agent reports from the page (page/agent.js): clicks, submits, keys,
 // scrolls, what was typed or chosen, files and drags, and the live values of
 // the fields being edited, which are kept in memory only, for the capture to
-// mask the network with (see secrets()). Built like capture.js, and as pure:
+// mask the network with (see secrets()), and, with what was committed, for
+// value links (links.js) to find in what requests send. Built like
+// capture.js, and as pure:
 // every Chrome dependency is an argument, so the translation runs in Node
 // (tests/page.test.mjs).
 //
@@ -54,6 +56,12 @@ const SELECTED_CHARS = 80;
  * the longest value kept. A longer value cannot be matched whole anyway.
  */
 export const LIVE = Object.freeze({ latestMs: 60_000, committedMs: 30 * 60_000, fields: 500, valueChars: 8192, minChars: 4 });
+/**
+ * How long after a field's value was committed live its commit may come, in
+ * milliseconds: the agent sends the live value just before the commit, over
+ * the same port.
+ */
+const COMMIT_LIVE_MS = 5000;
 /** A field's id as the agent gives it: its instance, and a count. */
 const FIELD_ID = /^[a-z0-9]{1,12}:\d{1,9}$/;
 /** A reason a value is masked, as mask.js gives them. */
@@ -412,6 +420,7 @@ export class PageRecorder {
    * @param {(tabId: number) => void} [opts.onEnter]  a tab's top-level document moved within itself from a URL not recorded to one that is
    * @param {boolean} [opts.agents]  a page stream the agent records is on (see agentMayArm())
    * @param {{rate: number, burst: number, gapMs: number}} [opts.limits]  see AGENT_LIMITS
+   * @param {object|null} [opts.links]  value links (a ValueLinker of links.js), handed each value committed
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
@@ -437,6 +446,7 @@ export class PageRecorder {
     onEnter = () => {},
     agents = false,
     limits = AGENT_LIMITS,
+    links = null,
     tabInfo = async () => null,
     send = async () => null,
     onEvent,
@@ -445,7 +455,7 @@ export class PageRecorder {
     waits = TITLE_WAITS,
     tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, links, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
     this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
     this.agents = Boolean(agents);
     this.limits = limits;
@@ -488,7 +498,8 @@ export class PageRecorder {
     /**
      * The live values of the fields being edited, by `${tabId}:${field}`, in
      * memory only, the most recently changed last: { reason, latest,
-     * latestAt, recent, committed, committedAt }. See agentLive().
+     * latestAt, recent, committed, committedAt, edit }, `edit` being the
+     * edit under way, { at, done }, from its first input. See agentLive().
      */
     this.fields = new Map();
     /** Bumped whenever what secrets() gives may have changed, and what it gave. */
@@ -991,7 +1002,7 @@ export class PageRecorder {
     const message = clip(open.message, MESSAGE_MAX_CHARS);
     const answered = open.type === 'prompt' && closed?.result === true ? this.answer(message, closed.userInput) : {};
     const main = this.tabs.get(open.tabId)?.mainFrame;
-    this.emit({
+    const event = this.emit({
       kind: 'dialog',
       t: this.now(),
       tab: open.tabId,
@@ -1005,6 +1016,10 @@ export class PageRecorder {
       ...answered,
       open: !closed,
     });
+    // A prompt's answer is a value entered on the page, as a field's is.
+    if (event && 'value' in answered) {
+      this.linkCommit({ tab: open.tabId, e: event.id, t: event.t, values: [{ value: closed.userInput, match: 'exact' }], masked: answered.value?.masked });
+    }
   }
 
   /**
@@ -1107,6 +1122,7 @@ export class PageRecorder {
    */
   untrack(tabId) {
     if (this.tabs.has(tabId)) this.supersede(tabId);
+    this.links?.forget(tabId);
     this.recorded.delete(tabId);
     this.known.delete(tabId);
     this.tabs.delete(tabId);
@@ -1260,12 +1276,14 @@ export class PageRecorder {
     let fields = kind.read(item, maskUrl);
     if (!fields) return null;
     if (item.kind === 'input') fields = this.checkValue(fields, target);
+    // The first input of an edit, which a request must start after to carry what it typed.
+    if (item.kind === 'input' && fields.state === 'start') this.editBegan(source.tabId, item.f, this.agentTime(item.at));
     if (!this.take(source.tabId, item.kind)) return null;
     const detail = kind.detail ? kind.detail(target, item, fields) : { target };
     if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter, maskUrl);
     // What the row says of the target: nothing of one the page sites' ignore list keeps out.
     const shown = !target || target.ignored ? {} : Object.fromEntries(kind.target.map((key) => [key, target[key]]));
-    return this.emit({
+    const event = this.emit({
       kind: item.kind,
       t: this.agentTime(item.at),
       tab: source.tabId,
@@ -1277,6 +1295,8 @@ export class PageRecorder {
       ...shown,
       detail,
     });
+    if (event) this.linkAction(event, item);
+    return event;
   }
 
   /**
@@ -1325,7 +1345,7 @@ export class PageRecorder {
       if (!isObject(item) || typeof item.f !== 'string' || !FIELD_ID.test(item.f)) continue;
       if (typeof item.v !== 'string' || item.v.length > LIVE.valueChars) continue;
       const key = `${source.tabId}:${item.f}`;
-      const field = this.fields.get(key) ?? { reason: null, latest: null, latestAt: 0, recent: [], committed: null, committedAt: 0 };
+      const field = this.fields.get(key) ?? { reason: null, latest: null, latestAt: 0, recent: [], committed: null, committedAt: 0, edit: null };
       // A field that once held a credential stays one, as a card number typed in full and edited after.
       if (typeof item.r === 'string' && REASON.test(item.r)) field.reason = item.r;
       field.latest = item.v;
@@ -1336,11 +1356,102 @@ export class PageRecorder {
         field.committed = item.v;
         field.committedAt = now;
       }
+      // The edit under way: from its first input, until a commit ends it. A
+      // value committed by a choice is an edit of its own, begun then.
+      if (!field.edit || (field.edit.done && item.c !== true)) field.edit = { at: Math.min(this.agentTime(item.at), now), done: false };
+      if (item.c === true) field.edit.done = true;
       this.fields.delete(key);
       this.fields.set(key, field);
       if (field.reason) this.fieldsVersion += 1;
     }
     while (this.fields.size > LIVE.fields) this.fields.delete(this.fields.keys().next().value);
+    this.links?.edited(source.tabId, now);
+  }
+
+  /** A field's live-value record, made when there is none yet. */
+  liveField(key) {
+    let field = this.fields.get(key);
+    if (!field) {
+      field = { reason: null, latest: null, latestAt: 0, recent: [], committed: null, committedAt: 0, edit: null };
+      this.fields.set(key, field);
+      while (this.fields.size > LIVE.fields) this.fields.delete(this.fields.keys().next().value);
+    }
+    return field;
+  }
+
+  /**
+   * An edit's first input, as the agent reported it, field `f` at `at`: an
+   * edit begins then, unless its live values began it earlier. It reaches
+   * the worker after them, batched, and after the commit of a value typed
+   * at once, which may have ended the edit it began.
+   */
+  editBegan(tabId, f, at) {
+    if (typeof f !== 'string' || !FIELD_ID.test(f)) return;
+    const field = this.liveField(`${tabId}:${f}`);
+    if (!field.edit || field.edit.done) field.edit = { at, done: false };
+    else field.edit.at = Math.min(field.edit.at, at);
+    this.links?.edited(tabId, at);
+  }
+
+  // --- value links ----------------------------------------------------------------------------
+  //
+  // What a person committed, handed to value links (links.js), which compare
+  // it with what the tab's requests send: an input's value, whole, from its
+  // live value when it has one (a credential's included, which its event
+  // masks), a choice's options, a checkbox's state, the files picked or
+  // dropped, a prompt's answer. Nothing here is kept beyond what links.js
+  // keeps in memory.
+
+  /** Hand a commit to value links, when there are. */
+  linkCommit(commit) {
+    if (!this.links) return;
+    try {
+      this.links.commit(commit);
+    } catch (err) {
+      console.warn('[har] links', String(err));
+    }
+  }
+
+  /** What an input commit or a file event an agent reported gives value links to compare. */
+  linkAction(event, item) {
+    if (!this.links) return;
+    if (event.kind === 'file') {
+      const files = event.detail?.files ?? event.files ?? [];
+      this.linkCommit({ tab: event.tab, e: event.id, t: event.t, values: files.map((file) => ({ value: file.name, match: 'exact' })) });
+      return;
+    }
+    if (event.kind !== 'input' || event.state !== 'commit') return;
+    const now = this.now();
+    const key = typeof item.f === 'string' && FIELD_ID.test(item.f) ? `${event.tab}:${item.f}` : null;
+    const field = key ? this.fields.get(key) : null;
+    const masked = isObject(event.value) ? event.value.masked : undefined;
+    /** A live value committed with this commit: the agent sends it just before. */
+    const committedLive = (f) => (f && f.committed != null && now - f.committedAt <= COMMIT_LIVE_MS ? f.committed : null);
+    // The value whole, and a credential's in clear, from its live value; else as the event has it.
+    const value = committedLive(field) ?? (masked || event.truncated ? null : event.value);
+    const values = [];
+    const choice = event.via === 'option' || event.detail?.target?.tag === 'select';
+    if (typeof value === 'string') values.push({ value, match: choice ? 'option' : 'exact' });
+    if (event.via === 'option') {
+      const optionValue = masked ? committedLive(typeof item.fv === 'string' && FIELD_ID.test(item.fv) ? this.fields.get(`${event.tab}:${item.fv}`) : null) : event.optionValue;
+      if (typeof optionValue === 'string') values.push({ value: optionValue, match: 'option' });
+    }
+    for (const name of [...(event.detail?.selected ?? event.selected ?? [])]) values.push({ value: name, match: 'option' });
+    const edit = field?.edit;
+    if (field) field.edit = null;
+    const editAt = edit && edit.at <= event.t ? edit.at : event.t;
+    const typed = (field?.recent ?? []).filter((r) => r.at >= editAt - 20).map((r) => ({ value: r.value, at: r.at }));
+    this.linkCommit({
+      tab: event.tab,
+      e: event.id,
+      t: event.t,
+      editAt,
+      field: key,
+      values,
+      bool: typeof item.checked === 'boolean' ? item.checked : undefined,
+      typed,
+      masked,
+    });
   }
 
   /**
@@ -1454,6 +1565,8 @@ export class PageRecorder {
     for (const open of this.dialogs.values()) this.emitDialog(open, null);
     this.dialogs.clear();
     await this.settled();
+    // What value links dropped for a cap, and not yet said.
+    this.links?.drain();
     this.closed = true;
   }
 }

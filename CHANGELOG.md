@@ -244,6 +244,26 @@ project uses [Semantic Versioning](https://semver.org/).
   A frame inside one, of any origin, describes nothing. Each selector is
   tested on its own, at most 100 of them: Settings does not save more, and
   says so. The policy counts them as `pageIgnore`.
+- Value links, with Actions on: a `link` event says which value a person
+  entered on the page a request then sent, and where in it (`e`, the event
+  it was entered in; `req`, the request's `_requestId`; `at`, such as
+  `form:post[title]`, `body:$.variables.name`, `query:q`, `path:2`,
+  `part:post[cover]` for a text part or a file's name, or `ws:3:$.text` for
+  a WebSocket frame the page sent, and `<at>>$.path` for JSON one level
+  down a string), and how the two compare (`match`: `exact`, `option`,
+  `case`, `digits`, `typing` for a value held while being typed, as an
+  autosave sends, or `prefix` for the start of one, as a typeahead asks).
+  The service worker compares commits, files and prompt answers with what
+  the tab's requests and frames send, as plain text, in memory only, just
+  before it masks them: a credential's value is linked too, with
+  `masked: <reason>`, and no link holds a value. A request links only to a
+  value whose edit began before it started, a value shorter than 4
+  characters or a checkbox's state only within 10 seconds of its commit,
+  and of one field's commits only to the latest; one sent while the field
+  was being typed into links when the value is committed. At most 20 links
+  a request and 50,000 a capture, then a `gap` with the new reason `cap`.
+  docs/events.md describes the kind. The page agent names each input's
+  field by the id its live values carry, for this.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
