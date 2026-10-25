@@ -363,9 +363,11 @@
    * The live value an XML leaf could be whose references to names XML does
    * not define (leaf.wild, see xmlValue()) are each read as one character,
    * as nearly every name HTML defines stands for, and the rest of whose
-   * value is as it is; or null. Each value is walked once per part, from
-   * the positions the parts before could have reached, so that none takes
-   * more than linear time however many references there are.
+   * value is as it is; or null. The rest must say enough of it: at least
+   * LIVE_MIN characters, and at least half of the value's, so that a run
+   * of &nbsp; is no PIN. Each value is walked once per part, from the
+   * positions the parts before could have reached, so that none takes more
+   * than linear time however many references there are.
    */
   function wildHit(live, leaf) {
     const parts = [];
@@ -376,9 +378,10 @@
     }
     parts.push(leaf.value.slice(at));
     const literal = parts.reduce((n, part) => n + (part === null ? 0 : part.length), 0);
+    if (literal < LIVE_MIN) return null;
     const wilds = leaf.wild.length;
     for (const [form, hit] of live.exact) {
-      if (form.length < literal + wilds || form.length > literal + 2 * wilds) continue;
+      if (form.length < literal + wilds || form.length > literal + 2 * wilds || 2 * literal < form.length) continue;
       let positions = [0];
       for (const part of parts) {
         const next = new Set();

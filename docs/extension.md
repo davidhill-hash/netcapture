@@ -685,7 +685,8 @@ that the body still reads:
   tab or a line break as a space. A reference to a name XML does not define,
   as HTML has (`&eacute;`), is read as it is written, and stands for any one
   character when the value is compared with a typed one (see **Typed
-  values**).
+  values**), provided the rest of the value gives at least 4 of its
+  characters and at least half of them: a run of `&nbsp;` is no PIN.
 
 **Typed values.** With Actions on, the page agent classifies the fields a
 person types into, as [docs/events.md](events.md#what-is-masked) lists them,

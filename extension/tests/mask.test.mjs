@@ -879,6 +879,15 @@ check('XML: a reference to a name XML does not define, as HTML has, can stand fo
   for (const body of ['<k>p&auml;ssw&ouml;rds</k>', '<k>p&auml;&auml;ssw&ouml;rd</k>', '<k>p&auml;sswrd</k>', '<k>&auml;&auml;&auml;&auml;</k>']) {
     assert.equal(M.maskText(body, 'application/xml', html).text, body, body);
   }
+  // And only where the rest says enough of it: at least 4 characters, and at least half of the value's.
+  const short = M.liveValues([{ value: '1234', reason: 'pin' }, { value: '834291', reason: 'one-time-code' }, { value: 'p\u00e4\u00df-w\u00f6r', reason: 'password' }]);
+  for (const body of ['<p>&nbsp;&nbsp;&nbsp;&nbsp;</p>', '<p>1&nbsp;&nbsp;4</p>', '<p>83&x;&y;&z;1</p>', '<p>p&auml;&szlig;-w&ouml;&eacute;</p>']) {
+    const r = M.maskText(body, 'text/html', short);
+    same([r.text, r.masked], [body, []], body);
+  }
+  assert.equal(M.maskText('<p>83&x;&y;91</p>', 'text/html', short).text, '<p>[masked:one-time-code]</p>');
+  const page = { request: { url: 'https://blog.example.com/p', headers: [] }, response: { headers: [], content: { size: 32, mimeType: 'application/xhtml+xml', text: '<p>&nbsp;&nbsp;&nbsp;&nbsp;</p>' } } };
+  same([M.maskEntry(page, { live: short }).response.content, page._masked ?? null], [{ size: 32, mimeType: 'application/xhtml+xml', text: '<p>&nbsp;&nbsp;&nbsp;&nbsp;</p>' }, null]);
   // Read as written otherwise, and found in bounded time however many there are.
   same(xmlValues('<k>&eacute;t&eacute;</k>'), [['/k', '&eacute;t&eacute;']]);
   const many = `<k>${'&x;'.repeat(20_000)}</k>`;
