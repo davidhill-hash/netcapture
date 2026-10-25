@@ -28,7 +28,10 @@
 // nothing was typed), less LINKS.skewMs. A value shorter than
 // LINKS.shortChars, and a checkbox's checked state, links only to a request
 // that started within LINKS.nearMs of its commit. Of several commits of one
-// field, a request links to the latest it started after.
+// field, a request links to the latest it started after: one that started
+// while the field was being edited again waits for that edit's commit, and
+// a request already linked to one commit of a field is not linked to
+// another.
 
 // A classic script that defines globalThis.netcaptureMask (see its header).
 import './mask.js';
@@ -43,6 +46,12 @@ export const LINKS = Object.freeze({
   /** Leaves of requests and frames kept per tab, and for how long. */
   leaves: 2000,
   leafMs: 60_000,
+  /**
+   * How long an edit not yet committed holds back the requests of its tab
+   * from its field's earlier commits, once nothing more is heard of it: the
+   * agent commits an edit a second after its last input, at the latest.
+   */
+  editMs: 5000,
   /** The most leaves read from one request or frame, and the longest body text parsed. */
   entryLeaves: 5000,
   parseChars: MASK.PARSE_LIMIT,
@@ -317,10 +326,12 @@ export class ValueLinker {
   constructor({ emit, now = () => Date.now(), limits = LINKS }) {
     Object.assign(this, { emit, now, limits });
     /**
-     * Per tab: { commits, index, items, leafCount, editedAt }: the commit
-     * ring, oldest first, and its index (see indexOf()); the leaf ring, as
-     * the requests and frames that gave them, and how many leaves it holds;
-     * and when a field of the tab was last edited.
+     * Per tab: { commits, index, items, leafCount, editedAt, edits }: the
+     * commit ring, oldest first, and its index (see indexOf()); the leaf
+     * ring, as the requests and frames that gave them, and how many leaves
+     * it holds; when the worker last heard of an edit in the tab; and the
+     * edits not yet committed, by field, { at, seen }: when each began, and
+     * when it was last heard of (see editBegan()).
      */
     this.tabs = new Map();
     /** Links made, links dropped for a cap, and the comparisons of a leaf with a commit made to find them. */
@@ -333,17 +344,45 @@ export class ValueLinker {
   tab(tabId) {
     let tab = this.tabs.get(tabId);
     if (!tab) {
-      tab = { commits: [], index: null, items: [], leafCount: 0, editedAt: -Infinity };
+      tab = { commits: [], index: null, items: [], leafCount: 0, editedAt: -Infinity, edits: new Map() };
       this.tabs.set(tabId, tab);
     }
     return tab;
   }
 
-  /** A field of the tab is being edited: what its requests send is kept for its commit. */
-  edited(tabId, at = this.now()) {
+  /**
+   * An edit of a field of the tab (`field`, the id its commits give) began
+   * at `at`, as its first input says: until its commit, a request that
+   * started since links to that commit, not to an earlier one of the field.
+   * The agent commits every edit it reports begun, the same value too.
+   */
+  editBegan(tabId, field, at = this.now()) {
     if (this.closed || tabId == null) return;
+    const now = this.now();
     const tab = this.tab(tabId);
-    tab.editedAt = Math.max(tab.editedAt, at);
+    tab.editedAt = now;
+    if (field == null) return;
+    const open = tab.edits.get(field);
+    tab.edits.delete(field);
+    tab.edits.set(field, { at: open ? Math.min(open.at, at) : at, seen: now });
+  }
+
+  /**
+   * A field of the tab is being edited, as a live value of it says: what
+   * the tab's requests send is kept for its commit, and an edit of it
+   * begun is still under way. A live value begins no edit: the agent sends
+   * them at other times too, as when a click reads what a password manager
+   * filled in.
+   */
+  edited(tabId, field, at = this.now()) {
+    if (this.closed || tabId == null) return;
+    const now = this.now();
+    const tab = this.tab(tabId);
+    tab.editedAt = now;
+    const open = field == null ? null : tab.edits.get(field);
+    if (!open) return;
+    tab.edits.delete(field);
+    tab.edits.set(field, { at: Math.min(open.at, at), seen: now });
   }
 
   /** Whether a tab's requests can link: it has commits, or a field was edited within the last LINKS.leafMs. */
@@ -352,9 +391,13 @@ export class ValueLinker {
     return tab.commits.length > 0 || now - tab.editedAt <= this.limits.leafMs;
   }
 
-  /** Forget what is too old, or over the rings' sizes. */
+  /** Forget what is too old, or over the rings' sizes, and an edit not heard of for LINKS.editMs, whose commit is not coming. */
   prune(tab, now) {
-    const { commits, commitMs, leafMs } = this.limits;
+    const { commits, commitMs, leafMs, editMs } = this.limits;
+    for (const [field, edit] of tab.edits) {
+      if (now - edit.seen <= editMs) break;
+      tab.edits.delete(field);
+    }
     const before = tab.commits.length;
     while (tab.commits.length && (tab.commits.length > commits || now - tab.commits[0].t > commitMs)) tab.commits.shift();
     if (tab.commits.length !== before) tab.index = null;
@@ -408,17 +451,22 @@ export class ValueLinker {
 
   /**
    * Link the leaves of a request or frame (`item`) to the tab's commits: of
-   * each field, the latest commit a leaf matches. The commits being edited
-   * when it started are found once for all its leaves, so that a request
-   * of 5,000 leaves costs lookups, not a scan of the ring for each.
+   * each field, the latest commit a leaf matches, unless the field was being
+   * edited again when the request started, whose commit is to come. The
+   * commits being edited when it started are found once for all its leaves,
+   * so that a request of 5,000 leaves costs lookups, not a scan of the ring
+   * for each.
    */
   offer(tabId, tab, item) {
     const index = this.indexOf(tab);
     const { skewMs } = this.limits;
     const editing = index.typing.filter((c) => item.start >= c.editAt - skewMs && item.start <= c.t + skewMs);
+    const reedited = new Set();
+    for (const [field, edit] of tab.edits) if (edit.at <= item.start + skewMs) reedited.add(field);
     for (const leaf of item.leaves) {
       const best = new Map();
       for (const commit of this.candidates(index, leaf, editing)) {
+        if (reedited.has(commit.field)) continue;
         this.stats.compared += 1;
         const match = matchOf(commit, leaf, item.start, this.limits);
         if (!match) continue;
@@ -486,15 +534,22 @@ export class ValueLinker {
   commit(c) {
     if (this.closed || !isObject(c) || c.tab == null || typeof c.e !== 'string' || typeof c.t !== 'number') return;
     const commit = commitRecord(c);
+    // Its field's edit is over, whatever the commit holds.
+    this.tabs.get(c.tab)?.edits.delete(commit.field);
     if (!commit.values.length && commit.bool == null && !commit.typed.length) return;
     const tab = this.tab(c.tab);
+    const earlier = tab.commits.filter((other) => other.field === commit.field);
     tab.commits.push(commit);
     tab.index = null;
     this.prune(tab, this.now());
-    // The requests sent before it, as it was typed: those that started after its edit began.
+    // The requests sent before it, as it was typed: those that started after
+    // its edit began, and that no earlier commit of its field took already,
+    // when the request came before the worker heard of this edit.
     for (const item of tab.items) {
       if (item.start < commit.editAt - this.limits.skewMs) continue;
       for (const leaf of item.leaves) {
+        const key = `${item.req}\n${leaf.at}`;
+        if (earlier.some((other) => other.links.has(key))) continue;
         const match = matchOf(commit, leaf, item.start, this.limits);
         if (match) this.link(c.tab, commit, item, leaf, match);
       }

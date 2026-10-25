@@ -376,7 +376,11 @@ Which requests are compared:
 - A value shorter than 4 characters, and a checkbox's state, link only to a
   request that started within 10 seconds of the commit.
 - Of the commits of one field, a request links to the latest it started
-  after: a message typed and sent twice links each request to its own.
+  after: a message typed and sent twice links each request to its own. One
+  that started while the field was being edited again links to the commit
+  of that edit, when the service worker heard of the edit before the
+  request was filed, and otherwise stays linked to the commit before it: a
+  request links to one commit of a field at most.
 - Each commit links to a request's place once, whatever its redirects.
 - Commits are compared for 30 minutes, at most 200 a tab, and what
   requests sent for a minute, at most 2,000 values a tab. At most 20 links

@@ -1365,12 +1365,13 @@ export class PageRecorder {
       // value committed by a choice is an edit of its own, begun then.
       if (!field.edit || (field.edit.done && item.c !== true)) field.edit = { at: Math.min(this.agentTime(item.at), now), done: false };
       if (item.c === true) field.edit.done = true;
+      // What the tab's requests send is kept for this edit's commit.
+      else this.links?.edited(source.tabId, key, field.edit.at);
       this.fields.delete(key);
       this.fields.set(key, field);
       if (field.reason) this.fieldsVersion += 1;
     }
     while (this.fields.size > LIVE.fields) this.fields.delete(this.fields.keys().next().value);
-    this.links?.edited(source.tabId, now);
   }
 
   /** A field's live-value record, made when there is none yet. */
@@ -1392,10 +1393,11 @@ export class PageRecorder {
    */
   editBegan(tabId, f, at) {
     if (typeof f !== 'string' || !FIELD_ID.test(f)) return;
-    const field = this.liveField(`${tabId}:${f}`);
+    const key = `${tabId}:${f}`;
+    const field = this.liveField(key);
     if (!field.edit || field.edit.done) field.edit = { at, done: false };
     else field.edit.at = Math.min(field.edit.at, at);
-    this.links?.edited(tabId, at);
+    this.links?.editBegan(tabId, key, field.edit.at);
   }
 
   // --- value links ----------------------------------------------------------------------------

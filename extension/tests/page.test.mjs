@@ -1460,6 +1460,10 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'Tr0ub4dor&3', r: 'password', c: true, at: T + 2000 }]);
   recorder.agentAction(TOP, { kind: 'input', at: T + 2000, state: 'commit', f: 'k2m9ax:2', value: { masked: 'password' }, target: KEY });
   const key = idOf((e) => e.kind === 'input' && e.field === 'k2');
+  // The click on Sign in reads the form's credentials again, as a password
+  // manager may have filled them in: a live value, after the commit, of no edit.
+  env.clock = T + 2050;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'Tr0ub4dor&3', r: 'password', at: T + 2050 }]);
   env.clock = T + 2200;
   request('S1', T + 2100, 'https://blog.example.com/session', JSON.stringify({ user: 'ada', p: 'Tr0ub4dor&3' }));
   check('a masked value is linked from its live value, with masked: <reason>, and its value is in no event', () => {

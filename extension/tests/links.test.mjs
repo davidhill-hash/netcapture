@@ -241,16 +241,16 @@ check('a request after the commit links when it is emitted: e, req, at, match, t
 check('a request sent while the field was typed into links when the value is committed: autosave and typeahead before the commit', () => {
   const { linker, env, links } = makeLinker();
   // The title typed into from T0 + 100, saved as it changes, committed at T0 + 1000 when the search box takes the focus.
-  linker.edited(TAB, T0 + 100);
+  linker.edited(TAB, 'title', T0 + 100);
   env.clock = T0 + 350;
   linker.entry(entry({ t: T0 + 300, req: 'A1', body: JSON.stringify({ title: 'Spring upd' }) }));
   env.clock = T0 + 950;
   linker.entry(entry({ t: T0 + 900, req: 'A2', body: JSON.stringify({ title: 'Spring update' }) }));
   assert.deepEqual(links(), [], 'nothing before the commit');
   env.clock = T0 + 1000;
-  linker.commit(commit({ e: 'k3f9qa.2', t: T0 + 1000, editAt: T0 + 100, values: [{ value: 'Spring update', match: 'exact' }], typed: [{ value: 'Spring upd', at: T0 + 250 }] }));
+  linker.commit(commit({ e: 'k3f9qa.2', t: T0 + 1000, editAt: T0 + 100, field: 'title', values: [{ value: 'Spring update', match: 'exact' }], typed: [{ value: 'Spring upd', at: T0 + 250 }] }));
   // The search box typed into, which asks as it goes, committed at T0 + 1450.
-  linker.edited(TAB, T0 + 1050);
+  linker.edited(TAB, 'q', T0 + 1050);
   env.clock = T0 + 1150;
   linker.entry(entry({ method: 'GET', t: T0 + 1100, req: 'L1', url: 'https://blog.example.com/api/lookup?q=sp' }));
   env.clock = T0 + 1250;
@@ -264,10 +264,10 @@ check('requests of a tab where nothing was edited, and what was sent over a minu
   const { linker, env, links } = makeLinker();
   linker.entry(entry({ req: 'X1', body: JSON.stringify({ title: 'Spring update' }) }));
   assert.equal(linker.tabs.size, 0, 'no tab state for a tab nothing was typed in');
-  linker.edited(TAB, T0);
+  linker.edited(TAB, 'title', T0);
   linker.entry(entry({ t: T0 + 100, req: 'X2', body: JSON.stringify({ title: 'Spring update' }) }));
   env.clock = T0 + 61_000;
-  linker.commit(commit({ t: T0 + 61_000, editAt: T0, values: [{ value: 'Spring update', match: 'exact' }] }));
+  linker.commit(commit({ t: T0 + 61_000, editAt: T0, field: 'title', values: [{ value: 'Spring update', match: 'exact' }] }));
   assert.deepEqual(links(), []);
 });
 
@@ -281,6 +281,54 @@ check('of several commits of one field, a request links to the latest it started
   env.clock = T0 + 400;
   linker.entry(entry({ t: T0 + 300, req: 'S2', body: 'hello there', type: 'text/plain' }));
   assert.deepEqual(links().map(linkOf), ['k3f9qa.1 S1 body exact', 'k3f9qa.2 S2 body exact', 'k3f9qa.3 S2 body exact']);
+});
+
+check('a request sent while a field is edited again waits for that edit\'s commit, not the commit before', () => {
+  // The search box commits "acme" (C1); typed into again from T0 + 3000, it
+  // asks for what it holds, "acme ", before the worker hears of its next
+  // commit, "acme shop" (C2).
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'C1', t: T0, editAt: T0 - 800, field: 'q', values: [{ value: 'acme', match: 'exact' }] }));
+  env.clock = T0 + 100;
+  linker.entry(entry({ method: 'GET', t: T0 + 50, req: 'L1', url: 'https://shop.example.com/api/lookup?q=acme' }));
+  env.clock = T0 + 3250;
+  linker.editBegan(TAB, 'q', T0 + 3000);
+  linker.entry(entry({ method: 'GET', t: T0 + 3010, req: 'L2', url: 'https://shop.example.com/api/lookup?q=acme%20' }));
+  env.clock = T0 + 4000;
+  linker.commit(commit({ e: 'C2', t: T0 + 4000, editAt: T0 + 3000, field: 'q', values: [{ value: 'acme shop', match: 'exact' }], typed: [{ value: 'acme ', at: T0 + 3005 }] }));
+  assert.deepEqual(links().map(linkOf), ['C1 L1 query:q exact', 'C2 L2 query:q typing']);
+});
+
+check('one that came before the worker heard of the edit again stays linked to the commit it was, and to no later one of its field', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'C1', t: T0, editAt: T0 - 800, field: 'q', values: [{ value: 'acme', match: 'exact' }] }));
+  env.clock = T0 + 3020;
+  linker.entry(entry({ method: 'GET', t: T0 + 3010, req: 'L2', url: 'https://shop.example.com/api/lookup?q=acme%20' }));
+  env.clock = T0 + 3250;
+  linker.editBegan(TAB, 'q', T0 + 3000);
+  env.clock = T0 + 4000;
+  linker.commit(commit({ e: 'C2', t: T0 + 4000, editAt: T0 + 3000, field: 'q', values: [{ value: 'acme shop', match: 'exact' }], typed: [{ value: 'acme ', at: T0 + 3005 }] }));
+  linker.commit(commit({ e: 'O1', t: T0 + 4010, field: 'other', editAt: T0 + 2900, values: [{ value: 'acme', match: 'exact' }] }));
+  assert.deepEqual(links().map(linkOf), ['C1 L2 query:q exact', 'O1 L2 query:q exact']);
+});
+
+check('an edit whose commit does not come within 5 s of it last being heard of holds no request back, and a live value begins none', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'C1', t: T0, field: 'q', values: [{ value: 'acme', match: 'exact' }] }));
+  env.clock = T0 + 1000;
+  linker.editBegan(TAB, 'q', T0 + 1000);
+  env.clock = T0 + 4000;
+  linker.edited(TAB, 'q', T0 + 1000);
+  env.clock = T0 + 8500;
+  linker.entry(entry({ method: 'GET', t: T0 + 8400, req: 'L3', url: 'https://shop.example.com/api/lookup?q=acme' }));
+  env.clock = T0 + 9100;
+  linker.entry(entry({ method: 'GET', t: T0 + 9000, req: 'L4', url: 'https://shop.example.com/api/lookup?q=acme' }));
+  // A live value of the field after its commit, as when a click reads it again, is no edit.
+  linker.commit(commit({ e: 'C2', t: T0 + 9200, field: 'q', values: [{ value: 'acme', match: 'exact' }] }));
+  linker.edited(TAB, 'q', T0 + 9300);
+  env.clock = T0 + 9500;
+  linker.entry(entry({ method: 'GET', t: T0 + 9400, req: 'L5', url: 'https://shop.example.com/api/lookup?q=acme' }));
+  assert.deepEqual(links().map(linkOf), ['C1 L4 query:q exact', 'C2 L5 query:q exact']);
 });
 
 check('each (e, req, at) is linked once: a redirect\'s hops and a second look at the same request add nothing', () => {
@@ -302,10 +350,10 @@ check('WebSocket frames link as each arrives, at ws:<i>:<path>, by the socket\'s
   assert.deepEqual(links().map(linkOf), ['k3f9qa.5 WS1 ws:2:$.text exact']);
   assert.equal(links()[0].t, T0 + 250);
   // A frame sent while typing links at the commit, as a request does.
-  linker.edited(TAB, T0 + 400);
+  linker.edited(TAB, 'say', T0 + 400);
   linker.frame({ tabId: TAB, req: 'WS1', index: 4, text: 'draft message', t: T0 + 500 });
   env.clock = T0 + 900;
-  linker.commit(commit({ e: 'k3f9qa.6', t: T0 + 800, editAt: T0 + 400, values: [{ value: 'draft message', match: 'exact' }] }));
+  linker.commit(commit({ e: 'k3f9qa.6', t: T0 + 800, editAt: T0 + 400, field: 'say', values: [{ value: 'draft message', match: 'exact' }] }));
   assert.deepEqual(links().map(linkOf).slice(1), ['k3f9qa.6 WS1 ws:4 exact']);
 });
 
@@ -348,7 +396,7 @@ check('commits are kept 30 minutes, at most 200 a tab; a tab forgotten keeps non
 
 check('the leaf ring holds at most 2,000 leaves a tab, the latest', () => {
   const { linker } = makeLinker();
-  linker.edited(TAB, T0);
+  linker.edited(TAB, 'title', T0);
   for (let i = 0; i < 30; i++) linker.entry(entry({ t: T0 + i, req: `F${i}`, body: JSON.stringify(Array.from({ length: 100 }, (_, k) => `v${i}-${k}`)) }));
   const tab = linker.tabs.get(TAB);
   assert.ok(tab.leafCount <= LINKS.leaves, String(tab.leafCount));
