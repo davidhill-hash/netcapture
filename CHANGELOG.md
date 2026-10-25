@@ -463,6 +463,13 @@ project uses [Semantic Versioning](https://semver.org/).
   in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
   clone or through `npm link`, as before, and every command takes the same
   arguments and prints what it printed.
+- `cli/lib/normalise.mjs` is how every reader reads a capture's entries: a
+  live channel's handshake entry and segments joined by `_requestId` into
+  one, as release 1.0 recorded a socket, and a `304` with the body Chrome
+  kept read as the `200` it stands for, with a `Content-Type` from Chrome's
+  `mimeType` where the response has none. docs/cli.md, under Reading
+  entries, says how a script can read a downloaded HAR with it. Each module
+  of `cli/lib` comes with a hand-written `.d.mts`, for the web UI.
 
 ### Fixed
 

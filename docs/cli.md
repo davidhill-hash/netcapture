@@ -12,6 +12,7 @@ which defines the recording policy it prints.
 - [Configure](#configure)
 - [Commands](#commands)
 - [Working with large captures](#working-with-large-captures)
+- [Reading entries](#reading-entries)
 - [Text a page wrote](#text-a-page-wrote)
 - [Exit status](#exit-status)
 
@@ -324,6 +325,40 @@ A capture of a few minutes of browsing is often tens or hundreds of megabytes.
 To find a specific request, use `index` or `search` to locate it and `entry` to
 read it, rather than downloading the whole file with `get`. The index of a
 capture is typically a few hundred kilobytes and contains no bodies.
+
+## Reading entries
+
+The commands print entries as the server stores them, as the extension
+recorded them. Two kinds of entry are recorded as facts that a reader means
+otherwise, and `cli/lib/normalise.mjs`, the module every reader of the CLI
+and of the web UI goes through, reads them as such:
+
+- **Live channels.** A WebSocket, or the stream of an `EventSource`, is
+  recorded as it happens: a handshake entry (`_segment: 0`), then segments
+  of its frames or messages (`_segment: 1, 2, ...`), all with the channel's
+  `_requestId`. `index` lists each of them, a row per entry. Read whole, they are one entry: the
+  handshake's request and response, every frame or message in order, in
+  `_webSocketMessages` or `_eventSourceMessages`, and a `time` to the end of
+  the last segment, with `_segments` the number of entries joined and
+  `_segmentsMissing` how many were not there. A segment's `_masked` places
+  name its own frames; joined, they count from the channel's first frame.
+- **Revalidated responses.** A `304` that revalidated a cached response
+  carries the body Chrome kept, and Chrome reports no `Content-Type` for it.
+  With a body, it reads as the `200` it stands for, marked `_revalidated:
+  true`. A response with a body and no `Content-Type` reads as having the
+  type Chrome gave it (`content.mimeType`), with `charset=utf-8` for a text
+  body, which Chrome has already decoded.
+
+`normaliseHar(har)`, `normaliseEntries(entries)` and `normaliseEntry(entry)`
+give a reader's view and leave what they are given as it was, so a script
+can read a HAR from `get` with them:
+
+```js
+import { readFileSync } from 'node:fs';
+import { normaliseHar } from './cli/lib/normalise.mjs';
+
+const har = normaliseHar(JSON.parse(readFileSync('capture.har', 'utf8')));
+```
 
 ## Text a page wrote
 
