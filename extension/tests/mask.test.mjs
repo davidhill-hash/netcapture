@@ -800,6 +800,47 @@ check('a redirect that keeps the query keeps a live value masked: Location, Cont
   same([without.response.headers[0].value, without.response.redirectURL], [`/verify/?c=${OTP}`, `/verify/?c=${OTP}`]);
 });
 
+check('a response body that gives a live value back whole has that value masked: JSON, urlencoded, XML; nothing else of it', () => {
+  const respond = (text, mimeType, more = {}) =>
+    M.maskEntry(
+      { request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [{ name: 'Content-Length', value: String(text.length) }], bodySize: text.length, content: { size: text.length, mimeType, text, ...more } } },
+      { live: LIVE },
+    );
+  const echo = `{"method":"POST","received":{"p":"Tr0ub4dor&3","n":${OTP},"note":"the code ${OTP} was sent","short":"abc"}}`;
+  const json = respond(echo, 'application/json');
+  const out = `{"method":"POST","received":{"p":"${PW}","n":"${OTP_MARK}","note":"the code ${OTP} was sent","short":"abc"}}`;
+  assert.equal(json.response.content.text, out);
+  same(json._masked, [
+    { at: 'response.body:$.received.p', reason: 'password' },
+    { at: 'response.body:$.received.n', reason: 'one-time-code' },
+    { at: 'response.header:content-length', reason: 'length' },
+  ]);
+  same([json.response.content.size, json.response.bodySize, json.response.headers[0].value], [out.length, out.length, String(out.length)]);
+  assert.equal(respond(`c=${OTP}&d=1`, 'application/x-www-form-urlencoded').response.content.text, `c=${encodeURIComponent(OTP_MARK)}&d=1`);
+  assert.equal(respond(`<r><c>${OTP}</c></r>`, 'application/xml').response.content.text, `<r><c>${OTP_MARK}</c></r>`);
+  assert.equal(respond(`{"c":"${OTP}"}`, 'text/plain').response.content.text, `{"c":"${OTP_MARK}"}`);
+  // A page that shows it back, text that reads as no format, and a binary body keep it.
+  for (const [text, type, more] of [
+    [`<p>Your code: <b>${OTP}</b></p>`, 'text/html'],
+    [`{"c":"${OTP}"}`, 'text/html'],
+    [`code ${OTP}`, 'text/plain'],
+    [btoa(`{"c":"${OTP}"}`), 'application/json', { encoding: 'base64' }],
+  ]) {
+    const entry = respond(text, type, more);
+    assert.equal(entry.response.content.text, text, type);
+    assert.equal(entry._masked, undefined, type);
+  }
+  // A compressed body keeps the sizes that were not its length.
+  const gzipped = M.maskEntry(
+    { request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [{ name: 'content-length', value: '20' }], bodySize: 20, content: { size: 13, mimeType: 'application/json', text: `{"c":"${OTP}"}` } } },
+    { live: LIVE },
+  );
+  same([gzipped.response.content.size, gzipped.response.bodySize, gzipped.response.headers[0].value], [13 - OTP.length - 2 + OTP_MARK.length + 2, 20, '20']);
+  const without = M.maskEntry({ request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [], content: { size: 13, mimeType: 'application/json', text: `{"c":"${OTP}"}` } } });
+  assert.equal(without.response.content.text, `{"c":"${OTP}"}`);
+  assert.equal(M.maskEntry(structuredClone(plain(json)), { live: LIVE }).response.content.text, out, 'masking twice changes nothing');
+});
+
 check('maskEntry says which live value masked what, and where', () => {
   const hits = [];
   M.maskEntry(

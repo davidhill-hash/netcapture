@@ -593,6 +593,12 @@ every request with them, as their field's reason, whatever their name:
   URL, and of `response.redirectURL`, equal to one: a redirect that keeps
   the query, as one that adds a trailing slash or `https` does, repeats what
   the request sent;
+- a value of a JSON, urlencoded or XML response body (JSON by its type, or
+  by how it reads unless it is HTML; at most 1,000,000 characters) that is
+  one, whole, as an API that echoes what it was sent gives a password or a
+  code back. `content.size`, and the response's `bodySize` and
+  `Content-Length` where they gave the body's length as it was, are reduced
+  to match. Nothing else of a response body is masked;
 - in text that reads as no format, and in a body over 1,000,000 characters,
   a value of at least 6 characters wherever it stands between characters
   that are neither letters nor digits;
@@ -625,11 +631,13 @@ cannot be read from them.
 | `header:<name>` | A request header, such as `header:authorization`, `header:referer` or `header::path`. `{"at": "header:content-length", "reason": "length"}` says the `Content-Length` header was rewritten to the masked length |
 | `response.header:<name>`, `response.redirectURL` | A URL in a response header, and the redirect URL |
 | `body:<path>` | The request body: `body:$.user.password` in JSON, `body:password` for a form field, `body:/Login/@password` in XML, `body:$.query>password` for a GraphQL argument, `body:$.payload>$.pin` for JSON inside a string, `body` for a card number or a typed value found in unstructured text, or a binary body left out whole |
+| `response.body:<path>` | A typed value given back whole in a response body, such as `response.body:$.received.code`. `{"at": "response.header:content-length", "reason": "length"}` says the response's `Content-Length` was reduced to match |
 | `initiator`, `target` | A URL of `_initiator` or `_target` |
 | `frame:<n>:<path>` | The frame at index `n` of `_webSocketMessages` |
 
-**What is not masked.** Response bodies, so a page that shows a secret back,
-or an API key, keeps it; the frames a WebSocket receives; cookies and the
+**What is not masked.** Response bodies, but for a typed value given back
+whole (see **Typed values**), so a page that shows a secret back in its
+text, or an API key, keeps it; the frames a WebSocket receives; cookies and the
 tokens above; URL paths and fragments; a secret sent under a name that says
 nothing of it, unless it was typed into a credential field with Actions on;
 a typed value shorter than 4 characters sent under such a name; part of a

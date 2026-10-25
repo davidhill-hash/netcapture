@@ -1273,6 +1273,58 @@
     return utf8Length(r.text);
   }
 
+  /**
+   * A response body's values that are, whole, a live value (`live`, from
+   * liveValues()), masked: the leaves of JSON (by its type, or by how it
+   * reads unless it is HTML), urlencoded or XML text of at most PARSE_LIMIT
+   * characters, as an API that echoes what it was sent gives a password or
+   * a code back. Nothing else of a response is masked by its body: a page
+   * that shows a secret back in its text keeps it. splice()'s result, or
+   * null when the text is none of these.
+   */
+  function echoEdits(text, mimeType, live) {
+    if (text.length > PARSE_LIMIT) return null;
+    const type = String(mimeType || '').toLowerCase();
+    let leaves = null;
+    if (/json/.test(type) || (!/html/.test(type) && /^\s*[{[]/.test(text))) leaves = jsonLeaves(text);
+    else if (/xml/.test(type)) leaves = xmlLeaves(text);
+    else if (/x-www-form-urlencoded/.test(type)) leaves = formLeaves(text);
+    if (!leaves) return null;
+    const edits = [];
+    for (const leaf of leaves) {
+      if (leaf.value === '' || MARKER.test(leaf.value)) continue;
+      const hit = liveHit(live, leaf.value);
+      if (hit) edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](hit.reason), path: leaf.path, reason: hit.reason, live: hit.value });
+    }
+    return splice(text, edits);
+  }
+
+  /**
+   * Mask a response body (HAR content) in place by echoEdits(), its sizes
+   * with it: content.size, and bodySize and the Content-Length header where
+   * they gave the body's length as it was, go down by what the masking took
+   * out, so that the length of what was masked cannot be read from them.
+   */
+  function maskResponseBody(response, masked, live) {
+    const content = response.content;
+    if (!content || typeof content.text !== 'string' || !content.text || content.encoding === 'base64') return;
+    const r = echoEdits(content.text, content.mimeType, live);
+    if (!r?.changed) return;
+    const less = utf8Length(content.text) - utf8Length(r.text);
+    for (const hit of r.hits) masked.add(joinAt('response.body', hit.path), hit.reason, hit.live);
+    const was = content.size;
+    content.text = r.text;
+    if (typeof was === 'number' && was > 0) content.size = Math.max(0, was - less);
+    if (typeof was !== 'number' || was <= 0) return;
+    if (response.bodySize === was) response.bodySize = content.size;
+    for (const header of Array.isArray(response.headers) ? response.headers : []) {
+      if (String(header?.name).toLowerCase() !== 'content-length' || header.value !== String(was)) continue;
+      header.value = String(content.size);
+      masked.add('response.header:content-length', 'length');
+      if (response.headersSize > 0) response.headersSize = headersSize(response.headers);
+    }
+  }
+
   /** The HAR header block size capture.js approximates, from the masked headers. */
   const headersSize = (headers) => headers.reduce((sum, h) => sum + String(h.name).length + String(h.value).length + 4, 0) + 2;
 
@@ -1298,8 +1350,9 @@
    *   (capture.js masks each as it arrives).
    *
    * With `live`, from liveValues(), the live-value rule applies to all of
-   * these too, and onLive(value, at) is told each live value that masked
-   * something, and where.
+   * these too, and to the values of a response body that are one whole
+   * (see maskResponseBody()), and onLive(value, at) is told each live value
+   * that masked something, and where.
    */
   function maskEntry(entry, { frames = true, live = null, onLive = null } = {}) {
     if (!entry || typeof entry !== 'object') return entry;
@@ -1336,6 +1389,7 @@
     if (response && typeof response === 'object') {
       if (maskHeaders(response.headers, 'response.header', masked, false, live) && response.headersSize > 0) response.headersSize = headersSize(response.headers);
       maskUrlField(response, 'redirectURL', 'response.redirectURL', masked, live);
+      if (live) maskResponseBody(response, masked, live);
     }
     const initiator = entry._initiator;
     if (initiator && typeof initiator === 'object') {

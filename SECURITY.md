@@ -76,7 +76,10 @@ credential, and is to be handled as one. These are recorded whatever the
 setting says:
 
 - **Response bodies.** A page that shows a password or a one-time code back,
-  a confirmation page, or a page that reveals an API key keeps it.
+  a confirmation page, or a page that reveals an API key keeps it. With
+  **Actions** on, the one exception is a value typed into a credential
+  field that a JSON, urlencoded or XML response gives back whole as one of
+  its values, as an API that echoes what it was sent does.
 - **Machine-issued credentials**: cookies, bearer, access, refresh and id
   tokens, client secrets, API keys, CSRF tokens, and OAuth `code` and `state`,
   in headers, URLs and bodies alike. **Redact cookies and auth headers**

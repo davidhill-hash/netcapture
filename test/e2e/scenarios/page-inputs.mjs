@@ -12,9 +12,10 @@
 // saves while it changes (autosave), a custom combobox's option, an HTML5
 // drag between lists and a pointer drag between two elements. Then the
 // credentials: a password typed on both sides of a Show button that makes
-// it text, a PIN by its field's name, a security answer by its label, a
-// card number typed into a note, one split over four boxes with its
-// security code, a password a script filled in with events it made itself
+// it text, which an API that echoes what it is sent gives back, a PIN by
+// its field's name, a security answer by its label, a card number typed
+// into a note, one split over four boxes with its security code, a
+// password a script filled in with events it made itself
 // (as a password manager does), a card frame of pay.example.test, and a
 // one-time code in six boxes, sent as JSON, in an X-Verify header and in a
 // GET form's URL, which redirects to the next page keeping its query, whose
@@ -294,7 +295,7 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#again-button');
   const again = await wait((e) => e.kind === 'submit' && e.name === 'Resend', 'the submit of the form on /welcome');
 
-  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome'], {
+  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome'], {
     server: ref,
     project: PROJECT,
   });
@@ -503,7 +504,7 @@ await h.scenario('page-inputs', async (t) => {
     frameEntry?.request.postData?.text === JSON.stringify({ number: '[masked:card]', exp: '[masked:card]', cvc: '[masked:card-security-code]' }),
     frameEntry?.request.postData?.text,
   );
-  const otpEntry = entry((u) => u.includes('kind=otp'));
+  const otpEntry = entry((u) => u.endsWith('kind=otp'));
   const welcome = entry((u) => u.includes('/welcome?c='));
   const images = har.log.entries.filter((e) => e.request.url.endsWith('/image.png'));
   const OTP_URL = '%5Bmasked%3Aone-time-code%5D';
@@ -519,6 +520,14 @@ await h.scenario('page-inputs', async (t) => {
     JSON.stringify({ otp: otpEntry?.request.postData?.text, verify: header(otpEntry, 'x-verify'), welcome: welcome?.request.url, referers: images.map((e) => header(e, 'referer')) }),
   );
 
+  const echoEntry = entry((u) => u.includes('kind=login-echo'));
+  t.check(
+    'an API that gives the password back has it masked in its response body, and nothing else of the body changed',
+    echoEntry?.request.postData?.text === '{"p":"[masked:password]"}' &&
+      echoEntry.response.content?.text === JSON.stringify({ method: 'POST', received: { p: '[masked:password]' } }) &&
+      echoEntry._masked?.some((m) => m.at === 'response.body:$.received.p'),
+    JSON.stringify({ body: echoEntry?.response.content?.text, masked: echoEntry?._masked }),
+  );
   const verified = entry((u) => u.includes('/verified?c='));
   t.check(
     'a redirect that keeps the query has the code masked in its URL, its Location and its redirectURL',
@@ -588,7 +597,7 @@ await h.scenario('page-inputs', async (t) => {
   await page.keyboard.type(S2.otp);
   await Promise.all([page.waitForNavigation(), page.click('#verify')]);
   await h.pageDone(page);
-  await ext.waitForAllRecorded(['kind=login', 'kind=card', 'kind=otp', '/verified?c=', '/welcome?c='], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded(['kind=login', 'kind=login-echo', 'kind=card', 'kind=otp', '/verified?c=', '/welcome?c='], { server: ref, project: PROJECT });
   await ext.stopCapture();
   const harOff = await h.cliGetHar(off.state.captureId, { url: ref.url, project: PROJECT });
   const offCommits = (harOff.log._events ?? []).filter((e) => e.kind === 'input' && e.state === 'commit');
@@ -599,11 +608,12 @@ await h.scenario('page-inputs', async (t) => {
     JSON.stringify(offCommits.map((e) => [e.field, e.value])),
   );
   const offLogin = harOff.log.entries.find((e) => e.request.url.includes('kind=login'));
-  const offOtp = harOff.log.entries.find((e) => e.request.url.includes('kind=otp'));
+  const offOtp = harOff.log.entries.find((e) => e.request.url.endsWith('kind=otp'));
   t.check(
     'and the network as it was sent',
     offLogin?.request.postData?.text === JSON.stringify({ user: '', p: S2.password, userPin: S2.pin, sa: '' }) &&
       offOtp?.request.postData?.text === JSON.stringify({ code: S2.otp }) &&
+      harOff.log.entries.find((e) => e.request.url.includes('kind=login-echo'))?.response.content?.text === JSON.stringify({ method: 'POST', received: { p: S2.password } }) &&
       harOff.log.entries.some((e) => e.request.url.endsWith(`/welcome?c=${S2.otp}`)) &&
       harOff.log.entries.some((e) => e.request.url.endsWith(`/verified?c=${S2.otp}`) && e.response.redirectURL === `/welcome?c=${S2.otp}`) &&
       !('maskCredentials' in (harOff.log._capture?.policy ?? {}) && harOff.log._capture.policy.maskCredentials !== false),

@@ -198,9 +198,11 @@ project uses [Semantic Versioning](https://semver.org/).
   parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
   or a whole request header value, equal to one in any of its encodings, a
   query field of a response's Location, Content-Location or Link and of its
-  redirectURL, as a redirect that keeps the query repeats one, and in text
-  of no format one of at least 6 characters between non-alphanumeric
-  characters. A binary body holding one keeps no text, and says
+  redirectURL, as a redirect that keeps the query repeats one, a value of a
+  JSON, urlencoded or XML response body that is one whole, as an API that
+  echoes what it was sent gives it back (`response.body:<path>` in
+  `_masked`, with the body's sizes reduced to match), and in text of no
+  format one of at least 6 characters between non-alphanumeric characters. A binary body holding one keeps no text, and says
   `postData._masked: "whole"`. Each field's latest value is used for 60
   seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that
@@ -272,7 +274,7 @@ project uses [Semantic Versioning](https://semver.org/).
   Only the masked values are replaced: every other byte stays as sent, and
   `bodySize` and `Content-Length` give the masked length. Each entry lists
   what was masked in `_masked`. Cookies and machine-issued tokens are not
-  masked, nor are response bodies. The extension source has a new file,
+  masked, nor are response bodies by these rules. The extension source has a new file,
   `mask.js`. A capture's policy says whether credentials were masked
   (`maskCredentials`) and, when they were, by which version of the rules
   (`maskRules`), so that an entry without `_masked` reads as one in which

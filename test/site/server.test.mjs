@@ -365,6 +365,7 @@ try {
       'autocomplete="cc-csc"',
       'type="password" id="af-pw" name="k"',
       "'af-pw', 'filled-in'",
+      "postJson('/api/echo?kind=login-echo', { p: $('pw').value })",
       'id="card-a" draggable="true"',
       'id="sorter"',
       'id="dropzone"',

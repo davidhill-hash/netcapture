@@ -708,7 +708,8 @@ const pages = {
    * and orderId, an identifier the card rule leaves); a sign-in form whose
    * password (with a Show button that makes it text), PIN and security
    * answer the page sends as JSON under names that say nothing (p, sa) or
-   * something (userPin); a card number in four boxes, which move the focus
+   * something (userPin), and the password to /api/echo, which gives it
+   * back in its response body; a card number in four boxes, which move the focus
    * on when full, and its security code, sent urlencoded (g1..g4, cvc); a
    * form whose user and password the page fills by script, with events it
    * makes itself, as a password manager does, sent as JSON (u, k); an HTML5
@@ -817,9 +818,12 @@ const pages = {
          });
        }
        $('show-pw').addEventListener('click', () => ($('pw').type = $('pw').type === 'password' ? 'text' : 'password'));
-       $('login').addEventListener('submit', () =>
-         sink('login', JSON.stringify({ user: $('user').value, p: $('pw').value, userPin: $('pin').value, sa: $('answer').value }), { 'content-type': 'application/json' }).then(() => count('signedIn')),
-       );
+       $('login').addEventListener('submit', async () => {
+         await sink('login', JSON.stringify({ user: $('user').value, p: $('pw').value, userPin: $('pin').value, sa: $('answer').value }), { 'content-type': 'application/json' });
+         // An API that gives back what it was sent.
+         await postJson('/api/echo?kind=login-echo', { p: $('pw').value });
+         count('signedIn');
+       });
        // The card's boxes move the focus on when full.
        for (const [i, id] of ['g1', 'g2', 'g3'].entries()) $(id).addEventListener('input', () => $(id).value.length === 4 && $(['g2', 'g3', 'g4'][i]).focus());
        $('card').addEventListener('submit', () => sink('card', new URLSearchParams(new FormData($('card'))), { 'content-type': 'application/x-www-form-urlencoded' }).then(() => count('paid')));
