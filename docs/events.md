@@ -362,8 +362,8 @@ before [masking](#what-is-masked). `netcapture fields` prints them
 | `option` | A choice's: a select's value or the name of an option chosen, a custom listbox option's name or value |
 | `case` | The value, in other letter case |
 | `digits` | The value's digits, when it is made of digits and separators (spaces, `-`, `.`, `/`, `+`, parentheses) and has at least 6, as a phone or card number is sent without them |
-| `typing` | A value the field held while it was being typed into, as an autosave sends one |
-| `prefix` | At least the first 3 characters of what was being typed, sent while it was, within 10 seconds of it, as a typeahead asks |
+| `typing` | A value of at least 3 characters the field held while it was being typed into, sent before the commit, as an autosave sends one |
+| `prefix` | At least the first 3 characters of what was being typed, sent while it was, before the commit and within 10 seconds of it, as a typeahead asks; letter case aside |
 
 Which requests are compared:
 

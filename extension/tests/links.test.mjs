@@ -176,6 +176,7 @@ check('each match kind: exact (trimmed), case, digits, option, typing, prefix', 
   assert.equal(matchOf(typed, leafOf('Spring Update'), T0 + 10), 'exact');
   assert.equal(matchOf(typed, leafOf('spring update'), T0 + 10), 'case');
   assert.equal(matchOf(typed, leafOf('Spring Up'), T0 - 1000), 'typing');
+  assert.equal(matchOf(typed, leafOf('Spring Up'), T0 + 1000), null, 'what was typed, only in a request sent before the commit');
   assert.equal(matchOf(typed, leafOf('spr'), T0 - 2000), 'prefix');
   assert.equal(matchOf(typed, leafOf('Spring Updates'), T0 + 10), null);
   const phone = recordOf({ t: T0, values: [{ value: '(555) 010-9999', match: 'exact' }] });
@@ -187,6 +188,15 @@ check('each match kind: exact (trimmed), case, digits, option, typing, prefix', 
   assert.equal(matchOf(select, leafOf('published'), T0 + 10), 'option');
   assert.equal(matchOf(select, leafOf('PUBLISHED'), T0 + 10), 'option');
   assert.deepEqual(MATCHES, ['exact', 'option', 'case', 'digits', 'typing', 'prefix']);
+});
+
+check('what was typed links only when it is at least 3 characters: the first of every edit are in too many requests', () => {
+  const c = recordOf({ t: T0, editAt: T0 - 3000, values: [{ value: 'spring', match: 'exact' }], typed: [{ value: 's', at: T0 - 2500 }, { value: 'sp', at: T0 - 2200 }, { value: 'spr', at: T0 - 1900 }] });
+  assert.equal(matchOf(c, leafOf('s'), T0 - 2400), null);
+  assert.equal(matchOf(c, leafOf('sp'), T0 - 2100), null);
+  assert.equal(matchOf(c, leafOf('spr'), T0 - 1800), 'typing');
+  const short = recordOf({ t: T0, values: [{ value: 'ab', match: 'exact' }] });
+  assert.equal(matchOf(short, leafOf('ab'), T0 + 100), 'exact', 'a short value committed links all the same, near its commit');
 });
 
 check('a prefix is at least 3 characters, of a value being typed when the request started, within 10 s of it', () => {

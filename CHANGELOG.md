@@ -252,7 +252,8 @@ project uses [Semantic Versioning](https://semver.org/).
   a WebSocket frame the page sent, and `<at>>$.path` for JSON one level
   down a string), and how the two compare (`match`: `exact`, `option`,
   `case`, `digits`, `typing` for a value held while being typed, as an
-  autosave sends, or `prefix` for the start of one, as a typeahead asks).
+  autosave sends, or `prefix` for the start of one, as a typeahead asks,
+  both of at least 3 characters and sent before the commit).
   The service worker compares commits, files and prompt answers with what
   the tab's requests and frames send, as plain text, in memory only, just
   before it masks them: a credential's value is linked too, with

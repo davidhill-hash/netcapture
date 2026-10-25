@@ -54,7 +54,7 @@ export const LINKS = Object.freeze({
   /** Values shorter than this, and checked states, link only within nearMs of their commit. */
   shortChars: 4,
   nearMs: 10_000,
-  /** A prefix of a value being typed links when it is this long, within nearMs of that value. */
+  /** What was being typed, or a prefix of it, links when it is this long, within nearMs of that value. */
   prefixChars: 3,
   /** The digits of a value are compared when it has at least this many, and nothing but separators besides. */
   digits: 6,
@@ -237,7 +237,8 @@ const prepareLeaf = (leaf) => (leaf.bool ? { at: leaf.at, bool: leaf.value === '
  * compare: one of MATCHES, or null when they do not, or may not be linked.
  * A leaf shorter than LINKS.shortChars, or a checked state, is compared only
  * with a value of its time: the commit, or what was typed, within
- * LINKS.nearMs of the request.
+ * LINKS.nearMs of the request. What was typed is compared only with a leaf
+ * of at least LINKS.prefixChars.
  */
 export function matchOf(commit, leaf, start, limits = LINKS) {
   if (start < commit.editAt - limits.skewMs) return null;
@@ -255,13 +256,14 @@ export function matchOf(commit, leaf, start, limits = LINKS) {
     if (folded) return folded;
     if (leaf.digits && commit.values.some((v) => v.digits === leaf.digits)) return 'digits';
   }
+  // What was being typed, or its start, sent while it was, before the
+  // commit: as an autosave or a typeahead sends it. The first characters of
+  // every edit are never enough: a value of 1 or 2 is in too many requests.
+  if (text.length < limits.prefixChars || start > commit.t + limits.skewMs) return null;
   if (commit.typed.some((v) => v.text === text && (!short || near(v.at)))) return 'typing';
-  // A prefix of what was being typed, sent while it was: as a typeahead asks.
-  if (text.length >= limits.prefixChars && start <= commit.t + limits.skewMs) {
-    const longer = (v) => v.fold.length > leaf.fold.length && v.fold.startsWith(leaf.fold);
-    if (commit.typed.some((v) => longer(v) && near(v.at))) return 'prefix';
-    if (near(commit.t) && commit.values.some((v) => v.match === 'exact' && longer(v))) return 'prefix';
-  }
+  const longer = (v) => v.fold.length > leaf.fold.length && v.fold.startsWith(leaf.fold);
+  if (commit.typed.some((v) => longer(v) && near(v.at))) return 'prefix';
+  if (near(commit.t) && commit.values.some((v) => v.match === 'exact' && longer(v))) return 'prefix';
   return null;
 }
 
