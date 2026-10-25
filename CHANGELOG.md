@@ -150,8 +150,8 @@ project uses [Semantic Versioning](https://semver.org/).
   elements the page agent describes only as `{"ignored": true}`, with
   nothing of what they say or where they are, and whose text is in no other
   element's description, such as the table row they share with a button.
-  Each selector is tested on its own. The policy counts them as
-  `pageIgnore`.
+  A frame inside one, of any origin, describes nothing. Each selector is
+  tested on its own. The policy counts them as `pageIgnore`.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.

@@ -45,9 +45,16 @@ const downloads = []; // what Save .har handed to chrome.downloads
 const scheduled = new Set(); // names of the alarms set
 const keepalive = { open: false, opened: 0, hold: null }; // the offscreen document that keeps the worker alive
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
-/** The content scripts registered (chrome.scripting), by id, and every executeScript asked for. */
+/** The content scripts registered (chrome.scripting), by id, and every executeScript of files asked for. */
 const registered = new Map();
 const injections = [];
+/**
+ * Every executeScript of a function: { tabId, args }, and what each frame of
+ * the tab answers it, as executeScript resolves: by default the top frame,
+ * which holds no frame never described.
+ */
+const frameQueries = [];
+const frameAnswers = { reports: (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }] };
 /** Messages the worker sent to tabs' content scripts: { tabId, msg }. */
 const tabMessages = [];
 const reply = (done, result, error) => {
@@ -194,6 +201,10 @@ globalThis.chrome = {
     },
     getRegisteredContentScripts: async ({ ids } = {}) => [...registered.values()].filter((s) => !ids || ids.includes(s.id)).map((s) => structuredClone(s)),
     executeScript: async (injection) => {
+      if (typeof injection.func === 'function') {
+        frameQueries.push({ tabId: injection.target.tabId, allFrames: injection.target.allFrames, args: structuredClone(injection.args) });
+        return frameAnswers.reports(injection.target.tabId);
+      }
       injections.push(structuredClone(injection));
       return [];
     },
@@ -3622,6 +3633,39 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   check('never in a frame of the netcapture server, by its URL or its origin, a tab not recorded, another site, or a prerender', () =>
     assert.deepEqual([serverFrame, serverBlank, unattached, offSite, prerendering], Array(5).fill({ arm: false })));
 
+  // Frames inside an element never described: the top frame's frame 1 is,
+  // and frame 2 of its frame 0, which is of another origin.
+  frameAnswers.reports = () => [
+    { frameId: 0, result: { path: [], ignored: [1] } },
+    { frameId: 3, result: { path: [0], ignored: [2] } },
+    { frameId: 8, result: { path: [1], ignored: [] } },
+  ];
+  const queried = frameQueries.length;
+  const subframe = (frameId, path) => helloFrom(contentScript({ frameId, url: 'https://chat.example.test/', tabUrl: 'https://example.com/' }), { path });
+  const [inIgnored, beside, deeper, below, unknown, topAgain] = [
+    await subframe(8, [1]),
+    await subframe(3, [0]),
+    await subframe(9, [0, 2]),
+    await subframe(10, [1, 0]),
+    await subframe(11, [4, 0]),
+    await helloFrom(contentScript()),
+  ];
+  const queries = frameQueries.slice(queried);
+  check("a frame inside an element never described, in its parent's page or one above, is armed to describe nothing", () => {
+    assert.deepEqual([inIgnored, deeper, below].map((a) => [a.arm, a.frameIgnored]), Array(3).fill([true, true]));
+    assert.equal(beside.arm, true);
+    assert.equal('frameIgnored' in beside, false);
+  });
+  check('so is one below a frame that does not answer, and the top frame is not asked about', () => {
+    assert.deepEqual([unknown.arm, unknown.frameIgnored], [true, true]);
+    assert.equal('frameIgnored' in topAgain, false);
+    assert.deepEqual(queries, Array(5).fill({ tabId: 7, allFrames: true, args: [['.account', '#billing']] }));
+  });
+  frameAnswers.reports = () => [];
+  const unanswered = await subframe(3, [0]);
+  check('and every frame is, when no frame of the tab answers', () => assert.equal(unanswered.frameIgnored, true));
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [] } }];
+
   // A content script may say hello, and nothing else.
   const stopped = await new Promise((resolve) => {
     const answered = listeners.message({ type: 'stop' }, contentScript(), resolve);
@@ -3741,6 +3785,12 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   await until(() => injections.length >= injected + 2, 'the agent injected again');
   reconnected.post({ t: 'acts', items: [{ kind: 'key', at: Date.now(), key: 'Enter', mods: [], target: { role: 'textbox', name: 'Search' } }] });
   const key = await eventSeen(captureId, (e) => e.kind === 'key', 'the key after the restart');
+  const queried = frameQueries.length;
+  const frameArmed = await helloFrom(contentScript({ frameId: 3, url: 'https://chat.example.test/', tabUrl: 'https://example.com/' }), { path: [0] });
+  check('with nothing never described, no frame is asked about the frames below it', () => {
+    assert.equal(frameQueries.length, queried);
+    assert.deepEqual([frameArmed.arm, 'frameIgnored' in frameArmed], [true, false]);
+  });
   const script = registered.get('netcapture-page');
   await stopAndDrain();
   const session = sentEvents(captureId).find((e) => e.kind === 'session' && e.resumed);

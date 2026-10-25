@@ -300,6 +300,15 @@ await h.scenario('page-agent', async (t) => {
   await page.keyboard.type(CARD);
   await otherFrame.click('#pay-button');
   const oop = await wait((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.includes('127.0.0.1'), 'the click in the out-of-process frame');
+  // Frames inside an element never described: one of the page's own
+  // origin, which can look up to it, and one of another, which cannot.
+  const hiddenFrames = ['-hidden', '-cross'].map((end) => page.frames().find((f) => f.url().includes(`/agent-frame?token=${token}${end}`)));
+  const hiddenClicks = [];
+  for (const [i, frame] of hiddenFrames.entries()) {
+    await frame.click('#pay-button');
+    hiddenClicks.push(await wait((e) => e.kind === 'click' && e.url?.includes(`token=${token}${['-hidden', '-cross'][i]}`), `the click in the ${['same-origin', 'cross-origin'][i]} frame never described`));
+  }
+  const hiddenAgents = (await agents(tabId)).filter((f) => f.url.includes('-hidden') || f.url.includes('-cross'));
 
   // --- another site ----------------------------------------------------------------------
   await other.bringToFront();
@@ -368,7 +377,7 @@ await h.scenario('page-agent', async (t) => {
   );
   const shadowClicks = events.filter((e) => e.kind === 'click' && ['Open inner', 'Closed inner', 'Slotted label'].includes(e.name)).map((e) => e.name);
   t.check('clicks in open, closed and slotted shadow DOM name the element inside', h.canonical(shadowClicks) === h.canonical(['Open inner', 'Closed inner', 'Slotted label']), JSON.stringify(shadowClicks));
-  const ignored = events.filter((e) => e.kind === 'click' && !e.role && !e.name && e.x !== undefined);
+  const ignored = events.filter((e) => e.kind === 'click' && e.top && !e.role && !e.name && e.x !== undefined);
   t.check('a click on an element never described is recorded without what it says', ignored.length === 1, JSON.stringify(ignored));
   t.check(
     'a scroll gives where the scroller came to rest and how far it goes: an element, and the page',
@@ -459,6 +468,14 @@ await h.scenario('page-agent', async (t) => {
   // (docs/extension.md, Limitations): its frame is the one Chrome gave
   // puppeteer, which has the debugger's ids.
   const payDoc = docRow((u) => u.startsWith(site.url('/agent-frame', 'pay')));
+  t.check(
+    'a frame inside an element never described, of the same origin or another, records its clicks with nothing of what it shows',
+    hiddenClicks.length === 2 &&
+      hiddenClicks.every((c) => h.canonical(c.detail?.target) === h.canonical({ ignored: true }) && !c.role && !c.name) &&
+      hiddenAgents.length === 2 &&
+      hiddenAgents.every((f) => f.agent?.state === 'armed' && f.agent.frameIgnored === true),
+    JSON.stringify({ hiddenClicks, hiddenAgents }),
+  );
   // A frame says hello on its first click, and that click, described
   // before arming brought the ignore list, is described again with it.
   t.check(

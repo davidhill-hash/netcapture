@@ -646,21 +646,87 @@ function mayArm(run, sender, msg) {
   return run.page.agentMayArm({ topUrl, frameUrl: sender.url, frameOrigin: sender.origin });
 }
 
+/** The selectors of Never describe elements matching, as agents are armed with them. */
+function ignoreList(run) {
+  return (run.config.pageIgnore ?? []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 100);
+}
+
 /** What an agent is armed with: the worker's boot, whether to mask, and what never to describe. */
 function armReply(run) {
   return {
     arm: true,
     boot: BOOT,
     policy: { actions: true, maskCredentials: run.config.maskCredentials !== false },
-    ignore: (run.config.pageIgnore ?? []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 100),
+    ignore: ignoreList(run),
   };
+}
+
+/**
+ * The answer to an agent's hello, or null when it may not arm: armReply(),
+ * and for a frame inside an element never described, in its parent's page
+ * or any above, `frameIgnored`, with which it describes nothing.
+ */
+async function armAnswer(run, sender, msg) {
+  if (!mayArm(run, sender, msg)) return null;
+  const frameIgnored = sender.frameId !== 0 && (await inIgnoredFrame(run, sender.tab.id, msg?.path));
+  // Stop may have begun meanwhile, or the tab been let go.
+  if (live !== run || !mayArm(run, sender, msg)) return null;
+  return frameIgnored ? { ...armReply(run), frameIgnored: true } : armReply(run);
+}
+
+/** How long the frames of a tab have to say which of their own frames are never described, in milliseconds. */
+const AGENT_FRAMES_MS = 1500;
+
+/**
+ * Whether the frame at `path`, its indexes in window.frames from the top as
+ * its hello gives them, is inside an element Never describe keeps out, in
+ * its parent's page or any above. A frame cannot see past a parent of
+ * another origin, so every frame of the tab is asked which of its own
+ * frames are (the agent's frames()). Without an answer from a frame on the
+ * way, as from a page showing a dialog, the frame is taken to be inside
+ * one: a frame is never described for want of an answer. Nothing is asked
+ * with no selectors set.
+ */
+async function inIgnoredFrame(run, tabId, path) {
+  const ignore = ignoreList(run);
+  if (!ignore.length || !chrome.scripting) return false;
+  if (!Array.isArray(path) || !path.length || !path.every((i) => Number.isSafeInteger(i) && i >= 0)) return true;
+  let timer;
+  const results = await Promise.race([
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: reportFrames, args: [ignore] }).catch(() => null),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, AGENT_FRAMES_MS, null);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!Array.isArray(results)) return true;
+  const answered = new Set();
+  const ignored = new Set();
+  for (const report of results) {
+    const result = report?.result;
+    if (!result || !Array.isArray(result.path) || !Array.isArray(result.ignored)) continue;
+    answered.add(result.path.join('.'));
+    for (const i of result.ignored) ignored.add([...result.path, i].join('.'));
+  }
+  for (let n = 0; n < path.length; n++) {
+    if (!answered.has(path.slice(0, n).join('.')) || ignored.has(path.slice(0, n + 1).join('.'))) return true;
+  }
+  return false;
+}
+
+/** Run in every frame of a tab by inIgnoredFrame(): what the frame's agent says of its frames, or null. */
+function reportFrames(selectors) {
+  try {
+    return globalThis.__netcapture?.frames?.(selectors) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** An agent's hello, from runtime.sendMessage: armed, or not. A worker still resuming the capture answers once it has. */
 async function agentHello(sender, msg) {
   if (!live) await lifecycle.catch(() => {});
-  const run = live;
-  return mayArm(run, sender, msg) ? armReply(run) : { arm: false };
+  return (await armAnswer(live, sender, msg)) ?? { arm: false };
 }
 
 /**
@@ -680,10 +746,12 @@ function agentPort(port) {
       if (!live) await lifecycle.catch(() => {});
       const run = live;
       if (gone) return;
-      if (!mayArm(run, sender, msg)) return refuseAgent(port);
+      const answer = await armAnswer(run, sender, msg);
+      if (gone) return;
+      if (!answer) return refuseAgent(port);
       binding = { run, port, tabId: sender.tab.id, frameId: sender.frameId, url: sender.url, topUrl: sender.tab.url, flushed: null };
       run.ports.add(binding);
-      port.postMessage({ t: 'arm', ...armReply(run) });
+      port.postMessage({ t: 'arm', ...answer });
       return;
     }
     if (msg?.t === 'flushed') return binding.flushed?.();

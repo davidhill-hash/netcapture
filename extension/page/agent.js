@@ -87,7 +87,7 @@
 
   /** dormant: waiting to be armed. pending: a subframe recording its first interaction until it hears back. armed. disposed. */
   let state = 'dormant';
-  /** What arming said: { boot, mask, ignore }. */
+  /** What arming said: { boot, mask, ignore, frameIgnored }. */
   let config = null;
   let port = null;
   let portReady = false;
@@ -183,6 +183,8 @@
       boot: typeof answer.boot === 'string' ? answer.boot : null,
       mask: answer.policy?.maskCredentials !== false,
       ignore: describe.ignoreSelectors(answer.ignore),
+      // The worker found this frame inside an element never described, in a frame above it.
+      frameIgnored: answer.frameIgnored === true,
     };
   }
 
@@ -270,13 +272,41 @@
   const maskUrl = () => (config === null || config.mask ? mask?.maskUrl ?? null : null);
   const describeOptions = () => ({ ignore: config?.ignore ?? [], maskUrl: maskUrl() });
 
+  /**
+   * Whether this whole frame is under the ignore list: its <iframe> in the
+   * page, or in a frame above, matches it. The worker says so for frames
+   * whose way up crosses an origin, which a frame cannot look past; a frame
+   * looks up through the frames of its own origin itself, at every action,
+   * since a page can move a frame meanwhile.
+   */
+  function inIgnoredFrame() {
+    if (config?.frameIgnored) return true;
+    if (!config?.ignore.length) return false;
+    try {
+      // frameElement is null where the parent is of another origin.
+      for (let w = root, depth = 0; w !== w.parent && depth < 16; w = w.parent, depth++) {
+        const owner = w.frameElement;
+        if (!owner) return false;
+        if (describe.ignoredBy(owner, config.ignore)) return true;
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
+  /** The descriptor of an element an action names, or only that it is ignored, in a frame under the ignore list. */
+  function describeEl(el) {
+    return inIgnoredFrame() ? { ignored: true } : describe.describe(el, describeOptions());
+  }
+
   function onPointerDown(event) {
     if (event.isPrimary === false) return;
     const point = [event.clientX, event.clientY];
     const el = describe.targetOf(event, { point });
     // A click on a form's show-password toggle: its password fields first.
     describe.notePasswords(el?.closest?.('form') ?? el);
-    pointer = { at: timeOf(event), x: event.clientX, y: event.clientY, button: event.button, target: describe.describe(el, describeOptions()), el, when: performance.now() };
+    pointer = { at: timeOf(event), x: event.clientX, y: event.clientY, button: event.button, target: describeEl(el), el, when: performance.now() };
   }
 
   /** click, auxclick, dblclick and contextmenu: one click event each, the target as pointerdown found it. */
@@ -298,7 +328,7 @@
         lastClick = null;
         return;
       }
-      target = describe.describe(el, describeOptions());
+      target = describeEl(el);
     }
     lastClick = { el, label: el?.closest?.('label') ?? null, when: performance.now() };
     const fromPointer = Boolean(p) || event.detail > 0;
@@ -343,7 +373,6 @@
     } catch {
       override = undefined;
     }
-    const options = describeOptions();
     send(
       {
         kind: 'submit',
@@ -351,8 +380,8 @@
         method,
         action,
         override,
-        target: describe.describe(form, options),
-        submitter: submitter ? describe.describe(submitter, options) : undefined,
+        target: describeEl(form),
+        submitter: submitter ? describeEl(submitter) : undefined,
       },
       [form, submitter],
     );
@@ -374,7 +403,7 @@
     if (event.altKey) mods.push('alt');
     if (event.shiftKey) mods.push('shift');
     if (event.metaKey) mods.push('meta');
-    send({ kind: 'key', at: timeOf(event), key: event.key, mods, target: describe.describe(el, describeOptions()) }, [el]);
+    send({ kind: 'key', at: timeOf(event), key: event.key, mods, target: describeEl(el) }, [el]);
   }
 
   /** A scroller's position: the page's for the document, the element's own otherwise. */
@@ -382,13 +411,13 @@
     const doc = root.document;
     if (scroller === doc || scroller === doc.documentElement || scroller === doc.scrollingElement || scroller === doc.body) {
       const page = doc.scrollingElement ?? doc.documentElement;
-      return { x: root.scrollX, y: root.scrollY, maxY: Math.max(0, page.scrollHeight - root.innerHeight), target: { role: 'document' }, el: doc };
+      return { x: root.scrollX, y: root.scrollY, maxY: Math.max(0, page.scrollHeight - root.innerHeight), target: inIgnoredFrame() ? { ignored: true } : { role: 'document' }, el: doc };
     }
     return {
       x: scroller.scrollLeft,
       y: scroller.scrollTop,
       maxY: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
-      target: describe.describe(scroller, describeOptions()),
+      target: describeEl(scroller),
       el: scroller,
     };
   }
@@ -545,9 +574,11 @@
    * element no longer in the document cannot be checked, and is ignored.
    */
   function again(el, was) {
-    if (!config?.ignore.length || !was || was.ignored || !el || el.nodeType !== 1) return was;
+    if (!config?.ignore.length || !was || was.ignored) return was;
+    if (inIgnoredFrame()) return { ignored: true };
+    if (!el || el.nodeType !== 1) return was;
     if (!el.isConnected) return { ignored: true };
-    const now = describe.describe(el, describeOptions());
+    const now = describeEl(el);
     if (now.ignored) return now;
     delete now.rect;
     delete now.state;
@@ -656,8 +687,14 @@
       else if (state === 'dormant' && (isTop || said)) sayHello();
     },
     dispose,
-    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, top: isTop }),
+    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, top: isTop, frameIgnored: inIgnoredFrame() }),
     stats: statsOf,
+    /**
+     * For the worker, before it arms a frame below this one: this frame's
+     * path, and the indexes in window.frames of its frames whose element
+     * `selectors` (the pageIgnore list) keep out. Read-only, dormant or not.
+     */
+    frames: (selectors) => ({ path: framePath(), ignored: describe.ignoredFrames(describe.ignoreSelectors(selectors)) }),
   });
   root[NAMESPACE] = api;
 

@@ -127,7 +127,7 @@ codebases or clients apart on a shared server.
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
 | Mask credentials | on | Replaces the passwords, one-time codes, card numbers, card security codes and PINs that a person types with `[masked:<reason>]`, in request URLs, headers and bodies and in the WebSocket frames pages send, before anything is stored (see [Credential masking](#credential-masking)). On also in a profile that has never set it. |
-| Never describe elements matching | empty | CSS selectors, one per line. With Actions on, an action on an element that matches one, or is inside one, is recorded with its target only as `{"ignored": true}`: nothing of what the element says or where it is. Its text is in no other element's description either, as the name it labels or the table row or list item it shares with another. For parts of a page that show what should not be in a capture, such as an account number. Each selector is tested on its own: one the page cannot read is left out, and none can stop another from matching. |
+| Never describe elements matching | empty | CSS selectors, one per line. With Actions on, an action on an element that matches one, or is inside one, is recorded with its target only as `{"ignored": true}`: nothing of what the element says or where it is. Its text is in no other element's description either, as the name it labels or the table row or list item it shares with another, and in a frame inside it, of whatever origin, every action is recorded this way. For parts of a page that show what should not be in a capture, such as an account number. Each selector is tested on its own: one the page cannot read is left out, and none can stop another from matching. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
 
 Changes apply to the next capture. A running capture keeps the settings it
@@ -352,7 +352,12 @@ change what it reads, and it cannot change the page.
   extension arms it only in a tab it records, whose page is on the
   [page sites](#page-sites), in a frame that is not the netcapture server's
   and that **Never record URLs matching** does not leave out. Anywhere else
-  it stays dormant, with no listener on the page. A tab let go, as when its
+  it stays dormant, with no listener on the page. Before it arms a frame
+  inside the page, with **Never describe elements matching** set, the
+  extension asks every frame of the tab which of its own frames are inside
+  an element never described, since a frame cannot look past a parent of
+  another origin; a frame inside one, or one whose frames above do not
+  answer within 1.5 seconds, describes nothing. A tab let go, as when its
   debugging banner is dismissed or it goes to the netcapture server, or
   whose page leaves the sites, has its agents disarmed.
 - **Listening.** Armed, it listens on the page's window, before the page's own

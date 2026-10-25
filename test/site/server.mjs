@@ -592,13 +592,14 @@ const pages = {
    * and labelled by one, an editable region with text in it, an editor whose
    * list item holds a link and a mention chip, a button labelled by an
    * editable span, a list item with a custom combobox showing its choice,
-   * and two frames: one of pay.example.test, which is the same site, and
-   * one of the site's own address, another site, so an out-of-process
-   * frame. window.fakeClick() clicks Save from the page's script, an event
-   * that is not trusted. The page is tall enough to scroll. Ready when
-   * both frames have loaded (body data-ready).
+   * and frames: one of pay.example.test, which is the same site, one of
+   * the site's own address, another site, so an out-of-process frame, and
+   * inside an element pageIgnore keeps out one of the page's own origin
+   * and one of cdn.example.test. window.fakeClick() clicks Save from the
+   * page's script, an event that is not trusted. The page is tall enough to
+   * scroll. Ready when every frame has loaded (body data-ready).
    */
-  agent: ({ token, payFrame, otherFrame }) =>
+  agent: ({ token, payFrame, otherFrame, hiddenFrame }) =>
     html(
       `Agent ${token}`,
       `<header><nav aria-label="Primary"><a id="home" href="#top">Home</a></nav></header>
@@ -632,6 +633,7 @@ const pages = {
          <ul><li><span role="combobox" tabindex="0">chosen in ${token}</span> <button id="pick">Pick</button></li></ul>
          <iframe id="pay" src="${payFrame}" width="320" height="120"></iframe>
          <iframe id="other" src="${otherFrame}" width="320" height="120"></iframe>
+         <div class="private"><iframe id="hidden" src="/agent-frame?token=${token}-hidden" width="320" height="120"></iframe> <iframe id="hidden-cross" src="${hiddenFrame}" width="320" height="120"></iframe></div>
          <div style="height:3000px"></div>
        </main>`,
       `const shadow = (name, mode, markup) => customElements.define(name, class extends HTMLElement {
@@ -923,6 +925,7 @@ function routes(site) {
         payFrame: `${site.origin('pay')}/agent-frame?token=${token}`,
         // The site's own address: another site than example.test, so Chrome runs it in a process of its own.
         otherFrame: `http://127.0.0.1:${site.hosts[host].port}/agent-frame?token=${token}-other`,
+        hiddenFrame: `${site.origin('cdn')}/agent-frame?token=${token}-cross`,
       }),
     );
   });

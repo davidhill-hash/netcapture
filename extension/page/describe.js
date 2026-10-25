@@ -586,6 +586,53 @@
     return Object.freeze(valid);
   }
 
+  /** The most elements ignoredFrames() looks at for frames in shadow roots; past it, every frame counts as ignored. */
+  const FRAME_SCAN = 100_000;
+
+  /**
+   * The indexes in window.frames of this document's frames whose <iframe>,
+   * <frame> or <object> is under one of `selectors` (ignoreSelectors()'s
+   * list), those in shadow roots included, for the worker to keep the
+   * frames below them from being described. A document too large to look
+   * through has all its frames counted.
+   */
+  function ignoredFrames(selectors) {
+    const doc = root.document;
+    const windows = root.frames;
+    if (!selectors.length || !doc?.documentElement || !windows?.length) return [];
+    const all = Array.from({ length: windows.length }, (_, i) => i);
+    const owners = [];
+    const scopes = [doc.documentElement];
+    let looked = 0;
+    while (scopes.length) {
+      const scope = scopes.pop();
+      const walker = doc.createTreeWalker(scope, 1 /* NodeFilter.SHOW_ELEMENT */);
+      for (let el = scope.nodeType === ELEMENT ? scope : walker.nextNode(); el; el = walker.nextNode()) {
+        if (++looked > FRAME_SCAN) return all;
+        const tag = el.localName;
+        if (tag === 'iframe' || tag === 'frame' || tag === 'object') owners.push(el);
+        const shadow = shadowOf(el);
+        if (shadow) scopes.push(shadow);
+      }
+    }
+    const out = [];
+    for (const owner of owners) {
+      if (!ignoredBy(owner, selectors)) continue;
+      let shown = null;
+      try {
+        shown = owner.contentWindow;
+      } catch {
+        shown = null;
+      }
+      for (let i = 0; shown && i < windows.length; i++) {
+        if (windows[i] !== shown) continue;
+        out.push(i);
+        break;
+      }
+    }
+    return out;
+  }
+
   /** `d` cut down until its JSON is at most DESCRIPTOR_BYTES: the least telling parts first. */
   function fit(d) {
     if (bytesOf(d) <= DESCRIPTOR_BYTES) return d;
@@ -749,6 +796,7 @@
     contextOf,
     ignoreSelectors,
     ignoredBy,
+    ignoredFrames,
     fieldReason,
     notePasswords,
   });
