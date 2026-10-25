@@ -799,6 +799,16 @@ masked.
   be found, by the shadow root's host.
 - A scroll a page makes itself, as `scrollTo()` does, is recorded as one a
   person made: Chrome reports both alike.
+- A field is masked as a credential only when something says it is one: its
+  type, its `autocomplete`, the words of its name, id or label, split boxes,
+  or a card number typed into it. A page that gives a PIN field the name
+  `code` and no label records the PIN as typed. A value a page sends while
+  it is typed, such as the first digits of a code, is not masked in the
+  request: only a field's latest value and its committed one are used.
+- An HTML5 drag from one frame to another, or to another window, is not
+  recorded: each frame sees only half of it. A pointer drag in a page that
+  moves the dragged element under the pointer ends on that element, and is
+  not recorded either when that is where it began.
 - Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
@@ -807,10 +817,10 @@ masked.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`) |
-| `page/describe.js` | The page agent's target descriptors: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
-| `page/agent.js` | The page agent: arming, the listeners and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
-| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
+| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with |
+| `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
+| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
+| `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
 | `store.js` | IndexedDB queue of entries, pages and events awaiting upload, kept per capture |

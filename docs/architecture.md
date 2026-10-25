@@ -49,10 +49,14 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    opened, and masks URLs as `capture.js` does. The page agent
    (`page/agent.js` and `page/describe.js`), a content script registered
    while such a capture records, runs in an isolated world in every frame of
-   the pages on the capture's sites, and sends the clicks, submits, keys and
-   scrolls a person makes to the service worker over a port; `page.js`
-   checks them and makes their events
-   ([The page agent](extension.md#the-page-agent)).
+   the pages on the capture's sites, and sends the clicks, submits, keys,
+   scrolls, typed values, files and drags a person makes to the service
+   worker over a port, a credential's value masked; `page.js` checks them
+   and makes their events
+   ([The page agent](extension.md#the-page-agent)). The agent also sends
+   the values of the fields being edited, which `page.js` keeps in memory
+   only and `capture.js` masks every request with, whatever name a request
+   sends them under.
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.
