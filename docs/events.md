@@ -134,9 +134,9 @@ Something was not recorded.
 
 | Member | Meaning |
 |---|---|
-| `reason` | `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). |
+| `reason` | `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys or scrolls are recorded in the capture. |
 | `since` | When it began: for a restart, when the old worker last saved its state, at most about 30 seconds before it stopped; for `server-unsupported`, the earliest of the events the server did not keep; for `rate-limit` and `queue-full`, the first action not recorded |
-| `kinds` | For `server-unsupported`, `rate-limit` and `queue-full`: the kinds of the events not recorded |
+| `kinds` | For `server-unsupported`, `rate-limit`, `queue-full` and `agent-unavailable`: the kinds of the events not recorded |
 | `dropped` | For `rate-limit` and `queue-full`: how many |
 | `tab` | For `rate-limit` and `queue-full`: the tab they were in |
 

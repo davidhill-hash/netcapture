@@ -145,7 +145,10 @@ project uses [Semantic Versioning](https://semver.org/).
   and `queue-full`, with `dropped` and `tab`. Only actions a person made are
   recorded, not events a page's script dispatched. What is typed is not
   recorded yet. The extension needs the `scripting` permission for it, which
-  adds no install warning.
+  adds no install warning. Every start of the service worker closes the
+  extension's local storage, which holds the ingest secret, to content
+  scripts; on a Chrome that cannot, the agent does not run, with a `gap`
+  of reason `agent-unavailable`.
 - **Never describe elements matching**, a Privacy setting: CSS selectors of
   elements the page agent describes only as `{"ignored": true}`, with
   nothing of what they say or where they are, and whose text is in no other

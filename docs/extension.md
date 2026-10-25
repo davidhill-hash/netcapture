@@ -345,7 +345,13 @@ change what it reads, and it cannot change the page.
 - **Registered while recording.** With Actions on, Start registers it for
   every frame of every page, cross-origin, `about:blank` and `srcdoc` frames
   included, but the netcapture server's, and injects it into the tabs it
-  attaches, which loaded their pages before. Stop unregisters it.
+  attaches, which loaded their pages before. Stop unregisters it. Chrome
+  lets any content script of an extension read the extension's local
+  storage, where the ingest secret is, unless told otherwise, so every
+  start of the service worker closes it to them first
+  (`chrome.storage.local.setAccessLevel`); on a Chrome that cannot, the
+  agent is not run, and a `gap` with the reason `agent-unavailable` says
+  that clicks, submits, keys and scrolls are not recorded.
 - **Dormant until armed.** Loaded, it only listens for the extension. A page's
   top frame then asks to be armed; a frame inside it asks on its first click,
   key or focus, and keeps that first action until it hears back. The extension

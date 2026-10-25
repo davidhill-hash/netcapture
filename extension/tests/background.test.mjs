@@ -55,6 +55,8 @@ const injections = [];
  */
 const frameQueries = [];
 const frameAnswers = { reports: (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }] };
+/** What each worker asked chrome.storage.local.setAccessLevel(); `refuse` makes it fail. */
+const accessLevels = [];
 /** Messages the worker sent to tabs' content scripts: { tabId, msg }. */
 const tabMessages = [];
 const reply = (done, result, error) => {
@@ -81,6 +83,11 @@ globalThis.chrome = {
     local: {
       get: async (defaults) => ({ ...defaults, ...structuredClone(storage) }),
       set: async (values) => void Object.assign(storage, structuredClone(values)),
+      // Every call, and whether Chrome refuses it, as one without support for local storage would.
+      setAccessLevel: async (options) => {
+        accessLevels.push(structuredClone(options));
+        if (accessLevels.refuse) throw new Error('This StorageArea is not available for setting access level');
+      },
     },
     session: {
       get: async (keys) => {
@@ -3846,6 +3853,47 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   check("and so does a frame's first hello", () => assert.equal(frameAnswer.arm, true));
   storage.record = null;
   server.features = null;
+}
+
+{
+  // Every worker closes the extension's local storage to content scripts,
+  // where the agent runs; a Chrome that cannot do that runs no agent.
+  check('a worker closes chrome.storage.local to content scripts when it starts', () =>
+    assert.deepEqual(accessLevels.at(-1), { accessLevel: 'TRUSTED_CONTEXTS' }));
+  accessLevels.refuse = true;
+  await import('../background.js?storage-open');
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const injected = injections.length;
+  const capture = await send({ type: 'start', label: 'storage-open', project: 'blog' });
+  const hello = await helloFrom(contentScript());
+  const gap = await eventSeen(capture.captureId, (e) => e.kind === 'gap', 'the gap');
+  await stopAndDrain();
+  check("where it cannot, no agent is registered, injected or armed, and a gap says what is not recorded", () => {
+    assert.equal(registered.size, 0);
+    assert.equal(injections.length, injected);
+    assert.deepEqual(hello, { arm: false });
+    assert.deepEqual([gap.reason, gap.kinds], ['agent-unavailable', ['click', 'submit', 'key', 'scroll']]);
+  });
+  delete accessLevels.refuse;
+  storage.record = null;
+  server.features = null;
+  await import('../background.js?storage-closed');
+}
+
+{
+  // The keepalive port is the offscreen document's: one a content script opens under its name is let go.
+  const port = fakePort('har-keepalive', contentScript());
+  listeners.connect(port);
+  port.post({ ping: true });
+  check("a content script's port named as the keepalive's is let go, and not answered", () => {
+    assert.equal(port.disconnected, true);
+    assert.deepEqual(port.sent, []);
+  });
+  const offscreen = fakePort('har-keepalive', { id: EXTENSION_ID, url: chrome.runtime.getURL('offscreen.html') });
+  listeners.connect(offscreen);
+  offscreen.post({ ping: true });
+  check("the offscreen document's is answered", () => assert.deepEqual(offscreen.sent, [{ ok: true }]));
 }
 
 {

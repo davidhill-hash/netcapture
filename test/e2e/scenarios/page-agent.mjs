@@ -60,6 +60,26 @@ await h.scenario('page-agent', async (t) => {
     }, tab);
   const armedTop = await h.waitFor(async () => (await agents(tabId)).find((f) => f.url === agentUrl && f.agent?.state === 'armed' && f.agent.ready), { what: 'the agent armed in the page open before Start' });
   t.check('the agent is injected into a tab open before Start, and arms there', Boolean(armedTop), JSON.stringify(armedTop));
+  // The agent's world is a content script's, which may not read the
+  // extension's storage, where the ingest secret is.
+  const fromPage = await ext.evaluate(async (id) => {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId: id },
+      func: async () => {
+        try {
+          return { read: await chrome.storage.local.get(null) };
+        } catch (err) {
+          return { error: String(err?.message ?? err) };
+        }
+      },
+    });
+    return result.result;
+  }, tabId);
+  t.check(
+    "a content script, such as the agent, cannot read the extension's storage, where the ingest secret is",
+    typeof fromPage?.error === 'string' && !('read' in fromPage) && !JSON.stringify(fromPage).includes(h.SECRET),
+    JSON.stringify(fromPage),
+  );
   const registered = await ext.evaluate(() => chrome.scripting.getRegisteredContentScripts());
   t.check(
     'it is registered for every frame of every page, the server excepted, in an isolated world',

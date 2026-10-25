@@ -50,7 +50,11 @@ usually act as the recorded user until those sessions expire.
   is typed, a key that types a character, mouse movement or the clipboard; in
   a field that holds a credential, only Enter and Tab. **Never describe
   elements matching** keeps chosen parts of a page out of its descriptions.
-  See [The page agent](docs/extension.md#the-page-agent).
+  Chrome lets an extension's content scripts read its local storage, where
+  the ingest secret is, unless told otherwise, so every service worker
+  start closes it to them, and the agent is not run on a Chrome that cannot
+  do that: a page that took over its renderer cannot read the secret
+  through the agent. See [The page agent](docs/extension.md#the-page-agent).
 
 ## What credential masking does not cover
 

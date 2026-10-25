@@ -80,6 +80,25 @@ let lifecycle = Promise.resolve(); // start() and stop() in turn, see serially()
 let stopAsked = new AbortController(); // aborted by each Stop asked for, see unlessStopped()
 let keepalivePort = null;
 
+/**
+ * chrome.storage.local closed to content scripts, at every worker start.
+ * It holds the ingest secret, with which every capture on the server can
+ * be read, and Chrome lets an extension's content scripts read it unless
+ * told otherwise. With Actions on, the page agent is a content script in
+ * every renderer, so a page that took over its renderer could read it as
+ * the extension. Resolves to whether Chrome closed it: the agent is
+ * registered only once it has (see registerAgent()).
+ */
+const storageClosed = Promise.resolve()
+  .then(() => chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }))
+  .then(
+    () => true,
+    (err) => {
+      console.warn('[har] storage access', String(err));
+      return false;
+    },
+  );
+
 // ---------------------------------------------------------------------------
 // State, mirrored to chrome.storage so the popup can read it without waking
 // this worker. It describes the capture the popup shows: the one recording,
@@ -254,6 +273,8 @@ function syncKeepalive() {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === AGENT.port) return agentPort(port);
   if (port.name !== 'har-keepalive') return;
+  // Only the offscreen document: a content script may name a port anything.
+  if (port.sender?.tab || !fromExtensionPage(port.sender)) return port.disconnect();
   keepalivePort = port;
   port.onDisconnect.addListener(() => {
     keepalivePort = null;
@@ -594,13 +615,21 @@ function agentScript(run) {
 
 /**
  * Register the agent for the capture, replacing a registration left by an
- * earlier worker or version. A server address the match patterns cannot
- * exclude is left out of the pattern: the worker does not arm an agent there
- * all the same.
+ * earlier worker or version, once chrome.storage.local is closed to content
+ * scripts (see storageClosed), and never where it cannot be. A server
+ * address the match patterns cannot exclude is left out of the pattern: the
+ * worker does not arm an agent there all the same.
  */
 async function registerAgent(run) {
   if (!chrome.scripting) return;
   await unregisterAgent();
+  if (!(await storageClosed)) {
+    // A Chrome that cannot keep the secret from content scripts runs no
+    // agent: nothing a person does is recorded, and a gap says so.
+    run.agents = false;
+    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll'] });
+    return;
+  }
   const script = agentScript(run);
   try {
     await chrome.scripting.registerContentScripts([script]);
