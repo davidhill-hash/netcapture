@@ -222,9 +222,12 @@ project uses [Semantic Versioning](https://semver.org/).
   echoes what it was sent gives it back (`response.body:<path>` in
   `_masked`, with the body's sizes reduced to match), and in text of no
   format one of at least 6 characters between non-alphanumeric characters,
-  as it is or as JSON, XML or a URL escapes it. A binary body holding one keeps no text, and says
-  `postData._masked: "whole"`. Each field's latest value is used for 60
-  seconds and its last commit for 30 minutes, never what it held while it
+  as it is or as JSON, XML or a URL escapes it. In a body read byte by byte,
+  a value is read as ISO-8859-1, windows-1252 and UTF-8, so that a typed
+  value in a multipart text field beside a binary file is masked where it
+  is. A binary body holding one, as UTF-8, ISO-8859-1, windows-1252 or
+  UTF-16 bytes, keeps no text, and says `postData._masked: "whole"`. Each
+  field's latest value is used for 60 seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that
   masked a document's URL, as a GET form's does, stays masked for the rest
   of the capture, so that the Referers of what that page loads do not
@@ -345,7 +348,9 @@ project uses [Semantic Versioning](https://semver.org/).
   their brand prefix and Luhn check, whatever their name. A value is read as
   the server reads it: through JSON's escapes and percent-encoding, and in
   XML with its references decoded (`&amp;`, `&#38;`, `&#x26;`) and an
-  element's CDATA sections joined with the text around them. Every URL a request
+  element's CDATA sections joined with the text around them. A body of a
+  text type in a legacy charset, which Chrome hands over as bytes, is read
+  byte by byte. Every URL a request
   carries is masked, `:path`, `Referer`, `Location`, `_initiator` and page
   titles included, so a login form sent with GET leaves the password nowhere.
   Only the masked values are replaced: every other byte stays as sent, and

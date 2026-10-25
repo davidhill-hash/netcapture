@@ -617,7 +617,11 @@ them in headers.
   `name=value` pair that begins a line is read to the end of the line, as a
   `text/plain` form writes each field, unless `&` and another `name=` come
   first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
-  Other binary bodies are left as they are;
+  A body whose type says it is text but whose bytes are not UTF-8, as a page
+  in a legacy charset sends one (an ISO-8859-1 XML body, a `text/plain`
+  form), and which is therefore recorded as base64, is read byte by byte,
+  since such charsets keep ASCII as it is. Other binary bodies are left as
+  they are;
 - the text frames a page sends over a WebSocket, each whole, before it is
   truncated;
 - with [Actions](#page-activity) on, the values typed into credential fields
@@ -713,8 +717,12 @@ every request with them, as their field's reason, whatever their name:
   a value of at least 6 characters wherever it stands between characters
   that are neither letters nor digits, as it is or as JSON, XML (`&amp;`,
   `&quot;`) or a URL (`%26`, `%20` or `+`) escapes it;
-- a binary body that holds one, as UTF-8, is left out whole: its
-  `postData.text` is empty and says `_masked: "whole"`, its size as sent.
+- in a body read byte by byte, a value equal to one read as ISO-8859-1,
+  windows-1252 or UTF-8, as a multipart text field next to a binary file
+  holds it, masked where it is;
+- a binary body that holds one, as UTF-8, ISO-8859-1, windows-1252 or
+  UTF-16 bytes, is left out whole: its `postData.text` is empty and says
+  `_masked: "whole"`, its size as sent.
 
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
@@ -757,8 +765,10 @@ cannot be read from them.
 **What is not masked.** Response bodies, but for a typed value given back
 whole (see **Typed values**), so a page that shows a secret back in its
 text, or an API key, keeps it; the frames a WebSocket receives; cookies and the
-tokens above; URL paths and fragments; a secret sent under a name that says
-nothing of it, unless it was typed into a credential field with Actions on;
+tokens above; URL paths and fragments; a binary body, a body in UTF-16 and
+a compressed one, but for the bytes of a typed value; a secret sent under a
+name that says nothing of it, unless it was typed into a credential field
+with Actions on;
 a typed value shorter than 4 characters sent under such a name; part of a
 typed value, such as the first digits of a code sent while it was typed;
 and the value of a field nothing marks as a credential. Masking is data minimisation, not a security boundary:

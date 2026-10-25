@@ -100,7 +100,11 @@ setting says:
   edit or 30 minutes after its commit, and never when it is shorter than 4
   characters, as a three-digit security code is. Inside text that reads as
   no format it must be at least 6 characters.
-- **Binary request bodies**, other than the text fields of a multipart form.
+- **Binary request bodies**, other than the text fields of a multipart form
+  and a body of a text type in a legacy charset, such as ISO-8859-1, which
+  is read byte by byte. A body in UTF-16, or compressed, is not read: with
+  **Actions** on, one that holds the bytes of a typed credential is left
+  out whole.
 - **Page text in page activity**, with **Actions** on: dialog messages, the
   notes added with Mark, the text of a page title outside a query string (a
   title such as "Your code is 123456" is kept as it is), a prompt's answer

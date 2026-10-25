@@ -454,6 +454,61 @@ check('a binary body is left alone, except a multipart form, whose text fields a
   assert.equal(octets._masked, undefined);
 });
 
+/** A request whose body Chrome handed over as bytes, not UTF-8: base64, marked postData._encoding. */
+const bytesEntry = (mimeType, bytes) => ({
+  request: { url: 'https://blog.example.com/x', headers: [{ name: 'Content-Length', value: String(bytes.length) }], bodySize: bytes.length, postData: { mimeType, text: bytes.toString('base64'), _encoding: 'base64' } },
+});
+const bytesOf = (entry) => Buffer.from(entry.request.postData.text, 'base64');
+
+check('a body whose type says it is text but whose bytes are not UTF-8, as a legacy charset writes them, is masked byte by byte', () => {
+  const cases = [
+    ['text/xml; charset=ISO-8859-1', '<?xml version="1.0" encoding="ISO-8859-1"?><login><user>J\xfcrgen</user><password>gr\xfcn-geheim</password></login>', 'gr\xfcn-geheim', PW],
+    ['application/soap+xml', '<s:Envelope><s:Body><Pin>1234</Pin><Name>Ren\xe9e</Name></s:Body></s:Envelope>', '1234', '[masked:pin]'],
+    ['text/plain', 'user=J\xfcrgen\r\npassword=gr\xfcn geheim\r\n', 'gr\xfcn geheim', PW_URL],
+    ['application/json; charset=windows-1252', '{"name":"\x80 Ren\xe9e","password":"gr\xfcn"}', '"gr\xfcn"', `"${PW}"`],
+  ];
+  for (const [type, latin1, secret, mark] of cases) {
+    const bytes = Buffer.from(latin1, 'latin1');
+    const entry = M.maskEntry(bytesEntry(type, bytes));
+    const out = Buffer.from(latin1.replace(secret, mark), 'latin1');
+    assert.deepEqual(bytesOf(entry), out, type);
+    assert.equal(entry.request.postData._encoding, 'base64', type);
+    same([entry.request.bodySize, entry.request.headers[0].value], [out.length, String(out.length)], type);
+  }
+  // Bytes no type calls text are left alone, as before.
+  const png = bytesEntry('image/png', Buffer.from('\x89PNG password=x\xff', 'latin1'));
+  assert.equal(M.maskEntry(png).request.postData.text, Buffer.from('\x89PNG password=x\xff', 'latin1').toString('base64'));
+});
+
+check('in such a body, a typed value is found as ISO-8859-1, windows-1252 or UTF-8 bytes, and masked where it is', () => {
+  const live = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: '€uro-pass', reason: 'password' }]);
+  const json = M.maskEntry(bytesEntry('application/json', Buffer.from('{"k":"p\xe4ssw\xf6rd","e":"\x80uro-pass","n":"J\xfcrgen"}', 'latin1')), { live });
+  assert.deepEqual(bytesOf(json), Buffer.from(`{"k":"${PW}","e":"${PW}","n":"J\xfcrgen"}`, 'latin1'));
+  // A multipart form with a file, whose text field holds a typed value in UTF-8: masked in place, the file kept.
+  const b = 'nc';
+  const parts = [
+    Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="k"\r\n\r\n`),
+    Buffer.from('pässwörd'),
+    Buffer.from(`\r\n--${b}\r\nContent-Disposition: form-data; name="f"; filename="f.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+    Buffer.from([0, 255, 128, 1]),
+    Buffer.from(`\r\n--${b}--\r\n`),
+  ];
+  const upload = M.maskEntry(bytesEntry(`multipart/form-data; boundary=${b}`, Buffer.concat(parts)), { live });
+  assert.equal(upload.request.postData._masked, undefined);
+  assert.deepEqual(bytesOf(upload), Buffer.concat([parts[0], Buffer.from(PW), parts[2], parts[3], parts[4]]));
+  same(upload._masked, [{ at: 'body:k', reason: 'password' }, { at: 'header:content-length', reason: 'length' }]);
+});
+
+check('a binary body is left out whole when it holds a typed value as UTF-8, ISO-8859-1, windows-1252 or UTF-16 bytes', () => {
+  const live = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: '€uro-pass', reason: 'password' }]);
+  for (const bytes of [Buffer.from('\0pässwörd\0'), Buffer.from('\0p\xe4ssw\xf6rd\0', 'latin1'), Buffer.from('\0\x80uro-pass\0', 'latin1'), Buffer.from('\0pässwörd\0', 'utf16le'), Buffer.from('\0€uro-pass\0', 'utf16le').swap16()]) {
+    const entry = M.maskEntry(bytesEntry('application/octet-stream', bytes), { live });
+    assert.equal(entry.request.postData._masked, 'whole', bytes.toString('hex'));
+  }
+  const miss = M.maskEntry(bytesEntry('application/octet-stream', Buffer.from('\0p\xe4ssw\xf6rt\0', 'latin1')), { live });
+  assert.equal(miss.request.postData._masked, undefined);
+});
+
 // --- URLs ----------------------------------------------------------------------
 
 check('maskUrl: the userinfo password and query fields, the rest of the URL as it was', () => {

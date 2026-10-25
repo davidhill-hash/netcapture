@@ -279,6 +279,28 @@
   }
 
   /**
+   * `value` as the bytes of each charset a binary body may hold it in, one
+   * character each, as atob() gives a body's bytes: UTF-8, ISO-8859-1 and
+   * windows-1252 when it has their characters, and UTF-16, little-endian
+   * and big-endian.
+   */
+  function byteForms(value) {
+    const forms = [utf8Bytes(value)];
+    if (/^[\x00-\xff]*$/.test(value)) forms.push(value);
+    // windows-1252 writes 0x80 to 0x9F for the letters and signs of CP1252, and has no other character outside ISO-8859-1.
+    const other = /[^\x00-\x7f\xa0-\xff]/g;
+    if ((value.match(other) ?? []).every((c) => CP1252.includes(c))) forms.push(value.replace(other, (c) => String.fromCharCode(0x80 + CP1252.indexOf(c))));
+    let le = '';
+    let be = '';
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      le += String.fromCharCode(c & 0xff, c >> 8);
+      be += String.fromCharCode(c >> 8, c & 0xff);
+    }
+    return [...new Set(forms.concat(le, be))];
+  }
+
+  /**
    * The forms in which text of no format may hold `value`: as it is, and
    * written as JSON, XML (in text, in either quotes, and with every name
    * XML has) and a URL (with %20 or + for its spaces) escape it.
@@ -294,10 +316,11 @@
    * [{ value, reason }]: each value as it is, trimmed, URI-encoded, with +
    * for its spaces, and JSON-escaped, so that one sent in any of these forms
    * inside another is found; those long enough to look for inside text, in
-   * the forms text may hold them in (see textForms()); and each as UTF-8
-   * bytes, to look for in a binary body. What is not a string of at least
-   * LIVE_MIN characters with a reason is left out. The result is what
-   * maskText(), maskUrl(), maskFrame() and maskEntry() take as `live`.
+   * the forms text may hold them in (see textForms()); and each as the
+   * bytes of the charsets a body may be in (see byteForms()), to look for
+   * in a binary body. What is not a string of at least LIVE_MIN characters
+   * with a reason is left out. The result is what maskText(), maskUrl(),
+   * maskFrame() and maskEntry() take as `live`.
    */
   function liveValues(list) {
     if (!Array.isArray(list) || !list.length) return EMPTY_LIVE;
@@ -320,7 +343,7 @@
         if (form.length >= LIVE_MIN && !exact.has(form)) exact.set(form, hit);
       }
       if (value.length >= LIVE_TEXT_MIN) for (const form of textForms(value)) text.push({ form, hit });
-      bytes.push({ hit, bytes: utf8Bytes(value) });
+      for (const form of byteForms(value)) bytes.push({ hit, bytes: form });
     }
     // The longest first, so that a value inside another is not replaced in it first.
     text.sort((a, b) => b.form.length - a.form.length);
@@ -375,17 +398,17 @@
   /**
    * The live value a leaf is (see liveHit()), read as it is or in one of
    * its other readings (leaf.readings(), as a form a page in a legacy
-   * charset sends has them), or, for an XML leaf with references to names
-   * XML does not define, could be (see wildHit()); or null.
+   * charset sends has them, and with `bytes`, for a leaf of a body read
+   * byte by byte, byteReadings()), or, for an XML leaf with references to
+   * names XML does not define, could be (see wildHit()); or null.
    */
-  function leafHit(live, leaf) {
+  function leafHit(live, leaf, bytes = false) {
     const hit = liveHit(live, leaf.value);
     if (hit) return hit;
-    if (leaf.readings) {
-      for (const other of leaf.readings()) {
-        const found = liveHit(live, other);
-        if (found) return found;
-      }
+    const others = (leaf.readings ? leaf.readings() : []).concat(bytes ? byteReadings(leaf.value) : []);
+    for (const other of others) {
+      const found = liveHit(live, other);
+      if (found) return found;
     }
     return leaf.wild ? wildHit(live, leaf) : null;
   }
@@ -571,6 +594,45 @@
       if (/[\x80-\x9f]/.test(latin)) out.push(cp1252(latin));
     }
     return out.concat(withReferences([value, ...out]));
+  }
+
+  /** Text whose characters are bytes, read as UTF-8, or null when they are not UTF-8. */
+  function utf8Decode(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; ) {
+      const lead = bytes.charCodeAt(i);
+      if (lead < 0x80) {
+        out += bytes[i];
+        i += 1;
+        continue;
+      }
+      const more = lead >= 0xc2 && lead <= 0xdf ? 1 : lead >= 0xe0 && lead <= 0xef ? 2 : lead >= 0xf0 && lead <= 0xf4 ? 3 : 0;
+      if (!more || i + more >= bytes.length) return null;
+      let cp = lead & (0x3f >> more);
+      for (let k = 1; k <= more; k++) {
+        const next = bytes.charCodeAt(i + k);
+        if ((next & 0xc0) !== 0x80) return null;
+        cp = (cp << 6) | (next & 0x3f);
+      }
+      if ((more === 2 && cp < 0x800) || (more === 3 && cp < 0x10000) || codePoint(cp) === null) return null;
+      out += String.fromCodePoint(cp);
+      i += more + 1;
+    }
+    return out;
+  }
+
+  /**
+   * The other readings of a value read from a body's bytes, one character
+   * each, which is its ISO-8859-1 reading: UTF-8, when its bytes are UTF-8,
+   * and windows-1252; each with its numeric character references decoded.
+   */
+  function byteReadings(value) {
+    if (!/[\x80-\xff]/.test(value) || /[^\x00-\xff]/.test(value)) return [];
+    const out = [];
+    const utf8 = utf8Decode(value);
+    if (utf8 !== null) out.push(utf8);
+    if (/[\x80-\x9f]/.test(value)) out.push(cp1252(value));
+    return out.concat(withReferences(out));
   }
 
   // --- tokenizers ----------------------------------------------------------
@@ -1242,7 +1304,7 @@
    * sent as `query`, JSON, or urlencoded fields. Its edits are in the value's
    * own coordinates, or null when it holds none of these.
    */
-  function nestedEdits(value, name, live) {
+  function nestedEdits(value, name, live, bytes) {
     if (value.length > PARSE_LIMIT) return null;
     let leaves = null;
     if (words(name).includes('query') && GRAPHQL_DOCUMENT.test(value)) leaves = graphqlLeaves(value);
@@ -1250,7 +1312,7 @@
     else if (FORM_SHAPE.test(value)) leaves = formLeaves(value);
     if (!leaves) return null;
     const edits = [];
-    for (const leaf of leaves) maskLeaf(leaf, edits, true, live);
+    for (const leaf of leaves) maskLeaf(leaf, edits, true, live, bytes);
     return edits;
   }
 
@@ -1259,9 +1321,10 @@
    * live value (`live`, from liveValues(), or null), or, for a string, in
    * parts: what a structure inside it masks, else card numbers written in
    * groups within it. Pushes edits { start, end, text, path, reason }, and
-   * `live`, the value, for one the live-value rule made.
+   * `live`, the value, for one the live-value rule made. With `bytes`, the
+   * leaf was read from a body's bytes (see leafHit()).
    */
-  function maskLeaf(leaf, edits, nested, live = null) {
+  function maskLeaf(leaf, edits, nested, live = null, bytes = false) {
     const { value } = leaf;
     if (value === '' || MARKER.test(value)) return;
     const whole = (reason, liveValue) =>
@@ -1270,12 +1333,12 @@
     if (reason) return whole(reason);
     const cards = cardsAllowed(leaf.name, leaf.parent);
     if (cards && isCardNumber(value)) return whole('card');
-    const hit = live ? leafHit(live, leaf) : null;
+    const hit = live ? leafHit(live, leaf, bytes) : null;
     if (hit) return whole(hit.reason, hit.value);
     const view = leaf.view;
     if (leaf.kind !== 'string' || !view) return;
     if (!nested) {
-      const inner = nestedEdits(value, leaf.name, live);
+      const inner = nestedEdits(value, leaf.name, live, bytes);
       if (inner) {
         for (const e of inner) {
           edits.push({
@@ -1324,9 +1387,11 @@
    * live values looked for inside it. `live` is what liveValues() made, or
    * null. Returns { text, changed, masked: [{ path, reason }] }, the paths
    * relative to the body ('' for the body as a whole), and `live` on a hit
-   * of the live-value rule.
+   * of the live-value rule. With `bytes`, `text` is a body's bytes, one
+   * character each, and the live-value rule reads its values as the
+   * charsets it may be in (see byteReadings()).
    */
-  function maskText(text, mimeType = '', live = null) {
+  function maskText(text, mimeType = '', live = null, bytes = false) {
     live = liveOf(live);
     const type = String(mimeType || '').toLowerCase();
     const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
@@ -1340,9 +1405,9 @@
     }
     const edits = [];
     if (leaves) {
-      for (const leaf of leaves) maskLeaf(leaf, edits, false, live);
+      for (const leaf of leaves) maskLeaf(leaf, edits, false, live, bytes);
     } else {
-      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live);
+      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live, bytes);
       for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
       if (live) liveTextEdits(text, live, edits);
     }
@@ -1626,6 +1691,9 @@
   };
   const decodeQueryPart = (text) => percentView(text, 0, text.length, true).value;
 
+  /** Types of text: text/*, and JSON, XML, urlencoded forms and GraphQL, also as a suffix (application/soap+xml). */
+  const TEXT_TYPE = /^\s*(?:text\/|[\w.+-]+\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql)\s*(?:;|$))/i;
+
   /**
    * Mask a request body (HAR postData) in place. Returns the masked byte
    * length, or null when nothing changed or the body was left out whole: a
@@ -1641,10 +1709,13 @@
       } catch {
         return null;
       }
-      // Of binary bodies, only a multipart form's text fields are read: its
-      // bytes as one character each, which leaves ASCII as it is. Any binary
-      // body is searched for the live values' bytes.
-      const r = boundaryOf(post.mimeType) ? maskText(text, post.mimeType, live) : { text, changed: false, masked: [] };
+      // Of binary bodies, a multipart form's text fields are read, and a
+      // body whose type says it is text, as a page in a legacy charset
+      // sends one: its bytes as one character each, which leaves ASCII as
+      // it is in the charsets that keep it (ISO-8859-1, windows-1252,
+      // Shift_JIS). Any binary body is searched for the live values' bytes.
+      const textual = boundaryOf(post.mimeType) || TEXT_TYPE.test(post.mimeType || '');
+      const r = textual ? maskText(text, post.mimeType, live, true) : { text, changed: false, masked: [] };
       const found = live ? live.bytes.find((b) => r.text.includes(b.bytes)) : null;
       for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason, hit.live);
       if (found) {
