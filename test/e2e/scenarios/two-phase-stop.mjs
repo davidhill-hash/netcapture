@@ -337,7 +337,8 @@ await h.scenario('two-phase-stop', async (t) => {
       finish?.status === 200 &&
         meta.status === 'finished' &&
         meta.entries === 6 &&
-        meta.chunks === 2 &&
+        // And the first, sent at Start, with the page of the tab open then.
+        meta.chunks === 3 &&
         meta.chunks === chunkFiles.length &&
         chunkFiles.every((n, i) => Number(n.slice(0, 6)) === i + 1) &&
         index.length === 6 &&

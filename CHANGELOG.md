@@ -477,6 +477,11 @@ project uses [Semantic Versioning](https://semver.org/).
   with their URLs, as a page whose document has no title still is. A title
   is masked as a URL is, the credentials of a query string in it, and
   clipped to 300 characters.
+- A tab open when recording starts gets a page of the capture at once, a
+  baseline page marked `_baseline: true`, titled as the tab shows it, and
+  its requests are filed under it until it navigates. Such a tab had no
+  page until then, and its requests none. With **Actions** on, its
+  `navigate` event, how `existing`, names that page.
 - The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
   in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
   clone or through `npm link`, as before, and every command takes the same

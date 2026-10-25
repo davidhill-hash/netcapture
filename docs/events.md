@@ -83,7 +83,7 @@ The tab's top-level document changed.
 
 | Member | Meaning |
 |---|---|
-| `how` | `existing`: the page a tab showed when recording started. `load`: a document was loaded. `same-document`: a single-page app changed its route (`pushState`, `replaceState`, a fragment). `back-forward`: Chrome restored the page from its back/forward cache. `prerender`: Chrome showed a page it had prerendered. |
+| `how` | `existing`: the page a tab showed when recording started, whose `page` is the tab's baseline page (`_baseline: true`). `load`: a document was loaded. `same-document`: a single-page app changed its route (`pushState`, `replaceState`, a fragment). `back-forward`: Chrome restored the page from its back/forward cache. `prerender`: Chrome showed a page it had prerendered. |
 | `type` | Chrome's navigation type, when it reports one: for a load, `differentDocument`, `reload`, `historyDifferentDocument` and others; for a route change, `historyApi`, `fragment` or `other` |
 | `cause` | Why the page asked for the navigation, when it did, within the 5 seconds before: `anchorClick`, `formSubmissionGet`, `formSubmissionPost`, `scriptInitiated`, `metaTagRefresh`, `reload` and others. A navigation the browser makes itself, from the address bar or the back button, has none. |
 | `req` | The `_requestId` of the document's request: every hop of a redirect has it, the POST of a form and the page it was redirected to included |

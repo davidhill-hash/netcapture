@@ -204,7 +204,7 @@ has answered (see [Reliability](#reliability)).
 | Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
 | Bodies | Response bodies and request POST data, subject to the settings above. A response that revalidated a cached one is recorded as the `304` the server sent, which Chrome reports as a `200`, with the body Chrome kept and its type in `content.mimeType`: a `304` has no `Content-Type` (see [Reading entries](cli.md#reading-entries)) |
 | Timings | DNS, connect, TLS, send, wait and receive |
-| Pages | One HAR page for each document a tab loads, from when the document was requested, titled with the document's title as the tab shows it once the page's head has been read (at `DOMContentLoaded`), or with its URL when it has none. Masked like a URL (see [Credential masking](#credential-masking)) and clipped to 300 characters |
+| Pages | One HAR page for each document a tab loads, from when the document was requested, titled with the document's title as the tab shows it once the page's head has been read (at `DOMContentLoaded`), or with its URL when it has none. Masked like a URL (see [Credential masking](#credential-masking)) and clipped to 300 characters. A tab open when recording starts gets a page at once, marked `_baseline: true`, from the moment it was attached and titled as the tab showed it then: what the page loaded before is not in the capture, and its requests from then on are filed under it |
 
 Entries follow HAR 1.2 with additional fields, including:
 

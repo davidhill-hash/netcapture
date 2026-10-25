@@ -1023,6 +1023,38 @@ export class Capture {
     this.onPage({ ...page });
   }
 
+  /**
+   * Open a page for a tab that was open when recording started, marked
+   * `_baseline: true`: it loaded its document before the debugger was
+   * attached, so no navigation opens one, and what it requests from now on
+   * is filed under it. Titled with its document's title, else its URL, as
+   * chrome.tabs.get gives them. None for an empty tab, one on the netcapture
+   * server, one that cannot be read, or one whose navigation the debugger
+   * reported first, which opened its page. Returns the page, or null.
+   */
+  async baseline(tabId) {
+    if (this.pages.has(tabId)) return null;
+    const at = Date.now();
+    const info = await this.readTab(tabId);
+    const url = typeof info?.url === 'string' ? info.url : '';
+    if (!url || url === 'about:blank' || this.onServer(url) || this.pages.has(tabId)) return null;
+    this.pageSeq += 1;
+    const title = documentTitle(info);
+    const page = {
+      id: `page_${this.pageTag}_${this.pageSeq}`,
+      startedDateTime: new Date(at).toISOString(),
+      title: title === null ? this.maskUrl(url) : clipChars(this.maskUrl(title), PAGE_TITLE_MAX_CHARS),
+      pageTimings: { onContentLoad: -1, onLoad: -1 },
+      _baseline: true,
+      _tabId: tabId,
+      _startTs: null,
+    };
+    this.pages.set(tabId, page);
+    this.pageUrls.set(page, url);
+    this.onPage({ ...page });
+    return page;
+  }
+
   async onPageTiming(source, method, params) {
     // Only the tab's own page times its HAR page. An out-of-process frame
     // fires DOMContentLoaded and load of its own, and so does a page Chrome

@@ -2177,6 +2177,55 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.notEqual(first.pages[0].id, second.pages[0].id));
 }
 
+// --- the pages of tabs open at Start ----------------------------------------
+{
+  // A tab open when recording starts loaded its page before; it gets a page
+  // at once, marked _baseline, with its document's title, and what it
+  // requests from then on is filed under it.
+  const { capture, entries, pages, tabs } = makeCapture({ serverBase: 'https://captures.example.test' }, { 'base.1': '{}' });
+  tabs.set(7, { url: 'https://app.example.test/orders', title: 'Orders – Acme Shop' });
+  tabs.set(8, { url: 'https://app.example.test/plain', title: 'https://app.example.test/plain' });
+  tabs.set(9, { url: 'https://app.example.test/session?user=jane&password=hunter22', title: '' });
+  tabs.set(10, { url: 'about:blank', title: '' });
+  tabs.set(11, { url: '', title: '' });
+  tabs.set(12, { url: 'https://captures.example.test/captures', title: 'netcapture' });
+  const before = Date.now();
+  const opened = [];
+  for (const tabId of [7, 8, 9, 10, 11, 12, 13]) opened.push(await capture.baseline(tabId));
+  await xhr(capture, { id: 'base.1' });
+  const byTab = (tabId) => pages.find((p) => p._tabId === tabId);
+
+  check('a tab open at Start gets a page at once, marked _baseline, titled with its document', () => {
+    const page = byTab(7);
+    assert.match(page.id, /^page_\w+_\d+$/);
+    assert.equal(page._baseline, true);
+    assert.equal(page.title, 'Orders – Acme Shop');
+    assert.ok(Date.parse(page.startedDateTime) >= before - 1 && Date.parse(page.startedDateTime) <= Date.now());
+    assert.deepEqual(page.pageTimings, { onContentLoad: -1, onLoad: -1 });
+  });
+  check('and what it requests after that is filed under it', () => assert.equal(entries[0].pageref, byTab(7).id));
+  check('a document with no title of its own is titled with its URL, masked', () => {
+    assert.equal(byTab(8).title, 'https://app.example.test/plain');
+    assert.equal(byTab(9).title, 'https://app.example.test/session?user=jane&password=%5Bmasked%3Apassword%5D');
+  });
+  check('an empty tab, a tab on the netcapture server and one that cannot be read get none', () => {
+    assert.deepEqual(pages.map((p) => p._tabId), [7, 8, 9]);
+    assert.deepEqual(opened.map((p) => p?._tabId ?? null), [7, 8, 9, null, null, null, null]);
+  });
+
+  // The debugger reported a navigation before the tab was read: that page is the tab's.
+  const raced = makeCapture();
+  let answer;
+  raced.capture.tabInfo = () => new Promise((resolve) => (answer = resolve));
+  const pending = raced.capture.baseline(7);
+  await raced.capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://app.example.test/next' } });
+  answer({ url: 'https://app.example.test/next', title: 'Next' });
+  await pending;
+  await raced.capture.baseline(7);
+  check('a tab whose navigation opened its page meanwhile gets no other', () =>
+    assert.deepEqual(raced.pages.map((p) => [p.title, p._baseline ?? false]), [['https://app.example.test/next', false]]));
+}
+
 // --- page titles ------------------------------------------------------------
 {
   // A page is titled with its document's title once its head has been read,

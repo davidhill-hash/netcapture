@@ -19,9 +19,13 @@ const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
 const storage = {};
 /** chrome.storage.session: survives a worker restart, cleared when the extension is reloaded or updated. */
 const sessionStorage = {};
+// The tabs start empty, as a new browser's do, so that a capture's upload
+// carries only what a check records: a tab that shows a page when recording
+// starts gets a page of the capture (a baseline page). The checks of page
+// activity, below, give them pages to show.
 const tabs = [
-  { id: 7, active: true, url: 'https://example.com/' },
-  { id: 9, active: false, url: 'https://example.com/other' },
+  { id: 7, active: true, url: 'about:blank' },
+  { id: 9, active: false, url: 'about:blank' },
 ];
 const attached = []; // tab ids, in attach order
 let focusedWindow = 1; // the window chrome.tabs.query's currentWindow means in the worker
@@ -2091,13 +2095,15 @@ const entry = (path) => ({
 }
 
 {
-  await send({ type: 'start', label: 'stuck-session', project: 'acme-shop' });
   // A session Chrome will not let go of, as one on a page that has gained
   // another extension's frame.
+  tabs[1].url = 'https://example.com/other';
+  await send({ type: 'start', label: 'stuck-session', project: 'acme-shop' });
   failDetach.set(9, 'Cannot access a chrome-extension:// URL of different extension');
   const stopped = await stopAndDrain();
   failDetach.delete(9);
   held.delete(9);
+  tabs[1].url = 'about:blank';
 
   check('Stop says when a tab could not be detached, with Chrome\'s reason', () => {
     assert.match(stopped.detachError || '', /1 tab could not be detached/);
@@ -2899,6 +2905,9 @@ const unblock = (tabId) => {
 }
 
 // --- page activity -----------------------------------------------------------
+// From here on the tabs show pages of a site.
+tabs[0].url = 'https://example.com/';
+tabs[1].url = 'https://example.com/other';
 /** Network only with Actions switched on, as the popup's Streams save it. */
 const ACTIONS = {
   preset: 'custom',
@@ -3009,6 +3018,11 @@ const eventSeen = async (captureId, match, what) => {
   });
   check('each tab open at Start is navigate how existing, with its title', () => {
     assert.deepEqual([existing.url, existing.title], ['https://example.com/', 'Example Domain']);
+  });
+  check("and names the page its tab got at Start, the tab's baseline page", () => {
+    const baseline = chunks(captureId).flatMap((c) => c.pages || []).find((p) => p._tabId === 7 && p._baseline);
+    assert.ok(baseline, 'no baseline page for tab 7');
+    assert.equal(existing.page, baseline.id);
   });
   check('a navigation names its cause, its document request and its title', () => {
     assert.deepEqual([navigate.cause, navigate.req, navigate.title, navigate.t], ['anchorClick', 'NAV1', 'Next page', 1_789_000_000_250]);
@@ -3279,8 +3293,9 @@ const eventSeen = async (captureId, match, what) => {
   const har = await saveHar(captureId);
   // The drain does not try such a capture again.
   const requests = server.requests;
+  const chunksBefore = chunks(captureId).length;
   await send({ type: 'flush' });
-  const triedAgain = server.posts.some((p) => p.captureId === captureId && p.op === 'chunk' && p.seq > 1);
+  const triedAgain = chunks(captureId).length > chunksBefore;
   // The next Start leaves no more of it, as for a capture recorded with uploads off.
   const next = await send({ type: 'start', label: 'after-held', project: 'blog' });
   const afterNext = await store.getCapture(captureId);
@@ -4661,8 +4676,11 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 // --- page titles ------------------------------------------------------------
 {
   // Network only: a page is titled with its document's title, which the
-  // worker reads with chrome.tabs.get at DOMContentLoaded.
+  // worker reads with chrome.tabs.get at DOMContentLoaded; a tab open at
+  // Start gets a page at once.
   const T = { tabId: 7 };
+  tabs[0].title = 'Example Domain';
+  tabs[1].title = 'Other – Example';
   const capture = await send({ type: 'start', label: 'page-titles', project: 'blog' });
   const { captureId } = capture;
   listeners.debuggerEvent(T, 'Network.requestWillBeSent', {
@@ -4677,9 +4695,15 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   for (const page of chunks(captureId).flatMap((c) => c.pages || [])) pages.set(page.id, page);
   const titled = [...pages.values()].filter((p) => p._tabId === 7 && !p._baseline);
 
+  const baselines = [...pages.values()].filter((p) => p._baseline);
+
   check("a page is uploaded titled with its document's title", () =>
     assert.deepEqual(titled.map((p) => p.title), ['Titled – Example']));
+  check('each tab open at Start gets a page at once, marked _baseline, titled with its document', () =>
+    assert.deepEqual(baselines.map((p) => [p._tabId, p.title]).sort(), [[7, 'Example Domain'], [9, 'Other – Example']]));
+  check('without Actions too, and without a navigate event', () => assert.equal(capture.policy?.actions, false));
   delete tabs[0].title;
+  delete tabs[1].title;
   tabs[0].url = 'https://example.com/';
 }
 

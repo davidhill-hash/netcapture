@@ -318,8 +318,8 @@ async function enableDomains(target) {
 
 /**
  * Attach a tab and record it. `existing` is for a tab open when the capture
- * started, whose page is then recorded as navigate how existing, with Actions
- * on.
+ * started, which gets a page of the capture at once, a baseline page, and
+ * whose page is recorded as navigate how existing, with Actions on.
  */
 async function attachTab(tabId, url, { existing = false } = {}) {
   const ctx = live;
@@ -374,7 +374,12 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     // The frames its page loaded before it was attached, for the agent's
     // actions to name (see PageRecorder.frameOf()). Not waited for.
     if (ctx.agents) ctx.page.learnFrames(tabId);
-    if (existing) await ctx.page?.existing(tabId);
+    if (existing) {
+      // Its page loaded before the attach, so no navigation opens one: it
+      // gets one now, which navigate how existing then names.
+      await ctx.capture.baseline(tabId);
+      await ctx.page?.existing(tabId);
+    }
     // Refused on an earlier page, recorded now: the reason no longer applies.
     const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
     if (listed !== -1) {
