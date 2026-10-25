@@ -534,10 +534,10 @@ export class Capture {
    *        settled once the page agents have handed over every value they
    *        sent before it was asked for, or null when there is none to wait
    *        for (see syncAgents() in background.js)
-   * @param {{entry: (entry: object) => void, frame: (frame: object) => void}|null} [opts.links]
+   * @param {{entry: (entry: object, places: string[]) => void, frame: (frame: object) => void}|null} [opts.links]
    *        value links (links.js), handed each entry and each text frame a
-   *        page sends just before they are masked, so that what a person
-   *        typed is found in them as it was sent
+   *        page sends as they were sent, so that what a person typed is
+   *        found in them, with where masking replaced values in them
    */
   constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null }) {
     this.config = config;
@@ -672,23 +672,37 @@ export class Capture {
   }
 
   /**
-   * Hand value links what a request or frame sends, as it was sent: an
-   * entry, or { tabId, req, index, text, t } of a frame; and, once it is
-   * masked, where (`masked`, see linkMasked()). A failure there costs the
+   * Hand value links what a request or frame sent, as it was sent, with
+   * where masking replaced values in it: an entry and its `_masked` places,
+   * or { tabId, req, index, text, t, places } of a frame. A masked value
+   * links there only, and nothing else does. A failure there costs the
    * links, never the entry.
    */
-  link(kind, item) {
+  link(kind, ...args) {
     if (typeof this.links?.[kind] !== 'function') return;
     try {
-      this.links[kind](item);
+      this.links[kind](...args);
     } catch (err) {
       console.warn('[har] links', String(err));
     }
   }
 
-  /** Tell value links where the entry just handed over was masked: a masked value links there only. */
-  linkMasked(entry) {
-    if (entry._masked) this.link('masked', { tabId: entry._tabId, req: entry._requestId, places: entry._masked.map((m) => m.at) });
+  /**
+   * Mask an entry (see maskEntry()), and hand value links its request as it
+   * was sent, the URL and body masking replaces taken before, with where it
+   * was masked.
+   */
+  maskAndLink(entry, opts) {
+    const request = this.links ? entry.request : null;
+    const post = request?.postData;
+    const sent = request && {
+      startedDateTime: entry.startedDateTime,
+      _tabId: entry._tabId,
+      _requestId: entry._requestId,
+      request: { url: request.url, postData: post && { text: post.text, mimeType: post.mimeType, _encoding: post._encoding } },
+    };
+    this.maskEntry(entry, opts);
+    if (sent) this.link('entry', sent, (entry._masked ?? []).map((m) => m.at));
   }
 
   /** Mask an entry in place, and keep the live values that masked a document's URL. */
@@ -1300,7 +1314,7 @@ export class Capture {
     // handed them over, in its place among the socket's frames, which the
     // socket's entry waits for (see agentsSynced()). Until then it is held
     // in memory only, as a request body is until its response, and value
-    // links are handed it then, just before it is masked.
+    // links are handed it then, as it was sent, with where it was masked.
     const synced = this.agentsSynced();
     if (!synced && !socket.masking) {
       this.maskSent(socket, message, index, t);
@@ -1314,41 +1328,41 @@ export class Capture {
   }
 
   /**
-   * Hand value links frame `index` of `socket`, which the page sent at `t`,
-   * whole and as it was sent, when it is text: compared there with what was
-   * typed, in the worker's memory only. Whether it was.
+   * Hand value links frame `index` of `socket`, which the page sent at `t`
+   * as `text`, whole, when it is text, with where masking replaced values
+   * in it: compared there with what was typed, in the worker's memory only.
    */
-  linkFrame(socket, message, index, t) {
-    if ((message.opcode != null && message.opcode !== 1) || !message.data) return false;
-    this.link('frame', { tabId: socket.tabId, req: socket.requestId, index, text: message.data, t });
-    return true;
+  linkFrame(socket, message, index, t, text = message.data, places = []) {
+    if ((message.opcode != null && message.opcode !== 1) || !text) return;
+    this.link('frame', { tabId: socket.tabId, req: socket.requestId, index, text, t, places });
   }
 
   /**
    * Mask frame `index` of `socket`, one the page sent at `t`, with the live
-   * values known now, then clip it. Value links are handed it first, and
-   * then where it was masked.
+   * values known now, then clip it. Value links are handed it as it was
+   * sent, with where it was masked.
    */
   maskSent(socket, message, index, t) {
-    const linked = this.linkFrame(socket, message, index, t);
+    const text = message.data;
     let masked = null;
     try {
       masked = this.mask.maskFrame(message, this.liveValues());
     } catch (err) {
-      // What could not be masked is not kept.
+      // What could not be masked is not kept, nor linked.
       console.warn('[har] frame masking failed', String(err));
       message.data = '';
+      return;
     }
+    let places = [];
     if (masked) {
       message.data = masked.text;
-      const places = masked.masked.map((hit) => `frame:${index}${hit.path ? `:${hit.path}` : ''}`);
+      places = masked.masked.map((hit) => `frame:${index}${hit.path ? `:${hit.path}` : ''}`);
       for (const [i, hit] of masked.masked.entries()) {
         if (socket.masked.length >= this.mask.MAX_MASKED) break;
         socket.masked.push({ at: places[i], reason: hit.reason });
       }
-      // Where it was masked: a masked value links there only.
-      if (linked) this.link('masked', { tabId: socket.tabId, req: socket.requestId, frame: index, places });
     }
+    this.linkFrame(socket, message, index, t, text, places);
     clipFrame(message);
   }
 
@@ -1405,9 +1419,7 @@ export class Capture {
       _masked: socket.masked.length ? socket.masked : undefined,
     };
     // Its frames sent were linked and masked, each on its own; its URL is now.
-    this.link('entry', entry);
-    this.maskEntry(entry, { frames: false });
-    this.linkMasked(entry);
+    this.maskAndLink(entry, { frames: false });
     this.stats.entries += 1;
     this.onEntry(entry);
   }
@@ -1545,9 +1557,7 @@ export class Capture {
     };
     // Last, so that what is read from the request above (its operation and
     // method override), and what value links compare, is what was sent.
-    this.link('entry', entry);
-    this.maskEntry(entry);
-    this.linkMasked(entry);
+    this.maskAndLink(entry);
 
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;

@@ -416,10 +416,8 @@ check('a masked value is linked where the request was masked, with masked: <reas
   const secret = 'Tr0ub4dor&3-extra';
   linker.commit(commit({ e: 'k3f9qa.9', masked: 'password', editAt: T0 - 1000, values: [{ value: secret, match: 'exact' }], typed: [{ value: 'Tr0ub4dor', at: T0 - 500 }] }));
   env.clock = T0 + 100;
-  linker.entry(entry({ t: T0 + 50, req: 'L9', url: `https://blog.example.com/session?p=${encodeURIComponent(secret)}`, body: JSON.stringify({ user: 'ada', p: secret }) }));
-  assert.deepEqual(links(), [], 'nothing until capture.js says where it masked the request');
-  // As capture.js says once maskEntry() has run: the entry's _masked places.
-  linker.masked({ tabId: TAB, req: 'L9', places: ['url:p', 'body:$.p', 'header:content-length'] });
+  // As capture.js hands it over once maskEntry() has run: with the entry's _masked places.
+  linker.entry(entry({ t: T0 + 50, req: 'L9', url: `https://blog.example.com/session?p=${encodeURIComponent(secret)}`, body: JSON.stringify({ user: 'ada', p: secret }) }), ['url:p', 'body:$.p', 'header:content-length']);
   assert.deepEqual(links().map(linkOf), ['k3f9qa.9 L9 query:p exact masked:password', 'k3f9qa.9 L9 body:$.p exact masked:password']);
   const text = JSON.stringify(env.events);
   assert.ok(!text.includes(secret) && !text.includes('Tr0ub4dor'), text);
@@ -432,19 +430,41 @@ check('a masked value is never linked where the request holds it in clear, nor a
   const { linker, env, links } = makeLinker();
   linker.editBegan(TAB, 'pw', T0);
   env.clock = T0 + 300;
-  linker.entry(entry({ method: 'GET', t: T0 + 250, req: 'Y1', url: 'https://shop.example.com/api/stats?year=2024' }));
-  linker.masked({ tabId: TAB, req: 'Y1', places: [] });
+  linker.entry(entry({ method: 'GET', t: T0 + 250, req: 'Y1', url: 'https://shop.example.com/api/stats?year=2024' }), []);
   env.clock = T0 + 1000;
   linker.commit(commit({ e: 'k3f9qa.10', t: T0 + 1000, editAt: T0, field: 'pw', masked: 'password', values: [{ value: '2024Summer!', match: 'exact' }], typed: [{ value: '2024', at: T0 + 200 }, { value: '2024Sum', at: T0 + 600 }] }));
   env.clock = T0 + 1200;
-  linker.entry(entry({ method: 'GET', t: T0 + 1100, req: 'Y2', url: 'https://shop.example.com/u/2024Summer!/stats?year=2024&k=2024SUMMER!' }));
-  linker.masked({ tabId: TAB, req: 'Y2', places: [] });
-  linker.entry(entry({ t: T0 + 1150, req: 'Y3', body: JSON.stringify({ a: '2024Sum', b: '2024summer!', c: '2024Summer!' }) }));
-  linker.masked({ tabId: TAB, req: 'Y3', places: ['body:$.a', 'body:$.b', 'body:$.c'] });
-  // Places said of another request than the one handed over last are not taken.
+  linker.entry(entry({ method: 'GET', t: T0 + 1100, req: 'Y2', url: 'https://shop.example.com/u/2024Summer!/stats?year=2024&k=2024SUMMER!' }), []);
+  linker.entry(entry({ t: T0 + 1150, req: 'Y3', body: JSON.stringify({ a: '2024Sum', b: '2024summer!', c: '2024Summer!' }) }), ['body:$.a', 'body:$.b', 'body:$.c']);
+  // Nor where the request was not masked at all.
   linker.entry(entry({ t: T0 + 1160, req: 'Y4', body: JSON.stringify({ c: '2024Summer!' }) }));
-  linker.masked({ tabId: TAB, req: 'Y3', places: ['body:$.c'] });
   assert.deepEqual(links().map(linkOf), ['k3f9qa.10 Y3 body:$.c exact masked:password']);
+});
+
+check('a place masking replaced links a masked value only: a value in clear linked there would say what the masked one is', () => {
+  // The password summer2024 committed, then a note in clear, SUMMER2024,
+  // then a search typed as "summer2024 vacation photos", whose typeahead
+  // asks for summer2024 over HTTP and over a WebSocket, where the live-value
+  // rule masks it. From the request side (the note) and from the commit's
+  // (the search, as it was typed), only the password links there.
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.1', t: T0, editAt: T0 - 1000, field: 'pw', masked: 'password', values: [{ value: 'summer2024', match: 'exact' }] }));
+  linker.commit(commit({ e: 'k3f9qa.2', t: T0 + 500, editAt: T0 + 200, field: 'note', values: [{ value: 'SUMMER2024', match: 'exact' }] }));
+  linker.edited(TAB, 'q', T0 + 1000);
+  env.clock = T0 + 1500;
+  linker.entry(entry({ method: 'GET', t: T0 + 1450, req: 'Q1', url: 'https://blog.example.com/api/lookup?q=summer2024' }), ['url:q']);
+  linker.frame({ tabId: TAB, req: 'WS1', index: 0, text: JSON.stringify({ q: 'summer2024' }), t: T0 + 1460, places: ['frame:0:$.q'] });
+  env.clock = T0 + 3000;
+  linker.commit(commit({ e: 'k3f9qa.4', t: T0 + 3000, editAt: T0 + 1000, field: 'q', values: [{ value: 'summer2024 vacation photos', match: 'exact' }], typed: [{ value: 'summer2024', at: T0 + 1400 }, { value: 'summer2024 vac', at: T0 + 2000 }] }));
+  // The note in clear still links where the request has it in clear.
+  env.clock = T0 + 3200;
+  linker.entry(entry({ method: 'GET', t: T0 + 3100, req: 'Q2', url: 'https://blog.example.com/api/lookup?q=summer2024&n=SUMMER2024' }), ['url:q']);
+  assert.deepEqual(links().map(linkOf), [
+    'k3f9qa.1 Q1 query:q exact masked:password',
+    'k3f9qa.1 WS1 ws:0:$.q exact masked:password',
+    'k3f9qa.2 Q2 query:n exact',
+    'k3f9qa.1 Q2 query:q exact masked:password',
+  ]);
 });
 
 check('a masked value sent before its commit links when the value is committed, where the request was masked only', () => {
@@ -455,10 +475,8 @@ check('a masked value sent before its commit links when the value is committed, 
   const { linker, env, links } = makeLinker();
   linker.editBegan(TAB, 'otp', T0);
   env.clock = T0 + 520;
-  linker.entry(entry({ t: T0 + 500, req: 'V1', url: 'https://shop.example.com/verify/834291', body: JSON.stringify({ code: '834291', ref: '834291' }) }));
-  linker.masked({ tabId: TAB, req: 'V1', places: ['body:$.code'] });
-  linker.entry(entry({ t: T0 - 100, req: 'V0', body: JSON.stringify({ code: '834291' }) }));
-  linker.masked({ tabId: TAB, req: 'V0', places: ['body:$.code'] });
+  linker.entry(entry({ t: T0 + 500, req: 'V1', url: 'https://shop.example.com/verify/834291', body: JSON.stringify({ code: '834291', ref: '834291' }) }), ['body:$.code']);
+  linker.entry(entry({ t: T0 - 100, req: 'V0', body: JSON.stringify({ code: '834291' }) }), ['body:$.code']);
   assert.deepEqual(links(), []);
   env.clock = T0 + 1500;
   linker.commit(commit({ e: 'k3f9qa.12', t: T0 + 1500, editAt: T0, field: 'otp', masked: 'one-time-code', values: [{ value: '834291', match: 'exact' }], typed: [{ value: '8342', at: T0 + 300 }] }));
@@ -468,8 +486,7 @@ check('a masked value sent before its commit links when the value is committed, 
 check("a masked prompt answer sent before the worker heard of the close links once it does, where the request was masked", () => {
   const { linker, env, links } = makeLinker();
   env.clock = T0 + 40;
-  linker.entry(entry({ t: T0 + 2, req: 'P9', body: JSON.stringify({ pin: '4321', note: '4321' }) }));
-  linker.masked({ tabId: TAB, req: 'P9', places: ['body:$.pin'] });
+  linker.entry(entry({ t: T0 + 2, req: 'P9', body: JSON.stringify({ pin: '4321', note: '4321' }) }), ['body:$.pin']);
   assert.equal(linker.tabs.get(TAB).held.length, 1, 'held unread, with where it was masked');
   env.clock = T0 + 60;
   linker.commit(commit({ e: 'k3f9qa.13', t: T0 + 60, editAt: T0, masked: 'pin', values: [{ value: '4321', match: 'exact' }] }));
@@ -480,14 +497,12 @@ check("a frame's masked places link a masked value, and its whole body masked is
   const { linker, env, links } = makeLinker();
   linker.commit(commit({ e: 'k3f9qa.11', masked: 'one-time-code', values: [{ value: '834291', match: 'exact' }] }));
   env.clock = T0 + 300;
-  linker.frame({ tabId: TAB, req: 'WS2', index: 3, text: JSON.stringify({ code: '834291' }), t: T0 + 200 });
-  linker.masked({ tabId: TAB, req: 'WS2', frame: 2, places: ['frame:2:$.code'] });
-  linker.frame({ tabId: TAB, req: 'WS2', index: 4, text: JSON.stringify({ code: '834291' }), t: T0 + 250 });
-  linker.masked({ tabId: TAB, req: 'WS2', frame: 4, places: ['frame:4:$.code'] });
+  // Places of another frame than its own are not its.
+  linker.frame({ tabId: TAB, req: 'WS2', index: 3, text: JSON.stringify({ code: '834291' }), t: T0 + 200, places: ['frame:2:$.code'] });
+  linker.frame({ tabId: TAB, req: 'WS2', index: 4, text: JSON.stringify({ code: '834291' }), t: T0 + 250, places: ['frame:4:$.code'] });
   const BOUNDARY_B = '----nc8';
   const bytes = Buffer.from(`--${BOUNDARY_B}\r\nContent-Disposition: form-data; name="code"\r\n\r\n834291\r\n--${BOUNDARY_B}--\r\n`);
-  linker.entry(entry({ t: T0 + 260, req: 'U2', body: bytes.toString('base64'), base64: true, type: `multipart/form-data; boundary=${BOUNDARY_B}` }));
-  linker.masked({ tabId: TAB, req: 'U2', places: ['body'] });
+  linker.entry(entry({ t: T0 + 260, req: 'U2', body: bytes.toString('base64'), base64: true, type: `multipart/form-data; boundary=${BOUNDARY_B}` }), ['body']);
   assert.deepEqual(links().map(linkOf), ['k3f9qa.11 WS2 ws:4:$.code exact masked:one-time-code', 'k3f9qa.11 U2 part:code exact masked:one-time-code']);
 });
 

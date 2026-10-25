@@ -537,7 +537,7 @@ from the fields on screen to the fields of the API
 ([docs/cli.md](cli.md)).
 
 - **Compared as sent.** A request, and a frame a page sent, is compared
-  just before it is masked, once the page agents have synced, so a
+  as it was sent, once the page agents have synced and it is masked, so a
   credential's value is linked too: the link says why it was masked and,
   as every link, holds no value. A value is taken whole from its live
   value, a credential's in clear, and otherwise as its `input` event has
@@ -547,7 +547,10 @@ from the fields on screen to the fields of the API
   it was committed: never to what it held while being typed, in another
   letter case or by its digits, nor to a place masking leaves in clear,
   such as a URL's path. A link there would say which part of a credential
-  the capture holds in clear.
+  the capture holds in clear. A place masking replaced links nothing
+  else: a value shown in clear linked there, as a search typed on the way
+  to `summer2024 vacation photos` is to a typeahead that sent the password
+  `summer2024`, would say what the masked one is.
 - **Plain text, in memory only.** Values are compared trimmed, case-folded,
   by their digits, as a choice's option, as held while being typed, or as a
   prefix of what was being typed. What is compared is kept in the service

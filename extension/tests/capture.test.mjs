@@ -1320,15 +1320,15 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 // --- value links --------------------------------------------------------------
 //
 // With Actions on, value links (links.js) are handed every entry, and every
-// text frame a page sends, before they are masked: what a person typed into
-// a credential field is linked to where a request sent it, as it was sent.
+// text frame a page sends, as they were sent, with where masking replaced
+// values in them: what a person typed into a credential field is linked to
+// where a request sent it, and there only.
 
 {
   const seen = [];
   const links = {
-    entry: (entry) => seen.push({ kind: 'entry', entry: JSON.parse(JSON.stringify(entry)) }),
+    entry: (entry, places) => seen.push({ kind: 'entry', entry: JSON.parse(JSON.stringify(entry)), places }),
     frame: (frame) => seen.push({ kind: 'frame', ...frame }),
-    masked: (where) => seen.push({ kind: 'masked', ...where }),
   };
   const entries = [];
   const capture = new Capture({
@@ -1353,7 +1353,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lnws.1', timestamp: 7001.25, response: { opcode: 1, payloadData: '{"password":"hunter2-ws-link"}' } });
   await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lnws.1', timestamp: 7001.5, response: { opcode: 2, payloadData: 'AAEC' } });
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'lnws.1', timestamp: 7002 });
-  check('value links are handed each entry before it is masked, with its request id and tab', () => {
+  check('value links are handed each entry as it was sent, with its request id and tab', () => {
     const [first] = seen;
     assert.equal(first.kind, 'entry');
     assert.equal(first.entry.request.postData.text, '{"user":"ada","password":"hunter2-links"}');
@@ -1364,7 +1364,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
   check('and each text frame the page sends, unmasked, with its index among the frames and when it was sent', () => {
     const frames = seen.filter((s) => s.kind === 'frame');
-    assert.deepEqual(frames, [{ kind: 'frame', tabId: 7, req: 'lnws.1', index: 1, text: '{"password":"hunter2-ws-link"}', t: 1_756_000_601_250 }]);
+    assert.deepEqual(frames, [{ kind: 'frame', tabId: 7, req: 'lnws.1', index: 1, text: '{"password":"hunter2-ws-link"}', t: 1_756_000_601_250, places: ['frame:1:$.password'] }]);
     assert.equal(entries[1]._webSocketMessages[1].data, '{"password":"[masked:password]"}');
   });
   check("and the socket's entry, for its URL, once it is filed", () => {
@@ -1372,16 +1372,13 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.equal(socket.entry.request.url, 'wss://app.example.test/socket?pin=4321');
     assert.equal(socket.entry._requestId, 'lnws.1');
   });
-  check('each, once masked, with where it was masked: an entry by its _masked places, a frame by its own', () => {
+  check('each with where it was masked: an entry by its _masked places, a frame by its own', () => {
     assert.deepEqual(
-      seen.map((s) => (s.kind === 'masked' ? ['masked', s.tabId, s.req, s.frame ?? null, s.places] : [s.kind, s.kind === 'entry' ? s.entry._requestId : s.index])),
+      seen.map((s) => [s.kind, s.kind === 'entry' ? s.entry._requestId : s.index, s.places]),
       [
-        ['entry', 'ln.1'],
-        ['masked', 7, 'ln.1', null, ['url:password', 'body:$.password']],
-        ['frame', 1],
-        ['masked', 7, 'lnws.1', 1, ['frame:1:$.password']],
-        ['entry', 'lnws.1'],
-        ['masked', 7, 'lnws.1', null, ['frame:1:$.password', 'url:pin']],
+        ['entry', 'ln.1', ['url:password', 'body:$.password']],
+        ['frame', 1, ['frame:1:$.password']],
+        ['entry', 'lnws.1', ['frame:1:$.password', 'url:pin']],
       ],
     );
   });
@@ -1406,6 +1403,34 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   await exchange(broken, { id: 'ln.2', url: 'https://blog.example.test/a', wire: {} });
   console.warn = warn;
   check('a failure in value links costs the links, never the entry', () => assert.equal(entries.at(-1)._requestId, 'ln.2'));
+}
+
+{
+  // The password summer2024 committed, then a search typed as "summer2024
+  // vacation photos", whose typeahead asks for summer2024, which the
+  // live-value rule masks in its URL: the password links there, masked, and
+  // the search, in clear, does not, which would say what the password is.
+  const T = 1_756_000_000_000;
+  const events = [];
+  const linker = new ValueLinker({ emit: (fields) => (events.push(fields), fields), now: () => T + 500 });
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+    secrets: () => [{ value: 'summer2024', reason: 'password' }],
+    links: linker,
+  });
+  linker.commit({ tab: 7, e: 'pw', t: T - 5000, editAt: T - 6000, field: 'pw', masked: 'password', values: [{ value: 'summer2024', match: 'exact' }] });
+  linker.edited(7, 'q', T - 500);
+  await exchange(capture, { id: 'ta.1', url: 'https://blog.example.test/api/lookup?q=summer2024' });
+  linker.commit({ tab: 7, e: 'search', t: T + 400, editAt: T - 500, field: 'q', values: [{ value: 'summer2024 vacation photos', match: 'exact' }], typed: [{ value: 'summer2024', at: T - 100 }] });
+  check('a place the live-value rule masked links the masked value there, never one typed in clear', () => {
+    assert.equal(entries[0].request.url, 'https://blog.example.test/api/lookup?q=%5Bmasked%3Apassword%5D');
+    assert.deepEqual(events.filter((e) => e.kind === 'link').map((l) => `${l.e} ${l.req} ${l.at} ${l.match} ${l.masked}`), ['pw ta.1 query:q exact password']);
+  });
 }
 
 // --- the live-value rule -------------------------------------------------------
@@ -1669,8 +1694,8 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 // --- value links, once the agents have synced -----------------------------------
 //
 // What a page sends waits for the agents' sync before it is masked, and value
-// links are handed it then, unmasked, just before it is masked, with where
-// masking replaced values, by the value the sync brought too. A one-time
+// links are handed it then, as it was sent, with where masking replaced
+// values, by the value the sync brought too. A one-time
 // code a page sends the moment its last digit is typed, under names that say
 // nothing, before the agent's port delivers it, is linked where it is masked
 // once it is committed, and nothing unmasked is filed meanwhile.
@@ -1696,17 +1721,13 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     synced: () => (answering ? Promise.resolve() : new Promise((resolve) => syncs.push(resolve))),
     // What capture.js hands the linker, noted on the way: whether it holds the code in clear.
     links: {
-      entry: (entry) => {
-        seen.push(['entry', entry._requestId, JSON.stringify(entry.request).includes(CODE)]);
-        linker.entry(entry);
+      entry: (entry, places) => {
+        seen.push(['entry', entry._requestId, JSON.stringify(entry.request).includes(CODE), places]);
+        linker.entry(entry, places);
       },
       frame: (frame) => {
-        seen.push(['frame', frame.req, frame.index, frame.text.includes(CODE)]);
+        seen.push(['frame', frame.req, frame.index, frame.text.includes(CODE), frame.places]);
         linker.frame(frame);
-      },
-      masked: (where) => {
-        seen.push(['masked', where.req, where.frame ?? null, where.places]);
-        linker.masked(where);
       },
     },
   });
@@ -1743,16 +1764,10 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 
   check('value links are handed nothing a page sent until the agents have synced, as nothing is masked or filed', () =>
     assert.deepEqual(before, { seen: 0, entries: 0 }));
-  check('then the frame and the request, each unmasked, and where it was masked, by the value the sync brought', () => {
+  check('then the frame and the request, each unmasked, with where it was masked, by the value the sync brought', () => {
     const of = (req) => seen.filter((s) => s[1] === req);
-    assert.deepEqual(of('vls.1').slice(0, 2), [
-      ['frame', 'vls.1', 0, true],
-      ['masked', 'vls.1', 0, ['frame:0:$.n']],
-    ]);
-    assert.deepEqual(of('vls.2'), [
-      ['entry', 'vls.2', true],
-      ['masked', 'vls.2', null, ['body:$.n']],
-    ]);
+    assert.deepEqual(of('vls.1')[0], ['frame', 'vls.1', 0, true, ['frame:0:$.n']]);
+    assert.deepEqual(of('vls.2'), [['entry', 'vls.2', true, ['body:$.n']]]);
   });
   check('and nothing unmasked was filed', () => {
     assert.equal(entries.length, 2);

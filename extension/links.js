@@ -11,12 +11,14 @@
 // nothing of them is kept but there: not queued, not stored, not uploaded,
 // and lost with the worker. A link carries no value. One of a credential
 // field says why it is masked (`masked`), and is linked only where the
-// request has it masked: capture.js says where it masked each request and
-// frame it handed over (see masked()), and the value links there exactly
-// as it was committed, from either side, never as it was being typed, in
-// another case or by its digits, nor where a request holds it in clear,
-// such as a URL's path, since a link would then say which part of a
-// credential the capture holds in clear.
+// request has it masked: capture.js hands over each request and frame as
+// it was sent with where masking then replaced values (its places), and
+// the value links there exactly as it was committed, from either side,
+// never as it was being typed, in another case or by its digits, nor where
+// a request holds it in clear, such as a URL's path, since a link would
+// then say which part of a credential the capture holds in clear. A place
+// masking replaced links a masked value only: a value shown in clear
+// linked there would say what the masked one is, or begins with.
 //
 // A link is emitted by whichever side comes second:
 //
@@ -266,6 +268,22 @@ function maskedAt(at) {
   return null;
 }
 
+/**
+ * Whether masking replaced what `item`, a request or frame read, sends at
+ * `at`: one of its places (see maskedAt()), or any place in its body when
+ * the body was left out whole (`body`), as a binary body is.
+ */
+function maskedHere(item, at) {
+  const place = item.places ? maskedAt(at) : null;
+  return place != null && (item.places.has(place) || (item.places.has('body') && place.startsWith('body')));
+}
+
+/** The places a request or frame was masked at, as a set, or null for none. */
+function placesOf(places) {
+  const list = Array.isArray(places) ? places.filter((p) => typeof p === 'string' && p) : [];
+  return list.length ? new Set(list) : null;
+}
+
 /** A leaf ready to compare. */
 const prepareLeaf = (leaf) => (leaf.bool ? { at: leaf.at, bool: leaf.value === 'true' } : { at: leaf.at, ...prepared(leaf.value) });
 
@@ -371,11 +389,6 @@ export class ValueLinker {
     this.stats = { links: 0, dropped: 0, compared: 0, scanned: 0 };
     /** Per tab: the links dropped for a cap and not yet reported, { since, dropped, timer }. */
     this.capped = new Map();
-    /**
-     * What a tab sent last, { tabId, holder }, which capture.js masks next
-     * (see masked()): the item read, or what is held unread.
-     */
-    this.last = null;
     this.closed = false;
   }
 
@@ -454,7 +467,7 @@ export class ValueLinker {
    * The commits of a tab by the values a leaf could equal: their text,
    * case-folded and digits, and what was typed. Made again when the commits
    * change, which is far less often than requests come. Masked commits are
-   * not in it: they link only where a request was masked (see masked()).
+   * not in it: they link only where a request was masked (see linkMasked()).
    */
   indexOf(tab) {
     if (tab.index) return tab.index;
@@ -501,7 +514,7 @@ export class ValueLinker {
    * edited again when the request started, whose commit is to come. The
    * commits being edited when it started are found once for all its leaves,
    * so that a request of 5,000 leaves costs lookups, not a scan of the ring
-   * for each.
+   * for each. A place masking replaced is left to the masked commits.
    */
   offer(tabId, tab, item) {
     const index = this.indexOf(tab);
@@ -510,6 +523,7 @@ export class ValueLinker {
     this.stats.scanned += index.typing.length;
     const reedited = this.reedited(tab, item);
     for (const leaf of item.leaves) {
+      if (maskedHere(item, leaf.at)) continue;
       const best = new Map();
       for (const commit of this.candidates(index, leaf, editing)) {
         if (reedited.has(commit.field)) continue;
@@ -531,22 +545,6 @@ export class ValueLinker {
   }
 
   /**
-   * Where capture.js masked the request or the frame it handed over last:
-   * the `at` of its entry's `_masked` items, or a frame's as `frame:<i>…`.
-   * Kept with it, for the masked commits of its tab, now and to come (see
-   * linkMasked()).
-   */
-  masked({ tabId, req, frame = null, places }) {
-    const last = this.last;
-    this.last = null;
-    if (this.closed || !last || last.tabId !== tabId || last.holder.req !== req || (last.holder.frame ?? null) !== frame) return;
-    if (!Array.isArray(places) || !places.length) return;
-    last.holder.places = new Set(places);
-    const tab = this.tabs.get(tabId);
-    if (tab && last.holder.leaves) this.linkMasked(tabId, tab, last.holder, tab.commits.filter((c) => c.masked));
-  }
-
-  /**
    * Link masked commits (`commits`) to the leaves of `item` at the places
    * it was masked, and there only: exactly as committed, a choice's option
    * as one, within the windows of any other link, and of each field the
@@ -556,11 +554,9 @@ export class ValueLinker {
    */
   linkMasked(tabId, tab, item, commits, earlier = []) {
     if (!item.places || !commits.length) return;
-    const whole = item.places.has('body');
     const reedited = this.reedited(tab, item);
     for (const leaf of item.leaves) {
-      const place = 'bool' in leaf ? null : maskedAt(leaf.at);
-      if (!place || !(item.places.has(place) || (whole && place.startsWith('body')))) continue;
+      if ('bool' in leaf || !maskedHere(item, leaf.at)) continue;
       const key = `${item.req}\n${leaf.at}`;
       if (earlier.some((other) => other.links.has(key))) continue;
       const best = new Map();
@@ -651,10 +647,12 @@ export class ValueLinker {
     }
     // The requests sent before it, as it was typed: those that started after
     // its edit began, and that no earlier commit of its field took already,
-    // when the request came before the worker heard of this edit.
+    // when the request came before the worker heard of this edit; never at
+    // a place masking replaced, which is a masked value's.
     for (const item of tab.items) {
       if (item.start < commit.editAt - this.limits.skewMs) continue;
       for (const leaf of item.leaves) {
+        if (maskedHere(item, leaf.at)) continue;
         const key = `${item.req}\n${leaf.at}`;
         if (earlier.some((other) => other.links.has(key))) continue;
         const match = matchOf(commit, leaf, item.start, this.limits);
@@ -663,9 +661,12 @@ export class ValueLinker {
     }
   }
 
-  /** A request, as capture.js emits its entry, before masking. */
-  entry(entry) {
-    this.last = null;
+  /**
+   * A request, as capture.js emits its entry: what it sent, as it was sent,
+   * and `places`, where masking then replaced values, as the `at` of the
+   * entry's `_masked` items (see maskEntry() in mask.js).
+   */
+  entry(entry, places = []) {
     if (this.closed || !isObject(entry)) return;
     const tabId = entry._tabId;
     const req = entry._requestId;
@@ -673,50 +674,48 @@ export class ValueLinker {
     if (tabId == null || typeof req !== 'string' || !req || !isObject(request)) return;
     const now = this.now();
     const start = Date.parse(entry.startedDateTime);
-    // What was sent, which capture.js masks in place once this returns.
+    // Only what is read, kept until it is.
     const post = isObject(request.postData) ? { text: request.postData.text, mimeType: request.postData.mimeType, _encoding: request.postData._encoding } : undefined;
     const sent = { request: { url: request.url, postData: post } };
-    this.sent(tabId, { req, start: Number.isFinite(start) ? start : now, arrived: now, read: () => requestLeaves(sent, this.limits.entryLeaves) });
+    this.sent(tabId, { req, start: Number.isFinite(start) ? start : now, arrived: now, places: placesOf(places), read: () => requestLeaves(sent, this.limits.entryLeaves) });
   }
 
   /**
-   * A text frame a page sent over a WebSocket, as it was sent, just before
-   * capture.js masks it once the page agents have synced: `index` its place
-   * among the socket's frames, `t` when it was sent.
+   * A text frame a page sent over a WebSocket, once capture.js has masked it
+   * after the page agents synced: `text` as it was sent, `index` its place
+   * among the socket's frames, `t` when it was sent, and `places` where
+   * masking replaced values in it, as `frame:<i>…`.
    */
-  frame({ tabId, req, index, text, t }) {
-    this.last = null;
+  frame({ tabId, req, index, text, t, places = [] }) {
     if (this.closed || tabId == null || typeof req !== 'string' || !req || !Number.isInteger(index)) return;
     const now = this.now();
-    this.sent(tabId, { req, frame: index, start: typeof t === 'number' && Number.isFinite(t) ? t : now, arrived: now, read: () => frameLeaves(index, text, this.limits.entryLeaves) });
+    const start = typeof t === 'number' && Number.isFinite(t) ? t : now;
+    this.sent(tabId, { req, start, arrived: now, places: placesOf(places), read: () => frameLeaves(index, text, this.limits.entryLeaves) });
   }
 
   /**
-   * What a tab sent, { req, start, arrived, read }, `read` giving its
-   * leaves: read now while something in the tab is edited or committed,
-   * else held unread for LINKS.heldMs, at most LINKS.held a tab, for an
-   * edit the worker hears of after it (see wake()).
+   * What a tab sent, { req, start, arrived, places, read }, `read` giving
+   * its leaves: read now while something in the tab is edited or
+   * committed, else held unread for LINKS.heldMs, at most LINKS.held a tab,
+   * for an edit the worker hears of after it (see wake()).
    */
   sent(tabId, sent) {
     const tab = this.tab(tabId);
     if (this.busy(tab, sent.arrived)) return this.read(tabId, tab, sent);
     tab.held.push(sent);
     while (tab.held.length > this.limits.held || sent.arrived - tab.held[0].arrived > this.limits.heldMs) tab.held.shift();
-    this.last = { tabId, holder: sent };
   }
 
   /** Read what a tab sent, compare it with the commits there are, and keep it in the leaf ring. */
   read(tabId, tab, sent) {
     const leaves = sent.read().map(prepareLeaf);
     if (!leaves.length) return;
-    // Where it was masked, when it was held meanwhile.
-    const item = { req: sent.req, frame: sent.frame ?? null, start: sent.start, arrived: sent.arrived, leaves, links: 0, places: sent.places ?? null };
+    const item = { req: sent.req, start: sent.start, arrived: sent.arrived, leaves, links: 0, places: sent.places };
     if (tab.commits.length) {
       this.offer(tabId, tab, item);
       this.linkMasked(tabId, tab, item, tab.commits.filter((c) => c.masked));
     }
     this.keep(tab, item);
-    this.last = { tabId, holder: item };
   }
 
   /** An edit begun at `at` heard of: what the tab sent since, and holds unread, is read. */

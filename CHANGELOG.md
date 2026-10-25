@@ -255,10 +255,11 @@ project uses [Semantic Versioning](https://semver.org/).
   autosave sends, or `prefix` for the start of one, as a typeahead asks,
   both of at least 3 characters and sent before the commit).
   The service worker compares commits, files and prompt answers with what
-  the tab's requests and frames send, as plain text, in memory only, just
-  before it masks them: a credential's value is linked too, with
-  `masked: <reason>`, but only where the request has it masked, and only
-  exactly as it was committed, and no link holds a value. A request links
+  the tab's requests and frames send, as plain text, in memory only, as
+  they were sent, with where it masked them: a credential's value is linked
+  too, with `masked: <reason>`, but only where the request has it masked,
+  and only exactly as it was committed, a place masked links no value
+  shown in clear, and no link holds a value. A request links
   only to a value whose edit began before it started, a value shorter than 4
   characters or a checkbox's state only within 10 seconds of its commit,
   and of one field's commits only to the latest; one sent while the field

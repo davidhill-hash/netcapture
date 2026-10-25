@@ -1432,8 +1432,8 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   const T = env.clock;
   const links = () => events.filter((e) => e.kind === 'link').map((l) => `${l.e} ${l.req} ${l.at} ${l.match}${l.masked ? ` masked:${l.masked}` : ''}`);
   const idOf = (match) => events.find(match)?.id;
-  const request = (req, t, url, body, type = 'application/json') =>
-    linker.entry({ startedDateTime: new Date(t).toISOString(), request: { method: body == null ? 'GET' : 'POST', url, headers: [], postData: body == null ? undefined : { mimeType: type, text: body } }, _requestId: req, _tabId: 7 });
+  const request = (req, t, url, body, type = 'application/json', places = []) =>
+    linker.entry({ startedDateTime: new Date(t).toISOString(), request: { method: body == null ? 'GET' : 'POST', url, headers: [], postData: body == null ? undefined : { mimeType: type, text: body } }, _requestId: req, _tabId: 7 }, places);
 
   // The title: typed from T, its first input reported late, as the agent batches it, then committed.
   recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: 'Spring', at: T + 150 }]);
@@ -1465,9 +1465,8 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   env.clock = T + 2050;
   recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'Tr0ub4dor&3', r: 'password', at: T + 2050 }]);
   env.clock = T + 2200;
-  request('S1', T + 2100, 'https://blog.example.com/session', JSON.stringify({ user: 'ada', p: 'Tr0ub4dor&3' }));
-  // Where capture.js then masked it.
-  linker.masked({ tabId: 7, req: 'S1', places: ['body:$.p'] });
+  // With where capture.js masked it.
+  request('S1', T + 2100, 'https://blog.example.com/session', JSON.stringify({ user: 'ada', p: 'Tr0ub4dor&3' }), 'application/json', ['body:$.p']);
   check('a masked value is linked from its live value, with masked: <reason>, and its value is in no event', () => {
     assert.ok(links().includes(`${key} S1 body:$.p exact masked:password`), links().join('\n'));
     assert.ok(!JSON.stringify(events).includes('Tr0ub4dor'));
@@ -1493,8 +1492,7 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   recorder.agentAction(TOP, { kind: 'file', at: T + 3030, via: 'picker', files: [{ name: 'cover.jpg', size: 2048, type: 'image/jpeg' }], target: { role: 'button', name: 'Cover image', tag: 'input', type: 'file', field: 'post[cover]' } });
   const cover = idOf((e) => e.kind === 'file');
   env.clock = T + 3500;
-  request('P2', T + 3100, 'https://blog.example.com/api/posts/42', JSON.stringify({ status: 'Published', featured: true, word: 'w-rose-17' }));
-  linker.masked({ tabId: 7, req: 'P2', places: ['body:$.word'] });
+  request('P2', T + 3100, 'https://blog.example.com/api/posts/42', JSON.stringify({ status: 'Published', featured: true, word: 'w-rose-17' }), 'application/json', ['body:$.word']);
   const boundary = 'nc7xq';
   request('U1', T + 3200, 'https://blog.example.com/api/posts/42/cover', `--${boundary}\r\nContent-Disposition: form-data; name="cover"; filename="cover.jpg"\r\nContent-Type: image/jpeg\r\n\r\nJPEG\r\n--${boundary}--\r\n`, `multipart/form-data; boundary=${boundary}`);
   check("a select links by its option's name or value, a checkbox by its state, a masked listbox's option by its value, a file by its name", () => {
@@ -1570,8 +1568,8 @@ function linkedRecorder(overrides = {}) {
   const made = agentRecorder({ links: linker, ...overrides });
   ({ recorder } = made);
   const links = () => made.events.filter((e) => e.kind === 'link').map((l) => `${l.e} ${l.req} ${l.at} ${l.match}${l.masked ? ` masked:${l.masked}` : ''}`);
-  const request = (req, t, url, body, type = 'application/json') =>
-    linker.entry({ startedDateTime: new Date(t).toISOString(), request: { method: body == null ? 'GET' : 'POST', url, headers: [], postData: body == null ? undefined : { mimeType: type, text: body } }, _requestId: req, _tabId: 7 });
+  const request = (req, t, url, body, type = 'application/json', places = []) =>
+    linker.entry({ startedDateTime: new Date(t).toISOString(), request: { method: body == null ? 'GET' : 'POST', url, headers: [], postData: body == null ? undefined : { mimeType: type, text: body } }, _requestId: req, _tabId: 7 }, places);
   return { ...made, linker, links, request };
 }
 
@@ -1645,8 +1643,7 @@ function linkedRecorder(overrides = {}) {
   env.clock = T + 1000;
   await navigated(recorder, { url: 'https://forum.example.test/login', loaderId: 'L9' });
   env.clock = T + 3000;
-  request('F1', T + 2900, 'https://forum.example.test/session', 'login=pat&secret=Tr0ub4dor%263x', 'application/x-www-form-urlencoded');
-  linker.masked({ tabId: 7, req: 'F1', places: ['body:secret'] });
+  request('F1', T + 2900, 'https://forum.example.test/session', 'login=pat&secret=Tr0ub4dor%263x', 'application/x-www-form-urlencoded', ['body:secret']);
   check("a tab that leaves the page sites keeps nothing for value links: the value is not linked to another site's request", () => assert.deepEqual(links(), []));
 }
 

@@ -517,7 +517,9 @@ and only exactly as it was committed (`exact`, or `option` for a masked
 listbox's option): never as what the field held while it was typed into,
 in another letter case or by its digits, nor to a place masking leaves in
 clear, such as a segment of a URL's path, since the link would then say
-which part of a credential the capture holds in clear.
+which part of a credential the capture holds in clear. Nor is a value
+shown in clear linked to a place masking replaced, which would say what the
+masked value there is.
 
 With Mask credentials off, values are recorded as they were typed,
 credentials included.
