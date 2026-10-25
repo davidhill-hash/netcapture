@@ -871,6 +871,24 @@ check('XML: a typed value is found whatever references or CDATA sections write i
   }
 });
 
+check('XML: a typed value is also found as it is written, as a page that writes XML without escaping it sends it', () => {
+  const raw = M.liveValues([{ value: 'Tr0ub\t4dor3x', reason: 'password' }, { value: 'a&lt;b-cdef', reason: 'password' }, { value: 'p&#228;ss-w', reason: 'password' }]);
+  // A tab in an attribute, which a parser reads as a space; references typed as they are, which it decodes.
+  for (const [body, out, lives] of [
+    ['<a k="Tr0ub\t4dor3x"/>', `<a k="${PW}"/>`, ['Tr0ub\t4dor3x']],
+    ['<a><b>a&lt;b-cdef</b><c> p&#228;ss-w\n</c></a>', `<a><b>${PW}</b><c> ${PW}\n</c></a>`, ['a&lt;b-cdef', 'p&#228;ss-w']],
+  ]) {
+    const r = M.maskText(body, 'application/xml', raw);
+    same([r.text, r.masked.map((m) => m.live)], [out, lives], body);
+  }
+  // In a response that gives it back too; what a parser reads it as stays a reading of its own.
+  const echo = M.maskEntry(
+    { request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [], content: { size: 40, mimeType: 'application/xml', text: '<r p="Tr0ub\t4dor3x" q="Tr0ub 4dor3x"/>' } } },
+    { live: raw },
+  );
+  assert.equal(echo.response.content.text, `<r p="${PW}" q="Tr0ub 4dor3x"/>`);
+});
+
 check('XML: a reference to a name XML does not define, as HTML has, can stand for any one character of a typed value', () => {
   const html = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: 'my secret pw', reason: 'password' }]);
   assert.equal(M.maskText('<k>p&auml;ssw&ouml;rd</k>', 'application/xml', html).text, `<k>${PW}</k>`);

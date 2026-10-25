@@ -700,10 +700,11 @@ every request with them, as their field's reason, whatever their name:
   or attribute, GraphQL argument or sent frame, or a whole request header
   value, equal to one, as it is, trimmed, URI-encoded, with `+` for its
   spaces, or JSON-escaped, read as **Encodings** says, and in XML with each
-  reference to a name XML does not define as any one character: a password
-  the page sends as `{"p": …}` or as `<k>Tr0ub4dor&amp;3</k>`, a one-time
-  code joined from six boxes and sent as `code`, or one in an `X-Verify`
-  header;
+  reference to a name XML does not define as any one character, and also as
+  it is written, as a page that writes XML without escaping a value sends
+  it (a tab in an attribute, `&lt;` typed as it is): a password the page
+  sends as `{"p": …}` or as `<k>Tr0ub4dor&amp;3</k>`, a one-time code joined
+  from six boxes and sent as `code`, or one in an `X-Verify` header;
 - a query field of a response's `Location`, `Content-Location` or `Link`
   URL, and of `response.redirectURL`, equal to one: a redirect that keeps
   the query, as one that adds a trailing slash or `https` does, repeats what

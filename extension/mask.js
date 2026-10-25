@@ -856,8 +856,17 @@
   // break as a space. A reference to a name XML does not define, as HTML
   // has (&eacute;), is kept as it is written, and is noted in the leaf's
   // `wild`, for the live-value rule to read it as any character (see
-  // wildHit()). The view replaces part of a value where its characters
-  // lie, written as text is written there (see xmlValue()).
+  // wildHit()). The live-value rule reads a value as it is written too
+  // (leaf.readings()), as a page that writes XML without escaping what was
+  // typed sends it: a tab in an attribute, or &lt; typed as it is. The view
+  // replaces part of a value where its characters lie, written as text is
+  // written there (see xmlValue()).
+
+  /** A leaf's readings() when what is written, text[start, end), is not its value: that text. */
+  const asWritten = (text, start, end, value) => {
+    const raw = text.slice(start, end);
+    return raw === value ? {} : { readings: () => [raw] };
+  };
 
   const XML_NAMED = new Map([
     ['amp', '&'],
@@ -1024,6 +1033,7 @@
         value,
         view,
         form: 'raw',
+        ...asWritten(text, segments[0].start, segments[segments.length - 1].end, value),
         ...(wild.length ? { wild } : {}),
       });
     };
@@ -1101,6 +1111,7 @@
             value,
             view,
             form: 'raw',
+            ...asWritten(text, j + 1, close, value),
             ...(wild.length ? { wild } : {}),
           });
           j = close + 1;
