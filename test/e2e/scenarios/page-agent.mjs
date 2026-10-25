@@ -460,6 +460,22 @@ await h.scenario('page-agent', async (t) => {
     JSON.stringify({ agents: serverAgents, events: afterServer.filter((e) => e.url?.startsWith(ref.url)) }),
   );
 
+  // --- a form with no action ------------------------------------------------------------------
+  // Sent to the document's URL, whatever a <base> says, as Chrome sends it.
+  const baseUrl = site.url(`/agent-base?token=${token}`);
+  await page.goto(baseUrl);
+  await ready(page);
+  await page.click('#send');
+  const plainSubmit = await wait((e) => e.kind === 'submit' && e.name === 'No action', 'the submit of a form with no action');
+  await page.click('#send-here');
+  const hereSubmit = await wait((e) => e.kind === 'submit' && e.detail?.submitter?.name === 'Send here', 'the submit by a button with an empty formaction');
+  const path = `/agent-base?token=${token}`;
+  t.check(
+    "a form with no action, or a button's empty formaction, is sent to the document's URL, not the <base>",
+    plainSubmit.action === path && plainSubmit.detail?.target?.form?.action === baseUrl && hereSubmit.action === path,
+    JSON.stringify({ plain: [plainSubmit.action, plainSubmit.detail?.target?.form], here: [hereSubmit.action, hereSubmit.detail?.target?.form] }),
+  );
+
   // --- a worker restart and an extension reload --------------------------------------------
   await page.goto(agentUrl);
   await ready(page);

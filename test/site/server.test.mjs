@@ -326,6 +326,12 @@ try {
     assert.ok(frame.includes('<title>Pay ag</title>') && frame.includes('id="pay-button"') && frame.includes('class="private"') && frame.includes('autocomplete="cc-number"'), frame);
   });
 
+  await check('/agent-base has a <base> elsewhere, a form with no action and a button with an empty formaction', async () => {
+    const page = await (await fetch(local('/agent-base?token=ab'))).text();
+    assert.ok(page.includes('<title>Base ab</title>') && page.includes('<base href="/elsewhere/">'), page);
+    assert.ok(page.includes('<form id="plain" method="post" aria-label="No action">') && page.includes('formaction=""'), page);
+  });
+
   await check('/admin/posts renders as many rows as asked for, and /app builds as many cards', async () => {
     const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
     assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);

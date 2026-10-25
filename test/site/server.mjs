@@ -658,6 +658,22 @@ const pages = {
        const frames = [...document.querySelectorAll('iframe')];
        Promise.all(frames.map((f) => new Promise((r) => (f.contentDocument?.readyState === 'complete' && f.src === f.contentWindow?.location.href ? r() : f.addEventListener('load', r, { once: true }))))).then(() => (document.body.dataset.ready = 'yes'));`,
     ),
+  /**
+   * Forms whose action is the document's URL, under a <base> that points
+   * elsewhere: one with no action, whose fields named ownerDocument and
+   * baseURI shadow the form's own, and a button whose formaction is empty
+   * in a form whose action is another page's. Neither submit leaves the
+   * page. Ready at once (body data-ready).
+   */
+  agentBase: ({ token }) =>
+    html(
+      `Base ${token}`,
+      `<base href="/elsewhere/">
+       <form id="plain" method="post" aria-label="No action"><input type="hidden" name="ownerDocument" value="x"><input type="hidden" name="baseURI" value="x"><input name="q" aria-label="Query"> <button id="send">Send</button></form>
+       <form id="aimed" method="post" action="/agent-post"><button id="send-here" formaction="">Send here</button></form>`,
+      `for (const form of document.forms) form.addEventListener('submit', (e) => e.preventDefault());
+       document.body.dataset.ready = 'yes';`,
+    ),
   /** A frame of /agent: a button in a list item beside text pageIgnore keeps out (.private), and a card number field. */
   agentFrame: ({ token }) =>
     html(
@@ -941,6 +957,7 @@ function routes(site) {
     );
   });
   r.set('/agent-frame', (req, res, url) => sendHtml(res, pages.agentFrame({ token: params(url).text('token', 'agent') })));
+  r.set('/agent-base', (req, res, url) => sendHtml(res, pages.agentBase({ token: params(url).text('token', 'agent') })));
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );

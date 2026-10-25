@@ -361,8 +361,8 @@
     let action;
     if (method !== 'DIALOG') {
       try {
-        const url = new URL(attr(submitter, 'formaction') ?? attr(form, 'action') ?? '', form.ownerDocument.baseURI);
-        const masked = new URL(maskUrl()?.(url.href) ?? url.href);
+        const href = describe.formAction(form, submitter);
+        const masked = new URL(maskUrl()?.(href) ?? href);
         action = `${masked.pathname}${masked.search}`.slice(0, 200);
       } catch {
         action = undefined;

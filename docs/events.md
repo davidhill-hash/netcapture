@@ -182,7 +182,7 @@ A form was submitted, by a button or by Enter in one of its fields.
 |---|---|
 | `name` | The form's name: its label, else its `name` attribute |
 | `method` | `GET`, `POST` or `DIALOG`: the submitter's `formmethod`, else the form's `method` |
-| `action` | The path and query it is sent to, masked as URLs are, at most 200 characters |
+| `action` | The path and query it is sent to, masked as URLs are, at most 200 characters: the submitter's `formaction` when it has one, else the form's `action`, and for an empty or missing one the page's own URL, as the browser sends it, whatever a `<base>` says |
 | `override` | The method a hidden `_method` field asks the server for, upper-cased, such as `PATCH`, when it is not `method` |
 | `detail.submitter` | The button that submitted it, described |
 

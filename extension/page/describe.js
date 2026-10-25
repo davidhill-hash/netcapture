@@ -451,10 +451,23 @@
     return clean(attr(form, 'aria-label') || attr(form, 'name') || attr(form, 'title') || '');
   }
 
-  /** A URL as a page wrote it, made absolute against the document's base; null when it is not one. */
-  function absolute(url, el) {
+  const ownerDocumentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get;
+  const baseUriOf = Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get;
+  const documentUrlOf = Object.getOwnPropertyDescriptor(Document.prototype, 'URL').get;
+
+  /**
+   * Where a form is sent, absolute, as HTML sends it: the submitter's
+   * formaction when it has the attribute, else the form's action, made
+   * absolute against the document's base; and when that is missing or
+   * empty, the document's own URL, which a <base> does not change. Read
+   * through the DOM's own getters, which a form's fields cannot shadow.
+   * null when it is not a URL.
+   */
+  function formAction(form, submitter = null) {
+    const written = submitter && has(submitter, 'formaction') ? attr(submitter, 'formaction') : attr(form, 'action');
     try {
-      return new URL(url ?? '', el.ownerDocument.baseURI).href;
+      if (!written) return new URL(documentUrlOf.call(ownerDocumentOf.call(form))).href;
+      return new URL(written, baseUriOf.call(form)).href;
     } catch {
       return null;
     }
@@ -470,7 +483,7 @@
 
   /** What a descriptor says of a form: { name, id, method, action }, the action masked. */
   function formPart(form, maskUrl, ignore = []) {
-    const action = absolute(attr(form, 'action'), form);
+    const action = formAction(form);
     const part = {
       name: formName(form, ignore) || undefined,
       id: clean(attr(form, 'id') ?? '') || undefined,
@@ -797,6 +810,7 @@
     ignoreSelectors,
     ignoredBy,
     ignoredFrames,
+    formAction,
     fieldReason,
     notePasswords,
   });
