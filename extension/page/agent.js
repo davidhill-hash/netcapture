@@ -821,7 +821,10 @@
     const value = valueOf(field);
     // What is recorded of a long value is its start, which is classified too:
     // a card number written in groups there is one, however long the rest.
-    const reason = reasonOf(field, value) ?? (value.length > VALUE_CHARS ? reasonOf(field, clipped(value)) : null);
+    // A value that could be a card number still being typed, as when a
+    // person stops before its last digit, is masked as one.
+    const reason =
+      reasonOf(field, value) ?? (value.length > VALUE_CHARS ? reasonOf(field, clipped(value)) : null) ?? (describe.cardStartIn(el, value) ? 'card' : null);
     const check = el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio');
     if (!choice) {
       if (committed.get(el) === value) return;

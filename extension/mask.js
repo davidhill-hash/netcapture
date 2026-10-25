@@ -185,6 +185,28 @@
     return digits.length >= 12 && digits.length <= 19 && brandFits(digits) && luhn(digits);
   }
 
+  /**
+   * Whether `text`, whole, could be a card number still being typed: 12 to
+   * 18 digits, spaces and dashes allowed between them, that begin with the
+   * prefix of a brand whose numbers are longer. Its next digits would make
+   * it one, and the last of them is the Luhn check digit, which the others
+   * give away: such a value is no less a card number's.
+   */
+  function cardStart(text) {
+    const s = String(text ?? '').trim();
+    if (s.length < 12 || s.length > 24 || !/^\d[\d -]*$/.test(s)) return false;
+    const digits = s.replace(/[ -]/g, '');
+    if (digits.length < 12 || digits.length > 18) return false;
+    for (const [prefixes, lengths] of BRANDS) {
+      if (!lengths.some((n) => n > digits.length)) continue;
+      for (const [low, high] of prefixes) {
+        const head = digits.slice(0, low.length);
+        if (head >= low && head <= high) return true;
+      }
+    }
+    return false;
+  }
+
   /** Whether the card rule applies to a value sent under `name` inside `parent`. */
   function cardsAllowed(name, parent) {
     for (const w of words(name)) if (NOT_CARDS.has(w)) return false;
@@ -1434,6 +1456,7 @@
     words,
     keyReason,
     isCardNumber,
+    cardStart,
     cardsAllowed,
     cardIn,
     liveValues,

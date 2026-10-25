@@ -403,9 +403,12 @@ With **Mask credentials** on, as it is by default
   - one into which a card number was typed (`card`): the whole value, or in
     text of at most 4 KB a number written in groups, and in a longer text
     one written in groups in what is recorded of it, its first 1,000
-    characters, unless the field's
-    name or id says it holds an identifier, such as an order id or a phone
-    number. It stays one;
+    characters, unless the field's name or id says it holds an identifier,
+    such as an order id or a phone number. It stays one. A value that could
+    be a card number still being typed, 12 to 18 digits beginning with the
+    prefix of a brand whose numbers are longer, is masked as one too, as
+    when a person stops for a second before its last digit, whose commit
+    would otherwise give the number away: the last digit is its check digit;
   - for an option of a custom listbox, a combobox or listbox whose name
     says so. An option is named by its text, which is the choice, so the
     option of such a listbox is described by its role, element, states and

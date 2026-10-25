@@ -63,13 +63,16 @@ const digits = (n) => Array.from({ length: n }, (_, i) => String((i === 0 ? 1 : 
 
 /** The secrets of a run, which a capture with Mask credentials on must hold nowhere. */
 function secretsFor(token) {
-  return {
+  const secrets = {
     password: `pw-${token}`,
     passwordMore: '-shown',
     pin: digits(8),
     answer: `answer-${token}`,
     note: grouped(cardNumber('4')),
     letterCard: grouped(cardNumber('4')),
+    memo: grouped(cardNumber('4')),
+    // What the memo holds while its last digit is still to be typed.
+    memoStart: '',
     card: cardNumber('4'),
     cvc: digits(3),
     filled: `filled-${token}`,
@@ -83,6 +86,8 @@ function secretsFor(token) {
     sectionCsc: digits(3),
     confirm: `confirm-${token}`,
   };
+  secrets.memoStart = secrets.memo.slice(0, -1);
+  return secrets;
 }
 
 /**
@@ -283,6 +288,11 @@ await h.scenario('page-inputs', async (t) => {
   // --- credentials ------------------------------------------------------------------
   await page.click('#note');
   await page.keyboard.type(S.note);
+  // A card number typed into a field that says nothing of it, with a pause of over a second before its last digit.
+  await page.click('#memo');
+  await page.keyboard.type(S.memoStart);
+  await wait((e) => e.kind === 'input' && e.state === 'commit' && e.field === 'memo', 'the memo committed after a second alone');
+  await page.keyboard.type(S.memo.slice(-1));
   // A card number at the start of a text longer than the card rule reads in a field's value (4 KB).
   await page.click('#letter');
   await page.keyboard.sendCharacter(`Please charge ${S.letterCard} for the order.\n${'and more. '.repeat(480)}`);
@@ -561,6 +571,11 @@ await h.scenario('page-inputs', async (t) => {
   t.section('credentials on screen');
   const masked = (e) => e?.value?.masked;
   const login = { password: lastCommit('p'), pin: lastCommit('userPin'), answer: lastCommit('sa'), note: lastCommit('note'), letter: lastCommit('letter') };
+  t.check(
+    'a card number typed into a field that says nothing of it is masked also in the commit made while its last digit was still to come, after a second alone',
+    commitOf('memo').length === 2 && commitOf('memo').every((e) => masked(e) === 'card'),
+    JSON.stringify(commitOf('memo')),
+  );
   t.check(
     "a password, a PIN by its field's name, a security answer by its label, and a card number typed into a note or at the start of a long letter are masked, with no length",
     h.canonical(Object.values(login).map((e) => [masked(e), Object.keys(e?.value ?? {}).length])) ===

@@ -837,6 +837,19 @@
     return 'card';
   }
 
+  /**
+   * Whether a value typed into a field could be a card number still being
+   * typed (mask.js cardStart()), as when a person stops before its last
+   * digits, unless the field's name or id says it holds an identifier. The
+   * field does not stay one: the value may yet be something else.
+   */
+  function cardStartIn(el, value) {
+    const mask = root.netcaptureMask;
+    if (!mask?.cardStart || !el || el.nodeType !== ELEMENT || typeof value !== 'string' || value.length < 12) return false;
+    if (![attr(el, 'name') ?? '', attr(el, 'id') ?? ''].every((name) => mask.cardsAllowed(name, ''))) return false;
+    return mask.cardStart(value);
+  }
+
   /** Why a custom listbox's choices are credentials, by what it, or the combobox it belongs to, is called. */
   function choiceReason(el) {
     return el && el.nodeType === ELEMENT ? nameReason(el) : null;
@@ -1014,6 +1027,7 @@
     formOf,
     fieldReason,
     valueReason,
+    cardStartIn,
     choiceReason,
     notePasswords,
     fieldOf,

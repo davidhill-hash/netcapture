@@ -193,7 +193,10 @@ project uses [Semantic Versioning](https://semver.org/).
   of a custom listbox when its combobox's name says so, whose option, named
   by its text, is then described by its role and box only, in the commit
   and in the click on it. A long text is classified by what is recorded of
-  it too, its first 1,000 characters. The service worker masks a commit it
+  it too, its first 1,000 characters, and a value that could be a card
+  number still being typed (12 to 18 digits with the prefix of a brand
+  whose numbers are longer) is masked as one, as in the commit made when a
+  person stops for a second before its last digit. The service worker masks a commit it
   is sent unmasked when its value is or holds a card number, but under an
   identifier's name, or a value typed into a credential field.
 - The live-value rule, with Mask credentials and Actions on: the values

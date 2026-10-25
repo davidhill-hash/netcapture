@@ -365,6 +365,7 @@ try {
       '>tulip-in</li>',
       '<p class="private"><input id="iban"',
       '<textarea id="letter" name="letter" aria-label="Letter"',
+      '<input id="memo" name="memo" aria-label="Memo">',
       'autocomplete="billing cc-number"',
       'autocomplete="section-a cc-csc"',
       'name="passwordConfirm"',

@@ -898,6 +898,12 @@ check('cardsAllowed: the card rule does not apply under identifier names', () =>
   assert.equal(M.cardsAllowed('x', 'tracking'), false);
 });
 
+check('cardStart: whether a value could be a card number still being typed, its last digits to come', () => {
+  for (const text of ['4111 1111 1111 111', '4111111111111', '5555-5555-5555-44', '378282246310', '601111111111111', '6011 1111 1111 1111 11']) assert.equal(M.cardStart(text), true, text);
+  // Too short to tell, no brand's prefix, a brand with no longer numbers, not only digits, too long.
+  for (const text of ['4111 1111 111', '9111111111111', '378282246310006', '4111 1111 1111 111x', '+4111111111111', '41111111111111111111', '']) assert.equal(M.cardStart(text), false, text);
+});
+
 check('cardIn: whether text holds a card number, whole or written in groups', () => {
   assert.equal(M.cardIn('4242 4242 4242 4242'), true);
   assert.equal(M.cardIn('4242424242424242'), true);

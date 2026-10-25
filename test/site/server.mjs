@@ -706,7 +706,7 @@ const pages = {
    * whose listbox options have data-value, one whose option holds an
    * element of class private, one whose listbox is inside one, and one
    * named "Memorable word", whose options are credentials; an editable
-   * message holding an element of class private; a note; a letter; a field in an element of
+   * message holding an element of class private; a note; a letter; a memo; a field in an element of
    * class private, which a scenario never describes; fields classified by
    * autocomplete token lists (billing cc-number, section-a cc-csc) and by
    * the words of their names (passwordConfirm; footprint, which is none,
@@ -773,6 +773,7 @@ const pages = {
          <p><fields-open id="open-host"></fields-open> <fields-closed id="closed-host"></fields-closed></p>
          <p><input id="note" name="note" aria-label="Note"></p>
          <p><textarea id="letter" name="letter" aria-label="Letter" rows="2"></textarea></p>
+         <p><input id="memo" name="memo" aria-label="Memo"></p>
          <p class="private"><input id="iban" name="iban" aria-label="IBAN"></p>
          <form id="details" aria-label="Details">
            <p><input id="billing-card" name="x1" autocomplete="billing cc-number" aria-label="Card on file"></p>
