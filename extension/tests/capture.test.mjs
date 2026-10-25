@@ -1316,6 +1316,84 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
 }
 
+// --- value links --------------------------------------------------------------
+//
+// With Actions on, value links (links.js) are handed every entry, and every
+// text frame a page sends, before they are masked: what a person typed into
+// a credential field is linked to where a request sent it, as it was sent.
+
+{
+  const seen = [];
+  const links = {
+    entry: (entry) => seen.push({ kind: 'entry', entry: JSON.parse(JSON.stringify(entry)) }),
+    frame: (frame) => seen.push({ kind: 'frame', ...frame }),
+  };
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+    links,
+  });
+  await exchange(capture, {
+    id: 'ln.1',
+    url: 'https://blog.example.test/api/session?password=hunter2-links',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    wire: {},
+    postData: '{"user":"ada","password":"hunter2-links"}',
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'lnws.1', url: 'wss://app.example.test/socket?pin=4321' });
+  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'lnws.1', timestamp: 7000, wallTime: 1_756_000_600, request: { headers: {} } });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', { requestId: 'lnws.1', timestamp: 7000.5, response: { opcode: 1, payloadData: '{"hello":true}' } });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lnws.1', timestamp: 7001.25, response: { opcode: 1, payloadData: '{"password":"hunter2-ws-link"}' } });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lnws.1', timestamp: 7001.5, response: { opcode: 2, payloadData: 'AAEC' } });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'lnws.1', timestamp: 7002 });
+  check('value links are handed each entry before it is masked, with its request id and tab', () => {
+    const [first] = seen;
+    assert.equal(first.kind, 'entry');
+    assert.equal(first.entry.request.postData.text, '{"user":"ada","password":"hunter2-links"}');
+    assert.equal(first.entry.request.url, 'https://blog.example.test/api/session?password=hunter2-links');
+    assert.equal(first.entry._requestId, 'ln.1');
+    assert.equal(first.entry._tabId, 7);
+    assert.equal(entries[0].request.postData.text, '{"user":"ada","password":"[masked:password]"}');
+  });
+  check('and each text frame the page sends, unmasked, with its index among the frames and when it was sent', () => {
+    const frames = seen.filter((s) => s.kind === 'frame');
+    assert.deepEqual(frames, [{ kind: 'frame', tabId: 7, req: 'lnws.1', index: 1, text: '{"password":"hunter2-ws-link"}', t: 1_756_000_601_250 }]);
+    assert.equal(entries[1]._webSocketMessages[1].data, '{"password":"[masked:password]"}');
+  });
+  check("and the socket's entry, for its URL, once it is filed", () => {
+    const socket = seen.at(-1);
+    assert.equal(socket.kind, 'entry');
+    assert.equal(socket.entry.request.url, 'wss://app.example.test/socket?pin=4321');
+    assert.equal(socket.entry._requestId, 'lnws.1');
+  });
+
+  const broken = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async () => ({}),
+    links: {
+      entry: () => {
+        throw new Error('links failed');
+      },
+      frame: () => {
+        throw new Error('links failed');
+      },
+    },
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  await exchange(broken, { id: 'ln.2', url: 'https://blog.example.test/a', wire: {} });
+  console.warn = warn;
+  check('a failure in value links costs the links, never the entry', () => assert.equal(entries.at(-1)._requestId, 'ln.2'));
+}
+
 // --- the live-value rule -------------------------------------------------------
 //
 // The values the page agent reported for fields whose value is a credential

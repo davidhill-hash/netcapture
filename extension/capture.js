@@ -534,8 +534,12 @@ export class Capture {
    *        settled once the page agents have handed over every value they
    *        sent before it was asked for, or null when there is none to wait
    *        for (see syncAgents() in background.js)
+   * @param {{entry: (entry: object) => void, frame: (frame: object) => void}|null} [opts.links]
+   *        value links (links.js), handed each entry and each text frame a
+   *        page sends just before they are masked, so that what a person
+   *        typed is found in them as it was sent
    */
-  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null }) {
+  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null }) {
     this.config = config;
     this.matches = matches;
     this.onEntry = onEntry;
@@ -543,6 +547,7 @@ export class Capture {
     this.send = send;
     this.secrets = secrets;
     this.synced = synced;
+    this.links = links;
     /**
      * The values that masked the URL of a document, and their reasons, at
      * most PINNED_MAX. They stay masked for the rest of the capture: what
@@ -664,6 +669,20 @@ export class Capture {
       console.warn('[har] agent sync', String(err));
     }
     return wait ? Promise.resolve(wait).catch((err) => console.warn('[har] agent sync', String(err))) : null;
+  }
+
+  /**
+   * Hand value links what a request or frame sends, as it was sent: an
+   * entry, or { tabId, req, index, text, t } of a frame. A failure there
+   * costs the links, never the entry.
+   */
+  link(kind, item) {
+    if (!this.links) return;
+    try {
+      this.links[kind](item);
+    } catch (err) {
+      console.warn('[har] links', String(err));
+    }
   }
 
   /** Mask an entry in place, and keep the live values that masked a document's URL. */
@@ -1258,7 +1277,15 @@ export class Capture {
     };
     const index = socket.messages.length;
     socket.messages.push(message);
-    if (!this.mask || message.type !== 'send') {
+    if (message.type !== 'send') {
+      clipFrame(message);
+      return;
+    }
+    // When the page sent it, on the entries' clock, for value links.
+    const clock = socket.clock;
+    const t = clock && params.timestamp != null ? (clock.wall + (params.timestamp - clock.ts)) * 1000 : Date.now();
+    if (!this.mask) {
+      this.linkFrame(socket, message, index, t);
       clipFrame(message);
       return;
     }
@@ -1266,21 +1293,36 @@ export class Capture {
     // values the page agents had sent before it arrived: once they have
     // handed them over, in its place among the socket's frames, which the
     // socket's entry waits for (see agentsSynced()). Until then it is held
-    // in memory only, as a request body is until its response.
+    // in memory only, as a request body is until its response, and value
+    // links are handed it then, just before it is masked.
     const synced = this.agentsSynced();
     if (!synced && !socket.masking) {
-      this.maskSent(socket, message, index);
+      this.maskSent(socket, message, index, t);
       return;
     }
-    const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, index));
+    const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, index, t));
     socket.masking = masking;
     masking.then(() => {
       if (socket.masking === masking) socket.masking = null;
     });
   }
 
-  /** Mask frame `index` of `socket`, one the page sent, with the live values known now, then clip it. */
-  maskSent(socket, message, index) {
+  /**
+   * Hand value links frame `index` of `socket`, which the page sent at `t`,
+   * whole and as it was sent, when it is text: compared there with what was
+   * typed, in the worker's memory only.
+   */
+  linkFrame(socket, message, index, t) {
+    if ((message.opcode != null && message.opcode !== 1) || !message.data) return;
+    this.link('frame', { tabId: socket.tabId, req: socket.requestId, index, text: message.data, t });
+  }
+
+  /**
+   * Mask frame `index` of `socket`, one the page sent at `t`, with the live
+   * values known now, then clip it. Value links are handed it first.
+   */
+  maskSent(socket, message, index, t) {
+    this.linkFrame(socket, message, index, t);
     let masked = null;
     try {
       masked = this.mask.maskFrame(message, this.liveValues());
@@ -1351,7 +1393,8 @@ export class Capture {
       _webSocketMessages: socket.messages,
       _masked: socket.masked.length ? socket.masked : undefined,
     };
-    // Its frames sent were masked, each on its own.
+    // Its frames sent were linked and masked, each on its own; its URL is now.
+    this.link('entry', entry);
     this.maskEntry(entry, { frames: false });
     this.stats.entries += 1;
     this.onEntry(entry);
@@ -1489,7 +1532,8 @@ export class Capture {
       _redirect: record.redirect || undefined,
     };
     // Last, so that what is read from the request above (its operation and
-    // method override) is read from what was sent.
+    // method override), and what value links compare, is what was sent.
+    this.link('entry', entry);
     this.maskEntry(entry);
 
     this.stats.entries += 1;
