@@ -352,17 +352,22 @@ change what it reads, and it cannot change the page.
   (`chrome.storage.local.setAccessLevel`); on a Chrome that cannot, the
   agent is not run, and a `gap` with the reason `agent-unavailable` says
   that clicks, submits, keys and scrolls are not recorded.
-- **Dormant until armed.** Loaded, it only listens for the extension. A page's
-  top frame then asks to be armed; a frame inside it asks on its first click,
-  key or focus, and keeps that first action until it hears back. The extension
+- **Dormant until armed.** Loaded, a page's top frame listens only for the
+  extension, and asks to be armed. A frame inside a page, in every tab and on
+  every site while a capture records, since it cannot tell where it is, also
+  listens for a first click, key press or focus: on it, it describes that
+  first action, with the text of what it was on, keeps it in memory, and
+  asks to be armed, sending the extension its URL, its place among the
+  page's frames and its parent's origin. The extension
   arms it only in a tab it records, whose page is on the
   [page sites](#page-sites), in a frame that is not the netcapture server's and that
   **Never record URLs matching** does not leave out, by its URL or, for an
   `about:blank`, `srcdoc`, `data:` or `blob:` frame, which shows what the
   frame that made it wrote, by its origin, or its parent's when its own is
   opaque: a pattern that matches an excluded frame's origin, such as its host,
-  keeps such frames out with it. Anywhere else it stays dormant, with no
-  listener on the page. Before it arms a frame inside the page, with **Never
+  keeps such frames out with it. Anywhere else it stays dormant: a frame
+  that asked drops what it kept, and then has no listener on the page either.
+  Before it arms a frame inside the page, with **Never
   describe elements matching** set, the extension asks every frame of the tab
   which of its own frames are inside an element never described, since a frame
   cannot look past a parent of another origin; a frame inside one, or one

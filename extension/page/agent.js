@@ -9,9 +9,11 @@
 //
 // It does nothing until the worker arms it:
 //
-//   1. Loaded, it listens only for the worker's messages. A top frame then
-//      says hello; a subframe does so on its first trusted pointerdown,
-//      keydown or focusin, and keeps what that began until it hears back.
+//   1. Loaded, it listens for the worker's messages, and a subframe, which
+//      cannot tell what page it is in, also for its first trusted
+//      pointerdown, keydown or focusin. A top frame says hello at once; a
+//      subframe on that first interaction, which it records and keeps until
+//      it hears back, and drops when the worker turns it away.
 //   2. The worker arms it only in a tab it records, on a page of the
 //      capture's page sites, in a frame neither excluded nor the netcapture
 //      server's, while a page stream that needs it is on. Otherwise it stays

@@ -45,8 +45,14 @@ usually act as the recorded user until those sessions expire.
 - **The page agent.** With **Actions** on, the extension loads a content
   script into every frame while the capture records, the netcapture
   server's pages excepted, in an isolated world that page scripts cannot
-  reach. It stays dormant, listening only for the extension, except in the
-  tabs recorded whose page is on the sites chosen at Start. There it records
+  reach. It is dormant until the extension arms it, which it does only in
+  the tabs recorded whose page is on the sites chosen at Start. Dormant, a
+  page's top frame listens only for the extension. A frame inside a page,
+  in every tab and on every site, also listens for a first click, key press
+  or focus: on it, it describes that first action, with the text of what it
+  was on, keeps it in memory, and sends the extension the frame's URL, its
+  place among the page's frames and its parent's origin, to ask whether to
+  arm; what it keeps is dropped when the extension says no. Armed, it records
   clicks, form submits, named keys and scrolls, with the text a page shows
   on the element acted on, and never what is typed, a key that types a
   character, mouse movement or the clipboard; in a field that holds a
