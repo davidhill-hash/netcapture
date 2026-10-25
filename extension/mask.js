@@ -882,7 +882,9 @@
    * says how value[s, e) is replaced with `t` in the text: escaped as its
    * place has text written, and where it runs from one segment into
    * another, with the CDATA sections it cuts closed before it and opened
-   * again after it.
+   * again after it. A CDATA section it begins or ends goes with it, markup
+   * and all, unless white space was trimmed from inside it (see
+   * trimRun()), which is not part of the value and stays.
    */
   function xmlValue(text, segments, quote = null) {
     const encodeIn = (segment) => (segment.cdata ? escapeCdata : quote ? escapeQuoted(quote) : escapeText);
@@ -958,11 +960,11 @@
       let end = ends[e - 1];
       let out = escapeText(t);
       if (segments[a].cdata) {
-        if (s === first[a]) start = segments[a].open;
+        if (s === first[a] && segments[a].start === segments[a].open + 9) start = segments[a].open;
         else out = `]]>${out}`;
       }
       if (segments[b].cdata) {
-        if (e - 1 === last[b]) end = segments[b].close;
+        if (e - 1 === last[b] && segments[b].end === segments[b].close - 3) end = segments[b].close;
         else out += '<![CDATA[';
       }
       return { start, end, text: out };
@@ -995,7 +997,8 @@
    * and processing instructions do not interrupt. A value of more than one
    * segment spans them whole, the markup of a CDATA section it begins or
    * ends with included, so that a marker replaces it whole; a CDATA section
-   * alone keeps its markup.
+   * alone keeps its markup. Where it lies, and how a marker replaces it
+   * whole, is its view's edit of all of it (see wholeEdit()).
    */
   function xmlLeaves(text) {
     const leaves = [];
@@ -1007,16 +1010,14 @@
       run = [];
       if (!segments.length || !stack.length) return;
       const { value, view, wild } = xmlValue(text, segments);
-      const head = segments[0];
-      const tail = segments[segments.length - 1];
-      const several = segments.length > 1;
+      const span = view.edit(0, value.length, '');
       leaves.push({
         kind: 'string',
         name: stack[stack.length - 1],
         parent: stack[stack.length - 2] ?? '',
         path: `/${stack.join('/')}`,
-        start: several && head.cdata ? head.open : head.start,
-        end: several && tail.cdata ? tail.close : tail.end,
+        start: span.start,
+        end: span.end,
         value,
         view,
         form: 'raw',
@@ -1301,6 +1302,15 @@
   };
 
   /**
+   * How a leaf is replaced whole by the marker for `reason`: { start, end,
+   * text }. An XML value says so through its view, which knows the CDATA
+   * sections it begins and ends with (see xmlValue()); any other leaf by its
+   * span and its form.
+   */
+  const wholeEdit = (leaf, reason) =>
+    leaf.view?.edit ? leaf.view.edit(0, leaf.value.length, marker(reason)) : { start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason) };
+
+  /**
    * The structure a string value holds, one level down: a GraphQL document
    * sent as `query`, JSON, or urlencoded fields. Its edits are in the value's
    * own coordinates, or null when it holds none of these.
@@ -1328,8 +1338,7 @@
   function maskLeaf(leaf, edits, nested, live = null, bytes = false) {
     const { value } = leaf;
     if (value === '' || MARKER.test(value)) return;
-    const whole = (reason, liveValue) =>
-      edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason), path: leaf.path, reason, ...(liveValue !== undefined ? { live: liveValue } : {}) });
+    const whole = (reason, liveValue) => edits.push({ ...wholeEdit(leaf, reason), path: leaf.path, reason, ...(liveValue !== undefined ? { live: liveValue } : {}) });
     const reason = keyReason(leaf.name, leaf.parent, value);
     if (reason) return whole(reason);
     const cards = cardsAllowed(leaf.name, leaf.parent);
@@ -1760,7 +1769,7 @@
     for (const leaf of leaves) {
       if (leaf.value === '' || MARKER.test(leaf.value)) continue;
       const hit = leafHit(live, leaf);
-      if (hit) edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](hit.reason), path: leaf.path, reason: hit.reason, live: hit.value });
+      if (hit) edits.push({ ...wholeEdit(leaf, hit.reason), path: leaf.path, reason: hit.reason, live: hit.value });
     }
     return splice(text, edits);
   }

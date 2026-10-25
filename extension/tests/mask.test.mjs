@@ -296,6 +296,10 @@ check('XML: an element\'s text is all its character data, CDATA sections and the
   assert.equal(masked('<l><password>hunter<![CDATA[2&]]>x</password></l>', 'application/xml'), `<l><password>${PW}</password></l>`);
   assert.equal(masked('<l><password> <![CDATA[hunter2]]> </password></l>', 'application/xml'), `<l><password> <![CDATA[${PW}]]> </password></l>`);
   assert.equal(masked('<l><password><![CDATA[a]]><![CDATA[b]]></password><n>&amp;</n></l>', 'application/xml'), `<l><password>${PW}</password><n>&amp;</n></l>`);
+  // White space trimmed from inside a CDATA section it begins or ends with is not part of the value: it stays, in its section.
+  assert.equal(masked('<l><password><![CDATA[ hunter]]>2</password></l>', 'application/xml'), `<l><password><![CDATA[ ]]>${PW}</password></l>`);
+  assert.equal(masked('<l><password>hunter<![CDATA[2\n ]]></password></l>', 'application/xml'), `<l><password>${PW}<![CDATA[\n ]]></password></l>`);
+  assert.equal(masked('<n><![CDATA[  4242 4242 ]]>4242 4242</n>', 'application/xml'), '<n><![CDATA[  ]]>[masked:card]</n>');
 });
 
 check('XML: line ends read as a line feed, and in an attribute, tabs and line breaks as spaces, as a parser normalizes them', () => {
@@ -325,6 +329,9 @@ check('XML: what a decoded value holds is replaced where it lies, written as its
     ['<n>card 4242 4242 <![CDATA[4242 4242 ok]]></n>', '<n>card [masked:card]<![CDATA[ ok]]></n>'],
     ['<n><![CDATA[card 4242 4242 ]]>4242 4242 ok</n>', '<n><![CDATA[card ]]>[masked:card] ok</n>'],
     ['<n><![CDATA[card 4242 4242 4242 4242 ok]]></n>', '<n><![CDATA[card [masked:card] ok]]></n>'],
+    // From a CDATA section whose white space was trimmed, or into one: that white space stays, in its section.
+    ['<n><![CDATA[  4242 4242 ]]>4242 4242 x</n>', '<n><![CDATA[  ]]>[masked:card] x</n>'],
+    ['<n>x 4242 4242 <![CDATA[4242 4242  ]]></n>', '<n>x [masked:card]<![CDATA[  ]]></n>'],
   ];
   for (const [body, out] of notes) {
     assert.equal(masked(body, 'application/xml'), out, body);
