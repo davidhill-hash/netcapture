@@ -77,6 +77,7 @@ function secretsFor(token) {
     card2: cardNumber('4'),
     cvc: digits(3),
     filled: `filled-${token}`,
+    loose: `loose-${token}`,
     pan: cardNumber('51'),
     exp: '12/31',
     csc: digits(3),
@@ -253,6 +254,11 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#category');
   await page.click('#opt-travel');
   const option = await wait((e) => e.kind === 'input' && e.via === 'option', 'the option chosen');
+  // From the keyboard: the arrows move aria-activedescendant, Enter chooses.
+  await page.focus('#category');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await wait((e) => e.kind === 'input' && e.via === 'option' && e.value === 'News', 'the option chosen with Enter');
   // An option holding text never described, and a listbox inside an element never described.
   await page.click('#account');
   await page.click('#acct-checking');
@@ -333,6 +339,9 @@ await h.scenario('page-inputs', async (t) => {
   await page.waitForFunction(() => document.getElementById('af-pw').value !== '', { polling: 50, timeout: 10_000 });
   await page.click('#continue');
   await waitCount(page, 'continued');
+  // And a password field outside any form, sent by a button beside it.
+  await page.click('#loose-go');
+  await waitCount(page, 'loose');
 
   // --- drags and a drop ----------------------------------------------------------------
   const box = async (sel) => {
@@ -416,11 +425,15 @@ await h.scenario('page-inputs', async (t) => {
   }
   await waitCount(page, 'sent', 2);
 
-  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=card2', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome', 'how=typed', 'how=dropped'], {
+  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=card2', 'kind=filled', 'kind=loose', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome', 'how=typed', 'how=dropped'], {
     server: ref,
     project: PROJECT,
   });
   const queued = await ext.storedText();
+  // Typed into, and Stop pressed before the field is left or has been alone for a second.
+  await page.click('#later');
+  const typedAt = Date.now();
+  await page.keyboard.type(`later-${token}`);
   const stopped = await ext.stopCapture();
   const har = await h.cliGetHar(captureId, { url: ref.url, project: PROJECT });
   const events = har.log._events ?? [];
@@ -498,6 +511,27 @@ await h.scenario('page-inputs', async (t) => {
       attached[0].files?.[0]?.name === fileName &&
       attached[0].detail?.target?.shadow === 'closed',
     JSON.stringify({ shadowed, attached }),
+  );
+  const keyed = commits.filter((e) => e.via === 'option' && e.name === 'Category');
+  t.check(
+    "a custom listbox's option chosen with Enter through aria-activedescendant is committed via option, after the click's",
+    h.canonical(keyed.map((e) => [e.value, e.optionValue])) === h.canonical([['Travel', 'cat-travel'], ['News', 'cat-news']]),
+    JSON.stringify(keyed),
+  );
+  const memoStart = inputs.find((e) => e.state === 'start' && e.field === 'memo');
+  const memoIdle = commitOf('memo')[0];
+  const afterMemo = events.find((e) => seq(e) > seq(memoStart) && (e.kind === 'click' || e.kind === 'key'));
+  t.check(
+    'a field left alone for a second is committed then, with no other action',
+    memoIdle && memoIdle.t - memoStart.t >= 1000 && seq(memoIdle) < seq(afterMemo),
+    JSON.stringify({ start: memoStart?.t, idle: [memoIdle?.id, memoIdle?.t], next: [afterMemo?.id, afterMemo?.kind] }),
+  );
+  const later = lastCommit('later');
+  const laterStart = inputs.find((e) => e.state === 'start' && e.field === 'later');
+  t.check(
+    'a field still being edited when Stop is pressed is committed by Stop, before a second alone',
+    later?.value === `later-${token}` && commitOf('later').length === 1 && later.t - laterStart.t < 1000 && later.t >= typedAt,
+    JSON.stringify({ later, start: laterStart?.t, typedAt }),
   );
   const query = lastCommit('q');
   const lookups = har.log.entries.filter((e) => e.request.url.includes('/api/lookup?q='));
@@ -693,6 +727,12 @@ await h.scenario('page-inputs', async (t) => {
       row((p) => p.endsWith('kind=card2'))?.body === card2Groups.map((g, i) => `h${i + 1}=${g}`).join('&') &&
       card2Entry?.request.postData?.text === ['h1', 'h2', 'h3', 'h4'].map((f) => `${f}=%5Bmasked%3Acard%5D`).join('&'),
     JSON.stringify({ card2, recorded: card2Entry?.request.postData?.text }),
+  );
+  const looseEntry = entry((u) => u.endsWith('kind=loose'));
+  t.check(
+    'a password filled in by script outside any form is read at a click on a button, and masked where the page sends it',
+    row((p) => p.endsWith('kind=loose'))?.body === JSON.stringify({ v: S.loose }) && looseEntry?.request.postData?.text === JSON.stringify({ v: '[masked:password]' }),
+    looseEntry?.request.postData?.text,
   );
   const filledEntry = entry((u) => u.includes('kind=filled'));
   t.check(

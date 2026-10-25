@@ -379,6 +379,8 @@ try {
       'type="password" id="af-pw" name="k"',
       "'af-pw', 'filled-in'",
       'window.fillAccount = fill;',
+      '<input type="password" id="loose-pw" aria-label="Passphrase"> <button type="button" id="loose-go">Go</button>',
+      "$(box).setAttribute('aria-activedescendant', next.id);",
       "postJson('/api/echo?kind=login-echo', { p: $('f7').value })",
       'id="card-a" draggable="true"',
       'id="sorter"',

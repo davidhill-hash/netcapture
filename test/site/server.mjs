@@ -720,7 +720,8 @@ const pages = {
    * four more boxes whose names, ids and labels say nothing (h1..h4); a
    * form whose user and password the page fills by script, with events it
    * makes itself, as a password manager does, when window.fillAccount() is
-   * called, sent as JSON (u, k); an HTML5
+   * called, sent as JSON (u, k), and a password field outside any form,
+   * filled the same way, which its Go button sends (v); an HTML5
    * board whose card can be dragged to the other list; a sorter whose items
    * a pointer drags onto each other; a drop zone for files; a file input
    * to drop them on, and one whose drop the page takes itself, so that the
@@ -801,6 +802,7 @@ const pages = {
            <p><input id="h1" name="h1" maxlength="4" inputmode="numeric" size="4"><input id="h2" name="h2" maxlength="4" inputmode="numeric" size="4"><input id="h3" name="h3" maxlength="4" inputmode="numeric" size="4"><input id="h4" name="h4" maxlength="4" inputmode="numeric" size="4"></p>
            <p><button id="pay2">Pay</button></p>
          </form>
+         <p><input type="password" id="loose-pw" aria-label="Passphrase"> <button type="button" id="loose-go">Go</button></p>
          <form id="filled" aria-label="Continue">
            <p><input id="af-user" name="u" autocomplete="username" aria-label="Account"> <input type="password" id="af-pw" name="k" aria-label="Account key"></p>
            <p><button id="continue">Continue</button></p>
@@ -853,19 +855,35 @@ const pages = {
          sink('autosave', draft, { 'content-type': 'application/json' }).then(() => count('autosaved'));
        }, 500);
        // The custom comboboxes: a click opens the list, a click on an option chooses it and shows it.
+       // From the keyboard, the arrows move aria-activedescendant over the options, and Enter chooses
+       // the one it points at.
        const combobox = (box, list) => {
+         const options = [...$(list).querySelectorAll('[role=option]')];
+         const choose = (option) => {
+           $(box).textContent = option.textContent;
+           for (const other of options) other.setAttribute('aria-selected', String(other === option));
+           $(list).hidden = true;
+           $(box).setAttribute('aria-expanded', 'false');
+           $(box).removeAttribute('aria-activedescendant');
+         };
          $(box).addEventListener('click', () => {
            $(list).hidden = !$(list).hidden;
            $(box).setAttribute('aria-expanded', String(!$(list).hidden));
          });
-         for (const option of $(list).querySelectorAll('[role=option]')) {
-           option.addEventListener('click', () => {
-             $(box).textContent = option.textContent;
-             for (const other of $(list).querySelectorAll('[role=option]')) other.setAttribute('aria-selected', String(other === option));
-             $(list).hidden = true;
-             $(box).setAttribute('aria-expanded', 'false');
-           });
-         }
+         $(box).addEventListener('keydown', (e) => {
+           const at = options.findIndex((o) => o.id === $(box).getAttribute('aria-activedescendant'));
+           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+             e.preventDefault();
+             $(list).hidden = false;
+             $(box).setAttribute('aria-expanded', 'true');
+             const next = options[Math.max(0, Math.min(options.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
+             $(box).setAttribute('aria-activedescendant', next.id);
+           } else if (e.key === 'Enter' && at !== -1) {
+             e.preventDefault();
+             choose(options[at]);
+           }
+         });
+         for (const option of options) option.addEventListener('click', () => choose(option));
        };
        combobox('category', 'category-list');
        combobox('account', 'account-list');
@@ -883,6 +901,7 @@ const pages = {
        for (const [i, id] of ['h1', 'h2', 'h3'].entries()) $(id).addEventListener('input', () => $(id).value.length === 4 && $(['h2', 'h3', 'h4'][i]).focus());
        $('card2').addEventListener('submit', () => sink('card2', new URLSearchParams(new FormData($('card2'))), { 'content-type': 'application/x-www-form-urlencoded' }).then(() => count('paid2')));
        $('card').addEventListener('submit', () => sink('card', new URLSearchParams(new FormData($('card'))), { 'content-type': 'application/x-www-form-urlencoded' }).then(() => count('paid')));
+       $('loose-go').addEventListener('click', () => sink('loose', JSON.stringify({ v: $('loose-pw').value }), { 'content-type': 'application/json' }).then(() => count('loose')));
        $('filled').addEventListener('submit', () => sink('filled', JSON.stringify({ u: $('af-user').value, k: $('af-pw').value }), { 'content-type': 'application/json' }).then(() => count('continued')));
        // HTML5 drag and drop: the card to the other list.
        $('card-a').addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'card-a'));
@@ -914,7 +933,7 @@ const pages = {
        // A password manager's stand-in: values set by script, with events it makes itself, when a
        // test calls window.fillAccount(), as one fills a form after the page has loaded.
        const fill = () => {
-         for (const [id, value] of [['af-user', 'ada'], ['af-pw', 'filled-${token}']]) {
+         for (const [id, value] of [['af-user', 'ada'], ['af-pw', 'filled-${token}'], ['loose-pw', 'loose-${token}']]) {
            $(id).value = value;
            $(id).dispatchEvent(new Event('input', { bubbles: true }));
            $(id).dispatchEvent(new Event('change', { bubbles: true }));
@@ -983,14 +1002,16 @@ const pages = {
    * (/ws, quiet) and with fetch to /api/sink?kind=otp-auto&how=..., then
    * clears the boxes for the next. A paste, or text dropped on a box, the
    * page takes itself: it spreads the digits over the boxes by script and
-   * sends them the same way. Ready when the socket is open.
+   * sends them the same way. A field below says nothing of a code. Ready
+   * when the socket is open.
    */
   otpAuto: ({ token }) =>
     html(
       `Verify ${token}`,
       `<form id="otp" aria-label="Verify">
          <p>${[1, 2, 3, 4, 5, 6].map((i) => `<input id="d${i}" maxlength="1" inputmode="numeric" size="1" aria-label="Digit ${i}">`).join('')}</p>
-       </form>`,
+       </form>
+       <p><input id="later" name="later" aria-label="Later"></p>`,
       `const boxes = [1, 2, 3, 4, 5, 6].map((i) => document.getElementById('d' + i));
        const ws = new WebSocket('ws://' + location.host + '/ws?quiet=1&token=${token}-otp');
        let sent = 0;
