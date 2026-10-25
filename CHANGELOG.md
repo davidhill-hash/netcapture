@@ -211,7 +211,9 @@ project uses [Semantic Versioning](https://semver.org/).
   a password manager filled in), are masked wherever a request sends
   them, whatever their name: a value of a
   parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
-  or a whole request header value, equal to one in any of its encodings, a
+  or a whole request header value, equal to one in any of its encodings
+  (`<k>Tr0ub4dor&amp;3</k>`, a reference to a name only HTML defines, such
+  as `&eacute;`, standing for any one character), a
   query field of a response's Location, Content-Location or Link and of its
   redirectURL, as a redirect that keeps the query repeats one, a value of a
   JSON, urlencoded or XML response body that is one whole, as an API that
@@ -337,7 +339,10 @@ project uses [Semantic Versioning](https://semver.org/).
   are sent under, in request URLs, query strings, headers (Basic credentials
   are encoded again as `user:[masked:password]`), JSON, form, multipart, XML
   and GraphQL bodies, and the WebSocket frames a page sends; card numbers by
-  their brand prefix and Luhn check, whatever their name. Every URL a request
+  their brand prefix and Luhn check, whatever their name. A value is read as
+  the server reads it: through JSON's escapes and percent-encoding, and in
+  XML with its references decoded (`&amp;`, `&#38;`, `&#x26;`) and an
+  element's CDATA sections joined with the text around them. Every URL a request
   carries is masked, `:path`, `Referer`, `Location`, `_initiator` and page
   titles included, so a login form sent with GET leaves the password nowhere.
   Only the masked values are replaced: every other byte stays as sent, and

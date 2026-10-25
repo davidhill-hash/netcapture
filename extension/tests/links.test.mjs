@@ -117,6 +117,17 @@ check('an XML body gives its elements and attributes by path, as body:/post/titl
   ]);
 });
 
+check('an XML value is read as the server reads it: references decoded, CDATA sections joined with the text around them', () => {
+  const body = '<post id="p&#52;2" by="Ada &amp; Bo"><title>Fish &amp; chips &#x26; peas</title><body>Spring<![CDATA[ & <summer>]]> notes</body></post>';
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/x', body, type: 'application/xml' }))), [
+    'path:0=x',
+    'body:/post/@id=p42',
+    'body:/post/@by=Ada & Bo',
+    'body:/post/title=Fish & chips & peas',
+    'body:/post/body=Spring & <summer> notes',
+  ]);
+});
+
 check('a GraphQL document sent as application/graphql gives its string arguments by name, body:<argument>', () => {
   const body = 'mutation AddTag { addTag(name: "gardening", colour: "teal") { id } }';
   assert.deepEqual(ats(requestLeaves(entry({ url: 'https://app.example.test/graphql', body, type: 'application/graphql' }))), ['path:0=graphql', 'body:name=gardening', 'body:colour=teal']);

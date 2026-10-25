@@ -259,6 +259,82 @@ check('XML: element text and attribute values, namespaces ignored', () => {
   ]);
 });
 
+/** The values of an XML text as leavesOf() reads them, by path. */
+const xmlValues = (text) => M.leavesOf(text, 'application/xml').leaves.map((l) => [l.path, l.value]);
+
+check('XML: a value is read as a parser reads it: the five named references, and characters by decimal and hex number', () => {
+  same(xmlValues('<a n="fish &amp; chips &lt;&gt; &quot;x&quot; &apos;y&apos;"><b>&#84;r0ub&#x34;dor&#X26;3 &#038; &#x00041;</b></a>'), [
+    ['/a/@n', `fish & chips <> "x" 'y'`],
+    ['/a/b', 'Tr0ub4dor&3 & A'],
+  ]);
+  // A card number written as references, masked whole by the card rule; the rest as it was.
+  const body = '<checkout><ref>A-1 &amp; B</ref><pay>&#52;&#x32;42424242424242</pay><note>fish &amp; chips</note></checkout>';
+  const r = M.maskText(body, 'application/xml');
+  assert.equal(r.text, body.replace('&#52;&#x32;42424242424242', '[masked:card]'));
+  same(r.masked, [{ path: '/checkout/pay', reason: 'card' }]);
+  // What is no reference stays as it is written: a bare &, a number no character has, an unclosed one.
+  same(xmlValues('<a>x & y &#0; &#xD800; &#x110000; &amp</a>'), [['/a', 'x & y &#0; &#xD800; &#x110000; &amp']]);
+  const kept = '<a k="&#x26;&amp;">&lt;b&gt; &#160;</a>';
+  assert.equal(M.maskText(kept, 'application/xml').text, kept);
+});
+
+check('XML: an element\'s text is all its character data, CDATA sections and the text around them, read as one value', () => {
+  same(xmlValues('<a><![CDATA[x < y & z]]></a>'), [['/a', 'x < y & z']]);
+  same(xmlValues('<a>Tr0ub<![CDATA[4dor&]]>3</a>'), [['/a', 'Tr0ub4dor&3']]);
+  // As a serializer writes "]]>", which a CDATA section cannot hold: two sections.
+  same(xmlValues('<a><![CDATA[x]]]]><![CDATA[>y]]></a>'), [['/a', 'x]]>y']]);
+  // A comment or a processing instruction inside is not part of it; the spaces around it are trimmed.
+  same(xmlValues('<a>\n  ab<!-- c -->cd<?pi x?>ef &amp; <![CDATA[ g ]]>\n</a>'), [['/a', 'abcdef &  g']]);
+  // Child elements end it.
+  same(xmlValues('<a>x<b>y</b>z</a>'), [['/a', 'x'], ['/a/b', 'y'], ['/a', 'z']]);
+  // Masked by name, a value of several parts becomes one marker, a CDATA section alone keeps its markup.
+  assert.equal(masked('<l><password>hunter<![CDATA[2&]]>x</password></l>', 'application/xml'), `<l><password>${PW}</password></l>`);
+  assert.equal(masked('<l><password> <![CDATA[hunter2]]> </password></l>', 'application/xml'), `<l><password> <![CDATA[${PW}]]> </password></l>`);
+  assert.equal(masked('<l><password><![CDATA[a]]><![CDATA[b]]></password><n>&amp;</n></l>', 'application/xml'), `<l><password>${PW}</password><n>&amp;</n></l>`);
+});
+
+check('XML: line ends read as a line feed, and in an attribute, tabs and line breaks as spaces, as a parser normalizes them', () => {
+  same(xmlValues('<a v="x\ty\r\nz\nw">one\r\ntwo\rthree</a>'), [
+    ['/a/@v', 'x y z w'],
+    ['/a', 'one\ntwo\nthree'],
+  ]);
+  // A reference is not normalized: it says the character itself.
+  same(xmlValues('<a v="x&#9;y&#10;z">a&#13;b</a>'), [
+    ['/a/@v', 'x\ty\nz'],
+    ['/a', 'a\rb'],
+  ]);
+});
+
+check('XML: what a decoded value holds is replaced where it lies, written as its place writes text, so the document still reads', () => {
+  // JSON in an attribute, its quotes written as references.
+  const attribute = '<x data="{&quot;pin&quot;:&quot;1234&quot;,&quot;n&quot;:1.50}" other=\'{"pin":"9876"}\'/>';
+  const a = M.maskText(attribute, 'application/xml');
+  assert.equal(a.text, '<x data="{&quot;pin&quot;:&quot;[masked:pin]&quot;,&quot;n&quot;:1.50}" other=\'{"pin":"[masked:pin]"}\'/>');
+  same(a.masked.map((m) => m.path), ['/x/@data>$.pin', '/x/@other>$.pin']);
+  // Fields in element text, their & written as a reference.
+  assert.equal(masked('<q>user=ada&amp;pin=1234&amp;x=1</q>', 'application/xml'), '<q>user=ada&amp;pin=%5Bmasked%3Apin%5D&amp;x=1</q>');
+  // A card number written in groups in a note: around references, across a CDATA section, and into and out of one.
+  const notes = [
+    ['<n>card&#58; 4242 4242 4242 4242 &amp; more</n>', '<n>card&#58; [masked:card] &amp; more</n>'],
+    ['<n>card 4242&#32;4242 <![CDATA[4242 4242]]> ok</n>', '<n>card [masked:card] ok</n>'],
+    ['<n>card 4242 4242 <![CDATA[4242 4242 ok]]></n>', '<n>card [masked:card]<![CDATA[ ok]]></n>'],
+    ['<n><![CDATA[card 4242 4242 ]]>4242 4242 ok</n>', '<n><![CDATA[card ]]>[masked:card] ok</n>'],
+    ['<n><![CDATA[card 4242 4242 4242 4242 ok]]></n>', '<n><![CDATA[card [masked:card] ok]]></n>'],
+  ];
+  for (const [body, out] of notes) {
+    assert.equal(masked(body, 'application/xml'), out, body);
+    same(xmlValues(out), [['/n', M.leavesOf(body, 'application/xml').leaves[0].value.replace(/4242[ ]4242 4242 4242/, '[masked:card]')]], out);
+  }
+});
+
+check('XML: a response that gives a typed value back with references has it masked too', () => {
+  const echo = M.maskEntry(
+    { request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [], content: { size: 40, mimeType: 'application/xml', text: '<r><p>Tr0ub4dor&amp;3</p><q>x &amp; y</q></r>' } } },
+    { live: M.liveValues([{ value: 'Tr0ub4dor&3', reason: 'password' }]) },
+  );
+  assert.equal(echo.response.content.text, `<r><p>${PW}</p><q>x &amp; y</q></r>`);
+});
+
 check('GraphQL: variables, and string arguments written into the query', () => {
   const body = JSON.stringify({
     operationName: 'Login',
@@ -693,7 +769,7 @@ check("a leaf equal to a masked field's value is masked whatever its key: JSON, 
   const boundary = 'b0und';
   const multipart = `--${boundary}\r\nContent-Disposition: form-data; name="code"\r\n\r\n${OTP}\r\n--${boundary}--\r\n`;
   assert.equal(live(multipart, `multipart/form-data; boundary=${boundary}`), multipart.replace(OTP, OTP_MARK));
-  assert.equal(live(`<v><c>${OTP}</c><d k="Tr0ub4dor&amp;3">x</d></v>`, 'application/xml'), `<v><c>${OTP_MARK}</c><d k="Tr0ub4dor&amp;3">x</d></v>`);
+  assert.equal(live(`<v><c>${OTP}</c><d k="Tr0ub4dor&amp;3">x</d></v>`, 'application/xml'), `<v><c>${OTP_MARK}</c><d k="${PW}">x</d></v>`);
   const graphql = JSON.stringify({ query: `mutation { verify(code: "${OTP}") { ok } }` });
   assert.equal(M.maskText(graphql, 'application/json', LIVE).text.includes(OTP), false);
   assert.equal(live(JSON.stringify({ payload: JSON.stringify({ x: OTP }) })), JSON.stringify({ payload: JSON.stringify({ x: OTP_MARK }) }));
@@ -703,6 +779,43 @@ check('a value is found in its encoded forms too: URI-encoded, with + for spaces
   assert.equal(live('{"a":"my%20secret%20pw","b":"my+secret+pw","c":"Tr0ub4dor%263"}'), `{"a":"${PW}","b":"${PW}","c":"${PW}"}`);
   // 'pa"ss\9' JSON-escaped is pa\"ss\\9, sent here percent-encoded in a form.
   assert.equal(live('d=pa%5C%22ss%5C%5C9&e=1', 'application/x-www-form-urlencoded'), `d=${PW_URL}&e=1`);
+});
+
+check('XML: a typed value is found whatever references or CDATA sections write it, in element text and in attributes', () => {
+  const cases = [
+    ['<k>Tr0ub4dor&amp;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#38;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#x26;3</k>', `<k>${PW}</k>`],
+    ['<k>&#x54;r0ub4dor&#0038;3</k>', `<k>${PW}</k>`],
+    ['<k> <![CDATA[Tr0ub4dor&3]]> </k>', `<k> <![CDATA[${PW}]]> </k>`],
+    ['<k>Tr0ub<![CDATA[4dor&]]>3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor<![CDATA[&]]><!-- -->3</k>', `<k>${PW}</k>`],
+    ['<k a="Tr0ub4dor&#38;3"/>', `<k a="${PW}"/>`],
+    ["<k a='my secret\tpw'/>", `<k a='${PW}'/>`],
+    ['<k a="pa&quot;ss\\9"/>', `<k a="${PW}"/>`],
+  ];
+  for (const [part, out] of cases) {
+    const body = `<?xml version="1.0"?><login><u>ada &amp; co</u>${part}<n>&#160;</n></login>`;
+    const r = M.maskText(body, 'application/xml', LIVE);
+    assert.equal(r.text, body.replace(part, out), part);
+    same(r.masked.map((m) => m.reason), ['password'], part);
+  }
+});
+
+check('XML: a reference to a name XML does not define, as HTML has, can stand for any one character of a typed value', () => {
+  const html = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: 'my secret pw', reason: 'password' }]);
+  assert.equal(M.maskText('<k>p&auml;ssw&ouml;rd</k>', 'application/xml', html).text, `<k>${PW}</k>`);
+  assert.equal(M.maskText('<p v="my&nbsp;secret&nbsp;pw">x</p>', 'text/html', html).text, `<p v="${PW}">x</p>`);
+  // Only where the rest of the value is the typed value's, and a reference stands for one character, never none or two.
+  for (const body of ['<k>p&auml;ssw&ouml;rds</k>', '<k>p&auml;&auml;ssw&ouml;rd</k>', '<k>p&auml;sswrd</k>', '<k>&auml;&auml;&auml;&auml;</k>']) {
+    assert.equal(M.maskText(body, 'application/xml', html).text, body, body);
+  }
+  // Read as written otherwise, and found in bounded time however many there are.
+  same(xmlValues('<k>&eacute;t&eacute;</k>'), [['/k', '&eacute;t&eacute;']]);
+  const many = `<k>${'&x;'.repeat(20_000)}</k>`;
+  const at = Date.now();
+  assert.equal(M.maskText(many, 'application/xml', html).text, many);
+  assert.ok(Date.now() - at < 1000, `${Date.now() - at} ms`);
 });
 
 check('in parsed text a leaf is compared whole, trimmed: a value inside a longer leaf is not masked', () => {

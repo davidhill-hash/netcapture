@@ -324,6 +324,45 @@
     return live.exact.get(text) ?? live.exact.get(text.trim()) ?? null;
   };
 
+  /**
+   * The live value an XML leaf could be whose references to names XML does
+   * not define (leaf.wild, see xmlValue()) are each read as one character,
+   * as nearly every name HTML defines stands for, and the rest of whose
+   * value is as it is; or null. Each value is walked once per part, from
+   * the positions the parts before could have reached, so that none takes
+   * more than linear time however many references there are.
+   */
+  function wildHit(live, leaf) {
+    const parts = [];
+    let at = 0;
+    for (const [from, to] of leaf.wild) {
+      parts.push(leaf.value.slice(at, from), null);
+      at = to;
+    }
+    parts.push(leaf.value.slice(at));
+    const literal = parts.reduce((n, part) => n + (part === null ? 0 : part.length), 0);
+    const wilds = leaf.wild.length;
+    for (const [form, hit] of live.exact) {
+      if (form.length < literal + wilds || form.length > literal + 2 * wilds) continue;
+      let positions = [0];
+      for (const part of parts) {
+        const next = new Set();
+        for (const p of positions) {
+          if (part === null) {
+            if (p < form.length) next.add(p + (form.codePointAt(p) > 0xffff ? 2 : 1));
+          } else if (form.startsWith(part, p)) next.add(p + part.length);
+        }
+        positions = [...next];
+        if (!positions.length) break;
+      }
+      if (positions.includes(form.length)) return hit;
+    }
+    return null;
+  }
+
+  /** The live value a leaf is (see liveHit()), or, for an XML leaf with references to names XML does not define, could be (see wildHit()); or null. */
+  const leafHit = (live, leaf) => liveHit(live, leaf.value) ?? (leaf.wild ? wildHit(live, leaf) : null);
+
   const ALNUM = /[\p{L}\p{N}]/u;
 
   /**
@@ -351,9 +390,14 @@
   // A value is classified by what it decodes to, and replaced where its
   // characters lie in the text. view.at(k) is the position in the text of the
   // value's k-th character (at(value.length) is where the value ends), and
-  // view.encode(s) writes s as the text writes values there.
+  // view.encode(s) writes s as the text writes values there. A view that
+  // needs more to say where a replacement goes, as XML's does (see
+  // xmlValue()), has edit(s, e, t) instead: viewEdit() asks either.
 
   const plainView = (text, start, end) => ({ value: text.slice(start, end), at: (k) => start + k, encode: (s) => s });
+
+  /** How `view` has value[s, e) replaced with `t`: { start, end, text } in the text's own coordinates. */
+  const viewEdit = (view, s, e, t) => (view.edit ? view.edit(s, e, t) : { start: view.at(s), end: view.at(e), text: view.encode(t) });
 
   const jsonEncode = (s) => JSON.stringify(s).slice(1, -1);
   const JSON_ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
@@ -658,44 +702,209 @@
   const XML_NAME = /[A-Za-z_:][\w.:-]*/y;
   const localName = (name) => name.slice(name.lastIndexOf(':') + 1);
 
-  /** The element text and attribute values of an XML document, or null when it does not read as one. */
+  // An XML value is read as a parser gives it to the server: its references
+  // decoded (the five names XML defines, and characters by decimal or hex
+  // number), an element's CDATA sections joined with the text around them,
+  // a line end read as a line feed, and in an attribute, a tab or a line
+  // break as a space. A reference to a name XML does not define, as HTML
+  // has (&eacute;), is kept as it is written, and is noted in the leaf's
+  // `wild`, for the live-value rule to read it as any character (see
+  // wildHit()). The view replaces part of a value where its characters
+  // lie, written as text is written there (see xmlValue()).
+
+  const XML_NAMED = new Map([
+    ['amp', '&'],
+    ['lt', '<'],
+    ['gt', '>'],
+    ['quot', '"'],
+    ['apos', "'"],
+  ]);
+  const REFERENCE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z_:][\w.:-]{0,63}));/y;
+  /** The character a numeric reference's code point is, or null for one no character has. */
+  const codePoint = (n) => (n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : null);
+
+  const escapeText = (s) => s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'));
+  const escapeQuoted = (quote) => (s) => s.replace(quote === '"' ? /[&<"]/g : /[&<']/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '"' ? '&quot;' : '&apos;'));
+  const escapeCdata = (s) => s.replaceAll(']]>', ']]]]><![CDATA[>');
+
+  /**
+   * The value of XML character data, from its `segments`: [{ start, end,
+   * cdata, open, close }], one attribute value (`quote` its quote), or the
+   * text and CDATA sections between two tags, `start` and `end` bounding
+   * each one's content, `open` and `close` a CDATA section's markup.
+   * Returns { value, view, wild }: `wild` the [from, to) spans of `value`
+   * that are references to names XML does not define. view.edit(s, e, t)
+   * says how value[s, e) is replaced with `t` in the text: escaped as its
+   * place has text written, and where it runs from one segment into
+   * another, with the CDATA sections it cuts closed before it and opened
+   * again after it.
+   */
+  function xmlValue(text, segments, quote = null) {
+    const encodeIn = (segment) => (segment.cdata ? escapeCdata : quote ? escapeQuoted(quote) : escapeText);
+    if (segments.length === 1) {
+      const [only] = segments;
+      const raw = text.slice(only.start, only.end);
+      if (!(only.cdata ? /\r/ : quote ? /[&\r\t\n]/ : /[&\r]/).test(raw)) {
+        const encode = encodeIn(only);
+        return { value: raw, wild: [], view: { value: raw, edit: (s, e, t) => ({ start: only.start + s, end: only.start + e, text: encode(t) }) } };
+      }
+    }
+    let value = '';
+    const starts = [];
+    const ends = [];
+    const owner = [];
+    const wild = [];
+    const first = [];
+    const last = [];
+    const put = (ch, from, to, k) => {
+      value += ch;
+      for (let u = 0; u < ch.length; u++) {
+        starts.push(from);
+        ends.push(to);
+        owner.push(k);
+      }
+    };
+    segments.forEach((segment, k) => {
+      first[k] = value.length;
+      for (let i = segment.start; i < segment.end; ) {
+        const c = text.charCodeAt(i);
+        if (c === 13) {
+          const to = i + 1 < segment.end && text.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
+          put(quote ? ' ' : '\n', i, to, k);
+          i = to;
+          continue;
+        }
+        if (quote && (c === 9 || c === 10)) {
+          put(' ', i, i + 1, k);
+          i += 1;
+          continue;
+        }
+        if (c === 38 && !segment.cdata) {
+          REFERENCE.lastIndex = i;
+          const m = REFERENCE.exec(text);
+          const to = m ? i + m[0].length : 0;
+          if (m && to <= segment.end) {
+            const ch = m[3] === undefined ? codePoint(m[1] !== undefined ? parseInt(m[1], 10) : parseInt(m[2], 16)) : (XML_NAMED.get(m[3]) ?? null);
+            if (ch !== null) {
+              put(ch, i, to, k);
+              i = to;
+              continue;
+            }
+            if (m[3] !== undefined) {
+              const from = value.length;
+              for (let j = i; j < to; j++) put(text[j], j, j + 1, k);
+              wild.push([from, value.length]);
+              i = to;
+              continue;
+            }
+          }
+        }
+        put(text[i], i, i + 1, k);
+        i += 1;
+      }
+      last[k] = value.length - 1;
+    });
+    const edit = (s, e, t) => {
+      const a = owner[s];
+      const b = owner[e - 1];
+      if (a === b) return { start: starts[s], end: ends[e - 1], text: encodeIn(segments[a])(t) };
+      // From one segment into another: text, between the CDATA sections it cuts.
+      let start = starts[s];
+      let end = ends[e - 1];
+      let out = escapeText(t);
+      if (segments[a].cdata) {
+        if (s === first[a]) start = segments[a].open;
+        else out = `]]>${out}`;
+      }
+      if (segments[b].cdata) {
+        if (e - 1 === last[b]) end = segments[b].close;
+        else out += '<![CDATA[';
+      }
+      return { start, end, text: out };
+    };
+    return { value, wild, view: { value, edit } };
+  }
+
+  /** `run`, the character data between two tags, without the white space it begins and ends with: the segments left. */
+  function trimRun(text, run) {
+    const segments = run.filter((s) => s.end > s.start);
+    while (segments.length) {
+      const s = segments[0];
+      while (s.start < s.end && /\s/.test(text[s.start])) s.start += 1;
+      if (s.start < s.end) break;
+      segments.shift();
+    }
+    while (segments.length) {
+      const s = segments[segments.length - 1];
+      while (s.end > s.start && /\s/.test(text[s.end - 1])) s.end -= 1;
+      if (s.end > s.start) break;
+      segments.pop();
+    }
+    return segments;
+  }
+
+  /**
+   * The element text and attribute values of an XML document, or null when
+   * it does not read as one. An element's text is its character data
+   * between two tags: text, references and CDATA sections, which comments
+   * and processing instructions do not interrupt. A value of more than one
+   * segment spans them whole, the markup of a CDATA section it begins or
+   * ends with included, so that a marker replaces it whole; a CDATA section
+   * alone keeps its markup.
+   */
   function xmlLeaves(text) {
     const leaves = [];
     const stack = [];
     const end = text.length;
-    const textLeaf = (from, to) => {
-      while (from < to && /\s/.test(text[from])) from += 1;
-      while (to > from && /\s/.test(text[to - 1])) to -= 1;
-      if (from === to || !stack.length) return;
+    let run = [];
+    const flush = () => {
+      const segments = trimRun(text, run);
+      run = [];
+      if (!segments.length || !stack.length) return;
+      const { value, view, wild } = xmlValue(text, segments);
+      const head = segments[0];
+      const tail = segments[segments.length - 1];
+      const several = segments.length > 1;
       leaves.push({
         kind: 'string',
         name: stack[stack.length - 1],
         parent: stack[stack.length - 2] ?? '',
         path: `/${stack.join('/')}`,
-        start: from,
-        end: to,
-        value: text.slice(from, to),
-        view: plainView(text, from, to),
+        start: several && head.cdata ? head.open : head.start,
+        end: several && tail.cdata ? tail.close : tail.end,
+        value,
+        view,
         form: 'raw',
+        ...(wild.length ? { wild } : {}),
       });
     };
     let i = 0;
     while (i < end) {
       const lt = text.indexOf('<', i);
-      if (lt === -1) break;
-      if (lt > i) textLeaf(i, lt);
+      if (lt === -1) {
+        run.push({ start: i, end, cdata: false });
+        break;
+      }
+      if (lt > i) run.push({ start: i, end: lt, cdata: false });
       if (text.startsWith('<!--', lt)) {
         const close = text.indexOf('-->', lt + 4);
         i = close === -1 ? end : close + 3;
-      } else if (text.startsWith('<![CDATA[', lt)) {
+        continue;
+      }
+      if (text.startsWith('<![CDATA[', lt)) {
         const close = text.indexOf(']]>', lt + 9);
         if (close === -1) return null;
-        textLeaf(lt + 9, close);
+        run.push({ start: lt + 9, end: close, cdata: true, open: lt, close: close + 3 });
         i = close + 3;
-      } else if (text.startsWith('<?', lt)) {
+        continue;
+      }
+      if (text.startsWith('<?', lt)) {
         const close = text.indexOf('?>', lt + 2);
         i = close === -1 ? end : close + 2;
-      } else if (text.startsWith('<!', lt)) {
+        continue;
+      }
+      flush();
+      if (text.startsWith('<!', lt)) {
         const close = text.indexOf('>', lt);
         i = close === -1 ? end : close + 1;
       } else if (text[lt + 1] === '/') {
@@ -732,6 +941,7 @@
           if (quote !== '"' && quote !== "'") return null;
           const close = text.indexOf(quote, j + 1);
           if (close === -1) return null;
+          const { value, view, wild } = xmlValue(text, [{ start: j + 1, end: close, cdata: false }], quote);
           leaves.push({
             kind: 'string',
             name: localName(attribute),
@@ -739,15 +949,17 @@
             path: `/${stack.concat(element).join('/')}/@${localName(attribute)}`,
             start: j + 1,
             end: close,
-            value: text.slice(j + 1, close),
-            view: plainView(text, j + 1, close),
+            value,
+            view,
             form: 'raw',
+            ...(wild.length ? { wild } : {}),
           });
           j = close + 1;
         }
         i = j;
       }
     }
+    flush();
     return leaves;
   }
 
@@ -964,7 +1176,7 @@
     if (reason) return whole(reason);
     const cards = cardsAllowed(leaf.name, leaf.parent);
     if (cards && isCardNumber(value)) return whole('card');
-    const hit = live ? liveHit(live, value) : null;
+    const hit = live ? leafHit(live, leaf) : null;
     if (hit) return whole(hit.reason, hit.value);
     const view = leaf.view;
     if (leaf.kind !== 'string' || !view) return;
@@ -973,9 +1185,7 @@
       if (inner) {
         for (const e of inner) {
           edits.push({
-            start: view.at(e.start),
-            end: view.at(e.end),
-            text: view.encode(e.text),
+            ...viewEdit(view, e.start, e.end, e.text),
             path: `${leaf.path}>${e.path}`,
             reason: e.reason,
             ...(e.live !== undefined ? { live: e.live } : {}),
@@ -986,7 +1196,7 @@
     }
     if (cards && value.length <= FREE_TEXT_LIMIT) {
       for (const [start, end] of groupedCards(value)) {
-        edits.push({ start: view.at(start), end: view.at(end), text: view.encode(marker('card')), path: leaf.path, reason: 'card' });
+        edits.push({ ...viewEdit(view, start, end, marker('card')), path: leaf.path, reason: 'card' });
       }
     }
   }
@@ -1383,7 +1593,7 @@
     const edits = [];
     for (const leaf of leaves) {
       if (leaf.value === '' || MARKER.test(leaf.value)) continue;
-      const hit = liveHit(live, leaf.value);
+      const hit = leafHit(live, leaf);
       if (hit) edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](hit.reason), path: leaf.path, reason: hit.reason, live: hit.value });
     }
     return splice(text, edits);

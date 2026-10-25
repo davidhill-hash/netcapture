@@ -660,6 +660,23 @@ When four groups and a fifth of three digits are no card number, the four
 are tried alone, so a card number followed by its security code is masked
 and the code is left.
 
+**Encodings.** A value is read as the server reads it, and replaced where it
+lies in what was sent, written there as text is written in its place, so
+that the body still reads:
+
+- in JSON, through its escapes (`\u0026`, `\"`); in URLs and urlencoded
+  bodies, percent-decoded as UTF-8, with `+` read as a space;
+- in XML, with its references decoded: the five names XML defines
+  (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`), and characters by decimal
+  (`&#38;`) and hex (`&#x26;`) number. An element's text is all its
+  character data between two tags, its CDATA sections and the text around
+  them, which comments do not interrupt, and a value of several parts is
+  replaced whole. Line ends are read as line feeds, and in an attribute a
+  tab or a line break as a space. A reference to a name XML does not define,
+  as HTML has (`&eacute;`), is read as it is written, and stands for any one
+  character when the value is compared with a typed one (see **Typed
+  values**).
+
 **Typed values.** With Actions on, the page agent classifies the fields a
 person types into, as [docs/events.md](events.md#what-is-masked) lists them,
 and masks a credential's value on screen, in its `input` events, before it
@@ -671,9 +688,11 @@ every request with them, as their field's reason, whatever their name:
 - a value of a parsed body, query, form field, multipart field, XML element
   or attribute, GraphQL argument or sent frame, or a whole request header
   value, equal to one, as it is, trimmed, URI-encoded, with `+` for its
-  spaces, or JSON-escaped: a password the page sends as `{"p": …}`, a
-  one-time code joined from six boxes and sent as `code`, or one in an
-  `X-Verify` header;
+  spaces, or JSON-escaped, read as **Encodings** says, and in XML with each
+  reference to a name XML does not define as any one character: a password
+  the page sends as `{"p": …}` or as `<k>Tr0ub4dor&amp;3</k>`, a one-time
+  code joined from six boxes and sent as `code`, or one in an `X-Verify`
+  header;
 - a query field of a response's `Location`, `Content-Location` or `Link`
   URL, and of `response.redirectURL`, equal to one: a redirect that keeps
   the query, as one that adds a trailing slash or `https` does, repeats what
