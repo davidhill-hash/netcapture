@@ -36,12 +36,11 @@
 // within it (the arrows, Home, End, Page Up and Down). Keys are only the
 // named ones (Enter, Tab, the arrows ...) and chords with Ctrl or Meta, and
 // in a field whose value is a credential only Enter and Tab. With Mask
-// credentials on, the value of
-// such a field (a password, a one-time code, a card number ...; see
-// fieldReason() and its kin in page/describe.js) is {masked: reason} before
-// it leaves the page. The service worker still gets it, as a live value, in
-// memory only, to mask the network data that carries it (see page.js and
-// mask.js): the agent reports the value of the field being edited at each
+// credentials on, the value of such a field (a password, a one-time code, a
+// card number ...; see fieldReason() and its kin in page/describe.js) is
+// {masked: reason} before it leaves the page. The service worker still gets
+// it, as a live value, in memory only, to mask the network data that
+// carries it (see page.js and mask.js): the agent reports the value of the field being edited at each
 // input for a credential, before the page's own listeners can send it, and
 // at most every 250 ms otherwise, and before each action; on each submit,
 // and each click and Enter in a form, the values of the credential fields
