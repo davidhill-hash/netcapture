@@ -1361,7 +1361,12 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   check("only a field's latest value is used, never what it held while being typed", () =>
     assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-typed-more']));
   live([{ f: 'k2m9ax:2', v: 'hunter2-final', r: 'password', c: true, at: env.clock }]);
-  env.clock += 61_000;
+  // Typed into again after its commit: a latest value that is not the committed one.
+  live([{ f: 'k2m9ax:2', v: 'hunter2-final-x', r: 'password', at: env.clock }]);
+  env.clock += 59_000;
+  check('a latest value newer than the commit is used for 60 seconds, beside the commit', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-final-x', 'hunter2-final']));
+  env.clock += 2_000;
   check('after 60 seconds the latest value is forgotten, the committed one kept', () =>
     assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-final']));
   env.clock += 30 * 60_000;
