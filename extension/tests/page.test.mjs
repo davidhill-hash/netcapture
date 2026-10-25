@@ -1171,6 +1171,12 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
     assert.deepEqual([boxes.value, boxes.detail.boxes], ['834291', 6]);
   });
 
+  const kept = events.length;
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'IBAN DE89 3704', target: { ignored: true } });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'start', target: { ignored: true } });
+  recorder.agentAction(TOP, { kind: 'file', at, via: 'picker', files: [{ name: 'statement.pdf', size: 1 }], target: { ignored: true } });
+  check('nothing is recorded of what is typed or picked in an element never described, not even that it was', () => assert.equal(events.length, kept));
+
   const count = events.length;
   for (const item of [
     { kind: 'input', at, state: 'typing', value: 'x', target: TITLE },

@@ -1201,6 +1201,8 @@ export class PageRecorder {
     if (!kind) return null;
     const target = kind.target === null ? null : isObject(item.target) ? descriptor(item.target) : undefined;
     if (target === undefined) return null;
+    // What is typed or picked in an element never described is not recorded at all.
+    if (target?.ignored && (item.kind === 'input' || item.kind === 'file')) return null;
     let fields = kind.read(item);
     if (!fields) return null;
     if (item.kind === 'input') fields = this.checkValue(fields);
