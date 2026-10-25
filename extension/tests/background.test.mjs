@@ -225,7 +225,8 @@ chrome.tabs.sendMessage = async (tabId, msg) => {
  * A runtime port, as an agent's end and the worker's see it: the worker's
  * postMessage() lands in `sent`, its disconnect() closes the port without
  * telling itself; post() is the agent sending, drop() the agent's end going,
- * which the worker hears.
+ * which the worker hears. deliver() is a message the agent sent before the
+ * worker let the port go, which the worker's listener handles after.
  */
 function fakePort(name, sender) {
   const messageListeners = [];
@@ -244,6 +245,9 @@ function fakePort(name, sender) {
     disconnect: () => void (port.disconnected = true),
     post: (msg) => {
       if (!port.disconnected) for (const fn of messageListeners) fn(structuredClone(msg));
+    },
+    deliver: (msg) => {
+      for (const fn of messageListeners) fn(structuredClone(msg));
     },
     drop: () => {
       port.disconnected = true;
@@ -3706,12 +3710,25 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(refusedPort.disconnected, true);
   });
 
-  // The person turns down tab 9's debugging banner.
+  // Chrome detaches tab 9, as when it gains another extension's frame, and
+  // attaches it again a moment later. Its agent's port stays bound: what it
+  // sends meanwhile is not recorded, and what it sends after is.
   const port9 = await agentPortFrom(contentScript({ tabId: 9, url: 'https://example.com/other' }));
+  const beforeDetach = injections.length;
+  held.delete(9);
+  listeners.debuggerDetach({ tabId: 9 }, 'target_closed');
+  port9.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), target: { role: 'button', name: 'While detached' } }] });
+  await until(() => injections.slice(beforeDetach).some((i) => i.target.tabId === 9), 'tab 9 attached again');
+  port9.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), target: { role: 'button', name: 'Attached again' } }] });
+  await eventSeen(captureId, (e) => e.kind === 'click' && e.name === 'Attached again', 'the click once tab 9 was attached again');
+  check('a port stays bound while Chrome attaches its tab again, and what its agent sends is recorded once it is', () => assert.equal(port9.disconnected, false));
+
+  // The person turns down tab 9's debugging banner, as a click its agent
+  // sent before the port was let go is still to be handled.
   const beforeRefusal = tabMessages.length;
   held.delete(9);
   listeners.debuggerDetach({ tabId: 9 }, 'canceled_by_user');
-  port9.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), target: SAVE_BUTTON }] });
+  port9.deliver({ t: 'acts', items: [{ kind: 'click', at: Date.now(), target: { role: 'button', name: 'After refusal' } }] });
   const again9 = await helloFrom(contentScript({ tabId: 9, url: 'https://example.com/other' }));
   check("a tab whose banner was turned down has its agents disarmed, over their ports and by message, and they arm no more", () => {
     assert.deepEqual(port9.sent.at(-1), { t: 'disarm' });
@@ -3727,6 +3744,10 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   check("a tab whose page leaves the sites has its agents disarmed", () => {
     assert.deepEqual(port.sent.at(-1), { t: 'disarm' });
   });
+  // A click its agent sent from the page before, before the port was let
+  // go, handled while the tab shows the other site.
+  port.deliver({ t: 'acts', items: [{ kind: 'click', at: Date.now(), url: 'https://example.com/', target: { role: 'button', name: 'Off the sites' } }] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
   listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'BACK', url: 'https://example.com/back' }, type: 'Navigation' });
   listeners.debuggerEvent({ tabId: 7 }, 'Page.domContentEventFired', { timestamp: 3 });
   await eventSeen(captureId, (e) => e.kind === 'navigate' && e.url === 'https://example.com/back', 'the way back');
@@ -3757,8 +3778,11 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(registered.size, 0);
     assert.deepEqual(afterStop, { arm: false });
   });
-  check("no click from a tab whose banner was turned down, or a page off the sites, was recorded", () =>
-    assert.deepEqual(sent.filter((e) => e.kind === 'click').map((e) => e.tab), [7]));
+  check('nothing an agent sends is recorded while Chrome attaches its tab again, nor once its banner was turned down or its page left the sites', () =>
+    assert.deepEqual(sent.filter((e) => e.kind === 'click').map((e) => [e.tab, e.name]), [
+      [7, 'Save'],
+      [9, 'Attached again'],
+    ]));
   check('the policy counts the selectors never described', () => assert.equal(capture.policy.pageIgnore, 2));
   delete storage.pageIgnore;
   tabs.forEach((t, i) => (t.active = wasActive[i]));
