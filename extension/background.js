@@ -1170,8 +1170,10 @@ async function start({ label, project = null, windowId = null, resume = null, st
       onServer: (url) => run.capture.onServer(url),
       // The exclude filter leaves out documents too, the include filter only requests.
       excluded: (url) => exclude.some((match) => match(url)),
-      // As the capture's policy pins them, or will.
-      pages: prior?.policy?.pages ?? config.pages,
+      // As Start chose them, from its pinned settings on a resume, as the
+      // exclude filter is: the policy describes them, and a long list there
+      // is clipped, with a count of what it left out (see clipPolicy()).
+      pages: config.pages,
       agents: true,
       // A tab whose page leaves them, or goes where nothing is recorded, has its agents disarmed.
       onLeave: (tabId) => disarmTab(run, tabId),

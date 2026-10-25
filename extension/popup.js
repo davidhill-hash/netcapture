@@ -125,7 +125,8 @@ async function paintPages(state, record) {
   $('#pages').classList.toggle('hidden', !on);
   if (!on) return;
   if (recording) {
-    const pages = state.policy?.pages ?? state.settings?.pages ?? 'all';
+    // The sites recorded on, which the policy lists, clipped when long.
+    const pages = state.settings?.pages ?? state.policy?.pages ?? 'all';
     $('#pagesText').textContent = pagesLabel(pages);
     $('#pagesChange').classList.add('hidden');
     $('#pagesEdit').classList.add('hidden');

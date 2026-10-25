@@ -191,7 +191,7 @@ has answered (see [Reliability](#reliability)).
 | `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
 | `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
 | `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
-| `clipped` | How many patterns of each list were left out to keep the policy within the 4,096 bytes a server keeps: present only when some were |
+| `clipped` | How many patterns or sites of each list (`include`, `exclude`, `pages`) were left out of the policy to keep it within the 4,096 bytes a server keeps, the longest list first: present only when some were. The capture applies the whole lists all the same, also after a service worker restart |
 | `server` | What the server offered when recording started: its `policy`, `events` and `blobs` features and its request limit. `"unknown"` when it did not answer, `null` with uploads off |
 | `extension`, `chrome` | The versions that recorded |
 

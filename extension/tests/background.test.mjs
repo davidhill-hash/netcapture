@@ -3927,6 +3927,42 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // Page sites too many for the policy's 4 KB, which clips the list, the
+  // site of tab 7 among what it leaves out: recorded on all the same, before
+  // a worker restart and after it.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  storage.excludeUrls = Array.from({ length: 60 }, (_, i) => `/never-recorded-${i}/`);
+  const pages = [...Array.from({ length: 49 }, (_, i) => `team-${i}.preview.internal-tools.example-company.com`), 'example.com'];
+  const capture = await send({ type: 'start', label: 'pages-clipped', project: 'blog', pages });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const before = await helloFrom(contentScript());
+  const shownBefore = (await send({ type: 'status' })).settings?.pages;
+  const handshakes = server.handshakes;
+  await import('../background.js?pages-clipped');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await eventSeen(captureId, (e) => e.kind === 'session' && e.resumed, 'the resumed session');
+  const after = await helloFrom(contentScript());
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'CLIP', url: 'https://example.com/after' }, type: 'Navigation' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.domContentEventFired', { timestamp: 4 });
+  const navigate = await eventSeen(captureId, (e) => e.kind === 'navigate' && e.url === 'https://example.com/after', 'the navigate after the restart');
+  await stopAndDrain();
+  check("a policy clips a long list of page sites, and says how many it left out", () => {
+    assert.ok(capture.policy.clipped?.pages > 0, JSON.stringify(capture.policy.clipped));
+    assert.equal(capture.policy.pages.includes('example.com'), false);
+    assert.deepEqual(shownBefore, pages);
+  });
+  check('every site chosen is recorded on all the same, before a worker restart and after it', () => {
+    assert.deepEqual([before.arm, after.arm], [true, true]);
+    assert.equal(navigate.tab, 7);
+  });
+  delete storage.excludeUrls;
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // Every worker closes the extension's local storage to content scripts,
   // where the agent runs; a Chrome that cannot do that runs no agent.
   check('a worker closes chrome.storage.local to content scripts when it starts', () =>
