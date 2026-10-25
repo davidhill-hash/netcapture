@@ -24,17 +24,19 @@ It consists of three parts:
 - Request and response headers are the values sent on the wire, including
   cookies. Response bodies and POST data are included.
 - Passwords, one-time codes, card numbers and PINs typed into pages are masked
-  in request URLs, headers and bodies before anything is stored. This is on by
-  default and can be turned off.
+  in request URLs, headers and bodies before anything is stored, and with
+  **Actions** on, also on screen, and wherever a request sends what was typed
+  into such a field, whatever its name. This is on by default and can be
+  turned off.
 - With **Actions** on, a capture also records page activity on the sites
   chosen at Start: navigations with their titles and causes, tabs, dialogs
   and marks added from the popup, from the same debugger connection, and the
-  clicks, form submits and keys a person makes, and scrolls, a page's own
-  among them, each with what it was on, from a script the extension runs in
-  the page out of the page's reach.
+  clicks, form submits, keys, typed values, choices, files and drags a person
+  makes, and scrolls, a page's own among them, each with what it was on, from
+  a script the extension runs in the page out of the page's reach. What is
+  typed is recorded as the value a field came to hold, never as keystrokes.
   Events name the tab, frame, page and document request they belong with
-  ([docs/events.md](docs/events.md)). What is typed is not recorded. Off by
-  default.
+  ([docs/events.md](docs/events.md)). Off by default.
 - Captures upload in compressed chunks while recording. Entries are kept in the
   browser until the server acknowledges them, so a network failure does not
   lose data.

@@ -134,7 +134,7 @@ Something was not recorded.
 
 | Member | Meaning |
 |---|---|
-| `reason` | `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys or scrolls are recorded in the capture. |
+| `reason` | `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files or drags are recorded in the capture. |
 | `since` | When it began: for a restart, when the old worker last saved its state, at most about 30 seconds before it stopped; for `server-unsupported`, the earliest of the events the server did not keep; for `rate-limit` and `queue-full`, the first action not recorded |
 | `kinds` | For `server-unsupported`, `rate-limit`, `queue-full` and `agent-unavailable`: the kinds of the events not recorded |
 | `dropped` | For `rate-limit` and `queue-full`: how many |
@@ -149,11 +149,12 @@ What a person does on a page: recorded by the page agent, in tabs whose page
 is on the capture's page sites, in the page and in every frame of it
 ([docs/extension.md](extension.md#the-page-agent)). Each has the envelope's
 `tab`, `url` (the frame's document), `page`, and `top` or `frame`, and its
-target in `detail.target` (see [Target descriptors](#target-descriptors)).
-The row repeats the target's `role` and `name`, and for a click its `field`.
-Only what a person did is recorded: an event a page's script made, as with
-`element.click()`, is not. A scroll is the exception: one the page makes
-itself is recorded as a person's ([`scroll`](#scroll)).
+target in `detail.target` (see [Target descriptors](#target-descriptors)),
+but a drag, which has two. The row repeats the target's `role` and `name`,
+and for a click, an input and a file its `field`. Only what a person did is
+recorded: an event a page's script made, as with `element.click()` or a
+value it set, is not. A scroll is the exception: one the page makes itself
+is recorded as a person's ([`scroll`](#scroll)).
 
 ### `click`
 
@@ -221,6 +222,85 @@ second for each scroller, with the latest position.
 scroll the page makes itself, as `scrollTo()` does, is recorded too: Chrome
 reports it as it reports a person's.
 
+### `input`
+
+What a person typed into a field, or chose, recorded as the value it came
+to hold, never as keystrokes: a text field or a text area, a select, a
+checkbox or a radio, a slider, a date, an editable region, or the option of
+a custom listbox.
+
+```json
+{"id": "q7m2xa.27", "kind": "input", "t": 1789208118550.2, "tab": 3, "top": true,
+ "url": "https://blog.example.com/admin/posts/42/edit", "state": "commit",
+ "value": "Spring update (revised)", "role": "textbox", "name": "Title", "field": "post[title]"}
+```
+
+| Member | Meaning |
+|---|---|
+| `state` | `start`: the first input into a field since its last commit, with no value. `commit`: the value the field holds |
+| `value` | For a commit, what the field holds, at most 1,000 characters (`truncated` when clipped), or `{"masked": "<reason>"}` for a credential (see [What is masked](#what-is-masked)). A checkbox's or a radio's is the value its form sends for it, `on` unless the page gives another; a select's, its value; an editable region's, its text, a line break between its lines |
+| `checked` | `true` for a checkbox or a radio that is checked; absent when it is not |
+| `selected` | The names of a select's chosen options, at most 10 |
+| `via` | `option`: an option of a custom listbox (an element with `role="option"`) clicked, or chosen with Enter through `aria-activedescendant`; `value` is then the option's name. `editable`: an editable region (`contenteditable`) |
+| `optionValue` | For `via: option`, the option's `data-value`, else its `value` attribute |
+| `detail.option` | For `via: option`, the option, by its `role`, `name`, `testId` and `field` |
+| `detail.boxes` | For split boxes (see below), how many |
+
+The row repeats the target's `role`, `name` and `field`. A text field
+commits when it loses the focus, when its value changes, when it has not
+been typed into for a second, and before any other action in its page: a
+click elsewhere, a key that is recorded, a submit, a drag, a file. That
+commit comes first, at the time of that action, so that what a click on
+Save sends has been committed before the click. A choice commits each time
+it changes. A commit that holds what the field's last commit held is not
+recorded again. For an option of a custom listbox, `detail.target` is the
+combobox that controls the listbox (by `aria-controls` or `aria-owns`), or
+else the listbox; the click on the option is recorded too, before it.
+
+**Split boxes**, such as a one-time code typed a digit a box or a card
+number four digits a box, are one field: a run of at least three adjacent
+text inputs of one character each (`maxlength="1"`), or of three or four
+characters each (a card number's groups), in one form, with no other
+control between them. Their value is theirs joined, committed once, when
+the focus leaves the run, as an input of the first box with
+`detail.boxes`; the focus moving on from box to box commits nothing.
+
+What a page's script fills in, as a password manager does, with events it
+makes itself, is no input. Nothing at all is recorded of what is typed,
+chosen or picked in an element **Never describe elements matching** keeps
+out, or in a frame inside one: no input, no file event.
+
+### `file`
+
+Files picked in a file input, or dropped on the page from outside it.
+
+| Member | Meaning |
+|---|---|
+| `via` | `picker` or `drop` |
+| `files` | `[{name, size, type}]`, at most 20: each file's name, never its path, its size in bytes and its type. Nothing of what the files hold is recorded: the bytes a page uploads are network data, in the request that sends them |
+| `more` | How many files the row has no room for, when they do not fit in its 2,048 bytes; `detail.files` then has them all |
+
+The row repeats the target's `role`, `name` and `field`; `detail.target` is
+the file input, or the element the files were dropped on.
+
+### `drag`
+
+Something dragged and dropped: an HTML5 drag, from its `dragstart` to its
+`drop` in the same page, or a pointer drag, the pointer pressed on one
+element and released on another at least 10 CSS pixels away and 150
+milliseconds later, which did not select text. Chrome follows a pointer
+drag with a click on what both elements are in; that click is not recorded.
+
+| Member | Meaning |
+|---|---|
+| `t` | When the drag began |
+| `via` | `html` or `pointer` |
+| `dx`, `dy` | How far the pointer went, in CSS pixels |
+| `detail.from`, `detail.to` | What was dragged, and where to, each by its `role`, `name`, `testId` and `field` |
+
+Files dropped from outside the page are a `file` event. Mouse movement is
+never recorded: a drag is one event, not a path.
+
 ## Target descriptors
 
 What the element an action happened to is, in the words a reader of the page
@@ -280,8 +360,9 @@ say the event caused it.
 With **Mask credentials** on, as it is by default
 ([docs/extension.md](extension.md#credential-masking)):
 
-- every `url` is masked as request URLs are, by the same rules, so the same
-  URL masks to the same text;
+- every `url` is masked as request URLs are, by the same rules, so that an
+  event's URL is its document request's, a value typed into a credential
+  field and sent in a query included;
 - a navigation's `title` is masked by those rules too, as if it were a URL:
   the credentials of a query string in it, such as `?otp=123456`, are
   masked, and the rest of its text is kept;
@@ -290,12 +371,35 @@ With **Mask credentials** on, as it is by default
   ("Enter your password", "PIN"), or when the answer is a card number;
 - a submit's `action`, and a descriptor's `form.action`, are masked as URLs
   are, in the page, before the agent sends them;
-- in a field whose value is a credential, only Enter and Tab are recorded of
-  the keys: a password field, or one that has been one, as with a
-  show-password button; one whose `autocomplete` says so
-  (`current-password`, `one-time-code`, `cc-number`, `cc-csc`, ...); or one
-  whose name, id, label or placeholder does, by the words that mask a
-  request field of that name.
+- the value of a field that holds a credential is `{"masked": "<reason>"}`
+  in its `input` events, with no length and nothing else of it (no
+  `selected`, `optionValue` or `truncated`), and of the keys pressed in it
+  only Enter and Tab are recorded. Such a field is:
+  - a password field, or one that has been one, as with a show-password
+    button (`password`);
+  - one whose `autocomplete` says so, its tokens read one by one, so that
+    `billing cc-number` and `section-a cc-csc` count: `current-password` and
+    `new-password` (`password`), `one-time-code`, `cc-number` and the
+    `cc-exp` tokens (`card`), `cc-csc` (`card-security-code`);
+  - one whose name, id or accessible name (its `aria-labelledby`,
+    `aria-label`, label, placeholder or title) says so, by the words that
+    mask a request field of that name: `passwordConfirm`, `userPin`,
+    "Security answer";
+  - split boxes of one digit each, all with `inputmode="numeric"`, or any
+    of them with `autocomplete="one-time-code"` (`one-time-code`), or any
+    of them a credential field of its own;
+  - one into which a card number was typed (`card`): the whole value, or in
+    text of at most 4 KB a number written in groups, unless the field's
+    name or id says it holds an identifier, such as an order id or a phone
+    number. It stays one;
+  - for an option of a custom listbox, a combobox or listbox whose name
+    says so;
+- a commit the page agent did not mask is masked in the service worker when
+  its value is a card number, or a value typed into a credential field
+  elsewhere in the capture.
+
+With Mask credentials off, values are recorded as they were typed,
+credentials included.
 
 A dialog's message, a note, the text of a title outside a query string (a
 title such as "Your code is 123456"), the names and labels in descriptors,
@@ -306,11 +410,14 @@ instructions, and the CLI prints them quoted
 
 ## What events do not say
 
-- **What was typed, and what was on screen.** Not recorded yet: a click in a
-  field and the Enter that submits its form are, the characters typed are
-  not, nor is what a select, a checkbox or an editable region came to hold.
-  Later versions record typed values, and what a page showed, as further
-  kinds.
+- **Keystrokes, and what was on screen.** What a field came to hold is
+  recorded, as `input` commits, never the keys that typed it, nor how fast,
+  nor what a field held on the way. What a page showed is not recorded yet;
+  later versions record it as further kinds.
+- **What a page's script did.** A value a script set, a click it made, a
+  file input it filled: only what a person did is recorded.
+- **Files.** Their names, sizes and types, never their paths or what they
+  hold.
 - **Mouse movement, hover, selection and the clipboard.** Never recorded.
 - **Other sites.** Page activity is recorded only in tabs whose top-level
   page is on the sites chosen when recording started, the policy's `pages`

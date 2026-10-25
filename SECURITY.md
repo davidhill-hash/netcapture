@@ -53,10 +53,15 @@ usually act as the recorded user until those sessions expire.
   was on, keeps it in memory, and sends the extension the frame's URL, its
   place among the page's frames and its parent's origin, to ask whether to
   arm; what it keeps is dropped when the extension says no. Armed, it records
-  clicks, form submits, named keys and scrolls, with the text a page shows
-  on the element acted on, and never what is typed, a key that types a
-  character, mouse movement or the clipboard; in a field that holds a
-  credential, only Enter and Tab. **Never describe
+  clicks, form submits, named keys, scrolls, files picked or dropped (their
+  names, sizes and types) and drags, with the text a page shows on the
+  element acted on, and what is typed or chosen in a field, as the value it
+  came to hold. It never records a key that types a character, mouse
+  movement, the clipboard, or a file's path or contents; in a field that
+  holds a credential, only Enter and Tab, and with Mask credentials on, that
+  field's value as `{"masked": "<reason>"}`. It hands the service worker the
+  values of the credential fields being edited, which the worker keeps in
+  memory only, to mask the requests that send them. **Never describe
   elements matching** keeps chosen parts of a page out of its descriptions.
   Chrome lets an extension's content scripts read its local storage, where
   the ingest secret is, unless told otherwise, so every service worker
@@ -79,7 +84,13 @@ setting says:
 - **WebSocket frames received** from the server, and binary frames.
 - **Secrets under other names.** Values are recognised by the name they are
   sent under, and card numbers by their digits: a password sent as `p`, or in
-  a URL's path or fragment, is recorded.
+  a URL's path or fragment, is recorded. With **Actions** on, a value typed
+  into a field recognised as a credential is masked wherever a request sends
+  it, whatever the name, but only whole, only as typed or committed (not
+  what a field held while it was typed), only for 60 seconds after its last
+  edit or 30 minutes after its commit, and never when it is shorter than 4
+  characters, as a three-digit security code is. Inside text that reads as
+  no format it must be at least 6 characters.
 - **Binary request bodies**, other than the text fields of a multipart form.
 - **Page text in page activity**, with **Actions** on: dialog messages, the
   notes added with Mark, the text of a page title outside a query string (a
@@ -87,6 +98,13 @@ setting says:
   when the prompt does not say it asks for a credential, and the names,
   labels and table rows in the descriptions of what was clicked, such as a
   button labelled with an account number.
+- **What is typed into other fields**, with **Actions** on: the value of
+  any field that is not recognised as a credential is recorded as typed, an
+  account number, an address or a message among them, and so are the names
+  of files picked or dropped. A field is recognised by its type, its
+  `autocomplete`, the words of its name, id or label, split boxes, and a card
+  number typed into it ([docs/events.md](docs/events.md#what-is-masked));
+  one a page gives none of these is not.
 - **Captures made with masking off**, and with versions before it (1.0.x).
 
 ## Recommendations

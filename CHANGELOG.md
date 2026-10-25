@@ -145,12 +145,66 @@ project uses [Semantic Versioning](https://semver.org/).
   and `queue-full`, with `dropped` and `tab`. Only actions a person made are
   recorded, not events a page's script dispatched, but for scrolls: one a
   page's script makes, as `scrollTo()` does, is recorded as a person's, since
-  Chrome reports both alike. What is typed is not recorded yet. The
-  extension needs the `scripting` permission for it, which adds no install
-  warning. Every start of the service worker closes the
-  extension's local storage, which holds the ingest secret, to content
-  scripts; on a Chrome that cannot, the agent does not run, with a `gap`
-  of reason `agent-unavailable`.
+  Chrome reports both alike. The extension needs the `scripting` permission
+  for it, which adds no install warning. Every start of the service worker
+  closes the extension's local storage, which holds the ingest secret, to
+  content scripts; on a Chrome that cannot, the agent does not run, with a
+  `gap` of reason `agent-unavailable`.
+- With Actions on, the page agent records what a person types, chooses,
+  picks, drops and drags, as `input`, `file` and `drag` events
+  (docs/events.md). What is typed is recorded as the value a field came to
+  hold, never as keystrokes: an `input` with `state: start` at the first
+  input into a field, and a `commit` with its `value` (at most 1,000
+  characters, `truncated` when clipped) when it loses the focus, when its
+  value changes, when it has not been typed into for a second, and before
+  any other action in the page, which comes after it. A checkbox or a radio
+  says whether it is `checked`, a select names the options chosen in
+  `selected`, an option of a custom listbox (`role="option"`, clicked or
+  chosen with Enter through `aria-activedescendant`) is a commit of its
+  combobox `via: option` with its name and `optionValue`, and an editable
+  region's text is a commit `via: editable`. Split boxes, three or more
+  adjacent inputs of one character, or of three or four for a card number's
+  groups, are one field, committed once with `detail.boxes`. A `file` event
+  names the files picked or dropped (`via: picker` or `drop`), at most 20,
+  by name, size and type, never their paths or contents. A `drag` is an
+  HTML5 drag from its start to its drop, or a pointer drag between two
+  elements at least 10 pixels and 150 ms apart that selected no text
+  (`via: html` or `pointer`), with how far (`dx`, `dy`) and its two ends,
+  each by role, name, test id and field; the click Chrome sends after a
+  pointer drag is not recorded. What a page's script fills in is no input,
+  and nothing typed or picked in an element never described is recorded.
+  `netcapture events` prints them (`= "Spring update"`, `= <masked
+  password>`, `(typing)`, `(checked)`, `(option "Published")`, file names
+  with their sizes, `(html)  by +12,+241`). The `agent-cost` browser test
+  measures the new listeners, and docs/extension.md gives what they cost.
+- With Mask credentials on, the page agent masks credentials on screen,
+  before their values leave the page: a commit's value is
+  `{"masked": "<reason>"}`, with no length. A field holds a credential when
+  it is or has been a password field (a show-password button does not
+  unmask it), when its `autocomplete` tokens say so (`billing cc-number`,
+  `section-a cc-csc`, `one-time-code`, `new-password`), when the words of
+  its name, id or accessible name do (`passwordConfirm`, `userPin`, a label
+  "Security answer"), when it is split boxes of one digit each with
+  `inputmode="numeric"`, or when a card number was typed into it; a choice
+  of a custom listbox when its combobox's name says so. The service worker
+  masks a commit it is sent unmasked when its value is a card number, or a
+  value typed into a credential field.
+- The live-value rule, with Mask credentials and Actions on: the values
+  typed into credential fields, which the page agent hands the service
+  worker in memory only while they are edited (at most every 100 ms, before
+  each action, and on each submit and each click or Enter in a form, where
+  it also reads the credential fields a password manager filled in), are
+  masked wherever a request sends them, whatever their name: a value of a
+  parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
+  or a whole request header value, equal to one in any of its encodings, and
+  in text of no format one of at least 6 characters between non-alphanumeric
+  characters. A binary body holding one keeps no text, and says
+  `postData._masked: "whole"`. Each field's latest value is used for 60
+  seconds and its last commit for 30 minutes, never what it held while it
+  was typed, and never a value shorter than 4 characters. A value that
+  masked a document's URL, as a GET form's does, stays masked for the rest
+  of the capture, so that the Referers of what that page loads do not
+  carry it.
 - **Never describe elements matching**, a Privacy setting: CSS selectors of
   elements the page agent describes only as `{"ignored": true}`, with
   nothing of what they say or where they are, and whose text is in no other
