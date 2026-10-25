@@ -471,6 +471,12 @@ project uses [Semantic Versioning](https://semver.org/).
   server sent, with the body Chrome kept and its type in
   `content.mimeType`. It was recorded as the `200` Chrome reports for it,
   with the `304`'s headers, which have no `Content-Type`.
+- A capture's pages are titled with their documents' titles, as the tab
+  shows them once the page's head has been read, at `DOMContentLoaded`, or
+  at once for a page restored from the back/forward cache. They were titled
+  with their URLs, as a page whose document has no title still is. A title
+  is masked as a URL is, the credentials of a query string in it, and
+  clipped to 300 characters.
 - The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
   in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
   clone or through `npm link`, as before, and every command takes the same

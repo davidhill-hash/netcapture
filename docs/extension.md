@@ -204,6 +204,7 @@ has answered (see [Reliability](#reliability)).
 | Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
 | Bodies | Response bodies and request POST data, subject to the settings above. A response that revalidated a cached one is recorded as the `304` the server sent, which Chrome reports as a `200`, with the body Chrome kept and its type in `content.mimeType`: a `304` has no `Content-Type` (see [Reading entries](cli.md#reading-entries)) |
 | Timings | DNS, connect, TLS, send, wait and receive |
+| Pages | One HAR page for each document a tab loads, from when the document was requested, titled with the document's title as the tab shows it once the page's head has been read (at `DOMContentLoaded`), or with its URL when it has none. Masked like a URL (see [Credential masking](#credential-masking)) and clipped to 300 characters |
 
 Entries follow HAR 1.2 with additional fields, including:
 
@@ -597,13 +598,13 @@ them in headers.
   and `Location`, `Content-Location` and `Link` of responses, with
   `response.redirectURL`;
 - `_initiator.url` and the URLs of its stack frames, `_target.url`, and the
-  titles of the capture's pages, which are their URLs. A login form sent with
-  GET puts the password in the next page's URL, and so in the `Referer` and
-  initiator of everything that page loads;
-- the URLs in [page activity](#page-activity), and a navigation's title by
-  the same rules, as if it were a URL: the credentials of a query string in
-  it, and nothing else of its text; and a prompt's answer when the prompt
-  asks for a credential;
+  titles of the capture's pages: a document's title by the same rules, as if
+  it were a URL (the credentials of a query string in it, and nothing else
+  of its text), and the URL of a page whose document has none. A login form
+  sent with GET puts the password in the next page's URL, and so in the
+  `Referer` and initiator of everything that page loads;
+- the URLs in [page activity](#page-activity), and a navigation's title as
+  a page's is; and a prompt's answer when the prompt asks for a credential;
 - request headers: the password of `Basic` credentials in `Authorization` and
   `Proxy-Authorization`, which are encoded again as
   `user:[masked:password]`, and the value of a header that is not a standard
@@ -941,7 +942,9 @@ masked.
   recorded.
 - A navigation's title is the tab's title once the page's head has been read,
   or 3 seconds after the navigation, and a route change's a second after it;
-  a page that sets its title later is recorded with the earlier one.
+  a page that sets its title later is recorded with the earlier one. A
+  capture's page is titled once, at `DOMContentLoaded`, and keeps its URL as
+  its title when the tab shows another document by then, or does not say.
 - The page agent cannot run where Chrome lets no extension script run: the
   Chrome Web Store, other extensions' pages, error pages. Actions there are
   not recorded; navigations and dialogs, which the debugger reports, are.

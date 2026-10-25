@@ -318,13 +318,14 @@ await h.scenario('masking', async (t) => {
   const doc = find((e) => e.request.url.startsWith(`${origin}/welcome?`));
   const img = find((e) => e.request.url === `${origin}/image.png`);
   const items = find((e) => e.request.url === `${origin}/api/items.json?token=welcome`);
-  const welcomePage = har.log.pages.find((p) => p.title.startsWith(`${origin}/welcome?`));
+  // Its page is titled with its document's title, which holds no password.
+  const welcomePage = har.log.pages.find((p) => p.id === doc?.pageref);
   t.check(
-    "the GET login's URL, query string and page title are masked",
+    "the GET login's URL and query string are masked, and its page is titled with its document's title",
     rowOf(site, (r) => r.path === welcomeSent.slice(origin.length)) &&
       doc?.request.url === welcomeMasked &&
       doc.request.queryString.find((q) => q.name === 'password')?.value === '[masked:password]' &&
-      welcomePage?.title === welcomeMasked &&
+      ['loading', 'done'].includes(welcomePage?.title) &&
       maskedList(doc).includes('url:password password'),
     `url ${doc?.request.url}, page "${welcomePage?.title}", _masked ${JSON.stringify(doc?._masked)}`,
   );

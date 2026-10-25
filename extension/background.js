@@ -1368,6 +1368,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     // Handed each request and each frame a page sends just before they are
     // masked, which is once the agents have synced.
     links: run.links,
+    // A page's title is its document's, as the tab shows it.
+    tabInfo: (tabId) => chrome.tabs.get(tabId),
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it

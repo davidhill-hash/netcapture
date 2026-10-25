@@ -772,11 +772,11 @@ await h.scenario('page-inputs', async (t) => {
   const images = har.log.entries.filter((e) => e.request.url.endsWith('/image.png'));
   const OTP_URL = '%5Bmasked%3Aone-time-code%5D';
   t.check(
-    'a one-time code joined from its boxes is masked in a JSON body, an X-Verify header, the next page\'s URL and title, and the Referer of what that page loads',
+    "a one-time code joined from its boxes is masked in a JSON body, an X-Verify header, the next page's URL, and the Referer of what that page loads, whose page is titled with its document's title",
     otpEntry?.request.postData?.text === '{"code":"[masked:one-time-code]"}' &&
       header(otpEntry, 'x-verify') === '[masked:one-time-code]' &&
       welcome?.request.url.endsWith(`/welcome?c=${OTP_URL}`) &&
-      har.log.pages.some((p) => p.title.endsWith(`/welcome?c=${OTP_URL}`)) &&
+      ['loading', 'done'].includes(har.log.pages.find((p) => p.id === welcome.pageref)?.title) &&
       images.length >= 1 &&
       images.every((e) => header(e, 'referer')?.endsWith(`/welcome?c=${OTP_URL}`)) &&
       row((p) => p === `/welcome?c=${S.otp}`),

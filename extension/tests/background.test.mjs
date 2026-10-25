@@ -4658,6 +4658,31 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   server.features = null;
 }
 
+// --- page titles ------------------------------------------------------------
+{
+  // Network only: a page is titled with its document's title, which the
+  // worker reads with chrome.tabs.get at DOMContentLoaded.
+  const T = { tabId: 7 };
+  const capture = await send({ type: 'start', label: 'page-titles', project: 'blog' });
+  const { captureId } = capture;
+  listeners.debuggerEvent(T, 'Network.requestWillBeSent', {
+    requestId: 'TITLED', loaderId: 'TITLED', frameId: 'F7', wallTime: 1_789_000_100, timestamp: 70, type: 'Document',
+    request: { url: 'https://example.com/titled', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'TITLED', url: 'https://example.com/titled' }, type: 'Navigation' });
+  Object.assign(tabs[0], { url: 'https://example.com/titled', title: 'Titled – Example' });
+  listeners.debuggerEvent(T, 'Page.domContentEventFired', { timestamp: 70.5 });
+  await stopAndDrain();
+  const pages = new Map();
+  for (const page of chunks(captureId).flatMap((c) => c.pages || [])) pages.set(page.id, page);
+  const titled = [...pages.values()].filter((p) => p._tabId === 7 && !p._baseline);
+
+  check("a page is uploaded titled with its document's title", () =>
+    assert.deepEqual(titled.map((p) => p.title), ['Titled – Example']));
+  delete tabs[0].title;
+  tabs[0].url = 'https://example.com/';
+}
+
 // --- the one-time notice that credentials are masked ------------------------
 {
   delete storage.maskNotice;

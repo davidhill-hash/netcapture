@@ -28,14 +28,22 @@ const check = (name, fn) => {
   }
 };
 
-function makeCapture(overrides = {}, bodies = {}) {
+/**
+ * A Capture with a stand-in for Chrome. `options` are more of its
+ * constructor's, such as `tabInfo`; `tabs`, by id, are what chrome.tabs.get
+ * says of a tab ({url, title}) unless `options` has a tabInfo of its own.
+ */
+function makeCapture(overrides = {}, bodies = {}, options = {}) {
   const entries = [];
   const pages = [];
+  const tabs = new Map();
   const capture = new Capture({
     config: { ...DEFAULTS, ...overrides },
     matches: overrides.matches ?? (() => true),
     onEntry: (e) => entries.push(e),
     onPage: (p) => pages.push(p),
+    tabInfo: async (tabId) => tabs.get(tabId) ?? null,
+    ...options,
     send: async (_target, method, params) => {
       if (method === 'Network.getResponseBody') {
         const body = bodies[params.requestId];
@@ -46,7 +54,7 @@ function makeCapture(overrides = {}, bodies = {}) {
       return {};
     },
   });
-  return { capture, entries, pages };
+  return { capture, entries, pages, tabs };
 }
 
 const TAB = { tabId: 7 };
@@ -2167,6 +2175,100 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   await second.capture.handleEvent(TAB, 'Page.frameNavigated', nav);
   check('a resumed recorder does not reuse page ids', () =>
     assert.notEqual(first.pages[0].id, second.pages[0].id));
+}
+
+// --- page titles ------------------------------------------------------------
+{
+  // A page is titled with its document's title once its head has been read,
+  // at DOMContentLoaded, as chrome.tabs.get gives it; until then with its URL.
+  const navigate = async (capture, url, extra = {}) =>
+    capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: `L-${url}`, url }, ...extra });
+  const last = (pages) => pages.at(-1);
+
+  const titled = makeCapture();
+  titled.tabs.set(7, { url: 'https://app.example.test/orders#open', title: 'Orders – Acme Shop' });
+  await navigate(titled.capture, 'https://app.example.test/orders');
+  const before = structuredClone(titled.pages);
+  await titled.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6000 });
+  const atContentLoad = structuredClone(last(titled.pages));
+  await titled.capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 6001.2 });
+  check('a page is titled with its URL until its document has been read', () =>
+    assert.deepEqual(before.map((p) => p.title), ['https://app.example.test/orders']));
+  check("then with its document's title, re-emitted under the same id at DOMContentLoaded", () => {
+    assert.equal(atContentLoad.id, before[0].id);
+    assert.equal(atContentLoad.title, 'Orders – Acme Shop');
+    assert.ok(atContentLoad.pageTimings.onContentLoad >= 0);
+  });
+  check('which the load timing after it keeps', () => {
+    assert.equal(last(titled.pages).title, 'Orders – Acme Shop');
+    assert.ok(last(titled.pages).pageTimings.onLoad >= 0);
+  });
+
+  // Chrome titles a document without a title with its URL, with or without
+  // the scheme: that is no title, and the URL stays.
+  const untitled = makeCapture();
+  for (const [i, title] of ['https://app.example.test/plain', 'app.example.test/plain', ''].entries()) {
+    untitled.tabs.set(7, { url: 'https://app.example.test/plain', title });
+    await navigate(untitled.capture, 'https://app.example.test/plain', { frame: { id: 'F1', loaderId: `P${i}`, url: 'https://app.example.test/plain' } });
+    await untitled.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6100 + i });
+  }
+  check('a document with no title of its own leaves its page titled with its URL', () =>
+    assert.deepEqual([...new Set(untitled.pages.map((p) => p.title))], ['https://app.example.test/plain']));
+
+  // The tab shows another document by the time it is read.
+  const moved = makeCapture();
+  moved.tabs.set(7, { url: 'https://app.example.test/next', title: 'Next' });
+  await navigate(moved.capture, 'https://app.example.test/first');
+  await moved.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6200 });
+  check('a title the tab shows for another document is not taken', () => assert.equal(last(moved.pages).title, 'https://app.example.test/first'));
+
+  // Masked as a URL is: the credentials of a query string in it, and
+  // nothing else of its text; with masking off, as it is.
+  const masked = makeCapture();
+  masked.tabs.set(7, { url: 'https://app.example.test/session', title: 'Session ?user=jane&password=hunter22' });
+  await navigate(masked.capture, 'https://app.example.test/session');
+  await masked.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6300 });
+  const clear = makeCapture({ maskCredentials: false });
+  clear.tabs.set(7, { url: 'https://app.example.test/session', title: 'Session ?user=jane&password=hunter22' });
+  await navigate(clear.capture, 'https://app.example.test/session');
+  await clear.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6300 });
+  check('a title is masked like a URL', () => {
+    assert.equal(last(masked.pages).title, 'Session ?user=jane&password=%5Bmasked%3Apassword%5D');
+    assert.ok(!JSON.stringify(masked.pages).includes('hunter22'));
+  });
+  check('and kept as it is with Mask credentials off', () => assert.equal(last(clear.pages).title, 'Session ?user=jane&password=hunter22'));
+
+  const long = makeCapture();
+  long.tabs.set(7, { url: 'https://app.example.test/long', title: 'T'.repeat(5000) });
+  await navigate(long.capture, 'https://app.example.test/long');
+  await long.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6400 });
+  check('a long title is clipped, as a navigate event clips it', () => assert.equal(last(long.pages).title, 'T'.repeat(300)));
+
+  // A page restored from the back/forward cache fires no DOMContentLoaded:
+  // it has its title already.
+  const restored = makeCapture();
+  restored.tabs.set(7, { url: 'https://app.example.test/orders', title: 'Orders – Acme Shop' });
+  await navigate(restored.capture, 'https://app.example.test/orders', { type: 'BackForwardCacheRestore' });
+  check('a page restored from the back/forward cache is titled at once', () => assert.equal(last(restored.pages).title, 'Orders – Acme Shop'));
+
+  // A read of the tab that is never answered holds nothing up.
+  const stuck = makeCapture({}, {}, { tabInfo: () => new Promise(() => {}), tabReadMs: 50 });
+  await navigate(stuck.capture, 'https://app.example.test/stuck');
+  const t0 = Date.now();
+  await stuck.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6500 });
+  const waited = Date.now() - t0;
+  check('a read of the tab that is never answered is given up, and the page keeps its URL', () => {
+    assert.ok(waited < 1000, `${waited} ms`);
+    assert.equal(last(stuck.pages).title, 'https://app.example.test/stuck');
+    assert.ok(last(stuck.pages).pageTimings.onContentLoad >= 0);
+  });
+
+  // An out-of-process frame's DOMContentLoaded is its own, and reads nothing.
+  let reads = 0;
+  const framed = makeCapture({}, {}, { tabInfo: async () => (reads++, { url: 'https://app.example.test/x', title: 'X' }) });
+  await navigate(framed.capture, 'https://app.example.test/x');
+  await framed.capture.handleEvent({ tabId: 7, sessionId: 'S-frame' }, 'Page.domContentEventFired', { timestamp: 6600 });
+  check("a frame's DOMContentLoaded reads no title", () => assert.equal(reads, 0));
 }
 
 // --- websockets -------------------------------------------------------------

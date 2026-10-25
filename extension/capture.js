@@ -52,6 +52,15 @@ function clipFrame(message) {
   if (message.data.length > FRAME_CHARS) message.data = `${message.data.slice(0, FRAME_CHARS)}…[truncated]`;
 }
 
+/** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
+const PAGE_TITLE_MAX_CHARS = 300;
+/**
+ * How long a read of a tab (chrome.tabs.get, for its title) is waited for,
+ * in milliseconds. Chrome answers at once; one that does not is given up, so
+ * that neither the page's timings nor Stop wait on it.
+ */
+const TAB_READ_MS = 2000;
+
 /**
  * The response types whose bodies are text, which bodies: 'text' keeps:
  * every text/ type; JSON and JavaScript under their every name; XML, forms
@@ -96,6 +105,32 @@ function originOf(url) {
  * is covered too.
  */
 const SECRET_HEADER = 'x-netcapture-secret';
+
+const withoutHash = (url) => {
+  const text = String(url ?? '');
+  const hash = text.indexOf('#');
+  return hash === -1 ? text : text.slice(0, hash);
+};
+
+/** `text` cut to at most `max` characters, never inside a surrogate pair. */
+function clipChars(text, max) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * The title of the document a tab shows, as chrome.tabs.get gives it, or
+ * null. Chrome titles a document without a title with its URL, with or
+ * without the scheme; that is no title.
+ */
+function documentTitle(info) {
+  const title = typeof info?.title === 'string' ? info.title : '';
+  const url = String(info?.url ?? '');
+  const bare = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  if (!title || title === url || title === bare || title === withoutHash(bare)) return null;
+  return title;
+}
 
 /** CDP returns headers as an object whose values may be "\n"-joined duplicates. */
 function headerArray(headers, redact) {
@@ -567,8 +602,11 @@ export class Capture {
    *        value links (links.js), handed each entry and each text frame a
    *        page sends as they were sent, so that what a person typed is
    *        found in them, with where masking replaced values in them
+   * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]
+   *        chrome.tabs.get, which gives a page its document's title
+   * @param {number} [opts.tabReadMs]  see TAB_READ_MS
    */
-  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null }) {
+  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS }) {
     this.config = config;
     this.matches = matches;
     this.onEntry = onEntry;
@@ -577,6 +615,14 @@ export class Capture {
     this.secrets = secrets;
     this.synced = synced;
     this.links = links;
+    this.tabInfo = tabInfo;
+    this.tabReadMs = tabReadMs;
+    /**
+     * The URL each page was opened at, as the tab reported it, unmasked: a
+     * title is taken only while the tab still shows it. Kept apart from the
+     * page, which is stored and uploaded as it is.
+     */
+    this.pageUrls = new WeakMap();
     /**
      * The values that masked the URL of a document, and their reasons, at
      * most PINNED_MAX. They stay masked for the rest of the capture: what
@@ -962,17 +1008,22 @@ export class Capture {
       _startTs: document?.startTs ?? null,
     };
     this.pages.set(source.tabId, page);
+    this.pageUrls.set(page, frame.url || 'about:blank');
     if (document) document.pageref = page.id;
     // The URL may carry a value a page agent sent before the navigation:
     // the page is recorded once the agents have handed them over (see
-    // agentsSynced()), and its timings wait for it.
+    // agentsSynced()), and its timings wait for it. Its document's title may
+    // have been read meanwhile (see onPageTiming), and is kept.
     const synced = this.agentsSynced();
     if (synced) await synced;
-    page.title = this.maskUrl(frame.url || 'about:blank');
+    page.title ??= this.maskUrl(frame.url || 'about:blank');
+    // A page restored from the back/forward cache fires no DOMContentLoaded:
+    // its document, title included, is there already.
+    if (params.type === 'BackForwardCacheRestore') await this.readTitle(source.tabId, page);
     this.onPage({ ...page });
   }
 
-  onPageTiming(source, method, params) {
+  async onPageTiming(source, method, params) {
     // Only the tab's own page times its HAR page. An out-of-process frame
     // fires DOMContentLoaded and load of its own, and so does a page Chrome
     // is prerendering, on their sessions: taken here, they would replace the
@@ -984,8 +1035,46 @@ export class Capture {
     const ms = Math.max(0, (params.timestamp - page._startTs) * 1000);
     if (method === 'Page.domContentEventFired') page.pageTimings.onContentLoad = ms;
     else page.pageTimings.onLoad = ms;
+    // The document's head has been read by DOMContentLoaded, its title with it.
+    if (method === 'Page.domContentEventFired') await this.readTitle(source.tabId, page);
     // Re-emitted under the same id, once it has its title. The server keeps the last version.
     if (page.title != null) this.onPage({ ...page });
+  }
+
+  /** What chrome.tabs.get says of a tab, or null when it fails or does not answer within tabReadMs. */
+  readTab(tabId) {
+    let timer;
+    return Promise.race([
+      Promise.resolve()
+        .then(() => this.tabInfo(tabId))
+        .catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), this.tabReadMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * Title `page` with the title of the document its tab shows, masked like a
+   * URL, as page.js masks a navigate event's: while it is still the tab's
+   * page, and the tab still shows the URL it was opened at, apart from the
+   * fragment. A document without a title of its own keeps its URL. Like the
+   * URL, it is masked once the page agents have handed over what they sent
+   * (see agentsSynced()). Returns whether the title changed.
+   */
+  async readTitle(tabId, page) {
+    const info = await this.readTab(tabId);
+    const current = () => this.pages.get(tabId) === page && withoutHash(info.url) === withoutHash(this.pageUrls.get(page));
+    if (!info || !current()) return false;
+    const raw = documentTitle(info);
+    if (raw === null) return false;
+    const synced = this.agentsSynced();
+    if (synced) await synced;
+    if (!current()) return false;
+    const title = clipChars(this.maskUrl(raw), PAGE_TITLE_MAX_CHARS);
+    if (title === page.title) return false;
+    page.title = title;
+    return true;
   }
 
   // --- requests ------------------------------------------------------------

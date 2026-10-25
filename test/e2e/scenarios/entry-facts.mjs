@@ -344,7 +344,8 @@ await h.scenario('entry-facts', async (t) => {
       'not prerendered: /facts-next loads as an ordinary navigation, with a page of its own, and nothing is marked _prerender',
       entries.every((e) => e._prerender === undefined) &&
         nextDoc.pageref && nextDoc.pageref !== firstPage &&
-        har.log.pages.some((p) => p.id === nextDoc.pageref && p.title === nextUrl) &&
+        // Titled with its document's title, as the tab showed it at DOMContentLoaded.
+        har.log.pages.some((p) => p.id === nextDoc.pageref && ['loading', 'done'].includes(p.title)) &&
         h.canonical(nextFetches.map((e) => e.request.url.split('-next-')[1]).sort()) === h.canonical(['loaded', 'shown']),
       `${show(nextDoc)} on ${nextDoc.pageref} (first page ${firstPage}); ${nextFetches.map(show).join('; ')}`,
     );

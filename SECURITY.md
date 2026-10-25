@@ -37,11 +37,11 @@ usually act as the recorded user until those sessions expire.
   PINs, security answers, seed phrases) with `[masked:<reason>]` in request
   URLs, headers and bodies, and in the WebSocket frames pages send, before
   anything is stored or uploaded. See
-  [Credential masking](docs/extension.md#credential-masking). With
-  **Actions** on, the URLs of page activity are masked the same way, and so
-  is a page title, by the same rules, as if it were a URL: the credentials
-  of a query string in it, such as `?otp=123456`, and nothing else. A
-  prompt's answer is masked when the prompt asks for a credential.
+  [Credential masking](docs/extension.md#credential-masking). A page's
+  title is masked by the same rules, as if it were a URL: the credentials
+  of a query string in it, such as `?otp=123456`, and nothing else. With
+  **Actions** on, the URLs and titles of page activity are masked the same
+  way, and a prompt's answer when the prompt asks for a credential.
 - **The page agent.** With **Actions** on, the extension loads a content
   script into every frame while the capture records, the netcapture
   server's pages excepted, in an isolated world that page scripts cannot
@@ -106,9 +106,11 @@ setting says:
   byte by byte. A body in UTF-16, or compressed, is not read: with
   **Actions** on, one that holds the bytes of a typed credential is left
   out whole.
+- **Page titles**, outside a query string: a title such as "Your code is
+  123456" is kept as it is, as a capture's page title and, with **Actions**
+  on, in page activity.
 - **Page text in page activity**, with **Actions** on: dialog messages, the
-  notes added with Mark, the text of a page title outside a query string (a
-  title such as "Your code is 123456" is kept as it is), a prompt's answer
+  notes added with Mark, a prompt's answer
   when the prompt does not say it asks for a credential, and the names,
   labels and table rows in the descriptions of what was clicked, such as a
   button labelled with an account number.
