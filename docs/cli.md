@@ -336,7 +336,8 @@ and of the web UI goes through, reads them as such:
 - **Live channels.** A WebSocket, or the stream of an `EventSource`, is
   recorded as it happens: a handshake entry (`_segment: 0`), then segments
   of its frames or messages (`_segment: 1, 2, ...`), all with the channel's
-  `_requestId`. `index` lists each of them, a row per entry. Read whole, they are one entry: the
+  `_requestId` (see [Live channels](extension.md#live-channels)). `index`
+  lists each of them, a row per entry. Read whole, they are one entry: the
   handshake's request and response, every frame or message in order, in
   `_webSocketMessages` or `_eventSourceMessages`, and a `time` to the end of
   the last segment, with `_segments` the number of entries joined and

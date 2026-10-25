@@ -482,6 +482,20 @@ project uses [Semantic Versioning](https://semver.org/).
   its requests are filed under it until it navigates. Such a tab had no
   page until then, and its requests none. With **Actions** on, its
   `navigate` event, how `existing`, names that page.
+- A WebSocket is recorded as it happens, as a handshake entry
+  (`_segment: 0`), filed when the handshake completes, with the request and
+  response headers Chrome reports for it, then segments (`_segment: 1, 2,
+  ...`) of the frames since the one before, each filed 10 seconds after its
+  first frame, at 500 frames or 256 KB of them, and at the close or Stop.
+  Readers join them by `_requestId`. A socket was one entry, filed only
+  when it closed or at Stop, with no headers, so a socket open for long sat
+  in the service worker's memory and could make an entry too large to
+  upload. A socket that fails before its handshake completes is one entry
+  of status `0` with Chrome's error in `_error`, where it was `101`.
+- A WebSocket frame larger than 65,536 bytes is clipped to them and marked
+  `_truncated: true`, with its length in `_bytes`; a binary frame's base64
+  is clipped to whole bytes. A frame over 64,000 characters had
+  `…[truncated]` appended, which made a binary frame's base64 undecodable.
 - The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
   in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
   clone or through `npm link`, as before, and every command takes the same

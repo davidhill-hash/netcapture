@@ -14,7 +14,7 @@
 //     response on the next requestWillBeSent, so each hop ends at that point
 //     and a new one starts.
 
-import { byteSize } from './batch.js';
+import { byteSize, utf8Length } from './batch.js';
 // A classic script that defines globalThis.netcaptureMask (see its header).
 import './mask.js';
 
@@ -44,13 +44,12 @@ const ORPHAN_EXTRA_INFO_MS = 30_000;
 /** The most live values a capture keeps for the URLs of the documents they masked. See Capture.pinned. */
 const PINNED_MAX = 100;
 
-/** The most characters of a WebSocket frame that are kept. */
-const FRAME_CHARS = 64_000;
-
-/** A frame's text cut to FRAME_CHARS, once it is masked if it was sent. */
-function clipFrame(message) {
-  if (message.data.length > FRAME_CHARS) message.data = `${message.data.slice(0, FRAME_CHARS)}…[truncated]`;
-}
+/**
+ * A live channel's frames go out as a segment once there are `frames` of
+ * them, or `bytes` of their data, or `ms` after the first of them, and a
+ * frame larger than `frameBytes` bytes is clipped to them. See queueFrame().
+ */
+export const SEGMENTS = Object.freeze({ ms: 10_000, bytes: 262_144, frames: 500, frameBytes: 65_536 });
 
 /** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
 const PAGE_TITLE_MAX_CHARS = 300;
@@ -605,8 +604,9 @@ export class Capture {
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]
    *        chrome.tabs.get, which gives a page its document's title
    * @param {number} [opts.tabReadMs]  see TAB_READ_MS
+   * @param {{ms: number, bytes: number, frames: number, frameBytes: number}} [opts.segments]  see SEGMENTS
    */
-  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS }) {
+  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS }) {
     this.config = config;
     this.matches = matches;
     this.onEntry = onEntry;
@@ -617,6 +617,7 @@ export class Capture {
     this.links = links;
     this.tabInfo = tabInfo;
     this.tabReadMs = tabReadMs;
+    this.segments = segments;
     /**
      * The URL each page was opened at, as the tab reported it, unmasked: a
      * title is taken only while the tab still shows it. Kept apart from the
@@ -640,7 +641,7 @@ export class Capture {
     this.requests = new Map();
     /** tabId to current page ref, so entries can be grouped by navigation. */
     this.pages = new Map();
-    /** Open websockets, emitted with their frames on close or at stop. */
+    /** Open WebSockets, as live channels (see queueFrame()). */
     this.sockets = new Map();
     /**
      * The targets Chrome auto-attached in recorded tabs (out-of-process
@@ -836,6 +837,7 @@ export class Capture {
         return this.onServedFromCache(source, params);
       case 'Network.webSocketCreated':
       case 'Network.webSocketWillSendHandshakeRequest':
+      case 'Network.webSocketHandshakeResponseReceived':
       case 'Network.webSocketFrameSent':
       case 'Network.webSocketFrameReceived':
       case 'Network.webSocketFrameError':
@@ -1378,6 +1380,192 @@ export class Capture {
     }
   }
 
+  // --- live channels ---------------------------------------------------------
+  //
+  // A WebSocket is recorded as it happens, so that a channel open for an
+  // hour never sits in the worker's memory, never makes one entry too large
+  // to upload, and survives a worker restart up to its last segment. Its
+  // handshake entry (_segment: 0) goes out when the handshake completes,
+  // with the request and response headers Chrome reports for it; then
+  // segments (_segment: 1, 2, ...), each with the frames since the one
+  // before, in _webSocketMessages (see segmentOut()). Readers concatenate
+  // them by _requestId (cli/lib/normalise.mjs). 1.0.1 emitted one entry per
+  // socket, at its close or at Stop, with no headers.
+  //
+  // A channel is { kind, key, requestId, tabId, url, method, httpVersion,
+  // status, statusText, resourceType, mimeType, pageref, madeBy, madeByUrl,
+  // prerender, clock, open, segment, from, lastTs, seg, frames, timer,
+  // masking, out, maskedUrl, urlMasked }: `open` once its handshake entry
+  // is on its way, `segment` the number of the next segment, `from` the monotonic time
+  // it starts at, `seg` its frames so far, as { messages, masked, bytes },
+  // `masked` their _masked items by their place in it, `frames` how many
+  // frames the channel has had in all, `masking` the masking of the frames
+  // sent that wait for the page agents (see onWebSocket()), `out` its
+  // entries on their way out, in order, and `maskedUrl` its URL as its
+  // handshake entry has it, masked, which its segments repeat, with
+  // `urlMasked`, the _masked items of it.
+
+  /** A frame's place, a monotonic time, as seconds since the epoch through the channel's clock. */
+  wallOf(channel, ts) {
+    const { clock } = channel;
+    return clock && ts != null ? clock.wall + (ts - clock.ts) : Date.now() / 1000;
+  }
+
+  /** Run `step` once a channel's entries before it have gone out, and return its promise, which never rejects. */
+  channelOut(channel, step) {
+    channel.out = Promise.resolve(channel.out)
+      .then(step)
+      .catch((err) => console.warn('[har] live channel', String(err)));
+    return channel.out;
+  }
+
+  /**
+   * Add a frame to a channel's next segment, and send the segment once it
+   * holds `segments.frames` frames or `segments.bytes` bytes; otherwise
+   * `segments.ms` after its first frame. A channel whose handshake has not
+   * completed yet keeps them. A frame counts as its size clipped (see
+   * clipFrame()), which a frame the page sent that waits to be masked is
+   * not yet: a binary frame's base64 at whole bytes of `segments.frameBytes`.
+   */
+  queueFrame(channel, message, ts) {
+    if (ts != null) channel.lastTs = Math.max(channel.lastTs ?? ts, ts);
+    const seg = channel.seg;
+    seg.messages.push(message);
+    channel.frames += 1;
+    const kept = message.opcode === 2 ? Math.floor(this.segments.frameBytes / 3) * 4 : this.segments.frameBytes;
+    seg.bytes += Math.min(utf8Length(message.data ?? ''), kept) + utf8Length(message.eventName ?? '') + utf8Length(message.eventId ?? '');
+    this.segmentDue(channel);
+  }
+
+  /** Send a channel's next segment if it is full, or set its timer if it is not. */
+  segmentDue(channel) {
+    if (!channel.open || !channel.seg.messages.length) return;
+    const limits = this.segments;
+    if (channel.seg.messages.length >= limits.frames || channel.seg.bytes >= limits.bytes) {
+      this.segmentOut(channel, channel.lastTs);
+      return;
+    }
+    if (!channel.timer) channel.timer = setTimeout(() => this.segmentOut(channel, channel.lastTs), limits.ms);
+  }
+
+  /**
+   * End a channel's next segment: the frames since the last, from where
+   * that one ended (or the handshake did) to `endTs`, a monotonic time, the
+   * time of its last frame unless the channel closed or the recording
+   * stopped. It goes out once the frames it holds that the page sent are
+   * masked. A segment with no frames goes out only as the `last`, which says
+   * when the channel ended; `error` is why it did, when it failed. Returns
+   * the promise of its going out.
+   */
+  segmentOut(channel, endTs, { last = false, error } = {}) {
+    clearTimeout(channel.timer);
+    channel.timer = null;
+    if (!channel.open || (!last && !channel.seg.messages.length)) return channel.out;
+    const { seg, segment, from } = channel;
+    const end = endTs == null ? from : from == null ? endTs : Math.max(endTs, from);
+    channel.seg = { messages: [], masked: [], bytes: 0 };
+    channel.segment += 1;
+    channel.from = end;
+    const masking = channel.masking;
+    return this.channelOut(channel, async () => {
+      if (masking) await masking;
+      this.emitSegment(channel, seg, { segment, from, end, error });
+    });
+  }
+
+  /** Emit segment number `segment` of a channel, the frames of `seg`, which lasted from `from` to `end`. */
+  emitSegment(channel, seg, { segment, from, end, error }) {
+    const time = end != null && from != null ? (end - from) * 1000 : 0;
+    const url = channel.maskedUrl ?? channel.url;
+    // Frames were stamped on the monotonic clock. Move them to seconds since
+    // the epoch, as DevTools does in its own HAR exports.
+    const frames = seg.messages.map((m) => ({ ...m, time: this.wallOf(channel, m.time) }));
+    const entry = {
+      pageref: channel.pageref || undefined,
+      startedDateTime: new Date(this.wallOf(channel, from) * 1000).toISOString(),
+      time,
+      request: {
+        method: channel.method,
+        url,
+        httpVersion: channel.httpVersion,
+        headers: [],
+        queryString: queryString(url),
+        cookies: [],
+        headersSize: -1,
+        bodySize: -1,
+      },
+      response: {
+        status: channel.status,
+        statusText: channel.statusText,
+        httpVersion: channel.httpVersion,
+        headers: [],
+        cookies: [],
+        content: { size: 0, mimeType: channel.mimeType },
+        redirectURL: '',
+        headersSize: -1,
+        bodySize: -1,
+      },
+      cache: {},
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
+      _resourceType: channel.resourceType,
+      _requestId: channel.requestId,
+      _tabId: channel.tabId,
+      _target: targetField(channel.madeBy, channel.madeByUrl),
+      _prerender: (channel.prerender ?? this.prerendering(channel.madeBy)) || undefined,
+      _segment: segment,
+      [channel.kind === 'ws' ? '_webSocketMessages' : '_eventSourceMessages']: frames,
+      _error: error,
+    };
+    // Its frames were masked as they arrived, and value links had them
+    // then, and the channel's URL with its handshake entry, masked there,
+    // which is the URL it repeats, with where it was masked: a value that
+    // masked it then masks it in every segment, whatever the live values
+    // are by now.
+    const masked = [...seg.masked, ...(channel.urlMasked ?? [])];
+    if (masked.length) entry._masked = masked;
+    this.maskEntry(entry, { frames: false });
+    this.stats.entries += 1;
+    this.onEntry(entry);
+  }
+
+  /**
+   * `data`, a frame's payload, clipped to `segments.frameBytes` bytes: the
+   * bytes of its text in UTF-8, cut between characters, or for a binary
+   * frame (base64) the bytes it decodes to, cut at whole bytes so that it
+   * still decodes. Returns { data, bytes }, `bytes` its length before, or
+   * null when it fits.
+   */
+  clipFrame(data, binary) {
+    const max = this.segments.frameBytes;
+    if (binary) {
+      const bytes = base64Bytes(data);
+      return bytes <= max ? null : { data: data.slice(0, Math.floor(max / 3) * 4), bytes };
+    }
+    const bytes = utf8Length(data);
+    if (bytes <= max) return null;
+    let used = 0;
+    let i = 0;
+    while (i < data.length) {
+      const c = data.charCodeAt(i);
+      const pair = c >= 0xd800 && c <= 0xdbff && (data.charCodeAt(i + 1) & 0xfc00) === 0xdc00;
+      const size = c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+      if (used + size > max) break;
+      used += size;
+      i += pair ? 2 : 1;
+    }
+    return { data: data.slice(0, i), bytes };
+  }
+
+  /** Clip a frame's or a message's data in place (see clipFrame()), marking it _truncated with its length in bytes. */
+  clipped(message, binary) {
+    const cut = this.clipFrame(message.data, binary);
+    if (!cut) return message;
+    message.data = cut.data;
+    message._truncated = true;
+    message._bytes = cut.bytes;
+    return message;
+  }
+
   // --- websockets ----------------------------------------------------------
 
   onWebSocket(source, method, params) {
@@ -1386,26 +1574,42 @@ export class Capture {
       if (this.onServer(params.url) || !this.matches(params.url || '')) return;
       const made = this.sessionTarget(source);
       this.sockets.set(key, {
+        kind: 'ws',
         key,
         requestId: params.requestId,
         madeBy: made,
         madeByUrl: made?.url,
         prerender: this.prerendering(made),
         url: params.url,
+        method: 'GET',
+        httpVersion: 'HTTP/1.1',
+        status: 101,
+        statusText: 'Switching Protocols',
+        resourceType: 'WebSocket',
+        mimeType: 'x-unknown',
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
         startedDateTime: new Date().toISOString(),
-        /** The handshake's monotonic time, which the duration is measured from. */
+        /** The handshake request's monotonic time, which its entry is measured from. */
         startTs: null,
         /** A monotonic time and the wall-clock time it was, to convert frame times. */
         clock: null,
+        /** The headers of the handshake request, as Chrome reported them. */
+        requestHeaders: [],
+        /** Why Chrome said it failed, from a frame error. */
+        error: undefined,
+        open: false,
+        segment: 0,
+        from: null,
         /** The latest monotonic time any of its events carried. */
         lastTs: null,
-        messages: [],
-        /** Where masking replaced values in the frames sent, as _masked items. */
-        masked: [],
-        /** The masking of the frames sent that wait for the page agents, in order, or null. See onWebSocket(). */
+        seg: { messages: [], masked: [], bytes: 0 },
+        frames: 0,
+        timer: null,
         masking: null,
+        out: null,
+        maskedUrl: null,
+        urlMasked: null,
       });
       return;
     }
@@ -1420,6 +1624,7 @@ export class Capture {
       socket.startTs = params.timestamp;
       socket.clock = { ts: params.timestamp, wall: params.wallTime };
       socket.startedDateTime = new Date(params.wallTime * 1000).toISOString();
+      socket.requestHeaders = headerArray(params.request?.headers, this.config.redactSecrets);
       return;
     }
     if (!socket.clock && params.timestamp != null) {
@@ -1431,50 +1636,61 @@ export class Capture {
       // is handled, which is late only by the time Chrome took to deliver it.
       socket.clock = { ts: params.timestamp, wall: Date.now() / 1000 };
     }
+    if (method === 'Network.webSocketHandshakeResponseReceived') return this.openSocket(socket, params.timestamp, params.response);
     if (method === 'Network.webSocketClosed') {
       this.sockets.delete(key);
-      return this.emitWebSocket(socket, params.timestamp);
+      if (socket.open) return this.segmentOut(socket, params.timestamp, { last: true });
+      return this.unopenedSocket(socket, params.timestamp);
     }
     if (method === 'Network.webSocketFrameError') {
-      socket.messages.push({ type: 'error', time: params.timestamp, data: params.errorMessage });
+      socket.error = params.errorMessage || socket.error;
+      const message = { type: 'error', time: params.timestamp, data: params.errorMessage ?? '' };
+      this.queueFrame(socket, this.clipped(message, false), params.timestamp);
       return;
     }
+    // A frame sent or received: the socket is open, whatever Chrome said of
+    // its handshake.
+    if (!socket.open) this.openSocket(socket, params.timestamp, null);
     const message = {
       type: method === 'Network.webSocketFrameSent' ? 'send' : 'receive',
       time: params.timestamp,
       opcode: params.response?.opcode,
       data: params.response?.payloadData ?? '',
     };
-    const index = socket.messages.length;
-    socket.messages.push(message);
+    const binary = message.opcode === 2;
     if (message.type !== 'send') {
-      clipFrame(message);
+      this.queueFrame(socket, this.clipped(message, binary), params.timestamp);
       return;
     }
+    // Value links count a frame among all the socket's frames, as a reader
+    // does once the segments are concatenated; its _masked items count it
+    // among those of its segment, so that each entry stands alone.
+    const at = { index: socket.frames, place: socket.seg.messages.length, seg: socket.seg };
     // When the page sent it, on the entries' clock, for value links.
-    const clock = socket.clock;
-    const t = clock && params.timestamp != null ? (clock.wall + (params.timestamp - clock.ts)) * 1000 : Date.now();
+    at.t = params.timestamp != null ? this.wallOf(socket, params.timestamp) * 1000 : Date.now();
     if (!this.mask) {
-      this.linkFrame(socket, message, index, t);
-      clipFrame(message);
+      this.linkFrame(socket, message, at.index, at.t);
+      this.queueFrame(socket, this.clipped(message, binary), params.timestamp);
       return;
     }
     // A frame the page sent is masked whole, before it is clipped, with the
     // values the page agents had sent before it arrived: once they have
-    // handed them over, in its place among the socket's frames, which the
-    // socket's entry waits for (see agentsSynced()). Until then it is held
-    // in memory only, as a request body is until its response, and value
-    // links are handed it then, as it was sent, with where it was masked.
+    // handed them over, in its place among the socket's frames, which its
+    // segment waits for (see agentsSynced()). Until then it is held in
+    // memory only, as a request body is until its response, and value links
+    // are handed it then, as it was sent, with where it was masked.
     const synced = this.agentsSynced();
     if (!synced && !socket.masking) {
-      this.maskSent(socket, message, index, t);
-      return;
+      this.maskSent(socket, message, at);
+    } else {
+      const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, at));
+      socket.masking = masking;
+      masking.then(() => {
+        if (socket.masking === masking) socket.masking = null;
+      });
     }
-    const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, index, t));
-    socket.masking = masking;
-    masking.then(() => {
-      if (socket.masking === masking) socket.masking = null;
-    });
+    // In its place, masked or to be.
+    this.queueFrame(socket, message, params.timestamp);
   }
 
   /**
@@ -1488,11 +1704,12 @@ export class Capture {
   }
 
   /**
-   * Mask frame `index` of `socket`, one the page sent at `t`, with the live
-   * values known now, then clip it. Value links are handed it as it was
-   * sent, with where it was masked.
+   * Mask a frame the page sent at `at.t`, frame `at.index` of `socket` and
+   * `at.place` of the segment `at.seg`, with the live values known now, then
+   * clip it. Value links are handed it as it was sent, with where it was
+   * masked.
    */
-  maskSent(socket, message, index, t) {
+  maskSent(socket, message, { index, place, seg, t }) {
     const text = message.data;
     let masked = null;
     try {
@@ -1506,34 +1723,20 @@ export class Capture {
     let places = [];
     if (masked) {
       message.data = masked.text;
-      places = masked.masked.map((hit) => `frame:${index}${hit.path ? `:${hit.path}` : ''}`);
-      for (const [i, hit] of masked.masked.entries()) {
-        if (socket.masked.length >= this.mask.MAX_MASKED) break;
-        socket.masked.push({ at: places[i], reason: hit.reason });
+      const where = (i, hit) => `frame:${i}${hit.path ? `:${hit.path}` : ''}`;
+      places = masked.masked.map((hit) => where(index, hit));
+      for (const hit of masked.masked) {
+        if (seg.masked.length >= this.mask.MAX_MASKED) break;
+        seg.masked.push({ at: where(place, hit), reason: hit.reason });
       }
     }
     this.linkFrame(socket, message, index, t, text, places);
-    clipFrame(message);
+    this.clipped(message, message.opcode === 2);
   }
 
-  async emitWebSocket(socket, endTs) {
-    // The frames it sent that wait to be masked, masked.
-    while (socket.masking) await socket.masking;
-    // Its URL may carry a value a page agent sent before the page opened it,
-    // as a socket refused at once, which sends no frame, has only in its
-    // URL: masked once the agents have handed over what they sent before it
-    // closed (see agentsSynced()).
-    const synced = this.agentsSynced();
-    if (synced) await synced;
-    // A socket that never reached its handshake (blocked, or failed to
-    // connect) has nothing to measure from, so it gets 0 rather than NaN.
-    const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
-    // Frames were stamped on the monotonic clock. Move them to seconds since
-    // the epoch, as DevTools does in its own HAR exports. Every socket with a
-    // frame has a clock, since the first frame sets one if nothing did.
-    const { clock } = socket;
-    if (clock) for (const m of socket.messages) m.time = clock.wall + (m.time - clock.ts);
-    const entry = {
+  /** A handshake entry: the request, and the response's status and headers. */
+  handshakeEntry(socket, { status, statusText, responseHeaders, requestHeaders, time, frames, masked, error }) {
+    return {
       pageref: socket.pageref || undefined,
       startedDateTime: socket.startedDateTime,
       time,
@@ -1541,37 +1744,110 @@ export class Capture {
         method: 'GET',
         url: socket.url,
         httpVersion: 'HTTP/1.1',
-        headers: [],
+        headers: requestHeaders,
         queryString: queryString(socket.url),
-        cookies: [],
-        headersSize: -1,
+        cookies: parseRequestCookies(requestHeaders),
+        headersSize: requestHeaders.length ? headersSize(requestHeaders) : -1,
         bodySize: -1,
       },
       response: {
-        status: 101,
-        statusText: 'Switching Protocols',
+        status,
+        statusText,
         httpVersion: 'HTTP/1.1',
-        headers: [],
-        cookies: [],
+        headers: responseHeaders,
+        cookies: parseResponseCookies(responseHeaders),
         content: { size: 0, mimeType: 'x-unknown' },
         redirectURL: '',
-        headersSize: -1,
+        headersSize: responseHeaders.length ? headersSize(responseHeaders) : -1,
         bodySize: -1,
       },
       cache: {},
-      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: time, receive: 0 },
       _resourceType: 'WebSocket',
       _requestId: socket.requestId,
       _tabId: socket.tabId,
       _target: targetField(socket.madeBy, socket.madeByUrl),
       _prerender: (socket.prerender ?? this.prerendering(socket.madeBy)) || undefined,
-      _webSocketMessages: socket.messages,
-      _masked: socket.masked.length ? socket.masked : undefined,
+      _segment: 0,
+      _webSocketMessages: frames,
+      _masked: masked?.length ? masked : undefined,
+      _error: error,
     };
-    // Its frames sent were linked and masked, each on its own; its URL is now.
-    this.maskAndLink(entry, { frames: false });
-    this.stats.entries += 1;
-    this.onEntry(entry);
+  }
+
+  /**
+   * Emit a socket's handshake entry once the page agents have handed over
+   * what they sent before it: its URL may carry a value one sent before the
+   * page opened it. Its URL is masked, and value links are handed it, as
+   * any request's.
+   */
+  emitHandshake(socket, entry) {
+    const synced = this.agentsSynced();
+    return this.channelOut(socket, async () => {
+      if (synced) await synced;
+      this.maskAndLink(entry, { frames: false });
+      socket.maskedUrl = entry.request.url;
+      socket.urlMasked = (entry._masked ?? []).filter((item) => item.at.startsWith('url'));
+      this.stats.entries += 1;
+      this.onEntry(entry);
+    });
+  }
+
+  /**
+   * The handshake completed, at `ts`: emit the socket's handshake entry,
+   * with `response` as Chrome reported it (WebSocketResponse), or, when it
+   * reported none and frames came, as 101 with no response headers. The
+   * socket's segments start here.
+   */
+  openSocket(socket, ts, response) {
+    if (socket.open) return socket.out;
+    // The headers on the wire, cookies included, when Chrome reports them
+    // with the response; otherwise those it said it would send.
+    const wire = response?.requestHeaders && Object.keys(response.requestHeaders).length ? headerArray(response.requestHeaders, this.config.redactSecrets) : null;
+    socket.status = response?.status ?? 101;
+    socket.statusText = response?.statusText || (socket.status === 101 ? 'Switching Protocols' : '');
+    const out = this.emitHandshake(
+      socket,
+      this.handshakeEntry(socket, {
+        status: socket.status,
+        statusText: socket.statusText,
+        responseHeaders: headerArray(response?.headers, this.config.redactSecrets),
+        requestHeaders: wire ?? socket.requestHeaders,
+        time: ts != null && socket.startTs != null ? Math.max(0, (ts - socket.startTs) * 1000) : 0,
+      }),
+    );
+    socket.open = true;
+    socket.segment = 1;
+    socket.from = ts ?? socket.startTs;
+    this.segmentDue(socket);
+    return out;
+  }
+
+  /**
+   * A socket that closed at `endTs`, or that the recording stopped, before
+   * its handshake completed: one entry, of status 0, with the frame errors
+   * Chrome reported and the error it gave, as a request that failed.
+   */
+  unopenedSocket(socket, endTs, error = socket.error) {
+    clearTimeout(socket.timer);
+    // A socket that never sent its handshake has nothing to measure from,
+    // so it gets 0 rather than NaN.
+    const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
+    const { seg } = socket;
+    const frames = seg.messages.map((m) => ({ ...m, time: this.wallOf(socket, m.time) }));
+    return this.emitHandshake(
+      socket,
+      this.handshakeEntry(socket, {
+        status: 0,
+        statusText: '',
+        responseHeaders: [],
+        requestHeaders: socket.requestHeaders,
+        time,
+        frames: frames.length ? frames : undefined,
+        masked: seg.masked,
+        error,
+      }),
+    );
   }
 
   // --- entry emission ------------------------------------------------------
@@ -1760,7 +2036,10 @@ export class Capture {
     }
     const sockets = [...this.sockets.values()];
     this.sockets.clear();
-    for (const socket of sockets) await this.emitWebSocket(socket, this.openSocketEnd(socket, endedAt));
+    for (const socket of sockets) {
+      if (socket.open) await this.segmentOut(socket, this.openSocketEnd(socket, endedAt), { last: true });
+      else await this.unopenedSocket(socket, null, 'still in flight when the recording stopped');
+    }
   }
 
   /**

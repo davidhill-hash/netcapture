@@ -3809,11 +3809,12 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   port.post({ t: 'live', items: [{ f: 'q1w2e3:6', v: LATE, r: 'one-time-code', at: Date.now() }] });
   port.answerSyncs();
   let late = [];
-  for (const deadline = Date.now() + 5000; late.length < 2; await new Promise((resolve) => setTimeout(resolve, 2))) {
+  // The socket's handshake entry and its segment, and the request.
+  for (const deadline = Date.now() + 5000; late.length < 3; await new Promise((resolve) => setTimeout(resolve, 2))) {
     if (Date.now() > deadline) throw new Error('the frame and the request were not stored within 5 s');
     late = (await stored()).filter(isLate);
   }
-  const lateSocket = late.find((e) => e._resourceType === 'WebSocket');
+  const lateSocket = late.find((e) => e._resourceType === 'WebSocket' && e._segment === 1);
   const lateRequest = late.find((e) => e._resourceType !== 'WebSocket');
   check('a frame and a request that reach the worker before the value they carry wait for the agent to sync, and nothing of them is stored meanwhile', () => {
     assert.deepEqual(storedWhileWaiting, []);

@@ -22,7 +22,7 @@ test/
 | Scenario | What it checks |
 |---|---|
 | `smoke` | A page recorded through the popup reaches the server intact, as `list`, `index`, `entry`, `search` and `get` read it |
-| `websocket` | A WebSocket entry's start, duration and frame times, against Chrome's own timestamps, the page's clock and the site's; a socket refused before its handshake |
+| `websocket` | A WebSocket's start, duration and frame times, its handshake entry and segments joined by `cli/lib/normalise.mjs`, against Chrome's own timestamps, the page's clock and the site's; a socket refused before its handshake, one entry of status 0 |
 | `worker-restart` | The service worker stopped mid-capture, with every tab and with the active tab only: the capture resumes with its settings, chunk numbers continue, nothing is lost or sent twice, redaction holds; the harness stops a worker that a second puppeteer session holds |
 | `bodies-at-stop` | Stop while a 5 MB body is being read and a slow response is still on the wire: the body is kept, the slow request is marked, Stop stays within its grace period |
 | `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs and navigations during Stop and the drain after it, and a Stop sent to a worker still resuming after a restart |

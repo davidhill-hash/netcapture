@@ -337,7 +337,7 @@ before [masking](#what-is-masked). `netcapture fields` prints them
 | Member | Meaning |
 |---|---|
 | `e` | The `id` of the event the value was entered in |
-| `req` | The `_requestId` of the request that sent it, as index rows' `req`; for a WebSocket, the socket's |
+| `req` | The `_requestId` of the request that sent it, as index rows' `req`; for a WebSocket, the socket's, which all its entries carry |
 | `at` | Where the request sent it (below) |
 | `match` | How the two compare (below) |
 | `masked` | For a value that was masked, why (`password`, `one-time-code` ...), as the event it was entered in says. A link never carries a value |
@@ -353,7 +353,7 @@ before [masking](#what-is-masked). `netcapture fields` prints them
 | `part:<name>` | A text part of a multipart body, or the file name of a file part |
 | `body:<path>` | A value of a JSON body, by its path (`$.post.title`, `$.tags[0]`), GraphQL variables among them (`$.variables.name`); a string argument written into a GraphQL document; an element or attribute of an XML body (`/post/title`), read as a parser reads it, its references decoded and an element's CDATA sections joined with the text around them |
 | `body` | A body of no format, as `text/plain`, whole |
-| `ws:<i>:<path>` | A value of the `i`-th frame of a WebSocket, which the page sent, counted among the socket's frames as its entry's `_webSocketMessages` are |
+| `ws:<i>:<path>` | A value of the `i`-th frame of a WebSocket, which the page sent, counted from 0 among all the socket's frames, across its segments, as a reader that joins them counts them (see [docs/extension.md](extension.md#live-channels)) |
 | `ws:<i>` | Such a frame of no format, whole |
 | `<at>><path>` | What a string there holds one level down, JSON, a GraphQL query or urlencoded fields: `form:data>$.slug`, `query:variables>$.id`, `body:$.query>colour` |
 

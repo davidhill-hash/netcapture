@@ -48,6 +48,7 @@
 // capture with the setting off, which records the same kinds of request as
 // they were sent.
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'acme-shop';
@@ -428,7 +429,8 @@ await h.scenario('masking', async (t) => {
       maskedList(basic).includes('header:authorization password'),
     `authorization ${header(basic, 'authorization')}`,
   );
-  const socket = find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(on.wsToken));
+  // The socket's handshake entry and segments, read as one.
+  const socket = joinChannel(entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(on.wsToken)));
   const frame = socket?._webSocketMessages?.find((m) => m.type === 'send');
   t.check(
     'a WebSocket frame the page sent is masked, its large integer and the security code after the card number as sent',
@@ -602,7 +604,7 @@ await h.scenario('masking', async (t) => {
   const xmlOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=xml-off'));
   const verifyOff = findOff((e) => e.request.url.includes('kind=verify-off'));
   const basicOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=basic-off'));
-  const socketOff = findOff((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken));
+  const socketOff = joinChannel(harOff.log.entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken)));
   const docOff = findOff((e) => e.request.url.startsWith(`${origin}/welcome?`));
   t.check(
     'with Mask credentials off, the values are recorded as they were sent',

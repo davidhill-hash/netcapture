@@ -38,6 +38,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
@@ -803,7 +804,8 @@ await h.scenario('page-inputs', async (t) => {
     JSON.stringify({ url: verified?.request.url, headers: verified?.response.headers, redirectURL: verified?.response.redirectURL, masked: verified?._masked }),
   );
   const autoSent = site.sockets.find((l) => l.path.includes(`token=${token}-otp`));
-  const autoSocket = har.log.entries.find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-otp`));
+  // The socket's handshake entry and segments, read as one.
+  const autoSocket = joinChannel(har.log.entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-otp`)));
   const autoPosts = ['typed', 'dropped'].map((how) => entry((u) => u.endsWith(`kind=otp-auto&how=${how}`)));
   const CODE_MASKED = '{"code":"[masked:one-time-code]"}';
   t.check(

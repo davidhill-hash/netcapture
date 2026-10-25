@@ -199,7 +199,7 @@ has answered (see [Reliability](#reliability)).
 
 | | |
 |---|---|
-| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop) and WebSocket connections with their frames |
+| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop) and WebSocket connections with their frames, as they happen (see [Live channels](#live-channels)) |
 | Targets | All tabs, including out-of-process iframes, popups and workers |
 | Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
 | Bodies | Response bodies and request POST data, subject to the settings above. A response that revalidated a cached one is recorded as the `304` the server sent, which Chrome reports as a `200`, with the body Chrome kept and its type in `content.mimeType`: a `304` has no `Content-Type` (see [Reading entries](cli.md#reading-entries)) |
@@ -211,7 +211,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | Field | Description |
 |---|---|
 | `_resourceType` | Chrome's resource type (`XHR`, `Fetch`, `Document`, `WebSocket`, ...) |
-| `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. A WebSocket's entry has the id of its socket |
+| `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. The entries of a WebSocket have the id of its socket |
 | `_loaderId` | Chrome's id for the document load the request belongs to. A document's request and the requests its page makes share it, and a document's own `_requestId` is the same id, which joins a navigation to its document. Absent for requests that belong to no document load, such as a worker's |
 | `_tabId` | Id of the tab that made the request |
 | `_target` | `{type, url}` of the out-of-process iframe or the worker that made the request: `type` is the target's kind as Chrome reports it, such as `iframe`, `worker`, `shared_worker` or `service_worker`, and `url` is the frame's or the worker script's URL when the request started. Absent for requests of the tab's own page, including those of frames Chrome runs in the page's process |
@@ -221,13 +221,43 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_initiator` | What triggered the request, as reported by Chrome |
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
-| `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
+| `_segment` | The place of an entry among those of a [live channel](#live-channels): `0` for its handshake entry, then `1`, `2`, ... for its segments |
+| `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` (a type that is not text, under Text only) |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
+
+### Live channels
+
+A WebSocket is recorded as it happens, rather than as one entry when it
+closes:
+
+- **The handshake entry** (`_segment: 0`) is filed when the handshake
+  completes, with the request and response headers Chrome reports for it:
+  status `101`, the `Sec-WebSocket-*` headers, and the cookies, which
+  **Redact cookies and auth headers** covers as it covers any request's. Its
+  `time` is the handshake's.
+- **Segments** (`_segment: 1, 2, ...`) follow, each with the frames since
+  the one before, in `_webSocketMessages`. A segment repeats the URL, method
+  and status, without headers, and lasts from where the one before ended,
+  the handshake for the first, to its last frame. A segment is filed 10
+  seconds after its first frame, or once it holds 500 frames or 256 KB of
+  them, whichever comes first, and the last when the socket closes or at
+  **Stop recording**, with no frames if none came since, to say when the
+  socket ended.
+- A socket that fails before its handshake completes, as one refused or to a
+  name that does not resolve, is one entry of status `0`, with the errors
+  Chrome reported as frames and the last in `_error`. One still in its
+  handshake at **Stop recording** has the `_error` `still in flight when the
+  recording stopped`.
+
+A socket open for an hour is therefore uploaded as it goes, never as one
+entry too large for the server. Read whole, its entries are joined by
+`_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's readers
+join them (see [Reading entries](cli.md#reading-entries)).
 
 ## What is never recorded
 
@@ -628,7 +658,7 @@ them in headers.
   bytes are not UTF-8, and are read byte by byte, since such charsets keep
   ASCII as it is. Other binary bodies are left as they are;
 - the text frames a page sends over a WebSocket, each whole, before it is
-  truncated;
+  clipped;
 - with [Actions](#page-activity) on, the values typed into credential fields
   on the page, whatever name a request sends them under: see **Typed
   values** below.
@@ -779,7 +809,7 @@ cannot be read from them.
 | `body:<path>` | The request body: `body:$.user.password` in JSON, `body:password` for a form field, `body:/Login/@password` in XML, `body:$.query>password` for a GraphQL argument, `body:$.payload>$.pin` for JSON inside a string, `body` for a card number or a typed value found in unstructured text, or a binary body left out whole |
 | `response.body:<path>` | A typed value given back whole in a response body, such as `response.body:$.received.code`. `{"at": "response.header:content-length", "reason": "length"}` says the response's `Content-Length` was reduced to match |
 | `initiator`, `target` | A URL of `_initiator` or `_target` |
-| `frame:<n>:<path>` | The frame at index `n` of `_webSocketMessages` |
+| `frame:<n>:<path>` | The frame at index `n` of the entry's own `_webSocketMessages`, a segment's |
 
 **What is not masked.** Response bodies, but for a typed value given back
 whole (see **Typed values**), so a page that shows a secret back in its
@@ -916,8 +946,8 @@ masked.
   the files it uploads: Chrome reports the body with each file's part empty.
   A file a page uploads with `fetch()` is recorded.
 - Chrome reports no close for a WebSocket still open when its page navigates
-  away or reloads, so the socket is filed at **Stop recording**, with a
-  duration that runs until then.
+  away or reloads, so the socket's last segment is filed at **Stop
+  recording**, with a duration that runs until then.
 - The document of an out-of-process frame and the script of a dedicated
   worker are filed at **Stop recording** with the `_error` `still in flight
   when the recording stopped`: the frame's document without its body, the
@@ -927,7 +957,12 @@ masked.
   (seen in Chrome 155). Should the extension's service worker restart before
   Stop, such a request is not recorded at all. What the frame or the worker
   requests afterwards is recorded as usual.
-- WebSocket frames are truncated to 64,000 characters.
+- A WebSocket frame larger than 65,536 bytes is clipped to them, and marked
+  `_truncated`.
+- The frames of a WebSocket that have not gone out in a segment yet, at most
+  10 seconds of them, are lost when the extension's service worker restarts,
+  and so is the rest of a socket open across the restart: Chrome does not
+  say again which socket its frames belong to.
 - Chrome does not prerender pages in a tab that is being recorded. While an
   extension debugs a tab, Chrome turns down the prerenders its speculation
   rules ask for, as "disabled by DevTools", and loads such a page only when it

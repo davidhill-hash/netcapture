@@ -5,19 +5,22 @@
 //
 // 1. A page opens a WebSocket to the fixture site's echo endpoint, sends a
 //    frame every 400 ms (6 frames, about 2 s), waits for every echo and
-//    closes the socket. The entry must start at the handshake, have a numeric
-//    `time` and `timings.receive`, and every `_webSocketMessages[].time` must
-//    be seconds since the epoch, between startedDateTime and
-//    startedDateTime + time.
+//    closes the socket. The socket is a handshake entry and segments of its
+//    frames, which cli/lib/normalise.mjs joins into one: it must start at the
+//    handshake, have a numeric `time` and timings, and every
+//    `_webSocketMessages[].time` must be seconds since the epoch, between
+//    startedDateTime and startedDateTime + time. The default-output scenario
+//    checks the segments themselves.
 // 2. A page opens a WebSocket to a closed port, which fails before any
-//    handshake: the entry's time must be 0, and any error frame's time epoch
-//    seconds.
+//    handshake: one entry, of status 0, whose time must be 0, and any error
+//    frame's time epoch seconds.
 //
 // The extension's numbers are checked against independent clocks: a CDP
 // session of the test's own on the same tab, which sees Chrome's handshake
 // wallTime and timestamp and its frame and close timestamps; the page's
 // Date.now(); and the fixture site's log of the upgrade and of each frame.
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'acme-shop';
@@ -115,13 +118,17 @@ await h.scenario('websocket', async (t) => {
 
   // ===== 1. the timed socket ===================================================
   t.section('timed');
-  const timedHits = sockets.filter((e) => e.request.url.includes(`token=${token}`));
-  const timed = timedHits[0];
+  const timedHits = sockets.filter((e) => e.request.url.includes(`token=${token}`)).sort((a, b) => a._segment - b._segment);
+  // Its handshake entry and segments, read as one, as every reader reads them.
+  const timed = joinChannel(timedHits);
   const o = oracleFor(`token=${token}`);
   t.check(
-    'exactly one WebSocket entry, status 101',
-    timedHits.length === 1 && timed._resourceType === 'WebSocket' && timed.response.status === 101,
-    `${timedHits.length} entries; _resourceType ${timed?._resourceType}, status ${timed?.response?.status}`,
+    'a handshake entry and its segments, each of status 101, joined into one WebSocket entry',
+    timedHits.length >= 2 &&
+      timedHits.every((e, i) => e._segment === i && e._resourceType === 'WebSocket' && e.response.status === 101 && e._requestId === timedHits[0]._requestId) &&
+      timed?._segments === timedHits.length &&
+      timed._segmentsMissing === undefined,
+    `${timedHits.length} entries (segments ${timedHits.map((e) => e._segment).join(', ')}); _resourceType ${timed?._resourceType}, status ${timed?.response?.status}`,
   );
   if (!timed || !o?.handshake || !o?.closed)
     throw new Error(`cannot go on: entry ${Boolean(timed)}, oracle handshake ${Boolean(o?.handshake)}, close ${Boolean(o?.closed)}`);
@@ -147,18 +154,20 @@ await h.scenario('websocket', async (t) => {
   const expectTime = (o.closed.params.timestamp - o.handshake.params.timestamp) * 1000;
   const pageSpan = pageLog.closedAt - pageLog.createdAt;
   t.check(
-    'time and timings.receive are numbers',
-    isNum(timed.time) && timed.time > 0 && timed.timings?.receive === timed.time,
-    `time ${JSON.stringify(timed.time)}, timings.receive ${JSON.stringify(timed.timings?.receive)}`,
+    'time is a number, the handshake its wait and the frames after it its receive',
+    isNum(timed.time) && timed.time > 0 && timed.timings?.wait === timedHits[0].time && Math.abs(timed.timings.wait + timed.timings.receive - timed.time) < 1e-6,
+    `time ${JSON.stringify(timed.time)}, timings.wait ${JSON.stringify(timed.timings?.wait)}, timings.receive ${JSON.stringify(timed.timings?.receive)}`,
   );
   t.check(
     'every timings field is a number (HAR 1.2)',
     timed.timings && ['blocked', 'dns', 'connect', 'send', 'wait', 'receive', 'ssl'].every((k) => isNum(timed.timings[k])),
     JSON.stringify(timed.timings),
   );
+  // Each segment's startedDateTime carries whole milliseconds, so the time
+  // joined from them can be up to 1 ms off.
   t.check(
     'time is the handshake-to-close duration',
-    Math.abs(timed.time - expectTime) < 0.5 && timed.time >= (FRAMES - 1) * GAP_MS && Math.abs(timed.time - pageSpan) <= 250,
+    Math.abs(timed.time - expectTime) < 1.5 && timed.time >= (FRAMES - 1) * GAP_MS && Math.abs(timed.time - pageSpan) <= 250,
     `time ${timed.time.toFixed(3)} ms, CDP handshake to close ${expectTime.toFixed(3)} ms, page new WebSocket() to onclose ${pageSpan} ms`,
   );
 
@@ -239,9 +248,15 @@ await h.scenario('websocket', async (t) => {
   const refused = refusedHits[0];
   const ro = oracleFor(`token=${refusedToken}`);
   t.check(
-    'exactly one WebSocket entry, and Chrome sent no handshake for it',
-    refusedHits.length === 1 && refused._resourceType === 'WebSocket' && ro?.handshake == null && ro?.closed != null,
-    `${refusedHits.length} entries; CDP events ${
+    'exactly one WebSocket entry, of status 0 with the error Chrome gave, and Chrome sent no handshake for it',
+    refusedHits.length === 1 &&
+      refused._resourceType === 'WebSocket' &&
+      refused._segment === 0 &&
+      refused.response.status === 0 &&
+      typeof refused._error === 'string' &&
+      ro?.handshake == null &&
+      ro?.closed != null,
+    `${refusedHits.length} entries, status ${refused?.response.status}, _error ${refused?._error}; CDP events ${
       ro
         ? [ro.created, ro.handshake, ...ro.frames, ro.closed]
             .filter(Boolean)
@@ -275,19 +290,23 @@ await h.scenario('websocket', async (t) => {
   }
 
   // ===== the CLI's view agrees ===================================================
+  // The CLI prints entries as they are stored: a row for the handshake entry
+  // and for each segment.
   t.section('cli');
   const index = h.parseIndex(await h.cli(['index', captureId], { url: ref.url }));
-  const timedRow = index.find((r) => r.url.startsWith('ws://') && r.url.includes(`token=${token}`));
+  const timedRows = index.filter((r) => r.url.startsWith('ws://') && r.url.includes(`token=${token}`));
   const refusedRow = index.find((r) => r.url.startsWith('ws://') && r.url.includes(`token=${refusedToken}`));
-  const timedCli = timedRow ? JSON.parse(await h.cli(['entry', captureId, String(timedRow.n)], { url: ref.url })) : null;
+  const shakeCli = timedRows[0] ? JSON.parse(await h.cli(['entry', captureId, String(timedRows[0].n)], { url: ref.url })) : null;
+  const lastCli = timedRows.at(-1) ? JSON.parse(await h.cli(['entry', captureId, String(timedRows.at(-1).n)], { url: ref.url })) : null;
   t.check(
-    'index and entry show the same times',
-    timedRow?.status === '101' &&
-      timedRow.ms === Math.round(timed.time) &&
-      refusedRow?.ms === 0 &&
-      timedCli?.time === timed.time &&
-      timedCli?.startedDateTime === timed.startedDateTime &&
-      JSON.stringify(timedCli?._webSocketMessages) === JSON.stringify(timed._webSocketMessages),
-    `index: timed ${timedRow?.status} ${timedRow?.ms}ms, refused ${refusedRow?.status} ${refusedRow?.ms}ms; entry: time ${timedCli?.time}`,
+    'index and entry show each of its entries with the same times',
+    timedRows.length === timedHits.length &&
+      timedRows.every((r, i) => r.status === '101' && r.ms === Math.round(timedHits[i].time)) &&
+      refusedRow?.status === '0' &&
+      refusedRow.ms === 0 &&
+      h.canonical(shakeCli) === h.canonical(timedHits[0]) &&
+      h.canonical(lastCli) === h.canonical(timedHits.at(-1)),
+    `index: timed ${timedRows.map((r) => `${r.status} ${r.ms}ms`).join(', ')}, refused ${refusedRow?.status} ${refusedRow?.ms}ms; ` +
+      `entry: handshake ${shakeCli?._segment}, last ${lastCli?._segment}`,
   );
 });

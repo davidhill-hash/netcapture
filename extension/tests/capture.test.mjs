@@ -132,6 +132,14 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
 /** Longer than a finished request waits for its ExtraInfo events. */
 const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600));
 
+/** The frames of a live channel across its segments, in order, as a reader concatenates them. */
+const framesOf = (entries, requestId, key = '_webSocketMessages') =>
+  entries
+    .filter((e) => e._requestId === requestId && e._segment > 0)
+    .sort((a, b) => a._segment - b._segment)
+    .flatMap((e) => e[key] ?? []);
+const segmentsOf = (entries, requestId) => entries.filter((e) => e._requestId === requestId);
+
 // --- a plain XHR ------------------------------------------------------------
 {
   const { capture, entries } = makeCapture({}, { '100.1': '{"orders":[{"id":9}]}' });
@@ -1469,23 +1477,28 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   // Longer than a frame is kept: masked whole, then clipped.
   await sent(7003, JSON.stringify({ pin: '9876', pad: 'x'.repeat(70_000) }));
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'mws.1', timestamp: 7004 });
-  const frames = entries[0]._webSocketMessages.map((m) => m.data);
+  const kept = framesOf(entries, 'mws.1');
+  const frames = kept.map((m) => m.data);
   check('a frame the page sends is masked as it arrives, its other bytes as they were', () =>
     assert.equal(frames[0], '{"type":"auth","password":"[masked:password]","n":12345678901234567890}'));
   check('frames received are not masked', () => assert.equal(frames[1], 'echo:{"password":"hunter2-ws"}'));
   check('a frame too long to keep is masked whole before it is clipped', () => {
     assert.ok(frames[2].startsWith('{"pin":"[masked:pin]","pad":"xxx'));
-    assert.ok(frames[2].endsWith('…[truncated]'));
+    assert.equal(kept[2]._truncated, true);
   });
-  check("the socket's entry lists each frame it masked, and its URL", () =>
-    assert.deepEqual(JSON.parse(JSON.stringify(entries[0]._masked)), [
+  check("the socket's segment lists each frame it masked, and its URL; its handshake entry, its URL", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(entries[1]._masked)), [
       { at: 'frame:0:$.password', reason: 'password' },
       { at: 'frame:2:$.pin', reason: 'pin' },
       { at: 'url:otp', reason: 'one-time-code' },
-    ]));
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(entries[0]._masked)), [{ at: 'url:otp', reason: 'one-time-code' }]);
+  });
   check("and its URL and query string are masked", () => {
-    assert.equal(entries[0].request.url, 'wss://app.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D');
-    assert.deepEqual(entries[0].request.queryString, [{ name: 'otp', value: '[masked:one-time-code]' }]);
+    for (const entry of entries) {
+      assert.equal(entry.request.url, 'wss://app.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D');
+      assert.deepEqual(entry.request.queryString, [{ name: 'otp', value: '[masked:one-time-code]' }]);
+    }
   });
 }
 
@@ -1537,20 +1550,20 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   check('and each text frame the page sends, unmasked, with its index among the frames and when it was sent', () => {
     const frames = seen.filter((s) => s.kind === 'frame');
     assert.deepEqual(frames, [{ kind: 'frame', tabId: 7, req: 'lnws.1', index: 1, text: '{"password":"hunter2-ws-link"}', t: 1_756_000_601_250, places: ['frame:1:$.password'] }]);
-    assert.equal(entries[1]._webSocketMessages[1].data, '{"password":"[masked:password]"}');
+    assert.equal(framesOf(entries, 'lnws.1')[1].data, '{"password":"[masked:password]"}');
   });
-  check("and the socket's entry, for its URL, once it is filed", () => {
-    const socket = seen.findLast((s) => s.kind === 'entry');
-    assert.equal(socket.entry.request.url, 'wss://app.example.test/socket?pin=4321');
-    assert.equal(socket.entry._requestId, 'lnws.1');
+  check("and the socket's handshake entry, for its URL, once, and none of its segments", () => {
+    const sockets = seen.filter((s) => s.kind === 'entry' && s.entry._requestId === 'lnws.1');
+    assert.deepEqual(sockets.map((s) => s.entry.request.url), ['wss://app.example.test/socket?pin=4321']);
   });
   check('each with where it was masked: an entry by its _masked places, a frame by its own', () => {
     assert.deepEqual(
       seen.map((s) => [s.kind, s.kind === 'entry' ? s.entry._requestId : s.index, s.places]),
       [
         ['entry', 'ln.1', ['url:password', 'body:$.password']],
+        // The first frame says the socket is open: its handshake entry goes out then.
+        ['entry', 'lnws.1', ['url:pin']],
         ['frame', 1, ['frame:1:$.password']],
-        ['entry', 'lnws.1', ['frame:1:$.password', 'url:pin']],
       ],
     );
   });
@@ -1788,19 +1801,20 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   const asked = syncs.length;
   valueArrives();
   await Promise.all([closed, finished]);
-  const [frames, request] = [entries.find((e) => e._resourceType === 'WebSocket'), entries.find((e) => e._resourceType === 'Fetch')];
+  const [segment, request] = [entries.find((e) => e._requestId === 'race.1' && e._segment === 1), entries.find((e) => e._resourceType === 'Fetch')];
   check('a frame and a request that arrive before the value they carry wait for the agents, and leave nothing meanwhile', () => {
     assert.equal(held, 0);
-    // Each frame sent, and the request.
-    assert.equal(asked, 3);
+    // The socket's handshake entry, each frame sent, and the request.
+    assert.equal(asked, 4);
   });
   check('then the frame is masked by it, the long one whole before it is clipped, each in its place', () => {
-    const data = frames._webSocketMessages.map((m) => m.data);
+    const kept = framesOf(entries, 'race.1');
+    const data = kept.map((m) => m.data);
     assert.equal(data[0], MASKED);
     assert.equal(data[1], 'ok');
     assert.ok(data[2].startsWith(`{"v":"[masked:one-time-code]","pad":"xxx`), data[2].slice(0, 40));
-    assert.ok(data[2].endsWith('…[truncated]'));
-    assert.deepEqual(JSON.parse(JSON.stringify(frames._masked)), [
+    assert.equal(kept[2]._truncated, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(segment._masked)), [
       { at: 'frame:0:$.code', reason: 'one-time-code' },
       { at: 'frame:2:$.v', reason: 'one-time-code' },
     ]);
@@ -1820,7 +1834,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   answer();
   await Promise.all([closedAfter, finishedAfter]);
   check('a value that arrives first masks them as well', () => {
-    assert.equal(entries.find((e) => e._resourceType === 'WebSocket')._webSocketMessages[0].data, MASKED);
+    assert.equal(framesOf(entries, 'race.3')[0].data, MASKED);
     assert.equal(entries.find((e) => e._resourceType === 'Fetch').request.postData.text, MASKED);
   });
 
@@ -1860,7 +1874,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   await now.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'now.1', url: 'wss://app.example.test/socket' });
   await now.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'now.1', timestamp: 9001, response: { opcode: 1, payloadData: `{"code":"${CODE}"}` } });
   check('with no agent armed in the tab, a frame is masked as it arrives', () =>
-    assert.equal(now.sockets.get(now.key(TAB, 'now.1')).messages[0].data, MASKED));
+    assert.equal(now.sockets.get(now.key(TAB, 'now.1')).seg.messages[0].data, MASKED));
 }
 
 // --- value links, once the agents have synced -----------------------------------
@@ -1938,11 +1952,14 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.deepEqual(before, { seen: 0, entries: 0 }));
   check('then the frame and the request, each unmasked, with where it was masked, by the value the sync brought', () => {
     const of = (req) => seen.filter((s) => s[1] === req);
-    assert.deepEqual(of('vls.1')[0], ['frame', 'vls.1', 0, true, ['frame:0:$.n']]);
+    // The socket's handshake entry, for its URL, and its frame.
+    assert.deepEqual(of('vls.1').filter((s) => s[0] === 'frame'), [['frame', 'vls.1', 0, true, ['frame:0:$.n']]]);
+    assert.deepEqual(of('vls.1').filter((s) => s[0] === 'entry'), [['entry', 'vls.1', false, []]]);
     assert.deepEqual(of('vls.2'), [['entry', 'vls.2', true, ['body:$.n']]]);
   });
   check('and nothing unmasked was filed', () => {
-    assert.equal(entries.length, 2);
+    // The socket's handshake entry and its segment, and the request.
+    assert.equal(entries.length, 3);
     assert.equal(JSON.stringify(entries).includes(CODE), false);
   });
 
@@ -2320,76 +2337,220 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   check("a frame's DOMContentLoaded reads no title", () => assert.equal(reads, 0));
 }
 
-// --- websockets -------------------------------------------------------------
+// --- live channels: WebSockets ----------------------------------------------
+//
+// A WebSocket is recorded as it happens: a handshake entry (_segment 0) when
+// its handshake completes, with the headers Chrome reports for it, then
+// segments of its frames (_segment 1, 2, ...), each from where the one before
+// ended. Readers concatenate them by _requestId (cli/lib/normalise.mjs).
+
+
+/** A socket's handshake, as Chrome reports it: the request it sends, then the response it got. */
+async function handshake(capture, id, { url = 'wss://chat.example.test/socket', ts = 7000, wall = 1_756_000_600, response = true, source = TAB } = {}) {
+  await capture.handleEvent(source, 'Network.webSocketCreated', { requestId: id, url });
+  await capture.handleEvent(source, 'Network.webSocketWillSendHandshakeRequest', {
+    requestId: id,
+    timestamp: ts,
+    wallTime: wall,
+    request: {
+      headers: {
+        Upgrade: 'websocket',
+        Origin: 'https://chat.example.test',
+        Cookie: 'session=abc123',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'x-netcapture-secret': 'leaked',
+      },
+    },
+  });
+  if (!response) return;
+  await capture.handleEvent(source, 'Network.webSocketHandshakeResponseReceived', {
+    requestId: id,
+    timestamp: ts + 0.04,
+    response: {
+      status: 101,
+      statusText: 'Switching Protocols',
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Accept': 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=', 'Set-Cookie': 'seen=1; Path=/' },
+    },
+  });
+}
+const frame = (capture, id, type, ts, payloadData, opcode = 1) =>
+  capture.handleEvent(TAB, type === 'send' ? 'Network.webSocketFrameSent' : 'Network.webSocketFrameReceived', {
+    requestId: id,
+    timestamp: ts,
+    response: { opcode, payloadData },
+  });
+const header = (list, name) => list.find((h) => h.name.toLowerCase() === name)?.value;
+
 {
   const { capture, entries } = makeCapture();
-  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
-    requestId: '900.1',
-    url: 'wss://chat.example.test/socket', // no timestamp: CDP does not send one here
-  });
-  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
-    requestId: '900.1',
-    timestamp: 7000,
-    wallTime: 1_756_000_600,
-    request: { headers: {} },
-  });
-  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', {
-    requestId: '900.1',
-    timestamp: 7001,
-    response: { opcode: 1, payloadData: 'hello' },
-  });
-  await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
-    requestId: '900.1',
-    timestamp: 7002,
-    response: { opcode: 1, payloadData: 'hi' },
-  });
+  await handshake(capture, '900.1');
+  const atHandshake = structuredClone(entries);
+  await frame(capture, '900.1', 'send', 7001, 'hello');
+  await frame(capture, '900.1', 'receive', 7002, 'hi');
+  const beforeClose = entries.length;
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '900.1', timestamp: 7003 });
-  check("a socket's entry carries the socket's request id", () => assert.equal(entries[0]._requestId, '900.1'));
-  check('a socket becomes one entry carrying its frames', () => {
-    assert.equal(entries.length, 1);
-    assert.equal(entries[0]._resourceType, 'WebSocket');
-    assert.deepEqual(
-      entries[0]._webSocketMessages.map((m) => [m.type, m.data]),
-      [
-        ['send', 'hello'],
-        ['receive', 'hi'],
-      ],
-    );
+  const [shake, segment] = entries;
+
+  check("a socket's handshake entry goes out once its handshake completes, before any frame", () => {
+    assert.equal(atHandshake.length, 1);
+    assert.equal(atHandshake[0]._segment, 0);
+    assert.equal(beforeClose, 1);
   });
-  check('a socket lasts from its handshake to its close', () => {
-    assert.equal(Math.round(entries[0].time), 3000);
-    assert.ok(Number.isFinite(entries[0].timings.receive));
+  check('with status 101 and the headers of the handshake as Chrome reported them', () => {
+    assert.equal(shake.response.status, 101);
+    assert.equal(shake.response.statusText, 'Switching Protocols');
+    assert.equal(header(shake.request.headers, 'sec-websocket-key'), 'dGhlIHNhbXBsZSBub25jZQ==');
+    assert.equal(header(shake.request.headers, 'origin'), 'https://chat.example.test');
+    assert.equal(header(shake.response.headers, 'sec-websocket-accept'), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
+    assert.deepEqual(shake.request.cookies, [{ name: 'session', value: 'abc123' }]);
+    assert.equal(shake.response.cookies[0]?.name, 'seen');
   });
-  check('a socket starts at its handshake wall time', () =>
-    assert.equal(entries[0].startedDateTime, new Date(1_756_000_600_000).toISOString()));
+  check('the netcapture secret header of a handshake is redacted, whatever the settings', () =>
+    assert.equal(header(shake.request.headers, 'x-netcapture-secret'), '[redacted]'));
+  check('the handshake entry starts at the handshake and lasts until its response', () => {
+    assert.equal(shake.startedDateTime, new Date(1_756_000_600_000).toISOString());
+    assert.equal(Math.round(shake.time), 40);
+    assert.equal(shake.timings.wait, shake.time);
+    assert.equal(shake._webSocketMessages, undefined);
+  });
+  check('every entry of a socket carries its request id and type', () =>
+    assert.deepEqual(entries.map((e) => [e._requestId, e._resourceType, e._segment]), [['900.1', 'WebSocket', 0], ['900.1', 'WebSocket', 1]]));
+  check('a segment carries the frames since, from the end of the handshake to the close', () => {
+    assert.deepEqual(segment._webSocketMessages.map((m) => [m.type, m.data]), [['send', 'hello'], ['receive', 'hi']]);
+    assert.equal(segment.startedDateTime, new Date(1_756_000_600_040).toISOString());
+    assert.equal(Math.round(segment.time), 2960);
+    assert.equal(segment.timings.receive, segment.time);
+  });
+  check('a segment repeats the URL, method and status, with no headers', () => {
+    assert.deepEqual([segment.request.method, segment.request.url, segment.response.status], ['GET', 'wss://chat.example.test/socket', 101]);
+    assert.deepEqual([segment.request.headers, segment.response.headers], [[], []]);
+  });
   check('frame times are wall-clock seconds, as in DevTools HAR exports', () =>
-    assert.deepEqual(
-      entries[0]._webSocketMessages.map((m) => m.time),
-      [1_756_000_601, 1_756_000_602],
-    ));
+    assert.deepEqual(segment._webSocketMessages.map((m) => m.time), [1_756_000_601, 1_756_000_602]));
+}
+
+{
+  // Redact cookies and auth headers covers the handshake's too.
+  const { capture, entries } = makeCapture({ redactSecrets: true });
+  await handshake(capture, '900.2');
+  check("with redaction on, a handshake's cookies are redacted both ways", () => {
+    assert.equal(header(entries[0].request.headers, 'cookie'), '[redacted]');
+    assert.equal(header(entries[0].response.headers, 'set-cookie'), '[redacted]');
+    assert.deepEqual([entries[0].request.cookies, entries[0].response.cookies], [[], []]);
+  });
+}
+
+{
+  // A segment goes out after so many frames, so many bytes, or so long after
+  // its first frame; the limits are small here.
+  const segments = { ms: 60, bytes: 100, frames: 3, frameBytes: 65_536 };
+  const byCount = makeCapture({}, {}, { segments });
+  await handshake(byCount.capture, 'cnt.1');
+  for (let i = 0; i < 5; i++) await frame(byCount.capture, 'cnt.1', 'receive', 7001 + i, `f${i}`);
+  const afterFive = byCount.entries.length;
+  await byCount.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'cnt.1', timestamp: 7010 });
+  check('a segment goes out once it holds as many frames as the limit', () => {
+    assert.equal(afterFive, 2);
+    assert.deepEqual(segmentsOf(byCount.entries, 'cnt.1').map((e) => (e._webSocketMessages ?? []).map((m) => m.data)), [[], ['f0', 'f1', 'f2'], ['f3', 'f4']]);
+  });
+  check('and each starts where the one before ended, the last at the close', () => {
+    const [shake, first, second] = segmentsOf(byCount.entries, 'cnt.1');
+    const end = (e) => Date.parse(e.startedDateTime) + e.time;
+    assert.ok(Math.abs(end(shake) - Date.parse(first.startedDateTime)) <= 1);
+    assert.ok(Math.abs(end(first) - Date.parse(second.startedDateTime)) <= 1);
+    assert.equal(end(first), Date.parse(new Date(1_756_000_603_000).toISOString()));
+    assert.ok(Math.abs(end(second) - 1_756_000_610_000) <= 1);
+  });
+  check('segments are numbered in order', () => assert.deepEqual(segmentsOf(byCount.entries, 'cnt.1').map((e) => e._segment), [0, 1, 2]));
+
+  const bySize = makeCapture({}, {}, { segments });
+  await handshake(bySize.capture, 'size.1');
+  await frame(bySize.capture, 'size.1', 'receive', 7001, 'x'.repeat(60));
+  const one = bySize.entries.length;
+  await frame(bySize.capture, 'size.1', 'receive', 7002, 'y'.repeat(60));
+  check('or once its frames reach the byte limit', () => {
+    assert.equal(one, 1);
+    assert.equal(bySize.entries.length, 2);
+    assert.equal(bySize.entries[1]._webSocketMessages.length, 2);
+  });
+
+  const byTime = makeCapture({}, {}, { segments });
+  await handshake(byTime.capture, 'time.1');
+  await frame(byTime.capture, 'time.1', 'receive', 7001, 'tick');
+  const before = byTime.entries.length;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const after = byTime.entries.length;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  check('or so long after its first frame, even with no frame after it', () => {
+    assert.equal(before, 1);
+    assert.equal(after, 2);
+    assert.deepEqual(byTime.entries[1]._webSocketMessages.map((m) => m.data), ['tick']);
+  });
+  check('ending at its last frame; no segment goes out with nothing in it while the socket is open', () => {
+    assert.equal(byTime.entries.length, 2);
+    assert.equal(Date.parse(byTime.entries[1].startedDateTime) + byTime.entries[1].time, 1_756_000_601_000);
+  });
+  await byTime.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'time.1', timestamp: 7005 });
+  check('the close still sends a last segment, empty, which says when the socket closed', () => {
+    const last = byTime.entries.at(-1);
+    assert.deepEqual([last._segment, last._webSocketMessages], [2, []]);
+    assert.equal(Date.parse(last.startedDateTime) + last.time, 1_756_000_605_000);
+  });
+}
+
+{
+  // A frame larger than a frame is kept is clipped, and says so, rather than
+  // having text appended to it, which broke a binary frame's base64.
+  const { capture, entries } = makeCapture();
+  await handshake(capture, 'big.1');
+  const binary = Buffer.alloc(100_000, 7).toString('base64');
+  await frame(capture, 'big.1', 'receive', 7001, 'x'.repeat(70_000));
+  await frame(capture, 'big.1', 'receive', 7002, '中'.repeat(30_000));
+  await frame(capture, 'big.1', 'receive', 7003, binary, 2);
+  await frame(capture, 'big.1', 'receive', 7004, 'small');
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'big.1', timestamp: 7005 });
+  const [ascii, wide, bin, small] = framesOf(entries, 'big.1');
+  check('a text frame over 65,536 bytes is clipped to them, marked _truncated with its length in bytes', () => {
+    assert.equal(ascii.data, 'x'.repeat(65_536));
+    assert.deepEqual([ascii._truncated, ascii._bytes], [true, 70_000]);
+    assert.ok(!ascii.data.includes('[truncated]'));
+  });
+  check('a text frame is clipped between characters, never inside one', () => {
+    assert.equal(wide.data, '中'.repeat(21_845));
+    assert.ok(Buffer.byteLength(wide.data) <= 65_536);
+    assert.deepEqual([wide._truncated, wide._bytes], [true, 90_000]);
+  });
+  check("a binary frame's base64 is clipped to whole bytes, and still decodes", () => {
+    assert.equal(bin.data.length % 4, 0);
+    const bytes = Buffer.from(bin.data, 'base64');
+    assert.ok(bytes.length <= 65_536 && bytes.length > 65_000, String(bytes.length));
+    assert.ok(bytes.every((b) => b === 7));
+    assert.equal(bin.data, binary.slice(0, bin.data.length));
+    assert.deepEqual([bin._truncated, bin._bytes], [true, 100_000]);
+  });
+  check('a frame that fits is kept whole, with no mark', () => {
+    assert.equal(small.data, 'small');
+    assert.equal('_truncated' in small || '_bytes' in small, false);
+  });
 }
 
 {
   // A socket that never got as far as its handshake (blocked, or failed to
   // connect) has no wall time to anchor it.
   const { capture, entries } = makeCapture();
-  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
-    requestId: '901.1',
-    url: 'wss://chat.example.test/socket',
-  });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '901.1', url: 'wss://chat.example.test/socket' });
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '901.1', timestamp: 7100 });
-  check('a socket closed before its handshake has a duration of 0', () =>
-    assert.equal(entries[0].time, 0));
+  check('a socket closed before its handshake is one entry, of status 0 and a duration of 0', () => {
+    assert.equal(entries.length, 1);
+    assert.deepEqual([entries[0]._segment, entries[0].response.status, entries[0].time], [0, 0, 0]);
+  });
 }
 
 {
   // A connection that fails before its handshake is sent: Chrome reports the
   // failure as a frame error, then the close, on the monotonic clock alone.
   const { capture, entries } = makeCapture();
-  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
-    requestId: '902.1',
-    url: 'wss://chat.example.test/socket',
-  });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '902.1', url: 'wss://chat.example.test/socket' });
   const before = Date.now() / 1000;
   await capture.handleEvent(TAB, 'Network.webSocketFrameError', {
     requestId: '902.1',
@@ -2398,53 +2559,117 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
   const after = Date.now() / 1000;
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '902.1', timestamp: 84_512.4 });
-  check('a socket that failed before its handshake has its error at a wall-clock time', () => {
+  check('a socket that failed before its handshake is one entry, of status 0, with the error', () => {
+    assert.equal(entries.length, 1);
+    assert.deepEqual([entries[0]._segment, entries[0].response.status], [0, 0]);
+    assert.equal(entries[0]._error, 'Error in connection establishment: net::ERR_NAME_NOT_RESOLVED');
+  });
+  check('its error frame is at a wall-clock time', () => {
     const [error] = entries[0]._webSocketMessages;
     assert.equal(error.type, 'error');
     assert.ok(error.time >= before && error.time <= after, `${error.time} is not between ${before} and ${after}`);
   });
-  check('and still a duration of 0', () => assert.equal(entries[0].time, 0));
+  check('and it lasts 0', () => assert.equal(entries[0].time, 0));
 }
 
 {
-  // A socket still open when the recording stops is emitted by drain(). Its
-  // frames must fall within the time the entry says it lasted.
+  // Chrome reported no handshake response, but frames came: the socket is open.
+  const { capture, entries } = makeCapture();
+  await handshake(capture, '904.1', { response: false });
+  await frame(capture, '904.1', 'receive', 7000.5, 'welcome');
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '904.1', timestamp: 7001 });
+  check('a socket whose frames come before any handshake response gets its handshake entry at the first, as 101', () => {
+    assert.deepEqual(entries.map((e) => [e._segment, e.response.status]), [[0, 101], [1, 101]]);
+    assert.equal(header(entries[0].request.headers, 'sec-websocket-key'), 'dGhlIHNhbXBsZSBub25jZQ==');
+    assert.deepEqual(entries[0].response.headers, []);
+    assert.deepEqual(framesOf(entries, '904.1').map((m) => m.data), ['welcome']);
+  });
+}
+
+{
+  // A socket still open when the recording stops: Stop sends its last
+  // segment, ending at Stop. Its frames must fall within the time it lasted.
   const open = async (capture) => {
-    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '903.1', url: 'wss://chat.example.test/socket' });
-    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
-      requestId: '903.1',
-      timestamp: 7000,
-      wallTime: 1_756_000_600,
-      request: { headers: {} },
-    });
-    await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
-      requestId: '903.1',
-      timestamp: 7000.51,
-      response: { opcode: 1, payloadData: 'tick' },
-    });
+    await handshake(capture, '903.1');
+    await frame(capture, '903.1', 'receive', 7000.51, 'tick');
   };
-  const within = (entry) => {
-    const start = Date.parse(entry.startedDateTime) / 1000;
-    return entry._webSocketMessages.every((m) => m.time >= start && m.time <= start + entry.time / 1000 + 1e-9);
+  const span = (entries) => {
+    const all = segmentsOf(entries, '903.1');
+    const start = Date.parse(all[0].startedDateTime);
+    const end = Math.max(...all.map((e) => Date.parse(e.startedDateTime) + e.time));
+    return { start, end, frames: framesOf(entries, '903.1') };
   };
+  const within = ({ start, end, frames }) => frames.every((m) => m.time * 1000 >= start - 1 && m.time * 1000 <= end + 1);
 
   const stopped = makeCapture();
   await open(stopped.capture);
   await stopped.capture.drain({ endedAt: 1_756_000_602_000 });
   check('a socket still open at Stop lasts until Stop', () => {
-    assert.equal(Math.round(stopped.entries[0].time), 2000);
-    assert.equal(stopped.entries[0].timings.receive, stopped.entries[0].time);
+    const { start, end } = span(stopped.entries);
+    assert.equal(Math.round(end - start), 2000);
+    assert.equal(stopped.entries.at(-1).timings.receive, stopped.entries.at(-1).time);
   });
-  check('and its frames fall within that time', () => assert.ok(within(stopped.entries[0])));
+  check('and its frames fall within that time', () => assert.ok(within(span(stopped.entries))));
 
   // The wall clock and Chrome's monotonic clock can disagree by a little.
   const skewed = makeCapture();
   await open(skewed.capture);
   await skewed.capture.drain({ endedAt: 1_756_000_600_200 });
   check('a socket open at Stop never ends before its last frame', () => {
-    assert.equal(Math.round(skewed.entries[0].time), 510);
-    assert.ok(within(skewed.entries[0]));
+    const s = span(skewed.entries);
+    assert.equal(Math.round(s.end - s.start), 510);
+    assert.ok(within(s));
   });
+
+  const shaking = makeCapture();
+  await handshake(shaking.capture, '905.1', { response: false });
+  await shaking.capture.drain({ endedAt: 1_756_000_602_000 });
+  check('a socket still in its handshake at Stop is one entry, of status 0, still in flight', () => {
+    assert.deepEqual(shaking.entries.map((e) => [e._segment, e.response.status, e._error]), [[0, 0, 'still in flight when the recording stopped']]);
+  });
+}
+
+{
+  // A binary frame counts towards its segment's size as it is kept: its
+  // base64 clipped at whole bytes, 87,380 characters of 65,536 bytes.
+  const { capture, entries } = makeCapture({}, {}, { segments: { ms: 10_000, bytes: 150_000, frames: 500, frameBytes: 65_536 } });
+  await handshake(capture, 'bin.1');
+  const big = Buffer.alloc(100_000, 7).toString('base64');
+  await frame(capture, 'bin.1', 'receive', 7001, big, 2);
+  const afterOne = entries.length;
+  await frame(capture, 'bin.1', 'receive', 7002, big, 2);
+  check('binary frames fill a segment by the size of the base64 they keep', () => {
+    assert.equal(afterOne, 1);
+    assert.deepEqual(entries.map((e) => [e._segment, e._webSocketMessages?.map((m) => m.data.length)]), [[0, undefined], [1, [87_380, 87_380]]]);
+  });
+}
+
+{
+  // Frames are masked and linked as they arrive; a segment's _masked names
+  // its own frames, by their place in it.
+  const seen = [];
+  const { capture, entries } = makeCapture({}, {}, {
+    segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 },
+    links: { entry: (e, places) => seen.push(['entry', e._requestId, places]), frame: (f) => seen.push(['frame', f.index, f.places]) },
+  });
+  await handshake(capture, 'm.1', { url: 'wss://chat.example.test/socket?otp=123456' });
+  await frame(capture, 'm.1', 'send', 7001, '{"hello":1}');
+  await frame(capture, 'm.1', 'receive', 7002, '{"ok":1}');
+  await frame(capture, 'm.1', 'send', 7003, '{"password":"hunter2-seg"}');
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'm.1', timestamp: 7004 });
+  const [, first, second] = entries;
+  check("a segment's _masked names the frames by their place in that segment, and its URL", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(second._masked)), [{ at: 'frame:0:$.password', reason: 'password' }, { at: 'url:otp', reason: 'one-time-code' }]);
+    assert.equal(second._webSocketMessages[0].data, '{"password":"[masked:password]"}');
+    assert.deepEqual(JSON.parse(JSON.stringify(first._masked)), [{ at: 'url:otp', reason: 'one-time-code' }]);
+  });
+  check("value links are handed the handshake entry once, and each frame by its place among the socket's frames", () =>
+    assert.deepEqual(seen, [
+      ['entry', 'm.1', ['url:otp']],
+      ['frame', 0, []],
+      ['frame', 2, ['frame:2:$.password']],
+    ]));
+  check('every entry of the socket has its URL masked', () => assert.ok(entries.every((e) => e.request.url === 'wss://chat.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D')));
 }
 
 // --- stopping mid-flight ----------------------------------------------------

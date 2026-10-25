@@ -20,6 +20,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
@@ -202,7 +203,9 @@ await h.scenario('value-links', async (t) => {
     said([...linkTo(caption, 'kind=links-upload'), ...linkTo(file, 'kind=links-upload')]),
   );
   const message = commit('say');
-  const socket = entries.find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-links`));
+  // The socket's handshake entry and segments, read as one: a link counts
+  // a frame among all of the socket's.
+  const socket = joinChannel(entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-links`)));
   const frameLinks = links.filter((l) => message && l.e === message.id && l.req === socket?._requestId);
   const sentAt = (l) => Number(/^ws:(\d+):/.exec(l.at)?.[1]);
   t.check(

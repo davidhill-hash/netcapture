@@ -3,6 +3,7 @@
 // pushed as one chunk; a page with a WebSocket; Stop. Then the capture is
 // read back with this checkout's CLI, and every count must agree.
 
+import { normaliseEntries } from '../../cli/lib/normalise.mjs';
 import * as h from '../e2e/lib/index.mjs';
 
 export async function recordAndRead(t, { ext, browser, site, server, label, project = 'acme-shop' }) {
@@ -66,7 +67,9 @@ export async function recordAndRead(t, { ext, browser, site, server, label, proj
     t.check('cli entry has the response body', JSON.parse(entry.response.content.text).token === token, entry.response.content.text?.slice(0, 80));
   }
   const har = await h.cliGetHar(captureId, { url: server.url, project });
-  const ws = har.log.entries.find((e) => e.request.url.includes(`token=${wsToken}`) && e._resourceType === 'WebSocket');
+  // One entry for the socket from release 1.0.0's extension; a handshake
+  // entry and segments from this checkout's, which readers join into one.
+  const ws = normaliseEntries(har.log.entries).find((e) => e.request.url.includes(`token=${wsToken}`) && e._resourceType === 'WebSocket');
   t.check(
     'cli get writes a HAR with every entry, the socket with its frames',
     har.log.version === '1.2' &&
