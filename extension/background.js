@@ -684,8 +684,28 @@ function mayArm(run, sender, msg) {
   if (tabId == null || !run.attached.has(tabId) || run.refused.has(tabId)) return false;
   if (msg?.prerendering === true || sender.documentLifecycle === 'prerender') return false;
   const top = sender.frameId === 0;
-  const topUrl = top ? sender.url : sender.tab.url || run.page.tabs.get(tabId)?.url;
-  return run.page.agentMayArm({ topUrl, frameUrl: sender.url, frameOrigin: sender.origin, parentOrigin: parentOrigin(msg) });
+  const url = helloUrl(sender, msg);
+  const topUrl = top ? url : sender.tab.url || run.page.tabs.get(tabId)?.url;
+  return run.page.agentMayArm({ topUrl, frameUrl: url, frameOrigin: sender.origin, parentOrigin: parentOrigin(msg) });
+}
+
+/**
+ * The URL of the document an agent says hello from, now: the one it read
+ * (`msg.url`), when that is of the origin of the one Chrome gave, and
+ * Chrome's otherwise. Chrome gives a content script's sender the URL its
+ * document was created at, also after the page moved on within it, as a
+ * single-page app's router does with history.pushState(), which cannot leave
+ * the origin. A document of an opaque origin is taken at Chrome's URL.
+ */
+function helloUrl(sender, msg) {
+  const read = msg?.url;
+  if (typeof read !== 'string' || !read || read === sender.url || read.length > 16_384) return sender.url;
+  try {
+    const origin = new URL(sender.url).origin;
+    return origin !== 'null' && new URL(read).origin === origin ? read : sender.url;
+  } catch {
+    return sender.url;
+  }
 }
 
 /** The origin of a frame's parent, as its agent's hello gives it (location.ancestorOrigins), or undefined. */
@@ -1155,6 +1175,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
       agents: true,
       // A tab whose page leaves them, or goes where nothing is recorded, has its agents disarmed.
       onLeave: (tabId) => disarmTab(run, tabId),
+      // One whose page moves within its document to a view that is recorded
+      // has them asked to say hello again: its top frame's agent said it at
+      // a view that was not, and was turned away.
+      onEnter: (tabId) => {
+        if (run.agents && live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'recheck' });
+      },
       tabInfo: (tabId) => chrome.tabs.get(tabId),
       // Every command the recorder sends while recording has a time limit.
       send: sendCommandWithin,

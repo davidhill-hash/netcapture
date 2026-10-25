@@ -276,6 +276,7 @@ export class PageRecorder {
    * @param {(url: string) => boolean} [opts.excluded]  a document the exclude filter leaves out
    * @param {'all'|string[]} [opts.pages]  the page sites, made valid (see normalizePages() in policy.js)
    * @param {(tabId: number) => void} [opts.onLeave]  a tab's top-level document is no longer one recorded
+   * @param {(tabId: number) => void} [opts.onEnter]  a tab's top-level document moved within itself from a URL not recorded to one that is
    * @param {boolean} [opts.agents]  a page stream the agent records is on (see agentMayArm())
    * @param {{rate: number, burst: number, gapMs: number}} [opts.limits]  see AGENT_LIMITS
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
@@ -296,6 +297,7 @@ export class PageRecorder {
     excluded = () => false,
     pages = 'all',
     onLeave = () => {},
+    onEnter = () => {},
     agents = false,
     limits = AGENT_LIMITS,
     tabInfo = async () => null,
@@ -305,7 +307,7 @@ export class PageRecorder {
     waits = TITLE_WAITS,
     tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, tabInfo, send, onEvent, now, waits, tabReadMs });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, tabInfo, send, onEvent, now, waits, tabReadMs });
     this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
     this.agents = Boolean(agents);
     this.limits = limits;
@@ -319,11 +321,12 @@ export class PageRecorder {
     /** Set by drain(): nothing is recorded after Stop. */
     this.closed = false;
     /**
-     * Per tab: { mainFrame, url, pending, document, frameTree }. `url` is the
-     * URL the tab's top-level document was last known to show, as Chrome
-     * reported it; `pending` the navigations waiting for their title;
-     * `document` counts the documents it has shown, so that work begun for
-     * one can tell the next has replaced it.
+     * Per tab: { mainFrame, url, route, pending, document, frameTree }.
+     * `url` is the URL the tab's top-level document was last known to show,
+     * as Chrome reported it; `route` the one the debugger last reported its
+     * top frame at, by a navigation; `pending` the navigations waiting for
+     * their title; `document` counts the documents it has shown, so that
+     * work begun for one can tell the next has replaced it.
      */
     this.tabs = new Map();
     /** Tabs the capture records. See track(). */
@@ -399,7 +402,7 @@ export class PageRecorder {
     if (!tab) {
       // `frames`: the tab's other frames, as the debugger reported them, by
       // id, with the URL each shows, for the agent's actions (see frameOf()).
-      tab = { mainFrame: null, url: null, pending: [], document: 0, frameTree: null, frames: new Map() };
+      tab = { mainFrame: null, url: null, route: null, pending: [], document: 0, frameTree: null, frames: new Map() };
       this.tabs.set(tabId, tab);
     }
     return tab;
@@ -561,6 +564,7 @@ export class PageRecorder {
     this.started.delete(`${tabId}:${frame.loaderId}`);
     const raw = `${frame.url ?? ''}${frame.urlFragment ?? ''}`;
     tab.url = raw;
+    tab.route = raw;
     if (!this.recordable(raw)) {
       this.onLeave(tabId);
       return;
@@ -664,7 +668,10 @@ export class PageRecorder {
     const document = tab.document;
     if ((await this.mainFrameOf(tabId)) !== params.frameId) return;
     const raw = params.url ?? '';
+    // Not `url`, which chrome.tabs.onUpdated may have moved on already.
+    const was = tab.route;
     tab.url = raw;
+    tab.route = raw;
     if (!this.recordable(raw)) {
       // A view the exclude filter leaves out: what still waits for its title
       // is recorded without one, since the title the tab shows now is that
@@ -672,6 +679,10 @@ export class PageRecorder {
       if (tab.document === document) for (const item of [...tab.pending]) this.release(tabId, item, { title: false });
       return;
     }
+    // From a view not recorded, as a single-page app that loads at a sign-in
+    // view the exclude filter leaves out moves on from it: the agent its
+    // document loaded, which was not armed there, may be now.
+    if (!this.recordable(was)) this.onEnter(tabId);
     // The document is the same, so a navigation still waiting for its title
     // reads it at this URL now.
     if (tab.document === document) for (const item of tab.pending) item.url = raw;
@@ -769,6 +780,7 @@ export class PageRecorder {
     this.supersede(tabId);
     tab.mainFrame = prerender.targetId;
     tab.url = prerender.url;
+    tab.route = prerender.url;
     if (!this.recordable(prerender.url)) {
       this.onLeave(tabId);
       return;

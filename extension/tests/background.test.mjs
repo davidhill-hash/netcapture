@@ -3864,6 +3864,50 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // A single-page app that loads at a sign-in view the exclude filter leaves
+  // out, and moves on to its dashboard within the same document: its top
+  // frame's agent, turned away at the load, is asked to say hello again,
+  // and is armed at the dashboard.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  storage.excludeUrls = ['/sign-in'];
+  const capture = await send({ type: 'start', label: 'agent-enter', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const SIGN_IN = 'https://example.com/sign-in';
+  const DASHBOARD = 'https://example.com/dashboard';
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'SIGN', url: SIGN_IN }, type: 'Navigation' });
+  const atSignIn = await helloFrom(contentScript({ url: SIGN_IN }));
+  const before = tabMessages.length;
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.navigatedWithinDocument', { frameId: 'F7', url: DASHBOARD, navigationType: 'historyApi' });
+  await until(() => tabMessages.slice(before).some((m) => m.tabId === 7 && m.msg.t === 'recheck'), 'the agents of tab 7 asked to say hello again');
+  // Chrome names the sender by the URL its document was created at, the
+  // sign-in view: the agent says where it is now.
+  const movedOn = contentScript({ url: SIGN_IN, tabUrl: DASHBOARD });
+  const atDashboard = await helloFrom(movedOn, { url: DASHBOARD });
+  const elsewhere = await helloFrom(movedOn, { url: 'https://shop.example.org/dashboard' });
+  const port = fakePort('netcapture-page', movedOn);
+  listeners.connect(port);
+  port.post({ t: 'hello', url: DASHBOARD, top: true, path: [], prerendering: false });
+  await until(() => port.sent.length > 0, 'the answer to the port hello');
+  port.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), url: DASHBOARD, target: SAVE_BUTTON }] });
+  const click = await eventSeen(captureId, (e) => e.kind === 'click', 'the click at the dashboard');
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.navigatedWithinDocument', { frameId: 'F7', url: `${DASHBOARD}/posts`, navigationType: 'historyApi' });
+  await eventSeen(captureId, (e) => e.kind === 'navigate' && e.url === `${DASHBOARD}/posts`, 'the route on from the dashboard');
+  const rechecks = tabMessages.slice(before).filter((m) => m.msg.t === 'recheck');
+  await stopAndDrain();
+  check('an agent turned away at a view left out is asked to say hello again once its page moves on to one recorded, and is armed there', () => {
+    assert.deepEqual([atSignIn.arm, atDashboard.arm, port.sent[0].t], [false, true, 'arm']);
+    assert.deepEqual(rechecks.map((m) => m.tabId), [7]);
+    assert.deepEqual([click.url, click.name], [DASHBOARD, 'Save']);
+  });
+  check('by the URL it says it is at, only when that is of the origin of the one Chrome names it by', () => assert.equal(elsewhere.arm, false));
+  delete storage.excludeUrls;
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // Every worker closes the extension's local storage to content scripts,
   // where the agent runs; a Chrome that cannot do that runs no agent.
   check('a worker closes chrome.storage.local to content scripts when it starts', () =>

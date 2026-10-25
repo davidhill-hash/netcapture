@@ -8,9 +8,10 @@
 // not in the netcapture server's frames; a frame of the same site and an
 // out-of-process frame of another, each named by the debugger's frame id;
 // nothing typed and no event the page made itself recorded; a selector in
-// Settings that the page cannot read left out, not failing the others; and
-// the agent carrying on after a worker restart and an extension reload, and
-// gone after Stop.
+// Settings that the page cannot read left out, not failing the others; a
+// page loaded at a view the exclude filter leaves out armed once it moves
+// on; and the agent carrying on after a worker restart and an extension
+// reload, and gone after Stop.
 //
 //   node test/e2e/scenarios/page-agent.mjs
 
@@ -499,11 +500,34 @@ await h.scenario('page-agent', async (t) => {
     JSON.stringify({ agents: serverAgents, events: afterServer.filter((e) => e.url?.startsWith(ref.url)) }),
   );
 
+  // --- a page loaded at a view left out ------------------------------------------------------
+  // A single-page app that loads at a view the exclude filter leaves out, as
+  // at its sign-in, and moves on within its document: its top frame's agent,
+  // turned away at the load, is armed at the view the page moves to.
+  const baseUrl = site.url(`/agent-base?token=${token}`);
+  const signInUrl = `${baseUrl}&view=excluded-view`;
+  await page.goto(signInUrl);
+  await ready(page);
+  // The window gives the agent's hello at the load time to be answered.
+  await h.observationWindow(1000);
+  const atSignIn = (await agents(tabId)).find((f) => f.url === signInUrl);
+  await page.evaluate((url) => history.pushState({}, '', url), baseUrl);
+  const entered = await h
+    .waitFor(async () => (await agents(tabId)).find((f) => f.url === baseUrl && f.agent?.state === 'armed' && f.agent.ready), { what: 'the agent armed at the view the page moved to' })
+    .catch(() => null);
+  t.check(
+    'a page loaded at a view the exclude filter leaves out has its agent armed once it moves on, within its document, to one it does not',
+    atSignIn?.agent?.state === 'dormant' && Boolean(entered),
+    JSON.stringify({ atSignIn, entered }),
+  );
+  // Without it, the form below is loaded again, for its own checks.
+  if (!entered) {
+    await page.goto(baseUrl);
+    await ready(page);
+  }
+
   // --- a form with no action ------------------------------------------------------------------
   // Sent to the document's URL, whatever a <base> says, as Chrome sends it.
-  const baseUrl = site.url(`/agent-base?token=${token}`);
-  await page.goto(baseUrl);
-  await ready(page);
   await page.click('#send');
   const plainSubmit = await wait((e) => e.kind === 'submit' && e.name === 'No action', 'the submit of a form with no action');
   await page.click('#send-here');

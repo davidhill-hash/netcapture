@@ -369,6 +369,10 @@ change what it reads, and it cannot change the page.
   whose frames above do not answer within 1.5 seconds, describes nothing. A
   tab let go, as when its debugging banner is dismissed or it goes to the
   netcapture server, or whose page leaves the sites, has its agents disarmed.
+  A page loaded at a view **Never record URLs matching** leaves out, as a
+  single-page app's sign-in view may be, has its agents asked again when it
+  moves on within its document to a view that is recorded, and its top
+  frame's agent, turned away at the load, is armed there.
 - **Listening.** Armed, it listens on the page's window, before the page's own
   listeners, and without ever stopping or changing an event. A form's
   submit and a scroller's scrollend inside a shadow root stop at the root,

@@ -714,6 +714,35 @@ const agentRecorder = (overrides = {}) => {
 };
 
 {
+  // A single-page app that loads at a view the exclude filter leaves out
+  // (the stand-in excludes /analytics/), as at a sign-in view, and moves on
+  // within its document. The top frame's agent said hello at the load and
+  // was turned away: the tab is said to have entered, for it to say hello
+  // again, when the route comes to a view that is recorded from one that is
+  // not, and only then.
+  const entered = [];
+  const { recorder } = agentRecorder({ onEnter: (tabId) => entered.push(tabId) });
+  // chrome.tabs.onUpdated says so first, as it does in Chrome.
+  const route = (url) => {
+    recorder.tabUpdated(7, url);
+    return recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url, navigationType: 'historyApi' });
+  };
+  await navigated(recorder, { url: 'https://blog.example.com/analytics/sign-in' });
+  await route('https://blog.example.com/analytics/sign-in#code');
+  const atLoad = entered.length;
+  await route('https://blog.example.com/dashboard');
+  await route('https://blog.example.com/dashboard/posts');
+  await route('https://shop.example.org/');
+  await route('https://blog.example.com/analytics/report');
+  await route('https://blog.example.com/posts');
+  // Another frame's route is not the page's.
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'PAY', url: 'https://blog.example.com/frame', navigationType: 'historyApi' });
+  await recorder.drain();
+  check('a page that moves within its document from a view not recorded to one that is is said to have entered, once each time', () =>
+    assert.deepEqual([atLoad, entered], [0, [7, 7]]));
+}
+
+{
   const { recorder } = agentRecorder();
   const may = (topUrl, frameUrl = topUrl, frameOrigin = undefined) => recorder.agentMayArm({ topUrl, frameUrl, frameOrigin });
   check('an agent may arm in a page on the sites, and in any frame of it but the server and excluded ones', () => {
