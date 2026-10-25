@@ -1108,6 +1108,26 @@ const agentRecorder = (overrides = {}) => {
   });
 }
 
+{
+  // A code typed into a credential field, which only the live-value rule
+  // masks, can be in a URL the agent masked by the rules alone: the page a
+  // GET form led to, to which a form without an action is sent.
+  const live = MASK.liveValues([{ value: '493017', reason: 'one-time-code' }]);
+  const { recorder, events, env } = agentRecorder({ maskUrl: (url) => MASK.maskUrl(url, live) });
+  const form = { name: 'Again', method: 'GET', action: 'https://blog.example.com/welcome?c=493017' };
+  const button = { role: 'button', name: 'Again', tag: 'button', form };
+  recorder.agentAction(TOP, { kind: 'click', at: env.clock, button: 0, count: 1, target: button });
+  recorder.agentAction(TOP, { kind: 'submit', at: env.clock, method: 'GET', action: '/welcome?c=493017', target: { role: 'form', name: 'Again', tag: 'form', form }, submitter: button });
+  check("a form's action and a submit's are masked again as the capture masks URLs, a code typed elsewhere included", () => {
+    const [click, submit] = events;
+    const masked = 'https://blog.example.com/welcome?c=%5Bmasked%3Aone-time-code%5D';
+    assert.equal(click.detail.target.form.action, masked);
+    assert.equal(submit.action, '/welcome?c=%5Bmasked%3Aone-time-code%5D');
+    assert.deepEqual([submit.detail.target.form.action, submit.detail.submitter.form.action], [masked, masked]);
+    assert.equal(JSON.stringify(events).includes('493017'), false);
+  });
+}
+
 // --- inputs, files and drags -----------------------------------------------------------------
 //
 // What a person typed or chose, the files they picked or dropped, and what

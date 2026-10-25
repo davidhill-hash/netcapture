@@ -156,6 +156,12 @@ function text(value, max) {
   return typeof value === 'string' && value !== '' ? clip(value, max) : undefined;
 }
 
+/** A URL an agent sent, absolute or a path and query, masked with `maskUrl` when there is one, then clipped to `max`. */
+function maskedUrl(value, max, maskUrl) {
+  const url = text(value, URL_MAX_CHARS);
+  return url === undefined ? undefined : clip(maskUrl ? maskUrl(url) : url, max);
+}
+
 /** URLs a frame shows that are not of the web: what the frame that made it wrote, with that frame's origin or an opaque one. */
 const LOCAL_SCHEME = /^(?:about|data|blob|filesystem|javascript):/i;
 
@@ -186,10 +192,13 @@ const METHODS = new Set(['GET', 'POST', 'DIALOG']);
 /**
  * A target descriptor as page/describe.js makes it, read member by member:
  * what is not a member of a descriptor, or not of its kind, is left out, and
- * strings are clipped. Kept within DESCRIPTOR_MAX_BYTES by giving up the
- * least telling members first.
+ * strings are clipped. The form's action is masked again with `maskUrl`, as
+ * the capture masks URLs: the agent masks it by the rules alone, and a
+ * value typed into a credential field (the live-value rule) can be in it,
+ * as in the URL of a page a GET form led to. Kept within
+ * DESCRIPTOR_MAX_BYTES by giving up the least telling members first.
  */
-function descriptor(raw) {
+function descriptor(raw, maskUrl = null) {
   if (raw.ignored === true) return { ignored: true };
   const d = {};
   const role = text(raw.role, 40);
@@ -205,7 +214,7 @@ function descriptor(raw) {
     if (states.length) d.state = states;
   }
   if (isObject(raw.form)) {
-    const form = { name: text(raw.form.name, 160), id: text(raw.form.id, 160), method: METHODS.has(raw.form.method) ? raw.form.method : undefined, action: text(raw.form.action, 300) };
+    const form = { name: text(raw.form.name, 160), id: text(raw.form.id, 160), method: METHODS.has(raw.form.method) ? raw.form.method : undefined, action: maskedUrl(raw.form.action, 300, maskUrl) };
     for (const key of Object.keys(form)) if (form[key] === undefined) delete form[key];
     if (Object.keys(form).length) d.form = form;
   }
@@ -252,7 +261,8 @@ const MODS = ['ctrl', 'alt', 'shift', 'meta'];
 
 /**
  * Each kind of action: `read` gives the row fields it has, from what the
- * agent sent, or null for an action of that kind that is not recorded; the
+ * agent sent and the capture's maskUrl, or null for an action of that kind
+ * that is not recorded; the
  * members of its target named in `target` are added to the row; `detail`
  * gives its detail, from the target and what the agent sent, by default
  * the target alone. A kind with `target` null has none, and its detail says
@@ -270,9 +280,9 @@ const AGENT_KINDS = Object.freeze({
   },
   submit: {
     target: ['name'],
-    read: (item) => ({
+    read: (item, maskUrl) => ({
       method: METHODS.has(item.method) ? item.method : undefined,
-      action: text(item.action, 200),
+      action: maskedUrl(item.action, 200, maskUrl),
       override: typeof item.override === 'string' && /^[A-Z]{1,16}$/.test(item.override) ? item.override : undefined,
     }),
   },
@@ -1199,16 +1209,18 @@ export class PageRecorder {
     if (item.kind === 'gap') return this.agentGap(source.tabId, item);
     const kind = Object.hasOwn(AGENT_KINDS, item.kind) ? AGENT_KINDS[item.kind] : null;
     if (!kind) return null;
-    const target = kind.target === null ? null : isObject(item.target) ? descriptor(item.target) : undefined;
+    // URLs are masked again as the capture masks them, the live-value rule included.
+    const maskUrl = (url) => this.maskUrl(url);
+    const target = kind.target === null ? null : isObject(item.target) ? descriptor(item.target, maskUrl) : undefined;
     if (target === undefined) return null;
     // What is typed or picked in an element never described is not recorded at all.
     if (target?.ignored && (item.kind === 'input' || item.kind === 'file')) return null;
-    let fields = kind.read(item);
+    let fields = kind.read(item, maskUrl);
     if (!fields) return null;
     if (item.kind === 'input') fields = this.checkValue(fields, target);
     if (!this.take(source.tabId, item.kind)) return null;
     const detail = kind.detail ? kind.detail(target, item) : { target };
-    if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter);
+    if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter, maskUrl);
     // What the row says of the target: nothing of one the page sites' ignore list keeps out.
     const shown = !target || target.ignored ? {} : Object.fromEntries(kind.target.map((key) => [key, target[key]]));
     return this.emit({

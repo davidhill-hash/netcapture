@@ -17,7 +17,8 @@
 // security code, a password a script filled in with events it made itself
 // (as a password manager does), a card frame of pay.example.test, and a
 // one-time code in six boxes, sent as JSON, in an X-Verify header and in a
-// GET form's next URL, whose page loads an image with it as its Referer.
+// GET form's next URL, whose page loads an image with it as its Referer and
+// has a form without an action, which is sent to that URL.
 // The page sends each under a name that says nothing of it wherever it can.
 //
 // Typed values are recorded; with Mask credentials on, as a fresh profile
@@ -287,6 +288,10 @@ await h.scenario('page-inputs', async (t) => {
   await page.keyboard.type(S.otp);
   await Promise.all([page.waitForNavigation(), page.click('#verify')]);
   await h.pageDone(page);
+  // The page the code led to: its form has no action, so it is sent to that page's URL, the code in it.
+  await h.waitFor(async () => (await armed())?.ready, { what: 'the agent armed on /welcome' });
+  await page.click('#again-button');
+  const again = await wait((e) => e.kind === 'submit' && e.name === 'Resend', 'the submit of the form on /welcome');
 
   await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/welcome?c=', '/image.png', 'token=welcome'], {
     server: ref,
@@ -511,6 +516,15 @@ await h.scenario('page-inputs', async (t) => {
       images.every((e) => header(e, 'referer')?.endsWith(`/welcome?c=${OTP_URL}`)) &&
       row((p) => p === `/welcome?c=${S.otp}`),
     JSON.stringify({ otp: otpEntry?.request.postData?.text, verify: header(otpEntry, 'x-verify'), welcome: welcome?.request.url, referers: images.map((e) => header(e, 'referer')) }),
+  );
+
+  const againClick = events.find((e) => e.kind === 'click' && e.name === 'Send again');
+  t.check(
+    "on the page the code led to, a form without an action names that page's URL with the code masked, in a click's target and its submit's action",
+    againClick?.detail?.target?.form?.action?.endsWith(`/welcome?c=${OTP_URL}`) &&
+      again.action === `/welcome?c=${OTP_URL}` &&
+      again.detail?.target?.form?.action?.endsWith(`/welcome?c=${OTP_URL}`),
+    JSON.stringify({ click: againClick?.detail?.target?.form, submit: [again.action, again.detail?.target?.form] }),
   );
 
   // --- nowhere ------------------------------------------------------------------------------------------

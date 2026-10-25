@@ -370,7 +370,10 @@ With **Mask credentials** on, as it is by default
   asks for a credential by the words that mask a field of that name
   ("Enter your password", "PIN"), or when the answer is a card number;
 - a submit's `action`, and a descriptor's `form.action`, are masked as URLs
-  are, in the page, before the agent sends them;
+  are, in the page before the agent sends them, and again in the service
+  worker with the values typed into credential fields: a form without an
+  action is sent to its page's URL, which can hold a code a GET form put
+  there;
 - the value of a field that holds a credential is `{"masked": "<reason>"}`
   in its `input` events, with no length and nothing else of it (no
   `selected`, `optionValue` or `truncated`), and of the keys pressed in it

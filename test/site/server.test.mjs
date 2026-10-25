@@ -288,6 +288,7 @@ try {
     assert.equal(site.requests.findLast((r) => r.path === '/api/sink?kind=check&otp=1').body, json);
     const welcome = await (await fetch(local('/welcome?user=ada&password=pw-site-check'))).text();
     assert.ok(!welcome.includes('pw-site-check') && welcome.includes('src="/image.png"') && welcome.includes("fetch('/api/items.json?token=welcome')"), welcome);
+    assert.ok(welcome.includes('<form id="again" aria-label="Resend"><button id="again-button">'), welcome);
   });
 
   await check('/activity has its title, a link, a form and buttons; its POST redirects to /activity-next; all may be cached', async () => {

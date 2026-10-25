@@ -514,13 +514,16 @@ const pages = {
   /**
    * The page /login's GET form goes to, with the password in its URL: it
    * loads an image and fetches /api/items.json, whose requests then carry
-   * the URL as their Referer and initiator. It never shows the query.
+   * the URL as their Referer and initiator. It never shows the query. Its
+   * form has no action, so it is sent to the page's URL, query and all; the
+   * page keeps it from being sent.
    */
   welcome: () =>
     html(
       'loading',
-      '<p>welcome</p><img id="img" src="/image.png">',
+      '<p>welcome</p><img id="img" src="/image.png"><form id="again" aria-label="Resend"><button id="again-button">Send again</button></form>',
       finish(`
+        document.getElementById('again').addEventListener('submit', (e) => e.preventDefault());
         const img = document.getElementById('img');
         if (!img.complete) await new Promise((r) => img.addEventListener('load', r, { once: true }));
         await (await fetch('/api/items.json?token=welcome')).json();`),
