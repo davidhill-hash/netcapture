@@ -719,7 +719,8 @@ const pages = {
    * on when full, and its security code, sent urlencoded (g1..g4, cvc), and
    * four more boxes whose names, ids and labels say nothing (h1..h4); a
    * form whose user and password the page fills by script, with events it
-   * makes itself, as a password manager does, sent as JSON (u, k); an HTML5
+   * makes itself, as a password manager does, when window.fillAccount() is
+   * called, sent as JSON (u, k); an HTML5
    * board whose card can be dragged to the other list; a sorter whose items
    * a pointer drags onto each other; a drop zone for files; a file input
    * to drop them on, and one whose drop the page takes itself, so that the
@@ -727,8 +728,7 @@ const pages = {
    * pay.example.test with card fields (inputsPay). The post form and the
    * editor are saved every 500 ms while they change, as JSON to
    * /api/sink?kind=autosave. Every request goes to /api/sink, which echoes
-   * nothing. Ready when the frame has loaded and the form has been filled
-   * (body data-ready).
+   * nothing. Ready when the frame has loaded (body data-ready).
    */
   inputs: ({ token, payFrame }) =>
     html(
@@ -911,7 +911,8 @@ const pages = {
          $('dropzone').textContent = [...e.dataTransfer.files].map((f) => f.name).join(', ');
          count('dropped');
        });
-       // A password manager's stand-in: values set by script, with events it makes itself.
+       // A password manager's stand-in: values set by script, with events it makes itself, when a
+       // test calls window.fillAccount(), as one fills a form after the page has loaded.
        const fill = () => {
          for (const [id, value] of [['af-user', 'ada'], ['af-pw', 'filled-${token}']]) {
            $(id).value = value;
@@ -921,8 +922,8 @@ const pages = {
        };
        const frame = $('pay-frame');
        const framed = new Promise((r) => (frame.contentDocument?.readyState === 'complete' && frame.src === frame.contentWindow?.location.href ? r() : frame.addEventListener('load', r, { once: true })));
+       window.fillAccount = fill;
        framed.then(() => {
-         fill();
          document.body.dataset.ready = 'yes';
        });`,
     ),

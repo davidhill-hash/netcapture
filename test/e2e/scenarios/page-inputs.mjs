@@ -328,7 +328,9 @@ await h.scenario('page-inputs', async (t) => {
   await page.keyboard.type(S.card2);
   await page.click('#pay2');
   await waitCount(page, 'paid2');
-  // Filled in by the page's script, as a password manager does, and sent as it is.
+  // Filled in by the page's script while the agent records, as a password manager does, and sent as it is.
+  await page.evaluate(() => window.fillAccount());
+  await page.waitForFunction(() => document.getElementById('af-pw').value !== '', { polling: 50, timeout: 10_000 });
   await page.click('#continue');
   await waitCount(page, 'continued');
 

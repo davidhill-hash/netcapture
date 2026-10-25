@@ -378,6 +378,7 @@ try {
       'autocomplete="cc-csc"',
       'type="password" id="af-pw" name="k"',
       "'af-pw', 'filled-in'",
+      'window.fillAccount = fill;',
       "postJson('/api/echo?kind=login-echo', { p: $('f7').value })",
       'id="card-a" draggable="true"',
       'id="sorter"',
