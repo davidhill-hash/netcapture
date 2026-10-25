@@ -23,7 +23,7 @@ test/
 |---|---|
 | `smoke` | A page recorded through the popup reaches the server intact, as `list`, `index`, `entry`, `search` and `get` read it |
 | `websocket` | A WebSocket entry's start, duration and frame times, against Chrome's own timestamps, the page's clock and the site's; a socket refused before its handshake |
-| `worker-restart` | The service worker stopped mid-capture, with every tab and with the active tab only: the capture resumes with its settings, chunk numbers continue, nothing is lost or sent twice, redaction holds |
+| `worker-restart` | The service worker stopped mid-capture, with every tab and with the active tab only: the capture resumes with its settings, chunk numbers continue, nothing is lost or sent twice, redaction holds; the harness stops a worker that a second puppeteer session holds |
 | `bodies-at-stop` | Stop while a 5 MB body is being read and a slow response is still on the wire: the body is kept, the slow request is marked, Stop stays within its grace period |
 | `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs and navigations during Stop and the drain after it, and a Stop sent to a worker still resuming after a restart |
 | `two-phase-stop` | Stop answers before the upload it leaves, which runs afterwards under the keepalive; a capture started, and stopped, while the one before is still uploading; a worker restart while that upload waits on a chunk sent before Stop, which the next worker sends again exactly as pinned, with what was recorded since under the next seq, and without attaching anything |
@@ -192,6 +192,9 @@ and conformance suite are exported as `RELEASE_CLI_PATHS`, with
    worker keeps it alive. `restartWorker()` stops it explicitly, after
    detaching that session: Chrome keeps the target of a worker that stops
    with a session attached, and gives it to the worker when it starts again.
+   puppeteer can hold a second one, which an extension page's auto-attach
+   opened while puppeteer was attaching to the worker itself, and
+   `restartWorker()` detaches that too.
 7. **The popup lags the worker by up to a second.** Use `waitForPopup()`.
 8. **The recorder writes its counters to storage on a 400 ms timer.** A worker
    stopped before that resumes with older counts, which real eviction, after

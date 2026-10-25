@@ -131,9 +131,10 @@ export class Extension {
    * chrome://serviceworker-internals does. puppeteer's own session keeps the
    * worker from ever going idle, so real eviction does not happen under the
    * harness. That session is detached before the worker is closed, not after
-   * as puppeteer's WebWorker.close() does: Chrome keeps the target of a
-   * worker that stops with a session attached, and gives it to the worker
-   * when it starts again, so the old target is never destroyed. While
+   * as puppeteer's WebWorker.close() does, and so is any other session
+   * puppeteer holds on it (see detachFromWorker()): Chrome keeps the target
+   * of a worker that stops with a session attached, and gives it to the
+   * worker when it starts again, so the old target is never destroyed. While
    * recording, the offscreen document reconnects about a second later and
    * that starts the worker again (wokenBy 'offscreen'); otherwise, after
    * `naturalMs`, it is woken with a status message (wokenBy 'message'), or
@@ -149,7 +150,7 @@ export class Extension {
     this.worker = null;
     const gone = this.targetGone(target);
     const connection = handle.client.connection();
-    await handle.client.detach();
+    await this.detachFromWorker(target, handle);
     await connection.send('Target.closeTarget', { targetId: target._targetId });
     await gone;
     const isNew = (t) => this.isWorker(t) && t !== target;
@@ -167,13 +168,41 @@ export class Extension {
   }
 
   /**
+   * Detach every session puppeteer holds on the worker `target`: the
+   * harness's own, `handle`'s, and any other. puppeteer detaches at once from
+   * a service worker that a page's auto-attach brings in (the extension's
+   * pages, the offscreen document among them, bring in its worker), except
+   * when that happens while its own attach to the same worker is under way:
+   * it takes the auto-attached session for the one it asked for, and keeps
+   * it. That happens when a capture resumed as the browser starts opens the
+   * offscreen document while the harness first attaches to the worker. A
+   * session on a target that another session auto-attached is detached
+   * through that one, its parent.
+   */
+  async detachFromWorker(target, handle) {
+    const connection = handle.client.connection();
+    await handle.client.detach();
+    const attached = async () =>
+      (await connection.send('Target.getTargets')).targetInfos.some((info) => info.targetId === target._targetId && info.attached);
+    if (!(await attached())) return;
+    for (const session of [...connection._sessions.values()]) {
+      // Answered by the browser, also for a page that is busy or shows a dialog.
+      const info = await withTimeout(session.send('Target.getTargetInfo'), 2000, { fallback: null }).catch(() => null);
+      if (info?.targetInfo?.targetId !== target._targetId) continue;
+      const parent = session.parentSession();
+      const via = parent && parent !== session ? parent : connection;
+      await via.send('Target.detachFromTarget', { sessionId: session.id() }).catch(() => {});
+    }
+  }
+
+  /**
    * Reload the extension, as an update or the reload button of
    * chrome://extensions does: Chrome detaches every debugger session it
    * holds, closes its pages (the popup and the messenger included), clears
    * chrome.storage.session, and starts a new worker. It is loaded again from
    * `path`, its own directory by default, with Extensions.loadUnpacked,
-   * which keeps its id. puppeteer's session on the worker is detached first,
-   * as in restartWorker(), so that Chrome lets the old worker go. Resolves
+   * which keeps its id. puppeteer's sessions on the worker are detached
+   * first, as in restartWorker(), so that Chrome lets the old worker go. Resolves
    * once the new worker answers a message, with { from, to, ms }.
    */
   async reloadExtension({ path = EXTENSION, timeout = 15_000 } = {}) {
@@ -181,7 +210,7 @@ export class Extension {
     const started = Date.now();
     this.worker = null;
     const gone = this.targetGone(target, { timeout });
-    await handle.client.detach();
+    await this.detachFromWorker(target, handle);
     const id = await this.browser.installExtension(resolve(path));
     if (id !== this.id) throw new Error(`reloadExtension: loaded as ${id}, not ${this.id}`);
     await gone;

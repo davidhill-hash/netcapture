@@ -21,6 +21,10 @@
 // The extension uploads through a pass-through proxy that logs every ingest
 // request, so a chunk sent twice is seen even though the server would just
 // replace it.
+//
+// In all-tabs, the worker also has a second puppeteer session on it when it
+// is stopped, auto-attached through the messenger page, which the harness's
+// restartWorker() must detach as well.
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -175,6 +179,19 @@ async function runMode(t, mode, { ref, site, proxy }) {
     );
 
     await ext.closePopup(); // its 1 Hz status poll would wake the worker itself
+    // A second puppeteer session on the worker, auto-attached through an
+    // extension page, as puppeteer keeps one that arrives while it attaches
+    // to the worker itself (see restartWorker(), which must detach it too:
+    // with it attached, Chrome keeps the old worker's target for the new one).
+    let second = null;
+    let secondOn = null;
+    if (!activeOnly) {
+      second = await (await ext.messenger()).createCDPSession();
+      const worker = h.deferred();
+      second.on('Target.attachedToTarget', (e) => e.targetInfo.type === 'service_worker' && worker.resolve(e.targetInfo.url));
+      await second.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+      secondOn = await h.withTimeout(worker.promise, 5000, { fallback: null });
+    }
     const alarmBefore = (await ext.flushAlarm())?.scheduledTime;
     const restartedAt = Date.now();
     const restart = await ext.restartWorker();
@@ -183,6 +200,14 @@ async function runMode(t, mode, { ref, site, proxy }) {
       restart.to > restart.from,
       `worker ${restart.from} -> ${restart.to} in ${restart.ms} ms, woken by ${restart.wokenBy}`,
     );
+    if (second) {
+      t.check(
+        'and so it does with a second puppeteer session on it',
+        secondOn === ext.url('background.js') && restart.to > restart.from,
+        `auto-attached through the messenger page: ${secondOn ?? 'nothing'}`,
+      );
+      await second.detach().catch(() => {});
+    }
 
     // A resume sets the flush alarm again once its tabs are attached, so a new
     // alarm time says start({ resume }) got that far.
