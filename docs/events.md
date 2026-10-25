@@ -388,7 +388,11 @@ Which requests are compared:
   over are a `gap` with the reason `cap`, kinds `link`.
 - Nothing compared is kept but in the service worker's memory: lost with
   it, so that a value committed before a service worker restart is not
-  linked to a request after it.
+  linked to a request after it. A tab whose page goes where page activity
+  is not recorded, to another site than the page sites or to a view the
+  exclude filter leaves out, keeps nothing of what was committed in it
+  either: a password typed on one site is not compared with what another
+  site's sign-in sends.
 
 A link is a fact recorded when the request was sent: that request carried
 that value. It does not say the action caused the request, nor that the

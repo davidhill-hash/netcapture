@@ -564,7 +564,9 @@ from the fields on screen to the fields of the API
   tab where nothing is being typed or chosen is not read: it is held as it
   was sent for 2 seconds, at most 100 a tab, and read only if the service
   worker hears meanwhile of an edit that began before it, as a page that
-  sends what was pasted at once does before the edit is reported.
+  sends what was pasted at once does before the edit is reported. A tab
+  whose page goes where page activity is not recorded keeps nothing of
+  what was committed in it.
 - **Caps.** At most 20 links a request or frame, and 50,000 a capture; past
   them, a `gap` with the reason `cap` says how many were dropped.
 

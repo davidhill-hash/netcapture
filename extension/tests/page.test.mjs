@@ -1611,6 +1611,37 @@ function linkedRecorder(overrides = {}) {
     assert.ok(links().includes(`${option} C1 body:$.country option`), links().join('\n')));
 }
 
+{
+  // A password committed on the page sites, then the tab goes to another
+  // site, where the person signs in with the same password: nothing of the
+  // first site's page is kept for the second's requests.
+  const { recorder, env, links, linker, request } = linkedRecorder();
+  const T = env.clock;
+  const PASSWORD = { role: 'textbox', name: 'Password', tag: 'input', type: 'password', field: 'pw' };
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'Tr0ub4dor&3x', r: 'password', c: true, at: T }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T, state: 'commit', f: 'k2m9ax:2', value: { masked: 'password' }, target: PASSWORD });
+  env.clock = T + 1000;
+  await navigated(recorder, { url: 'https://forum.example.test/login', loaderId: 'L9' });
+  env.clock = T + 3000;
+  request('F1', T + 2900, 'https://forum.example.test/session', 'login=pat&secret=Tr0ub4dor%263x', 'application/x-www-form-urlencoded');
+  linker.masked({ tabId: 7, req: 'F1', places: ['body:secret'] });
+  check("a tab that leaves the page sites keeps nothing for value links: the value is not linked to another site's request", () => assert.deepEqual(links(), []));
+}
+
+{
+  // A view the exclude filter leaves out (the stand-in excludes /analytics/), reached within the document.
+  const { recorder, env, links, request } = linkedRecorder();
+  const T = env.clock;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: 'Spring update', c: true, at: T }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T, state: 'commit', f: 'k2m9ax:1', value: 'Spring update', target: TITLE });
+  const url = 'https://blog.example.com/analytics/report';
+  recorder.tabUpdated(7, url);
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url, navigationType: 'historyApi' });
+  env.clock = T + 2000;
+  request('A9', T + 1900, 'https://blog.example.com/api/report', JSON.stringify({ title: 'Spring update' }));
+  check('nor one whose route moves to a view the exclude filter leaves out', () => assert.deepEqual(links(), []));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();

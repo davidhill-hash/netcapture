@@ -737,7 +737,7 @@ export class PageRecorder {
     tab.url = raw;
     tab.route = raw;
     if (!this.recordable(raw)) {
-      this.onLeave(tabId);
+      this.left(tabId);
       return;
     }
     const backForward = params.type === 'BackForwardCacheRestore';
@@ -764,6 +764,17 @@ export class PageRecorder {
     // A restored page has its title already; a loading one once its head is read.
     if (backForward) return this.release(tabId, { fields, url: raw });
     this.hold(tabId, { fields, url: raw, load: true }, this.waits.load);
+  }
+
+  /**
+   * A tab whose top-level document is no longer one recorded: its agents
+   * are disarmed (onLeave), and value links forget what was committed in
+   * it, which is not compared with the requests of a page not recorded,
+   * as of another site the same password is typed into.
+   */
+  left(tabId) {
+    this.links?.forget(tabId);
+    this.onLeave(tabId);
   }
 
   /** A frame other than the top one committed a document: keep its URL, for the agent's actions in it. */
@@ -847,8 +858,9 @@ export class PageRecorder {
     if (!this.recordable(raw)) {
       // A view the exclude filter leaves out: what still waits for its title
       // is recorded without one, since the title the tab shows now is that
-      // view's.
+      // view's, and nothing typed before is linked to its requests.
       if (tab.document === document) for (const item of [...tab.pending]) this.release(tabId, item, { title: false });
+      this.links?.forget(tabId);
       return;
     }
     // From a view not recorded, as a single-page app that loads at a sign-in
@@ -954,7 +966,7 @@ export class PageRecorder {
     tab.url = prerender.url;
     tab.route = prerender.url;
     if (!this.recordable(prerender.url)) {
-      this.onLeave(tabId);
+      this.left(tabId);
       return;
     }
     const fields = {

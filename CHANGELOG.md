@@ -265,9 +265,10 @@ project uses [Semantic Versioning](https://semver.org/).
   was being typed into links when the value is committed. What a tab sends
   is read only while something in it is being edited, or has been
   committed, and is held unread, as it was sent, for 2 seconds before: a
-  request a page sends at once, as for a paste, links all the same. At
-  most 20 links a request and 50,000 a capture, then a `gap` with the new
-  reason `cap`.
+  request a page sends at once, as for a paste, links all the same. A tab
+  whose page leaves the page sites, or goes to a view the exclude filter
+  leaves out, keeps nothing of what was committed in it. At most 20 links
+  a request and 50,000 a capture, then a `gap` with the new reason `cap`.
   docs/events.md describes the kind. The page agent names each input's
   field by the id its live values carry, for this.
 - `netcapture events <id>` lists a capture's page activity, one line per
