@@ -711,7 +711,8 @@ const pages = {
    * autocomplete token lists (billing cc-number, section-a cc-csc) and by
    * the words of their names (passwordConfirm; footprint, which is none,
    * and orderId, an identifier the card rule leaves); a sign-in form whose
-   * password (with a Show button that makes it text), PIN and security
+   * password (with a Show button that makes it text, and nothing else that
+   * says it is one: its id, name and label say nothing), PIN and security
    * answer the page sends as JSON under names that say nothing (p, sa) or
    * something (userPin), and the password to /api/echo, which gives it
    * back in its response body; a card number in four boxes, which move the focus
@@ -784,7 +785,7 @@ const pages = {
          </form>
          <form id="login" aria-label="Sign in">
            <p><input id="user" name="user" autocomplete="username" aria-label="User"></p>
-           <p><label for="pw">Password</label> <input type="password" id="pw" name="p"> <button type="button" id="show-pw">Show</button></p>
+           <p><input type="password" id="f7" name="k2" aria-label="Key"> <button type="button" id="show-pw">Show</button></p>
            <p><label for="pin">PIN</label> <input id="pin" name="userPin" inputmode="numeric"></p>
            <p><label for="answer">Security answer</label> <input id="answer" name="sa"></p>
            <p><button id="sign-in">Sign in</button></p>
@@ -865,11 +866,11 @@ const pages = {
        combobox('account', 'account-list');
        combobox('payee', 'payee-list');
        combobox('word-pick', 'word-list');
-       $('show-pw').addEventListener('click', () => ($('pw').type = $('pw').type === 'password' ? 'text' : 'password'));
+       $('show-pw').addEventListener('click', () => ($('f7').type = $('f7').type === 'password' ? 'text' : 'password'));
        $('login').addEventListener('submit', async () => {
-         await sink('login', JSON.stringify({ user: $('user').value, p: $('pw').value, userPin: $('pin').value, sa: $('answer').value }), { 'content-type': 'application/json' });
+         await sink('login', JSON.stringify({ user: $('user').value, p: $('f7').value, userPin: $('pin').value, sa: $('answer').value }), { 'content-type': 'application/json' });
          // An API that gives back what it was sent.
-         await postJson('/api/echo?kind=login-echo', { p: $('pw').value });
+         await postJson('/api/echo?kind=login-echo', { p: $('f7').value });
          count('signedIn');
        });
        // The card's boxes move the focus on when full.

@@ -302,10 +302,10 @@ await h.scenario('page-inputs', async (t) => {
   await page.keyboard.sendCharacter(`Please charge ${S.letterCard} for the order.\n${'and more. '.repeat(480)}`);
   await page.click('#user');
   await page.keyboard.type('ada');
-  await page.click('#pw');
+  await page.click('#f7');
   await page.keyboard.type(S.password);
   await page.click('#show-pw');
-  await page.click('#pw');
+  await page.click('#f7');
   await page.keyboard.press('End');
   await page.keyboard.type(S.passwordMore);
   await page.click('#pin');
@@ -582,7 +582,7 @@ await h.scenario('page-inputs', async (t) => {
   // --- credentials -----------------------------------------------------------------------------
   t.section('credentials on screen');
   const masked = (e) => e?.value?.masked;
-  const login = { password: lastCommit('p'), pin: lastCommit('userPin'), answer: lastCommit('sa'), note: lastCommit('note'), letter: lastCommit('letter') };
+  const login = { password: lastCommit('k2'), pin: lastCommit('userPin'), answer: lastCommit('sa'), note: lastCommit('note'), letter: lastCommit('letter') };
   t.check(
     'a card number typed into a field that says nothing of it is masked also in the commit made while its last digit was still to come, after a second alone',
     commitOf('memo').length === 2 && commitOf('memo').every((e) => masked(e) === 'card'),
@@ -601,9 +601,9 @@ await h.scenario('page-inputs', async (t) => {
     JSON.stringify(login),
   );
   t.check(
-    'a password stays masked after a Show button made it text, and the user name beside it is not',
-    commitOf('p').length >= 2 && commitOf('p').every((e) => masked(e) === 'password') && lastCommit('user')?.value === 'ada',
-    JSON.stringify(commitOf('p')),
+    'a password stays masked after a Show button made it text, with nothing else saying it is one, and the user name beside it is not',
+    commitOf('k2').length >= 2 && commitOf('k2').every((e) => masked(e) === 'password') && lastCommit('user')?.value === 'ada',
+    JSON.stringify(commitOf('k2')),
   );
   const classified = Object.fromEntries(['x1', 'x2', 'passwordConfirm', 'footprint', 'orderId'].map((f) => [f, lastCommit(f)?.value]));
   t.check(
@@ -645,7 +645,7 @@ await h.scenario('page-inputs', async (t) => {
       !words.some((w) => JSON.stringify(events).includes(w) || lines.includes(w)),
     JSON.stringify({ word: events.find((e) => e.id === word.id), click: wordClick }),
   );
-  const keys = events.filter((e) => e.kind === 'key' && ['Password', 'PIN', 'Security answer'].includes(e.name));
+  const keys = events.filter((e) => e.kind === 'key' && ['Key', 'PIN', 'Security answer'].includes(e.name));
   t.check(
     'in a credential field no key but Enter and Tab is recorded',
     h.canonical(keys.map((e) => [e.name, e.key])) === h.canonical([['PIN', 'Tab']]),
@@ -752,7 +752,7 @@ await h.scenario('page-inputs', async (t) => {
   t.check(
     'netcapture events prints what was typed, a masked value as such, a file and a drag',
     lines.includes(`input     textbox "Title"  [field=post[title]]  = "${TYPED.title}"`) &&
-      lines.includes('input     textbox "Password"  [field=p]  = <masked password>') &&
+      lines.includes('input     textbox "Key"  [field=k2]  = <masked password>') &&
       lines.includes(`file      "Cover image"  [field=post[cover]]  "${fileName}"`) &&
       /drag\s+\(html\)  by /.test(lines),
     lines
@@ -782,7 +782,7 @@ await h.scenario('page-inputs', async (t) => {
   const off = await ext.startCapture({ label: 'page inputs, masking off', project: PROJECT });
   await ext.waitForAttached([tabId]);
   await h.waitFor(async () => (await armed())?.ready, { what: 'the agent armed with masking off' });
-  await page.click('#pw');
+  await page.click('#f7');
   await page.keyboard.type(S2.password);
   await page.click('#pin');
   await page.keyboard.type(S2.pin);
@@ -806,7 +806,7 @@ await h.scenario('page-inputs', async (t) => {
   const offValue = (field) => offCommits.filter((e) => e.field === field).at(-1)?.value;
   t.check(
     'with Mask credentials off, a password, a PIN, a card over boxes and a one-time code are recorded as typed',
-    offValue('p') === S2.password && offValue('userPin') === S2.pin && offValue('g1') === S2.card && offCommits.find((e) => e.url?.includes('/inputs-otp'))?.value === S2.otp,
+    offValue('k2') === S2.password && offValue('userPin') === S2.pin && offValue('g1') === S2.card && offCommits.find((e) => e.url?.includes('/inputs-otp'))?.value === S2.otp,
     JSON.stringify(offCommits.map((e) => [e.field, e.value])),
   );
   const offLogin = harOff.log.entries.find((e) => e.request.url.includes('kind=login'));
