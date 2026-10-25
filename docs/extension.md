@@ -431,27 +431,28 @@ time it takes from the event to its return, on two pages of the fixture
 site: a server-rendered table of 500 posts (10,026 elements) and a
 client-rendered app of 2,000 cards with shadow DOM (22,009 elements), over
 150 clicks, 75 keys and about 180 scrolls on each. On an Apple A18 Pro with
-Chrome 155 on macOS, over two runs, with other work running on the machine:
-the version before the agent checked editable regions and never-described
-elements in every text read and listened for the wheel, measured alongside,
-took 0.42 ms a `pointerdown` on the table, where it had taken 0.22 ms with
-the machine idle.
+Chrome 155 on macOS, over two runs on 2026-10-25, the ranges of the two:
 
 | Listener | What it does | Table: mean, 95th percentile, largest | App: mean, 95th percentile, largest |
 |---|---|---|---|
-| `pointerdown` | Finds and describes the target | 0.50 ms, 0.9 ms, 4.2 ms | 0.28 ms, 0.5 ms, 1.3 ms |
-| `keydown` | Describes the focused element, for the keys it records | 0.26 ms, 0.5 ms, 0.9 ms | 0.09 ms, 0.3 ms, 0.7 ms |
-| `click` | Sends the click, with what `pointerdown` found | 0.10 ms, 0.2 ms, 0.4 ms | 0.11 ms, 0.2 ms, 0.3 ms |
-| `scrollend` | Describes the scroller, at most once a second | 0.04 ms, 0.1 ms, 0.6 ms | 0.04 ms, 0.1 ms, 1.5 ms |
-| `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.04 ms, 0.1 ms, 0.2 ms | 0.05 ms, 0.1 ms, 0.2 ms |
+| `pointerdown` | Finds and describes the target | 0.23 to 0.26 ms, 0.4 ms, 3.0 ms | 0.15 ms, 0.3 ms, 1.1 ms |
+| `keydown` | Describes the focused element, for the keys it records | 0.12 to 0.13 ms, 0.3 ms, 0.9 ms | 0.05 ms, 0.1 ms, 0.6 ms |
+| `click` | Sends the click, with what `pointerdown` found | 0.06 ms, 0.1 ms, 0.2 ms | 0.06 ms, 0.2 ms, 0.3 ms |
+| `scrollend` | Describes the scroller, at most once a second | 0.02 ms, 0.1 ms, 0.3 ms | 0.02 to 0.03 ms, 0.1 ms, 1.3 ms |
+| `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.02 ms, 0.1 ms, 0.1 ms | 0.03 to 0.04 ms, 0.2 ms, 0.2 ms |
+| `focusin` | Finds the shadow roots of the element focused, to listen on them, and notes its password fields (200 calls on the table, 108 on the app) | 0.00 ms, 0.0 ms, 0.1 ms | 0.00 to 0.01 ms, 0.1 ms, 0.1 ms |
 
 With the page's main thread slowed four times, as Chrome's developer tools
-emulate a slower machine, `pointerdown` took 1.28 to 1.48 ms on average, at
-most 3.4 ms, `keydown` at most 5.4 ms but once 22.7 ms, and no other call more
-than 3.3 ms. That is an estimate for mid-range hardware, not a measurement of
-it. A descriptor alone, timed over 600 elements at once, takes 70 µs on the
-table and 36 µs on the app; `pointerdown` takes longer because reading an
-element's box makes Chrome apply the hover styles the pointer has just
+emulate a slower machine, `pointerdown` took 0.55 to 0.65 ms on average, at
+most 2.7 ms, `keydown` at most 3.6 ms, and no other call more than 3.0 ms (a
+`scrollend` on the app). That is an estimate for mid-range hardware, not a
+measurement of it: the listeners are still to be measured on a mid-range
+Windows machine, which has to be done before a release records Actions in
+the Light preset, and has not been yet.
+
+A descriptor alone, timed over 600 elements at once, takes 63 to 64 µs on
+the table and 34 µs on the app; `pointerdown` takes longer because reading
+an element's box makes Chrome apply the hover styles the pointer has just
 changed. Chrome gives a page that is not cross-origin isolated
 `performance.now()` in steps of 0.1 ms, so a single call under that reads as
 0, and the means are of such readings. The test fails if a listener's 95th
