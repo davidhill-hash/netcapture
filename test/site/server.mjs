@@ -716,7 +716,8 @@ const pages = {
    * answer the page sends as JSON under names that say nothing (p, sa) or
    * something (userPin), and the password to /api/echo, which gives it
    * back in its response body; a card number in four boxes, which move the focus
-   * on when full, and its security code, sent urlencoded (g1..g4, cvc); a
+   * on when full, and its security code, sent urlencoded (g1..g4, cvc), and
+   * four more boxes whose names, ids and labels say nothing (h1..h4); a
    * form whose user and password the page fills by script, with events it
    * makes itself, as a password manager does, sent as JSON (u, k); an HTML5
    * board whose card can be dragged to the other list; a sorter whose items
@@ -795,6 +796,10 @@ const pages = {
               <input id="g1" name="g1" maxlength="4" inputmode="numeric" aria-labelledby="card-label" size="4"><input id="g2" name="g2" maxlength="4" inputmode="numeric" size="4"><input id="g3" name="g3" maxlength="4" inputmode="numeric" size="4"><input id="g4" name="g4" maxlength="4" inputmode="numeric" size="4"></p>
            <p><label for="cvc">Security code</label> <input id="cvc" name="cvc" autocomplete="cc-csc" size="4"></p>
            <p><button id="pay">Pay</button></p>
+         </form>
+         <form id="card2" aria-label="Pay with">
+           <p><input id="h1" name="h1" maxlength="4" inputmode="numeric" size="4"><input id="h2" name="h2" maxlength="4" inputmode="numeric" size="4"><input id="h3" name="h3" maxlength="4" inputmode="numeric" size="4"><input id="h4" name="h4" maxlength="4" inputmode="numeric" size="4"></p>
+           <p><button id="pay2">Pay</button></p>
          </form>
          <form id="filled" aria-label="Continue">
            <p><input id="af-user" name="u" autocomplete="username" aria-label="Account"> <input type="password" id="af-pw" name="k" aria-label="Account key"></p>
@@ -875,6 +880,8 @@ const pages = {
        });
        // The card's boxes move the focus on when full.
        for (const [i, id] of ['g1', 'g2', 'g3'].entries()) $(id).addEventListener('input', () => $(id).value.length === 4 && $(['g2', 'g3', 'g4'][i]).focus());
+       for (const [i, id] of ['h1', 'h2', 'h3'].entries()) $(id).addEventListener('input', () => $(id).value.length === 4 && $(['h2', 'h3', 'h4'][i]).focus());
+       $('card2').addEventListener('submit', () => sink('card2', new URLSearchParams(new FormData($('card2'))), { 'content-type': 'application/x-www-form-urlencoded' }).then(() => count('paid2')));
        $('card').addEventListener('submit', () => sink('card', new URLSearchParams(new FormData($('card'))), { 'content-type': 'application/x-www-form-urlencoded' }).then(() => count('paid')));
        $('filled').addEventListener('submit', () => sink('filled', JSON.stringify({ u: $('af-user').value, k: $('af-pw').value }), { 'content-type': 'application/json' }).then(() => count('continued')));
        // HTML5 drag and drop: the card to the other list.

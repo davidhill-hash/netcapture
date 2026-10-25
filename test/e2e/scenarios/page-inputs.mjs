@@ -74,6 +74,7 @@ function secretsFor(token) {
     // What the memo holds while its last digit is still to be typed.
     memoStart: '',
     card: cardNumber('4'),
+    card2: cardNumber('4'),
     cvc: digits(3),
     filled: `filled-${token}`,
     pan: cardNumber('51'),
@@ -322,6 +323,11 @@ await h.scenario('page-inputs', async (t) => {
   await page.keyboard.type(S.cvc);
   await page.click('#pay');
   await waitCount(page, 'paid');
+  // Four boxes that say nothing of a card: a card by the number they hold together.
+  await page.click('#h1');
+  await page.keyboard.type(S.card2);
+  await page.click('#pay2');
+  await waitCount(page, 'paid2');
   // Filled in by the page's script, as a password manager does, and sent as it is.
   await page.click('#continue');
   await waitCount(page, 'continued');
@@ -408,7 +414,7 @@ await h.scenario('page-inputs', async (t) => {
   }
   await waitCount(page, 'sent', 2);
 
-  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome', 'how=typed', 'how=dropped'], {
+  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=card2', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome', 'how=typed', 'how=dropped'], {
     server: ref,
     project: PROJECT,
   });
@@ -665,14 +671,26 @@ await h.scenario('page-inputs', async (t) => {
       loginEntry?.request.postData?.text === JSON.stringify({ user: 'ada', p: '[masked:password]', userPin: '[masked:pin]', sa: '[masked:credential]' }),
     JSON.stringify({ sent: loginSent, recorded: loginEntry?.request.postData?.text }),
   );
-  const cardEntry = entry((u) => u.includes('kind=card'));
-  const cardSent = row((p) => p.includes('kind=card'))?.body;
+  const cardEntry = entry((u) => u.endsWith('kind=card'));
+  const cardSent = row((p) => p.endsWith('kind=card'))?.body;
   const groups = S.card.match(/.{4}/g);
   t.check(
     "the card form's body keeps its names; each box's digits and the code are masked",
     cardSent === `g1=${groups[0]}&g2=${groups[1]}&g3=${groups[2]}&g4=${groups[3]}&cvc=${S.cvc}` &&
       cardEntry?.request.postData?.text === ['g1', 'g2', 'g3', 'g4'].map((g) => `${g}=%5Bmasked%3Acard%5D`).join('&') + '&cvc=%5Bmasked%3Acard-security-code%5D',
     JSON.stringify({ sent: cardSent, recorded: cardEntry?.request.postData?.text }),
+  );
+  const card2 = lastCommit('h1');
+  const card2Groups = S.card2.match(/.{4}/g);
+  const card2Entry = entry((u) => u.endsWith('kind=card2'));
+  t.check(
+    'four boxes of four digits whose names, ids and labels say nothing are one field, a card by the number they hold together, each group masked where the page sends it',
+    masked(card2) === 'card' &&
+      card2.detail?.boxes === 4 &&
+      ['h2', 'h3', 'h4'].every((f) => commitOf(f).length === 0) &&
+      row((p) => p.endsWith('kind=card2'))?.body === card2Groups.map((g, i) => `h${i + 1}=${g}`).join('&') &&
+      card2Entry?.request.postData?.text === ['h1', 'h2', 'h3', 'h4'].map((f) => `${f}=%5Bmasked%3Acard%5D`).join('&'),
+    JSON.stringify({ card2, recorded: card2Entry?.request.postData?.text }),
   );
   const filledEntry = entry((u) => u.includes('kind=filled'));
   t.check(

@@ -374,6 +374,7 @@ try {
       'name="userPin"',
       '<label for="answer">Security answer</label>',
       'id="g4" name="g4" maxlength="4"',
+      '<input id="h1" name="h1" maxlength="4" inputmode="numeric" size="4">',
       'autocomplete="cc-csc"',
       'type="password" id="af-pw" name="k"',
       "'af-pw', 'filled-in'",
