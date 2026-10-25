@@ -613,17 +613,27 @@ await h.scenario('page-agent', async (t) => {
   const stopped = await ext.stopCapture();
   const atStop = await agents(tabId);
   const scriptsAfter = await ext.evaluate(() => chrome.scripting.getRegisteredContentScripts());
+  // A click in the page, and one in a frame, whose agent says hello on it.
   await page.click('#save');
+  await page.frames().find((f) => f.url().startsWith(site.url('/agent-frame', 'pay')))?.click('#pay-button');
+  // The window gives an agent the clicks would have woken time to send them.
   await h.observationWindow(1000);
+  const afterClick = await agents(tabId);
   const json = JSON.parse(await h.cli(['events', captureId, '--project', PROJECT, '--format', 'json'], { url: ref.url }));
   const lines = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'click,submit,key,scroll'], { url: ref.url });
   const har = await h.cliGetHar(captureId, { url: ref.url, project: PROJECT });
   const stored = await ext.storedText();
   const all = json.events;
+  const endedAt = stopped.state.endedAt;
   t.check(
-    'Stop disarms every agent and unregisters the script; a click after it is not recorded',
-    atStop.every((f) => f.agent === null || f.agent.state !== 'armed') && scriptsAfter.length === 0 && !all.some((e) => e.t > Date.parse(stopped.state.endedAt ?? 0) && e.kind === 'click'),
-    JSON.stringify({ atStop, scriptsAfter }),
+    'Stop disarms every agent and unregisters the script; a click after it leaves every agent dormant, without a port or anything held, and is not recorded',
+    atStop.every((f) => f.agent === null || f.agent.state !== 'armed') &&
+      scriptsAfter.length === 0 &&
+      afterClick.length > 0 &&
+      afterClick.every((f) => f.agent === null || (f.agent.state === 'dormant' && !f.agent.port && f.agent.held === 0)) &&
+      typeof endedAt === 'number' &&
+      !all.some((e) => e.kind === 'click' && e.t > endedAt),
+    JSON.stringify({ atStop, scriptsAfter, afterClick, endedAt }),
   );
   // The index once everything is uploaded.
   const index = await h.serverIndex({ url: ref.url, captureId, project: PROJECT });
