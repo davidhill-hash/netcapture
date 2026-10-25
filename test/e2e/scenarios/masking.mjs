@@ -24,15 +24,23 @@
 //      written in groups inside a string argument; a urlencoded card form (cardNumber, cvc, and an
 //      order reference that passes the card rule but is an identifier); a
 //      GET with a one-time code and a machine-issued token in its query
-//      string; a request with Basic credentials; and a WebSocket frame with a
+//      string; a request with Basic credentials; a WebSocket frame with a
 //      password, a large integer and a chat message holding a card number in
-//      groups followed by its security code, to a socket that echoes nothing.
+//      groups followed by its security code, to a socket that echoes nothing;
+//      and an XML login body: a password written half in a CDATA section and
+//      half as text with a reference, a PIN in JSON held in an attribute,
+//      whose quotes are &quot;, and a card number written as decimal and hex
+//      character references.
 //
 // The fixture site keeps the body each request brought (row.body) and echoes
 // no credential, so a secret found in the HAR can only have come from a
 // request, and each recorded body can be compared byte for byte with what was
-// sent: the same, but for the secrets. Then a second capture with the setting
-// off, which records the same kinds of request as they were sent.
+// sent: the same, but for the secrets. Then a capture with Actions on, in
+// which a password typed on /xml-login is sent as XML under names that say
+// nothing of it, in each way a page writes a value into XML: through
+// XMLSerializer, as character references, in CDATA sections. Then a capture
+// with the setting off, which records the same kinds of request as they were
+// sent.
 
 import * as h from '../lib/index.mjs';
 
@@ -84,6 +92,10 @@ function fixture(run, tag) {
     orderRef: cardNumber('4'),
     cvc: '739',
     wsToken: `ws-${tag}-${run}`,
+    xmlHead: `xml-head-${run}`,
+    xmlTail: `xml-tail-${run}`,
+    xmlPin: `xml-pin-${run}`,
+    xmlCard: cardNumber('4'),
   };
   s.jsonBody =
     `{"user":{"email":"ada@example.com","password":${JSON.stringify(s.jsonPassword)}},"payment":{"value":"${s.jsonCard}"},` +
@@ -96,13 +108,26 @@ function fixture(run, tag) {
   s.verifyQuery = `kind=verify-${tag}&otp=${s.otp}&token=${s.machineToken}&next=%2Fhome+page`;
   s.wsFrame = `{"type":"auth","password":${JSON.stringify(s.wsPassword)},"n":12345678901234567890,"text":"my card is ${grouped(s.wsCard)} ${s.cvc}"}`;
   s.basic = `Basic ${Buffer.from(`ada:${s.basicPassword}`).toString('base64')}`;
+  // The card number's digits as references, decimal and hex in turn.
+  s.xmlCardReferences = [...s.xmlCard].map((d, i) => (i % 2 ? `&#x${d.charCodeAt(0).toString(16)};` : `&#${d.charCodeAt(0)};`)).join('');
+  s.xmlPassword = `${s.xmlHead}&${s.xmlTail}`;
+  s.xmlBody =
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    `<login xmlns:a="urn:example:auth" a:remember="yes"><user>ada &amp; co</user>` +
+    `<password><![CDATA[${s.xmlHead}]]>&amp;${s.xmlTail}</password>` +
+    `<device data="{&quot;pin&quot;:&quot;${s.xmlPin}&quot;,&quot;n&quot;:12345678901234567890,&quot;amount&quot;:1.50}"/>` +
+    `<pay>${s.xmlCardReferences}</pay><note>fish &amp; chips &#x26; peas</note></login>`;
+  s.xmlMasked = s.xmlBody
+    .replace(/<password>.*<\/password>/, '<password>[masked:password]</password>')
+    .replace(`&quot;${s.xmlPin}&quot;`, '&quot;[masked:pin]&quot;')
+    .replace(s.xmlCardReferences, '[masked:card]');
   return s;
 }
 
 /** The secrets a run's HAR must not hold when masking is on, in the forms a request could carry them in. */
 function secretsOf(s) {
-  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard, s.gqlCard, s.wsCard];
-  return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), grouped(s.gqlCard), grouped(s.wsCard), s.basic.slice('Basic '.length)];
+  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard, s.gqlCard, s.wsCard, s.xmlHead, s.xmlTail, s.xmlPin, s.xmlCard];
+  return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), grouped(s.gqlCard), grouped(s.wsCard), s.basic.slice('Basic '.length), s.xmlCardReferences];
 }
 
 /** Send what step 3 sends, from `page`; resolves once the site has every request and the socket's frame. */
@@ -117,6 +142,7 @@ async function sendFromPage(page, site, s) {
     out.plain = await post(`plain-${f.tag}`, 'text/plain', f.plainBody);
     out.gql = await post(`gql-${f.tag}`, 'application/json', f.gqlBody);
     out.pay = await post(`pay-${f.tag}`, 'application/x-www-form-urlencoded', f.payBody);
+    out.xml = await post(`xml-${f.tag}`, 'application/xml', f.xmlBody);
     out.verify = await fetch(`/api/sink?${f.verifyQuery}`).then(status);
     out.basic = await fetch(`/api/sink?kind=basic-${f.tag}`, { headers: { authorization: f.basic } }).then(status);
     out.ws = await new Promise((resolve, reject) => {
@@ -219,7 +245,7 @@ await h.scenario('masking', async (t) => {
   await h.pageDone(page);
   const statuses = await sendFromPage(page, site, on);
   t.check('every request of the page got its answer', Object.values(statuses).every((v) => v === 200 || v === 'sent'), JSON.stringify(statuses));
-  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=jq-on', 'kind=plain-on', 'kind=gql-on', 'kind=pay-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
+  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=jq-on', 'kind=plain-on', 'kind=gql-on', 'kind=pay-on', 'kind=xml-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
     server: ref,
     project: PROJECT,
   });
@@ -350,6 +376,16 @@ await h.scenario('masking', async (t) => {
       pay?.request.postData.text === on.payBody.replace(on.formCard, MASKED.card).replace(`cvc=${on.cvc}`, `cvc=${MASKED.cvc}`),
     `HAR has ${pay?.request.postData.text}`,
   );
+  const xml = find((e) => e.request.url.endsWith('/api/sink?kind=xml-on'));
+  t.check(
+    'an XML body: a password split over a CDATA section, a PIN in JSON in an attribute and a card number written as references are masked, every other byte as sent',
+    rowOf(site, (r) => r.path === '/api/sink?kind=xml-on')?.body === on.xmlBody &&
+      xml?.request.postData.text === on.xmlMasked &&
+      xml.request.bodySize === Buffer.byteLength(on.xmlMasked) &&
+      JSON.stringify(maskedList(xml).filter((m) => m.startsWith('body:'))) ===
+        JSON.stringify(['body:/login/password password', 'body:/login/device/@data>$.pin pin', 'body:/login/pay card']),
+    `HAR has ${xml?.request.postData.text}, _masked ${JSON.stringify(xml?._masked)}`,
+  );
   const verify = find((e) => e.request.url.includes('kind=verify-on'));
   t.check(
     'a one-time code in a query string is masked; a machine-issued token is not',
@@ -379,6 +415,60 @@ await h.scenario('masking', async (t) => {
     `frame ${frame?.data}, _masked ${JSON.stringify(socket?._masked)}`,
   );
 
+  // --- a typed password sent as XML ----------------------------------------------
+  t.section('typed values in XML');
+  // Every character XML escapes, and "]]>", which a CDATA section cannot hold.
+  const typed = `Tr0ub&<"'>]]>xpw${run}`;
+  await page.goto(site.url(`/xml-login?token=${run}`));
+  await page.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 15_000 });
+  const tabId = await ext.tabIdOf(page);
+  await ext.chooseRecording({ actions: true });
+  const startedXml = await ext.startCapture({ label: 'masking-xml', project: PROJECT });
+  await ext.waitForAttached([tabId]);
+  const armed = async () =>
+    (
+      await ext.evaluate(async (tab) => {
+        const results = await chrome.scripting.executeScript({ target: { tabId: tab }, func: () => globalThis.__netcapture?.state?.() ?? null });
+        return results[0]?.result;
+      }, tabId)
+    )?.ready;
+  await h.waitFor(armed, { what: 'the agent armed on /xml-login' });
+  await page.click('#user');
+  await page.keyboard.type('ada');
+  await page.click('#pw');
+  await page.keyboard.type(typed);
+  await page.click('#sign-in');
+  await page.waitForFunction(() => document.body.dataset.signedIn === '1', { polling: 50, timeout: 10_000 });
+  await ext.waitForAllRecorded([`kind=xml-login-${run}`], { server: ref, project: PROJECT });
+  const keptXml = await ext.storedText();
+  const stoppedXml = await ext.stopCapture();
+  const harXml = await h.cliGetHar(stoppedXml.state.captureId, { url: ref.url, project: PROJECT });
+  const sentXml = rowOf(site, (r) => r.path === `/api/sink?kind=xml-login-${run}`)?.body ?? '';
+  const login = harXml.log.entries.find((e) => e.request.url.endsWith(`/api/sink?kind=xml-login-${run}`));
+  // What the site got, each value that holds the password masked whole, the rest as it was.
+  const xmlExpected = sentXml.replace(/<([kdhcs])>[\s\S]*?<\/\1>/g, '<$1>[masked:password]</$1>').replace(/<v k="[^"]*"\/>/, '<v k="[masked:password]"/>');
+  t.check(
+    'the page wrote the password in each way: &amp; and &quot; through XMLSerializer, decimal and hex references, CDATA sections, one split at "]]>"',
+    startedXml.state.policy?.actions === true &&
+      ['<u>ada</u>', 'Tr0ub&amp;&lt;', '&quot;', '&#38;&#60;&#34;&#39;&#62;', '&#x26;&#x3c;', `<c><![CDATA[Tr0ub&<"'>]]]]><![CDATA[>xpw${run}]]></c>`, `<s><![CDATA[Tr0u]]>b&amp;&lt;`].every((part) => sentXml.includes(part)),
+    `site got ${sentXml}; policy actions ${startedXml.state.policy?.actions}`,
+  );
+  t.check(
+    'the typed password is masked in every one of them, sent under names that say nothing of it, and every other byte is as sent',
+    login?.request.postData.text === xmlExpected && login.request.bodySize === Buffer.byteLength(xmlExpected) && !xmlExpected.includes(`xpw${run}`),
+    `HAR has ${login?.request.postData.text}`,
+  );
+  t.check(
+    'and _masked lists each place, by the reason of the field it was typed into',
+    JSON.stringify(maskedList(login).filter((m) => m.startsWith('body:'))) ===
+      JSON.stringify(['body:/login/k password', 'body:/login/v/@k password', 'body:/login/d password', 'body:/login/h password', 'body:/login/c password', 'body:/login/s password']),
+    JSON.stringify(login?._masked),
+  );
+  const typedForms = [`xpw${run}`, encodeURIComponent(`xpw${run}`)];
+  const xmlLeaks = typedForms.filter((x) => JSON.stringify(harXml).includes(x) || keptXml.includes(x));
+  t.check('the typed password is nowhere in the HAR or in the extension\'s storage', xmlLeaks.length === 0, xmlLeaks.join(', ') || `${harXml.log.entries.length} entries, ${harXml.log._events?.length ?? 0} events`);
+  await ext.chooseRecording({ actions: false });
+
   // --- masking off --------------------------------------------------------------
   t.section('masking off');
   await ext.setSettings({ maskCredentials: false });
@@ -391,7 +481,7 @@ await h.scenario('masking', async (t) => {
   await Promise.all([page.waitForNavigation(), page.click('#get-submit')]);
   await h.pageDone(page);
   await sendFromPage(page, site, off);
-  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=plain-off', 'kind=gql-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=plain-off', 'kind=gql-off', 'kind=xml-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
   const stoppedOff = await ext.stopCapture();
   const harOff = await h.cliGetHar(stoppedOff.state.captureId, { url: ref.url, project: PROJECT });
   const offLine = (await h.cli(['index', stoppedOff.state.captureId], { url: ref.url })).split('\n')[0];
@@ -407,6 +497,7 @@ await h.scenario('masking', async (t) => {
   const jqOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=jq-off'));
   const plainOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=plain-off'));
   const gqlOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=gql-off'));
+  const xmlOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=xml-off'));
   const verifyOff = findOff((e) => e.request.url.includes('kind=verify-off'));
   const basicOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=basic-off'));
   const socketOff = findOff((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken));
@@ -417,6 +508,7 @@ await h.scenario('masking', async (t) => {
       jqOff?.request.postData.text === off.jqBody &&
       plainOff?.request.postData.text === off.plainBody &&
       gqlOff?.request.postData.text === off.gqlBody &&
+      xmlOff?.request.postData.text === off.xmlBody &&
       verifyOff?.request.url === `${origin}/api/sink?${off.verifyQuery}` &&
       header(basicOff, 'authorization') === off.basic &&
       socketOff?._webSocketMessages?.find((m) => m.type === 'send')?.data === off.wsFrame &&

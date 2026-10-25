@@ -508,6 +508,45 @@ const pages = {
        </form>`,
     ),
 
+  /**
+   * A sign-in whose password the page sends as XML, under names that say
+   * nothing of it, written in each way a page writes a value into XML:
+   * through XMLSerializer as element text (k) and as an attribute (v/@k),
+   * whose escapes are &amp;, &lt;, &gt; and &quot;; as decimal (d) and hex
+   * (h) character references; in a CDATA section (c), which writes "]]>"
+   * as two sections; and with its first four characters in a CDATA section
+   * and the rest as text after it (s). POSTed as application/xml to
+   * /api/sink?kind=xml-login-<token>, which keeps what it got; the count
+   * of sign-ins sent is on body data-signed-in. Ready at once.
+   */
+  xmlLogin: ({ token }) =>
+    html(
+      `XML login ${token}`,
+      `<form id="login" aria-label="Sign in">
+         <input id="user" name="user" autocomplete="username" aria-label="User">
+         <input type="password" id="pw" name="pw" aria-label="Password">
+         <button id="sign-in">Sign in</button>
+       </form>`,
+      `const $ = (id) => document.getElementById(id);
+       $('login').addEventListener('submit', async (e) => {
+         e.preventDefault();
+         const pw = $('pw').value;
+         const doc = document.implementation.createDocument(null, 'login', null);
+         const add = (name) => doc.documentElement.appendChild(doc.createElement(name));
+         add('u').append($('user').value);
+         add('k').append(pw);
+         add('v').setAttribute('k', pw);
+         const references = (radix) => pw.replace(/[&<>"']/g, (c) => '&#' + (radix === 16 ? 'x' : '') + c.charCodeAt(0).toString(radix) + ';');
+         const cdata = (s) => '<![CDATA[' + s.replaceAll(']]>', ']]]]><![CDATA[>') + ']]>';
+         const text = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+         const more = '<d>' + references(10) + '</d><h>' + references(16) + '</h><c>' + cdata(pw) + '</c><s>' + cdata(pw.slice(0, 4)) + text(pw.slice(4)) + '</s>';
+         const body = '<?xml version="1.0" encoding="UTF-8"?>\\n' + new XMLSerializer().serializeToString(doc).replace('</login>', more + '</login>');
+         await (await fetch('/api/sink?kind=xml-login-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })).text();
+         document.body.dataset.signedIn = String(Number(document.body.dataset.signedIn || 0) + 1);
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+
   /** What POST /login answers: a page that says nothing of what it was sent. */
   signedIn: () => html('signed in', '<p>signed in</p>'),
 
@@ -1403,6 +1442,7 @@ function routes(site) {
     sendHtml(res, pages.signedIn());
   });
   r.set('/welcome', (req, res) => sendHtml(res, pages.welcome()));
+  r.set('/xml-login', (req, res, url) => sendHtml(res, pages.xmlLogin({ token: params(url).text('token', 'xml') })));
   /** /inputs-otp's form: a redirect to /welcome that keeps the query, as one that adds a trailing slash or https does. */
   r.set('/verified', (req, res, url) => {
     res.writeHead(302, { location: `/welcome${url.search}`, 'cache-control': 'no-store', 'content-length': '0' });

@@ -291,6 +291,24 @@ try {
     assert.ok(welcome.includes('<form id="again" aria-label="Resend"><button id="again-button">'), welcome);
   });
 
+  await check('/xml-login holds no credential, and sends the password it is given as XML in each way a page writes one', async () => {
+    const page = await (await fetch(local('/xml-login?token=xl'))).text();
+    assert.ok(page.includes('<title>XML login xl</title>') && page.includes('type="password" id="pw" name="pw"'), page);
+    for (const part of [
+      "add('k').append(pw);",
+      "add('v').setAttribute('k', pw);",
+      "'<d>' + references(10) + '</d><h>' + references(16) + '</h><c>' + cdata(pw) + '</c><s>' + cdata(pw.slice(0, 4)) + text(pw.slice(4)) + '</s>'",
+      "s.replaceAll(']]>', ']]]]><![CDATA[>')",
+      "new XMLSerializer().serializeToString(doc)",
+      "fetch('/api/sink?kind=xml-login-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    // The script parses: its one string with a line feed is written as an escape.
+    const script = page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>'));
+    assert.doesNotThrow(() => new Function(script));
+  });
+
   await check('/activity has its title, a link, a form and buttons; its POST redirects to /activity-next; all may be cached', async () => {
     const res = await fetch(local('/activity?token=ac'));
     const page = await res.text();
