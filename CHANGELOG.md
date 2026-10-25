@@ -279,6 +279,16 @@ project uses [Semantic Versioning](https://semver.org/).
   store page activity, and exit 1. `netcapture list` gives a finished
   capture's number of events, and `netcapture status` what the server
   offers: its features, views and request limit.
+- `netcapture fields <id>` prints the map from the fields on screen to the
+  fields of an API: each request that carries a value entered on the page,
+  as `r<n>` with its method and URL, and under it what the value was
+  entered in (`e<n>`, its role, name and field) and where the request sent
+  it (`form:post[title]`), with how when not exactly
+  (`(prefix while typing)`, `(option "Published" = "published")`), a
+  file's name, and `<masked password>` for a credential. It reads the
+  capture's link events and index rows only, takes `--grep` and
+  `--format json`, and refuses a server without the `events` feature.
+  `netcapture events` prints a link with the `e<n>` of the event it links.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

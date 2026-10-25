@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 // which writes the policy.
 import { policyLine, presetLabel } from '../extension/policy.js';
 // How a capture's page activity is printed.
-import { eventLine, eventRef, filterRows, listOf } from './lib/events.mjs';
+import { eventLine, eventRef, filterRows, idsOf, listOf } from './lib/events.mjs';
+// The map from the fields on screen to the fields of an API.
+import { fieldJson, fieldLines, fieldMap } from './lib/fields.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROTOCOL_VERSION = 1;
@@ -62,6 +64,8 @@ Commands:
   events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]
                                             Page activity, one line per event
   event <id> <e#>                           One event, whole
+  fields <id> [--grep <regex>] [--format text|json]
+                                            The requests that carry values entered on the page, and where
   search <id> <text> [--in url|body|all] [--limit <n>]
                                             Search URLs and bodies
   get <id> [--out <file>]                   Download the capture as a HAR file
@@ -81,7 +85,7 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|events|event|search|get|import|rm|status|verify)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|events|event|fields|search|get|import|rm|status|verify)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
@@ -273,10 +277,35 @@ async function events(id) {
   }
   const data = await (await api(withProject(id, project, `&view=events${after != null ? `&after=${after}` : ''}`))).json();
   const kinds = listOf(flag('kind'));
-  const rows = filterRows(data.events, { kinds, tab: flag('tab'), grep: flag('grep'), limit: Number(flag('limit', '0')) || 0 });
+  // A link names the event it links by its id: printed as that event's e<n>.
+  const ids = idsOf(data.events);
+  const rows = filterRows(data.events, { kinds, tab: flag('tab'), grep: flag('grep'), limit: Number(flag('limit', '0')) || 0, ids });
   if (format === 'json') return console.log(JSON.stringify({ capture: data.capture, count: data.count, events: rows }, null, 2));
   console.log(`${rows.length} of ${data.count} events${kinds ? ` (${kinds.join(', ')})` : ''}`);
-  for (const row of rows) console.log(eventLine(row));
+  for (const row of rows) console.log(eventLine(row, ids));
+}
+
+/**
+ * The map from the fields on screen to the fields of an API: the requests
+ * that carry a value entered on the page, from the capture's link events
+ * and its index rows, which name the requests by `req`. No entry is fetched.
+ */
+async function fields(id) {
+  await requireEvents();
+  const project = await projectOf(id);
+  const format = flag('format', 'text');
+  if (!['text', 'json'].includes(format)) {
+    console.error('--format takes text or json');
+    process.exit(1);
+  }
+  const grep = flag('grep');
+  const [events, index] = await Promise.all([
+    api(withProject(id, project, '&view=events')).then((res) => res.json()),
+    api(withProject(id, project, '&view=index')).then((res) => res.json()),
+  ]);
+  const map = fieldMap(events.events, index.entries);
+  if (format === 'json') return console.log(JSON.stringify({ capture: events.capture, requests: fieldJson(map) }, null, 2));
+  for (const line of fieldLines(map, { grep })) console.log(line);
 }
 
 /** One event, whole, as the server stores it: its detail included, references left as they are. */
@@ -589,6 +618,7 @@ const run = {
   entry: () => entry(a, b),
   events: () => events(a),
   event: () => event(a, b),
+  fields: () => fields(a),
   search: () => search(a, b),
   get: () => get(a),
   import: () => importFile(a),

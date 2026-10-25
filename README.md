@@ -36,7 +36,9 @@ It consists of three parts:
   a script the extension runs in the page out of the page's reach. What is
   typed is recorded as the value a field came to hold, never as keystrokes.
   Events name the tab, frame, page and document request they belong with
-  ([docs/events.md](docs/events.md)). Off by default.
+  ([docs/events.md](docs/events.md)), and value links which request sent a
+  value entered on the page, and where: `netcapture fields` prints the map
+  from the fields on screen to the fields of the API. Off by default.
 - Captures upload in compressed chunks while recording. Entries are kept in the
   browser until the server acknowledges them, so a network failure does not
   lose data.

@@ -13,7 +13,7 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 | Extension | `extension/` | Manifest V3 extension. Plain ES modules, no build step. |
 | Server | `app/`, `lib/` | Next.js application (App Router, Node.js runtime). |
 | Web UI | `app/page.tsx`, `app/captures/` | Extension download page, and pages for browsing captures. |
-| CLI | `cli/netcapture.mjs`, `cli/lib/` | Dependency-free Node.js program, run from a clone or through `npm link`, not a single file to copy: it imports `cli/lib/events.mjs`, which prints page activity, and the extension's `policy.js`, which defines the policy it prints. |
+| CLI | `cli/netcapture.mjs`, `cli/lib/` | Dependency-free Node.js program, run from a clone or through `npm link`, not a single file to copy: it imports `cli/lib/events.mjs`, which prints page activity, `cli/lib/fields.mjs`, which prints the value links by request, and the extension's `policy.js`, which defines the policy it prints. |
 | Conformance suite | `cli/verify.mjs` | Tests a running server against the [protocol](protocol.md). |
 | Reference server | `reference-server/server.mjs` | Single-file protocol implementation on `node:http`. |
 
