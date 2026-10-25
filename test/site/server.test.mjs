@@ -301,6 +301,8 @@ try {
       "s.replaceAll(']]>', ']]]]><![CDATA[>')",
       "new XMLSerializer().serializeToString(doc)",
       "fetch('/api/sink?kind=xml-login-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })",
+      "body.replace('<u>', '<pad>' + 'x'.repeat(1000001) + '</pad><u>')",
+      "fetch('/api/sink?kind=xml-big-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body: big })",
     ]) {
       assert.ok(page.includes(part), part);
     }

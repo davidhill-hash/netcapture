@@ -995,12 +995,49 @@ check('in text that reads as no format, a value is found as JSON, XML and a URL 
   assert.equal(live('{"a":1}\n["pa\\"ss\\\\9", 1]\n', 'application/x-ndjson'), `{"a":1}\n["${PW}", 1]\n`);
   assert.equal(live('sent my%20secret%20pw and my+secret+pw, then Tr0ub4dor%263.', 'text/plain'), `sent ${PW} and ${PW}, then ${PW}.`);
   // Over 1 MB an XML body is not parsed: its escapes are looked for, in text and in attributes.
-  const big = `<r><pad>${'x'.repeat(M.PARSE_LIMIT)}</pad><k>Tr0ub4dor&amp;3</k><a v="pa&quot;ss\\9"/><b v='pa"ss\\9'/></r>`;
+  const big = `<r><pad>${'x'.repeat(M.PARSE_LIMIT)}</pad><k>Tr0ub4dor&amp;3</k><a v="pa&quot;ss\\9"/><b v='pa"ss\\9'/><d>Tr0ub4dor&#38;3</d><h>Tr0ub4dor&#x26;3</h></r>`;
   const out = M.maskText(big, 'application/xml', LIVE);
-  assert.equal(out.text, big.replace('Tr0ub4dor&amp;3', PW).replace('pa&quot;ss\\9', PW).replace(`'pa"ss\\9'`, `'${PW}'`));
-  same(out.masked.map((m) => m.live), ['Tr0ub4dor&3', 'pa"ss\\9', 'pa"ss\\9']);
+  assert.equal(
+    out.text,
+    big.replace('Tr0ub4dor&amp;3', PW).replace('pa&quot;ss\\9', PW).replace(`'pa"ss\\9'`, `'${PW}'`).replace('Tr0ub4dor&#38;3', PW).replace('Tr0ub4dor&#x26;3', PW),
+  );
+  same(out.masked.map((m) => m.live), ['Tr0ub4dor&3', 'pa"ss\\9', 'pa"ss\\9', 'Tr0ub4dor&3', 'Tr0ub4dor&3']);
   // At the same boundaries as the value itself.
   assert.equal(live('xTr0ub4dor&amp;3 and my%20secret%20pwd', 'text/plain'), 'xTr0ub4dor&amp;3 and my%20secret%20pwd');
+});
+
+check('XML that is not parsed, over 1 MB or not well-formed, is read as a parser reads it for typed values: references, CDATA sections', () => {
+  const typed = `Tr0ub&<"'>]]>xpw1`;
+  const values = M.liveValues([{ value: typed, reason: 'password' }, { value: 'Tr0ub4dor&3', reason: 'password' }, { value: 'p\u00e4ssw\u00f6rd', reason: 'password' }]);
+  const pad = `<pad>${'x'.repeat(M.PARSE_LIMIT)}</pad>`;
+  const cases = [
+    // As XMLSerializer writes an attribute: & < > " escaped, ' as it is.
+    [`<v k="Tr0ub&amp;&lt;&quot;'&gt;]]&gt;xpw1"/>`, `<v k="${PW}"/>`],
+    ['<d>Tr0ub&#38;&#60;&#34;&#39;&#62;]]&#62;xpw1</d>', `<d>${PW}</d>`],
+    ['<h>Tr0ub&#x26;&#x3c;&#x22;&#x27;&#x3e;]]&#x3e;xpw1</h>', `<h>${PW}</h>`],
+    [`<c><![CDATA[Tr0ub&<"'>]]]]><![CDATA[>xpw1]]></c>`, `<c>${PW}</c>`],
+    ['<k>Tr0ub4dor&#38;3</k><k>Tr0ub4dor&#x0026;3</k>', `<k>${PW}</k><k>${PW}</k>`],
+    ['<k>Tr0ub<![CDATA[4dor&]]>3</k>', `<k>${PW}</k>`],
+    ['<k>p&#228;ssw&#xF6;rd</k>', `<k>${PW}</k>`],
+    // Into a CDATA section and out of one, which stays closed and opened around the marker.
+    ['<s><![CDATA[x Tr0u]]>b4dor&amp;3</s>', `<s><![CDATA[x ]]>${PW}</s>`],
+    ['<s>Tr0ub4dor<![CDATA[&3 y]]></s>', `<s>${PW}<![CDATA[ y]]></s>`],
+  ];
+  for (const [part, out] of cases) {
+    for (const body of [`<r>${pad}${part}<n>fish &amp; chips</n></r>`, `<div class=x>${part}<input disabled><n>fish &amp; chips</n></div>`]) {
+      const r = M.maskText(body, body.startsWith('<div') ? 'text/html' : 'application/xml', values);
+      assert.equal(r.text, body.replace(part, out), `${part}${body.startsWith('<div') ? ' in HTML' : ''}`);
+      assert.ok(r.masked.length === (out.match(/masked/g) ?? []).length && r.masked.every((m) => m.reason === 'password' && m.path === ''), part);
+    }
+  }
+  // At the same boundaries as in the text itself, and nothing where the decoded text holds none.
+  const kept = `<r>${pad}<k>xTr0ub4dor&#38;3</k><k>Tr0ub4dor&#38;3x</k><k>Tr0ub&#38;4dor3</k><k>&eacute;Tr0ub4dor&amp;3</k></r>`;
+  assert.equal(M.maskText(kept, 'application/xml', values).text, kept.replace('&eacute;Tr0ub4dor&amp;3', `&eacute;${PW}`));
+  // In a body read byte by byte, also with its bytes read as windows-1252.
+  const legacy = M.liveValues([{ value: '\u20acuro\u043fpw', reason: 'password' }]);
+  const bytes = Buffer.from(`<r>${pad}<k>\x80uro&#1087;pw</k></r>`, 'latin1');
+  const entry = M.maskEntry(bytesEntry('text/xml; charset=windows-1252', bytes), { live: legacy });
+  assert.deepEqual(bytesOf(entry), Buffer.from(`<r>${pad}<k>${PW}</k></r>`, 'latin1'));
 });
 
 check('over 1 MB, the live-value pass runs on the text as it does on text of no format', () => {

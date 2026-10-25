@@ -38,7 +38,8 @@
 // sent: the same, but for the secrets. Then a capture with Actions on, in
 // which a password typed on /xml-login is sent as XML under names that say
 // nothing of it, in each way a page writes a value into XML: through
-// XMLSerializer, as character references, in CDATA sections; and one typed
+// XMLSerializer, as character references, in CDATA sections, also in a body
+// over 1,000,000 characters, which the masker does not parse; and one typed
 // on /legacy-login, a page in windows-1252, whose urlencoded, text/plain and
 // multipart forms Chrome writes in that charset, the characters it has not
 // as character references, with a password of the page's own. Then a
@@ -442,7 +443,7 @@ await h.scenario('masking', async (t) => {
   await page.keyboard.type(typed);
   await page.click('#sign-in');
   await page.waitForFunction(() => document.body.dataset.signedIn === '1', { polling: 50, timeout: 10_000 });
-  await ext.waitForAllRecorded([`kind=xml-login-${run}`], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded([`kind=xml-login-${run}`, `kind=xml-big-${run}`], { server: ref, project: PROJECT });
   // ISO-8859-1 letters, a sign windows-1252 has at 0x80, and letters it has not.
   const legacyTyped = `p\u00e4ssw\u00f6rd\u20ac-\u043f\u0430\u0440\u043e\u043b\u044c-lpw${run}`;
   await page.goto(site.url(`/legacy-login?token=${run}`));
@@ -477,6 +478,19 @@ await h.scenario('masking', async (t) => {
     JSON.stringify(maskedList(login).filter((m) => m.startsWith('body:'))) ===
       JSON.stringify(['body:/login/k password', 'body:/login/v/@k password', 'body:/login/d password', 'body:/login/h password', 'body:/login/c password', 'body:/login/s password']),
     JSON.stringify(login?._masked),
+  );
+  // The same body over 1,000,000 characters, which is not parsed: each value masked where it lies, which is the whole of it.
+  const sentBig = rowOf(site, (r) => r.path === `/api/sink?kind=xml-big-${run}`)?.body ?? '';
+  const big = harXml.log.entries.find((e) => e.request.url.endsWith(`/api/sink?kind=xml-big-${run}`));
+  const bigExpected = sentBig.replace(/<([kdhcs])>[\s\S]*?<\/\1>/g, '<$1>[masked:password]</$1>').replace(/<v k="[^"]*"\/>/, '<v k="[masked:password]"/>');
+  t.check(
+    'in the same body over 1,000,000 characters, which is not parsed, it is masked in every one of them too',
+    sentBig.length > 1_000_000 &&
+      sentBig.replace(/<pad>x+<\/pad>/, '') === sentXml &&
+      big?.request.postData.text === bigExpected &&
+      big.request.bodySize === Buffer.byteLength(bigExpected) &&
+      JSON.stringify(maskedList(big).filter((m) => m.startsWith('body'))) === JSON.stringify(['body password']),
+    `site got ${sentBig.length} characters; HAR has ${big?.request.postData.text?.replace(/x{100,}/, '…')}, _masked ${JSON.stringify(big?._masked)}`,
   );
   const typedForms = [`xpw${run}`, encodeURIComponent(`xpw${run}`)];
   const xmlLeaks = typedForms.filter((x) => JSON.stringify(harXml).includes(x) || keptXml.includes(x));

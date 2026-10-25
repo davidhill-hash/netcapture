@@ -516,8 +516,10 @@ const pages = {
    * (h) character references; in a CDATA section (c), which writes "]]>"
    * as two sections; and with its first four characters in a CDATA section
    * and the rest as text after it (s). POSTed as application/xml to
-   * /api/sink?kind=xml-login-<token>, which keeps what it got; the count
-   * of sign-ins sent is on body data-signed-in. Ready at once.
+   * /api/sink?kind=xml-login-<token>, which keeps what it got, and again,
+   * with a <pad> element of 1,000,001 characters before them, as a body
+   * too long for the masker to parse, to /api/sink?kind=xml-big-<token>;
+   * the count of sign-ins sent is on body data-signed-in. Ready at once.
    */
   xmlLogin: ({ token }) =>
     html(
@@ -542,6 +544,8 @@ const pages = {
          const more = '<d>' + references(10) + '</d><h>' + references(16) + '</h><c>' + cdata(pw) + '</c><s>' + cdata(pw.slice(0, 4)) + text(pw.slice(4)) + '</s>';
          const body = '<?xml version="1.0" encoding="UTF-8"?>\\n' + new XMLSerializer().serializeToString(doc).replace('</login>', more + '</login>');
          await (await fetch('/api/sink?kind=xml-login-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })).text();
+         const big = body.replace('<u>', '<pad>' + 'x'.repeat(1000001) + '</pad><u>');
+         await (await fetch('/api/sink?kind=xml-big-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body: big })).text();
          document.body.dataset.signedIn = String(Number(document.body.dataset.signedIn || 0) + 1);
        });
        document.body.dataset.ready = 'yes';`,

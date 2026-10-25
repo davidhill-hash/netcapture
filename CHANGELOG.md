@@ -228,7 +228,9 @@ project uses [Semantic Versioning](https://semver.org/).
   echoes what it was sent gives it back (`response.body:<path>` in
   `_masked`, with the body's sizes reduced to match), and in text of no
   format one of at least 6 characters between non-alphanumeric characters,
-  as it is or as JSON, XML or a URL escapes it. In a body read byte by byte,
+  as it is or as JSON, XML or a URL escapes it, and as an XML parser reads
+  it, through references and across CDATA sections, as an XML body too long
+  to parse, or one that does not parse, holds it. In a body read byte by byte,
   a value is read as ISO-8859-1, windows-1252 and UTF-8, the letters a
   reference or an escape writes beyond those bytes among them, so that a
   typed value in a multipart text field beside a binary file is masked

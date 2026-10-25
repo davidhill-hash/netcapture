@@ -424,20 +424,33 @@
    * The live values of at least LIVE_TEXT_MIN characters inside text of no
    * format, in any of their forms there (see textForms()), where each
    * stands between characters that are neither letters nor digits, as
-   * edits, those that would cut into an edit already made left out.
+   * edits, those that would cut into an edit already made left out. Then
+   * the same in the text read as XML's character data is (see
+   * xmlTextView()), as an XML body too long to parse, or one that does not
+   * parse, writes a value: through references (&#38;, &#x26;, &quot;) or
+   * across CDATA sections; with `bytes`, also with the bytes 0x80 to 0x9F
+   * read as windows-1252 has them (see byteReadings()).
    */
-  function liveTextEdits(text, live, edits) {
+  function liveTextEdits(text, live, edits, bytes = false) {
     const made = edits.slice();
-    for (const { form, hit } of live.text) {
-      for (let i = text.indexOf(form); i !== -1; i = text.indexOf(form, i + 1)) {
-        const end = i + form.length;
-        if ((i > 0 && ALNUM.test(text[i - 1])) || (end < text.length && ALNUM.test(text[end]))) continue;
-        if (made.some((e) => i < e.end && end > e.start)) continue;
-        const edit = { start: i, end, text: marker(hit.reason), path: '', reason: hit.reason, live: hit.value };
-        made.push(edit);
-        edits.push(edit);
+    const search = (s, at) => {
+      for (const { form, hit } of live.text) {
+        for (let i = s.indexOf(form); i !== -1; i = s.indexOf(form, i + 1)) {
+          const end = i + form.length;
+          if ((i > 0 && ALNUM.test(s[i - 1])) || (end < s.length && ALNUM.test(s[end]))) continue;
+          const place = at(i, end, marker(hit.reason));
+          if (made.some((e) => place.start < e.end && place.end > e.start)) continue;
+          const edit = { ...place, path: '', reason: hit.reason, live: hit.value };
+          made.push(edit);
+          edits.push(edit);
+        }
       }
-    }
+    };
+    search(text, (start, end, t) => ({ start, end, text: t }));
+    const view = xmlTextView(text);
+    if (!view) return;
+    search(view.value, view.edit);
+    if (bytes && /[\x80-\x9f]/.test(view.value)) search(cp1252(view.value), view.edit);
   }
 
   // --- views: a decoded value and where each of its characters came from ---
@@ -1136,6 +1149,98 @@
     return leaves;
   }
 
+  /**
+   * Text that is not parsed, read as an XML parser reads character data, to
+   * look for typed values in (see liveTextEdits()): over the whole text,
+   * tags and all, the references XML defines decoded and the markup of
+   * CDATA sections taken out; or null when it has neither. Returns { value,
+   * edit }, edit(s, e, t) saying how value[s, e) is replaced with `t`, a
+   * marker, in the text, as xmlValue()'s view does: a reference it touches
+   * replaced whole, and a CDATA section it runs into or out of closed
+   * before it or opened again after it, or replaced markup and all when it
+   * takes the section's first or last character. Each piece of `value` is
+   * noted by where it begins (at) and where it comes from (from, to), so
+   * that the cost is linear in the text and in its references.
+   */
+  function xmlTextView(text) {
+    if (!text.includes('&') && !text.includes('<![CDATA[')) return null;
+    const at = [];
+    const from = [];
+    const to = [];
+    const ref = [];
+    const section = [];
+    const sections = [];
+    const parts = [];
+    let length = 0;
+    let decoded = false;
+    const piece = (a, b, value, isRef, k) => {
+      at.push(length);
+      from.push(a);
+      to.push(b);
+      ref.push(isRef);
+      section.push(k);
+      parts.push(value);
+      length += value.length;
+    };
+    let run = 0;
+    const SPECIAL = /&|<!\[CDATA\[/g;
+    for (let m; (m = SPECIAL.exec(text)); ) {
+      const i = m.index;
+      if (m[0] === '&') {
+        REFERENCE.lastIndex = i;
+        const r = REFERENCE.exec(text);
+        const ch = !r ? null : r[3] === undefined ? codePoint(r[1] !== undefined ? parseInt(r[1], 10) : parseInt(r[2], 16)) : (XML_NAMED.get(r[3]) ?? null);
+        if (ch === null) continue;
+        if (i > run) piece(run, i, text.slice(run, i), false, -1);
+        piece(i, i + r[0].length, ch, true, -1);
+        run = SPECIAL.lastIndex = i + r[0].length;
+        decoded = true;
+        continue;
+      }
+      const close = text.indexOf(']]>', i + 9);
+      if (close === -1) break;
+      if (i > run) piece(run, i, text.slice(run, i), false, -1);
+      sections.push({ open: i, close: close + 3 });
+      if (close > i + 9) piece(i + 9, close, text.slice(i + 9, close), false, sections.length - 1);
+      run = SPECIAL.lastIndex = close + 3;
+      decoded = true;
+    }
+    if (!decoded) return null;
+    if (text.length > run) piece(run, text.length, text.slice(run), false, -1);
+    /** The piece value[k] lies in. */
+    const locate = (k) => {
+      let low = 0;
+      let high = at.length - 1;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (at[mid] <= k) low = mid;
+        else high = mid - 1;
+      }
+      return low;
+    };
+    const edit = (s, e, t) => {
+      const a = locate(s);
+      const b = locate(e - 1);
+      let start = ref[a] ? from[a] : from[a] + (s - at[a]);
+      let end = ref[b] ? to[b] : from[b] + (e - at[b]);
+      let out = t;
+      if (section[a] !== section[b]) {
+        const head = sections[section[a]];
+        const tail = sections[section[b]];
+        if (head) {
+          if (start === head.open + 9) start = head.open;
+          else out = `]]>${out}`;
+        }
+        if (tail) {
+          if (end === tail.close - 3) end = tail.close;
+          else out += '<![CDATA[';
+        }
+      }
+      return { start, end, text: out };
+    };
+    return { value: parts.join(''), edit };
+  }
+
   /** Whether text reads as a GraphQL document (the test capture.js uses for _operation). */
   const GRAPHQL_DOCUMENT = /^[\s,]*(?:#[^\n]*\n[\s,]*)*(?:(?:query|mutation|subscription|fragment)\b[^{]*)?\{(?![\s,]*["}])/;
   const GRAPHQL_NAME = /[_A-Za-z][_0-9A-Za-z]*/y;
@@ -1446,7 +1551,7 @@
     } else {
       for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live, bytes);
       for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
-      if (live) liveTextEdits(text, live, edits);
+      if (live) liveTextEdits(text, live, edits, bytes);
     }
     const out = splice(text, edits);
     return { text: out.text, changed: out.changed, masked: out.hits };

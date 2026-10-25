@@ -720,7 +720,13 @@ every request with them, as their field's reason, whatever their name:
 - in text that reads as no format, and in a body over 1,000,000 characters,
   a value of at least 6 characters wherever it stands between characters
   that are neither letters nor digits, as it is or as JSON, XML (`&amp;`,
-  `&quot;`) or a URL (`%26`, `%20` or `+`) escapes it;
+  `&quot;`) or a URL (`%26`, `%20` or `+`) escapes it; and the same in that
+  text read as an XML parser reads character data, its references decoded
+  and the markup of its CDATA sections taken out, so that an XML body too
+  long to parse, or one that does not parse, such as HTML, gives up a value
+  written as references (`&#38;`, `&#x26;`), as XMLSerializer escapes an
+  attribute (`&amp;`, `&lt;`, `&gt;` and `&quot;`, with `'` as it is) or
+  across CDATA sections no more than a parsed one does;
 - in a body read byte by byte, a value equal to one read as ISO-8859-1,
   windows-1252 or UTF-8, as a multipart text field next to a binary file
   holds it, masked where it is; a character a reference or an escape writes
