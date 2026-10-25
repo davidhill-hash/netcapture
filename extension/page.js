@@ -125,6 +125,19 @@ function text(value, max) {
   return typeof value === 'string' && value !== '' ? clip(value, max) : undefined;
 }
 
+/** The longest document URL an agent's action is taken with; a longer one is not one the agent read. */
+const AGENT_URL_CHARS = 16_384;
+
+/** The document URL an agent sent with an action, as URL parses it, or undefined when it sent none that parses. */
+function agentUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > AGENT_URL_CHARS) return undefined;
+  try {
+    return new URL(value).href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A finite number an agent sent, rounded, within [min, max]; undefined otherwise. */
 function whole(value, min = -1e9, max = 1e9) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
@@ -1010,14 +1023,20 @@ export class PageRecorder {
    * scroll (see AGENT_KINDS), or the gap of what it could not keep. Not
    * recorded from a tab the capture does not record, a page that is no
    * longer on the sites or is excluded, as after a route change, or a frame
-   * of the server or an excluded one. Returns the event, or null.
+   * of the server or an excluded one, by the URL its document had when the
+   * action happened (`item.url`, else the frame's). Returns the event, or
+   * null.
    */
   agentAction(source, item) {
     if (this.closed || !source || !isObject(item) || !this.recorded.has(source.tabId)) return null;
     const tab = this.tabs.get(source.tabId);
     const top = source.frameId === 0;
-    const pageUrl = tab?.url || (top ? source.url : source.topUrl);
-    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: top ? pageUrl : source.url })) return null;
+    // Where the action happened, as the agent read it then: a route can have
+    // moved on since, as across a worker restart, or since the frame's port
+    // opened, whose URL Chrome gave once.
+    const at = agentUrl(item.url) ?? (top ? tab?.url || source.url : source.url);
+    const pageUrl = tab?.url || (top ? at : source.topUrl);
+    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at })) return null;
     if (item.kind === 'gap') return this.agentGap(source.tabId, item);
     const kind = Object.hasOwn(AGENT_KINDS, item.kind) ? AGENT_KINDS[item.kind] : null;
     const target = isObject(item.target) ? descriptor(item.target) : null;
@@ -1033,7 +1052,7 @@ export class PageRecorder {
       tab: source.tabId,
       frame: this.frameOf(source),
       top,
-      url: this.url(top ? pageUrl : source.url),
+      url: this.url(at),
       page: this.page(source.tabId),
       ...fields,
       ...shown,

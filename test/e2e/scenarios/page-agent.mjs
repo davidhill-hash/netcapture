@@ -26,7 +26,8 @@ await h.scenario('page-agent', async (t) => {
   // open, before .private, which each must leave working; one it cannot
   // read at all; and one it reads, which matches nothing.
   const IGNORE = ['[data-account', 'a[title="x', '.a\\', '.private', '!!', 'not a [selector'];
-  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: IGNORE });
+  // Never record: a view a frame's router goes to.
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: IGNORE, excludeUrls: ['excluded-view'] });
   const token = h.token('agt');
   /** What is typed: never in what is recorded. */
   const TYPED = `typed-${token}`;
@@ -308,6 +309,14 @@ await h.scenario('page-agent', async (t) => {
   const pay = await wait((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.includes('pay.example.test'), 'the click in the pay frame');
   await payFrame.click('#card');
   await page.keyboard.type(CARD);
+  // The frame's router goes to a view the exclude filter leaves out, and
+  // back: the click there is not recorded, though the frame's own URL,
+  // which its port gave, is not excluded; the one after is, at its route.
+  await payFrame.evaluate(() => history.pushState({}, '', '/excluded-view'));
+  await payFrame.click('#pay-button');
+  await payFrame.evaluate(() => history.pushState({}, '', '/agent-frame?routed=back'));
+  await payFrame.click('#pay-button');
+  const routedBack = await wait((e) => e.kind === 'click' && e.url?.endsWith('?routed=back'), 'the click in the frame routed back');
   await otherFrame.click('#pay-button');
   const oop = await wait((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.includes('127.0.0.1'), 'the click in the out-of-process frame');
   // Frames inside an element never described: one of the page's own
@@ -545,6 +554,12 @@ await h.scenario('page-agent', async (t) => {
       hiddenAgents.length === 2 &&
       hiddenAgents.every((f) => f.agent?.state === 'armed' && f.agent.frameIgnored === true),
     JSON.stringify({ hiddenClicks, hiddenAgents }),
+  );
+  const payClicks = events.filter((e) => e.kind === 'click' && e.name === 'Pay now' && e.url?.startsWith(site.origin('pay')));
+  t.check(
+    "a click in a frame's view the exclude filter leaves out is not recorded, though the frame's URL is not; one at its next route is, with that route",
+    !events.some((e) => e.url?.includes('excluded-view')) && h.canonical(payClicks.map((e) => e.url)) === h.canonical([pay.url, routedBack.url]) && routedBack.frame === pay.frame,
+    JSON.stringify(payClicks.map((e) => [e.id, e.url, e.frame])),
   );
   // A frame says hello on its first click, and that click, described
   // before arming brought the ignore list, is described again with it.

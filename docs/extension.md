@@ -367,17 +367,20 @@ change what it reads, and it cannot change the page.
   clicks, focuses, presses a key or turns the mouse wheel in. An event a
   page's script made rather than a person is not recorded.
 - **Sending.** Each action goes to the service worker over a port: clicks,
-  submits and keys at once, scrolls within 250 milliseconds, and scrolls
-  first when both wait, so that the order holds. A scroller that comes to
-  rest again within a second of its last scroll sent sends where it rests
-  once the second is up, or sooner, before the next action. When the page
-  goes away or out of sight, whatever waits is sent at once. The service worker checks
-  every member it is sent, so that a page cannot put anything else into a
-  capture, and records at most 20 actions a second for a tab, after a burst
-  of 100, with a gap for those over. While the service worker cannot be
-  reached, as while it restarts, the agent holds up to 200 actions and
-  sends them once it is back, reconnecting after half a second, then 1, 2
-  and every 5 seconds; what it could not hold is a gap.
+  submits and keys at once, scrolls within 250 milliseconds, and scrolls first
+  when both wait, so that the order holds. A scroller that comes to rest again
+  within a second of its last scroll sent sends where it rests once the second
+  is up, or sooner, before the next action. When the page goes away or out of
+  sight, whatever waits is sent at once. The service worker checks every
+  member it is sent, so that a page cannot put anything else into a capture,
+  and records at most 20 actions a second for a tab, after a burst of 100,
+  with a gap for those over. Each action carries its document's URL when it
+  happened, and is recorded with it, and not at all when that URL is one
+  **Never record URLs matching** leaves out, as after a route change in a
+  frame, or in a page while the service worker was restarting. While the
+  service worker cannot be reached, as while it restarts, the agent holds up
+  to 200 actions and sends them once it is back, reconnecting after half a
+  second, then 1, 2 and every 5 seconds; what it could not hold is a gap.
 - **Worker restarts and extension reloads.** After a service worker restart
   the agents carry on and reconnect, and the resumed capture registers the
   script again and injects it into the tabs it takes over, where an agent

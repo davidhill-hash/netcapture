@@ -958,6 +958,30 @@ const agentRecorder = (overrides = {}) => {
 }
 
 {
+  // An action carries the URL its document had when it happened: it is
+  // checked by that, and recorded with it.
+  const { recorder, events } = agentRecorder();
+  const embed = { ...TOP, frameId: 4, url: 'https://app.example.test/embed/' };
+  // A frame whose route went to an excluded view after its port opened.
+  recorder.agentAction(embed, { kind: 'click', at: 1, url: 'https://app.example.test/embed/analytics/card', target: SAVE });
+  // A click held on an excluded view of the top frame, sent once the route went back.
+  recorder.tab(7).url = 'https://blog.example.com/dashboard';
+  recorder.agentAction(TOP, { kind: 'click', at: 1, url: 'https://blog.example.com/analytics/view', target: SAVE });
+  check('an action is not recorded from a view or a frame excluded when it happened, wherever the page is now', () => assert.deepEqual(events, []));
+  recorder.agentAction(TOP, { kind: 'click', at: 1, url: 'https://blog.example.com/admin/posts/42', target: SAVE });
+  recorder.agentAction(embed, { kind: 'click', at: 1, url: 'https://app.example.test/embed/route', target: SAVE });
+  recorder.agentAction(TOP, { kind: 'click', at: 1, url: 'not a url', target: SAVE });
+  recorder.agentAction(embed, { kind: 'click', at: 1, url: 42, target: SAVE });
+  check("and is recorded with that URL, or with the tab's or the frame's when it sent none that parses", () =>
+    assert.deepEqual(events.map((e) => e.url), [
+      'https://blog.example.com/admin/posts/42',
+      'https://app.example.test/embed/route',
+      'https://blog.example.com/dashboard',
+      'https://app.example.test/embed/',
+    ]));
+}
+
+{
   // A tab's agents may report 20 actions a second, in bursts of up to 100;
   // what is over is not recorded, and a gap says so, at most once a second.
   const { recorder, events, env } = agentRecorder({ limits: { ...AGENT_LIMITS, gapMs: 20 } });

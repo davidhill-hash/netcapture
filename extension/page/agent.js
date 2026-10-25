@@ -436,9 +436,9 @@
     const now = performance.now();
     const at = timeOf(event);
     const entry = scrolls.get(scroller);
-    const emit = (when) => {
+    const emit = (when, url) => {
       const { target, el, ...where } = positionOf(scroller);
-      send({ kind: 'scroll', at: when, ...where, target }, [el], { batched: true });
+      send({ kind: 'scroll', at: when, url, ...where, target }, [el], { batched: true });
     };
     if (!entry || now - entry.last >= SCROLL_MS) {
       scrolls.set(scroller, { last: now, timer: null, at: null, emit: null });
@@ -448,6 +448,7 @@
     // Within its second: the latest position, once the second is up, or
     // sooner, before the next action or when the page goes away.
     entry.at = at;
+    entry.url = root.location.href;
     entry.emit = emit;
     if (!entry.timer) {
       entry.timer = setTimeout(() => sendDeferred(entry), SCROLL_MS - (now - entry.last));
@@ -461,7 +462,7 @@
     entry.timer = null;
     deferred.delete(entry);
     entry.last = performance.now();
-    if (state === 'armed' || state === 'pending') entry.emit(entry.at);
+    if (state === 'armed' || state === 'pending') entry.emit(entry.at, entry.url);
   }
 
   /** Every deferred scroll into the batch, and the batch to the worker: what the agent holds, sent. */
@@ -581,15 +582,18 @@
   // --- the transport ---------------------------------------------------------------------
 
   /**
-   * Send an action: at once, with the scrolls waiting before it, those
-   * deferred within their second included, so that the worker gets them in
-   * order, or with `batched` within BATCH_MS. `els` are
-   * the elements it describes, kept with it while it waits for a port, so
-   * that what a pending subframe recorded can be checked against the
-   * ignore list arming brings.
+   * Send an action, with its document's URL: at once, with the scrolls
+   * waiting before it, those deferred within their second included, so
+   * that the worker gets them in order, or with `batched` within BATCH_MS.
+   * `els` are the elements it describes, kept with it while it waits for a
+   * port, so that what a pending subframe recorded can be checked against
+   * the ignore list arming brings.
    */
   function send(item, els = [], { batched = false } = {}) {
     if (state !== 'armed' && state !== 'pending') return;
+    // The document's URL when it happened, which the worker checks it by:
+    // a route can change before it is sent, as while the worker restarts.
+    item.url ??= root.location.href;
     const held = { item, els };
     if (batched) {
       batch.push(held);
