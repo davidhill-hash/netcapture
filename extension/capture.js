@@ -41,6 +41,9 @@ const EXTRA_INFO_WAIT_MS = 500;
 /** How long ExtraInfo events are kept for a request Chrome has not reported yet. */
 const ORPHAN_EXTRA_INFO_MS = 30_000;
 
+/** The most live values a capture keeps for the URLs of the documents they masked. See Capture.pinned. */
+const PINNED_MAX = 100;
+
 const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
 
 /**
@@ -516,13 +519,26 @@ export class Capture {
    * @param {(entry: object) => void} opts.onEntry
    * @param {(page: object) => void} opts.onPage
    * @param {(target: object, method: string, params?: object) => Promise<any>} opts.send
+   * @param {() => Array<{value: string, reason: string}>|null} [opts.secrets]
+   *        the values the page agent reported for fields whose value is a
+   *        credential, which the live-value rule masks (see page.js)
    */
-  constructor({ config, matches, onEntry, onPage, send }) {
+  constructor({ config, matches, onEntry, onPage, send, secrets = () => null }) {
     this.config = config;
     this.matches = matches;
     this.onEntry = onEntry;
     this.onPage = onPage;
     this.send = send;
+    this.secrets = secrets;
+    /**
+     * The values that masked the URL of a document, and their reasons, at
+     * most PINNED_MAX. They stay masked for the rest of the capture: what
+     * the page loads carries its URL as a Referer and an initiator long after
+     * the page agent forgets the field's value. See liveValues().
+     */
+    this.pinned = new Map();
+    /** What liveValues() last made, and from what. */
+    this.liveCache = { from: null, pinned: -1, live: null };
 
     /**
      * Requests by requestId, namespaced by the target that reported them, from
@@ -589,7 +605,44 @@ export class Capture {
 
   /** A URL as the capture records it: masked, unless masking is off. */
   maskUrl(url) {
-    return this.mask ? this.mask.maskUrl(url) : url;
+    return this.mask ? this.mask.maskUrl(url, this.liveValues()) : url;
+  }
+
+  /**
+   * The values the live-value rule masks now, made ready by mask.js: those
+   * the page agent reported, which `secrets` gives, and those pinned. Made
+   * again only when either changed. Null with masking off.
+   */
+  liveValues() {
+    if (!this.mask) return null;
+    let from = null;
+    try {
+      from = this.secrets();
+    } catch (err) {
+      console.warn('[har] live values', String(err));
+    }
+    const cache = this.liveCache;
+    if (cache.live && cache.from === from && cache.pinned === this.pinned.size) return cache.live;
+    const list = Array.isArray(from) ? [...from] : [];
+    for (const [value, reason] of this.pinned) list.push({ value, reason });
+    this.liveCache = { from, pinned: this.pinned.size, live: this.mask.liveValues(list) };
+    return this.liveCache.live;
+  }
+
+  /** Mask an entry in place, and keep the live values that masked a document's URL. */
+  maskEntry(entry, opts = {}) {
+    if (!this.mask) return;
+    const live = this.liveValues();
+    const document = entry._resourceType === 'Document';
+    this.mask.maskEntry(entry, {
+      ...opts,
+      live,
+      onLive: (value, at) => {
+        if (!document || !at.startsWith('url') || this.pinned.has(value) || this.pinned.size >= PINNED_MAX) return;
+        const reason = live.exact.get(value)?.reason;
+        if (reason) this.pinned.set(value, reason);
+      },
+    });
   }
 
   pageRef(tabId) {
@@ -1157,7 +1210,7 @@ export class Capture {
     };
     // A frame the page sent is masked as it arrives, before it is clipped,
     // so the masker reads it whole and the socket never holds the secret.
-    const masked = this.mask?.maskFrame(message);
+    const masked = this.mask?.maskFrame(message, this.liveValues());
     if (masked) {
       message.data = masked.text;
       for (const hit of masked.masked) {
@@ -1214,7 +1267,7 @@ export class Capture {
       _masked: socket.masked.length ? socket.masked : undefined,
     };
     // Its frames were masked as they arrived.
-    this.mask?.maskEntry(entry, { frames: false });
+    this.maskEntry(entry, { frames: false });
     this.stats.entries += 1;
     this.onEntry(entry);
   }
@@ -1352,7 +1405,7 @@ export class Capture {
     };
     // Last, so that what is read from the request above (its operation and
     // method override) is read from what was sent.
-    this.mask?.maskEntry(entry);
+    this.maskEntry(entry);
 
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;

@@ -1316,6 +1316,119 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
 }
 
+// --- the live-value rule -------------------------------------------------------
+//
+// The values the page agent reported for fields whose value is a credential
+// (see page.js), which the capture asks for through `secrets`, are masked
+// wherever a request sends them. Those that masked a document's URL are kept
+// for the rest of the capture, since what that page loads carries its URL
+// as a Referer long after the field's value would be forgotten.
+
+{
+  const OTP = '834291';
+  const OTP_URL = '%5Bmasked%3Aone-time-code%5D';
+  let secrets = [{ value: OTP, reason: 'one-time-code' }];
+  const asked = [];
+  const make = (overrides = {}) => {
+    const entries = [];
+    const pages = [];
+    const capture = new Capture({
+      config: { ...DEFAULTS, ...overrides },
+      matches: () => true,
+      onEntry: (e) => entries.push(e),
+      onPage: (p) => pages.push(p),
+      send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+      secrets: () => {
+        asked.push(secrets);
+        return secrets;
+      },
+    });
+    return { capture, entries, pages };
+  };
+  const { capture, entries, pages } = make();
+  await exchange(capture, {
+    id: 'v.1',
+    url: 'https://blog.example.test/api/verify',
+    method: 'POST',
+    type: 'Fetch',
+    headers: { 'Content-Type': 'application/json', 'X-Verify': OTP },
+    wire: { ':method': 'POST', ':path': '/api/verify', 'content-type': 'application/json', 'x-verify': OTP, 'content-length': '18' },
+    postData: `{"code":"${OTP}"}`,
+  });
+  // A GET form whose field name says nothing of the code: the next page's URL holds it.
+  const done = `https://blog.example.test/done?c=${OTP}`;
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'd.1',
+    loaderId: 'd.1',
+    frameId: 'F1',
+    wallTime: 1_756_000_002,
+    timestamp: 2002,
+    type: 'Document',
+    initiator: { type: 'other' },
+    request: { url: done, method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'd.1', url: done } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'd.1', type: 'Document', response: { status: 200, statusText: 'OK', mimeType: 'text/html', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'd.1', timestamp: 2002.1, encodedDataLength: 5 });
+  const maskedNow = capture.maskUrl(done);
+  // The field's value is forgotten: what the page loads after still has its URL.
+  secrets = [];
+  await exchange(capture, { id: 'i.1', url: 'https://blog.example.test/image.png', type: 'Image', headers: { Referer: done }, wire: { ':method': 'GET', ':path': '/image.png', referer: done }, initiator: { type: 'parser', url: done } });
+  const maskedLater = capture.maskUrl(done);
+  const [verify, doc, img] = entries;
+  const header = (entry, name) => entry.request.headers.find((h) => h.name.toLowerCase() === name)?.value;
+  check('a value the page agent reported for a credential field is masked in a body and a header, whatever their names', () => {
+    assert.equal(verify.request.postData.text, '{"code":"[masked:one-time-code]"}');
+    assert.equal(header(verify, 'x-verify'), '[masked:one-time-code]');
+    assert.deepEqual(JSON.parse(JSON.stringify(verify._masked)).map((m) => m.at), ['header:x-verify', 'body:$.code', 'header:content-length']);
+  });
+  check("in a document's URL and its page's title", () => {
+    assert.equal(doc.request.url, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(pages.at(-1).title, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(maskedNow, `https://blog.example.test/done?c=${OTP_URL}`);
+  });
+  check("and, once it masked a document's URL, in what that page loads after the field is forgotten", () => {
+    assert.equal(header(img, 'referer'), `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(img._initiator.url, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(maskedLater, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(JSON.stringify({ entries, pages }).includes(OTP), false);
+  });
+  check('the capture asks for the values when it masks', () => assert.ok(asked.length >= 3, String(asked.length)));
+
+  // A value that masked only a body is not kept.
+  secrets = [{ value: 'Tr0ub4dor&3', reason: 'password' }];
+  await exchange(capture, { id: 'p.1', url: 'https://blog.example.test/api/session', method: 'POST', headers: { 'Content-Type': 'application/json' }, wire: {}, postData: '{"p":"Tr0ub4dor&3"}' });
+  secrets = [];
+  await exchange(capture, { id: 'p.2', url: 'https://blog.example.test/api/session', method: 'POST', headers: { 'Content-Type': 'application/json' }, wire: {}, postData: '{"p":"Tr0ub4dor&3"}' });
+  check('a value that masked only a body is not kept once it is forgotten', () =>
+    assert.deepEqual(entries.slice(-2).map((e) => e.request.postData.text), ['{"p":"[masked:password]"}', '{"p":"Tr0ub4dor&3"}']));
+
+  // A frame the page sends, masked as it arrives.
+  secrets = [{ value: OTP, reason: 'one-time-code' }];
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'lws.1', url: 'wss://app.example.test/socket' });
+  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'lws.1', timestamp: 7000, wallTime: 1_756_000_600, request: { headers: {} } });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lws.1', timestamp: 7001, response: { opcode: 1, payloadData: `{"verify":"${OTP}"}` } });
+  secrets = [];
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'lws.1', timestamp: 7002 });
+  check('a frame the page sends is masked by the values known when it arrives', () => {
+    const socket = entries.at(-1);
+    assert.equal(socket._webSocketMessages[0].data, '{"verify":"[masked:one-time-code]"}');
+    assert.deepEqual(JSON.parse(JSON.stringify(socket._masked)), [{ at: 'frame:0:$.verify', reason: 'one-time-code' }]);
+  });
+
+  // With Mask credentials off, nothing is masked, nor asked for.
+  secrets = [{ value: OTP, reason: 'one-time-code' }];
+  const before = asked.length;
+  const off = make({ maskCredentials: false });
+  await exchange(off.capture, { id: 'o.1', url: `https://blog.example.test/done?c=${OTP}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, wire: { 'x-verify': OTP }, postData: `{"code":"${OTP}"}` });
+  check('with Mask credentials off, the values are recorded as sent, and never asked for', () => {
+    const [entry] = off.entries;
+    assert.equal(entry.request.url, `https://blog.example.test/done?c=${OTP}`);
+    assert.equal(entry.request.postData.text, `{"code":"${OTP}"}`);
+    assert.equal(asked.length, before);
+  });
+}
+
 // --- netcapture's own server ------------------------------------------------
 //
 // Nothing on the origin of the server the capture uploads to is recorded: not
