@@ -913,6 +913,64 @@ check('cardIn: whether text holds a card number, whole or written in groups', ()
   assert.equal(M.cardIn(`${'x'.repeat(5000)} 4242 4242 4242 4242`), false);
 });
 
+// --- leaves, for value links -------------------------------------------------
+
+check('leavesOf reads a body as maskText does: JSON, urlencoded, multipart, XML, GraphQL, by type or by how it reads', () => {
+  const values = (r) => r.leaves.map((l) => [l.path, l.value]);
+  const json = M.leavesOf('{"post":{"title":"Spring","n":12,"draft":true},"tags":["a","b"]}');
+  assert.equal(json.format, 'json');
+  same(values(json), [['$.post.title', 'Spring'], ['$.post.n', '12'], ['$.tags[0]', 'a'], ['$.tags[1]', 'b']]);
+  const form = M.leavesOf('post%5Btitle%5D=Spring+update&q=a%20b', 'application/x-www-form-urlencoded');
+  assert.equal(form.format, 'form');
+  same(values(form), [['post[title]', 'Spring update'], ['q', 'a b']]);
+  assert.equal(M.leavesOf('a=1&b=2').format, 'form');
+  assert.equal(M.leavesOf('<post><title>Spring</title></post>').format, 'xml');
+  assert.equal(M.leavesOf('mutation { addTag(name: "spring") { id } }', 'application/graphql').format, 'graphql');
+  same(values(M.leavesOf('mutation { addTag(name: "spring") { id } }', 'application/graphql')), [['name', 'spring']]);
+  assert.equal(M.leavesOf('hello there'), null);
+  assert.equal(M.leavesOf(`{"a":"${'x'.repeat(M.PARSE_LIMIT)}"}`), null);
+});
+
+check('leavesOf gives booleans and file names only when asked, and masking reads neither', () => {
+  const body = '{"password":true,"keep":false}';
+  same(M.leavesOf(body).leaves, []);
+  same(
+    M.leavesOf(body, '', { booleans: true }).leaves.map((l) => [l.kind, l.path, l.value]),
+    [['boolean', '$.password', 'true'], ['boolean', '$.keep', 'false']],
+  );
+  assert.equal(masked(body), body);
+  const type = 'multipart/form-data; boundary=XyZ';
+  const multipart = [
+    '--XyZ',
+    'Content-Disposition: form-data; name="post[cover]"; filename="cover %22one%22.png"',
+    'Content-Type: image/png',
+    '',
+    'PNGBYTES',
+    '--XyZ',
+    'Content-Disposition: form-data; name="caption"',
+    '',
+    'A caption',
+    '--XyZ--',
+    '',
+  ].join('\r\n');
+  same(M.leavesOf(multipart, type).leaves.map((l) => [l.kind, l.path, l.value]), [['string', 'caption', 'A caption']]);
+  same(
+    M.leavesOf(multipart, type, { files: true }).leaves.map((l) => [l.kind, l.path, l.value]),
+    [['file', 'post[cover]', 'cover "one".png'], ['string', 'caption', 'A caption']],
+  );
+  // A file named like a credential is a file, not a value the key-name rule reads.
+  const password = multipart.replace('name="post[cover]"', 'name="password"');
+  assert.equal(masked(password, type), password);
+});
+
+check('nestedLeaves reads a string one level down, as the masker does: JSON, a GraphQL query, urlencoded fields', () => {
+  same(plain(M.nestedLeaves('{"id":7}', 'variables')), { format: 'json', leaves: [{ kind: 'number', name: 'id', parent: '', path: '$.id', value: '7' }] });
+  assert.equal(M.nestedLeaves('query Q { post(slug: "spring") { id } }', 'query').format, 'graphql');
+  assert.equal(M.nestedLeaves('query Q { post(slug: "spring") { id } }', 'note'), null);
+  assert.equal(M.nestedLeaves('a=1&b=2', 'data').format, 'form');
+  assert.equal(M.nestedLeaves('just words', 'data'), null);
+});
+
 check('the masker is a classic script that defines netcaptureMask and nothing else', () => {
   const keys = Object.keys(context).filter((k) => !['atob', 'btoa'].includes(k));
   same(keys, ['netcaptureMask']);

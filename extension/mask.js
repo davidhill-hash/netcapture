@@ -29,6 +29,9 @@
 // and only those spans are replaced. Everything else keeps its exact bytes,
 // so large integers, number formatting and percent-encoding survive, and a
 // body with nothing to mask comes out identical.
+//
+// Value links (links.js) read what a request sends with the same tokenizers,
+// through leavesOf() and nestedLeaves().
 
 (function (root) {
   'use strict';
@@ -467,8 +470,12 @@
   const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
   const pathPart = (key) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`);
 
-  /** The string and number leaves of JSON text, or null when the text is not one JSON value. */
-  function jsonLeaves(text) {
+  /**
+   * The string and number leaves of JSON text, or null when the text is not
+   * one JSON value. With `booleans`, true and false too, as leaves of kind
+   * 'boolean', which no rule masks: value links (links.js) read them.
+   */
+  function jsonLeaves(text, booleans = false) {
     const end = text.length;
     const leaves = [];
     const stack = [];
@@ -528,9 +535,11 @@
           if (!m) return null;
           leaves.push({ kind: 'number', name, parent, path, start: i, end: i + m[0].length, value: m[0], view: null, form: 'json' });
           i += m[0].length;
-        } else if (text.startsWith('true', i)) i += 4;
-        else if (text.startsWith('false', i)) i += 5;
-        else if (text.startsWith('null', i)) i += 4;
+        } else if (text.startsWith('true', i) || text.startsWith('false', i)) {
+          const value = text.startsWith('true', i) ? 'true' : 'false';
+          if (booleans) leaves.push({ kind: 'boolean', name, parent, path, start: i, end: i + value.length, value, view: null, form: 'json' });
+          i += value.length;
+        } else if (text.startsWith('null', i)) i += 4;
         else return null;
         expectValue = false;
         continue;
@@ -598,8 +607,12 @@
     return m ? (m[1] ?? m[2]) : null;
   }
 
-  /** The text fields of a multipart/form-data body. File parts are not read. */
-  function multipartLeaves(text, boundary) {
+  /**
+   * The text fields of a multipart/form-data body. File parts are not read;
+   * with `files`, each gives its file name, as a leaf of kind 'file' that no
+   * rule masks, which value links (links.js) read.
+   */
+  function multipartLeaves(text, boundary, files = false) {
     const delimiter = `--${boundary}`;
     const leaves = [];
     let at = text.indexOf(delimiter);
@@ -614,8 +627,14 @@
       const headEnd = text.indexOf('\r\n\r\n', lineEnd);
       if (headEnd !== -1 && headEnd < next) {
         const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(text.slice(lineEnd, headEnd))?.[1];
-        const field = disposition && !/\bfilename\*?=/i.test(disposition) ? /\bname="([^"]*)"/i.exec(disposition)?.[1] : undefined;
-        if (field != null) {
+        const file = disposition && /\bfilename\*?=/i.test(disposition);
+        const field = disposition ? /\bname="([^"]*)"/i.exec(disposition)?.[1] : undefined;
+        if (file && files && field != null) {
+          // Chrome writes a quote, a carriage return and a line feed in a file name as %22, %0D and %0A.
+          const name = /\bfilename="([^"]*)"/i.exec(disposition)?.[1]?.replace(/%22|%0D|%0A/gi, (m) => ({ '%22': '"', '%0D': '\r', '%0A': '\n' })[m.toUpperCase()]);
+          const parts = segments(field);
+          if (name) leaves.push({ kind: 'file', name: parts.length ? parts[parts.length - 1] : field, parent: parts.length > 1 ? parts[parts.length - 2] : '', path: field, start: headEnd + 4, end: next, value: name, view: null, form: 'raw' });
+        } else if (!file && field != null) {
           const parts = segments(field);
           const start = headEnd + 4;
           leaves.push({
@@ -1025,6 +1044,55 @@
     }
     const out = splice(text, edits);
     return { text: out.text, changed: out.changed, masked: out.hits };
+  }
+
+  // --- leaves, for value links --------------------------------------------
+  //
+  // Value links (links.js) read what a request sends with the tokenizers
+  // that mask it, so that a value is found where the masker finds it.
+
+  /** A leaf as leavesOf() gives it: what it is, where it is, and its value. */
+  const leafOf = (leaf) => ({ kind: leaf.kind, name: leaf.name, parent: leaf.parent, path: leaf.path, value: leaf.value });
+
+  /**
+   * The values a request body or a WebSocket frame sends, as maskText()
+   * reads it: { format, leaves }, `format` being 'multipart', 'graphql',
+   * 'json', 'xml' or 'form', and each leaf { kind, name, parent, path,
+   * value }, or null for text of no format, or longer than PARSE_LIMIT (a
+   * multipart body is read whatever its length). With `booleans`, JSON's
+   * true and false are leaves too (kind 'boolean'), and with `files`, the
+   * file name of each file part (kind 'file').
+   */
+  function leavesOf(text, mimeType = '', { booleans = false, files = false } = {}) {
+    if (typeof text !== 'string') return null;
+    const type = String(mimeType || '').toLowerCase();
+    const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
+    let format = null;
+    let leaves = null;
+    if (boundary) [format, leaves] = ['multipart', multipartLeaves(text, boundary, files)];
+    else if (text.length <= PARSE_LIMIT) {
+      if (/^\s*application\/graphql\b/.test(type)) [format, leaves] = ['graphql', graphqlLeaves(text)];
+      else if (/json/.test(type) || /^\s*[{[]/.test(text)) [format, leaves] = ['json', jsonLeaves(text, booleans)];
+      else if (/xml/.test(type) || /^\s*</.test(text)) [format, leaves] = ['xml', xmlLeaves(text)];
+      else if (/x-www-form-urlencoded/.test(type) || FORM_SHAPE.test(text)) [format, leaves] = ['form', formLeaves(text)];
+    }
+    return leaves ? { format, leaves: leaves.map(leafOf) } : null;
+  }
+
+  /**
+   * The structure a string value holds, one level down, as the masker reads
+   * it there (see nestedEdits()): a GraphQL document sent as `query`, JSON,
+   * or urlencoded fields. { format, leaves } as leavesOf() gives them, or
+   * null when it holds none of these.
+   */
+  function nestedLeaves(value, name, { booleans = false } = {}) {
+    if (typeof value !== 'string' || value.length > PARSE_LIMIT) return null;
+    let format = null;
+    let leaves = null;
+    if (words(name).includes('query') && GRAPHQL_DOCUMENT.test(value)) [format, leaves] = ['graphql', graphqlLeaves(value)];
+    else if (/^\s*[{[]/.test(value)) [format, leaves] = ['json', jsonLeaves(value, booleans)];
+    else if (FORM_SHAPE.test(value)) [format, leaves] = ['form', formLeaves(value)];
+    return leaves ? { format, leaves: leaves.map(leafOf) } : null;
   }
 
   const HIERARCHICAL = new Set(['http', 'https', 'ws', 'wss', 'ftp']);
@@ -1460,6 +1528,8 @@
     cardsAllowed,
     cardIn,
     liveValues,
+    leavesOf,
+    nestedLeaves,
     maskUrl,
     maskText,
     maskFrame,
