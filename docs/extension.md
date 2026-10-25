@@ -225,7 +225,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
-| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. A text body has no `_encoding` |
+| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes. A text body has no `_encoding` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
 
 ## What is never recorded

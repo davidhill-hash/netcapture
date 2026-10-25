@@ -876,6 +876,10 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     'inline UTF-8': { postData: utf8Text, postDataEntries: [{ bytes: Buffer.from(utf8Text).toString('base64') }] },
     'inline ASCII': { postData: 'a=1&b=2', postDataEntries: [{ bytes: Buffer.from('a=1&b=2').toString('base64') }] },
     'inline, older Chrome': { postData: binary.toString('latin1') },
+    // A form a page in windows-1252 submits: Chrome's string drops each byte
+    // that is not UTF-8 with the bytes after it a sequence would take, and
+    // what is left can be ASCII. Only the entries keep every byte.
+    'inline, lost in the string': { postData: 'k=pw-x', postDataEntries: [{ bytes: Buffer.from('k=p\xe4ssw\xf6rd-x', 'latin1').toString('base64') }] },
   };
   const types = { 'later, multipart with a file': 'multipart/form-data; boundary=XyZ', 'later, base64 JSON': 'application/json' };
 
@@ -931,6 +935,10 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     assert.equal(entry('later, base64').request.bodySize, 8);
     assert.equal(post('later, text').text, utf8Text);
     assert.equal(post('later, text')._encoding, undefined);
+  });
+  check('a body whose string lost bytes the entries keep is stored from the entries, as base64, even when what is left is ASCII', () => {
+    assert.deepEqual(post('inline, lost in the string'), { mimeType: 'application/octet-stream', text: Buffer.from('k=p\xe4ssw\xf6rd-x', 'latin1').toString('base64'), _encoding: 'base64' });
+    assert.equal(entry('inline, lost in the string').request.bodySize, 12);
   });
   check('without a word from Chrome, a body is kept as it came, as before', () => {
     assert.equal(post('inline, older Chrome').text, binary.toString('latin1'));

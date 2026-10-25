@@ -153,7 +153,9 @@ function queryString(url) {
 //
 // Chrome hands a request body over in requestWillBeSent twice: as postData, a
 // string in which a body that is not valid UTF-8 has one character per byte,
-// and as postDataEntries, the exact bytes in base64. A body it did not hand
+// or, for a form a page submits, loses its bytes that are not UTF-8 (each
+// with the bytes after it that a sequence would take), and as
+// postDataEntries, the exact bytes in base64. A body it did not hand
 // over there (too large, or partly a file) is read with getRequestPostData,
 // whose base64Encoded says whether the answer is base64. A binary body is
 // stored as base64 and marked postData._encoding: 'base64', the way a binary
@@ -189,10 +191,12 @@ function base64Bytes(text) {
 function inlinePostData(request) {
   const text = request?.postData;
   if (text == null) return null;
-  // Every byte under 0x80: ASCII, which is UTF-8 whatever else it is.
-  if (!/[^\x00-\x7f]/.test(text)) return { text, base64: false };
   const parts = request.postDataEntries;
-  if (!Array.isArray(parts) || !parts.length || !parts.every((p) => typeof p?.bytes === 'string')) return { text, base64: false };
+  const entries = Array.isArray(parts) && parts.length > 0 && parts.every((p) => typeof p?.bytes === 'string');
+  // ASCII, which is UTF-8 whatever else it is, when it holds every byte: as
+  // many as the entries hold, which their base64 says without decoding it.
+  if (!/[^\x00-\x7f]/.test(text) && (!entries || parts.reduce((n, p) => n + base64Bytes(p.bytes), 0) === text.length)) return { text, base64: false };
+  if (!entries) return { text, base64: false };
   try {
     const chunks = parts.map((p) => base64ToBytes(p.bytes));
     const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
