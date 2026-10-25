@@ -1566,6 +1566,24 @@ function linkedRecorder(overrides = {}) {
     assert.deepEqual(links(), [`${id('terms')} F1 form:terms exact`, `${id('remember')} F2 body:$.remember exact`, `${id('terms')} F2 body:$.terms exact`]));
 }
 
+{
+  // A prompt answered, whose answer the page sends as prompt() returns, 2 ms
+  // after the dialog closed; the worker, busy, hears of the close 30 ms after
+  // it. The request started after the dialog opened, before which its
+  // answer cannot have been sent.
+  const { recorder, events, env, links, request } = linkedRecorder();
+  const T = env.clock;
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url: 'https://blog.example.com/admin/posts', message: 'New tag', type: 'prompt', defaultPrompt: '' });
+  env.clock = T + 4030;
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true, userInput: 'gardening' });
+  const prompt = events.find((e) => e.kind === 'dialog')?.id;
+  env.clock = T + 4040;
+  request('G2', T + 4002, 'https://blog.example.com/api/tags', JSON.stringify({ name: 'gardening' }));
+  request('G0', T - 100, 'https://blog.example.com/api/tags', JSON.stringify({ name: 'gardening' }));
+  check('a prompt\'s answer links to a request that started after the dialog opened, however late the worker heard of its close', () =>
+    assert.deepEqual(links(), [`${prompt} G2 body:$.name exact`]));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();

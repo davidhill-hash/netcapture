@@ -985,6 +985,9 @@ export class PageRecorder {
       message: params.message,
       url: params.url,
       frameId: params.frameId,
+      // A prompt's answer cannot be sent before: what value links compare it
+      // from, whenever the worker hears of the close.
+      opened: this.now(),
     });
   }
 
@@ -1016,9 +1019,11 @@ export class PageRecorder {
       ...answered,
       open: !closed,
     });
-    // A prompt's answer is a value entered on the page, as a field's is.
+    // A prompt's answer is a value entered on the page, as a field's is,
+    // from when the dialog opened: a page sends it as prompt() returns,
+    // which may be before this worker hears of the close.
     if (event && 'value' in answered) {
-      this.linkCommit({ tab: open.tabId, e: event.id, t: event.t, values: [{ value: closed.userInput, match: 'exact' }], masked: answered.value?.masked });
+      this.linkCommit({ tab: open.tabId, e: event.id, t: event.t, editAt: open.opened, values: [{ value: closed.userInput, match: 'exact' }], masked: answered.value?.masked });
     }
   }
 

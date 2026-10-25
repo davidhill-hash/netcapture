@@ -369,7 +369,8 @@ Which requests are compared:
 
 - A request links only to a value whose edit began before it started (20
   milliseconds' leeway): the field's first input, or the commit, when
-  nothing was typed, as for a choice or a file. A request sent while a
+  nothing was typed, as for a choice or a file; for a prompt's answer, the
+  dialog's opening. A request sent while a
   field is typed into, as an autosave or a typeahead is, links once the
   value is committed.
 - A value shorter than 4 characters, and a checkbox's state, link only to a
