@@ -317,6 +317,13 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     await detachTab(tabId);
     return true;
   };
+  // An agent of the tab that says hello meanwhile waits for this, rather
+  // than being turned away (see adoption()).
+  let settle;
+  const attaching = new Promise((resolve) => {
+    settle = resolve;
+  });
+  ctx.attaching.set(tabId, attaching);
   let refusal = null;
   try {
     await attachDebugger({ tabId }).catch((err) => {
@@ -367,6 +374,9 @@ async function attachTab(tabId, url, { existing = false } = {}) {
       ctx.attachErrors.push({ tabId, url: url && ctx.capture.maskUrl(url), message });
       await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
+  } finally {
+    if (ctx.attaching.get(tabId) === attaching) ctx.attaching.delete(tabId);
+    settle();
   }
 }
 
@@ -729,9 +739,28 @@ function reportFrames(selectors) {
   }
 }
 
+/** How long an agent's hello waits for its tab to be attached, while that is under way, in milliseconds. */
+const AGENT_ADOPT_MS = 5_000;
+
+/**
+ * Wait, at most AGENT_ADOPT_MS, for the tab of an agent saying hello to be
+ * attached, while that is under way: while the capture starts, or resumes
+ * after a restart, and attaches the tabs open, or while the tab's own
+ * attach runs. Turned away meanwhile, an agent that reconnects after a
+ * worker restart would drop the actions it held across it, and a frame
+ * the first action it made.
+ */
+async function adoption(run, tabId) {
+  if (!run || tabId == null || run.attached.has(tabId)) return;
+  await waitAtMost(AGENT_ADOPT_MS, run.adopting);
+  const attaching = run.attaching.get(tabId);
+  if (attaching && !run.attached.has(tabId)) await waitAtMost(AGENT_ADOPT_MS, attaching);
+}
+
 /** An agent's hello, from runtime.sendMessage: armed, or not. A worker still resuming the capture answers once it has. */
 async function agentHello(sender, msg) {
   if (!live) await lifecycle.catch(() => {});
+  await adoption(live, sender?.tab?.id);
   return (await armAnswer(live, sender, msg)) ?? { arm: false };
 }
 
@@ -751,6 +780,8 @@ function agentPort(port) {
       if (msg?.t !== 'hello') return;
       if (!live) await lifecycle.catch(() => {});
       const run = live;
+      if (gone) return;
+      await adoption(run, sender.tab.id);
       if (gone) return;
       const answer = await armAnswer(run, sender, msg);
       if (gone) return;
@@ -1001,6 +1032,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
     refused: new Set(),
     /** Tabs Chrome detached, by the timer that attaches them again. */
     reattach: new Map(),
+    /** Attaches under way, by tab: what an agent's hello waits for (see adoption()). */
+    attaching: new Map(),
+    /** Settled once Start, or a resume, has attached the tabs open, or given up on them; see adopted(). */
+    adopting: null,
+    adopted: null,
     /**
      * Tabs Chrome would not let this capture record, as the popup lists them.
      * A resume goes on with the list its predecessor left in the state, so
@@ -1029,6 +1065,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
     /** Whether its session event has been recorded. See sendSession(). */
     sessionSent: false,
   };
+  run.adopting = new Promise((resolve) => {
+    run.adopted = resolve;
+  });
   live = run;
 
   run.capture = new Capture({
@@ -1197,6 +1236,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // The tabs open when a new capture starts have their pages recorded as
   // they are (navigate how existing); a resumed capture recorded them before.
   await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything({ existing: !resume })));
+  run.adopted();
   await scheduleTicks();
 
   // Start answers with the policy pinned, for the popup to show.
@@ -1271,6 +1311,8 @@ async function stop() {
   if (!live) return status();
   const ctx = live;
   ctx.stopping = true;
+  // An agent's hello waiting for the tabs to be attached waits no more.
+  ctx.adopted?.();
   // What a socket still open now is taken to have lasted until.
   const endedAt = Date.now();
 

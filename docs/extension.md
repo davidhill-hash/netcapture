@@ -387,7 +387,10 @@ change what it reads, and it cannot change the page.
 - **Worker restarts and extension reloads.** After a service worker restart
   the agents carry on and reconnect, and the resumed capture registers the
   script again and injects it into the tabs it takes over, where an agent
-  that is still alive keeps its place. An extension reload or update cuts
+  that is still alive keeps its place. An agent that says hello while its
+  tab is still being attached, at Start or after a restart, is answered
+  once the attach is done, waiting at most 5 seconds, so that it keeps what
+  it held. An extension reload or update cuts
   every agent off from the extension: each takes itself apart at its next
   event, and the resumed capture injects new ones.
 - **Stop** asks the armed agents for the actions they still hold, waits at

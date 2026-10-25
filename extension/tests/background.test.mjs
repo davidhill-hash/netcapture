@@ -3809,6 +3809,46 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // A worker restart while an agent holds actions, with tab 7 slow to answer
+  // when the new worker attaches it again: the agent reconnects as soon as
+  // the new worker records, before the tab is attached, and waits for that,
+  // rather than being told to disarm, which would drop what it held. So
+  // does a frame's first hello.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'agent-adopt', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const oldPort = await agentPortFrom(contentScript());
+  slowEnable.add(7);
+  await import('../background.js?agent-adopt');
+  oldPort.drop();
+  await until(() => [...waiting].some((call) => call.tabId === 7), "the new worker's Network.enable on tab 7");
+  const reconnected = fakePort('netcapture-page', contentScript());
+  listeners.connect(reconnected);
+  reconnected.post({ t: 'hello', url: 'https://example.com/', top: true, path: [], prerendering: false });
+  const frameHello = helloFrom(contentScript({ frameId: 3, url: 'https://chat.example.test/', tabUrl: 'https://example.com/' }), { path: [0] });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const meanwhile = structuredClone(reconnected.sent);
+  unblock(7);
+  await until(() => reconnected.sent.length > 0, 'the answer once tab 7 is attached');
+  const frameAnswer = await frameHello;
+  reconnected.post({ t: 'acts', items: [{ kind: 'click', at: Date.now() - 2000, target: SAVE_BUTTON }] });
+  const click = await eventSeen(captureId, (e) => e.kind === 'click' && e.name === 'Save', 'the held click');
+  const letGo = reconnected.disconnected;
+  await stopAndDrain();
+  check('an agent reconnecting while its tab is attached again waits for it, and is armed, not told to disarm', () => {
+    assert.deepEqual(meanwhile, []);
+    assert.equal(reconnected.sent[0].t, 'arm');
+    assert.equal(letGo, false);
+    assert.equal(click.tab, 7);
+  });
+  check("and so does a frame's first hello", () => assert.equal(frameAnswer.arm, true));
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // A worker that starts with no capture recording lets go of a registration left behind.
   registered.set('netcapture-page', { id: 'netcapture-page', js: AGENT_FILES });
   await import('../background.js?agent-leftover');
