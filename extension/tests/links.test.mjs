@@ -1,0 +1,382 @@
+// Value links (links.js): the leaves read from requests and frames, how
+// values compare, the windows and rings, links made from either side, and
+// the caps. links.js is pure, so it runs in Node with a clock of its own.
+//
+//   node extension/tests/links.test.mjs
+
+import assert from 'node:assert/strict';
+
+import { LINKS, MATCHES, ValueLinker, frameLeaves, matchOf, requestLeaves } from '../links.js';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    // Bodies run synchronously: await the events, then check. A promise here
+    // would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the events before check()');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const T0 = 1_789_208_120_000;
+const TAB = 3;
+
+/** A linker on a clock of its own, and the events it emits. */
+function makeLinker(limits = LINKS) {
+  const env = { clock: T0, events: [] };
+  let n = 0;
+  const linker = new ValueLinker({
+    emit: (fields) => {
+      const event = { id: `k3f9qa.${++n}`, ...fields };
+      for (const key of Object.keys(event)) if (event[key] === undefined) delete event[key];
+      env.events.push(event);
+      return event;
+    },
+    now: () => env.clock,
+    limits,
+  });
+  const links = () => env.events.filter((e) => e.kind === 'link');
+  return { linker, env, links };
+}
+
+/** A HAR entry, as capture.js emits it before masking. */
+function entry({ url = 'https://blog.example.com/api/sink', method = 'POST', t = T0, req = 'R1', tab = TAB, body, type = 'application/json', base64 = false } = {}) {
+  const request = { method, url, headers: [] };
+  if (body != null) request.postData = { mimeType: type, text: body, ...(base64 ? { _encoding: 'base64' } : {}) };
+  return { startedDateTime: new Date(t).toISOString(), request, _requestId: req, _tabId: tab };
+}
+
+/** A commit as page.js hands it over. */
+const commit = (fields) => ({ tab: TAB, e: 'k3f9qa.1', t: T0, ...fields });
+
+const ats = (leaves) => leaves.map((l) => `${l.at}=${l.value}`);
+const linkOf = (l) => `${l.e} ${l.req} ${l.at} ${l.match}${l.masked ? ` masked:${l.masked}` : ''}`;
+
+// --- leaves --------------------------------------------------------------------
+
+check('a URL gives its query fields, decoded (+ as a space), and its path segments by index', () => {
+  const leaves = requestLeaves(entry({ method: 'GET', url: 'https://blog.example.com/admin/posts/spring%20update?q=spring+up&tag=a%26b#top' }));
+  assert.deepEqual(ats(leaves), ['query:q=spring up', 'query:tag=a&b', 'path:0=admin', 'path:1=posts', 'path:2=spring update']);
+});
+
+check('a urlencoded body gives form fields; one holding JSON, its values one level down', () => {
+  const body = 'post%5Btitle%5D=Spring+update&_method=PATCH&data=%7B%22slug%22%3A%22spring%22%7D';
+  assert.deepEqual(ats(requestLeaves(entry({ body, type: 'application/x-www-form-urlencoded' }))), [
+    'path:0=api',
+    'path:1=sink',
+    'form:post[title]=Spring update',
+    'form:_method=PATCH',
+    'form:data={"slug":"spring"}',
+    'form:data>$.slug=spring',
+  ]);
+});
+
+check('a JSON body gives its paths, booleans as booleans, and a JSON string inside a value one level down', () => {
+  const body = JSON.stringify({ post: { title: 'Spring', status: 'draft', featured: true, n: 42 }, tags: ['a', 'b'], meta: JSON.stringify({ note: 'deep' }) });
+  const leaves = requestLeaves(entry({ url: 'https://blog.example.com/x', body }));
+  assert.deepEqual(ats(leaves), [
+    'path:0=x',
+    'body:$.post.title=Spring',
+    'body:$.post.status=draft',
+    'body:$.post.featured=true',
+    'body:$.post.n=42',
+    'body:$.tags[0]=a',
+    'body:$.tags[1]=b',
+    'body:$.meta={"note":"deep"}',
+    'body:$.meta>$.note=deep',
+  ]);
+  assert.deepEqual(leaves.filter((l) => l.bool).map((l) => l.at), ['body:$.post.featured']);
+});
+
+check('GraphQL: the variables of a mutation by their JSON paths, and string arguments written into its query', () => {
+  const body = JSON.stringify({ operationName: 'AddTag', query: 'mutation AddTag($name: String!) { addTag(name: $name, colour: "teal") { id } }', variables: { name: 'spring' } });
+  const leaves = ats(requestLeaves(entry({ url: 'https://app.example.test/graphql', body })));
+  assert.ok(leaves.includes('body:$.variables.name=spring'), leaves.join(' '));
+  assert.ok(leaves.includes('body:$.query>colour=teal'), leaves.join(' '));
+  // A GET sends its variables in the query string.
+  const get = ats(requestLeaves(entry({ method: 'GET', url: `https://app.example.test/graphql?operationName=Post&variables=${encodeURIComponent('{"slug":"spring"}')}` })));
+  assert.ok(get.includes('query:variables>$.slug=spring'), get.join(' '));
+});
+
+const BOUNDARY = '----nc7xq';
+const multipart = (parts) =>
+  `${parts.map(([head, value]) => `--${BOUNDARY}\r\n${head}\r\n\r\n${value}\r\n`).join('')}--${BOUNDARY}--\r\n`;
+
+check('a multipart body gives its text parts and the file names of its file parts, as part:<name>', () => {
+  const body = multipart([
+    ['Content-Disposition: form-data; name="caption"', 'Cover for spring'],
+    ['Content-Disposition: form-data; name="post[cover]"; filename="cover.jpg"\r\nContent-Type: image/jpeg', 'JPEGBYTES'],
+  ]);
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/u', body, type: `multipart/form-data; boundary=${BOUNDARY}` }))), [
+    'path:0=u',
+    'part:caption=Cover for spring',
+    'part:post[cover]=cover.jpg',
+  ]);
+});
+
+check('a binary multipart body (base64) is read from its bytes: UTF-8 text parts and file names; other binary bodies give nothing', () => {
+  const bytes = Buffer.concat([
+    Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="caption"\r\n\r\nCafé crème\r\n`),
+    Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="cover"; filename="naïve.png"\r\nContent-Type: image/png\r\n\r\n`),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]),
+    Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
+  ]);
+  const leaves = requestLeaves(entry({ url: 'https://blog.example.com/u', body: bytes.toString('base64'), base64: true, type: `multipart/form-data; boundary=${BOUNDARY}` }));
+  assert.deepEqual(ats(leaves), ['path:0=u', 'part:caption=Café crème', 'part:cover=naïve.png']);
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/u', body: 'AAEC', base64: true, type: 'application/octet-stream' }))), ['path:0=u']);
+});
+
+check('a body of no format is one value, whole: body', () => {
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/', body: 'hello there', type: 'text/plain' }))), ['body=hello there']);
+});
+
+check('WebSocket frames: ws:<i>:<path> for JSON, ws:<i> for text of no format', () => {
+  assert.deepEqual(ats(frameLeaves(4, JSON.stringify({ type: 'say', text: 'hello there', urgent: false }))), ['ws:4:$.type=say', 'ws:4:$.text=hello there', 'ws:4:$.urgent=false']);
+  assert.deepEqual(ats(frameLeaves(0, 'plain words')), ['ws:0=plain words']);
+});
+
+check('at most 5,000 leaves are read from one request, nothing longer than a live value, and over 1 MB a body is not parsed', () => {
+  const many = JSON.stringify(Array.from({ length: 6000 }, (_, i) => `v${i}`));
+  assert.equal(requestLeaves(entry({ url: 'https://blog.example.com/', body: many })).length, LINKS.entryLeaves);
+  const long = JSON.stringify({ a: 'x'.repeat(LINKS.valueChars + 1), b: 'kept' });
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/', body: long }))), ['body:$.b=kept']);
+  const huge = JSON.stringify({ a: 'kept', pad: 'x'.repeat(LINKS.parseChars) });
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/', body: huge }))), []);
+});
+
+check('URLs other than http(s) and ws(s) give nothing', () => {
+  assert.deepEqual(requestLeaves(entry({ method: 'GET', url: 'data:text/plain,hello%20there' })), []);
+  assert.deepEqual(requestLeaves(entry({ method: 'GET', url: 'not a url' })), []);
+});
+
+// --- matching --------------------------------------------------------------------
+
+/** A commit record ready for matchOf(), made through a linker. */
+function recordOf(c) {
+  const { linker } = makeLinker();
+  linker.commit({ ...c, tab: 1, e: 'e1' });
+  return linker.tabs.get(1).commits[0];
+}
+const leafOf = (value, extra = {}) => {
+  const text = value.trim();
+  const digits = /^[\d\s.()/+-]+$/.test(text) && text.replace(/\D+/g, '').length >= 6 ? text.replace(/\D+/g, '') : null;
+  return { at: 'body:$.x', text, fold: text.toLowerCase(), digits, ...extra };
+};
+
+check('each match kind: exact (trimmed), case, digits, option, typing, prefix', () => {
+  const typed = recordOf({ t: T0, editAt: T0 - 4000, values: [{ value: '  Spring Update ', match: 'exact' }], typed: [{ value: 'Spring Up', at: T0 - 1500 }] });
+  assert.equal(matchOf(typed, leafOf('Spring Update'), T0 + 10), 'exact');
+  assert.equal(matchOf(typed, leafOf('spring update'), T0 + 10), 'case');
+  assert.equal(matchOf(typed, leafOf('Spring Up'), T0 - 1000), 'typing');
+  assert.equal(matchOf(typed, leafOf('spr'), T0 - 2000), 'prefix');
+  assert.equal(matchOf(typed, leafOf('Spring Updates'), T0 + 10), null);
+  const phone = recordOf({ t: T0, values: [{ value: '(555) 010-9999', match: 'exact' }] });
+  assert.equal(matchOf(phone, leafOf('5550109999'), T0 + 10), 'digits');
+  assert.equal(matchOf(phone, leafOf('call 5550109999'), T0 + 10), null, 'digits are compared only in a value of digits and separators');
+  const short = recordOf({ t: T0, values: [{ value: '12-34', match: 'exact' }] });
+  assert.equal(matchOf(short, leafOf('1234'), T0 + 10), null, 'fewer than 6 digits are not compared as digits');
+  const select = recordOf({ t: T0, values: [{ value: 'published', match: 'option' }, { value: 'Published', match: 'option' }] });
+  assert.equal(matchOf(select, leafOf('published'), T0 + 10), 'option');
+  assert.equal(matchOf(select, leafOf('PUBLISHED'), T0 + 10), 'option');
+  assert.deepEqual(MATCHES, ['exact', 'option', 'case', 'digits', 'typing', 'prefix']);
+});
+
+check('a prefix is at least 3 characters, of a value being typed when the request started, within 10 s of it', () => {
+  const c = recordOf({ t: T0, editAt: T0 - 30_000, values: [{ value: 'spring', match: 'exact' }], typed: [{ value: 'sprin', at: T0 - 25_000 }] });
+  assert.equal(matchOf(c, leafOf('sp'), T0 - 500), null, 'too short');
+  assert.equal(matchOf(c, leafOf('spr'), T0 - 500), 'prefix');
+  assert.equal(matchOf(c, leafOf('SPR'), T0 - 500), 'prefix', 'case-folded, as a typeahead may send it');
+  assert.equal(matchOf(c, leafOf('spr'), T0 - 19_000), 'prefix', 'near what was typed then');
+  assert.equal(matchOf(c, leafOf('spr'), T0 - 12_000), null, 'more than 10 s from anything typed');
+  assert.equal(matchOf(c, leafOf('spr'), T0 + 1000), null, 'not after the commit: the edit is over');
+});
+
+check('a value shorter than 4 characters, and a checked state, link only within 10 s of their commit', () => {
+  const c = recordOf({ t: T0, values: [{ value: 'on', match: 'exact' }], bool: true });
+  assert.equal(matchOf(c, leafOf('on'), T0 + 9_000), 'exact');
+  assert.equal(matchOf(c, leafOf('on'), T0 + 11_000), null);
+  assert.equal(matchOf(c, { at: 'body:$.f', bool: true }, T0 + 9_000), 'exact');
+  assert.equal(matchOf(c, { at: 'body:$.f', bool: false }, T0 + 9_000), null);
+  assert.equal(matchOf(c, { at: 'body:$.f', bool: true }, T0 + 11_000), null);
+  const long = recordOf({ t: T0, values: [{ value: 'spring', match: 'exact' }] });
+  assert.equal(matchOf(long, leafOf('spring'), T0 + 29 * 60_000), 'exact', 'a value of 4 characters or more, for as long as its commit is kept');
+});
+
+check('started-after: a request links only to a field whose edit began before it started, less 20 ms', () => {
+  const c = recordOf({ t: T0, editAt: T0 - 3000, values: [{ value: 'spring', match: 'exact' }] });
+  assert.equal(matchOf(c, leafOf('spring'), T0 - 3000 - 15), 'exact');
+  assert.equal(matchOf(c, leafOf('spring'), T0 - 3000 - 25), null);
+  const picked = recordOf({ t: T0, values: [{ value: 'cover.jpg', match: 'exact' }] });
+  assert.equal(matchOf(picked, leafOf('cover.jpg'), T0 - 25), null, 'with no typing, the commit is when it began');
+});
+
+// --- links, from either side ---------------------------------------------------------
+
+check('a request after the commit links when it is emitted: e, req, at, match, t, tab, and no value', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.27', t: T0, editAt: T0 - 2000, values: [{ value: 'Spring update', match: 'exact' }] }));
+  env.clock = T0 + 600;
+  linker.entry(entry({ t: T0 + 500, req: '6120.311', body: 'post%5Btitle%5D=Spring+update&post%5Bstatus%5D=draft', type: 'application/x-www-form-urlencoded' }));
+  assert.deepEqual(links(), [{ id: 'k3f9qa.1', kind: 'link', t: T0 + 500, tab: TAB, e: 'k3f9qa.27', req: '6120.311', at: 'form:post[title]', match: 'exact' }]);
+});
+
+check('a request sent while the field was typed into links when the value is committed: autosave and typeahead before the commit', () => {
+  const { linker, env, links } = makeLinker();
+  // The title typed into from T0 + 100, saved as it changes, committed at T0 + 1000 when the search box takes the focus.
+  linker.edited(TAB, T0 + 100);
+  env.clock = T0 + 350;
+  linker.entry(entry({ t: T0 + 300, req: 'A1', body: JSON.stringify({ title: 'Spring upd' }) }));
+  env.clock = T0 + 950;
+  linker.entry(entry({ t: T0 + 900, req: 'A2', body: JSON.stringify({ title: 'Spring update' }) }));
+  assert.deepEqual(links(), [], 'nothing before the commit');
+  env.clock = T0 + 1000;
+  linker.commit(commit({ e: 'k3f9qa.2', t: T0 + 1000, editAt: T0 + 100, values: [{ value: 'Spring update', match: 'exact' }], typed: [{ value: 'Spring upd', at: T0 + 250 }] }));
+  // The search box typed into, which asks as it goes, committed at T0 + 1450.
+  linker.edited(TAB, T0 + 1050);
+  env.clock = T0 + 1150;
+  linker.entry(entry({ method: 'GET', t: T0 + 1100, req: 'L1', url: 'https://blog.example.com/api/lookup?q=sp' }));
+  env.clock = T0 + 1250;
+  linker.entry(entry({ method: 'GET', t: T0 + 1200, req: 'L2', url: 'https://blog.example.com/api/lookup?q=spr' }));
+  env.clock = T0 + 1500;
+  linker.commit(commit({ e: 'k3f9qa.3', t: T0 + 1450, editAt: T0 + 1050, values: [{ value: 'spring', match: 'exact' }], field: 'q' }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.2 A1 body:$.title typing', 'k3f9qa.2 A2 body:$.title exact', 'k3f9qa.3 L2 query:q prefix']);
+});
+
+check('requests of a tab where nothing was edited, and what was sent over a minute before a commit, are not kept', () => {
+  const { linker, env, links } = makeLinker();
+  linker.entry(entry({ req: 'X1', body: JSON.stringify({ title: 'Spring update' }) }));
+  assert.equal(linker.tabs.size, 0, 'no tab state for a tab nothing was typed in');
+  linker.edited(TAB, T0);
+  linker.entry(entry({ t: T0 + 100, req: 'X2', body: JSON.stringify({ title: 'Spring update' }) }));
+  env.clock = T0 + 61_000;
+  linker.commit(commit({ t: T0 + 61_000, editAt: T0, values: [{ value: 'Spring update', match: 'exact' }] }));
+  assert.deepEqual(links(), []);
+});
+
+check('of several commits of one field, a request links to the latest it started after; of different fields, to each', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.1', t: T0, field: 'say', values: [{ value: 'hello there', match: 'exact' }] }));
+  env.clock = T0 + 100;
+  linker.entry(entry({ t: T0 + 50, req: 'S1', body: 'hello there', type: 'text/plain' }));
+  linker.commit(commit({ e: 'k3f9qa.2', t: T0 + 200, editAt: T0 + 150, field: 'say', values: [{ value: 'hello there', match: 'exact' }] }));
+  linker.commit(commit({ e: 'k3f9qa.3', t: T0 + 210, field: 'other', values: [{ value: 'hello there', match: 'exact' }] }));
+  env.clock = T0 + 400;
+  linker.entry(entry({ t: T0 + 300, req: 'S2', body: 'hello there', type: 'text/plain' }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.1 S1 body exact', 'k3f9qa.2 S2 body exact', 'k3f9qa.3 S2 body exact']);
+});
+
+check('each (e, req, at) is linked once: a redirect\'s hops and a second look at the same request add nothing', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ values: [{ value: 'spring', match: 'exact' }] }));
+  env.clock = T0 + 100;
+  const sent = entry({ method: 'GET', t: T0 + 50, req: 'R9', url: 'https://blog.example.com/search?q=spring' });
+  linker.entry(sent);
+  linker.entry({ ...sent, request: { ...sent.request, url: 'https://blog.example.com/search/?q=spring' } });
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.1 R9 query:q exact']);
+});
+
+check('WebSocket frames link as each arrives, at ws:<i>:<path>, by the socket\'s request id', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.5', values: [{ value: 'hello there', match: 'exact' }] }));
+  env.clock = T0 + 300;
+  linker.frame({ tabId: TAB, req: 'WS1', index: 0, text: JSON.stringify({ type: 'hello' }), t: T0 + 100 });
+  linker.frame({ tabId: TAB, req: 'WS1', index: 2, text: JSON.stringify({ type: 'say', text: 'hello there' }), t: T0 + 250 });
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.5 WS1 ws:2:$.text exact']);
+  assert.equal(links()[0].t, T0 + 250);
+  // A frame sent while typing links at the commit, as a request does.
+  linker.edited(TAB, T0 + 400);
+  linker.frame({ tabId: TAB, req: 'WS1', index: 4, text: 'draft message', t: T0 + 500 });
+  env.clock = T0 + 900;
+  linker.commit(commit({ e: 'k3f9qa.6', t: T0 + 800, editAt: T0 + 400, values: [{ value: 'draft message', match: 'exact' }] }));
+  assert.deepEqual(links().map(linkOf).slice(1), ['k3f9qa.6 WS1 ws:4 exact']);
+});
+
+check('a masked value is linked, with masked: <reason>, and no link holds a value', () => {
+  const { linker, env, links } = makeLinker();
+  const secret = 'Tr0ub4dor&3-extra';
+  linker.commit(commit({ e: 'k3f9qa.9', masked: 'password', editAt: T0 - 1000, values: [{ value: secret, match: 'exact' }], typed: [{ value: 'Tr0ub4dor', at: T0 - 500 }] }));
+  env.clock = T0 + 100;
+  linker.entry(entry({ t: T0 + 50, req: 'L9', body: JSON.stringify({ user: 'ada', p: secret }) }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.9 L9 body:$.p exact masked:password']);
+  const text = JSON.stringify(env.events);
+  assert.ok(!text.includes(secret) && !text.includes('Tr0ub4dor'), text);
+});
+
+check('booleans: a checkbox checked links to true within 10 s; the same true later does not', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.4', values: [{ value: 'on', match: 'exact' }], bool: true }));
+  env.clock = T0 + 2000;
+  linker.entry(entry({ t: T0 + 1000, req: 'B1', body: JSON.stringify({ post: { featured: true, pinned: false } }) }));
+  env.clock = T0 + 20_000;
+  linker.entry(entry({ t: T0 + 19_000, req: 'B2', body: JSON.stringify({ post: { featured: true } }) }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.4 B1 body:$.post.featured exact']);
+});
+
+check('commits are kept 30 minutes, at most 200 a tab; a tab forgotten keeps none', () => {
+  const { linker, env, links } = makeLinker();
+  for (let i = 0; i < 201; i++) linker.commit(commit({ e: `k3f9qa.${i + 1}`, t: T0 + i, field: `f${i}`, values: [{ value: `value-${i}`, match: 'exact' }] }));
+  assert.equal(linker.tabs.get(TAB).commits.length, 200);
+  env.clock = T0 + 1000;
+  linker.entry(entry({ t: T0 + 900, req: 'C1', body: JSON.stringify({ a: 'value-0', b: 'value-200' }) }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.201 C1 body:$.b exact'], 'the oldest went');
+  env.clock = T0 + 31 * 60_000;
+  linker.entry(entry({ t: env.clock - 10, req: 'C2', body: JSON.stringify({ b: 'value-200' }) }));
+  assert.equal(links().length, 1, 'too old');
+  linker.commit(commit({ e: 'k3f9qa.300', t: env.clock, values: [{ value: 'value-x', match: 'exact' }] }));
+  linker.forget(TAB);
+  linker.entry(entry({ t: env.clock + 10, req: 'C3', body: JSON.stringify({ b: 'value-x' }) }));
+  assert.equal(links().length, 1, 'forgotten');
+});
+
+check('the leaf ring holds at most 2,000 leaves a tab, the latest', () => {
+  const { linker } = makeLinker();
+  linker.edited(TAB, T0);
+  for (let i = 0; i < 30; i++) linker.entry(entry({ t: T0 + i, req: `F${i}`, body: JSON.stringify(Array.from({ length: 100 }, (_, k) => `v${i}-${k}`)) }));
+  const tab = linker.tabs.get(TAB);
+  assert.ok(tab.leafCount <= LINKS.leaves, String(tab.leafCount));
+  assert.equal(tab.items.at(-1).req, 'F29');
+});
+
+await (async () => {
+  const limits = { ...LINKS, perEntry: 2, perCapture: 3, gapMs: 20 };
+  const { linker, env, links } = makeLinker(limits);
+  linker.commit(commit({ values: [{ value: 'spring', match: 'exact' }] }));
+  env.clock = T0 + 100;
+  linker.entry(entry({ t: T0 + 50, req: 'P1', body: JSON.stringify({ a: 'spring', b: 'spring', c: 'spring' }) }));
+  linker.entry(entry({ t: T0 + 60, req: 'P2', body: JSON.stringify({ a: 'spring', b: 'spring' }) }));
+  await sleep(60);
+  const gaps = env.events.filter((e) => e.kind === 'gap');
+  check('at most 20 links a request and 50,000 a capture; what is over is a cap gap of kind link, at most once a second', () => {
+    assert.deepEqual(links().map((l) => `${l.req} ${l.at}`), ['P1 body:$.a', 'P1 body:$.b', 'P2 body:$.a']);
+    assert.deepEqual(gaps.map(({ id, t, ...g }) => g), [{ kind: 'gap', tab: TAB, reason: 'cap', kinds: ['link'], since: T0 + 100, dropped: 2 }]);
+    assert.equal(linker.stats.links, 3);
+    assert.equal(linker.stats.dropped, 2);
+  });
+  linker.entry(entry({ t: T0 + 70, req: 'P3', body: JSON.stringify({ a: 'spring' }) }));
+  linker.drain();
+  check('drain reports what was dropped since, and nothing is linked after it', () => {
+    assert.equal(env.events.filter((e) => e.kind === 'gap').length, 2);
+    linker.commit(commit({ e: 'late', values: [{ value: 'spring', match: 'exact' }] }));
+    linker.entry(entry({ t: T0 + 80, req: 'P4', body: JSON.stringify({ a: 'spring' }) }));
+    assert.equal(links().length, 3);
+  });
+})();
+
+check('a commit with nothing to compare is not kept', () => {
+  const { linker } = makeLinker();
+  linker.commit(commit({ values: [{ value: '   ', match: 'exact' }] }));
+  linker.commit(commit({ values: [] }));
+  assert.equal(linker.tabs.size, 0);
+});
+
+console.log('links');
+console.log(results.join('\n'));
+console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

@@ -1,0 +1,541 @@
+// Value links: which value a person entered on a page a request then sent,
+// and where in the request it went. Each is a `link` event (docs/events.md)
+// naming the entry (the event a value was committed in), the request
+// (`req`, its `_requestId`) and the place (`at`), such as `form:post[title]`,
+// with how the two compare (`match`). Pure, like page.js: the service worker
+// hands it the commits page.js records and the requests and frames capture.js
+// emits, and it hands back the link events, so it runs in Node
+// (tests/links.test.mjs).
+//
+// Values are compared as plain text, in the service worker's memory, and
+// nothing of them is kept but there: not queued, not stored, not uploaded,
+// and lost with the worker. A link carries no value. One of a credential
+// field is linked as any other, and says only why it is masked (`masked`):
+// requests are linked before capture.js masks them, so the value is still
+// there to be found.
+//
+// A link is emitted by whichever side comes second:
+//
+//   - a request (or a WebSocket frame the page sent), when capture.js emits
+//     it, is compared with the commits of its tab (the commit ring);
+//   - a commit, when page.js records it, is compared with the requests and
+//     frames of its tab of the last minute (the leaf ring), which finds the
+//     requests a page sends while a field is typed into, as a typeahead or
+//     an autosave does, before the field's value is committed.
+//
+// A request links only to a field it started after: no earlier than the
+// first input of the edit that committed the value (or the commit, when
+// nothing was typed), less LINKS.skewMs. A value shorter than
+// LINKS.shortChars, and a checkbox's checked state, links only to a request
+// that started within LINKS.nearMs of its commit. Of several commits of one
+// field, a request links to the latest it started after.
+
+// A classic script that defines globalThis.netcaptureMask (see its header).
+import './mask.js';
+
+const MASK = globalThis.netcaptureMask;
+
+/** What value links keep and compare: rings, caps and windows (see the header). */
+export const LINKS = Object.freeze({
+  /** Commits kept per tab, and for how long, in milliseconds. */
+  commits: 200,
+  commitMs: 30 * 60_000,
+  /** Leaves of requests and frames kept per tab, and for how long. */
+  leaves: 2000,
+  leafMs: 60_000,
+  /** The most leaves read from one request or frame, and the longest body text parsed. */
+  entryLeaves: 5000,
+  parseChars: MASK.PARSE_LIMIT,
+  /** The longest leaf or value compared: a field's live value is at most this long (LIVE.valueChars in page.js). */
+  valueChars: 8192,
+  /** The most links one request or frame gets, and one capture. */
+  perEntry: 20,
+  perCapture: 50_000,
+  /** Values shorter than this, and checked states, link only within nearMs of their commit. */
+  shortChars: 4,
+  nearMs: 10_000,
+  /** A prefix of a value being typed links when it is this long, within nearMs of that value. */
+  prefixChars: 3,
+  /** The digits of a value are compared when it has at least this many, and nothing but separators besides. */
+  digits: 6,
+  /** How far apart the clocks of the page, the worker and the network may be. */
+  skewMs: 20,
+  /** How often a gap says links were dropped, at most. */
+  gapMs: 1000,
+  /** The longest `at`. */
+  atChars: 300,
+});
+
+/** Match kinds, from the strongest. */
+export const MATCHES = Object.freeze(['exact', 'option', 'case', 'digits', 'typing', 'prefix']);
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const NON_ASCII = /[^\x00-\x7f]/;
+
+/** `at` clipped to LINKS.atChars, never inside a surrogate pair. */
+function clipAt(at) {
+  if (at.length <= LINKS.atChars) return at;
+  const cut = at.slice(0, LINKS.atChars);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+const decoder = new TextDecoder();
+
+/** Text read one character per byte, as atob() gives a binary body, as UTF-8. */
+function utf8From(binary) {
+  if (!NON_ASCII.test(binary)) return binary;
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i) & 0xff;
+  return decoder.decode(bytes);
+}
+
+// --- leaves ------------------------------------------------------------------
+//
+// What a request sends, as leaves: { at, value, bool }. `at` names where:
+//
+//   query:<name>         a field of the URL's query string
+//   path:<i>             the i-th segment of the URL's path, from 0
+//   form:<name>          a field of a urlencoded body
+//   part:<name>          a text part of a multipart body, or a file part's file name
+//   body:<path>          a JSON body's value ($.post.title, $.tags[0]), a GraphQL
+//                        document's string argument, an XML body's text (/post/title)
+//   body                 a body of no format, whole
+//   ws:<i>:<path>        a value of the i-th frame of a WebSocket, which the page sent
+//   ws:<i>               such a frame of no format, whole
+//
+// and `<at>><path>` for what a string holds one level down: JSON, a GraphQL
+// query, urlencoded fields, as `form:data>$.title` or `query:variables>$.id`.
+
+/** Collects leaves, at most `max`. */
+function collector(max) {
+  const leaves = [];
+  return {
+    leaves,
+    full: () => leaves.length >= max,
+    push(at, value, bool = false) {
+      if (leaves.length >= max || typeof value !== 'string' || value === '' || value.length > LINKS.valueChars) return;
+      leaves.push({ at: clipAt(at), value, bool });
+    },
+  };
+}
+
+/** Push the leaves a tokenizer read (see leavesOf() in mask.js), named `${prefix}${path}`, and what their strings hold one level down. */
+function pushParsed(out, prefix, parsed, decode = (v) => v) {
+  for (const leaf of parsed.leaves) {
+    if (out.full()) return;
+    const at = `${prefix}${leaf.path}`;
+    const value = decode(leaf.value);
+    out.push(at, value, leaf.kind === 'boolean');
+    if (leaf.kind !== 'string' || value.length < 2) continue;
+    const inner = MASK.nestedLeaves(value, leaf.name, { booleans: true });
+    if (!inner) continue;
+    for (const nested of inner.leaves) {
+      if (out.full()) return;
+      out.push(`${at}>${nested.path}`, nested.value, nested.kind === 'boolean');
+    }
+  }
+}
+
+const PREFIX = Object.freeze({ multipart: 'part:', form: 'form:', json: 'body:', graphql: 'body:', xml: 'body:' });
+
+/** A URL's query fields and path segments, for an http(s) or ws(s) URL. */
+function urlLeaves(out, url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (!/^(?:https?|wss?):$/.test(parsed.protocol)) return;
+  const query = parsed.search.slice(1);
+  if (query) {
+    const fields = MASK.leavesOf(query, 'application/x-www-form-urlencoded');
+    if (fields?.format === 'form') pushParsed(out, 'query:', fields);
+  }
+  const segments = parsed.pathname.split('/').slice(1);
+  segments.forEach((segment, i) => {
+    if (!segment) return;
+    let value = segment;
+    try {
+      value = decodeURIComponent(segment);
+    } catch {
+      /* kept as written */
+    }
+    out.push(`path:${i}`, value);
+  });
+}
+
+/** A request body's leaves (HAR postData): of a binary body, only a multipart form's. */
+function bodyLeaves(out, post) {
+  let text = post.text;
+  const binary = post._encoding === 'base64';
+  if (binary) {
+    if (!/^\s*multipart\/form-data\b/i.test(post.mimeType || '')) return;
+    try {
+      text = atob(text);
+    } catch {
+      return;
+    }
+  }
+  const parsed = MASK.leavesOf(text, post.mimeType || '', { booleans: true, files: true });
+  if (parsed) return pushParsed(out, PREFIX[parsed.format], parsed, binary ? utf8From : undefined);
+  // Text of no format, such as a message sent as text/plain: the value is all of it.
+  if (!binary) out.push('body', text);
+}
+
+/**
+ * The leaves of a HAR entry's request, unmasked: its URL's query and path,
+ * and its body. At most `max`. A WebSocket's frames are read as they arrive
+ * (see frameLeaves()), not here.
+ */
+export function requestLeaves(entry, max = LINKS.entryLeaves) {
+  const out = collector(max);
+  const request = entry?.request;
+  if (!isObject(request) || typeof request.url !== 'string') return out.leaves;
+  urlLeaves(out, request.url);
+  const post = request.postData;
+  if (isObject(post) && typeof post.text === 'string' && post.text) bodyLeaves(out, post);
+  return out.leaves;
+}
+
+/** The leaves of the text frame `index` of a WebSocket, which the page sent. At most `max`. */
+export function frameLeaves(index, text, max = LINKS.entryLeaves) {
+  const out = collector(max);
+  if (typeof text !== 'string' || !text) return out.leaves;
+  const parsed = text.length <= LINKS.parseChars ? MASK.leavesOf(text, '', { booleans: true }) : null;
+  if (parsed) pushParsed(out, `ws:${index}:`, parsed);
+  else out.push(`ws:${index}`, text);
+  return out.leaves;
+}
+
+// --- comparing ---------------------------------------------------------------
+
+/** A value as it is compared: trimmed, in Unicode's composed form. */
+function trimmed(value) {
+  const text = String(value).trim();
+  return NON_ASCII.test(text) ? text.normalize('NFC') : text;
+}
+
+/** The digits of a value made of digits and separators only, when there are at least LINKS.digits; else null. */
+function digitsOf(text) {
+  if (!/^[\d\s.()/+-]+$/.test(text)) return null;
+  const digits = text.replace(/\D+/g, '');
+  return digits.length >= LINKS.digits ? digits : null;
+}
+
+/** A value, ready to compare: its text, case-folded, and digits. */
+function prepared(value) {
+  const text = trimmed(value);
+  return { text, fold: text.toLowerCase(), digits: digitsOf(text) };
+}
+
+/** A leaf ready to compare. */
+const prepareLeaf = (leaf) => (leaf.bool ? { at: leaf.at, bool: leaf.value === 'true' } : { at: leaf.at, ...prepared(leaf.value) });
+
+/**
+ * How a commit's values and a leaf of a request that started at `start`
+ * compare: one of MATCHES, or null when they do not, or may not be linked.
+ * A leaf shorter than LINKS.shortChars, or a checked state, is compared only
+ * with a value of its time: the commit, or what was typed, within
+ * LINKS.nearMs of the request.
+ */
+export function matchOf(commit, leaf, start, limits = LINKS) {
+  if (start < commit.editAt - limits.skewMs) return null;
+  const near = (at) => Math.abs(start - at) <= limits.nearMs;
+  if ('bool' in leaf) return commit.bool != null && near(commit.t) && commit.bool === leaf.bool ? 'exact' : null;
+  const { text } = leaf;
+  if (!text) return null;
+  const short = text.length < limits.shortChars;
+  if (!short || near(commit.t)) {
+    let folded = null;
+    for (const v of commit.values) {
+      if (v.text === text) return v.match;
+      if (!folded && v.fold === leaf.fold) folded = v.match === 'option' ? 'option' : 'case';
+    }
+    if (folded) return folded;
+    if (leaf.digits && commit.values.some((v) => v.digits === leaf.digits)) return 'digits';
+  }
+  if (commit.typed.some((v) => v.text === text && (!short || near(v.at)))) return 'typing';
+  // A prefix of what was being typed, sent while it was: as a typeahead asks.
+  if (text.length >= limits.prefixChars && start <= commit.t + limits.skewMs) {
+    const longer = (v) => v.fold.length > leaf.fold.length && v.fold.startsWith(leaf.fold);
+    if (commit.typed.some((v) => longer(v) && near(v.at))) return 'prefix';
+    if (near(commit.t) && commit.values.some((v) => v.match === 'exact' && longer(v))) return 'prefix';
+  }
+  return null;
+}
+
+/**
+ * A commit as the linker compares it: from what page.js gives commit().
+ * `values` are [{ value, match }], match 'exact' or 'option'; `typed` the
+ * live values of its edit, [{ value, at }].
+ */
+function commitRecord(c) {
+  const values = [];
+  const seen = new Set();
+  for (const { value, match } of Array.isArray(c.values) ? c.values : []) {
+    if (typeof value !== 'string' || !value.trim() || value.length > LINKS.valueChars) continue;
+    const p = prepared(value);
+    const key = `${match}\n${p.text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    values.push({ ...p, match: match === 'option' ? 'option' : 'exact' });
+  }
+  const committed = new Set(values.map((v) => v.text));
+  const typed = [];
+  for (const { value, at } of Array.isArray(c.typed) ? c.typed : []) {
+    if (typeof value !== 'string' || !value.trim() || value.length > LINKS.valueChars || typeof at !== 'number') continue;
+    const p = prepared(value);
+    if (committed.has(p.text) || typed.some((v) => v.text === p.text)) continue;
+    typed.push({ ...p, at });
+  }
+  return {
+    e: c.e,
+    t: c.t,
+    editAt: typeof c.editAt === 'number' && c.editAt <= c.t ? c.editAt : c.t,
+    field: c.field ?? `event:${c.e}`,
+    masked: typeof c.masked === 'string' ? c.masked : null,
+    bool: typeof c.bool === 'boolean' ? c.bool : null,
+    values,
+    typed,
+    /** `${req}\n${at}` of the links made, so that each is made once. */
+    links: new Set(),
+  };
+}
+
+// --- the linker ----------------------------------------------------------------
+
+export class ValueLinker {
+  /**
+   * @param {object} opts
+   * @param {(fields: object) => object|null} opts.emit  records an event (page.js's emit())
+   * @param {() => number} [opts.now]
+   * @param {typeof LINKS} [opts.limits]
+   */
+  constructor({ emit, now = () => Date.now(), limits = LINKS }) {
+    Object.assign(this, { emit, now, limits });
+    /**
+     * Per tab: { commits, index, items, leafCount, editedAt }: the commit
+     * ring, oldest first, and its index (see indexOf()); the leaf ring, as
+     * the requests and frames that gave them, and how many leaves it holds;
+     * and when a field of the tab was last edited.
+     */
+    this.tabs = new Map();
+    this.stats = { links: 0, dropped: 0 };
+    /** Per tab: the links dropped for a cap and not yet reported, { since, dropped, timer }. */
+    this.capped = new Map();
+    this.closed = false;
+  }
+
+  tab(tabId) {
+    let tab = this.tabs.get(tabId);
+    if (!tab) {
+      tab = { commits: [], index: null, items: [], leafCount: 0, editedAt: -Infinity };
+      this.tabs.set(tabId, tab);
+    }
+    return tab;
+  }
+
+  /** A field of the tab is being edited: what its requests send is kept for its commit. */
+  edited(tabId, at = this.now()) {
+    if (this.closed || tabId == null) return;
+    const tab = this.tab(tabId);
+    tab.editedAt = Math.max(tab.editedAt, at);
+  }
+
+  /** Whether a tab's requests can link: it has commits, or a field was edited within the last LINKS.leafMs. */
+  busy(tab, now) {
+    this.prune(tab, now);
+    return tab.commits.length > 0 || now - tab.editedAt <= this.limits.leafMs;
+  }
+
+  /** Forget what is too old, or over the rings' sizes. */
+  prune(tab, now) {
+    const { commits, commitMs, leafMs } = this.limits;
+    const before = tab.commits.length;
+    while (tab.commits.length && (tab.commits.length > commits || now - tab.commits[0].t > commitMs)) tab.commits.shift();
+    if (tab.commits.length !== before) tab.index = null;
+    while (tab.items.length && (tab.leafCount > this.limits.leaves || now - tab.items[0].arrived > leafMs)) {
+      tab.leafCount -= tab.items.shift().leaves.length;
+    }
+  }
+
+  /**
+   * The commits of a tab by the values a leaf could equal: their text,
+   * case-folded and digits, and what was typed. Made again when the commits
+   * change, which is far less often than requests come.
+   */
+  indexOf(tab) {
+    if (tab.index) return tab.index;
+    const index = { text: new Map(), fold: new Map(), digits: new Map(), typed: new Map(), booleans: [], typing: [] };
+    const put = (map, key, commit) => {
+      const list = map.get(key);
+      if (list) list.push(commit);
+      else map.set(key, [commit]);
+    };
+    for (const commit of tab.commits) {
+      for (const v of commit.values) {
+        put(index.text, v.text, commit);
+        put(index.fold, v.fold, commit);
+        if (v.digits) put(index.digits, v.digits, commit);
+      }
+      for (const v of commit.typed) put(index.typed, v.text, commit);
+      if (commit.bool != null) index.booleans.push(commit);
+      if (commit.values.some((v) => v.match === 'exact') || commit.typed.length) index.typing.push(commit);
+    }
+    tab.index = index;
+    return index;
+  }
+
+  /** The commits a leaf of a request that started at `start` could match, by the index. */
+  candidates(tab, leaf, start) {
+    const index = this.indexOf(tab);
+    if ('bool' in leaf) return index.booleans;
+    const found = new Set();
+    for (const list of [index.text.get(leaf.text), index.fold.get(leaf.fold), leaf.digits ? index.digits.get(leaf.digits) : null, index.typed.get(leaf.text)]) {
+      if (list) for (const c of list) found.add(c);
+    }
+    if (leaf.text.length >= this.limits.prefixChars) {
+      // A prefix: of the commits whose edit was under way when the request started.
+      const { skewMs } = this.limits;
+      for (const c of index.typing) if (start >= c.editAt - skewMs && start <= c.t + skewMs) found.add(c);
+    }
+    return found;
+  }
+
+  /**
+   * Link the leaves of a request or frame (`item`) to the tab's commits: of
+   * each field, the latest commit a leaf matches.
+   */
+  offer(tabId, tab, item) {
+    for (const leaf of item.leaves) {
+      const best = new Map();
+      for (const commit of this.candidates(tab, leaf, item.start)) {
+        const match = matchOf(commit, leaf, item.start, this.limits);
+        if (!match) continue;
+        const held = best.get(commit.field);
+        if (!held || commit.t > held.commit.t) best.set(commit.field, { commit, match });
+      }
+      for (const { commit, match } of best.values()) this.link(tabId, commit, item, leaf, match);
+    }
+  }
+
+  /** Emit one link, once per (commit, request, place), within the caps. */
+  link(tabId, commit, item, leaf, match) {
+    const key = `${item.req}\n${leaf.at}`;
+    if (commit.links.has(key)) return;
+    if (item.links >= this.limits.perEntry || this.stats.links >= this.limits.perCapture) return this.drop(tabId);
+    commit.links.add(key);
+    item.links += 1;
+    this.stats.links += 1;
+    this.emit({
+      kind: 'link',
+      t: Math.max(commit.t, item.start),
+      tab: tabId,
+      e: commit.e,
+      req: item.req,
+      at: leaf.at,
+      match,
+      masked: commit.masked ?? undefined,
+    });
+  }
+
+  /** A link over a cap: counted, and reported as a gap at most every LINKS.gapMs. */
+  drop(tabId) {
+    this.stats.dropped += 1;
+    let capped = this.capped.get(tabId);
+    if (!capped) {
+      capped = { since: this.now(), dropped: 0, timer: setTimeout(() => this.capGap(tabId), this.limits.gapMs) };
+      this.capped.set(tabId, capped);
+    }
+    capped.dropped += 1;
+  }
+
+  capGap(tabId) {
+    const capped = this.capped.get(tabId);
+    if (!capped) return;
+    clearTimeout(capped.timer);
+    this.capped.delete(tabId);
+    this.emit({ kind: 'gap', t: this.now(), tab: tabId, reason: 'cap', kinds: ['link'], since: capped.since, dropped: capped.dropped });
+  }
+
+  /** Keep a request's or frame's leaves for the commits to come, within the ring. */
+  keep(tab, item) {
+    if (item.leaves.length > this.limits.leaves) item.leaves = item.leaves.slice(0, this.limits.leaves);
+    tab.items.push(item);
+    tab.leafCount += item.leaves.length;
+    this.prune(tab, item.arrived);
+  }
+
+  /**
+   * A value committed in tab `tab`, as page.js recorded it: the event `e`
+   * at `t`, the edit begun at `editAt`, the field it is a value of (an id,
+   * so that a request links to its latest commit only), its `values`, a
+   * checkbox's checked state as `bool`, the live values of its edit as
+   * `typed`, and `masked`, why it was masked, for a credential.
+   */
+  commit(c) {
+    if (this.closed || !isObject(c) || c.tab == null || typeof c.e !== 'string' || typeof c.t !== 'number') return;
+    const commit = commitRecord(c);
+    if (!commit.values.length && commit.bool == null && !commit.typed.length) return;
+    const tab = this.tab(c.tab);
+    tab.commits.push(commit);
+    tab.index = null;
+    this.prune(tab, this.now());
+    // The requests sent before it, as it was typed: those that started after its edit began.
+    for (const item of tab.items) {
+      if (item.start < commit.editAt - this.limits.skewMs) continue;
+      for (const leaf of item.leaves) {
+        const match = matchOf(commit, leaf, item.start, this.limits);
+        if (match) this.link(c.tab, commit, item, leaf, match);
+      }
+    }
+  }
+
+  /** A request, as capture.js emits its entry, before masking. */
+  entry(entry) {
+    if (this.closed || !isObject(entry)) return;
+    const tabId = entry._tabId;
+    const req = entry._requestId;
+    if (tabId == null || typeof req !== 'string' || !req) return;
+    const now = this.now();
+    const tab = this.tabs.get(tabId);
+    if (!tab || !this.busy(tab, now)) return;
+    const start = Date.parse(entry.startedDateTime);
+    const leaves = requestLeaves(entry, this.limits.entryLeaves).map(prepareLeaf);
+    if (!leaves.length) return;
+    this.receive(tabId, tab, { req, start: Number.isFinite(start) ? start : now, arrived: now, leaves, links: 0 });
+  }
+
+  /**
+   * A text frame a page sent over a WebSocket, as it arrives, before masking:
+   * `index` its place among the socket's frames, `t` when it was sent.
+   */
+  frame({ tabId, req, index, text, t }) {
+    if (this.closed || tabId == null || typeof req !== 'string' || !req || !Number.isInteger(index)) return;
+    const now = this.now();
+    const tab = this.tabs.get(tabId);
+    if (!tab || !this.busy(tab, now)) return;
+    const leaves = frameLeaves(index, text, this.limits.entryLeaves).map(prepareLeaf);
+    if (!leaves.length) return;
+    this.receive(tabId, tab, { req, start: typeof t === 'number' && Number.isFinite(t) ? t : now, arrived: now, leaves, links: 0 });
+  }
+
+  receive(tabId, tab, item) {
+    if (tab.commits.length) this.offer(tabId, tab, item);
+    this.keep(tab, item);
+  }
+
+  /** A tab no longer recorded: nothing of it is kept. */
+  forget(tabId) {
+    this.tabs.delete(tabId);
+    if (this.capped.has(tabId)) this.capGap(tabId);
+  }
+
+  /** Recording stops: the drops not yet reported are, and nothing is linked after. */
+  drain() {
+    for (const tabId of [...this.capped.keys()]) this.capGap(tabId);
+    this.tabs.clear();
+    this.closed = true;
+  }
+}
