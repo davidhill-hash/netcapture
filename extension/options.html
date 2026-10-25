@@ -18,6 +18,7 @@
       .check input { margin-top: 3px; }
       button { margin-top: 22px; padding: 8px 16px; border-radius: 6px; border: 1px solid #1d1d1f; background: #1d1d1f; color: #fff; font: inherit; cursor: pointer; }
       #saved { color: #1a7f37; margin-left: 10px; }
+      .problem { color: #b3261e; font-weight: 400; font-size: 12.5px; margin-top: 4px; }
       [hidden] { display: none; }
     </style>
   </head>
@@ -127,11 +128,13 @@
     </div>
     <label>Never describe elements matching
       <div class="hint">
-        CSS selectors, one per line. With Actions on, a click, key or scroll on
-        an element that matches one, or inside one, is recorded as ignored,
-        with nothing of what the element says or where it is on the page.
+        CSS selectors, one per line, at most 100. With Actions on, a click, key
+        or scroll on an element that matches one, or inside one, is recorded
+        as ignored, with nothing of what the element says or where it is on
+        the page.
       </div>
       <textarea id="pageIgnore" placeholder=".account-number&#10;[data-private]"></textarea>
+      <div class="problem" id="pageIgnoreProblem" role="alert" hidden></div>
     </label>
     <div class="check">
       <input type="checkbox" id="redactSecrets" />

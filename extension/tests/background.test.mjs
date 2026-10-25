@@ -3908,6 +3908,25 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // More selectors never described than are applied, as only a profile
+  // written to by other means than Settings holds: the agents are armed with
+  // the first 100, and the policy counts those.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  storage.pageIgnore = Array.from({ length: 120 }, (_, i) => `.private-${i}`);
+  const capture = await send({ type: 'start', label: 'agent-ignore-cap', project: 'blog' });
+  const top = await helloFrom(contentScript());
+  await stopAndDrain();
+  check('agents are armed with the first 100 selectors never described, and the policy counts those', () => {
+    assert.deepEqual(top.ignore, storage.pageIgnore.slice(0, 100));
+    assert.equal(capture.policy.pageIgnore, 100);
+  });
+  delete storage.pageIgnore;
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // Every worker closes the extension's local storage to content scripts,
   // where the agent runs; a Chrome that cannot do that runs no agent.
   check('a worker closes chrome.storage.local to content scripts when it starts', () =>

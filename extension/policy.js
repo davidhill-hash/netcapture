@@ -257,6 +257,26 @@ function serverPart(server) {
   };
 }
 
+// --- never describe ------------------------------------------------------------------
+
+/**
+ * The most selectors **Never describe elements matching** takes. The agent
+ * tests each on its own, against the element acted on and every element whose
+ * text it reads, so their number adds to what every action costs on the
+ * page's main thread. Settings saves no more (options.js), and
+ * page/describe.js takes no more.
+ */
+export const PAGE_IGNORE_MAX = 100;
+
+/**
+ * The selectors of Never describe elements matching a capture applies: the
+ * first PAGE_IGNORE_MAX that are not blank, which is also how many its
+ * policy counts.
+ */
+export function pageIgnoreList(list) {
+  return (Array.isArray(list) ? list : []).filter((s) => typeof s === 'string' && s.trim()).slice(0, PAGE_IGNORE_MAX);
+}
+
 // --- page sites ------------------------------------------------------------------
 //
 // Page activity is recorded only in tabs whose top-level document is on the
@@ -394,8 +414,8 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
     ...resolved,
     ...(anyPageStream ? { pages: normalizePages(pages) } : {}),
     // How many selectors keep elements from being described: their number,
-    // not the selectors, which can name what a page holds.
-    ...(anyPageStream ? { pageIgnore: (settings.pageIgnore ?? []).filter((s) => typeof s === 'string' && s.trim()).length } : {}),
+    // not the selectors, which can name what a page holds; those applied.
+    ...(anyPageStream ? { pageIgnore: pageIgnoreList(settings.pageIgnore).length } : {}),
     maskCredentials: masked,
     ...(masked && maskRules !== null ? { maskRules } : {}),
     redactSecrets: Boolean(settings.redactSecrets),

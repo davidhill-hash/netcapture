@@ -19,7 +19,7 @@
 // and scrolls, on the page sites only.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { normalizePages, resolvePolicy, siteOf } from './policy.js';
+import { normalizePages, pageIgnoreList, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
@@ -714,9 +714,9 @@ function parentOrigin(msg) {
   return typeof origin === 'string' && origin.length <= 2048 && /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+$/i.test(origin) ? origin : undefined;
 }
 
-/** The selectors of Never describe elements matching, as agents are armed with them. */
+/** The selectors of Never describe elements matching, as agents are armed with them, and as the policy counts them. */
 function ignoreList(run) {
-  return (run.config.pageIgnore ?? []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 100);
+  return pageIgnoreList(run.config.pageIgnore);
 }
 
 /** What an agent is armed with: the worker's boot, whether to mask, and what never to describe. */

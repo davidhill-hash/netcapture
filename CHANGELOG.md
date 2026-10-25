@@ -156,7 +156,8 @@ project uses [Semantic Versioning](https://semver.org/).
   nothing of what they say or where they are, and whose text is in no other
   element's description, such as the table row they share with a button.
   A frame inside one, of any origin, describes nothing. Each selector is
-  tested on its own. The policy counts them as `pageIgnore`.
+  tested on its own, at most 100 of them: Settings does not save more, and
+  says so. The policy counts them as `pageIgnore`.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.

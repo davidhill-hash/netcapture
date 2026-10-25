@@ -13,6 +13,7 @@ import {
   CHROME_BODY_CEILING,
   LEGACY_BODY_LIMIT,
   OFFERED_PRESETS,
+  PAGE_IGNORE_MAX,
   POLICY_MAX_BYTES,
   PRESETS,
   PRESET_LABELS,
@@ -24,6 +25,7 @@ import {
   normalizePages,
   normalizeRecord,
   onPageSites,
+  pageIgnoreList,
   policyLine,
   presetLabel,
   presetRecord,
@@ -629,6 +631,15 @@ check('the policy counts the selectors never described, with page activity on, a
   assert.equal(resolvePolicy({ record: light, settings: { ...SETTINGS, pageIgnore: ['.account', '#billing', '  '] } }).pageIgnore, 2);
   assert.equal(resolvePolicy({ record: light, settings: SETTINGS }).pageIgnore, 0);
   assert.equal('pageIgnore' in resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, pageIgnore: ['.account'] } }), false);
+});
+
+check('at most 100 selectors are applied, and the policy counts those, not every one set', () => {
+  const many = Array.from({ length: 120 }, (_, i) => `.private-${i}`);
+  const applied = pageIgnoreList(['  ', ...many, 42]);
+  assert.equal(PAGE_IGNORE_MAX, 100);
+  assert.deepEqual(applied, many.slice(0, 100));
+  assert.equal(resolvePolicy({ record: presetRecord('light'), settings: { ...SETTINGS, pageIgnore: many } }).pageIgnore, 100);
+  assert.deepEqual(pageIgnoreList(undefined), []);
 });
 
 check('the policy pins the page sites made valid', () => {

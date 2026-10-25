@@ -579,7 +579,8 @@
 
   /**
    * The pageIgnore selectors the page can parse, each on its own, or [] for
-   * none. One it cannot parse is left out rather than failing the rest.
+   * none, of at most the 100 the worker sends (PAGE_IGNORE_MAX in
+   * policy.js). One it cannot parse is left out rather than failing the rest.
    * They are never joined into one: Chrome closes a bracket or a string
    * left open at the end of a selector, so `[data-account` alone matches
    * what it says, but joined to the next it would swallow it.
