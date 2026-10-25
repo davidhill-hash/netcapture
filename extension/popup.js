@@ -122,19 +122,24 @@ async function paintPages(state, record) {
   const recording = Boolean(state.recording);
   const pinned = recording ? (state.policy ?? state.settings?.record) : null;
   const on = pageStreamsOn(recording ? pinned : record);
-  $('#pages').classList.toggle('hidden', !on);
-  if (!on) return;
+  if (!on) {
+    $('#pages').classList.add('hidden');
+    return;
+  }
   if (recording) {
     // The sites recorded on, which the policy lists, clipped when long.
     const pages = state.settings?.pages ?? state.policy?.pages ?? 'all';
     $('#pagesText').textContent = pagesLabel(pages);
     $('#pagesChange').classList.add('hidden');
     $('#pagesEdit').classList.add('hidden');
+    $('#pages').classList.remove('hidden');
     return;
   }
-  $('#pagesChange').classList.remove('hidden');
+  // Worked out before the line is shown, so it never shows without its sites.
   shownPages = pagesChoice ? (pagesChoice.all ? 'all' : normalizePages(pagesChoice.text)) : await proposedPages();
   $('#pagesText').textContent = pagesLabel(shownPages);
+  $('#pagesChange').classList.remove('hidden');
+  $('#pages').classList.remove('hidden');
   // The box follows the proposal until the person changes the sites, and
   // not while they are typing them. From then on it holds what they typed,
   // also while All sites is checked, so that unchecking it goes back to

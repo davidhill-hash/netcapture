@@ -348,11 +348,16 @@ export class Extension {
    * close it with closePopup() when the worker has to be left alone.
    */
   async openPopup({ page: asked } = {}) {
+    const latest = lastOpenedPage.get(this.browser);
     if (this.popup && !this.popup.isClosed()) {
-      if (!asked || this.popupOver === asked) return this.popup;
+      // A popup in a window of its own, opened before there was a page, is
+      // only a stand-in: once a page exists, the toolbar popup over it takes
+      // its place, since what the popup proposes depends on its window.
+      const standIn = !this.popupOver && latest && !latest.isClosed();
+      if (!standIn && (!asked || this.popupOver === asked)) return this.popup;
       await this.closePopup();
     }
-    const over = asked ?? lastOpenedPage.get(this.browser);
+    const over = asked ?? latest;
     const usable = over && !over.isClosed() ? over : null;
     const page = usable ? await this.openToolbarPopup(usable) : await this.openExtensionWindow('popup.html', { width: 340, height: 600 });
     this.popupOver = usable;
