@@ -1108,6 +1108,235 @@ const agentRecorder = (overrides = {}) => {
   });
 }
 
+// --- inputs, files and drags -----------------------------------------------------------------
+//
+// What a person typed or chose, the files they picked or dropped, and what
+// they dragged where, as page/agent.js reports them: the agent masks a
+// credential's value itself, and the recorder checks every member again.
+
+const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input', field: 'post[title]', rect: [10, 20, 300, 24] };
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const at = env.clock - 900;
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'start', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: at + 400, state: 'commit', value: 'Spring update (revised)', target: TITLE });
+  const [start, commit] = events;
+  check('an input starts with no value, and is committed with the value typed, its target in the row', () => {
+    assert.deepEqual(rowOf(start), { id: start.id, kind: 'input', t: at, tab: 7, frame: 'MAIN', top: true, url: TOP.url, page: 'page_a1b2c3d4_1', state: 'start', role: 'textbox', name: 'Title', field: 'post[title]' });
+    assert.deepEqual(start.detail, { target: TITLE });
+    assert.deepEqual([commit.state, commit.value, commit.t, 'truncated' in commit], ['commit', 'Spring update (revised)', at + 400, false]);
+  });
+
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'é'.repeat(1500), target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'cut by the agent', truncated: true, target: TITLE });
+  check('a value is at most 1,000 characters, and says truncated when it was clipped, here or by the agent; the row stays within its size', () => {
+    const [long, cut] = events.slice(-2);
+    assert.equal(long.truncated, true);
+    assert.ok(long.value.length <= 1000 && long.value.length >= 64);
+    assert.ok(bytes(rowOf(long)) <= EVENT_ROW_MAX_BYTES, String(bytes(rowOf(long))));
+    assert.deepEqual([cut.value, cut.truncated], ['cut by the agent', true]);
+  });
+
+  const PASSWORD = { role: 'textbox', name: 'Password', tag: 'input', type: 'password', field: 'password', autocomplete: 'current-password' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: { masked: 'password' }, selected: ['x'], optionValue: 'y', target: PASSWORD });
+  check("a credential's value is {masked: reason}, with no length and nothing of it beside", () => {
+    const e = events.at(-1);
+    assert.deepEqual(e.value, { masked: 'password' });
+    assert.deepEqual(['selected' in e, 'optionValue' in e, 'truncated' in e], [false, false, false]);
+  });
+
+  const CHECKBOX = { role: 'checkbox', name: 'Remember me', tag: 'input', type: 'checkbox', field: 'remember' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'on', checked: true, target: CHECKBOX });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'on', checked: false, target: CHECKBOX });
+  const STATUS = { role: 'combobox', name: 'Status', tag: 'select', field: 'post[status]' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'published', selected: ['Published', 42, 'x'.repeat(300), ...Array(20).fill('More')], target: STATUS });
+  check('a checkbox says checked, absent when not; a select its value and the names of the options chosen', () => {
+    const [on, off, select] = events.slice(-3);
+    assert.deepEqual([on.value, on.checked, off.value, 'checked' in off], ['on', true, 'on', false]);
+    assert.equal(select.value, 'published');
+    assert.equal(select.selected.length, 10);
+    assert.deepEqual(select.selected.slice(0, 2), ['Published', 'x'.repeat(80)]);
+  });
+
+  const COMBO = { role: 'combobox', name: 'Category', tag: 'div', testId: 'category' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: 'Travel', optionValue: 'cat-7', option: { role: 'option', name: 'Travel', testId: 'opt-7', tag: 'li', rect: [1, 2, 3, 4] }, target: COMBO });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'editable', value: 'Body text', target: { role: 'textbox', name: 'Body', tag: 'div' } });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: '834291', boxes: 6, target: { role: 'textbox', name: 'Digit 1', tag: 'input' } });
+  check("a custom listbox's choice is an input via option, with the option's name and value; an editable region's via editable; split boxes say how many", () => {
+    const [option, editable, boxes] = events.slice(-3);
+    assert.deepEqual([option.via, option.value, option.optionValue, option.role, option.name], ['option', 'Travel', 'cat-7', 'combobox', 'Category']);
+    assert.deepEqual(option.detail, { target: COMBO, option: { role: 'option', name: 'Travel', testId: 'opt-7' } });
+    assert.deepEqual([editable.via, editable.value], ['editable', 'Body text']);
+    assert.deepEqual([boxes.value, boxes.detail.boxes], ['834291', 6]);
+  });
+
+  const count = events.length;
+  for (const item of [
+    { kind: 'input', at, state: 'typing', value: 'x', target: TITLE },
+    { kind: 'input', at, state: 'commit', target: TITLE },
+    { kind: 'input', at, state: 'commit', value: { masked: 'Not a reason' }, target: TITLE },
+    { kind: 'input', at, state: 'commit', value: 42, target: TITLE },
+    { kind: 'input', at, state: 'start' },
+  ]) {
+    recorder.agentAction(TOP, item);
+  }
+  check('an input of no state it has, a commit with no value, or one without a target, is not recorded', () => assert.equal(events.length, count));
+}
+
+{
+  // The recorder checks a value the agent did not mask against the card
+  // rule and the credentials typed elsewhere, as the network is masked.
+  const { recorder, events, env } = agentRecorder();
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Tr0ub4dor&3', r: 'password', c: true, at: env.clock }]);
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: ' Tr0ub4dor&3', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'just a title', target: TITLE });
+  const { recorder: off, events: offEvents } = agentRecorder({ mask: null, maskUrl: (u) => u });
+  off.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Tr0ub4dor&3', r: 'password', c: true, at: env.clock }]);
+  off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
+  off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'Tr0ub4dor&3', target: TITLE });
+  check("with Mask credentials on, a value that is a card number, or a credential typed into another field, is masked here too", () =>
+    assert.deepEqual(events.map((e) => e.value), [{ masked: 'card' }, { masked: 'password' }, 'just a title']));
+  check('with it off, values are recorded as typed', () => assert.deepEqual(offEvents.map((e) => e.value), ['4242 4242 4242 4242', 'Tr0ub4dor&3']));
+}
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const COVER = { tag: 'input', type: 'file', name: 'Cover image', nameFrom: 'label', field: 'post[cover]' };
+  recorder.agentAction(TOP, {
+    kind: 'file',
+    at: env.clock,
+    via: 'picker',
+    files: [
+      { name: 'cover.jpg', size: 48213.4, type: 'image/jpeg', path: '/Users/ada/cover.jpg' },
+      { name: 'C:\\Users\\ada\\notes.txt', size: 12, type: 'text/plain' },
+      { name: '../../etc/passwd', size: 5_000_000_000, type: '' },
+      { size: 3 },
+      'nope',
+    ],
+    target: COVER,
+  });
+  const [picked] = events;
+  check('a file picked names each file by its name, size and type, never a path, and nothing of its contents', () => {
+    assert.deepEqual(rowOf(picked), {
+      id: picked.id,
+      kind: 'file',
+      t: env.clock,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: TOP.url,
+      page: 'page_a1b2c3d4_1',
+      via: 'picker',
+      files: [
+        { name: 'cover.jpg', size: 48213, type: 'image/jpeg' },
+        { name: 'notes.txt', size: 12, type: 'text/plain' },
+        { name: 'passwd', size: 5_000_000_000 },
+      ],
+      name: 'Cover image',
+      field: 'post[cover]',
+    });
+    assert.deepEqual(picked.detail, { target: COVER });
+  });
+  const many = Array.from({ length: 25 }, (_, i) => ({ name: `${'photo-'.repeat(30)}${i}.png`, size: 1000 + i, type: `image/x-${'v'.repeat(80)}` }));
+  recorder.agentAction(TOP, { kind: 'file', at: env.clock, via: 'drop', files: many, target: { role: 'region', name: 'Drop zone' } });
+  const dropped = events.at(-1);
+  check('at most 20 files; a row too large for them keeps those that fit, says how many more, and the detail has them all', () => {
+    assert.equal(dropped.via, 'drop');
+    assert.ok(bytes(rowOf(dropped)) <= EVENT_ROW_MAX_BYTES, String(bytes(rowOf(dropped))));
+    assert.ok(dropped.more > 0);
+    assert.equal(dropped.files.length + dropped.more, 20);
+    assert.equal(dropped.detail.files.length, 20);
+    assert.equal(dropped.detail.files[19].name, many[19].name);
+    assert.ok(bytes(dropped) <= EVENT_MAX_BYTES);
+  });
+  const count = events.length;
+  recorder.agentAction(TOP, { kind: 'file', at: env.clock, via: 'picker', files: [], target: COVER });
+  recorder.agentAction(TOP, { kind: 'file', at: env.clock, via: 'paste', files: many.slice(0, 1), target: COVER });
+  check('no file, or a way of giving one that is not picker or drop, is no event', () => assert.equal(events.length, count));
+}
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const card = { role: 'listitem', name: 'Draft A', testId: 'card-a', tag: 'li', rect: [1, 2, 3, 4], context: ['main'] };
+  const column = { role: 'list', name: 'Done', tag: 'ul', field: 'done' };
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock - 300, via: 'html', dx: 12.4, dy: 240.6, from: card, to: column });
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock, via: 'pointer', dx: -80, dy: 0, from: { ignored: true, name: 'secret' }, to: column });
+  const [html, pointer] = events;
+  check('a drag says how, how far, and what it took where, each described lightly', () => {
+    assert.deepEqual(rowOf(html), { id: html.id, kind: 'drag', t: env.clock - 300, tab: 7, frame: 'MAIN', top: true, url: TOP.url, page: 'page_a1b2c3d4_1', via: 'html', dx: 12, dy: 241 });
+    assert.deepEqual(html.detail, { from: { role: 'listitem', name: 'Draft A', testId: 'card-a' }, to: { role: 'list', name: 'Done', field: 'done' } });
+    assert.deepEqual([pointer.via, pointer.dx, pointer.detail.from], ['pointer', -80, { ignored: true }]);
+  });
+  const count = events.length;
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock, via: 'mouse', dx: 1, dy: 1, from: card, to: column });
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock, via: 'html', dx: 1, dy: 1, from: card });
+  check('a drag of no way it knows, or without both ends, is no event', () => assert.equal(events.length, count));
+}
+
+// --- live values ---------------------------------------------------------------------------
+//
+// What the agent reports of the fields being edited, kept in memory only:
+// the latest value of each, and the last one committed. Those of fields
+// whose value is a credential are what the capture masks with (see
+// capture.js): the latest for 60 seconds, the committed for 30 minutes.
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const live = (items, source = TOP) => recorder.agentLive(source, items);
+  live([
+    { f: 'k2m9ax:1', v: 'Spring update', at: env.clock },
+    { f: 'k2m9ax:2', v: 'hunter2-typed', r: 'password', at: env.clock },
+    { f: 'k2m9ax:3', v: '834291', r: 'one-time-code', c: true, at: env.clock },
+    { f: 'k2m9ax:4', v: 'abc', r: 'pin', at: env.clock },
+  ]);
+  const first = recorder.secrets();
+  check('secrets are the values of credential fields, never the others, nor one too short to use', () =>
+    assert.deepEqual(first, [
+      { value: 'hunter2-typed', reason: 'password' },
+      { value: '834291', reason: 'one-time-code' },
+    ]));
+  check('and the same list while nothing changed, so the capture need not prepare it again', () => assert.equal(recorder.secrets(), first));
+  live([{ f: 'k2m9ax:2', v: 'hunter2-typed-more', r: 'password', at: env.clock }]);
+  check("only a field's latest value is used, never what it held while being typed", () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-typed-more']));
+  live([{ f: 'k2m9ax:2', v: 'hunter2-final', r: 'password', c: true, at: env.clock }]);
+  env.clock += 61_000;
+  check('after 60 seconds the latest value is forgotten, the committed one kept', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-final']));
+  env.clock += 30 * 60_000;
+  check('and after 30 minutes that too', () => assert.deepEqual(recorder.secrets(), []));
+  // A field that is not a credential at first is one later, as a card number typed in full.
+  live([{ f: 'k2m9ax:9', v: '4242', at: env.clock }]);
+  live([{ f: 'k2m9ax:9', v: '4242424242424242', r: 'card', at: env.clock }]);
+  live([{ f: 'k2m9ax:9', v: '4242424242424241', at: env.clock }]);
+  check("once a field's value was a credential, the field stays one", () => assert.deepEqual(recorder.secrets(), [{ value: '4242424242424241', reason: 'card' }]));
+  const bad = [
+    { f: 'not a field', v: 'x'.repeat(10), r: 'password' },
+    { f: 'k2m9ax:10', v: 42, r: 'password' },
+    { f: 'k2m9ax:11', v: 'y'.repeat(9000), r: 'password' },
+    { f: 'k2m9ax:12', v: 'zzzzzzzz', r: 'Password!' },
+    null,
+  ];
+  live(bad);
+  live([{ f: 'k2m9ax:13', v: 'from-another-tab', r: 'password' }], { tabId: 8, frameId: 0, url: 'https://blog.example.com/' });
+  live([{ f: 'k2m9ax:14', v: 'from-the-server', r: 'password' }], { ...TOP, frameId: 4, url: `${SERVER}/captures` });
+  check('what is not a value, from a tab not recorded or a frame never armed, is not kept; a reason that is none is no reason', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['4242424242424241']));
+  check('live values are never events', () => assert.deepEqual(events, []));
+  for (let i = 0; i < 600; i++) live([{ f: `k2m9ax:${100 + i}`, v: `value-${i}`, r: 'password', at: env.clock }]);
+  check('at most 500 fields are kept, the latest', () => {
+    const values = recorder.secrets().map((s) => s.value);
+    assert.equal(values.length, 500);
+    assert.equal(values.includes('value-599'), true);
+    assert.equal(values.includes('value-0'), false);
+  });
+  const { recorder: off } = agentRecorder({ mask: null, maskUrl: (u) => u });
+  off.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'hunter2-typed', r: 'password', at: env.clock }]);
+  check('with Mask credentials off there is nothing to mask with', () => assert.equal(off.secrets(), null));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();

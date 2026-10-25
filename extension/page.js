@@ -1,9 +1,12 @@
 // Page activity recorded from the debugger connection the extension already
 // holds: navigations, tabs, dialogs and prerender activations, as events, and
 // the session, gap and mark events around them; and the actions the page
-// agent reports from the page (page/agent.js): clicks, submits, keys and
-// scrolls. Built like capture.js, and as pure: every Chrome dependency is an
-// argument, so the translation runs in Node (tests/page.test.mjs).
+// agent reports from the page (page/agent.js): clicks, submits, keys,
+// scrolls, what was typed or chosen, files and drags, and the live values of
+// the fields being edited, which are kept in memory only, for the capture to
+// mask the network with (see secrets()). Built like capture.js, and as pure:
+// every Chrome dependency is an argument, so the translation runs in Node
+// (tests/page.test.mjs).
 //
 // An event is a JSON object (docs/protocol.md, the events feature; the kinds
 // are docs/events.md): `id`, `kind` and `t`, in milliseconds since the epoch
@@ -40,6 +43,21 @@ const URL_MAX_CHARS = 2048;
 const TITLE_MAX_CHARS = 300;
 const MESSAGE_MAX_CHARS = 500;
 const VALUE_MAX_CHARS = 1000;
+/** The most files a file event names. */
+const FILES_MAX = 20;
+/** The most options a select's commit names, and the longest name of one. */
+const SELECTED_MAX = 10;
+const SELECTED_CHARS = 80;
+/**
+ * Live values: how long a field's latest value and its committed value are
+ * used to mask the network, in milliseconds, how many fields are kept, and
+ * the longest value kept. A longer value cannot be matched whole anyway.
+ */
+export const LIVE = Object.freeze({ latestMs: 60_000, committedMs: 30 * 60_000, fields: 500, valueChars: 8192, minChars: 4 });
+/** A field's id as the agent gives it: its instance, and a count. */
+const FIELD_ID = /^[a-z0-9]{1,12}:\d{1,9}$/;
+/** A reason a value is masked, as mask.js gives them. */
+const REASON = /^[a-z][a-z-]{0,39}$/;
 /** How long Chrome's reason for a navigation it was asked for stays its cause. */
 const CAUSE_MS = 5000;
 /**
@@ -98,10 +116,13 @@ function compact(event) {
 
 /**
  * Keep a row within EVENT_ROW_MAX_BYTES by clipping its long strings, the
- * least useful first, each no shorter than its floor.
+ * least useful first, each no shorter than its floor; a value clipped says
+ * `truncated`. A file event's files that do not fit are left out of the
+ * row, from the last, with `more` saying how many, and the detail has them
+ * all.
  */
 function fitRow(event) {
-  const floors = [['title', 64], ['url', 256], ['message', 64], ['value', 64], ['text', 64]];
+  const floors = [['title', 64], ['url', 256], ['message', 64], ['value', 64], ['text', 64], ['optionValue', 64]];
   const size = () => {
     const { detail, ...row } = event;
     return bytesOf(row);
@@ -113,7 +134,17 @@ function fitRow(event) {
       // Every character is at least one byte of JSON, so cutting as many
       // characters as the row is over makes it fit, when the field allows.
       event[key] = clip(event[key], Math.max(floor, event[key].length - excess));
+      if (key === 'value') event.truncated = true;
       excess = size() - EVENT_ROW_MAX_BYTES;
+    }
+  }
+  if (Array.isArray(event.files) && size() > EVENT_ROW_MAX_BYTES) {
+    const all = event.files;
+    event.detail = { ...event.detail, files: all };
+    event.files = all.map((file) => ({ ...file, name: clip(file.name, 48) }));
+    while (size() > EVENT_ROW_MAX_BYTES && event.files.length > 1) {
+      event.files.pop();
+      event.more = all.length - event.files.length;
     }
   }
 }
@@ -191,6 +222,30 @@ function descriptor(raw) {
   return d;
 }
 
+/** A descriptor reduced to what names an element: its role, name, test id and field, as a drag's ends and a listbox's option are. */
+function lite(raw) {
+  if (!isObject(raw)) return null;
+  const d = descriptor(raw);
+  if (d.ignored) return d;
+  const out = {};
+  for (const key of ['role', 'name', 'testId', 'field']) if (d[key] !== undefined) out[key] = d[key];
+  return out;
+}
+
+/** A value an agent sent: a string, at most VALUE_MAX_CHARS, or { masked: reason }; undefined otherwise. */
+function typedValue(raw) {
+  if (typeof raw === 'string') return clip(raw, VALUE_MAX_CHARS);
+  if (isObject(raw) && typeof raw.masked === 'string' && REASON.test(raw.masked)) return { masked: raw.masked };
+  return undefined;
+}
+
+/** The base name of a file name, should one come with a path. */
+function baseName(name) {
+  if (typeof name !== 'string') return undefined;
+  const base = name.slice(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
+  return base ? clip(base, 255) : undefined;
+}
+
 const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'OS']);
 const MODS = ['ctrl', 'alt', 'shift', 'meta'];
@@ -198,7 +253,10 @@ const MODS = ['ctrl', 'alt', 'shift', 'meta'];
 /**
  * Each kind of action: `read` gives the row fields it has, from what the
  * agent sent, or null for an action of that kind that is not recorded; the
- * members of its target named in `target` are added to the row.
+ * members of its target named in `target` are added to the row; `detail`
+ * gives its detail, from the target and what the agent sent, by default
+ * the target alone. A kind with `target` null has none, and its detail says
+ * what it names.
  */
 const AGENT_KINDS = Object.freeze({
   click: {
@@ -238,6 +296,62 @@ const AGENT_KINDS = Object.freeze({
       y: whole(item.y, 0),
       maxY: whole(item.maxY, 0),
     }),
+  },
+  input: {
+    target: ['role', 'name', 'field'],
+    read: (item) => {
+      const state = item.state === 'start' || item.state === 'commit' ? item.state : null;
+      if (!state) return null;
+      const via = item.via === 'option' || item.via === 'editable' ? item.via : undefined;
+      if (state === 'start') return { state, via };
+      const value = typedValue(item.value);
+      if (value === undefined) return null;
+      const shown = typeof value === 'string';
+      const selected = shown && Array.isArray(item.selected) ? item.selected.filter((s) => typeof s === 'string').slice(0, SELECTED_MAX).map((s) => clip(s, SELECTED_CHARS)) : [];
+      return {
+        state,
+        value,
+        truncated: shown && (item.truncated === true || item.value.length > VALUE_MAX_CHARS),
+        checked: item.checked === true,
+        selected: selected.length ? selected : undefined,
+        via,
+        optionValue: shown && via === 'option' ? text(item.optionValue, VALUE_MAX_CHARS) : undefined,
+      };
+    },
+    detail: (target, item) => {
+      const detail = { target };
+      const option = item.via === 'option' ? lite(item.option) : null;
+      if (option) detail.option = option;
+      const boxes = whole(item.boxes, 2, 64);
+      if (boxes) detail.boxes = boxes;
+      return detail;
+    },
+  },
+  file: {
+    target: ['role', 'name', 'field'],
+    read: (item) => {
+      const via = item.via === 'picker' || item.via === 'drop' ? item.via : null;
+      if (!via || !Array.isArray(item.files)) return null;
+      const files = [];
+      for (const raw of item.files.slice(0, FILES_MAX)) {
+        const name = isObject(raw) ? baseName(raw.name) : undefined;
+        if (!name) continue;
+        const size = typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0 ? Math.min(Math.round(raw.size), Number.MAX_SAFE_INTEGER) : undefined;
+        const file = { name, size, type: text(raw.type, 100) };
+        for (const key of Object.keys(file)) if (file[key] === undefined) delete file[key];
+        files.push(file);
+      }
+      return files.length ? { via, files } : null;
+    },
+  },
+  drag: {
+    target: null,
+    read: (item) => {
+      const via = item.via === 'html' || item.via === 'pointer' ? item.via : null;
+      if (!via || !lite(item.from) || !lite(item.to)) return null;
+      return { via, dx: whole(item.dx), dy: whole(item.dy) };
+    },
+    detail: (_target, item) => ({ from: lite(item.from), to: lite(item.to) }),
   },
 });
 
@@ -347,6 +461,15 @@ export class PageRecorder {
     this.dialogs = new Map();
     /** Title reads and emissions under way. See settled(). */
     this.work = new Set();
+    /**
+     * The live values of the fields being edited, by `${tabId}:${field}`, in
+     * memory only, the most recently changed last: { reason, latest,
+     * latestAt, recent, committed, committedAt }. See agentLive().
+     */
+    this.fields = new Map();
+    /** Bumped whenever what secrets() gives may have changed, and what it gave. */
+    this.fieldsVersion = 0;
+    this.secretsCache = { version: -1, at: 0, list: null, values: null };
   }
 
   // --- the envelope -----------------------------------------------------------
@@ -1075,13 +1198,17 @@ export class PageRecorder {
     if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at, frameOrigin: source.origin, parentOrigin: source.parent })) return null;
     if (item.kind === 'gap') return this.agentGap(source.tabId, item);
     const kind = Object.hasOwn(AGENT_KINDS, item.kind) ? AGENT_KINDS[item.kind] : null;
-    const target = isObject(item.target) ? descriptor(item.target) : null;
-    const fields = kind && target ? kind.read(item) : null;
-    if (!fields || !this.take(source.tabId, item.kind)) return null;
-    const detail = { target };
+    if (!kind) return null;
+    const target = kind.target === null ? null : isObject(item.target) ? descriptor(item.target) : undefined;
+    if (target === undefined) return null;
+    let fields = kind.read(item);
+    if (!fields) return null;
+    if (item.kind === 'input') fields = this.checkValue(fields);
+    if (!this.take(source.tabId, item.kind)) return null;
+    const detail = kind.detail ? kind.detail(target, item) : { target };
     if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter);
     // What the row says of the target: nothing of one the page sites' ignore list keeps out.
-    const shown = target.ignored ? {} : Object.fromEntries(kind.target.map((key) => [key, target[key]]));
+    const shown = !target || target.ignored ? {} : Object.fromEntries(kind.target.map((key) => [key, target[key]]));
     return this.emit({
       kind: item.kind,
       t: this.agentTime(item.at),
@@ -1094,6 +1221,106 @@ export class PageRecorder {
       ...shown,
       detail,
     });
+  }
+
+  /**
+   * A commit's value, checked again with Mask credentials on, as the network
+   * is masked: a card number, or a value typed into a field whose value is a
+   * credential (secrets()), is masked here too, whatever the field the agent
+   * read it from. What goes with a value that is masked is left out.
+   */
+  checkValue(fields) {
+    if (!this.mask || typeof fields.value !== 'string') return fields;
+    const value = fields.value.trim();
+    const reason = this.mask.isCardNumber(value) ? 'card' : (this.secretValues().get(value) ?? null);
+    if (!reason) return fields;
+    return { ...fields, value: { masked: reason }, truncated: undefined, selected: undefined, optionValue: undefined };
+  }
+
+  // --- live values ---------------------------------------------------------------------------
+  //
+  // While a person edits a field, its agent reports its value: at most every
+  // 100 milliseconds for a field whose value is a credential, every 250 for
+  // another, and before each action, as `{ f, v, r, c, at }`: the field's id
+  // in its document, its value, why it is a credential when it is one, and
+  // whether the value was just committed. They are kept here only, never in
+  // an event, never queued, and lost with the worker. The capture masks the
+  // network with those of credential fields (secrets()); the latest value
+  // of each, for LIVE.latestMs, and the last one committed, for
+  // LIVE.committedMs, never the values a field held on the way.
+
+  /** Keep the live values an armed agent reported, from a frame it may record. */
+  agentLive(source, items) {
+    if (this.closed || !source || !Array.isArray(items) || !this.recorded.has(source.tabId)) return;
+    const top = source.frameId === 0;
+    const tab = this.tabs.get(source.tabId);
+    const pageUrl = tab?.url || (top ? source.url : source.topUrl);
+    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: source.url, frameOrigin: source.origin, parentOrigin: source.parent })) return;
+    const now = this.now();
+    for (const item of items) {
+      if (!isObject(item) || typeof item.f !== 'string' || !FIELD_ID.test(item.f)) continue;
+      if (typeof item.v !== 'string' || item.v.length > LIVE.valueChars) continue;
+      const key = `${source.tabId}:${item.f}`;
+      const field = this.fields.get(key) ?? { reason: null, latest: null, latestAt: 0, recent: [], committed: null, committedAt: 0 };
+      // A field that once held a credential stays one, as a card number typed in full and edited after.
+      if (typeof item.r === 'string' && REASON.test(item.r)) field.reason = item.r;
+      field.latest = item.v;
+      field.latestAt = now;
+      field.recent = field.recent.filter((r) => r.value !== item.v && now - r.at <= LIVE.latestMs).slice(-19);
+      field.recent.push({ value: item.v, at: now });
+      if (item.c === true) {
+        field.committed = item.v;
+        field.committedAt = now;
+      }
+      this.fields.delete(key);
+      this.fields.set(key, field);
+      if (field.reason) this.fieldsVersion += 1;
+    }
+    while (this.fields.size > LIVE.fields) this.fields.delete(this.fields.keys().next().value);
+  }
+
+  /**
+   * The values the capture masks the network with, as mask.js's
+   * liveValues() takes them: [{ value, reason }], of fields whose value is a
+   * credential, at least LIVE.minChars long. The same list until it changes.
+   * Null with Mask credentials off.
+   */
+  secrets() {
+    if (!this.mask) return null;
+    const now = this.now();
+    const cache = this.secretsCache;
+    // A value expires within a second of its time, which is soon enough.
+    if (cache.list && cache.version === this.fieldsVersion && now - cache.at < 1000) return cache.list;
+    const list = [];
+    const values = new Map();
+    const add = (value, reason) => {
+      if (typeof value !== 'string' || value.length < LIVE.minChars || values.has(value)) return;
+      values.set(value, reason);
+      list.push({ value, reason });
+    };
+    for (const field of this.fields.values()) {
+      if (!field.reason) continue;
+      if (now - field.latestAt <= LIVE.latestMs) add(field.latest, field.reason);
+      if (now - field.committedAt <= LIVE.committedMs) add(field.committed, field.reason);
+    }
+    const same = cache.list && cache.list.length === list.length && cache.list.every((s, i) => s.value === list[i].value && s.reason === list[i].reason);
+    this.secretsCache = { version: this.fieldsVersion, at: now, list: same ? cache.list : list, values: same ? cache.values : values };
+    return this.secretsCache.list;
+  }
+
+  /** secrets() as a map from each value, trimmed too, to its reason. */
+  secretValues() {
+    this.secrets();
+    const values = this.secretsCache.values ?? new Map();
+    if (!this.secretsCache.trimmed || this.secretsCache.trimmed.from !== values) {
+      const trimmed = new Map();
+      for (const [value, reason] of values) {
+        trimmed.set(value, reason);
+        if (value.trim()) trimmed.set(value.trim(), reason);
+      }
+      this.secretsCache.trimmed = { from: values, map: trimmed };
+    }
+    return this.secretsCache.trimmed.map;
   }
 
   /**
