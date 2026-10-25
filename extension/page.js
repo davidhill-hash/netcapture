@@ -1431,7 +1431,11 @@ export class PageRecorder {
     const value = committedLive(field) ?? (masked || event.truncated ? null : event.value);
     const values = [];
     const choice = event.via === 'option' || event.detail?.target?.tag === 'select';
-    if (typeof value === 'string') values.push({ value, match: choice ? 'option' : 'exact' });
+    // A checkbox's or a radio's value is what its form sends while it is
+    // checked, and nothing while it is not: one unchecked is compared by its
+    // state alone.
+    const unchecked = typeof item.checked === 'boolean' && !item.checked;
+    if (typeof value === 'string' && !unchecked) values.push({ value, match: choice ? 'option' : 'exact' });
     if (event.via === 'option') {
       const optionValue = masked ? committedLive(typeof item.fv === 'string' && FIELD_ID.test(item.fv) ? this.fields.get(`${event.tab}:${item.fv}`) : null) : event.optionValue;
       if (typeof optionValue === 'string') values.push({ value: optionValue, match: 'option' });

@@ -1530,6 +1530,42 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
     assert.deepEqual(made.events.filter((e) => e.kind === 'link').map((l) => [l.req, l.at, l.match]), [['N1', 'body:$.t', 'exact']]));
 }
 
+/**
+ * A recorder of tab 7 with value links, on the recorder's clock: its
+ * events, `links()` as `<e> <req> <at> <match>` lines, and `request()`,
+ * which hands the linker a request as capture.js does.
+ */
+function linkedRecorder(overrides = {}) {
+  let recorder;
+  const linker = new ValueLinker({ emit: (fields) => recorder.emit(fields), now: () => made.env.clock });
+  const made = agentRecorder({ links: linker, ...overrides });
+  ({ recorder } = made);
+  const links = () => made.events.filter((e) => e.kind === 'link').map((l) => `${l.e} ${l.req} ${l.at} ${l.match}${l.masked ? ` masked:${l.masked}` : ''}`);
+  const request = (req, t, url, body, type = 'application/json') =>
+    linker.entry({ startedDateTime: new Date(t).toISOString(), request: { method: body == null ? 'GET' : 'POST', url, headers: [], postData: body == null ? undefined : { mimeType: type, text: body } }, _requestId: req, _tabId: 7 });
+  return { ...made, linker, links, request };
+}
+
+{
+  // Two checkboxes: "Remember me" left unchecked, "Accept terms" checked. A
+  // form sends a checked box's value, `on` unless the page gives another,
+  // and nothing for an unchecked one: the unchecked box is compared by its
+  // state, never by the value its form would send were it checked.
+  const { recorder, events, env, links, request } = linkedRecorder();
+  const T = env.clock;
+  const box = (field, name) => ({ role: 'checkbox', name, tag: 'input', type: 'checkbox', field });
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:7', v: 'on', c: true, at: T }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T, state: 'commit', f: 'k2m9ax:7', value: 'on', checked: false, target: box('remember', 'Remember me') });
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:8', v: 'on', c: true, at: T + 10 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 10, state: 'commit', f: 'k2m9ax:8', value: 'on', checked: true, target: box('terms', 'Accept terms') });
+  const id = (field) => events.find((e) => e.kind === 'input' && e.field === field)?.id;
+  env.clock = T + 600;
+  request('F1', T + 500, 'https://blog.example.com/session', 'user=ada&terms=on', 'application/x-www-form-urlencoded');
+  request('F2', T + 550, 'https://blog.example.com/api/prefs', JSON.stringify({ remember: false, terms: true }));
+  check("an unchecked checkbox links by its state only, not by the value its form sends when it is checked", () =>
+    assert.deepEqual(links(), [`${id('terms')} F1 form:terms exact`, `${id('remember')} F2 body:$.remember exact`, `${id('terms')} F2 body:$.terms exact`]));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();

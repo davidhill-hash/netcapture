@@ -358,7 +358,7 @@ before [masking](#what-is-masked). `netcapture fields` prints them
 
 | `match` | The value sent is |
 |---|---|
-| `exact` | The value committed, both trimmed; for a checkbox, `true` or `false` as it was checked; for a file, its name |
+| `exact` | The value committed, both trimmed; for a checkbox, `true` or `false` as it was checked, and the value its form sends for it (`on`) only when it was checked; for a file, its name |
 | `option` | A choice's: a select's value or the name of an option chosen, a custom listbox option's name or value |
 | `case` | The value, in other letter case |
 | `digits` | The value's digits, when it is made of digits and separators (spaces, `-`, `.`, `/`, `+`, parentheses) and has at least 6, as a phone or card number is sent without them |
