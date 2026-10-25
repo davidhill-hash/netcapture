@@ -1163,6 +1163,11 @@ export class PageRecorder {
    */
   agentMayArm({ topUrl, frameUrl, frameOrigin, parentOrigin } = {}) {
     if (!this.agents || this.closed || !this.recordable(topUrl)) return false;
+    return this.frameMayArm({ frameUrl, frameOrigin, parentOrigin });
+  }
+
+  /** Whether an agent may arm in a frame at `frameUrl`, of `frameOrigin`, whatever the page it is in: see agentMayArm(). */
+  frameMayArm({ frameUrl, frameOrigin, parentOrigin } = {}) {
     if (typeof frameUrl === 'string' && frameUrl && (this.onServer(frameUrl) || this.excluded(frameUrl))) return false;
     if (typeof frameOrigin === 'string' && frameOrigin && this.onServer(frameOrigin)) return false;
     if (typeof frameUrl === 'string' && LOCAL_SCHEME.test(frameUrl)) {
@@ -1305,13 +1310,16 @@ export class PageRecorder {
   // of each, for LIVE.latestMs, and the last one committed, for
   // LIVE.committedMs, never the values a field held on the way.
 
-  /** Keep the live values an armed agent reported, from a frame it may record. */
+  /**
+   * Keep the live values an armed agent reported, from a tab the capture
+   * records and a frame it was armed in, whatever view the tab shows now: a
+   * live value only adds masking, and a page can send it and then move on
+   * within its document to a view the exclude filter leaves out, whose
+   * report can come before the value, as can what the page sends.
+   */
   agentLive(source, items) {
-    if (this.closed || !source || !Array.isArray(items) || !this.recorded.has(source.tabId)) return;
-    const top = source.frameId === 0;
-    const tab = this.tabs.get(source.tabId);
-    const pageUrl = tab?.url || (top ? source.url : source.topUrl);
-    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: source.url, frameOrigin: source.origin, parentOrigin: source.parent })) return;
+    if (this.closed || !this.agents || !source || !Array.isArray(items) || !this.recorded.has(source.tabId)) return;
+    if (!this.frameMayArm({ frameUrl: source.url, frameOrigin: source.origin, parentOrigin: source.parent })) return;
     const now = this.now();
     for (const item of items) {
       if (!isObject(item) || typeof item.f !== 'string' || !FIELD_ID.test(item.f)) continue;

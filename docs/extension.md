@@ -418,7 +418,10 @@ change what it reads, and it cannot change the page.
   `autocomplete` says one-time code or card. The service worker keeps them
   in memory only, never in an event, never stored, and lost with the
   worker: it masks with them the requests that send them, whatever their
-  names (see [Credential masking](#credential-masking)). What the page
+  names (see [Credential masking](#credential-masking)). It keeps those of
+  every frame armed in a tab it records, also once the page has moved on
+  within its document to a view the exclude filter leaves out, as it may
+  the moment it sends a code: a value only adds masking. What the page
   sends can reach the service worker first, since the debugger reports it
   on a channel of its own: before it masks a request, a frame the page
   sent, a WebSocket's URL, a navigation or a tab opened, it asks every

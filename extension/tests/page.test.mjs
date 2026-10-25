@@ -1401,6 +1401,20 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   check('with Mask credentials off there is nothing to mask with', () => assert.equal(off.secrets(), null));
 }
 
+{
+  // On the last digit of a one-time code the page sends it, then moves on
+  // within its document to a view the exclude filter leaves out (the
+  // stand-in excludes /analytics/), whose report comes before the agent's
+  // live value. The value only adds masking, and the request went before:
+  // it is kept, as are the values typed while the page stays on that view.
+  const { recorder } = agentRecorder();
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://blog.example.com/analytics/done', navigationType: 'historyApi' });
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: '831758', r: 'one-time-code', at: 1 }]);
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'new-password-typed', r: 'password', at: 1 }]);
+  check('a live value is kept whatever view the tab shows when it arrives, one the exclude filter leaves out too', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['831758', 'new-password-typed']));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();
