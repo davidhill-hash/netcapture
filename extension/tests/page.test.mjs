@@ -1584,6 +1584,26 @@ function linkedRecorder(overrides = {}) {
     assert.deepEqual(links(), [`${prompt} G2 body:$.name exact`]));
 }
 
+{
+  // A custom combobox typed into, "Can", committed when Enter picks the
+  // option "Canada", which has no value of its own: the agent commits what
+  // was typed first, with its live value, then the option, with none.
+  const { recorder, events, env, links, request } = linkedRecorder();
+  const T = env.clock;
+  const COUNTRY = { role: 'combobox', name: 'Country', tag: 'input', field: 'country' };
+  recorder.agentAction(TOP, { kind: 'input', at: T, state: 'start', f: 'k2m9ax:9', target: COUNTRY });
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:9', v: 'Can', at: T + 200 }]);
+  env.clock = T + 900;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:9', v: 'Can', c: true, at: T + 900 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 900, state: 'commit', f: 'k2m9ax:9', value: 'Can', target: COUNTRY });
+  recorder.agentAction(TOP, { kind: 'input', at: T + 900, state: 'commit', f: 'k2m9ax:9', via: 'option', value: 'Canada', target: COUNTRY, option: { role: 'option', name: 'Canada' } });
+  const option = events.find((e) => e.kind === 'input' && e.via === 'option')?.id;
+  env.clock = T + 1100;
+  request('C1', T + 1000, 'https://blog.example.com/api/profile', JSON.stringify({ country: 'Canada' }));
+  check("an option chosen after typing links by its name, not by what was typed before it", () =>
+    assert.ok(links().includes(`${option} C1 body:$.country option`), links().join('\n')));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();

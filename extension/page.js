@@ -1432,16 +1432,21 @@ export class PageRecorder {
     const masked = isObject(event.value) ? event.value.masked : undefined;
     /** A live value committed with this commit: the agent sends it just before. */
     const committedLive = (f) => (f && f.committed != null && now - f.committedAt <= COMMIT_LIVE_MS ? f.committed : null);
-    // The value whole, and a credential's in clear, from its live value; else as the event has it.
-    const value = committedLive(field) ?? (masked || event.truncated ? null : event.value);
+    const option = event.via === 'option';
+    const shown = masked || event.truncated ? null : event.value;
+    // The value whole, and a credential's in clear, from its live value; else
+    // as the event has it. An option's is its name, which the event has: its
+    // chooser's live value is what was typed into it before, unless the
+    // option is masked, when the agent sends its name live with it.
+    const value = option && !masked ? shown : (committedLive(field) ?? shown);
     const values = [];
-    const choice = event.via === 'option' || event.detail?.target?.tag === 'select';
+    const choice = option || event.detail?.target?.tag === 'select';
     // A checkbox's or a radio's value is what its form sends while it is
     // checked, and nothing while it is not: one unchecked is compared by its
     // state alone.
     const unchecked = typeof item.checked === 'boolean' && !item.checked;
     if (typeof value === 'string' && !unchecked) values.push({ value, match: choice ? 'option' : 'exact' });
-    if (event.via === 'option') {
+    if (option) {
       const optionValue = masked ? committedLive(typeof item.fv === 'string' && FIELD_ID.test(item.fv) ? this.fields.get(`${event.tab}:${item.fv}`) : null) : event.optionValue;
       if (typeof optionValue === 'string') values.push({ value: optionValue, match: 'option' });
     }
@@ -1449,7 +1454,8 @@ export class PageRecorder {
     const edit = field?.edit;
     if (field) field.edit = null;
     const editAt = edit && edit.at <= event.t ? edit.at : event.t;
-    const typed = (field?.recent ?? []).filter((r) => r.at >= editAt - 20).map((r) => ({ value: r.value, at: r.at }));
+    // What the field held while it was typed into; an option chosen is no typing.
+    const typed = option ? [] : (field?.recent ?? []).filter((r) => r.at >= editAt - 20).map((r) => ({ value: r.value, at: r.at }));
     this.linkCommit({
       tab: event.tab,
       e: event.id,
