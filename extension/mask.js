@@ -372,8 +372,23 @@
     return null;
   }
 
-  /** The live value a leaf is (see liveHit()), or, for an XML leaf with references to names XML does not define, could be (see wildHit()); or null. */
-  const leafHit = (live, leaf) => liveHit(live, leaf.value) ?? (leaf.wild ? wildHit(live, leaf) : null);
+  /**
+   * The live value a leaf is (see liveHit()), read as it is or in one of
+   * its other readings (leaf.readings(), as a form a page in a legacy
+   * charset sends has them), or, for an XML leaf with references to names
+   * XML does not define, could be (see wildHit()); or null.
+   */
+  function leafHit(live, leaf) {
+    const hit = liveHit(live, leaf.value);
+    if (hit) return hit;
+    if (leaf.readings) {
+      for (const other of leaf.readings()) {
+        const found = liveHit(live, other);
+        if (found) return found;
+      }
+    }
+    return leaf.wild ? wildHit(live, leaf) : null;
+  }
 
   const ALNUM = /[\p{L}\p{N}]/u;
 
@@ -504,6 +519,58 @@
     }
     map.push(end);
     return { value, at: (k) => map[k], encode: encodeURIComponent };
+  }
+
+  // --- other readings of what a form sends ----------------------------------
+  //
+  // A page in a legacy charset sends its forms in that charset, ISO-8859-1
+  // or windows-1252 for most: their bytes, percent-encoded, are not UTF-8,
+  // and a character the charset has not is written as a numeric character
+  // reference (&#1087;), in urlencoded, multipart and text/plain forms
+  // alike. JavaScript's escape() writes ISO-8859-1 bytes too, and %uXXXX
+  // beyond them. The live-value rule reads a form's values these ways as
+  // well as the way they are read for the other rules (leaf.readings()).
+
+  const CP1252 =
+    '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f' +
+    '\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
+  /** Text whose characters are ISO-8859-1 bytes, read as windows-1252, which browsers send for ISO-8859-1 too: 0x80 to 0x9F are its letters and signs. */
+  const cp1252 = (s) => s.replace(/[\x80-\x9f]/g, (c) => CP1252[c.charCodeAt(0) - 0x80]);
+  const NUMERIC_REFERENCE = /&#(?:(\d{1,7})|[xX]([0-9a-fA-F]{1,6}));/g;
+  /** Text with its numeric character references decoded, as a form's charset fallback writes them. */
+  const numericReferences = (s) => s.replace(NUMERIC_REFERENCE, (m, d, x) => codePoint(d !== undefined ? parseInt(d, 10) : parseInt(x, 16)) ?? m);
+
+  /** Readings of `values` with their numeric character references decoded, for those that hold one. */
+  const withReferences = (values) => values.filter((v) => v.includes('&#')).map(numericReferences);
+
+  /**
+   * The other readings of percent-encoded text[start, end), whose UTF-8
+   * reading is `value`: when its bytes are not UTF-8, or it holds %uXXXX,
+   * each %XX as a character of ISO-8859-1 and of windows-1252 and each
+   * %uXXXX as a UTF-16 unit, as escape() writes them; and each reading with
+   * its numeric character references decoded.
+   */
+  function percentReadings(text, start, end, plus, value) {
+    const out = [];
+    const raw = text.slice(start, end);
+    if (value.includes('\uFFFD') || /%u[0-9a-fA-F]{4}/.test(raw)) {
+      let latin = '';
+      for (let i = 0; i < raw.length; ) {
+        if (/^%u[0-9a-fA-F]{4}/.test(raw.slice(i, i + 6))) {
+          latin += String.fromCharCode(parseInt(raw.slice(i + 2, i + 6), 16));
+          i += 6;
+        } else if (hexAt(raw, i, raw.length)) {
+          latin += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
+          i += 3;
+        } else {
+          latin += plus && raw[i] === '+' ? ' ' : raw[i];
+          i += 1;
+        }
+      }
+      out.push(latin);
+      if (/[\x80-\x9f]/.test(latin)) out.push(cp1252(latin));
+    }
+    return out.concat(withReferences([value, ...out]));
   }
 
   // --- tokenizers ----------------------------------------------------------
@@ -646,6 +713,7 @@
             view,
             form: 'url',
             index,
+            readings: () => percentReadings(text, eq + 1, amp, true, view.value),
           });
         }
         index += 1;
@@ -693,6 +761,7 @@
         } else if (!file && field != null) {
           const parts = segments(field);
           const start = headEnd + 4;
+          const value = text.slice(start, next);
           leaves.push({
             kind: 'string',
             name: parts.length ? parts[parts.length - 1] : field,
@@ -700,9 +769,10 @@
             path: field,
             start,
             end: next,
-            value: text.slice(start, next),
+            value,
             view: plainView(text, start, next),
             form: 'raw',
+            readings: () => withReferences([value]),
           });
         }
       }
@@ -1106,7 +1176,19 @@
   function linearFormLeaf(name, raw, start) {
     const field = percentView(name, 0, name.length, true).value;
     const parts = segments(field);
-    return { kind: 'string', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: field, start, end: start + raw.length, value: percentView(raw, 0, raw.length, true).value, view: null, form: 'url' };
+    const value = percentView(raw, 0, raw.length, true).value;
+    return {
+      kind: 'string',
+      name: parts[parts.length - 1] ?? '',
+      parent: parts[parts.length - 2] ?? '',
+      path: field,
+      start,
+      end: start + raw.length,
+      value,
+      view: null,
+      form: 'url',
+      readings: () => percentReadings(raw, 0, raw.length, true, value),
+    };
   }
 
   function linearLeaves(text) {

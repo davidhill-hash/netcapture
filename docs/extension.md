@@ -665,7 +665,13 @@ lies in what was sent, written there as text is written in its place, so
 that the body still reads:
 
 - in JSON, through its escapes (`\u0026`, `\"`); in URLs and urlencoded
-  bodies, percent-decoded as UTF-8, with `+` read as a space;
+  bodies, percent-decoded as UTF-8, with `+` read as a space. A page in a
+  legacy charset sends its forms in that charset: when a form's or a query
+  field's bytes are not UTF-8, the live-value rule (see **Typed values**)
+  reads them as ISO-8859-1 and windows-1252 too, and `%uXXXX` as
+  JavaScript's `escape()` writes it; and in urlencoded, multipart and
+  `text/plain` forms alike it reads the numeric character references
+  (`&#1087;`) such a form writes for a character its charset has not;
 - in XML, with its references decoded: the five names XML defines
   (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`), and characters by decimal
   (`&#38;`) and hex (`&#x26;`) number. An element's text is all its

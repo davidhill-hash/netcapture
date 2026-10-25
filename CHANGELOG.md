@@ -213,7 +213,9 @@ project uses [Semantic Versioning](https://semver.org/).
   parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
   or a whole request header value, equal to one in any of its encodings
   (`<k>Tr0ub4dor&amp;3</k>`, a reference to a name only HTML defines, such
-  as `&eacute;`, standing for any one character), a
+  as `&eacute;`, standing for any one character; a form's field as a page
+  in a legacy charset sends it, in ISO-8859-1 or windows-1252 bytes, as
+  `escape()` writes it, or with numeric character references), a
   query field of a response's Location, Content-Location or Link and of its
   redirectURL, as a redirect that keeps the query repeats one, a value of a
   JSON, urlencoded or XML response body that is one whole, as an API that
