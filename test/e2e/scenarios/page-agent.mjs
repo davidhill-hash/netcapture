@@ -385,10 +385,23 @@ await h.scenario('page-agent', async (t) => {
   const innerAgents = (await agents(tabId)).filter((f) => f.url.startsWith('about:srcdoc') || f.url.startsWith('data:'));
 
   // --- another site ----------------------------------------------------------------------
+  // The tab of another site, open before Start, which was given no agent
+  // then, loads its page again: the agent registered for every frame runs
+  // there, and asks to be armed, in the page and in a frame on its first
+  // click, and stays dormant.
+  await other.reload();
+  await ready(other);
   await other.bringToFront();
+  const otherLoaded = await h
+    .waitFor(async () => {
+      const frames = await agents(otherTab);
+      return frames.length > 1 && frames.every((f) => f.agent) ? frames : null;
+    }, { what: 'the agent in every frame of the tab of another site' })
+    .catch(() => agents(otherTab));
   await other.click('#save');
   await other.click('#title');
   await other.keyboard.press('Enter');
+  await other.frames().find((f) => f.url().startsWith(site.url('/agent-frame', 'pay')))?.click('#pay-button');
   // A click on another site has no event to wait for: the window gives one
   // time to arrive, as the clicks above did within it.
   await h.observationWindow(1500);
@@ -470,9 +483,12 @@ await h.scenario('page-agent', async (t) => {
     JSON.stringify({ shadowSubmit, shadowScroll }),
   );
   t.check(
-    'nothing of a tab of another site is recorded, and no agent arms there',
-    !events.some((e) => e.tab === otherTab) && otherAgents.every((f) => f.agent === null || f.agent.state !== 'armed'),
-    JSON.stringify({ events: events.filter((e) => e.tab === otherTab), agents: otherAgents }),
+    'nothing of a tab of another site is recorded: its agents, loaded since Start, stay dormant there, holding nothing, also after a click in a frame',
+    !events.some((e) => e.tab === otherTab) &&
+      otherLoaded.length > 1 &&
+      otherLoaded.every((f) => f.agent) &&
+      otherAgents.every((f) => f.agent?.state === 'dormant' && !f.agent.port && f.agent.held === 0),
+    JSON.stringify({ events: events.filter((e) => e.tab === otherTab), loaded: otherLoaded, agents: otherAgents }),
   );
   const clicksOnSave = events.filter((e) => e.kind === 'click' && e.name === 'Save');
   t.check("a click the page's script made is not recorded", clicksOnSave.length === 2, JSON.stringify(clicksOnSave.map((e) => [e.count, e.t])));
