@@ -361,7 +361,10 @@ change what it reads, and it cannot change the page.
   debugging banner is dismissed or it goes to the netcapture server, or
   whose page leaves the sites, has its agents disarmed.
 - **Listening.** Armed, it listens on the page's window, before the page's own
-  listeners, and without ever stopping or changing an event. An event a
+  listeners, and without ever stopping or changing an event. A form's
+  submit and a scroller's scrollend inside a shadow root stop at the root,
+  so it also listens on each shadow root, open or closed, that a person
+  clicks, focuses, presses a key or turns the mouse wheel in. An event a
   page's script made rather than a person is not recorded.
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits and keys at once, scrolls within 250 milliseconds, and scrolls

@@ -587,7 +587,8 @@ const pages = {
    * input button named by its value, plain text, a form with a label, a
    * password field, a checkbox inside its label, and a _method override (its
    * submit stays on the page), a table row, a scroller, open, closed and
-   * slotted shadow DOM, elements Settings' pageIgnore keeps out (.private,
+   * slotted shadow DOM, a form in an open shadow root and a scroller in a
+   * closed one, elements Settings' pageIgnore keeps out (.private,
    * [data-account]), and controls beside one, in a table row, a list item
    * and labelled by one, an editable region with text in it, an editor whose
    * list item holds a link and a mention chip, a button labelled by an
@@ -625,6 +626,8 @@ const pages = {
          <open-widget id="open" style="display:block;width:200px"></open-widget>
          <closed-widget id="closed" style="display:block;width:200px"></closed-widget>
          <slot-widget id="slotted" style="display:block;width:200px"><span>Slotted label</span></slot-widget>
+         <form-widget id="shadow-form" style="display:block"></form-widget>
+         <scroll-widget id="shadow-scroller" style="display:block;width:300px"></scroll-widget>
          <div class="private"><button id="private">Account ${token}</button></div>
          <p><button id="account" data-account="12">Account number ${token}</button></p>
          <div id="editor" contenteditable="true" style="min-height:24px">draft written in ${token}</div>
@@ -637,11 +640,19 @@ const pages = {
          <div style="height:3000px"></div>
        </main>`,
       `const shadow = (name, mode, markup) => customElements.define(name, class extends HTMLElement {
-         constructor() { super(); this.attachShadow({ mode }).innerHTML = markup; }
+         constructor() {
+           super();
+           const root = this.attachShadow({ mode });
+           root.innerHTML = markup;
+           // A form in a shadow root submits nowhere: its submit stops at the root.
+           root.addEventListener('submit', (e) => e.preventDefault());
+         }
        });
        shadow('open-widget', 'open', '<button style="display:block;width:100%">Open inner</button>');
        shadow('closed-widget', 'closed', '<button style="display:block;width:100%">Closed inner</button>');
        shadow('slot-widget', 'open', '<button style="display:block;width:100%"><slot></slot></button>');
+       shadow('form-widget', 'open', '<form aria-label="Shadow search" method="post" action="/agent-post"><input name="q" aria-label="Query"> <button id="find">Find</button></form>');
+       shadow('scroll-widget', 'closed', '<div aria-label="Shadow log" tabindex="0" style="height:80px;overflow:auto"><div style="height:2000px">log</div></div>');
        document.getElementById('edit').addEventListener('submit', (e) => { e.preventDefault(); document.body.dataset.submitted = String(Number(document.body.dataset.submitted || 0) + 1); });
        window.fakeClick = () => document.getElementById('save').click();
        const frames = [...document.querySelectorAll('iframe')];

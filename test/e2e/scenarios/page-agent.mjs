@@ -282,6 +282,16 @@ await h.scenario('page-agent', async (t) => {
   await page.mouse.wheel({ deltaY: 900 });
   const outer = await wait((e) => e.kind === 'scroll' && e.role === 'document', 'the scroll of the page');
   await page.evaluate(() => window.scrollTo(0, 0));
+  // In shadow roots, whose submit and scrollend never reach the window: a
+  // form's button in an open one, and a wheel over a scroller in a closed
+  // one that nothing in it was clicked first.
+  const find = await page.evaluateHandle(() => document.getElementById('shadow-form').shadowRoot.getElementById('find'));
+  await find.click();
+  const shadowSubmit = await wait((e) => e.kind === 'submit' && e.name === 'Shadow search', 'the submit in a shadow root');
+  await page.hover('#shadow-scroller');
+  await page.mouse.wheel({ deltaY: 300 });
+  const shadowScroll = await wait((e) => e.kind === 'scroll' && e.name === 'Shadow log', 'the scroll in a closed shadow root');
+  await page.evaluate(() => window.scrollTo(0, 0));
 
   // --- frames -----------------------------------------------------------------------------
   // The frames brought to the top of the page first: headless Chrome hit
@@ -383,6 +393,17 @@ await h.scenario('page-agent', async (t) => {
     'a scroll gives where the scroller came to rest and how far it goes: an element, and the page',
     inner.y > 0 && inner.maxY === 2000 - 80 && outer.y > 0 && outer.maxY > outer.y,
     JSON.stringify({ inner, outer }),
+  );
+  t.check(
+    'a submit and a scroll in shadow roots are recorded, though their events stop at the root: a form in an open one, a scroller in a closed one',
+    shadowSubmit.method === 'POST' &&
+      shadowSubmit.action === '/agent-post' &&
+      shadowSubmit.detail?.target?.shadow === 'open' &&
+      shadowSubmit.detail?.submitter?.name === 'Find' &&
+      shadowScroll.y > 0 &&
+      shadowScroll.maxY === 2000 - 80 &&
+      shadowScroll.detail?.target?.shadow === 'closed',
+    JSON.stringify({ shadowSubmit, shadowScroll }),
   );
   t.check(
     'nothing of a tab of another site is recorded, and no agent arms there',

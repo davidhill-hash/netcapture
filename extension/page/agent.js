@@ -304,6 +304,7 @@
     if (event.isPrimary === false) return;
     const point = [event.clientX, event.clientY];
     const el = describe.targetOf(event, { point });
+    watchRoots(el);
     // A click on a form's show-password toggle: its password fields first.
     describe.notePasswords(el?.closest?.('form') ?? el);
     pointer = { at: timeOf(event), x: event.clientX, y: event.clientY, button: event.button, target: describeEl(el), el, when: performance.now() };
@@ -396,6 +397,7 @@
     // Option on a Mac types characters.
     if (MAC && event.altKey && !event.ctrlKey && !event.metaKey) return;
     const el = describe.targetOf(event);
+    watchRoots(el);
     describe.notePasswords(el);
     if (describe.fieldReason(el) && event.key !== 'Enter' && event.key !== 'Tab') return;
     const mods = [];
@@ -453,7 +455,56 @@
   }
 
   function onFocusIn(event) {
-    describe.notePasswords(describe.targetOf(event));
+    const el = describe.targetOf(event);
+    watchRoots(el);
+    describe.notePasswords(el);
+  }
+
+  /** A wheel turned over a scroller: its shadow roots listened on before its first scrollend, with nothing clicked in them first. */
+  function onWheel(event) {
+    watchRoots(describe.targetOf(event, { point: [event.clientX, event.clientY] }));
+  }
+
+  // --- shadow roots ------------------------------------------------------------------------
+  //
+  // submit and scrollend are not composed: fired in a shadow root, their
+  // path ends at the root, and the window never sees them. So the roots a
+  // person reaches, as the composed pointerdown, keydown, focusin and wheel
+  // find them (closed ones through the element describe.targetOf() finds in
+  // them), are listened on too, each once.
+
+  const ROOT_EVENTS = ['submit', 'scrollend'];
+  const rootOf = Node.prototype.getRootNode;
+  let watched = new WeakSet();
+  /** Weak references to the roots listened on, for unlisten(). */
+  let watchedRoots = [];
+
+  /** Listen on the shadow roots `el` is in, the innermost first, those not listened on yet. */
+  function watchRoots(el) {
+    try {
+      for (let node = el, depth = 0; node instanceof Node && depth < 32; depth++) {
+        const scope = rootOf.call(node);
+        if (scope.nodeType !== 11) return;
+        if (!watched.has(scope)) {
+          watched.add(scope);
+          for (const type of ROOT_EVENTS) scope.addEventListener(type, handlers[type], LISTEN);
+          watchedRoots.push(new WeakRef(scope));
+          if (watchedRoots.length % 64 === 0) watchedRoots = watchedRoots.filter((ref) => ref.deref());
+        }
+        node = scope.host;
+      }
+    } catch {
+      // A node the page took apart meanwhile: the action is recorded all the same.
+    }
+  }
+
+  function unwatchRoots() {
+    for (const ref of watchedRoots) {
+      const scope = ref.deref();
+      if (scope) for (const type of ROOT_EVENTS) scope.removeEventListener(type, handlers[type], LISTEN);
+    }
+    watchedRoots = [];
+    watched = new WeakSet();
   }
 
   /** What each listener measures, for stats(): calls, total and largest time, and the latest samples. */
@@ -486,6 +537,7 @@
     keydown: measured('keydown', onKeyDown),
     scrollend: measured('scrollend', onScrollEnd),
     focusin: measured('focusin', onFocusIn),
+    wheel: measured('wheel', onWheel),
     pageshow: measured('pageshow', onPageShow),
   };
   const LISTEN = { capture: true, passive: true };
@@ -494,6 +546,7 @@
   }
   function unlisten() {
     for (const [type, handler] of Object.entries(handlers)) root.removeEventListener(type, handler, LISTEN);
+    unwatchRoots();
   }
 
   // --- the transport ---------------------------------------------------------------------
