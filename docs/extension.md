@@ -589,6 +589,10 @@ every request with them, as their field's reason, whatever their name:
   spaces, or JSON-escaped: a password the page sends as `{"p": …}`, a
   one-time code joined from six boxes and sent as `code`, or one in an
   `X-Verify` header;
+- a query field of a response's `Location`, `Content-Location` or `Link`
+  URL, and of `response.redirectURL`, equal to one: a redirect that keeps
+  the query, as one that adds a trailing slash or `https` does, repeats what
+  the request sent;
 - in text that reads as no format, and in a body over 1,000,000 characters,
   a value of at least 6 characters wherever it stands between characters
   that are neither letters nor digits;

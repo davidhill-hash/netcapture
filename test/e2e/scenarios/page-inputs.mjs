@@ -17,8 +17,9 @@
 // security code, a password a script filled in with events it made itself
 // (as a password manager does), a card frame of pay.example.test, and a
 // one-time code in six boxes, sent as JSON, in an X-Verify header and in a
-// GET form's next URL, whose page loads an image with it as its Referer and
-// has a form without an action, which is sent to that URL.
+// GET form's URL, which redirects to the next page keeping its query, whose
+// page loads an image with it as its Referer and has a form without an
+// action, which is sent to that URL.
 // The page sends each under a name that says nothing of it wherever it can.
 //
 // Typed values are recorded; with Mask credentials on, as a fresh profile
@@ -293,7 +294,7 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#again-button');
   const again = await wait((e) => e.kind === 'submit' && e.name === 'Resend', 'the submit of the form on /welcome');
 
-  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/welcome?c=', '/image.png', 'token=welcome'], {
+  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome'], {
     server: ref,
     project: PROJECT,
   });
@@ -518,6 +519,17 @@ await h.scenario('page-inputs', async (t) => {
     JSON.stringify({ otp: otpEntry?.request.postData?.text, verify: header(otpEntry, 'x-verify'), welcome: welcome?.request.url, referers: images.map((e) => header(e, 'referer')) }),
   );
 
+  const verified = entry((u) => u.includes('/verified?c='));
+  t.check(
+    'a redirect that keeps the query has the code masked in its URL, its Location and its redirectURL',
+    verified?.request.url.endsWith(`/verified?c=${OTP_URL}`) &&
+      verified.response.status === 302 &&
+      header({ request: verified.response }, 'location') === `/welcome?c=${OTP_URL}` &&
+      verified.response.redirectURL === `/welcome?c=${OTP_URL}` &&
+      verified._masked?.some((m) => m.at === 'response.header:location') &&
+      row((p) => p === `/verified?c=${S.otp}`),
+    JSON.stringify({ url: verified?.request.url, headers: verified?.response.headers, redirectURL: verified?.response.redirectURL, masked: verified?._masked }),
+  );
   const againClick = events.find((e) => e.kind === 'click' && e.name === 'Send again');
   t.check(
     "on the page the code led to, a form without an action names that page's URL with the code masked, in a click's target and its submit's action",
@@ -576,7 +588,7 @@ await h.scenario('page-inputs', async (t) => {
   await page.keyboard.type(S2.otp);
   await Promise.all([page.waitForNavigation(), page.click('#verify')]);
   await h.pageDone(page);
-  await ext.waitForAllRecorded(['kind=login', 'kind=card', 'kind=otp', '/welcome?c='], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded(['kind=login', 'kind=card', 'kind=otp', '/verified?c=', '/welcome?c='], { server: ref, project: PROJECT });
   await ext.stopCapture();
   const harOff = await h.cliGetHar(off.state.captureId, { url: ref.url, project: PROJECT });
   const offCommits = (harOff.log._events ?? []).filter((e) => e.kind === 'input' && e.state === 'commit');
@@ -593,6 +605,7 @@ await h.scenario('page-inputs', async (t) => {
     offLogin?.request.postData?.text === JSON.stringify({ user: '', p: S2.password, userPin: S2.pin, sa: '' }) &&
       offOtp?.request.postData?.text === JSON.stringify({ code: S2.otp }) &&
       harOff.log.entries.some((e) => e.request.url.endsWith(`/welcome?c=${S2.otp}`)) &&
+      harOff.log.entries.some((e) => e.request.url.endsWith(`/verified?c=${S2.otp}`) && e.response.redirectURL === `/welcome?c=${S2.otp}`) &&
       !('maskCredentials' in (harOff.log._capture?.policy ?? {}) && harOff.log._capture.policy.maskCredentials !== false),
     JSON.stringify({ login: offLogin?.request.postData?.text, otp: offOtp?.request.postData?.text }),
   );

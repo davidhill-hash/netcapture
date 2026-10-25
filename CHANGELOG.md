@@ -196,8 +196,10 @@ project uses [Semantic Versioning](https://semver.org/).
   it also reads the credential fields a password manager filled in), are
   masked wherever a request sends them, whatever their name: a value of a
   parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
-  or a whole request header value, equal to one in any of its encodings, and
-  in text of no format one of at least 6 characters between non-alphanumeric
+  or a whole request header value, equal to one in any of its encodings, a
+  query field of a response's Location, Content-Location or Link and of its
+  redirectURL, as a redirect that keeps the query repeats one, and in text
+  of no format one of at least 6 characters between non-alphanumeric
   characters. A binary body holding one keeps no text, and says
   `postData._masked: "whole"`. Each field's latest value is used for 60
   seconds and its last commit for 30 minutes, never what it held while it

@@ -376,7 +376,9 @@ try {
     assert.ok(['autocomplete="cc-number"', 'autocomplete="cc-exp"', 'autocomplete="cc-csc"', 'id="frame-pay"'].every((part) => frame.includes(part)), frame);
     const otp = await (await fetch(local('/inputs-otp?token=in'))).text();
     assert.equal(otp.match(/maxlength="1" inputmode="numeric"/g)?.length, 6);
-    assert.ok(otp.includes('action="/welcome"') && otp.includes("'x-verify': code"), otp);
+    assert.ok(otp.includes('action="/verified"') && otp.includes("'x-verify': code"), otp);
+    const verified = await fetch(local('/verified?c=482913'), { redirect: 'manual' });
+    assert.deepEqual([verified.status, verified.headers.get('location')], [302, '/welcome?c=482913']);
     const lookup = await (await fetch(local('/api/lookup?q=Spr'))).json();
     assert.deepEqual(lookup, { names: ['spring update'] });
   });

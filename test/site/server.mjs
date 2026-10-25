@@ -884,13 +884,15 @@ const pages = {
    * A one-time code in six boxes of one digit each (inputmode numeric),
    * which move the focus on as each is typed. Verify sends the code joined
    * as JSON (code) and in an X-Verify header, then submits the form with GET
-   * to /welcome with the code in a hidden field (c), so that it is in the
-   * next page's URL and the Referer of what that page loads. Ready at once.
+   * to /verified with the code in a hidden field (c), which redirects to
+   * /welcome keeping the query, so that the code is in the redirect's
+   * Location, the next page's URL and the Referer of what that page loads.
+   * Ready at once.
    */
   inputsOtp: ({ token }) =>
     html(
       `Verify ${token}`,
-      `<form id="otp" aria-label="Verify" method="get" action="/welcome">
+      `<form id="otp" aria-label="Verify" method="get" action="/verified">
          <p id="otp-label">Code</p>
          <p>${[1, 2, 3, 4, 5, 6].map((i) => `<input id="d${i}" maxlength="1" inputmode="numeric" size="1" aria-label="Digit ${i}">`).join('')}</p>
          <input type="hidden" name="c" id="c">
@@ -1161,6 +1163,11 @@ function routes(site) {
     sendHtml(res, pages.signedIn());
   });
   r.set('/welcome', (req, res) => sendHtml(res, pages.welcome()));
+  /** /inputs-otp's form: a redirect to /welcome that keeps the query, as one that adds a trailing slash or https does. */
+  r.set('/verified', (req, res, url) => {
+    res.writeHead(302, { location: `/welcome${url.search}`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
   // The page-activity pages. Served without no-store, unlike the others, so
   // that Chrome may keep them in its back/forward cache.
   const cacheable = { 'cache-control': 'private, max-age=0' };

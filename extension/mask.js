@@ -1051,14 +1051,17 @@
    */
   const maskUrl = (url, live = null) => urlEdits(url, liveOf(live)).text;
 
-  /** The URLs in a Link header, each <…> masked. */
+  /** The URLs in a Link header, each <…> masked: splice()'s result, with the hits of every URL. */
   function linkEdits(value, live) {
     const edits = [];
+    const hits = [];
     for (const m of value.matchAll(/<([^>]*)>/g)) {
       const r = urlEdits(m[1], live);
-      if (r.changed) edits.push({ start: m.index + 1, end: m.index + 1 + m[1].length, text: r.text, path: '', reason: r.hits[0]?.reason ?? 'password' });
+      if (!r.changed) continue;
+      edits.push({ start: m.index + 1, end: m.index + 1 + m[1].length, text: r.text, path: '', reason: r.hits[0]?.reason ?? 'password' });
+      hits.push(...r.hits);
     }
-    return splice(value, edits);
+    return { ...splice(value, edits), hits };
   }
 
   /** Basic credentials with the password masked: Basic base64(user:[masked:password]), or null when the value is not that. */
@@ -1119,8 +1122,10 @@
   /**
    * Mask a list of HAR headers in place. Request headers get every rule, the
    * live-value rule on their whole values among them; response headers only
-   * the URL rules (Location, Content-Location, Link). Resolves to whether a
-   * value changed.
+   * the URL rules (Location, Content-Location, Link), with the live-value
+   * rule in their URLs as in a request's: a redirect that keeps the query,
+   * as a trailing slash or https added does, repeats what the request sent.
+   * Resolves to whether a value changed.
    */
   function maskHeaders(headers, prefix, masked, request, live = null) {
     if (!Array.isArray(headers)) return false;
@@ -1135,7 +1140,7 @@
       } else if (value === '' || value === '[redacted]') {
         continue;
       } else if (URL_HEADERS.has(name)) {
-        const r = name === 'link' ? linkEdits(value, request ? live : null) : urlEdits(value, request ? live : null);
+        const r = name === 'link' ? linkEdits(value, live) : urlEdits(value, live);
         value = r.text;
         for (const hit of r.hits) masked.add(at, hit.reason, hit.live);
       } else if (!request) {
@@ -1329,8 +1334,8 @@
     }
     const response = entry.response;
     if (response && typeof response === 'object') {
-      if (maskHeaders(response.headers, 'response.header', masked, false) && response.headersSize > 0) response.headersSize = headersSize(response.headers);
-      maskUrlField(response, 'redirectURL', 'response.redirectURL', masked);
+      if (maskHeaders(response.headers, 'response.header', masked, false, live) && response.headersSize > 0) response.headersSize = headersSize(response.headers);
+      maskUrlField(response, 'redirectURL', 'response.redirectURL', masked, live);
     }
     const initiator = entry._initiator;
     if (initiator && typeof initiator === 'object') {

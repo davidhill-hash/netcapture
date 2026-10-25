@@ -754,17 +754,50 @@ check('request headers: a value equal to a live value is masked, whatever its na
           { name: 'referer', value: `https://blog.example.com/otp?c=${OTP}` },
         ],
       },
-      response: { headers: [{ name: 'x-echo', value: OTP }] },
+      response: {
+        headers: [
+          { name: 'x-echo', value: OTP },
+          { name: 'location', value: `/otp/?c=${OTP}` },
+        ],
+      },
     },
     { live: LIVE },
   );
   same(entry.request.headers.map((h) => h.value), [OTP_MARK, PW, `${OTP}-1`, `https://blog.example.com/otp?c=${encodeURIComponent(OTP_MARK)}`]);
-  assert.equal(entry.response.headers[0].value, OTP);
+  same(entry.response.headers.map((h) => h.value), [OTP, `/otp/?c=${encodeURIComponent(OTP_MARK)}`]);
   same(entry._masked, [
     { at: 'header:x-verify', reason: 'one-time-code' },
     { at: 'header:authorization', reason: 'password' },
     { at: 'header:referer', reason: 'one-time-code' },
+    { at: 'response.header:location', reason: 'one-time-code' },
   ]);
+});
+
+check('a redirect that keeps the query keeps a live value masked: Location, Content-Location, Link and redirectURL', () => {
+  const hits = [];
+  const entry = M.maskEntry(
+    {
+      request: { url: `https://blog.example.com/verify?c=${OTP}`, headers: [] },
+      response: {
+        status: 301,
+        headers: [
+          { name: 'Location', value: `https://blog.example.com/verify/?c=${OTP}` },
+          { name: 'Content-Location', value: `/verify?c=${OTP}&x=1` },
+          { name: 'Link', value: `</verify/?c=${OTP}>; rel=canonical` },
+        ],
+        redirectURL: `https://blog.example.com/verify/?c=${OTP}`,
+      },
+    },
+    { live: LIVE, onLive: (value, at) => hits.push([value, at]) },
+  );
+  const mark = encodeURIComponent(OTP_MARK);
+  assert.equal(entry.request.url, `https://blog.example.com/verify?c=${mark}`);
+  same(entry.response.headers.map((h) => h.value), [`https://blog.example.com/verify/?c=${mark}`, `/verify?c=${mark}&x=1`, `</verify/?c=${mark}>; rel=canonical`]);
+  assert.equal(entry.response.redirectURL, `https://blog.example.com/verify/?c=${mark}`);
+  same(entry._masked.map((m) => m.at), ['url:c', 'response.header:location', 'response.header:content-location', 'response.header:link', 'response.redirectURL']);
+  same(hits.map(([, at]) => at), ['url:c', 'response.header:location', 'response.header:content-location', 'response.header:link', 'response.redirectURL']);
+  const without = M.maskEntry({ request: { url: 'https://blog.example.com/verify', headers: [] }, response: { headers: [{ name: 'location', value: `/verify/?c=${OTP}` }], redirectURL: `/verify/?c=${OTP}` } });
+  same([without.response.headers[0].value, without.response.redirectURL], [`/verify/?c=${OTP}`, `/verify/?c=${OTP}`]);
 });
 
 check('maskEntry says which live value masked what, and where', () => {
