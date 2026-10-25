@@ -226,7 +226,10 @@ chrome.tabs.sendMessage = async (tabId, msg) => {
  * postMessage() lands in `sent`, its disconnect() closes the port without
  * telling itself; post() is the agent sending, drop() the agent's end going,
  * which the worker hears. deliver() is a message the agent sent before the
- * worker let the port go, which the worker's listener handles after.
+ * worker let the port go, which the worker's listener handles after. The
+ * agent answers each sync the worker asks for, as an armed one does, unless
+ * `holdSyncs` is set: answerSyncs() then answers those asked, and those to
+ * come.
  */
 function fakePort(name, sender) {
   const messageListeners = [];
@@ -236,11 +239,20 @@ function fakePort(name, sender) {
     sender,
     sent: [],
     disconnected: false,
+    holdSyncs: false,
+    heldSyncs: [],
     onMessage: { addListener: (fn) => messageListeners.push(fn) },
     onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
     postMessage: (msg) => {
       if (port.disconnected) throw new Error('Attempting to use a disconnected port object');
       port.sent.push(structuredClone(msg));
+      if (msg?.t !== 'sync') return;
+      if (port.holdSyncs) port.heldSyncs.push(msg.n);
+      else setTimeout(() => port.post({ t: 'synced', n: msg.n }), 0);
+    },
+    answerSyncs: () => {
+      port.holdSyncs = false;
+      for (const n of port.heldSyncs.splice(0)) port.post({ t: 'synced', n });
     },
     disconnect: () => void (port.disconnected = true),
     post: (msg) => {
@@ -3741,6 +3753,52 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   check('a live value is never an event, and is in none', () => {
     assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
     assert.equal(JSON.stringify(allEvents).includes(CODE), false);
+  });
+
+  // A page that sends a one-time code the moment its last digit is typed:
+  // its agent sent the value first, but the debugger's reports of the frame
+  // and of the request that carry it reach the worker before the port
+  // delivers it. Both wait for the agent's answer to a sync, which the port
+  // delivers after the value; meanwhile nothing of them is stored.
+  const LATE = '831758';
+  const stored = async () => [...(await store.readAll(captureId)).entries, ...chunks(captureId).flatMap((c) => c.entries ?? [])];
+  const isLate = (e) => e.request.url === 'wss://example.com/live' || e.request.url === 'https://example.com/api/sink?late';
+  port.holdSyncs = true;
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketCreated', { requestId: 'late.ws', url: 'wss://example.com/live' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'late.ws', timestamp: 1500, wallTime: 1_756_000_500, request: { headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketFrameSent', { requestId: 'late.ws', timestamp: 1500.1, response: { opcode: 1, payloadData: `{"code":"${LATE}"}` } });
+  bodies.late1 = 'ok';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'late1',
+    wallTime: 1_756_000_500,
+    timestamp: 1500,
+    type: 'Fetch',
+    request: { url: 'https://example.com/api/sink?late', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${LATE}"}`, hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'late1', type: 'Fetch', response: { status: 200, mimeType: 'text/plain', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'late1', timestamp: 1500.2, encodedDataLength: 2 });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketClosed', { requestId: 'late.ws', timestamp: 1500.3 });
+  // Time for both to be stored, were they not waiting: the body takes 20 ms.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const storedWhileWaiting = (await stored()).filter(isLate);
+  const syncsAsked = port.heldSyncs.length;
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:6', v: LATE, r: 'one-time-code', at: Date.now() }] });
+  port.answerSyncs();
+  let late = [];
+  for (const deadline = Date.now() + 5000; late.length < 2; await new Promise((resolve) => setTimeout(resolve, 2))) {
+    if (Date.now() > deadline) throw new Error('the frame and the request were not stored within 5 s');
+    late = (await stored()).filter(isLate);
+  }
+  const lateSocket = late.find((e) => e._resourceType === 'WebSocket');
+  const lateRequest = late.find((e) => e._resourceType !== 'WebSocket');
+  check('a frame and a request that reach the worker before the value they carry wait for the agent to sync, and nothing of them is stored meanwhile', () => {
+    assert.deepEqual(storedWhileWaiting, []);
+    assert.ok(syncsAsked >= 1, String(syncsAsked));
+  });
+  check('then both are masked by that value, and it is nowhere in what was stored', () => {
+    assert.deepEqual(lateSocket._webSocketMessages.map((m) => m.data), ['{"code":"[masked:one-time-code]"}']);
+    assert.equal(lateRequest.request.postData.text, '{"code":"[masked:one-time-code]"}');
+    assert.equal(JSON.stringify(late).includes(LATE), false);
   });
 
   // Chrome detaches tab 9, as when it gains another extension's frame, and

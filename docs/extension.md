@@ -418,7 +418,13 @@ change what it reads, and it cannot change the page.
   `autocomplete` says one-time code or card. The service worker keeps them
   in memory only, never in an event, never stored, and lost with the
   worker: it masks with them the requests that send them, whatever their
-  names (see [Credential masking](#credential-masking)).
+  names (see [Credential masking](#credential-masking)). What the page
+  sends can reach the service worker first, since the debugger reports it
+  on a channel of its own: before it masks a request, a frame the page
+  sent or a navigation, it asks the tab's armed agents to sync, and each
+  answers on its port after every value it sent before, and any still
+  waiting. What it masks waits for that in memory, at most a second for
+  an agent whose page keeps its thread busy.
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits, keys, commits, files and drags at once, scrolls and the start of
   an input within 250 milliseconds, and those first when both wait, so that
@@ -541,8 +547,8 @@ them in headers.
   `text/plain` form writes each field, unless `&` and another `name=` come
   first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
   Other binary bodies are left as they are;
-- the text frames a page sends over a WebSocket, each as it arrives, before
-  it is truncated;
+- the text frames a page sends over a WebSocket, each whole, before it is
+  truncated;
 - with [Actions](#page-activity) on, the values typed into credential fields
   on the page, whatever name a request sends them under: see **Typed
   values** below.
@@ -612,6 +618,13 @@ every request with them, as their field's reason, whatever their name:
   that are neither letters nor digits;
 - a binary body that holds one, as UTF-8, is left out whole: its
   `postData.text` is empty and says `_masked: "whole"`, its size as sent.
+
+The page sends a value after its agent sent it, but the debugger can report
+the request, the frame or the navigation that carries it before the agent's
+port delivers it: each is masked once the tab's agents have answered a sync
+(see **Live values** in [The page agent](#the-page-agent)), so a one-time
+code a page sends the moment its last digit is typed is masked as one sent
+later.
 
 It uses each field's latest value, for 60 seconds, and the value it last
 committed, for 30 minutes, never what the field held on the way, and never

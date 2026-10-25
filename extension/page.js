@@ -416,6 +416,10 @@ export class PageRecorder {
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
    * @param {(event: object) => void} opts.onEvent
+   * @param {(tabId: number) => Promise<void>|null} [opts.synced]
+   *        settled once the page agents of tab `tabId` have handed over every
+   *        value they sent before it was asked for, or null when none is armed
+   *        there (see syncAgents() in background.js)
    * @param {() => number} [opts.now]
    * @param {{load: number, sameDocument: number}} [opts.waits]  see TITLE_WAITS
    * @param {number} [opts.tabReadMs]  see TAB_READ_MS
@@ -436,11 +440,12 @@ export class PageRecorder {
     tabInfo = async () => null,
     send = async () => null,
     onEvent,
+    synced = () => null,
     now = () => Date.now(),
     waits = TITLE_WAITS,
     tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, tabInfo, send, onEvent, now, waits, tabReadMs });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
     this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
     this.agents = Boolean(agents);
     this.limits = limits;
@@ -609,7 +614,13 @@ export class PageRecorder {
     tab.pending.push(item);
   }
 
-  /** Record a held navigation now: with its title, unless its document is gone. */
+  /**
+   * Record a held navigation now: with its title, unless its document is
+   * gone. Its URL, in `fields` as it was, is masked here, once the tab's
+   * page agents have handed over the values they sent before: the debugger
+   * can report a navigation to a URL that carries one first, as a GET form's
+   * does (see Capture.agentsSynced()).
+   */
   release(tabId, item, { title = true } = {}) {
     clearTimeout(item.timer);
     const tab = this.tab(tabId);
@@ -617,8 +628,10 @@ export class PageRecorder {
     if (i !== -1) tab.pending.splice(i, 1);
     return this.watch(
       (async () => {
+        const synced = this.mask ? this.synced(tabId) : null;
+        if (synced) await synced;
         const read = title ? await this.titleOf(tabId, item.url) : undefined;
-        this.emit({ ...item.fields, title: read });
+        this.emit({ ...item.fields, url: this.url(item.fields.url), title: read });
       })(),
     );
   }
@@ -724,7 +737,8 @@ export class PageRecorder {
       tab: tabId,
       frame: frame.id,
       top: true,
-      url: this.url(raw),
+      // As it is, masked when it is recorded (see release()).
+      url: raw,
       page: this.page(tabId),
       how: backForward ? 'back-forward' : 'load',
       type,
@@ -834,7 +848,7 @@ export class PageRecorder {
       tab: tabId,
       frame: params.frameId,
       top: true,
-      url: this.url(raw),
+      url: raw,
       page: this.page(tabId),
       how: 'same-document',
       type: params.navigationType,
@@ -933,7 +947,7 @@ export class PageRecorder {
       tab: tabId,
       frame: prerender.targetId,
       top: true,
-      url: this.url(prerender.url),
+      url: prerender.url,
       page: this.page(tabId),
       how: 'prerender',
       req: prerender.req ?? undefined,

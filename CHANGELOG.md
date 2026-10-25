@@ -222,7 +222,13 @@ project uses [Semantic Versioning](https://semver.org/).
   of the capture, so that the Referers of what that page loads do not
   carry it. Event URLs, a submit's `action` and a descriptor's
   `form.action` get the rule too, as the action of a form without one on
-  that page, which is the page's URL.
+  that page, which is the page's URL. The debugger can report what a page
+  sends before the agent's port delivers the value it carries, so a
+  request, a frame the page sent, a HAR page's title and a navigate are
+  masked once the tab's armed agents have answered a sync, which each
+  sends on its port after every value it sent before (at most a second):
+  a one-time code a page sends the moment its last digit is typed is
+  masked whichever reaches the service worker first.
 - **Never describe elements matching**, a Privacy setting: CSS selectors of
   elements the page agent describes only as `{"ignored": true}`, with
   nothing of what they say or where they are, and whose text is in no other

@@ -1612,5 +1612,71 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   });
 }
 
+{
+  // A GET form sends a one-time code in its URL. The page agent sent the
+  // value first, over its port, but the debugger reports the navigation
+  // before the port delivers it: the HAR page's title, the navigate's URL
+  // and the document's entry are masked once `synced` settles, which
+  // background.js settles once the tab's agents have handed over every value
+  // they sent before it was asked for. Nothing of the page is recorded
+  // meanwhile, and its timings wait for it.
+  const CODE = '831758';
+  const URL_MASKED = 'https://blog.example.com/welcome?c=%5Bmasked%3Aone-time-code%5D';
+  let secrets = [];
+  const syncs = [];
+  const synced = (tabId) => new Promise((resolve) => syncs.push({ tabId, resolve }));
+  const entries = [];
+  const pages = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: (p) => pages.push(p),
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: '<p>ok</p>', base64Encoded: false } : {}),
+    secrets: () => secrets,
+    synced,
+  });
+  const events = [];
+  const recorder = new PageRecorder({
+    boot: 'r4c3xa',
+    maskUrl: (url) => capture.maskUrl(url),
+    mask: MASK,
+    pageRef: (tabId) => capture.pageRef(tabId),
+    documentRequest: (source, loaderId) => capture.documentRequest(source, loaderId),
+    tabInfo: async () => ({ url: `https://blog.example.com/welcome?c=${CODE}`, title: 'Welcome' }),
+    onEvent: (e) => events.push(e),
+    synced,
+    waits: { load: 10_000, sameDocument: 10_000 },
+  });
+  const both = (method, params) => Promise.all([capture.handleEvent(TAB, method, params), recorder.handleEvent(TAB, method, params)]);
+  const url = `https://blog.example.com/welcome?c=${CODE}`;
+  await both('Page.frameRequestedNavigation', { frameId: 'F1', reason: 'formSubmissionGet', url });
+  await both('Network.requestWillBeSent', { requestId: 'W1', loaderId: 'W1', frameId: 'F1', wallTime: 1_789_208_130, timestamp: 200, type: 'Document', request: { url, method: 'GET', headers: {} } });
+  await both('Network.responseReceived', { requestId: 'W1', type: 'Document', response: { status: 200, mimeType: 'text/html', headers: {} } });
+  const committed = both('Page.frameNavigated', { frame: { id: 'F1', loaderId: 'W1', url }, type: 'Navigation' });
+  const finished = both('Network.loadingFinished', { requestId: 'W1', timestamp: 200.2 });
+  await both('Page.domContentEventFired', { timestamp: 200.3 });
+  await sleep(5);
+  const meanwhile = { pages: pages.length, entries: entries.length, events: events.length, pageRef: capture.pageRef(7) };
+  // What the port delivers: the value, then the agent's answer to each sync.
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  for (const sync of syncs.splice(0)) sync.resolve();
+  await Promise.all([committed, finished]);
+  for (let i = 0; i < 20 && syncs.length + events.length < 1; i++) await sleep(1);
+  for (const sync of syncs.splice(0)) sync.resolve();
+  await recorder.drain();
+  check('a navigation reported before the value its URL carries records nothing of its page until the agents have synced, but files requests under it', () => {
+    assert.deepEqual([meanwhile.pages, meanwhile.entries, meanwhile.events], [0, 0, 0]);
+    assert.ok(meanwhile.pageRef?.startsWith('page_'), String(meanwhile.pageRef));
+  });
+  check('then the page title, the navigate and the document entry have the code masked, and the page has its timings', () => {
+    assert.ok(pages.length >= 1 && pages.every((p) => p.title === URL_MASKED), JSON.stringify(pages.map((p) => p.title)));
+    assert.ok(pages.at(-1).pageTimings.onContentLoad >= 0);
+    assert.equal(events.find((e) => e.kind === 'navigate')?.url, URL_MASKED);
+    assert.equal(entries[0].request.url, URL_MASKED);
+    assert.equal(JSON.stringify({ pages, events, entries }).includes(CODE), false);
+  });
+}
+
 console.log('page');
 console.log(results.join('\n'));

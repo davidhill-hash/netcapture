@@ -47,7 +47,9 @@
 // of that form, which a password manager may have filled in with events of
 // its own; and on a paste or a drop of text into a credential field, what
 // it brings, at once, and the field and its form again once the page's own
-// listeners have run, which may have spread it over split boxes.
+// listeners have run, which may have spread it over split boxes. The worker
+// masks what the page sent once the agent has answered a sync, after the
+// values it sent before and any still waiting, as the port keeps its order.
 
 (function (root) {
   'use strict';
@@ -1484,6 +1486,7 @@
     connect();
   }
 
+  /** The worker's messages on the port: arm, disarm, final and sync. */
   function onPortMessage(from, msg) {
     if (from !== port) return;
     if (!alive()) return dispose();
@@ -1502,6 +1505,16 @@
         flushAll();
         try {
           from.postMessage({ t: 'flushed' });
+        } catch {
+          // Gone meanwhile.
+        }
+        return;
+      case 'sync':
+        // What the page sent waits for this in the worker: the live values
+        // still waiting go, then the answer, after every value sent before.
+        flushLive();
+        try {
+          from.postMessage({ t: 'synced', n: msg.n });
         } catch {
           // Gone meanwhile.
         }

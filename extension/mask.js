@@ -1369,7 +1369,7 @@
    *   the Content-Length header; response Location, Content-Location and
    *   Link, and redirectURL; _initiator's URL and stack frame URLs;
    *   _target.url; and the frames a WebSocket sent, unless `frames` is false
-   *   (capture.js masks each as it arrives).
+   *   (capture.js masks each on its own, before it is clipped).
    *
    * With `live`, from liveValues(), the live-value rule applies to all of
    * these too, and to the values of a response body that are one whole

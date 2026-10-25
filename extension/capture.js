@@ -44,6 +44,14 @@ const ORPHAN_EXTRA_INFO_MS = 30_000;
 /** The most live values a capture keeps for the URLs of the documents they masked. See Capture.pinned. */
 const PINNED_MAX = 100;
 
+/** The most characters of a WebSocket frame that are kept. */
+const FRAME_CHARS = 64_000;
+
+/** A frame's text cut to FRAME_CHARS, once it is masked if it was sent. */
+function clipFrame(message) {
+  if (message.data.length > FRAME_CHARS) message.data = `${message.data.slice(0, FRAME_CHARS)}…[truncated]`;
+}
+
 const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
 
 /**
@@ -522,14 +530,19 @@ export class Capture {
    * @param {() => Array<{value: string, reason: string}>|null} [opts.secrets]
    *        the values the page agent reported for fields whose value is a
    *        credential, which the live-value rule masks (see page.js)
+   * @param {(tabId: number) => Promise<void>|null} [opts.synced]
+   *        settled once the page agents of tab `tabId` have handed over every
+   *        value they sent before it was asked for, or null when none is armed
+   *        there (see syncAgents() in background.js)
    */
-  constructor({ config, matches, onEntry, onPage, send, secrets = () => null }) {
+  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null }) {
     this.config = config;
     this.matches = matches;
     this.onEntry = onEntry;
     this.onPage = onPage;
     this.send = send;
     this.secrets = secrets;
+    this.synced = synced;
     /**
      * The values that masked the URL of a document, and their reasons, at
      * most PINNED_MAX. They stay masked for the rest of the capture: what
@@ -627,6 +640,29 @@ export class Capture {
     for (const [value, reason] of this.pinned) list.push({ value, reason });
     this.liveCache = { from, pinned: this.pinned.size, live: this.mask.liveValues(list) };
     return this.liveCache.live;
+  }
+
+  /**
+   * What to wait for before masking what tab `tabId` sent, or null when
+   * there is nothing to wait for: masking is off, or no page agent is armed
+   * there. Never rejects.
+   *
+   * The agent sends a credential's value over its port before the page's
+   * own listeners run, and so before the page can send it, but the debugger
+   * reports what the page sends on a channel of its own, which may reach
+   * the worker first: a one-time code a page sends the moment its last digit
+   * is typed would be masked by the values known without it. Once this has
+   * settled, every value the agents sent before it was asked for is known.
+   */
+  agentsSynced(tabId) {
+    if (!this.mask) return null;
+    let wait = null;
+    try {
+      wait = this.synced(tabId);
+    } catch (err) {
+      console.warn('[har] agent sync', String(err));
+    }
+    return wait ? Promise.resolve(wait).catch((err) => console.warn('[har] agent sync', String(err))) : null;
   }
 
   /** Mask an entry in place, and keep the live values that masked a document's URL. */
@@ -850,15 +886,21 @@ export class Capture {
       // the first of those events starts the count (see onPageTiming).
       startedDateTime: new Date(document?.wallTime ? document.wallTime * 1000 : Date.now()).toISOString(),
       // The page's URL, masked as every URL is: a login form sent with GET
-      // carries the password in it.
-      title: this.maskUrl(frame.url || 'about:blank'),
+      // carries the password in it. Null until then.
+      title: null,
       pageTimings: { onContentLoad: -1, onLoad: -1 },
       _tabId: source.tabId,
       _startTs: document?.startTs ?? null,
     };
     this.pages.set(source.tabId, page);
-    this.onPage({ ...page });
     if (document) document.pageref = page.id;
+    // The URL may carry a value the tab's page agents sent before the
+    // navigation: the page is recorded once they have handed them over
+    // (see agentsSynced()), and its timings wait for it.
+    const synced = this.agentsSynced(source.tabId);
+    if (synced) await synced;
+    page.title = this.maskUrl(frame.url || 'about:blank');
+    this.onPage({ ...page });
   }
 
   onPageTiming(source, method, params) {
@@ -873,8 +915,8 @@ export class Capture {
     const ms = Math.max(0, (params.timestamp - page._startTs) * 1000);
     if (method === 'Page.domContentEventFired') page.pageTimings.onContentLoad = ms;
     else page.pageTimings.onLoad = ms;
-    // Re-emitted under the same id. The server keeps the last version.
-    this.onPage({ ...page });
+    // Re-emitted under the same id, once it has its title. The server keeps the last version.
+    if (page.title != null) this.onPage({ ...page });
   }
 
   // --- requests ------------------------------------------------------------
@@ -1094,11 +1136,15 @@ export class Capture {
 
   /**
    * Read what Chrome may soon discard, the post data and the response body,
-   * then emit the hop, or keep it until its ExtraInfo events arrive.
+   * then emit the hop, or keep it until its ExtraInfo events arrive. Either
+   * waits for its tab's page agents to have handed over the values they
+   * sent before it ended, which it may carry (see agentsSynced()).
    */
   async finish(req, hop, { skipBody = false } = {}) {
     await this.fetchPostData(hop);
     if (!skipBody) hop.body = await this.readBody(hop);
+    const synced = this.agentsSynced(hop.tabId);
+    if (synced) await synced;
     hop.ready = true;
     this.release(req, hop);
   }
@@ -1168,6 +1214,8 @@ export class Capture {
         messages: [],
         /** Where masking replaced values in the frames sent, as _masked items. */
         masked: [],
+        /** The masking of the frames sent that wait for the page agents, in order, or null. See onWebSocket(). */
+        masking: null,
       });
       return;
     }
@@ -1195,8 +1243,7 @@ export class Capture {
     }
     if (method === 'Network.webSocketClosed') {
       this.sockets.delete(key);
-      this.emitWebSocket(socket, params.timestamp);
-      return;
+      return this.emitWebSocket(socket, params.timestamp);
     }
     if (method === 'Network.webSocketFrameError') {
       socket.messages.push({ type: 'error', time: params.timestamp, data: params.errorMessage });
@@ -1208,21 +1255,52 @@ export class Capture {
       opcode: params.response?.opcode,
       data: params.response?.payloadData ?? '',
     };
-    // A frame the page sent is masked as it arrives, before it is clipped,
-    // so the masker reads it whole and the socket never holds the secret.
-    const masked = this.mask?.maskFrame(message, this.liveValues());
+    const index = socket.messages.length;
+    socket.messages.push(message);
+    if (!this.mask || message.type !== 'send') {
+      clipFrame(message);
+      return;
+    }
+    // A frame the page sent is masked whole, before it is clipped, with the
+    // values the page agents of its tab had sent before it arrived: once
+    // they have handed them over, in its place among the socket's frames,
+    // which the socket's entry waits for (see agentsSynced()). Until then it
+    // is held in memory only, as a request body is until its response.
+    const synced = this.agentsSynced(socket.tabId);
+    if (!synced && !socket.masking) {
+      this.maskSent(socket, message, index);
+      return;
+    }
+    const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, index));
+    socket.masking = masking;
+    masking.then(() => {
+      if (socket.masking === masking) socket.masking = null;
+    });
+  }
+
+  /** Mask frame `index` of `socket`, one the page sent, with the live values known now, then clip it. */
+  maskSent(socket, message, index) {
+    let masked = null;
+    try {
+      masked = this.mask.maskFrame(message, this.liveValues());
+    } catch (err) {
+      // What could not be masked is not kept.
+      console.warn('[har] frame masking failed', String(err));
+      message.data = '';
+    }
     if (masked) {
       message.data = masked.text;
       for (const hit of masked.masked) {
         if (socket.masked.length >= this.mask.MAX_MASKED) break;
-        socket.masked.push({ at: `frame:${socket.messages.length}${hit.path ? `:${hit.path}` : ''}`, reason: hit.reason });
+        socket.masked.push({ at: `frame:${index}${hit.path ? `:${hit.path}` : ''}`, reason: hit.reason });
       }
     }
-    if (message.data.length > 64_000) message.data = `${message.data.slice(0, 64_000)}…[truncated]`;
-    socket.messages.push(message);
+    clipFrame(message);
   }
 
-  emitWebSocket(socket, endTs) {
+  async emitWebSocket(socket, endTs) {
+    // The frames it sent that wait to be masked, masked.
+    while (socket.masking) await socket.masking;
     // A socket that never reached its handshake (blocked, or failed to
     // connect) has nothing to measure from, so it gets 0 rather than NaN.
     const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
@@ -1266,7 +1344,7 @@ export class Capture {
       _webSocketMessages: socket.messages,
       _masked: socket.masked.length ? socket.masked : undefined,
     };
-    // Its frames were masked as they arrived.
+    // Its frames sent were masked, each on its own.
     this.maskEntry(entry, { frames: false });
     this.stats.entries += 1;
     this.onEntry(entry);
@@ -1436,8 +1514,9 @@ export class Capture {
         this.release(req, hop, { force: true });
       }
     }
-    for (const socket of this.sockets.values()) this.emitWebSocket(socket, this.openSocketEnd(socket, endedAt));
+    const sockets = [...this.sockets.values()];
     this.sockets.clear();
+    for (const socket of sockets) await this.emitWebSocket(socket, this.openSocketEnd(socket, endedAt));
   }
 
   /**

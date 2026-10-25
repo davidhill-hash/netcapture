@@ -1403,14 +1403,14 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   check('a value that masked only a body is not kept once it is forgotten', () =>
     assert.deepEqual(entries.slice(-2).map((e) => e.request.postData.text), ['{"p":"[masked:password]"}', '{"p":"Tr0ub4dor&3"}']));
 
-  // A frame the page sends, masked as it arrives.
+  // A frame the page sends, masked as it arrives, with no page agent to wait for.
   secrets = [{ value: OTP, reason: 'one-time-code' }];
   await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'lws.1', url: 'wss://app.example.test/socket' });
   await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'lws.1', timestamp: 7000, wallTime: 1_756_000_600, request: { headers: {} } });
   await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lws.1', timestamp: 7001, response: { opcode: 1, payloadData: `{"verify":"${OTP}"}` } });
   secrets = [];
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'lws.1', timestamp: 7002 });
-  check('a frame the page sends is masked by the values known when it arrives', () => {
+  check('with no page agent to wait for, a frame the page sends is masked by the values known when it arrives', () => {
     const socket = entries.at(-1);
     assert.equal(socket._webSocketMessages[0].data, '{"verify":"[masked:one-time-code]"}');
     assert.deepEqual(JSON.parse(JSON.stringify(socket._masked)), [{ at: 'frame:0:$.verify', reason: 'one-time-code' }]);
@@ -1427,6 +1427,123 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.equal(entry.request.postData.text, `{"code":"${OTP}"}`);
     assert.equal(asked.length, before);
   });
+}
+
+// --- whichever reaches the worker first ----------------------------------------
+//
+// The page agent sends a credential's value over its port before the page's
+// own listeners can send it, but the debugger reports what the page sends on
+// a channel of its own, which can reach the worker first. A frame the page
+// sent, and a request, are masked once `synced` has settled, which
+// background.js settles once the tab's agents have handed over every value
+// they sent before it was asked for.
+
+{
+  const CODE = '831758';
+  const MASKED = '{"code":"[masked:one-time-code]"}';
+  let secrets = [];
+  const syncs = [];
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+    secrets: () => secrets,
+    synced: (tabId) => new Promise((resolve) => syncs.push({ tabId, resolve })),
+  });
+  // What the agent's port delivers: the value, then its answer to the syncs asked.
+  const valueArrives = () => {
+    secrets = [{ value: CODE, reason: 'one-time-code' }];
+    answer();
+  };
+  const answer = () => {
+    for (const sync of syncs.splice(0)) sync.resolve();
+  };
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const socket = async (id, frames) => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: id, url: 'wss://app.example.test/socket' });
+    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: id, timestamp: 8000, wallTime: 1_756_000_800, request: { headers: {} } });
+    for (const [i, [type, payloadData]] of frames.entries()) {
+      const method = type === 'send' ? 'Network.webSocketFrameSent' : 'Network.webSocketFrameReceived';
+      await capture.handleEvent(TAB, method, { requestId: id, timestamp: 8001 + i, response: { opcode: 1, payloadData } });
+    }
+    return capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: id, timestamp: 8010 });
+  };
+  // Ends once the sync it waits for is answered.
+  const post = async (id) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      frameId: 'F1',
+      wallTime: 1_756_000_800,
+      timestamp: 8001,
+      type: 'Fetch',
+      initiator: { type: 'script' },
+      request: { url: 'https://app.example.test/api/sink', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${CODE}"}`, hasPostData: true },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, statusText: 'OK', mimeType: 'text/plain', headers: {} } });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 8001.5, encodedDataLength: 2 });
+  };
+  const long = JSON.stringify({ v: CODE, pad: 'x'.repeat(70_000) });
+
+  // The frame and the request first, then the value.
+  const closed = socket('race.1', [['send', `{"code":"${CODE}"}`], ['receive', 'ok'], ['send', long]]);
+  const finished = post('race.2');
+  await turn();
+  const held = entries.length;
+  const asked = syncs.map((s) => s.tabId);
+  valueArrives();
+  await Promise.all([closed, finished]);
+  const [frames, request] = [entries.find((e) => e._resourceType === 'WebSocket'), entries.find((e) => e._resourceType === 'Fetch')];
+  check('a frame and a request that arrive before the value they carry wait for the agents of their tab, and leave nothing meanwhile', () => {
+    assert.equal(held, 0);
+    assert.deepEqual(asked, [7, 7, 7]);
+  });
+  check('then the frame is masked by it, the long one whole before it is clipped, each in its place', () => {
+    const data = frames._webSocketMessages.map((m) => m.data);
+    assert.equal(data[0], MASKED);
+    assert.equal(data[1], 'ok');
+    assert.ok(data[2].startsWith(`{"v":"[masked:one-time-code]","pad":"xxx`), data[2].slice(0, 40));
+    assert.ok(data[2].endsWith('…[truncated]'));
+    assert.deepEqual(JSON.parse(JSON.stringify(frames._masked)), [
+      { at: 'frame:0:$.code', reason: 'one-time-code' },
+      { at: 'frame:2:$.v', reason: 'one-time-code' },
+    ]);
+  });
+  check('and the request, which ended before it came', () => {
+    assert.equal(request.request.postData.text, MASKED);
+    assert.equal(JSON.stringify(entries).includes(CODE), false);
+  });
+
+  // The value first, then the frame and the request.
+  entries.length = 0;
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  const closedAfter = socket('race.3', [['send', `{"code":"${CODE}"}`]]);
+  const finishedAfter = post('race.4');
+  await turn();
+  answer();
+  await Promise.all([closedAfter, finishedAfter]);
+  check('a value that arrives first masks them as well', () => {
+    assert.equal(entries.find((e) => e._resourceType === 'WebSocket')._webSocketMessages[0].data, MASKED);
+    assert.equal(entries.find((e) => e._resourceType === 'Fetch').request.postData.text, MASKED);
+  });
+
+  // With no agent armed in the tab there is nothing to wait for.
+  entries.length = 0;
+  const now = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async () => ({}),
+    secrets: () => secrets,
+    synced: () => null,
+  });
+  await now.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'now.1', url: 'wss://app.example.test/socket' });
+  await now.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'now.1', timestamp: 9001, response: { opcode: 1, payloadData: `{"code":"${CODE}"}` } });
+  check('with no agent armed in the tab, a frame is masked as it arrives', () =>
+    assert.equal(now.sockets.get(now.key(TAB, 'now.1')).messages[0].data, MASKED));
 }
 
 // --- netcapture's own server ------------------------------------------------

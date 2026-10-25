@@ -39,8 +39,8 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    request on the server's origin and redacts the `x-netcapture-secret`
    header (see [What is never recorded](extension.md#what-is-never-recorded)).
    Unless **Mask credentials** is off, `mask.js` masks each entry before it
-   leaves `capture.js`, and each WebSocket frame a page sends as it arrives
-   (see [Credential masking](extension.md#credential-masking)).
+   leaves `capture.js`, and each WebSocket frame a page sends before it is
+   kept (see [Credential masking](extension.md#credential-masking)).
    With **Actions** on, `page.js` turns the same debugger events, and the
    tab events, into page activity: navigations, tabs, dialogs, and the
    session, gap and mark events around them
@@ -56,7 +56,10 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    ([The page agent](extension.md#the-page-agent)). The agent also sends
    the values of the fields being edited, which `page.js` keeps in memory
    only and `capture.js` masks every request with, whatever name a request
-   sends them under.
+   sends them under. The debugger can report a request before the port
+   delivers the value it carries, so a request, a frame a page sent and a
+   navigation are masked once the tab's agents have answered a sync, which
+   the port delivers after every value sent before it.
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.
