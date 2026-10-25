@@ -309,6 +309,22 @@ try {
     assert.doesNotThrow(() => new Function(script));
   });
 
+  await check('/legacy-login is an ASCII page in windows-1252 whose three forms post the typed password into frames; /legacy-sink keeps the bytes it got', async () => {
+    const res = await fetch(local('/legacy-login?token=lg'));
+    const page = await res.text();
+    assert.equal(res.headers.get('content-type'), 'text/html; charset=windows-1252');
+    assert.ok(/^[\x00-\x7f]*$/.test(page) && page.includes('<meta charset="windows-1252">') && !page.includes('utf-8'), page);
+    for (const [id, enctype] of [['url', 'application/x-www-form-urlencoded'], ['plain', 'text/plain'], ['multi', 'multipart/form-data']]) {
+      assert.ok(page.includes(`<form id="${id}" method="post" action="/legacy-sink?kind=legacy-${id}-lg" enctype="${enctype}" target="frame-${id}">`), id);
+      assert.ok(page.includes(`<iframe name="frame-${id}" title="${id}"></iframe>`), id);
+    }
+    assert.ok(page.includes('name="password" value="gr&uuml;n-hpwlg"') && page.includes("$(id).elements.k.value = $('pw').value;") && page.includes('$(id).submit();'), page);
+    const bytes = Buffer.from('k=gr\xfcn\r\n', 'latin1');
+    const signed = await (await fetch(local('/legacy-sink?kind=check'), { method: 'POST', headers: { 'content-type': 'text/plain' }, body: bytes })).text();
+    assert.ok(!signed.includes('gr'), signed);
+    assert.equal(site.requests.findLast((r) => r.path === '/legacy-sink?kind=check').body, 'k=gr\xfcn\r\n');
+  });
+
   await check('/activity has its title, a link, a form and buttons; its POST redirects to /activity-next; all may be cached', async () => {
     const res = await fetch(local('/activity?token=ac'));
     const page = await res.text();

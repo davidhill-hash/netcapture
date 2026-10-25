@@ -547,6 +547,39 @@ const pages = {
        document.body.dataset.ready = 'yes';`,
     ),
 
+  /**
+   * A sign-in on a page in windows-1252, as a legacy site serves one: what
+   * is typed into its password field (#pw), and a password of the page's
+   * own (a hidden field named password, "grün-hpw<token>"), are sent by
+   * three forms, urlencoded, text/plain and multipart, which a browser
+   * writes in the page's charset, the characters it has not as numeric
+   * character references (&#1087;). Sign in (#send) copies #pw into each
+   * form's field k and submits each into a frame of its own, so that the
+   * page stays; they go to /legacy-sink?kind=legacy-<form>-<token>. The
+   * page is ASCII, served as text/html; charset=windows-1252. Ready at once.
+   */
+  legacyLogin: ({ token }) => {
+    const form = (id, enctype) =>
+      `<form id="${id}" method="post" action="/legacy-sink?kind=legacy-${id}-${token}" enctype="${enctype}" target="frame-${id}">` +
+      `<input type="hidden" name="user" value="ada"><input type="hidden" name="k"><input type="hidden" name="password" value="gr&uuml;n-hpw${token}">` +
+      `</form><iframe name="frame-${id}" title="${id}"></iframe>`;
+    return html(
+      `Legacy login ${token}`,
+      `<input type="password" id="pw" aria-label="Password"> <button id="send">Sign in</button>` +
+        form('url', 'application/x-www-form-urlencoded') +
+        form('plain', 'text/plain') +
+        form('multi', 'multipart/form-data'),
+      `const $ = (id) => document.getElementById(id);
+       $('send').addEventListener('click', () => {
+         for (const id of ['url', 'plain', 'multi']) {
+           $(id).elements.k.value = $('pw').value;
+           $(id).submit();
+         }
+       });
+       document.body.dataset.ready = 'yes';`,
+    ).replace('<meta charset="utf-8">', '<meta charset="windows-1252">');
+  },
+
   /** What POST /login answers: a page that says nothing of what it was sent. */
   signedIn: () => html('signed in', '<p>signed in</p>'),
 
@@ -1443,6 +1476,12 @@ function routes(site) {
   });
   r.set('/welcome', (req, res) => sendHtml(res, pages.welcome()));
   r.set('/xml-login', (req, res, url) => sendHtml(res, pages.xmlLogin({ token: params(url).text('token', 'xml') })));
+  r.set('/legacy-login', (req, res, url) => send(res, 200, 'text/html; charset=windows-1252', pages.legacyLogin({ token: params(url).text('token', 'legacy') })));
+  /** Where /legacy-login's forms go: keeps the body it got as bytes, one character each (row.body, read as latin1), and answers a page that says nothing of it. */
+  r.set('/legacy-sink', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('latin1');
+    sendHtml(res, pages.signedIn());
+  });
   /** /inputs-otp's form: a redirect to /welcome that keeps the query, as one that adds a trailing slash or https does. */
   r.set('/verified', (req, res, url) => {
     res.writeHead(302, { location: `/welcome${url.search}`, 'cache-control': 'no-store', 'content-length': '0' });

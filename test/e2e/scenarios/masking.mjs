@@ -38,9 +38,12 @@
 // sent: the same, but for the secrets. Then a capture with Actions on, in
 // which a password typed on /xml-login is sent as XML under names that say
 // nothing of it, in each way a page writes a value into XML: through
-// XMLSerializer, as character references, in CDATA sections. Then a capture
-// with the setting off, which records the same kinds of request as they were
-// sent.
+// XMLSerializer, as character references, in CDATA sections; and one typed
+// on /legacy-login, a page in windows-1252, whose urlencoded, text/plain and
+// multipart forms Chrome writes in that charset, the characters it has not
+// as character references, with a password of the page's own. Then a
+// capture with the setting off, which records the same kinds of request as
+// they were sent.
 
 import * as h from '../lib/index.mjs';
 
@@ -416,7 +419,7 @@ await h.scenario('masking', async (t) => {
   );
 
   // --- a typed password sent as XML ----------------------------------------------
-  t.section('typed values in XML');
+  t.section('typed values in XML and in a legacy charset');
   // Every character XML escapes, and "]]>", which a CDATA section cannot hold.
   const typed = `Tr0ub&<"'>]]>xpw${run}`;
   await page.goto(site.url(`/xml-login?token=${run}`));
@@ -440,6 +443,17 @@ await h.scenario('masking', async (t) => {
   await page.click('#sign-in');
   await page.waitForFunction(() => document.body.dataset.signedIn === '1', { polling: 50, timeout: 10_000 });
   await ext.waitForAllRecorded([`kind=xml-login-${run}`], { server: ref, project: PROJECT });
+  // ISO-8859-1 letters, a sign windows-1252 has at 0x80, and letters it has not.
+  const legacyTyped = `p\u00e4ssw\u00f6rd\u20ac-\u043f\u0430\u0440\u043e\u043b\u044c-lpw${run}`;
+  await page.goto(site.url(`/legacy-login?token=${run}`));
+  await page.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 15_000 });
+  await h.waitFor(armed, { what: 'the agent armed on /legacy-login' });
+  await page.click('#pw');
+  await page.keyboard.type(legacyTyped);
+  await page.click('#send');
+  const legacyKinds = ['url', 'plain', 'multi'].map((id) => `kind=legacy-${id}-${run}`);
+  await h.waitFor(() => legacyKinds.every((kind) => rowOf(site, (r) => r.path === `/legacy-sink?${kind}` && r.finishedAt)), { what: 'the three forms at the site' });
+  await ext.waitForAllRecorded(legacyKinds, { server: ref, project: PROJECT });
   const keptXml = await ext.storedText();
   const stoppedXml = await ext.stopCapture();
   const harXml = await h.cliGetHar(stoppedXml.state.captureId, { url: ref.url, project: PROJECT });
@@ -467,6 +481,49 @@ await h.scenario('masking', async (t) => {
   const typedForms = [`xpw${run}`, encodeURIComponent(`xpw${run}`)];
   const xmlLeaks = typedForms.filter((x) => JSON.stringify(harXml).includes(x) || keptXml.includes(x));
   t.check('the typed password is nowhere in the HAR or in the extension\'s storage', xmlLeaks.length === 0, xmlLeaks.join(', ') || `${harXml.log.entries.length} entries, ${harXml.log._events?.length ?? 0} events`);
+
+  // The page in windows-1252.
+  const legacySent = Object.fromEntries(['url', 'plain', 'multi'].map((id) => [id, rowOf(site, (r) => r.path === `/legacy-sink?kind=legacy-${id}-${run}`)?.body ?? '']));
+  const legacyEntry = (id) => harXml.log.entries.find((e) => e.request.url.endsWith(`/legacy-sink?kind=legacy-${id}-${run}`));
+  const bodyOf = (entry) => (entry?.request.postData?._encoding === 'base64' ? Buffer.from(entry.request.postData.text, 'base64').toString('latin1') : entry?.request.postData?.text);
+  const refs = '&#1087;&#1072;&#1088;&#1086;&#1083;&#1100;';
+  t.check(
+    'Chrome wrote each form in windows-1252, the letters it has not as references, and handed the text/plain and multipart bodies over as bytes',
+    legacySent.url.includes(`k=p%E4ssw%F6rd%80-${encodeURIComponent(refs)}-lpw${run}&`) &&
+      legacySent.url.includes(`password=gr%FCn-hpw${run}`) &&
+      legacySent.plain.includes(`k=p\xe4ssw\xf6rd\x80-${refs}-lpw${run}\r\n`) &&
+      legacySent.multi.includes(`\r\n\r\np\xe4ssw\xf6rd\x80-${refs}-lpw${run}\r\n`) &&
+      legacyEntry('plain')?.request.postData._encoding === 'base64' &&
+      legacyEntry('multi')?.request.postData._encoding === 'base64',
+    `site got ${JSON.stringify(legacySent)}; encodings ${legacyEntry('plain')?.request.postData._encoding}, ${legacyEntry('multi')?.request.postData._encoding}`,
+  );
+  const legacyExpected = {
+    url: legacySent.url.replace(/([&]?(?:k|password)=)[^&]*/g, `$1${MASKED.password}`),
+    plain: legacySent.plain.replace(/^((?:k|password)=).*$/gm, `$1${MASKED.password}`),
+    multi: legacySent.multi.replace(/(name="(?:k|password)"\r\n\r\n)[^\r]*/g, '$1[masked:password]'),
+  };
+  t.check(
+    'the typed password and the password the page held are masked in each form, every other byte as Chrome sent it',
+    ['url', 'plain', 'multi'].every((id) => legacyExpected[id] !== legacySent[id] && bodyOf(legacyEntry(id)) === legacyExpected[id]) &&
+      legacyEntry('url').request.postData.params?.map((p) => `${p.name}=${p.value}`).join('&') === 'user=ada&k=[masked:password]&password=[masked:password]',
+    JSON.stringify(Object.fromEntries(['url', 'plain', 'multi'].map((id) => [id, bodyOf(legacyEntry(id))]))),
+  );
+  t.check(
+    'and _masked lists both fields of each',
+    ['url', 'plain', 'multi'].every((id) => JSON.stringify(maskedList(legacyEntry(id)).filter((m) => m.startsWith('body:'))) === JSON.stringify(['body:k password', 'body:password password'])),
+    JSON.stringify(['url', 'plain', 'multi'].map((id) => legacyEntry(id)?._masked)),
+  );
+  // The page's own password is in its HTML, a response body, which masking leaves; what was typed is in no response.
+  const requests = JSON.stringify(harXml.log.entries.map((e) => e.request)) + harXml.log.entries.map(bodyOf).filter(Boolean).join('\n');
+  const legacyLeaks = [
+    ...[`lpw${run}`].filter((x) => JSON.stringify(harXml).includes(x) || requests.includes(x) || keptXml.includes(x)),
+    ...[`hpw${run}`].filter((x) => requests.includes(x)),
+  ];
+  t.check(
+    "neither is in any request of the HAR, its bodies read as bytes, and what was typed is nowhere in it or in the extension's storage",
+    legacyLeaks.length === 0,
+    legacyLeaks.join(', ') || 'none',
+  );
   await ext.chooseRecording({ actions: false });
 
   // --- masking off --------------------------------------------------------------
