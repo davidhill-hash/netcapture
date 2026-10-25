@@ -701,7 +701,8 @@ const pages = {
    * placeholder only, a title only), a select, a checkbox, radios and a file
    * input, which Save sends as multipart; a search box that asks
    * /api/lookup as it is typed into; a chat whose Enter sends what was
-   * typed and clears the field; an editable region; a custom combobox
+   * typed and clears the field; a checkbox and a select in an open shadow
+   * root, and a select and a file input in a closed one (window.closedFields); an editable region; a custom combobox
    * whose listbox options have data-value, one whose option holds an
    * element of class private, one whose listbox is inside one, and one
    * named "Memorable word", whose options are credentials; an editable
@@ -766,6 +767,7 @@ const pages = {
            <li role="option" id="word-1" data-value="w-rose-${token}" data-testid="word-rose-${token}">rose-${token}</li>
            <li role="option" id="word-2" data-value="w-tulip-${token}" data-testid="word-tulip-${token}">tulip-${token}</li>
          </ul>
+         <p><fields-open id="open-host"></fields-open> <fields-closed id="closed-host"></fields-closed></p>
          <p><input id="note" name="note" aria-label="Note"></p>
          <p class="private"><input id="iban" name="iban" aria-label="IBAN"></p>
          <form id="details" aria-label="Details">
@@ -814,6 +816,15 @@ const pages = {
          clearTimeout(lookup);
          lookup = setTimeout(() => fetch('/api/lookup?q=' + encodeURIComponent($('q').value)).then((r) => r.text()).then(() => count('looked')), 80);
        });
+       // Fields in the shadow roots of custom elements, open and closed, as web-component form
+       // libraries build them. The page keeps the closed root's fields, which a test cannot otherwise reach.
+       const opened = $('open-host').attachShadow({ mode: 'open' });
+       opened.innerHTML =
+         '<label><input type="checkbox" id="notify" name="notify"> Notify me</label> <select id="size" name="size" aria-label="Size"><option value="s">Small</option><option value="l">Large</option></select>';
+       const closed = $('closed-host').attachShadow({ mode: 'closed' });
+       closed.innerHTML =
+         '<select id="colour" name="colour" aria-label="Colour"><option value="red">Red</option><option value="blue">Blue</option></select> <label>Attachment <input type="file" id="attach" name="attach"></label>';
+       window.closedFields = { colour: closed.getElementById('colour'), attach: closed.getElementById('attach') };
        // A chat: Enter sends what was typed, and the field is cleared for the next.
        $('chat').addEventListener('submit', () => {
          const said = $('say').value;

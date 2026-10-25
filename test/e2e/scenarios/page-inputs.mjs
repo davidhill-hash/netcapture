@@ -181,6 +181,17 @@ await h.scenario('page-inputs', async (t) => {
   const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 10_000 }), page.click('#cover')]);
   await chooser.accept([filePath]);
   await wait((e) => e.kind === 'file' && e.via === 'picker', 'the file picked');
+  // Fields in shadow roots, where change, which is not composed, stops at the root.
+  await page.click('pierce/#notify');
+  await page.focus('pierce/#size');
+  await page.keyboard.type('L');
+  const colour = await page.evaluateHandle(() => window.closedFields.colour);
+  await colour.focus();
+  await page.keyboard.type('B');
+  const attach = await page.evaluateHandle(() => window.closedFields.attach);
+  const [shadowChooser] = await Promise.all([page.waitForFileChooser({ timeout: 10_000 }), attach.click()]);
+  await shadowChooser.accept([filePath]);
+  await wait((e) => e.kind === 'file' && e.field === 'attach', 'the file picked in a closed shadow root');
   // Typed into, then Save clicked: the field still has the focus at the pointerdown.
   await page.click('#tz');
   await page.keyboard.type(TYPED.tz);
@@ -397,6 +408,17 @@ await h.scenario('page-inputs', async (t) => {
       h.canonical(inputs.filter((e) => e.field === 'say').map((e) => [e.state, e.value])) === h.canonical([['start', undefined], ['commit', 'ok'], ['start', undefined], ['commit', 'ok']]),
     JSON.stringify({ vis: commitOf('post[vis]').map((e) => e.value), say: inputs.filter((e) => e.field === 'say').map((e) => [e.state, e.value]) }),
   );
+  const shadowed = Object.fromEntries(['notify', 'size', 'colour'].map((f) => [f, commitOf(f).map((e) => [e.value, e.checked ?? false, e.detail?.target?.shadow])]));
+  const attached = events.filter((e) => e.kind === 'file' && e.field === 'attach');
+  t.check(
+    'a checkbox and a select in an open shadow root, and a select and a file input in a closed one, commit and pick once each',
+    h.canonical(shadowed) === h.canonical({ notify: [['on', true, 'open']], size: [['l', false, 'open']], colour: [['blue', false, 'closed']] }) &&
+      attached.length === 1 &&
+      attached[0].via === 'picker' &&
+      attached[0].files?.[0]?.name === fileName &&
+      attached[0].detail?.target?.shadow === 'closed',
+    JSON.stringify({ shadowed, attached }),
+  );
   const query = lastCommit('q');
   const lookups = har.log.entries.filter((e) => e.request.url.includes('/api/lookup?q='));
   t.check(
@@ -456,7 +478,7 @@ await h.scenario('page-inputs', async (t) => {
   );
 
   const files = events.filter((e) => e.kind === 'file');
-  const [picked, dropped] = [files.find((e) => e.via === 'picker'), files.find((e) => e.via === 'drop')];
+  const [picked, dropped] = [files.find((e) => e.via === 'picker' && e.field === 'post[cover]'), files.find((e) => e.via === 'drop')];
   const fileJson = JSON.stringify(files);
   t.check(
     'a file picked and one dropped name the file, its size and type, and neither its path nor its contents',

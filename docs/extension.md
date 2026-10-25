@@ -385,9 +385,10 @@ change what it reads, and it cannot change the page.
   frame's agent, turned away at the load, is armed there.
 - **Listening.** Armed, it listens on the page's window, before the page's own
   listeners, and without ever stopping or changing an event. A form's
-  submit and a scroller's scrollend inside a shadow root stop at the root,
-  so it also listens on each shadow root, open or closed, that a person
-  clicks, focuses, presses a key or turns the mouse wheel in. An event a
+  submit, a scroller's scrollend and a field's change inside a shadow root
+  stop at the root, so it also listens on each shadow root, open or closed,
+  that a person clicks, focuses, presses a key or turns the mouse wheel in,
+  for the events of that root's own elements. An event a
   page's script made rather than a person is not recorded, a value it set
   among them, but for a scroll, which Chrome reports alike whoever made it
   ([Limitations](#limitations)).

@@ -1094,14 +1094,32 @@
 
   // --- shadow roots ------------------------------------------------------------------------
   //
-  // submit and scrollend are not composed: fired in a shadow root, their
-  // path ends at the root, and the window never sees them. So the roots a
-  // person reaches, as the composed pointerdown, keydown, focusin and wheel
-  // find them (closed ones through the element describe.targetOf() finds in
-  // them), are listened on too, each once.
+  // submit, scrollend and change are not composed: fired in a shadow root,
+  // their path ends at the root, and the window never sees them. So the
+  // roots a person reaches, as the composed pointerdown, keydown, focusin
+  // and wheel find them (closed ones through the element describe.targetOf()
+  // finds in them), are listened on too, each once. A root hears such an
+  // event only from its own tree: one of an element slotted into it passes
+  // through it on its way to the element's own root, or to the window,
+  // which hear it there.
 
-  const ROOT_EVENTS = ['submit', 'scrollend'];
+  const ROOT_EVENTS = ['submit', 'scrollend', 'change'];
   const rootOf = Node.prototype.getRootNode;
+  /** The listeners a root gets: its handler, for an event of the root's own tree only. */
+  const rootHandlers = Object.fromEntries(
+    ROOT_EVENTS.map((type) => [
+      type,
+      (event) => {
+        let node = null;
+        try {
+          node = event.composedPath?.()[0] ?? event.target;
+        } catch {
+          node = null;
+        }
+        if (node instanceof Node && rootOf.call(node) === event.currentTarget) handlers[type](event);
+      },
+    ]),
+  );
   let watched = new WeakSet();
   /** Weak references to the roots listened on, for unlisten(). */
   let watchedRoots = [];
@@ -1114,7 +1132,7 @@
         if (scope.nodeType !== 11) return;
         if (!watched.has(scope)) {
           watched.add(scope);
-          for (const type of ROOT_EVENTS) scope.addEventListener(type, handlers[type], LISTEN);
+          for (const type of ROOT_EVENTS) scope.addEventListener(type, rootHandlers[type], LISTEN);
           watchedRoots.push(new WeakRef(scope));
           if (watchedRoots.length % 64 === 0) watchedRoots = watchedRoots.filter((ref) => ref.deref());
         }
@@ -1128,7 +1146,7 @@
   function unwatchRoots() {
     for (const ref of watchedRoots) {
       const scope = ref.deref();
-      if (scope) for (const type of ROOT_EVENTS) scope.removeEventListener(type, handlers[type], LISTEN);
+      if (scope) for (const type of ROOT_EVENTS) scope.removeEventListener(type, rootHandlers[type], LISTEN);
     }
     watchedRoots = [];
     watched = new WeakSet();
