@@ -4568,6 +4568,53 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 }
 
 {
+  // A capture that has made as many value links as a capture keeps, then
+  // resumed after a worker restart: the links it made before count, and a
+  // value sent now is a cap gap, not a link.
+  const { LINKS } = await import('../links.js');
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'links-resume', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  // The state as this capture's worker wrote it, which a worker of an
+  // earlier block, still holding its own, may overwrite meanwhile; then as
+  // it is once the capture has made as many links as a capture keeps.
+  let saved = null;
+  for (const deadline = Date.now() + 5000; saved?.captureId !== captureId; await new Promise((resolve) => setTimeout(resolve, 5))) {
+    if (Date.now() > deadline) throw new Error('the state of the capture was not written within 5 s');
+    saved = await store.getMeta('state');
+  }
+  await store.setMeta('state', { ...saved, links: LINKS.perCapture });
+  const handshakes = server.handshakes;
+  await import('../background.js?links-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await eventSeen(captureId, (e) => e.kind === 'session' && e.resumed, 'the resumed session');
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:9', v: 'Spring update', c: true, at: Date.now() }] });
+  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', f: 'q1w2e3:9', value: 'Spring update', target: { role: 'textbox', name: 'Title', tag: 'input' } }] });
+  await eventSeen(captureId, (e) => e.kind === 'input' && e.value === 'Spring update', 'the commit after the restart');
+  bodies.capped1 = '{"ok":true}';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'capped1',
+    wallTime: Date.now() / 1000 + 0.05,
+    timestamp: 2000,
+    type: 'Fetch',
+    request: { url: 'https://example.com/api/posts/42', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: '{"title":"Spring update"}', hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'capped1', type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'capped1', timestamp: 2000.1, encodedDataLength: 11 });
+  // A cap gap is reported within a second of the link dropped.
+  await eventSeen(captureId, (e) => (e.kind === 'gap' && e.reason === 'cap') || e.kind === 'link', 'the link of the title, or its cap gap');
+  await stopAndDrain();
+  const after = [...sentEvents(captureId), ...(await queuedEvents(captureId))].filter((e) => e.kind === 'link' || (e.kind === 'gap' && e.reason === 'cap'));
+  check('a resumed capture counts the links it made before: at the cap, a value sent is a cap gap, not a link', () =>
+    assert.deepEqual(after.map((e) => [e.kind, e.kinds, e.dropped, e.tab]), [['gap', ['link'], 1, 7]]));
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // A worker restart before the Start's handshake answered, with Actions on:
   // no policy was pinned, and the start waits without one. The resumed
   // capture pins it from the settings it started with, whatever Settings

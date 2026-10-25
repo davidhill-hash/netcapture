@@ -121,6 +121,8 @@ const EMPTY_STATE = {
   seq: 0,
   /** Page activity recorded, as events (see page.js). */
   events: 0,
+  /** Value links made (see links.js), which a resume counts on from, so that a capture's cap holds across restarts. */
+  links: 0,
   uploadEnabled: false,
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
@@ -1340,8 +1342,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
   });
   live = run;
 
-  // Its link events are the page recorder's, made below.
-  if (actions) run.links = new ValueLinker({ emit: (fields) => run.page?.emit(fields) ?? null });
+  // Its link events are the page recorder's, made below. A resumed capture
+  // counts on from the links it made before, for its cap (LINKS.perCapture).
+  if (actions) {
+    run.links = new ValueLinker({ emit: (fields) => run.page?.emit(fields) ?? null });
+    if (resume) run.links.stats.links = Number(resume.links) || 0;
+  }
 
   run.capture = new Capture({
     config,
@@ -1575,7 +1581,7 @@ function queueEvent(run, event) {
   const { captureId, ctx } = run;
   run.writes = run.writes.then(async () => {
     await store.appendEvent(captureId, event);
-    await writeState({ events: run.eventsBefore + run.page.stats.events }, { captureId });
+    await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0 }, { captureId });
     if (!sendsEvents(ctx)) return;
     // Counted once stored, so that the upload it calls for finds it queued.
     ctx.pendingEvents += 1;

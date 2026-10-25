@@ -384,8 +384,9 @@ Which requests are compared:
 - Each commit links to a request's place once, whatever its redirects.
 - Commits are compared for 30 minutes, at most 200 a tab, and what
   requests sent for a minute, at most 2,000 values a tab. At most 20 links
-  a request (or WebSocket frame) and 50,000 a capture are recorded; those
-  over are a `gap` with the reason `cap`, kinds `link`.
+  a request (or WebSocket frame) and 50,000 a capture, counted across
+  service worker restarts, are recorded; those over are a `gap` with the
+  reason `cap`, kinds `link`.
 - Nothing compared is kept but in the service worker's memory: lost with
   it, so that a value committed before a service worker restart is not
   linked to a request after it. A tab whose page goes where page activity
