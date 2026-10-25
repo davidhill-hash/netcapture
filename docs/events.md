@@ -250,7 +250,13 @@ with a widget role, a tab stop or a click handler). At most 1.5 KB of JSON.
 
 A name never comes from what was typed: a field is named by its label, its
 placeholder or its title, never its value, and an editable region by its
-label, never its text. Shadow DOM is read as the page renders it: an element
+label, never its text. Nothing a descriptor says, its `label` and `context`
+included, is read from an editable region, a select, or an element whose role
+shows a value (a custom `textbox`, `searchbox`, `combobox` or `spinbutton`),
+also when the element acted on is inside the region, as a link or a mention
+in an editor is: such an element is described by its role and attributes,
+and the editor's list items and rows are left out of `context`. Shadow DOM
+is read as the page renders it: an element
 inside an open or a closed shadow root is described as itself, and a slot by
 what is put into it. A descriptor has no CSS selector.
 

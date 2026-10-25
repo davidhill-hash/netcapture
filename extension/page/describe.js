@@ -253,6 +253,8 @@
   ]);
   /** Elements a text read skips: what is not text a person reads, and what holds what was typed. */
   const SKIP_TEXT = new Set(['script', 'style', 'template', 'noscript', 'textarea', 'select', 'iframe', 'object', 'embed', 'svg', 'canvas', 'video', 'audio', 'head', 'title']);
+  /** Roles whose text is what a person typed or chose, as a custom field or picker shows it. */
+  const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
   /** Elements that break a line, whose text a read keeps apart from their neighbours'. */
   const BLOCKS = new Set([
     'address', 'article', 'aside', 'blockquote', 'br', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption',
@@ -264,13 +266,38 @@
    * The text of `node` as a person reads it, at most NAME_CHARS characters:
    * its text and that of its flat-tree descendants, with images by their
    * alt text and an element with an aria-label by that label. It skips what
-   * is hidden by attribute, editable regions, and the values of form fields,
-   * apart from a button's.
+   * is hidden by attribute, editable regions, the values of form fields,
+   * apart from a button's, and the text of elements whose role says it is a
+   * value (a custom textbox, combobox, searchbox or spinbutton). Nothing at
+   * all is read of a node inside an editable region.
    */
   function textOf(node, max = NAME_CHARS) {
+    // A read that begins inside an editable region, at a list item of an
+    // editor or a part of it that is not editable itself, reads nothing.
+    if (!node || inEditable(node)) return '';
     const out = { text: '', nodes: 0, max: max * 2 };
     readText(node, out, true);
     return clean(out.text, max);
+  }
+
+  /**
+   * Whether `node` is in an editable region: editable itself, or held by
+   * one, as a contenteditable=false mention chip in an editor is. Editing
+   * follows the flat tree, as styles do, so the walk does too.
+   */
+  function inEditable(node) {
+    for (let el = node.nodeType === ELEMENT ? node : flatParent(node); el; el = flatParent(el)) if (el.isContentEditable) return true;
+    return false;
+  }
+
+  /** Whether an element's text is what a person typed or chose: an editable region, a text field or select, a custom field or picker by its role. */
+  function holdsValue(el) {
+    if (el.isContentEditable || el.localName === 'textarea' || el.localName === 'select') return true;
+    const role = String(attr(el, 'role') ?? '')
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)[0];
+    return VALUE_ROLES.has(role);
   }
 
   function readText(node, out, first) {
@@ -279,9 +306,11 @@
       out.text += node.data;
       return;
     }
+    // Never what was typed or chosen, the element the read began at included.
+    if (node.nodeType === ELEMENT && holdsValue(node)) return;
     if (node.nodeType === ELEMENT && !first) {
       const tag = node.localName;
-      if (SKIP_TEXT.has(tag) || has(node, 'hidden') || attr(node, 'aria-hidden') === 'true' || node.isContentEditable) return;
+      if (SKIP_TEXT.has(tag) || has(node, 'hidden') || attr(node, 'aria-hidden') === 'true') return;
       if (tag === 'input') {
         const type = String(attr(node, 'type') ?? '').toLowerCase();
         if (type === 'image') out.text += ` ${attr(node, 'alt') ?? ''} `;
@@ -480,6 +509,8 @@
     const found = [];
     let node = flatParent(el);
     for (let i = 0; node && i < CONTEXT_LEVELS && found.length < CONTEXT_MAX; i++, node = flatParent(node)) {
+      // A list or table a person writes in an editor is what they typed.
+      if (node.isContentEditable) continue;
       const role = roleOf(node);
       if (!role || (!LANDMARKS.has(role) && !GROUPS.has(role))) continue;
       const name = contextName(node, role);

@@ -108,6 +108,10 @@ await h.scenario('page-agent', async (t) => {
     slottedText: ['#slotted span'],
     privateButton: ['#private'],
     editor: ['#editor'],
+    noteLink: ['#note-link'],
+    mention: ['#mention'],
+    labelled: ['#labelled'],
+    pick: ['#pick'],
     scroller: ['#scroller'],
     update: ['#update'],
   };
@@ -154,6 +158,16 @@ await h.scenario('page-agent', async (t) => {
     "an editable region's text is never its name",
     d.editor?.role === 'textbox' && !JSON.stringify(d.editor).includes('draft written'),
     JSON.stringify(d.editor),
+  );
+  const typedText = [`noted in ${token}`, `@chip-${token}`, `labelled in ${token}`, `chosen in ${token}`];
+  t.check(
+    "nothing in an editable region is read, from inside it either: a link and a mention chip in an editor's list item have no name and no list item, a label that is editable is no name, a custom combobox's choice is not its row's",
+    h.canonical(pick(d.noteLink, ['role', 'name', 'context'])) === h.canonical({ role: 'link', context: ['main'] }) &&
+      h.canonical(pick(d.mention, ['role', 'name', 'context'])) === h.canonical({ role: 'button', context: ['main'] }) &&
+      h.canonical(pick(d.labelled, ['name', 'nameFrom'])) === h.canonical({ name: 'x', nameFrom: 'contents' }) &&
+      h.canonical(d.pick?.context) === h.canonical(['main', 'listitem "Pick"']) &&
+      !typedText.some((text) => JSON.stringify([d.noteLink, d.mention, d.labelled, d.pick]).includes(text)),
+    JSON.stringify({ noteLink: d.noteLink, mention: d.mention, labelled: d.labelled, pick: d.pick }),
   );
   t.check(
     'every descriptor has a rect in the frame and is at most 1.5 KB',
@@ -225,6 +239,8 @@ await h.scenario('page-agent', async (t) => {
   await page.click('#private');
   await page.click('#editor');
   await page.keyboard.type(` more ${TYPED}`);
+  await page.click('#note-link');
+  await page.click('#mention');
   // A scroller, then the page.
   await page.hover('#scroller');
   await page.mouse.wheel({ deltaY: 400 });
@@ -416,9 +432,9 @@ await h.scenario('page-agent', async (t) => {
   // Typed: nowhere at all. The page's own text, its form's unmasked action
   // and its editor's draft, is in the HTML the network recorded, and in no event.
   const places = [JSON.stringify(har), stored, lines].map((text) => [TYPED, PASSWORD, CARD, '4242424242424242'].filter((secret) => text.includes(secret)));
-  const inEvents = [`fixture-${token}`, 'draft written'].filter((text) => JSON.stringify(whole).includes(text));
+  const inEvents = [`fixture-${token}`, 'draft written', ...typedText].filter((text) => JSON.stringify(whole).includes(text));
   t.check(
-    'nothing typed, no password and no card number is anywhere in the extension or on the server, and no event has the unmasked action or the editor\'s text',
+    'nothing typed, no password and no card number is anywhere in the extension or on the server, and no event has the unmasked action or the editors\' text',
     places.every((found) => found.length === 0) && inEvents.length === 0,
     JSON.stringify({ places, inEvents }),
   );

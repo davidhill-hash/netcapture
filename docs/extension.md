@@ -378,8 +378,10 @@ change what it reads, and it cannot change the page.
 
 The agent never records what is typed into a field, a select or an editable
 region, a key that types a character, mouse movement, hover, selection or the
-clipboard. A descriptor never takes a field's value or an editable region's
-text as a name.
+clipboard. A descriptor never takes a field's value, a select's choice or
+an editable region's text, as a name, a label or the list item or row it is
+in, also when the element acted on is inside the region, as a link or a
+mention chip in an editor is.
 
 #### What the agent costs
 
