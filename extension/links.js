@@ -680,8 +680,9 @@ export class ValueLinker {
   }
 
   /**
-   * A text frame a page sent over a WebSocket, as it arrives, before masking:
-   * `index` its place among the socket's frames, `t` when it was sent.
+   * A text frame a page sent over a WebSocket, as it was sent, just before
+   * capture.js masks it once the page agents have synced: `index` its place
+   * among the socket's frames, `t` when it was sent.
    */
   frame({ tabId, req, index, text, t }) {
     this.last = null;

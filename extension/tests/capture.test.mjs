@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import { Capture, fitEntry } from '../capture.js';
 import { DEFAULTS } from '../config.js';
+import { ValueLinker } from '../links.js';
 
 const results = [];
 const check = (name, fn) => {
@@ -1663,6 +1664,111 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   await now.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'now.1', timestamp: 9001, response: { opcode: 1, payloadData: `{"code":"${CODE}"}` } });
   check('with no agent armed in the tab, a frame is masked as it arrives', () =>
     assert.equal(now.sockets.get(now.key(TAB, 'now.1')).messages[0].data, MASKED));
+}
+
+// --- value links, once the agents have synced -----------------------------------
+//
+// What a page sends waits for the agents' sync before it is masked, and value
+// links are handed it then, unmasked, just before it is masked, with where
+// masking replaced values, by the value the sync brought too. A one-time
+// code a page sends the moment its last digit is typed, under names that say
+// nothing, before the agent's port delivers it, is linked where it is masked
+// once it is committed, and nothing unmasked is filed meanwhile.
+
+{
+  const CODE = '518204';
+  const FIELD = 'k2m9ax:1';
+  const T = 1_756_001_000_000;
+  let secrets = [];
+  const syncs = [];
+  let answering = false;
+  const entries = [];
+  const seen = [];
+  const events = [];
+  const linker = new ValueLinker({ emit: (fields) => (events.push(fields), fields), now: () => T + 1000 });
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+    secrets: () => secrets,
+    synced: () => (answering ? Promise.resolve() : new Promise((resolve) => syncs.push(resolve))),
+    // What capture.js hands the linker, noted on the way: whether it holds the code in clear.
+    links: {
+      entry: (entry) => {
+        seen.push(['entry', entry._requestId, JSON.stringify(entry.request).includes(CODE)]);
+        linker.entry(entry);
+      },
+      frame: (frame) => {
+        seen.push(['frame', frame.req, frame.index, frame.text.includes(CODE)]);
+        linker.frame(frame);
+      },
+      masked: (where) => {
+        seen.push(['masked', where.req, where.frame ?? null, where.places]);
+        linker.masked(where);
+      },
+    },
+  });
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const socket = (async () => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'vls.1', url: 'wss://app.example.test/socket' });
+    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'vls.1', timestamp: 9000, wallTime: T / 1000, request: { headers: {} } });
+    await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'vls.1', timestamp: 9000.5, response: { opcode: 1, payloadData: `{"n":"${CODE}"}` } });
+    return capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'vls.1', timestamp: 9002 });
+  })();
+  const request = (async () => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: 'vls.2',
+      frameId: 'F1',
+      wallTime: (T + 600) / 1000,
+      timestamp: 9000.6,
+      type: 'Fetch',
+      initiator: { type: 'script' },
+      request: { url: 'https://app.example.test/api/check', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"n":"${CODE}"}`, hasPostData: true },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'vls.2', type: 'Fetch', response: { status: 200, statusText: 'OK', mimeType: 'text/plain', headers: {} } });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'vls.2', timestamp: 9000.7, encodedDataLength: 2 });
+  })();
+  await turn();
+  const before = { seen: seen.length, entries: entries.length };
+
+  // The agent's port delivers the code typed, which begins its edit, then its answer.
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  linker.edited(7, FIELD, T);
+  answering = true;
+  for (const resolve of syncs.splice(0)) resolve();
+  await Promise.all([socket, request]);
+
+  check('value links are handed nothing a page sent until the agents have synced, as nothing is masked or filed', () =>
+    assert.deepEqual(before, { seen: 0, entries: 0 }));
+  check('then the frame and the request, each unmasked, and where it was masked, by the value the sync brought', () => {
+    const of = (req) => seen.filter((s) => s[1] === req);
+    assert.deepEqual(of('vls.1').slice(0, 2), [
+      ['frame', 'vls.1', 0, true],
+      ['masked', 'vls.1', 0, ['frame:0:$.n']],
+    ]);
+    assert.deepEqual(of('vls.2'), [
+      ['entry', 'vls.2', true],
+      ['masked', 'vls.2', null, ['body:$.n']],
+    ]);
+  });
+  check('and nothing unmasked was filed', () => {
+    assert.equal(entries.length, 2);
+    assert.equal(JSON.stringify(entries).includes(CODE), false);
+  });
+
+  // The code committed, as the agent commits an edit after its last input.
+  linker.commit({ tab: 7, e: 'e1', t: T + 900, editAt: T, field: FIELD, values: [{ value: CODE, match: 'exact' }], masked: 'one-time-code' });
+  check('a code committed after is linked where each was masked, and no link holds it', () => {
+    const made = events.filter((e) => e.kind === 'link').map((l) => [l.req, l.at, l.match, l.masked]);
+    assert.deepEqual(made.sort(), [
+      ['vls.1', 'ws:0:$.n', 'exact', 'one-time-code'],
+      ['vls.2', 'body:$.n', 'exact', 'one-time-code'],
+    ]);
+    assert.equal(JSON.stringify(events).includes(CODE), false);
+  });
 }
 
 // --- netcapture's own server ------------------------------------------------
