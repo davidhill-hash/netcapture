@@ -260,15 +260,53 @@ check('a request sent while the field was typed into links when the value is com
   assert.deepEqual(links().map(linkOf), ['k3f9qa.2 A1 body:$.title typing', 'k3f9qa.2 A2 body:$.title exact', 'k3f9qa.3 L2 query:q prefix']);
 });
 
-check('requests of a tab where nothing was edited, and what was sent over a minute before a commit, are not kept', () => {
+check('requests of a tab where nothing was edited are held unread for 2 s only, and what was sent over a minute before a commit is not kept', () => {
   const { linker, env, links } = makeLinker();
   linker.entry(entry({ req: 'X1', body: JSON.stringify({ title: 'Spring update' }) }));
-  assert.equal(linker.tabs.size, 0, 'no tab state for a tab nothing was typed in');
+  assert.equal(linker.tabs.get(TAB).items.length, 0, 'not read');
+  assert.equal(linker.tabs.get(TAB).held.length, 1, 'held');
+  env.clock = T0 + LINKS.heldMs + 1;
   linker.edited(TAB, 'title', T0);
+  assert.equal(linker.tabs.get(TAB).items.length, 0, 'held too long ago to be read');
   linker.entry(entry({ t: T0 + 100, req: 'X2', body: JSON.stringify({ title: 'Spring update' }) }));
-  env.clock = T0 + 61_000;
-  linker.commit(commit({ t: T0 + 61_000, editAt: T0, field: 'title', values: [{ value: 'Spring update', match: 'exact' }] }));
+  env.clock = T0 + LINKS.heldMs + 1 + 60_001;
+  linker.commit(commit({ t: env.clock, editAt: T0, field: 'title', values: [{ value: 'Spring update', match: 'exact' }] }));
   assert.deepEqual(links(), []);
+});
+
+check("a request sent before the worker hears of a tab's first edit, but after it began, is read when it does, as it was sent", () => {
+  // A paste into a search box whose page asks /api/lookup at once: the
+  // request is filed 45 ms after the paste, the agent's report of the edit
+  // comes 250 ms after it, and capture.js masks the entry in place meanwhile.
+  const { linker, env, links } = makeLinker();
+  env.clock = T0 + 45;
+  const asked = entry({ method: 'GET', t: T0 + 5, req: 'E1', url: 'https://blog.example.com/api/lookup?q=ada%40example.com' });
+  linker.entry(asked);
+  asked.request.url = 'https://blog.example.com/api/lookup?q=%5Bmasked%3Aemail%5D';
+  linker.entry(entry({ method: 'GET', t: T0 - 300, req: 'E0', url: 'https://blog.example.com/api/lookup?q=ada%40example.com' }));
+  linker.frame({ tabId: TAB, req: 'WS1', index: 0, text: JSON.stringify({ q: 'ada@example.com' }), t: T0 + 10 });
+  env.clock = T0 + 250;
+  linker.edited(TAB, 'email', T0);
+  env.clock = T0 + 1250;
+  linker.commit(commit({ e: 'k3f9qa.7', t: T0 + 1250, editAt: T0, field: 'email', values: [{ value: 'ada@example.com', match: 'exact' }] }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.7 E1 query:q exact', 'k3f9qa.7 WS1 ws:0:$.q exact']);
+});
+
+check('and a value committed with no edit before it, as a prompt answered, reads what was held since', () => {
+  const { linker, env, links } = makeLinker();
+  env.clock = T0 + 40;
+  linker.entry(entry({ t: T0 + 2, req: 'G1', body: JSON.stringify({ name: 'gardening' }) }));
+  env.clock = T0 + 60;
+  linker.commit(commit({ e: 'k3f9qa.8', t: T0 + 60, editAt: T0, values: [{ value: 'gardening', match: 'exact' }] }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.8 G1 body:$.name exact']);
+});
+
+check('at most 100 requests a tab are held, the latest', () => {
+  const { linker } = makeLinker();
+  for (let i = 0; i < LINKS.held + 5; i++) linker.entry(entry({ t: T0 + i, req: `H${i}` }));
+  const { held } = linker.tabs.get(TAB);
+  assert.equal(held.length, LINKS.held);
+  assert.equal(held[0].req, 'H5');
 });
 
 check('of several commits of one field, a request links to the latest it started after; of different fields, to each', () => {

@@ -555,7 +555,10 @@ from the fields on screen to the fields of the API
   whose edit began before it started; a value shorter than 4 characters,
   and a checkbox's state, only within 10 seconds of the commit; and of the
   commits of one field, only to the latest it started after. A request in a
-  tab where nothing was typed or chosen is not read at all.
+  tab where nothing is being typed or chosen is not read: it is held as it
+  was sent for 2 seconds, at most 100 a tab, and read only if the service
+  worker hears meanwhile of an edit that began before it, as a page that
+  sends what was pasted at once does before the edit is reported.
 - **Caps.** At most 20 links a request or frame, and 50,000 a capture; past
   them, a `gap` with the reason `cap` says how many were dropped.
 

@@ -9,7 +9,9 @@
 // search box whose page asks /api/lookup as it is typed into (typeahead), a
 // caption and a file uploaded as multipart, a chat message sent as a JSON
 // WebSocket frame, a tag added with a GraphQL mutation, and a password the
-// page sends as JSON under a name that says nothing of it. Each is linked
+// page sends as JSON under a name that says nothing of it; then, in a tab
+// of its own, a paste into the search box, the first edit there, which the
+// page asks for before the agent has reported the edit. Each is linked
 // from the event it was entered in to the request (or the frame) that sent
 // it, by its request id and its place in it; the password is linked as
 // masked, and is in no event, in no output of `fields`, and nowhere the
@@ -38,6 +40,7 @@ await h.scenario('value-links', async (t) => {
     tag: `gardening-${token}`,
     user: 'ada',
     password: `pw-${token}-secret`,
+    pasted: `pasted ${token}`,
   };
   const filesDir = await h.newDir('files');
   const fileName = `cover-${token}.txt`;
@@ -50,16 +53,14 @@ await h.scenario('value-links', async (t) => {
   const started = await ext.startCapture({ label: 'value links', project: PROJECT });
   const { captureId } = started.state;
   await ext.waitForAttached([tabId]);
-  await h.waitFor(
-    async () =>
-      (
-        await ext.evaluate(async (id) => {
-          const results = await chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__netcapture?.state?.() ?? null });
-          return results[0]?.result;
-        }, tabId)
-      )?.ready,
-    { what: 'the agent armed on /links' },
-  );
+  const armedIn = async (id) =>
+    (
+      await ext.evaluate(async (tab) => {
+        const results = await chrome.scripting.executeScript({ target: { tabId: tab }, func: () => globalThis.__netcapture?.state?.() ?? null });
+        return results[0]?.result;
+      }, id)
+    )?.ready;
+  await h.waitFor(() => armedIn(tabId), { what: 'the agent armed on /links' });
   const waitCount = (name, n = 1) => page.waitForFunction((k, m) => Number(document.body.dataset[k] || 0) >= m, { polling: 50, timeout: 10_000 }, name, n);
   const wait = (match, what) => ext.waitForEvent(match, { server: ref, project: PROJECT, what });
 
@@ -117,13 +118,26 @@ await h.scenario('value-links', async (t) => {
   await page.keyboard.type(TYPED.password);
   await page.click('#sign-in');
   await waitCount('signedIn');
+  // A tab of its own, whose first edit is a paste into the search box: the
+  // page asks for it 80 ms later, and the request is filed before the agent
+  // reports the edit, which it does within 250 ms.
+  const fresh = await h.openPage(browser, site.url(`/links?token=${token}-fresh`));
+  await fresh.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 15_000 });
+  const freshTab = await ext.tabIdOf(fresh);
+  await ext.waitForAttached([freshTab]);
+  await h.waitFor(() => armedIn(freshTab), { what: 'the agent armed in the fresh tab' });
+  await fresh.click('#q');
+  await fresh.keyboard.sendCharacter(TYPED.pasted);
+  await fresh.waitForFunction(() => Number(document.body.dataset.looked || 0) >= 1, { polling: 50, timeout: 10_000 });
+  await fresh.click('h1');
 
-  await ext.waitForAllRecorded(['kind=links-autosave', 'kind=links-patch', 'kind=links-comment', '/api/lookup?q=spr', '/api/lookup?q=Springs', 'kind=links-upload', 'kind=links-tag', 'kind=links-login'], {
+  await ext.waitForAllRecorded(['kind=links-autosave', 'kind=links-patch', 'kind=links-comment', '/api/lookup?q=spr', '/api/lookup?q=Springs', 'kind=links-upload', 'kind=links-tag', 'kind=links-login', '/api/lookup?q=pasted'], {
     server: ref,
     project: PROJECT,
   });
   await wait((e) => e.kind === 'link' && e.masked === 'password', 'the masked password linked');
   await wait((e) => e.kind === 'link' && String(e.at).startsWith('ws:'), 'the WebSocket frame linked');
+  await wait((e) => e.kind === 'link' && e.tab === freshTab, 'the pasted value linked');
   const stored = await ext.storedText();
   await ext.stopCapture();
 
@@ -134,7 +148,7 @@ await h.scenario('value-links', async (t) => {
   const fieldsJson = JSON.parse(await h.cli(['fields', captureId, '--project', PROJECT, '--format', 'json'], { url: ref.url }));
   const eventsText = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'link'], { url: ref.url });
   const links = events.filter((e) => e.kind === 'link');
-  const commit = (field) => events.filter((e) => e.kind === 'input' && e.state === 'commit' && e.field === field).at(-1);
+  const commit = (field, tab = tabId) => events.filter((e) => e.kind === 'input' && e.state === 'commit' && e.field === field && e.tab === tab).at(-1);
   const reqOf = (part) => entries.find((e) => e.request.url.includes(part))?._requestId;
   const linkTo = (entered, part) => links.filter((l) => entered && l.e === entered.id && l.req === reqOf(part));
   const said = (list) => JSON.stringify(list.map(({ at, match, masked }) => ({ at, match, masked })));
@@ -160,7 +174,7 @@ await h.scenario('value-links', async (t) => {
   );
   const comment = commit('comment[body]');
   t.check('a urlencoded POST: form:comment[body]', linkTo(comment, 'kind=links-comment').some((l) => l.at === 'form:comment[body]' && l.match === 'exact'), said(linkTo(comment, 'kind=links-comment')));
-  const queries = events.filter((e) => e.kind === 'input' && e.state === 'commit' && e.field === 'q');
+  const queries = events.filter((e) => e.kind === 'input' && e.state === 'commit' && e.field === 'q' && e.tab === tabId);
   const [query, again] = queries;
   const lookupUrl = (l) => entries.find((e) => e._requestId === l.req)?.request.url ?? '';
   const lookups = links.filter((l) => query && l.e === query.id);
@@ -205,11 +219,20 @@ await h.scenario('value-links', async (t) => {
     password?.value?.masked === 'password' && passwordLinks.length === 1 && passwordLinks[0].at === 'body:$.k' && passwordLinks[0].match === 'exact' && passwordLinks[0].masked === 'password',
     JSON.stringify({ password, passwordLinks }),
   );
+  const pasted = commit('q', freshTab);
+  const pastedLinks = links.filter((l) => pasted && l.e === pasted.id);
+  const pasteBegan = events.find((e) => e.kind === 'input' && e.state === 'start' && e.tab === freshTab);
+  const asked = entries.find((e) => e.request.url.includes('/api/lookup?q=pasted'));
+  t.check(
+    "a paste that is a tab's first edit links to the request its page sent before the agent reported the edit",
+    pasted?.value === TYPED.pasted && pastedLinks.length === 1 && pastedLinks[0].at === 'query:q' && pastedLinks[0].match === 'exact' && pastedLinks[0].req === asked?._requestId,
+    JSON.stringify({ pastedLinks, input: pasteBegan?.t, asked: asked && [asked.startedDateTime, asked.time] }),
+  );
   const user = commit('user');
   t.check(
     'each link names its tab and an event and a request of the capture, and is made once',
     links.length > 0 &&
-      links.every((l) => l.tab === tabId && events.some((e) => e.id === l.e) && entries.some((e) => e._requestId === l.req)) &&
+      links.every((l) => [tabId, freshTab].includes(l.tab) && events.some((e) => e.id === l.e) && entries.some((e) => e._requestId === l.req)) &&
       new Set(links.map((l) => `${l.e} ${l.req} ${l.at}`)).size === links.length &&
       linkTo(user, 'kind=links-login').some((l) => l.at === 'body:$.u'),
     JSON.stringify(links.map(({ e, req, at, match, tab }) => ({ e, req, at, match, tab }))),

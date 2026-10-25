@@ -261,8 +261,12 @@ project uses [Semantic Versioning](https://semver.org/).
   value whose edit began before it started, a value shorter than 4
   characters or a checkbox's state only within 10 seconds of its commit,
   and of one field's commits only to the latest; one sent while the field
-  was being typed into links when the value is committed. At most 20 links
-  a request and 50,000 a capture, then a `gap` with the new reason `cap`.
+  was being typed into links when the value is committed. What a tab sends
+  is read only while something in it is being edited, or has been
+  committed, and is held unread, as it was sent, for 2 seconds before: a
+  request a page sends at once, as for a paste, links all the same. At
+  most 20 links a request and 50,000 a capture, then a `gap` with the new
+  reason `cap`.
   docs/events.md describes the kind. The page agent names each input's
   field by the id its live values carry, for this.
 - `netcapture events <id>` lists a capture's page activity, one line per
