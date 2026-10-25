@@ -101,8 +101,9 @@ setting says:
   characters, as a three-digit security code is. Inside text that reads as
   no format it must be at least 6 characters.
 - **Binary request bodies**, other than the text fields of a multipart form
-  and a body of a text type in a legacy charset, such as ISO-8859-1, which
-  is read byte by byte. A body in UTF-16, or compressed, is not read: with
+  and its file parts of a type of text, such as a Blob of JSON, and a body
+  of a text type in a legacy charset, such as ISO-8859-1, which are read
+  byte by byte. A body in UTF-16, or compressed, is not read: with
   **Actions** on, one that holds the bytes of a typed credential is left
   out whole.
 - **Page text in page activity**, with **Actions** on: dialog messages, the

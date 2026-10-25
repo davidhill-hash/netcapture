@@ -609,9 +609,12 @@ them in headers.
   `user:[masked:password]`, and the value of a header that is not a standard
   one and whose name says what it holds, such as `X-OTP`;
 - request bodies: JSON (whatever its declared type), urlencoded and multipart
-  forms (the text fields, also of a form that uploads a binary file), XML and
-  GraphQL, with the string arguments written into a GraphQL query; and one
-  level of JSON or form data held in a string. Text in none of these formats,
+  forms (the text fields, also of a form that uploads a binary file, and a
+  file part of a type of text, such as the Blob of JSON a page appends to a
+  `FormData`, read as a body of that type, its paths under its field's name,
+  as in `user>$.password`), XML and GraphQL, with the string arguments
+  written into a GraphQL query; and one level of JSON or form data held in a
+  string. Text in none of these formats,
   and any body over 1,000,000 characters, is scanned for `"name": "value"`
   and `name=value` pairs and for card numbers written in groups. A
   `name=value` pair that begins a line is read to the end of the line, as a
@@ -734,7 +737,9 @@ every request with them, as their field's reason, whatever their name:
   charset has not (`&#1087;`, `\u043f`), is read as itself among them;
 - a binary body that holds one, as UTF-8, ISO-8859-1, windows-1252 or
   UTF-16 bytes, is left out whole: its `postData.text` is empty and says
-  `_masked: "whole"`, its size as sent.
+  `_masked: "whole"`, its size as sent. So is a multipart form recorded as
+  text whose file part, of a type that is not text, holds one, in any of
+  those forms, as the same form would be with a binary file beside it.
 
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's

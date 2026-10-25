@@ -519,7 +519,10 @@ const pages = {
    * /api/sink?kind=xml-login-<token>, which keeps what it got, and again,
    * with a <pad> element of 1,000,001 characters before them, as a body
    * too long for the masker to parse, to /api/sink?kind=xml-big-<token>;
-   * the count of sign-ins sent is on body data-signed-in. Ready at once.
+   * then as JSON ({"u", "k"}) in a Blob part named user of a FormData, as a
+   * page that uploads JSON beside files sends it, to
+   * /api/sink?kind=xml-blob-<token>. The count of sign-ins sent is on body
+   * data-signed-in. Ready at once.
    */
   xmlLogin: ({ token }) =>
     html(
@@ -546,6 +549,9 @@ const pages = {
          await (await fetch('/api/sink?kind=xml-login-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })).text();
          const big = body.replace('<u>', '<pad>' + 'x'.repeat(1000001) + '</pad><u>');
          await (await fetch('/api/sink?kind=xml-big-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body: big })).text();
+         const form = new FormData();
+         form.append('user', new Blob([JSON.stringify({ u: $('user').value, k: pw })], { type: 'application/json' }));
+         await (await fetch('/api/sink?kind=xml-blob-${token}', { method: 'POST', body: form })).text();
          document.body.dataset.signedIn = String(Number(document.body.dataset.signedIn || 0) + 1);
        });
        document.body.dataset.ready = 'yes';`,

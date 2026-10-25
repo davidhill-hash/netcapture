@@ -539,6 +539,56 @@ check('a binary body is left out whole when it holds a typed value as UTF-8, ISO
   assert.equal(miss.request.postData._masked, undefined);
 });
 
+check('multipart: a file part of a type of text, as a FormData sends a Blob of JSON, is masked as a body of its type', () => {
+  const b = 'nc';
+  const part = (name, type, content) => `--${b}\r\nContent-Disposition: form-data; name="${name}"; filename="blob"\r\nContent-Type: ${type}\r\n\r\n${content}\r\n`;
+  const body =
+    `--${b}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n` +
+    part('user', 'application/json', '{"email":"ada@example.com","password":"Hunter2Secret","n":12345678901234567890}') +
+    part('soap', 'application/soap+xml; charset=utf-8', '<s:Envelope xmlns:s="urn:x"><s:Body><Pin>1234</Pin></s:Body></s:Envelope>') +
+    part('form', 'application/x-www-form-urlencoded', 'user=ada&otp=834291') +
+    part('cover', 'image/png', '{"password":"not read"}') +
+    `--${b}--\r\n`;
+  const r = M.maskText(body, `multipart/form-data; boundary=${b}`);
+  assert.equal(
+    r.text,
+    body.replace('"Hunter2Secret"', `"${PW}"`).replace('<Pin>1234</Pin>', '<Pin>[masked:pin]</Pin>').replace('otp=834291', 'otp=%5Bmasked%3Aone-time-code%5D'),
+  );
+  same(r.masked, [
+    { path: 'user>$.password', reason: 'password' },
+    { path: 'soap>/Envelope/Body/Pin', reason: 'pin' },
+    { path: 'form>otp', reason: 'one-time-code' },
+  ]);
+  // A typed value under a name that says nothing of it, in a body sent as text and in one sent as bytes, beside a binary file.
+  const live = M.liveValues([{ value: 'Tr0ub4dor&3', reason: 'password' }]);
+  const json = part('user', 'application/json', '{"k":"Tr0ub4dor&3"}');
+  const text = { request: { url: 'https://blog.example.com/signup', headers: [], postData: { mimeType: `multipart/form-data; boundary=${b}`, text: `${json}--${b}--\r\n` } } };
+  M.maskEntry(text, { live });
+  same([text.request.postData.text, text._masked], [`${json.replace('"Tr0ub4dor&3"', `"${PW}"`)}--${b}--\r\n`, [{ at: 'body:user>$.k', reason: 'password' }]]);
+  const png = Buffer.concat([Buffer.from(json), Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="f"; filename="f.png"\r\nContent-Type: image/png\r\n\r\n`), Buffer.from([0x89, 0x50, 0xff, 0]), Buffer.from(`\r\n--${b}--\r\n`)]);
+  const binary = M.maskEntry(bytesEntry(`multipart/form-data; boundary=${b}`, png), { live });
+  assert.equal(binary.request.postData._masked, undefined);
+  assert.deepEqual(bytesOf(binary), Buffer.from(png.toString('latin1').replace('"Tr0ub4dor&3"', `"${PW}"`), 'latin1'));
+});
+
+check('multipart sent as text: a file part that is not text, and holds a typed value, leaves the body out whole, as a binary body does', () => {
+  const b = 'nc';
+  const live = M.liveValues([{ value: 'Tr0ub4dor&3', reason: 'password' }, { value: '\u20acuro-pass', reason: 'password' }]);
+  const upload = (type, content) =>
+    `--${b}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--${b}\r\nContent-Disposition: form-data; name="f"; filename="blob"\r\nContent-Type: ${type}\r\n\r\n${content}\r\n--${b}--\r\n`;
+  const entry = (text) => ({ request: { url: 'https://blog.example.com/up', headers: [{ name: 'Content-Length', value: String(text.length) }], bodySize: text.length, postData: { mimeType: `multipart/form-data; boundary=${b}`, text } } });
+  for (const content of ['secret: Tr0ub4dor&3', 'xTr0ub4dor&3x', 'T\0r\x000\0u\0b\x004\0d\0o\0r\0&\x003\0', '\u20acuro-pass']) {
+    const e = M.maskEntry(entry(upload('application/octet-stream', content)), { live });
+    same([e.request.postData.text, e.request.postData._masked, e._masked], ['', 'whole', [{ at: 'body', reason: 'password' }]], content);
+    assert.equal(e.request.bodySize, upload('application/octet-stream', content).length, content);
+  }
+  // One that holds none is kept as it was, and a text field is read by the rules of text fields only.
+  const kept = M.maskEntry(entry(upload('application/octet-stream', 'Tr0ub4dor-3')), { live });
+  same([kept.request.postData.text, kept._masked ?? null], [upload('application/octet-stream', 'Tr0ub4dor-3'), null]);
+  const note = upload('text/plain', 'x').replace('\r\n\r\nhi\r\n', '\r\n\r\nmy Tr0ub4dor&3\r\n');
+  same([M.maskEntry(entry(note), { live }).request.postData.text], [note]);
+});
+
 // --- URLs ----------------------------------------------------------------------
 
 check('maskUrl: the userinfo password and query fields, the rest of the URL as it was', () => {

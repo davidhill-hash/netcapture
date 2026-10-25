@@ -825,9 +825,13 @@
   /**
    * The text fields of a multipart/form-data body. File parts are not read;
    * with `files`, each gives its file name, as a leaf of kind 'file' that no
-   * rule masks, which value links (links.js) read.
+   * rule masks, which value links (links.js) read. With `parts`, an array,
+   * each file part is pushed to it as { start, end, path, type, text }: its
+   * content's span, its field's name, its Content-Type, and whether that is
+   * a type of text, as the part a page appends as a Blob of JSON is (see
+   * maskText()).
    */
-  function multipartLeaves(text, boundary, files = false) {
+  function multipartLeaves(text, boundary, files = false, parts = null) {
     const delimiter = `--${boundary}`;
     const leaves = [];
     let at = text.indexOf(delimiter);
@@ -844,6 +848,10 @@
         const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(text.slice(lineEnd, headEnd))?.[1];
         const file = disposition && /\bfilename\*?=/i.test(disposition);
         const field = disposition ? /\bname="([^"]*)"/i.exec(disposition)?.[1] : undefined;
+        if (file && parts && field != null) {
+          const type = /^content-type:[ \t]*([^\r\n]*)$/im.exec(text.slice(lineEnd, headEnd))?.[1] ?? '';
+          parts.push({ start: headEnd + 4, end: next, path: field, type, text: TEXT_TYPE.test(type) });
+        }
         if (file && files && field != null) {
           // Chrome writes a quote, a carriage return and a line feed in a file name as %22, %0D and %0A.
           const name = /\bfilename="([^"]*)"/i.exec(disposition)?.[1]?.replace(/%22|%0D|%0A/gi, (m) => ({ '%22': '"', '%0D': '\r', '%0A': '\n' })[m.toUpperCase()]);
@@ -1526,19 +1534,28 @@
    * its declared type, as GraphQL clients send it as text/plain), urlencoded,
    * multipart, XML or GraphQL, by its type or by how it reads. Text that is
    * none of these, or longer than PARSE_LIMIT, gets the linear scans and the
-   * live values looked for inside it. `live` is what liveValues() made, or
-   * null. Returns { text, changed, masked: [{ path, reason }] }, the paths
-   * relative to the body ('' for the body as a whole), and `live` on a hit
-   * of the live-value rule. With `bytes`, `text` is a body's bytes, one
-   * character each, and the live-value rule reads its values as the
-   * charsets it may be in (see byteReadings()).
+   * live values looked for inside it. A multipart file part of a type of
+   * text, as a page that appends a Blob of JSON to a FormData sends one, is
+   * masked as a body of its own type, its paths under its field's name
+   * (`user>$.password`). `live` is what liveValues() made, or null. Returns
+   * { text, changed, masked: [{ path, reason }] }, the paths relative to the
+   * body ('' for the body as a whole), and `live` on a hit of the
+   * live-value rule. With `bytes`, `text` is a body's bytes, one character
+   * each, and the live-value rule reads its values as the charsets it may
+   * be in (see byteReadings()).
    */
   function maskText(text, mimeType = '', live = null, bytes = false) {
-    live = liveOf(live);
+    const out = splice(text, textEdits(text, mimeType, liveOf(live), bytes));
+    return { text: out.text, changed: out.changed, masked: out.hits };
+  }
+
+  /** maskText()'s edits, `live` already checked. */
+  function textEdits(text, mimeType, live, bytes) {
     const type = String(mimeType || '').toLowerCase();
     const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
+    const parts = [];
     let leaves = null;
-    if (boundary) leaves = multipartLeaves(text, boundary);
+    if (boundary) leaves = multipartLeaves(text, boundary, false, parts);
     else if (text.length <= PARSE_LIMIT) {
       if (/^\s*application\/graphql\b/.test(type)) leaves = graphqlLeaves(text);
       else if (/json/.test(type) || /^\s*[{[]/.test(text)) leaves = jsonLeaves(text);
@@ -1553,8 +1570,13 @@
       for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
       if (live) liveTextEdits(text, live, edits, bytes);
     }
-    const out = splice(text, edits);
-    return { text: out.text, changed: out.changed, masked: out.hits };
+    for (const part of parts) {
+      if (!part.text) continue;
+      for (const e of textEdits(text.slice(part.start, part.end), part.type, live, bytes)) {
+        edits.push({ ...e, start: part.start + e.start, end: part.start + e.end, path: e.path ? `${part.path}>${e.path}` : part.path });
+      }
+    }
+    return edits;
   }
 
   // --- leaves, for value links --------------------------------------------
@@ -1833,6 +1855,18 @@
   };
   const decodeQueryPart = (text) => percentView(text, 0, text.length, true).value;
 
+  /**
+   * The live value text holds anywhere, in any form it was made ready in
+   * (see liveValues()), its charsets' bytes included, as text decoded from
+   * a file's bytes may hold it; or null.
+   */
+  function liveIn(text, live) {
+    for (const [form, hit] of live.exact) if (text.includes(form)) return hit;
+    for (const { form, hit } of live.text) if (text.includes(form)) return hit;
+    for (const { bytes, hit } of live.bytes) if (text.includes(bytes)) return hit;
+    return null;
+  }
+
   /** Types of text: text/*, and JSON, XML, urlencoded forms and GraphQL, also as a suffix (application/soap+xml). */
   const TEXT_TYPE = /^\s*(?:text\/|[\w.+-]+\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql)\s*(?:;|$))/i;
 
@@ -1851,11 +1885,12 @@
       } catch {
         return null;
       }
-      // Of binary bodies, a multipart form's text fields are read, and a
-      // body whose type says it is text, as a page in a legacy charset
-      // sends one: its bytes as one character each, which leaves ASCII as
-      // it is in the charsets that keep it (ISO-8859-1, windows-1252,
-      // Shift_JIS). Any binary body is searched for the live values' bytes.
+      // Of binary bodies, a multipart form's text fields and its file parts
+      // of a type of text are read, and a body whose type says it is text,
+      // as a page in a legacy charset sends one: its bytes as one character
+      // each, which leaves ASCII as it is in the charsets that keep it
+      // (ISO-8859-1, windows-1252, Shift_JIS). Any binary body is searched
+      // for the live values' bytes.
       const textual = boundaryOf(post.mimeType) || TEXT_TYPE.test(post.mimeType || '');
       const r = textual ? maskText(text, post.mimeType, live, true) : { text, changed: false, masked: [] };
       const found = live ? live.bytes.find((b) => r.text.includes(b.bytes)) : null;
@@ -1873,8 +1908,22 @@
       return r.text.length;
     }
     const r = maskText(text, post.mimeType, live);
-    if (!r.changed) return null;
+    // A multipart form's file parts that are not text are not read, as a
+    // binary body is not: one that holds a live value leaves the body out
+    // whole, as it would were the body binary.
+    const boundary = live ? boundaryOf(post.mimeType) : null;
+    const parts = [];
+    if (boundary) multipartLeaves(r.text, boundary, false, parts);
+    const found = parts.reduce((hit, part) => hit ?? (part.text ? null : liveIn(r.text.slice(part.start, part.end), live)), null);
     for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason, hit.live);
+    if (found) {
+      post.text = '';
+      delete post.params;
+      post._masked = 'whole';
+      masked.add('body', found.reason, found.value);
+      return null;
+    }
+    if (!r.changed) return null;
     if (Array.isArray(post.params)) post.params = syncParams(post.params, text, r.text, decodeComponent);
     post.text = r.text;
     return utf8Length(r.text);

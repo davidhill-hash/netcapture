@@ -27,10 +27,11 @@
 //      string; a request with Basic credentials; a WebSocket frame with a
 //      password, a large integer and a chat message holding a card number in
 //      groups followed by its security code, to a socket that echoes nothing;
-//      and an XML login body: a password written half in a CDATA section and
+//      an XML login body: a password written half in a CDATA section and
 //      half as text with a reference, a PIN in JSON held in an attribute,
 //      whose quotes are &quot;, and a card number written as decimal and hex
-//      character references.
+//      character references; and a FormData with a Blob of JSON holding a
+//      password, which Chrome sends as a file part named "blob".
 //
 // The fixture site keeps the body each request brought (row.body) and echoes
 // no credential, so a secret found in the HAR can only have come from a
@@ -39,7 +40,8 @@
 // which a password typed on /xml-login is sent as XML under names that say
 // nothing of it, in each way a page writes a value into XML: through
 // XMLSerializer, as character references, in CDATA sections, also in a body
-// over 1,000,000 characters, which the masker does not parse; and one typed
+// over 1,000,000 characters, which the masker does not parse, and as JSON in
+// a FormData's Blob part; and one typed
 // on /legacy-login, a page in windows-1252, whose urlencoded, text/plain and
 // multipart forms Chrome writes in that charset, the characters it has not
 // as character references, with a password of the page's own. Then a
@@ -82,6 +84,7 @@ function fixture(run, tag) {
     getPassword: `get-pw-${run}`,
     jsonPassword: `json-pw-${run}`,
     jqPassword: `jq-pw-${run}`,
+    blobPassword: `blob-pw-${run}`,
     plainTail: `staple-${tag}-${run}`,
     basicPassword: `basic-pw-${run}`,
     wsPassword: `ws-pw-${run}`,
@@ -105,6 +108,7 @@ function fixture(run, tag) {
     `{"user":{"email":"ada@example.com","password":${JSON.stringify(s.jsonPassword)}},"payment":{"value":"${s.jsonCard}"},` +
     `"amount":1.50,"orderId":9007199254740993123,"remember":true,"none":null,"empty":"","note":"card ${grouped(s.noteCard)} on file"}`;
   s.jqBody = `{"username":"ada","password":${JSON.stringify(s.jqPassword)}}`;
+  s.blobJson = `{"email":"ada@example.com","password":${JSON.stringify(s.blobPassword)},"n":12345678901234567890}`;
   s.plainPassword = `plain-pw-${run} horse;battery'${s.plainTail}`;
   s.plainBody = `user=ada\r\npassword=${s.plainPassword}\r\n`;
   s.gqlBody = JSON.stringify({ operationName: 'AddNote', query: `mutation AddNote { addNote(text: "card ${grouped(s.gqlCard)} on file") { id } }` });
@@ -130,7 +134,7 @@ function fixture(run, tag) {
 
 /** The secrets a run's HAR must not hold when masking is on, in the forms a request could carry them in. */
 function secretsOf(s) {
-  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard, s.gqlCard, s.wsCard, s.xmlHead, s.xmlTail, s.xmlPin, s.xmlCard];
+  const plain = [s.formPassword, s.getPassword, s.jsonPassword, s.jqPassword, s.blobPassword, s.plainPassword, s.plainTail, s.basicPassword, s.wsPassword, s.otp, s.formCard, s.jsonCard, s.noteCard, s.gqlCard, s.wsCard, s.xmlHead, s.xmlTail, s.xmlPin, s.xmlCard];
   return [...plain, ...plain.map(encodeURIComponent), grouped(s.noteCard), grouped(s.gqlCard), grouped(s.wsCard), s.basic.slice('Basic '.length), s.xmlCardReferences];
 }
 
@@ -143,6 +147,10 @@ async function sendFromPage(page, site, s) {
     const post = (kind, type, body) => fetch(`/api/sink?kind=${kind}`, { method: 'POST', headers: { 'content-type': type }, body }).then(status);
     out.json = await post(`json-${f.tag}`, 'application/json', f.jsonBody);
     out.jq = await post(`jq-${f.tag}`, 'application/x-www-form-urlencoded; charset=UTF-8', f.jqBody);
+    const form = new FormData();
+    form.append('note', 'hello');
+    form.append('user', new Blob([f.blobJson], { type: 'application/json' }));
+    out.blob = await fetch(`/api/sink?kind=blob-${f.tag}`, { method: 'POST', body: form }).then(status);
     out.plain = await post(`plain-${f.tag}`, 'text/plain', f.plainBody);
     out.gql = await post(`gql-${f.tag}`, 'application/json', f.gqlBody);
     out.pay = await post(`pay-${f.tag}`, 'application/x-www-form-urlencoded', f.payBody);
@@ -249,7 +257,7 @@ await h.scenario('masking', async (t) => {
   await h.pageDone(page);
   const statuses = await sendFromPage(page, site, on);
   t.check('every request of the page got its answer', Object.values(statuses).every((v) => v === 200 || v === 'sent'), JSON.stringify(statuses));
-  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=jq-on', 'kind=plain-on', 'kind=gql-on', 'kind=pay-on', 'kind=xml-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
+  await ext.waitForAllRecorded(['/welcome?', '/image.png', 'token=welcome', 'kind=json-on', 'kind=jq-on', 'kind=blob-on', 'kind=plain-on', 'kind=gql-on', 'kind=pay-on', 'kind=xml-on', 'kind=verify-on', 'kind=basic-on', `token=${on.wsToken}`], {
     server: ref,
     project: PROJECT,
   });
@@ -357,6 +365,17 @@ await h.scenario('masking', async (t) => {
       maskedList(jq).includes('body:$.password password'),
     `HAR has ${JSON.stringify(jq?.request.postData)}`,
   );
+  const blob = find((e) => e.request.url.endsWith('/api/sink?kind=blob-on'));
+  const blobSent = rowOf(site, (r) => r.path === '/api/sink?kind=blob-on')?.body ?? '';
+  t.check(
+    'a FormData with a Blob of JSON, which Chrome sends as a file part: the password in it is masked, every other byte as sent',
+    blobSent.includes(`; filename="blob"\r\nContent-Type: application/json\r\n\r\n${on.blobJson}\r\n`) &&
+      blob?.request.postData.text === blobSent.replace(JSON.stringify(on.blobPassword), '"[masked:password]"') &&
+      blob.request.postData._encoding === undefined &&
+      blob.request.bodySize === Buffer.byteLength(blob.request.postData.text) &&
+      JSON.stringify(maskedList(blob).filter((m) => m.startsWith('body'))) === JSON.stringify(['body:user>$.password password']),
+    `site got ${JSON.stringify(blobSent)}; HAR has ${JSON.stringify(blob?.request.postData)}, _masked ${JSON.stringify(blob?._masked)}`,
+  );
   const plainEntry = find((e) => e.request.url.endsWith('/api/sink?kind=plain-on'));
   t.check(
     'a text/plain form body: the password is masked to the end of its line, spaces, ";" and quotes included',
@@ -443,7 +462,7 @@ await h.scenario('masking', async (t) => {
   await page.keyboard.type(typed);
   await page.click('#sign-in');
   await page.waitForFunction(() => document.body.dataset.signedIn === '1', { polling: 50, timeout: 10_000 });
-  await ext.waitForAllRecorded([`kind=xml-login-${run}`, `kind=xml-big-${run}`], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded([`kind=xml-login-${run}`, `kind=xml-big-${run}`, `kind=xml-blob-${run}`], { server: ref, project: PROJECT });
   // ISO-8859-1 letters, a sign windows-1252 has at 0x80, and letters it has not.
   const legacyTyped = `p\u00e4ssw\u00f6rd\u20ac-\u043f\u0430\u0440\u043e\u043b\u044c-lpw${run}`;
   await page.goto(site.url(`/legacy-login?token=${run}`));
@@ -491,6 +510,16 @@ await h.scenario('masking', async (t) => {
       big.request.bodySize === Buffer.byteLength(bigExpected) &&
       JSON.stringify(maskedList(big).filter((m) => m.startsWith('body'))) === JSON.stringify(['body password']),
     `site got ${sentBig.length} characters; HAR has ${big?.request.postData.text?.replace(/x{100,}/, '…')}, _masked ${JSON.stringify(big?._masked)}`,
+  );
+  // And as JSON in a FormData's Blob part, under a name that says nothing of it.
+  const sentBlob = rowOf(site, (r) => r.path === `/api/sink?kind=xml-blob-${run}`)?.body ?? '';
+  const xmlBlob = harXml.log.entries.find((e) => e.request.url.endsWith(`/api/sink?kind=xml-blob-${run}`));
+  t.check(
+    'and in the JSON of a FormData\'s Blob part, where it is masked as the value of k',
+    sentBlob.includes(`"k":${JSON.stringify(typed)}`) &&
+      xmlBlob?.request.postData.text === sentBlob.replace(JSON.stringify(typed), '"[masked:password]"') &&
+      JSON.stringify(maskedList(xmlBlob).filter((m) => m.startsWith('body'))) === JSON.stringify(['body:user>$.k password']),
+    `site got ${JSON.stringify(sentBlob)}; HAR has ${JSON.stringify(xmlBlob?.request.postData)}, _masked ${JSON.stringify(xmlBlob?._masked)}`,
   );
   const typedForms = [`xpw${run}`, encodeURIComponent(`xpw${run}`)];
   const xmlLeaks = typedForms.filter((x) => JSON.stringify(harXml).includes(x) || keptXml.includes(x));
@@ -552,7 +581,7 @@ await h.scenario('masking', async (t) => {
   await Promise.all([page.waitForNavigation(), page.click('#get-submit')]);
   await h.pageDone(page);
   await sendFromPage(page, site, off);
-  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=plain-off', 'kind=gql-off', 'kind=xml-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
+  await ext.waitForAllRecorded(['token=welcome', 'kind=json-off', 'kind=jq-off', 'kind=blob-off', 'kind=plain-off', 'kind=gql-off', 'kind=xml-off', 'kind=verify-off', 'kind=basic-off', `token=${off.wsToken}`], { server: ref, project: PROJECT });
   const stoppedOff = await ext.stopCapture();
   const harOff = await h.cliGetHar(stoppedOff.state.captureId, { url: ref.url, project: PROJECT });
   const offLine = (await h.cli(['index', stoppedOff.state.captureId], { url: ref.url })).split('\n')[0];
@@ -566,6 +595,7 @@ await h.scenario('masking', async (t) => {
   const findOff = (pred) => harOff.log.entries.find(pred);
   const jsonOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=json-off'));
   const jqOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=jq-off'));
+  const blobOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=blob-off'));
   const plainOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=plain-off'));
   const gqlOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=gql-off'));
   const xmlOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=xml-off'));
@@ -577,6 +607,8 @@ await h.scenario('masking', async (t) => {
     'with Mask credentials off, the values are recorded as they were sent',
     jsonOff?.request.postData.text === off.jsonBody &&
       jqOff?.request.postData.text === off.jqBody &&
+      blobOff?.request.postData.text === rowOf(site, (r) => r.path === '/api/sink?kind=blob-off')?.body &&
+      blobOff.request.postData.text.includes(off.blobJson) &&
       plainOff?.request.postData.text === off.plainBody &&
       gqlOff?.request.postData.text === off.gqlBody &&
       xmlOff?.request.postData.text === off.xmlBody &&

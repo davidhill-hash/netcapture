@@ -303,6 +303,8 @@ try {
       "fetch('/api/sink?kind=xml-login-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })",
       "body.replace('<u>', '<pad>' + 'x'.repeat(1000001) + '</pad><u>')",
       "fetch('/api/sink?kind=xml-big-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body: big })",
+      "form.append('user', new Blob([JSON.stringify({ u: $('user').value, k: pw })], { type: 'application/json' }));",
+      "fetch('/api/sink?kind=xml-blob-xl', { method: 'POST', body: form })",
     ]) {
       assert.ok(page.includes(part), part);
     }

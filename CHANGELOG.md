@@ -234,8 +234,10 @@ project uses [Semantic Versioning](https://semver.org/).
   a value is read as ISO-8859-1, windows-1252 and UTF-8, the letters a
   reference or an escape writes beyond those bytes among them, so that a
   typed value in a multipart text field beside a binary file is masked
-  where it is. A binary body holding one, as UTF-8, ISO-8859-1, windows-1252 or
-  UTF-16 bytes, keeps no text, and says `postData._masked: "whole"`. Each
+  where it is. A binary body holding one, as UTF-8, ISO-8859-1,
+  windows-1252 or UTF-16 bytes, keeps no text, and says
+  `postData._masked: "whole"`, as does a multipart form whose file part,
+  not of a type of text, holds one. Each
   field's latest value is used for 60 seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that
   masked a document's URL, as a GET form's does, stays masked for the rest
@@ -353,7 +355,9 @@ project uses [Semantic Versioning](https://semver.org/).
   queue, the server or **Save .har**. Values are recognised by the name they
   are sent under, in request URLs, query strings, headers (Basic credentials
   are encoded again as `user:[masked:password]`), JSON, form, multipart, XML
-  and GraphQL bodies, and the WebSocket frames a page sends; card numbers by
+  and GraphQL bodies (a multipart file part of a type of text, such as a
+  Blob of JSON appended to a `FormData`, as a body of that type), and the
+  WebSocket frames a page sends; card numbers by
   their brand prefix and Luhn check, whatever their name. A value is read as
   the server reads it: through JSON's escapes and percent-encoding, and in
   XML with its references decoded (`&amp;`, `&#38;`, `&#x26;`) and an
