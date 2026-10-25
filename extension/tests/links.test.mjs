@@ -106,6 +106,22 @@ check('GraphQL: the variables of a mutation by their JSON paths, and string argu
   assert.ok(get.includes('query:variables>$.slug=spring'), get.join(' '));
 });
 
+check('an XML body gives its elements and attributes by path, as body:/post/title and body:/post/@id', () => {
+  const body = '<?xml version="1.0"?><post id="p42"><title>Spring update</title><tags><tag>garden</tag><tag>spring</tag></tags></post>';
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://blog.example.com/x', body, type: 'application/xml' }))), [
+    'path:0=x',
+    'body:/post/@id=p42',
+    'body:/post/title=Spring update',
+    'body:/post/tags/tag=garden',
+    'body:/post/tags/tag=spring',
+  ]);
+});
+
+check('a GraphQL document sent as application/graphql gives its string arguments by name, body:<argument>', () => {
+  const body = 'mutation AddTag { addTag(name: "gardening", colour: "teal") { id } }';
+  assert.deepEqual(ats(requestLeaves(entry({ url: 'https://app.example.test/graphql', body, type: 'application/graphql' }))), ['path:0=graphql', 'body:name=gardening', 'body:colour=teal']);
+});
+
 const BOUNDARY = '----nc7xq';
 const multipart = (parts) =>
   `${parts.map(([head, value]) => `--${BOUNDARY}\r\n${head}\r\n\r\n${value}\r\n`).join('')}--${BOUNDARY}--\r\n`;
