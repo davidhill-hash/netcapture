@@ -168,8 +168,9 @@ project uses [Semantic Versioning](https://semver.org/).
   names the files picked or dropped (`via: picker` or `drop`), at most 20,
   by name, size and type, never their paths or contents. A `drag` is an
   HTML5 drag from its start to its drop, or a pointer drag between two
-  elements at least 10 pixels and 150 ms apart that selected no text
-  (`via: html` or `pointer`), with how far (`dx`, `dy`) and its two ends,
+  elements at least 10 pixels and 150 ms apart that selected no text and
+  did not begin on a field, as a slider's thumb does (`via: html` or
+  `pointer`), with how far (`dx`, `dy`) and its two ends,
   each by role, name, test id and field; the click Chrome sends after a
   pointer drag is not recorded. What a page's script fills in is no input,
   and nothing typed or picked in an element never described is recorded,

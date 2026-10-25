@@ -199,6 +199,22 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#save');
   await waitCount(page, 'saved');
   const saveClick = await wait((e) => e.kind === 'click' && e.name === 'Save', 'the click on Save');
+  // A press on a field that moves: a slider's thumb dragged, the text of a field selected past its edge. Neither is a drag.
+  const pressAndMove = async (sel, dx, dy) => {
+    await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), sel);
+    const b = await (await page.$(sel)).boundingBox();
+    const start = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) {
+      await page.mouse.move(start.x + (dx * i) / 10, start.y + (dy * i) / 10);
+      await h.sleep(30);
+    }
+    await page.mouse.up();
+  };
+  await pressAndMove('#volume', 250, 15);
+  await wait((e) => e.kind === 'input' && e.field === 'volume', 'the slider moved');
+  await pressAndMove('#title', 400, 20);
 
   // --- typeahead, the editor and its autosave, the combobox --------------------------------
   await page.click('#q');
@@ -468,6 +484,12 @@ await h.scenario('page-inputs', async (t) => {
   // --- drags ------------------------------------------------------------------------------------
   t.section('drags and files');
   const drags = events.filter((e) => e.kind === 'drag');
+  const volume = lastCommit('volume');
+  t.check(
+    "a slider's thumb dragged and a text field's text selected past its edge are no drag; the slider commits where it was left",
+    !drags.some((e) => ['Volume', 'Title'].includes(e.detail?.from?.name)) && Number(volume?.value) > 50,
+    JSON.stringify({ volume, drags: drags.map((e) => [e.via, e.detail?.from?.name, e.detail?.to?.name]) }),
+  );
   const html = drags.find((e) => e.via === 'html');
   const pointer = drags.find((e) => e.via === 'pointer');
   t.check(

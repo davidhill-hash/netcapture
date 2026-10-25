@@ -295,7 +295,9 @@ file input, as on one laid over a "Drag files here" area, are one event, via
 Something dragged and dropped: an HTML5 drag, from its `dragstart` to its
 `drop` in the same page, or a pointer drag, the pointer pressed on one
 element and released on another at least 10 CSS pixels away and 150
-milliseconds later, which did not select text. Chrome follows a pointer
+milliseconds later, which did not select text and did not begin on a field:
+a slider's thumb moved, or a text field's text selected past its edge, is
+no drag. Chrome follows a pointer
 drag with a click on what both elements are in; that click is not recorded.
 
 | Member | Meaning |

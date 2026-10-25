@@ -1112,11 +1112,16 @@
   /**
    * A pointer drag: pointerdown and pointerup on different elements, at
    * least DRAG_PX apart and DRAG_MS long, which is not a text selection.
-   * The click Chrome sends after it is not recorded.
+   * The click Chrome sends after it is not recorded. A press that began on
+   * a field is none: it moves a slider's thumb, or selects the text of a
+   * text field, which getSelection() does not see, and Chrome gives the
+   * pointerup to the field it began on, so the element under the pointer
+   * is no drop.
    */
   function onPointerUp(event) {
     const p = pointer;
     if (event.isPrimary === false || !p || p.button !== event.button || dragging) return;
+    if (describe.fieldOf(p.el)) return;
     const dx = event.clientX - p.x;
     const dy = event.clientY - p.y;
     if (performance.now() - p.when < DRAG_MS || Math.hypot(dx, dy) < DRAG_PX) return;

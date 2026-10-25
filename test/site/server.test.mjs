@@ -350,6 +350,7 @@ try {
       'type="checkbox" id="featured"',
       'type="radio" id="vis-private"',
       '<form id="chat" aria-label="Chat"><input id="say" name="say"',
+      'type="range" id="volume" name="volume" aria-label="Volume"',
       "attachShadow({ mode: 'open' })",
       "attachShadow({ mode: 'closed' })",
       'type="file" id="attach" name="attach"',

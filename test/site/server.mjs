@@ -701,7 +701,7 @@ const pages = {
    * placeholder only, a title only), a select, a checkbox, radios and a file
    * input, which Save sends as multipart; a search box that asks
    * /api/lookup as it is typed into; a chat whose Enter sends what was
-   * typed and clears the field; a checkbox and a select in an open shadow
+   * typed and clears the field; a slider; a checkbox and a select in an open shadow
    * root, and a select and a file input in a closed one (window.closedFields); an editable region; a custom combobox
    * whose listbox options have data-value, one whose option holds an
    * element of class private, one whose listbox is inside one, and one
@@ -749,6 +749,7 @@ const pages = {
          </form>
          <form id="search" role="search" aria-label="Search" action="/api/sink"><input type="search" id="q" name="q" aria-label="Search posts" autocomplete="off"></form>
          <form id="chat" aria-label="Chat"><input id="say" name="say" aria-label="Say" autocomplete="off"></form>
+         <p><input type="range" id="volume" name="volume" aria-label="Volume" min="0" max="100" value="10" style="width:600px"></p>
          <div id="body" contenteditable="true" role="textbox" aria-label="Body" style="min-height:24px;border:1px solid #888"></div>
          <div id="category" role="combobox" aria-label="Category" aria-controls="category-list" aria-expanded="false" tabindex="0">Choose</div>
          <ul id="category-list" role="listbox" aria-label="Categories" hidden>
