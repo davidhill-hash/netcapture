@@ -219,7 +219,8 @@ project uses [Semantic Versioning](https://semver.org/).
   JSON, urlencoded or XML response body that is one whole, as an API that
   echoes what it was sent gives it back (`response.body:<path>` in
   `_masked`, with the body's sizes reduced to match), and in text of no
-  format one of at least 6 characters between non-alphanumeric characters. A binary body holding one keeps no text, and says
+  format one of at least 6 characters between non-alphanumeric characters,
+  as it is or as JSON, XML or a URL escapes it. A binary body holding one keeps no text, and says
   `postData._masked: "whole"`. Each field's latest value is used for 60
   seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that

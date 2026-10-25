@@ -830,6 +830,19 @@ check('in text that reads as no format, a value of 6 characters or more is repla
   assert.equal(live('said Tr0ub4dor&3, twice: Tr0ub4dor&3', 'text/plain'), `said ${PW}, twice: ${PW}`);
 });
 
+check('in text that reads as no format, a value is found as JSON, XML and a URL escape it too', () => {
+  // NDJSON is not one JSON value, and an array's values are not "name": "value" pairs.
+  assert.equal(live('{"a":1}\n["pa\\"ss\\\\9", 1]\n', 'application/x-ndjson'), `{"a":1}\n["${PW}", 1]\n`);
+  assert.equal(live('sent my%20secret%20pw and my+secret+pw, then Tr0ub4dor%263.', 'text/plain'), `sent ${PW} and ${PW}, then ${PW}.`);
+  // Over 1 MB an XML body is not parsed: its escapes are looked for, in text and in attributes.
+  const big = `<r><pad>${'x'.repeat(M.PARSE_LIMIT)}</pad><k>Tr0ub4dor&amp;3</k><a v="pa&quot;ss\\9"/><b v='pa"ss\\9'/></r>`;
+  const out = M.maskText(big, 'application/xml', LIVE);
+  assert.equal(out.text, big.replace('Tr0ub4dor&amp;3', PW).replace('pa&quot;ss\\9', PW).replace(`'pa"ss\\9'`, `'${PW}'`));
+  same(out.masked.map((m) => m.live), ['Tr0ub4dor&3', 'pa"ss\\9', 'pa"ss\\9']);
+  // At the same boundaries as the value itself.
+  assert.equal(live('xTr0ub4dor&amp;3 and my%20secret%20pwd', 'text/plain'), 'xTr0ub4dor&amp;3 and my%20secret%20pwd');
+});
+
 check('over 1 MB, the live-value pass runs on the text as it does on text of no format', () => {
   const big = `{"pad":"${'x'.repeat(M.PARSE_LIMIT)}","k":"${OTP}"}`;
   const out = M.maskText(big, 'application/json', LIVE).text;

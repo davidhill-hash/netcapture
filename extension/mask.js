@@ -279,13 +279,25 @@
   }
 
   /**
+   * The forms in which text of no format may hold `value`: as it is, and
+   * written as JSON, XML (in text, in either quotes, and with every name
+   * XML has) and a URL (with %20 or + for its spaces) escape it.
+   */
+  function textForms(value) {
+    const encoded = encodeURIComponent(value);
+    const named = value.replace(/[&<>"']/g, (c) => `&${{ '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' }[c]};`);
+    return [...new Set([value, jsonEncode(value), escapeText(value), escapeQuoted('"')(value), escapeQuoted("'")(value), named, encoded, encoded.replace(/%20/g, '+')])];
+  }
+
+  /**
    * The values the live-value rule masks, made ready to match, from
    * [{ value, reason }]: each value as it is, trimmed, URI-encoded, with +
    * for its spaces, and JSON-escaped, so that one sent in any of these forms
-   * inside another is found; those long enough to look for inside text; and
-   * each as UTF-8 bytes, to look for in a binary body. What is not a string
-   * of at least LIVE_MIN characters with a reason is left out. The result is
-   * what maskText(), maskUrl(), maskFrame() and maskEntry() take as `live`.
+   * inside another is found; those long enough to look for inside text, in
+   * the forms text may hold them in (see textForms()); and each as UTF-8
+   * bytes, to look for in a binary body. What is not a string of at least
+   * LIVE_MIN characters with a reason is left out. The result is what
+   * maskText(), maskUrl(), maskFrame() and maskEntry() take as `live`.
    */
   function liveValues(list) {
     if (!Array.isArray(list) || !list.length) return EMPTY_LIVE;
@@ -307,11 +319,11 @@
       for (const form of [value, value.trim(), encoded, encoded.replace(/%20/g, '+'), jsonEncode(value)]) {
         if (form.length >= LIVE_MIN && !exact.has(form)) exact.set(form, hit);
       }
-      if (value.length >= LIVE_TEXT_MIN) text.push(hit);
+      if (value.length >= LIVE_TEXT_MIN) for (const form of textForms(value)) text.push({ form, hit });
       bytes.push({ hit, bytes: utf8Bytes(value) });
     }
     // The longest first, so that a value inside another is not replaced in it first.
-    text.sort((a, b) => b.value.length - a.value.length);
+    text.sort((a, b) => b.form.length - a.form.length);
     return Object.freeze({ exact, text: Object.freeze(text), bytes: Object.freeze(bytes), size: reasons.size });
   }
 
@@ -367,15 +379,15 @@
 
   /**
    * The live values of at least LIVE_TEXT_MIN characters inside text of no
-   * format, where each stands between characters that are neither letters
-   * nor digits, as edits, those that would cut into an edit already made left
-   * out.
+   * format, in any of their forms there (see textForms()), where each
+   * stands between characters that are neither letters nor digits, as
+   * edits, those that would cut into an edit already made left out.
    */
   function liveTextEdits(text, live, edits) {
     const made = edits.slice();
-    for (const hit of live.text) {
-      for (let i = text.indexOf(hit.value); i !== -1; i = text.indexOf(hit.value, i + 1)) {
-        const end = i + hit.value.length;
+    for (const { form, hit } of live.text) {
+      for (let i = text.indexOf(form); i !== -1; i = text.indexOf(form, i + 1)) {
+        const end = i + form.length;
         if ((i > 0 && ALNUM.test(text[i - 1])) || (end < text.length && ALNUM.test(text[end]))) continue;
         if (made.some((e) => i < e.end && end > e.start)) continue;
         const edit = { start: i, end, text: marker(hit.reason), path: '', reason: hit.reason, live: hit.value };

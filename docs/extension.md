@@ -705,7 +705,8 @@ every request with them, as their field's reason, whatever their name:
   to match. Nothing else of a response body is masked;
 - in text that reads as no format, and in a body over 1,000,000 characters,
   a value of at least 6 characters wherever it stands between characters
-  that are neither letters nor digits;
+  that are neither letters nor digits, as it is or as JSON, XML (`&amp;`,
+  `&quot;`) or a URL (`%26`, `%20` or `+`) escapes it;
 - a binary body that holds one, as UTF-8, is left out whole: its
   `postData.text` is empty and says `_masked: "whole"`, its size as sent.
 
