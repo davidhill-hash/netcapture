@@ -368,7 +368,10 @@ change what it reads, and it cannot change the page.
   page's script made rather than a person is not recorded.
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits and keys at once, scrolls within 250 milliseconds, and scrolls
-  first when both wait, so that the order holds. The service worker checks
+  first when both wait, so that the order holds. A scroller that comes to
+  rest again within a second of its last scroll sent sends where it rests
+  once the second is up, or sooner, before the next action. When the page
+  goes away or out of sight, whatever waits is sent at once. The service worker checks
   every member it is sent, so that a page cannot put anything else into a
   capture, and records at most 20 actions a second for a tab, after a burst
   of 100, with a gap for those over. While the service worker cannot be

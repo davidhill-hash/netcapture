@@ -413,8 +413,41 @@ await h.scenario('page-agent', async (t) => {
   const clicksOnSave = events.filter((e) => e.kind === 'click' && e.name === 'Save');
   t.check("a click the page's script made is not recorded", clicksOnSave.length === 2, JSON.stringify(clicksOnSave.map((e) => [e.count, e.t])));
 
-  // --- the netcapture server ------------------------------------------------------------
+  // --- scrolls held for their second -------------------------------------------------------
+  // A scroller that comes to rest again within a second of its last
+  // scroll sent sends where it rests when the second is up, or sooner:
+  // before the next action, and when the page goes away.
+  await page.evaluate(() => {
+    const el = document.getElementById('scroller');
+    el.addEventListener('scrollend', () => (el.dataset.ended = String(Number(el.dataset.ended || 0) + 1)));
+  });
+  const scrollOnce = async (deltaY) => {
+    const ends = () => page.evaluate(() => Number(document.getElementById('scroller').dataset.ended || 0));
+    const before = await ends();
+    await page.mouse.wheel({ deltaY });
+    await h.waitFor(async () => (await ends()) > before || null, { what: `the scroller at rest after ${deltaY}` });
+    return page.evaluate(() => document.getElementById('scroller').scrollTop);
+  };
+  await page.hover('#scroller');
+  const firstRest = await scrollOnce(-150);
+  const heldRest = await scrollOnce(-100);
+  const editAt = Date.now();
+  await page.click('#row-edit');
+  const afterHeld = await wait((e) => e.kind === 'click' && e.name === 'Edit' && e.t >= editAt - 50, 'the click after the held scroll');
+  await page.hover('#scroller');
+  const goneRest = await scrollOnce(-100);
   await page.goto(site.url(`/server-frame?port=${new URL(ref.url).port}`));
+  const lastScroll = await wait((e) => e.kind === 'scroll' && e.name === 'Log' && e.y === goneRest, 'the scroll held when the page went away');
+  const held = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'scroll' && e.name === 'Log' && [firstRest, heldRest].includes(e.y));
+  const order = (e) => Number(e.id.split('.')[1]);
+  t.check(
+    'a scroll held for its second goes before the next action, where the scroller came to rest, and one still held goes when the page goes away',
+    held.length === 2 && held.find((e) => e.y === heldRest) && order(held.find((e) => e.y === heldRest)) < order(afterHeld) && Boolean(lastScroll),
+    JSON.stringify({ firstRest, heldRest, goneRest, held, afterHeld: [afterHeld.id, afterHeld.t], lastScroll }),
+  );
+
+  // --- the netcapture server ------------------------------------------------------------
+  // The page above went to it.
   await h.pageDone(page);
   const serverFrame = page.frames().find((f) => f.url().startsWith(ref.url));
   await serverFrame.click('body');

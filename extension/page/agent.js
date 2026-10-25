@@ -104,6 +104,8 @@
   /** The last click sent: { el, label, when }, for the click a <label> passes on to its field. */
   let lastClick = null;
   let scrolls = new WeakMap();
+  /** The scrolls deferred within their second (see onScrollEnd()), as their scrollers' entries. */
+  let deferred = new Set();
   const stats = {};
 
   function alive() {
@@ -203,6 +205,8 @@
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     pointer = null;
+    for (const entry of deferred) clearTimeout(entry.timer);
+    deferred = new Set();
     scrolls = new WeakMap();
     portReady = false;
     if (port) {
@@ -243,7 +247,7 @@
         disarm();
         return;
       case 'final':
-        flushBatch();
+        flushAll();
         return;
       default:
     }
@@ -437,16 +441,39 @@
       send({ kind: 'scroll', at: when, ...where, target }, [el], { batched: true });
     };
     if (!entry || now - entry.last >= SCROLL_MS) {
-      scrolls.set(scroller, { last: now, timer: null, at: null });
+      scrolls.set(scroller, { last: now, timer: null, at: null, emit: null });
       emit(at);
       return;
     }
+    // Within its second: the latest position, once the second is up, or
+    // sooner, before the next action or when the page goes away.
     entry.at = at;
-    entry.timer ??= setTimeout(() => {
-      entry.timer = null;
-      entry.last = performance.now();
-      if (state === 'armed' || state === 'pending') emit(entry.at);
-    }, SCROLL_MS - (now - entry.last));
+    entry.emit = emit;
+    if (!entry.timer) {
+      entry.timer = setTimeout(() => sendDeferred(entry), SCROLL_MS - (now - entry.last));
+      deferred.add(entry);
+    }
+  }
+
+  /** A scroller's deferred position, sent now: at the time of its latest scrollend, from where it is. */
+  function sendDeferred(entry) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+    deferred.delete(entry);
+    entry.last = performance.now();
+    if (state === 'armed' || state === 'pending') entry.emit(entry.at);
+  }
+
+  /** Every deferred scroll into the batch, and the batch to the worker: what the agent holds, sent. */
+  function flushAll() {
+    for (const entry of [...deferred]) sendDeferred(entry);
+    flushBatch();
+  }
+
+  /** The page goes away, or out of sight, where a timer may never fire again: what is held goes now. */
+  function onHidden(event) {
+    if (event.type === 'visibilitychange' && root.document.visibilityState !== 'hidden') return;
+    flushAll();
   }
 
   function onPageShow(event) {
@@ -539,6 +566,8 @@
     focusin: measured('focusin', onFocusIn),
     wheel: measured('wheel', onWheel),
     pageshow: measured('pageshow', onPageShow),
+    pagehide: measured('pagehide', onHidden),
+    visibilitychange: measured('visibilitychange', onHidden),
   };
   const LISTEN = { capture: true, passive: true };
   function listen() {
@@ -552,8 +581,9 @@
   // --- the transport ---------------------------------------------------------------------
 
   /**
-   * Send an action: at once, with the scrolls waiting before it so that the
-   * worker gets them in order, or with `batched` within BATCH_MS. `els` are
+   * Send an action: at once, with the scrolls waiting before it, those
+   * deferred within their second included, so that the worker gets them in
+   * order, or with `batched` within BATCH_MS. `els` are
    * the elements it describes, kept with it while it waits for a port, so
    * that what a pending subframe recorded can be checked against the
    * ignore list arming brings.
@@ -566,6 +596,8 @@
       batchTimer ??= setTimeout(flushBatch, BATCH_MS);
       return;
     }
+    // The scrolls deferred within their second go first, where they came to rest.
+    for (const entry of [...deferred]) sendDeferred(entry);
     const all = batch.length ? [...batch, held] : [held];
     batch = [];
     clearTimeout(batchTimer);
@@ -691,7 +723,7 @@
         disarm();
         return;
       case 'final':
-        flushBatch();
+        flushAll();
         try {
           from.postMessage({ t: 'flushed' });
         } catch {
