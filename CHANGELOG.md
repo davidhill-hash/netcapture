@@ -229,9 +229,10 @@ project uses [Semantic Versioning](https://semver.org/).
   `_masked`, with the body's sizes reduced to match), and in text of no
   format one of at least 6 characters between non-alphanumeric characters,
   as it is or as JSON, XML or a URL escapes it. In a body read byte by byte,
-  a value is read as ISO-8859-1, windows-1252 and UTF-8, so that a typed
-  value in a multipart text field beside a binary file is masked where it
-  is. A binary body holding one, as UTF-8, ISO-8859-1, windows-1252 or
+  a value is read as ISO-8859-1, windows-1252 and UTF-8, the letters a
+  reference or an escape writes beyond those bytes among them, so that a
+  typed value in a multipart text field beside a binary file is masked
+  where it is. A binary body holding one, as UTF-8, ISO-8859-1, windows-1252 or
   UTF-16 bytes, keeps no text, and says `postData._masked: "whole"`. Each
   field's latest value is used for 60 seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that

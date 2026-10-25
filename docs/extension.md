@@ -721,7 +721,9 @@ every request with them, as their field's reason, whatever their name:
   `&quot;`) or a URL (`%26`, `%20` or `+`) escapes it;
 - in a body read byte by byte, a value equal to one read as ISO-8859-1,
   windows-1252 or UTF-8, as a multipart text field next to a binary file
-  holds it, masked where it is;
+  holds it, masked where it is; a character a reference or an escape writes
+  beyond those bytes, as a page in a legacy charset writes a letter its
+  charset has not (`&#1087;`, `\u043f`), is read as itself among them;
 - a binary body that holds one, as UTF-8, ISO-8859-1, windows-1252 or
   UTF-16 bytes, is left out whole: its `postData.text` is empty and says
   `_masked: "whole"`, its size as sent.

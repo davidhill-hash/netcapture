@@ -402,13 +402,15 @@
    * The live value a leaf is (see liveHit()), read as it is or in one of
    * its other readings (leaf.readings(), as a form a page in a legacy
    * charset sends has them, and with `bytes`, for a leaf of a body read
-   * byte by byte, byteReadings()), or, for an XML leaf with references to
-   * names XML does not define, could be (see wildHit()); or null.
+   * byte by byte, byteReadings() of its value and of each of those), or,
+   * for an XML leaf with references to names XML does not define, could be
+   * (see wildHit()); or null.
    */
   function leafHit(live, leaf, bytes = false) {
     const hit = liveHit(live, leaf.value);
     if (hit) return hit;
-    const others = (leaf.readings ? leaf.readings() : []).concat(bytes ? byteReadings(leaf.value) : []);
+    const readings = leaf.readings ? leaf.readings() : [];
+    const others = bytes ? readings.concat(...[leaf.value, ...readings].map(byteReadings)) : readings;
     for (const other of others) {
       const found = liveHit(live, other);
       if (found) return found;
@@ -628,12 +630,21 @@
    * The other readings of a value read from a body's bytes, one character
    * each, which is its ISO-8859-1 reading: UTF-8, when its bytes are UTF-8,
    * and windows-1252; each with its numeric character references decoded.
+   * A character above 0xFF is no byte but what a reference or an escape
+   * the tokenizer decoded stands for, as a page in a legacy charset writes
+   * the letters it has not (&#1087;, \u043f): it stays as it is, and the
+   * runs of bytes between such characters are read as UTF-8 each.
    */
   function byteReadings(value) {
-    if (!/[\x80-\xff]/.test(value) || /[^\x00-\xff]/.test(value)) return [];
+    if (!/[\x80-\xff]/.test(value)) return [];
     const out = [];
-    const utf8 = utf8Decode(value);
-    if (utf8 !== null) out.push(utf8);
+    let utf8 = true;
+    const decoded = value.replace(/[\x00-\xff]+/g, (run) => {
+      const text = utf8Decode(run);
+      if (text === null) utf8 = false;
+      return text ?? run;
+    });
+    if (utf8) out.push(decoded);
     if (/[\x80-\x9f]/.test(value)) out.push(cp1252(value));
     return out.concat(withReferences(out));
   }

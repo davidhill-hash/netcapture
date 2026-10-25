@@ -511,6 +511,24 @@ check('in such a body, a typed value is found as ISO-8859-1, windows-1252 or UTF
   same(upload._masked, [{ at: 'body:k', reason: 'password' }, { at: 'header:content-length', reason: 'length' }]);
 });
 
+check('in such a body, a value is read in those charsets after its references and escapes are decoded, and as it is written', () => {
+  // windows-1252 bytes beside a letter it has not, written as a reference or a \u escape.
+  const live = M.liveValues([{ value: '\u20acuro\u043fpw', reason: 'password' }, { value: 'p\u00e4ss\u043fw', reason: 'password' }, { value: '\u20acuro\tpw12', reason: 'password' }]);
+  const cases = [
+    ['text/xml; charset=windows-1252', '<x><k>\x80uro&#1087;pw</k><n>Ren\xe9e</n></x>', '\x80uro&#1087;pw'],
+    ['application/json; charset=windows-1252', '{"k":"\x80uro\\u043fpw","n":"Ren\xe9e"}', '\x80uro\\u043fpw'],
+    // UTF-8 bytes, in a body that is not all UTF-8, on either side of a reference.
+    ['application/xml', '<x><k>p\xc3\xa4ss&#x43f;w</k><n>Ren\xe9e</n></x>', 'p\xc3\xa4ss&#x43f;w'],
+    // A tab in an attribute as it is written, beside a windows-1252 byte.
+    ['application/xml', '<x k="\x80uro\tpw12"/>', '\x80uro\tpw12'],
+  ];
+  for (const [type, latin1, secret] of cases) {
+    const entry = M.maskEntry(bytesEntry(type, Buffer.from(latin1, 'latin1')), { live });
+    assert.deepEqual(bytesOf(entry), Buffer.from(latin1.replace(secret, PW), 'latin1'), `${type} ${latin1}`);
+    same(entry._masked.map((m) => m.reason), ['password', 'length'], `${type} ${latin1}`);
+  }
+});
+
 check('a binary body is left out whole when it holds a typed value as UTF-8, ISO-8859-1, windows-1252 or UTF-16 bytes', () => {
   const live = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: '€uro-pass', reason: 'password' }]);
   for (const bytes of [Buffer.from('\0pässwörd\0'), Buffer.from('\0p\xe4ssw\xf6rd\0', 'latin1'), Buffer.from('\0\x80uro-pass\0', 'latin1'), Buffer.from('\0pässwörd\0', 'utf16le'), Buffer.from('\0€uro-pass\0', 'utf16le').swap16()]) {
