@@ -701,7 +701,8 @@ const pages = {
    * placeholder only, a title only), a select, a checkbox, radios and a file
    * input, which Save sends as multipart; a search box that asks
    * /api/lookup as it is typed into; an editable region; a custom combobox
-   * whose listbox options have data-value; a note; a field in an element of
+   * whose listbox options have data-value, and one named "Memorable word",
+   * whose options are credentials; a note; a field in an element of
    * class private, which a scenario never describes; fields classified by
    * autocomplete token lists (billing cc-number, section-a cc-csc) and by
    * the words of their names (passwordConfirm; footprint, which is none,
@@ -746,6 +747,11 @@ const pages = {
          <ul id="category-list" role="listbox" aria-label="Categories" hidden>
            <li role="option" id="opt-news" data-value="cat-news">News</li>
            <li role="option" id="opt-travel" data-value="cat-travel">Travel</li>
+         </ul>
+         <div id="word-pick" role="combobox" aria-label="Memorable word" aria-controls="word-list" aria-expanded="false" tabindex="0">Choose</div>
+         <ul id="word-list" role="listbox" hidden>
+           <li role="option" id="word-1" data-value="w-rose-${token}" data-testid="word-rose-${token}">rose-${token}</li>
+           <li role="option" id="word-2" data-value="w-tulip-${token}" data-testid="word-tulip-${token}">tulip-${token}</li>
          </ul>
          <p><input id="note" name="note" aria-label="Note"></p>
          <p class="private"><input id="iban" name="iban" aria-label="IBAN"></p>
@@ -803,20 +809,23 @@ const pages = {
          saved = draft;
          sink('autosave', draft, { 'content-type': 'application/json' }).then(() => count('autosaved'));
        }, 500);
-       // The custom combobox.
-       $('category').addEventListener('click', () => {
-         const list = $('category-list');
-         list.hidden = !list.hidden;
-         $('category').setAttribute('aria-expanded', String(!list.hidden));
-       });
-       for (const option of document.querySelectorAll('[role=option]')) {
-         option.addEventListener('click', () => {
-           $('category').textContent = option.textContent;
-           for (const other of document.querySelectorAll('[role=option]')) other.setAttribute('aria-selected', String(other === option));
-           $('category-list').hidden = true;
-           $('category').setAttribute('aria-expanded', 'false');
+       // The custom comboboxes: a click opens the list, a click on an option chooses it and shows it.
+       const combobox = (box, list) => {
+         $(box).addEventListener('click', () => {
+           $(list).hidden = !$(list).hidden;
+           $(box).setAttribute('aria-expanded', String(!$(list).hidden));
          });
-       }
+         for (const option of $(list).querySelectorAll('[role=option]')) {
+           option.addEventListener('click', () => {
+             $(box).textContent = option.textContent;
+             for (const other of $(list).querySelectorAll('[role=option]')) other.setAttribute('aria-selected', String(other === option));
+             $(list).hidden = true;
+             $(box).setAttribute('aria-expanded', 'false');
+           });
+         }
+       };
+       combobox('category', 'category-list');
+       combobox('word-pick', 'word-list');
        $('show-pw').addEventListener('click', () => ($('pw').type = $('pw').type === 'password' ? 'text' : 'password'));
        $('login').addEventListener('submit', async () => {
          await sink('login', JSON.stringify({ user: $('user').value, p: $('pw').value, userPin: $('pin').value, sa: $('answer').value }), { 'content-type': 'application/json' });

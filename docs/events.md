@@ -243,7 +243,7 @@ a custom listbox.
 | `selected` | The names of a select's chosen options, at most 10 |
 | `via` | `option`: an option of a custom listbox (an element with `role="option"`) clicked, or chosen with Enter through `aria-activedescendant`; `value` is then the option's name. `editable`: an editable region (`contenteditable`) |
 | `optionValue` | For `via: option`, the option's `data-value`, else its `value` attribute |
-| `detail.option` | For `via: option`, the option, by its `role`, `name`, `testId` and `field` |
+| `detail.option` | For `via: option`, the option, by its `role`, `name`, `testId` and `field`; for a masked one, by its `role` only |
 | `detail.boxes` | For split boxes (see below), how many |
 
 The row repeats the target's `role`, `name` and `field`. A text field
@@ -396,7 +396,10 @@ With **Mask credentials** on, as it is by default
     name or id says it holds an identifier, such as an order id or a phone
     number. It stays one;
   - for an option of a custom listbox, a combobox or listbox whose name
-    says so;
+    says so. An option is named by its text, which is the choice, so the
+    option of such a listbox is described by its role, element, states and
+    box only, in the commit's `detail.option` (`{"role": "option"}`) and in
+    the click on it;
 - a commit the page agent did not mask is masked in the service worker when
   its value is a card number, unless the field's name or id says it holds
   an identifier, or a value typed into a credential field elsewhere in the

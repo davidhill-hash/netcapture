@@ -186,7 +186,9 @@ project uses [Semantic Versioning](https://semver.org/).
   its name, id or accessible name do (`passwordConfirm`, `userPin`, a label
   "Security answer"), when it is split boxes of one digit each with
   `inputmode="numeric"`, or when a card number was typed into it; a choice
-  of a custom listbox when its combobox's name says so. The service worker
+  of a custom listbox when its combobox's name says so, whose option, named
+  by its text, is then described by its role and box only, in the commit
+  and in the click on it. The service worker
   masks a commit it is sent unmasked when its value is a card number, but
   under an identifier's name, or a value typed into a credential field.
 - The live-value rule, with Mask credentials and Actions on: the values

@@ -353,6 +353,8 @@ try {
       'id="body" contenteditable="true"',
       'role="combobox" aria-label="Category" aria-controls="category-list"',
       'role="option" id="opt-travel" data-value="cat-travel"',
+      'role="combobox" aria-label="Memorable word" aria-controls="word-list"',
+      '>tulip-in</li>',
       '<p class="private"><input id="iban"',
       'autocomplete="billing cc-number"',
       'autocomplete="section-a cc-csc"',

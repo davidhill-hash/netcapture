@@ -1191,6 +1191,17 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
     assert.deepEqual([boxes.value, boxes.detail.boxes], ['834291', 6]);
   });
 
+  // A choice whose value is masked, by the agent or here, names its option by its role only: an option is named by its text, which is the choice.
+  const WORDS = { role: 'combobox', name: 'Memorable word', tag: 'div' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: { masked: 'credential' }, option: { role: 'option', name: 'Fluffy', testId: 'opt-fluffy' }, target: WORDS });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: '4242 4242 4242 4242', optionValue: 'c1', option: { role: 'option', name: '4242 4242 4242 4242' }, target: COMBO });
+  check("a masked choice of a custom listbox names its option by its role only, also one masked here", () => {
+    const [agent, worker] = events.slice(-2);
+    assert.deepEqual([agent.value, agent.detail.option], [{ masked: 'credential' }, { role: 'option' }]);
+    assert.deepEqual([worker.value, worker.detail.option, 'optionValue' in worker], [{ masked: 'card' }, { role: 'option' }, false]);
+    assert.equal(JSON.stringify(events.slice(-2)).includes('Fluffy') || JSON.stringify(events.slice(-2)).includes('4242'), false);
+  });
+
   const kept = events.length;
   recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'IBAN DE89 3704', target: { ignored: true } });
   recorder.agentAction(TOP, { kind: 'input', at, state: 'start', target: { ignored: true } });

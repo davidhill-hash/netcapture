@@ -9,7 +9,8 @@
 // aria-labelledby, a placeholder, a title), a select chosen by typing, a
 // checkbox and radios, a file picked and one dropped, a search box whose
 // typing the page sends as it goes (typeahead), an editable region the page
-// saves while it changes (autosave), a custom combobox's option, an HTML5
+// saves while it changes (autosave), a custom combobox's option, and one of
+// a combobox whose choices are credentials, an HTML5
 // drag between lists and a pointer drag between two elements. Then the
 // credentials: a password typed on both sides of a Show button that makes
 // it text, which an API that echoes what it is sent gives back, a PIN by
@@ -200,6 +201,10 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#category');
   await page.click('#opt-travel');
   const option = await wait((e) => e.kind === 'input' && e.via === 'option', 'the option chosen');
+  // A listbox whose choices are credentials, by its combobox's name.
+  await page.click('#word-pick');
+  await page.click('#word-2');
+  const word = await wait((e) => e.kind === 'input' && e.via === 'option' && e.name === 'Memorable word', 'the memorable word chosen');
 
   await page.click('#iban');
   await page.keyboard.type(TYPED.iban);
@@ -462,6 +467,19 @@ await h.scenario('page-inputs', async (t) => {
     'a one-time code over six one-digit boxes is one field, masked as a one-time code',
     masked(otp) === 'one-time-code' && otp.detail?.boxes === 6 && commits.filter((e) => e.url?.includes('/inputs-otp')).length === 1,
     JSON.stringify(commits.filter((e) => e.url?.includes('/inputs-otp'))),
+  );
+  const wordClick = events.filter((e) => e.kind === 'click' && e.role === 'option' && e.t <= word.t && e.t >= word.t - 5000).at(-1);
+  const words = [`rose-${token}`, `tulip-${token}`];
+  t.check(
+    'a choice of a listbox whose choices are credentials is masked, its option named by its role only, in its commit and in the click on it, and its text is in no event',
+    h.canonical(word.value) === h.canonical({ masked: 'credential' }) &&
+      h.canonical(events.find((e) => e.id === word.id)?.detail?.option) === h.canonical({ role: 'option' }) &&
+      !('optionValue' in word) &&
+      wordClick &&
+      !('name' in wordClick) &&
+      h.canonical(Object.keys(wordClick.detail?.target ?? {}).sort()) === h.canonical(['rect', 'role', 'tag']) &&
+      !words.some((w) => JSON.stringify(events).includes(w) || lines.includes(w)),
+    JSON.stringify({ word: events.find((e) => e.id === word.id), click: wordClick }),
   );
   const keys = events.filter((e) => e.kind === 'key' && ['Password', 'PIN', 'Security answer'].includes(e.name));
   t.check(

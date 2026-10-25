@@ -262,11 +262,10 @@ const MODS = ['ctrl', 'alt', 'shift', 'meta'];
 /**
  * Each kind of action: `read` gives the row fields it has, from what the
  * agent sent and the capture's maskUrl, or null for an action of that kind
- * that is not recorded; the
- * members of its target named in `target` are added to the row; `detail`
- * gives its detail, from the target and what the agent sent, by default
- * the target alone. A kind with `target` null has none, and its detail says
- * what it names.
+ * that is not recorded; the members of its target named in `target` are
+ * added to the row; `detail` gives its detail, from the target, what the
+ * agent sent and the row fields as checked, by default the target alone. A
+ * kind with `target` null has none, and its detail says what it names.
  */
 const AGENT_KINDS = Object.freeze({
   click: {
@@ -328,10 +327,11 @@ const AGENT_KINDS = Object.freeze({
         optionValue: shown && via === 'option' ? text(item.optionValue, VALUE_MAX_CHARS) : undefined,
       };
     },
-    detail: (target, item) => {
+    detail: (target, item, fields) => {
       const detail = { target };
       const option = item.via === 'option' ? lite(item.option) : null;
-      if (option) detail.option = option;
+      // An option is named by its text, which is the choice: of a masked one, only its role.
+      if (option) detail.option = isObject(fields.value) && !option.ignored ? { role: 'option' } : option;
       const boxes = whole(item.boxes, 2, 64);
       if (boxes) detail.boxes = boxes;
       return detail;
@@ -1219,7 +1219,7 @@ export class PageRecorder {
     if (!fields) return null;
     if (item.kind === 'input') fields = this.checkValue(fields, target);
     if (!this.take(source.tabId, item.kind)) return null;
-    const detail = kind.detail ? kind.detail(target, item) : { target };
+    const detail = kind.detail ? kind.detail(target, item, fields) : { target };
     if (item.kind === 'submit' && isObject(item.submitter)) detail.submitter = descriptor(item.submitter, maskUrl);
     // What the row says of the target: nothing of one the page sites' ignore list keeps out.
     const shown = !target || target.ignored ? {} : Object.fromEntries(kind.target.map((key) => [key, target[key]]));

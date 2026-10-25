@@ -369,9 +369,30 @@
     return false;
   }
 
-  /** The descriptor of an element an action names, or only that it is ignored, in a frame under the ignore list. */
+  /**
+   * The descriptor of an element an action names, or only that it is
+   * ignored, in a frame under the ignore list. With Mask credentials on, an
+   * option of a custom listbox whose choices are credentials is described
+   * by its role and box only: it is named by its text, which is the choice.
+   */
   function describeEl(el) {
-    return inIgnoredFrame() ? { ignored: true } : describe.describe(el, describeOptions());
+    if (inIgnoredFrame()) return { ignored: true };
+    const d = describe.describe(el, describeOptions());
+    return d.role === 'option' && masks() && maskedOption(describe.actOn(el) ?? el) ? bare(d) : d;
+  }
+
+  /** Whether `option`'s chooser (see optionAt()) is one whose choices are credentials. */
+  function maskedOption(option) {
+    const chooser = describe.chooserOf(option) ?? option.parentElement;
+    return Boolean(chooser && describe.choiceReason(chooser));
+  }
+
+  /** A descriptor with nothing of what its element says: its role, element, states, box and shadow root. */
+  function bare(d) {
+    if (d.ignored) return d;
+    const out = {};
+    for (const key of ['role', 'tag', 'state', 'rect', 'shadow']) if (d[key] !== undefined) out[key] = d[key];
+    return out;
   }
 
   function onPointerDown(event) {
@@ -930,7 +951,12 @@
     return { option, chooser, name, value, target: describeEl(chooser), described: describeEl(option) };
   }
 
-  /** A choice of an option of a custom listbox: an input of its chooser, via option, with the option's name and value. */
+  /**
+   * A choice of an option of a custom listbox: an input of its chooser, via
+   * option, with the option's name and value. With Mask credentials on, one
+   * whose choices are credentials names its option by its role only (see
+   * describeEl()).
+   */
   function choose(choice, at) {
     if (!choice) return;
     const { option, chooser, name, value } = choice;
