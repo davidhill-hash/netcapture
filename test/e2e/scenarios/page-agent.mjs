@@ -573,7 +573,21 @@ await h.scenario('page-agent', async (t) => {
   const resumed = await wait((e) => e.kind === 'session' && e.resumed === true, 'the resumed session');
   await page.click('#publish');
   const afterRestart = await wait((e) => e.kind === 'click' && e.name === 'Publish' && e.id.startsWith(`${resumed.boot}.`), 'a click after the restart');
-  t.check('after a worker restart the agent reconnects, and its clicks are recorded by the new worker', Boolean(afterRestart), JSON.stringify(afterRestart));
+  // The resumed capture injects the agent into the tab again, where the live
+  // one keeps its place. The window gives that injection time to be done
+  // before a second click, and a second agent, were it armed beside the
+  // first, time to send each click again.
+  await h.observationWindow(1000);
+  const secondAt = Date.now();
+  await page.click('#publish');
+  await wait((e) => e.kind === 'click' && e.name === 'Publish' && e.t >= secondAt - 50 && e.id.startsWith(`${resumed.boot}.`), 'a second click after the restart');
+  await h.observationWindow(1000);
+  const restartClicks = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'click' && e.name === 'Publish' && e.id.startsWith(`${resumed.boot}.`));
+  t.check(
+    'after a worker restart the agent reconnects, its clicks are recorded by the new worker, and each once: the agent injected again leaves the live one in place',
+    Boolean(afterRestart) && restartClicks.length === 2,
+    JSON.stringify({ afterRestart, restartClicks: restartClicks.map((e) => [e.id, e.t]) }),
+  );
 
   await ext.waitForPersisted();
   await ext.reloadExtension();
