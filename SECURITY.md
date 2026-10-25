@@ -42,13 +42,15 @@ usually act as the recorded user until those sessions expire.
   is a page title, by the same rules, as if it were a URL: the credentials
   of a query string in it, such as `?otp=123456`, and nothing else. A
   prompt's answer is masked when the prompt asks for a credential.
-- **The page agent.** With **Actions** on, the extension runs a content
-  script in the pages it records, in an isolated world that page scripts
-  cannot reach, and only on the sites chosen at Start; it never runs on the
-  netcapture server's pages. It records clicks, form submits, named keys and
-  scrolls, with the text a page shows on the element acted on, and never what
-  is typed, a key that types a character, mouse movement or the clipboard; in
-  a field that holds a credential, only Enter and Tab. **Never describe
+- **The page agent.** With **Actions** on, the extension loads a content
+  script into every frame while the capture records, the netcapture
+  server's pages excepted, in an isolated world that page scripts cannot
+  reach. It stays dormant, listening only for the extension, except in the
+  tabs recorded whose page is on the sites chosen at Start. There it records
+  clicks, form submits, named keys and scrolls, with the text a page shows
+  on the element acted on, and never what is typed, a key that types a
+  character, mouse movement or the clipboard; in a field that holds a
+  credential, only Enter and Tab. **Never describe
   elements matching** keeps chosen parts of a page out of its descriptions.
   Chrome lets an extension's content scripts read its local storage, where
   the ingest secret is, unless told otherwise, so every service worker
