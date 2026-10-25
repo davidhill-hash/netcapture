@@ -459,6 +459,10 @@ project uses [Semantic Versioning](https://semver.org/).
   without the server holding its index, and within Vercel's 4.5 MB limit on
   responses that are not streamed. Their totals (`count`, `scanned`, `hits`)
   now follow the rows in the JSON.
+- The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
+  in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
+  clone or through `npm link`, as before, and every command takes the same
+  arguments and prints what it printed.
 
 ### Fixed
 

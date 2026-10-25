@@ -2,11 +2,11 @@
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
 on a netcapture server, and reads the page activity they recorded. It is a
-Node.js program with no dependencies, run from a clone of the repository, or
-through `npm link` as below. It is not a single file to copy:
-`cli/netcapture.mjs` imports `cli/lib/events.mjs`, which prints page
-activity, and the extension's `extension/policy.js`, which defines the
-recording policy it prints.
+directory of Node.js modules with no dependencies, run from a clone of the
+repository, or through `npm link` as below. It is not a single file to copy:
+`cli/netcapture.mjs` runs the commands in `cli/commands/`, which share the
+modules in `cli/lib/`, and imports the extension's `extension/policy.js`,
+which defines the recording policy it prints.
 
 - [Install](#install)
 - [Configure](#configure)

@@ -1,0 +1,134 @@
+// The netcapture server, as the commands of `netcapture` reach it: the read
+// API with the secret, the unauthenticated handshake, and the lookup of the
+// project a capture id belongs to (docs/protocol.md).
+//
+// A request the server refuses, an id no project holds, and the other
+// failures a person must act on throw a CliError, whose message the CLI
+// prints as it is before it exits with status 1 (see fail()).
+
+export const PROTOCOL_VERSION = 1;
+
+/** A failure the CLI reports with its message alone, and exit status 1. */
+export class CliError extends Error {}
+
+/** Stop the command: the CLI prints `message` on stderr and exits 1. */
+export function fail(message) {
+  throw new CliError(message);
+}
+
+/** The path of a capture's read route, with its project and further query (`&view=…`). */
+export const withProject = (id, project, extra = '') =>
+  `/api/captures/${encodeURIComponent(id)}?project=${encodeURIComponent(project)}${extra}`;
+
+/** The largest page a server returns from a listing. */
+const PAGE = 200;
+
+/**
+ * A client of the server at `base`, which sends `secret` in a header, never
+ * in the URL. The protocol also accepts ?key= so a capture can be opened by
+ * hand, but URLs are written to access logs, and this secret grants access
+ * to every capture the server holds. `flag` is the command line's, for
+ * --project.
+ */
+export function createClient({ base, secret, flag }) {
+  const auth = { 'x-netcapture-secret': secret ?? '' };
+
+  async function api(path, init = {}) {
+    const res = await fetch(`${base}${path}`, { ...init, headers: auth });
+    if (!res.ok) fail(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
+    return res;
+  }
+
+  async function captures(project, { limit = null, before = null } = {}) {
+    const query = new URLSearchParams();
+    if (project) query.set('project', project);
+    if (limit) query.set('limit', String(limit));
+    if (before) query.set('before', before);
+    const { captures: rows } = await (await api(`/api/captures${query.size ? `?${query}` : ''}`)).json();
+    return rows;
+  }
+
+  /**
+   * Look for one id in one project, in a single request whatever the capture's
+   * age.
+   *
+   * The cursor is placed just above the id and one row is requested: if the
+   * project holds the id, it is the first row below the cursor. `-` is the lowest
+   * character a name may contain, so nothing valid sorts between `id` and `id-`.
+   */
+  async function findIn(project, id) {
+    if (id.length < 120) {
+      const [first] = await captures(project, { limit: 1, before: `${id}-` });
+      return first?.id === id ? first : null;
+    }
+    // An id at the 120-character name limit has no room for the cursor suffix,
+    // so page through the project instead.
+    for (let before = null; ; ) {
+      const rows = await captures(project, { limit: PAGE, before });
+      const hit = rows.find((c) => c.id === id);
+      if (hit || rows.length < PAGE || rows[rows.length - 1].id < id) return hit ?? null;
+      before = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Work out which project a capture id belongs to.
+   *
+   * Every read route needs the project, and the listing already records it, so it
+   * is looked up rather than required on the command line. --project skips the
+   * lookup, and settles the case of the same id in two projects.
+   *
+   * Listing the newest page answers almost every lookup in one request. For an
+   * older id this goes project by project, paging backwards with ?before= until
+   * it has passed where the id would sort. Ids lead with a timestamp, so that
+   * point is known without reading to the end.
+   */
+  async function projectOf(id) {
+    const explicit = flag('project');
+    if (explicit) return explicit;
+
+    const recent = await captures(null, { limit: PAGE });
+    const matches = recent.filter((c) => c.id === id);
+    const beyondRecent = recent.length === PAGE && recent[recent.length - 1].id > id;
+
+    if (!matches.length && beyondRecent) {
+      const { projects: all } = await (await api('/api/captures?view=projects')).json();
+      for (const { project } of all) {
+        const hit = await findIn(project, id);
+        if (hit) matches.push(hit);
+      }
+    }
+
+    if (!matches.length) fail(`no capture called ${id}. \`netcapture list\` shows what there is; pass --project if you know it.`);
+    if (matches.length > 1) fail(`${id} exists in more than one project (${matches.map((m) => m.project).join(', ')}). Pass --project <name>.`);
+    return matches[0].project;
+  }
+
+  /**
+   * What the server answers at GET /api/ingest, unauthenticated: its
+   * capabilities, or null when it does not say.
+   */
+  async function capabilities() {
+    try {
+      const res = await fetch(`${base}/api/ingest`);
+      const caps = res.ok ? await res.json() : null;
+      return caps && typeof caps === 'object' && !Array.isArray(caps) ? caps : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Stop unless the server stores page activity: it lists the events feature,
+   * and the views that read it. A server that does not would answer those
+   * views with the whole HAR (docs/protocol.md).
+   */
+  async function requireEvents() {
+    const caps = await capabilities();
+    const listed = (key) => Array.isArray(caps?.[key]) && caps[key];
+    if (listed('features') && caps.features.includes('events') && listed('views') && caps.views.includes('events') && caps.views.includes('event')) return;
+    fail('this server does not store page activity (no "events" feature)');
+  }
+
+  return { base, secret, auth, api, captures, projectOf, capabilities, requireEvents };
+}
