@@ -392,6 +392,9 @@ try {
     assert.ok(otp.includes('action="/verified"') && otp.includes("'x-verify': code"), otp);
     const verified = await fetch(local('/verified?c=482913'), { redirect: 'manual' });
     assert.deepEqual([verified.status, verified.headers.get('location')], [302, '/welcome?c=482913']);
+    const auto = await (await fetch(local('/otp-auto?token=in'))).text();
+    assert.equal(auto.match(/maxlength="1" inputmode="numeric"/g)?.length, 6);
+    assert.ok(auto.includes("'/ws?quiet=1&token=in-otp'") && auto.includes("'/api/sink?kind=otp-auto&how=' + how") && auto.includes("addEventListener('paste'"), auto);
     const lookup = await (await fetch(local('/api/lookup?q=Spr'))).json();
     assert.deepEqual(lookup, { names: ['spring update'] });
   });

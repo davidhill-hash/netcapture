@@ -966,6 +966,55 @@ const pages = {
     ),
 
   /**
+   * A one-time code that sends itself: six boxes of one digit each, which
+   * move the focus on as each is typed. When the sixth is filled, the page
+   * sends the code at once, from the listener that saw it, over a WebSocket
+   * (/ws, quiet) and with fetch to /api/sink?kind=otp-auto&how=..., then
+   * clears the boxes for the next. A paste, or text dropped on a box, the
+   * page takes itself: it spreads the digits over the boxes by script and
+   * sends them the same way. Ready when the socket is open.
+   */
+  otpAuto: ({ token }) =>
+    html(
+      `Verify ${token}`,
+      `<form id="otp" aria-label="Verify">
+         <p>${[1, 2, 3, 4, 5, 6].map((i) => `<input id="d${i}" maxlength="1" inputmode="numeric" size="1" aria-label="Digit ${i}">`).join('')}</p>
+       </form>`,
+      `const boxes = [1, 2, 3, 4, 5, 6].map((i) => document.getElementById('d' + i));
+       const ws = new WebSocket('ws://' + location.host + '/ws?quiet=1&token=${token}-otp');
+       let sent = 0;
+       const submit = (how) => {
+         const code = boxes.map((b) => b.value).join('');
+         if (code.length !== 6) return;
+         ws.send(JSON.stringify({ code }));
+         fetch('/api/sink?kind=otp-auto&how=' + how, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) })
+           .then((r) => r.text())
+           .then(() => (document.body.dataset.sent = String(++sent)));
+         for (const b of boxes) b.value = '';
+         boxes[0].focus();
+       };
+       const spread = (text, how) => {
+         String(text).replace(/[^0-9]/g, '').slice(0, 6).split('').forEach((d, k) => (boxes[k].value = d));
+         submit(how);
+       };
+       boxes.forEach((box, i) => {
+         box.addEventListener('input', () => {
+           if (box.value) boxes[i + 1]?.focus();
+           submit('typed');
+         });
+         box.addEventListener('paste', (e) => {
+           e.preventDefault();
+           spread(e.clipboardData.getData('text/plain'), 'pasted');
+         });
+         box.addEventListener('drop', (e) => {
+           e.preventDefault();
+           spread(e.dataTransfer.getData('text/plain'), 'dropped');
+         });
+       });
+       ws.onopen = () => (document.body.dataset.ready = 'yes');`,
+    ),
+
+  /**
    * A server-rendered admin page, for what the agent's listeners cost: a
    * search form and a table of `rows` posts, each with a checkbox, a link,
    * an author, a status and Edit and Delete buttons in nested markup.
@@ -1256,6 +1305,7 @@ function routes(site) {
   });
   r.set('/inputs-pay', (req, res, url) => sendHtml(res, pages.inputsPay({ token: params(url).text('token', 'inputs') })));
   r.set('/inputs-otp', (req, res, url) => sendHtml(res, pages.inputsOtp({ token: params(url).text('token', 'inputs') })));
+  r.set('/otp-auto', (req, res, url) => sendHtml(res, pages.otpAuto({ token: params(url).text('token', 'inputs') })));
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );

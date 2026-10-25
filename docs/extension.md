@@ -402,8 +402,13 @@ change what it reads, and it cannot change the page.
   as `{"masked": "<reason>"}` ([docs/events.md](events.md#what-is-masked)
   says which fields are credentials).
 - **Live values.** While a field is edited, the agent also sends the service
-  worker the value it holds, at most every 100 milliseconds for a
-  credential and every 250 otherwise, and before each action. On each
+  worker the value it holds: a credential's at each input, before the
+  page's own listeners can send it, as a one-time code that submits itself
+  on its last digit does, another's at most every 250 milliseconds, and
+  before each action. A paste into a credential field, or text dropped on
+  one, goes at once, as it is and without its spaces and dashes, since a
+  page may take it itself and spread it over split boxes by script; the
+  field and its form are read again once the page's listeners have run. On each
   submit, and each click or Enter in a form, it sends the values of the
   form's credential fields too, which a password manager may have filled in
   with events of its own, and outside a form, on a click on a button or a

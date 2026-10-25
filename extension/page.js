@@ -1255,9 +1255,10 @@ export class PageRecorder {
 
   // --- live values ---------------------------------------------------------------------------
   //
-  // While a person edits a field, its agent reports its value: at most every
-  // 100 milliseconds for a field whose value is a credential, every 250 for
-  // another, and before each action, as `{ f, v, r, c, at }`: the field's id
+  // While a person edits a field, its agent reports its value: at each input
+  // for a field whose value is a credential, at most every 250 milliseconds
+  // for another, and before each action, and what a paste or text dropped
+  // into a credential field brings, as `{ f, v, r, c, at }`: the field's id
   // in its document, its value, why it is a credential when it is one, and
   // whether the value was just committed. They are kept here only, never in
   // an event, never queued, and lost with the worker. The capture masks the

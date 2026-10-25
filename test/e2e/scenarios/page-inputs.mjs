@@ -21,7 +21,9 @@
 // one-time code in six boxes, sent as JSON, in an X-Verify header and in a
 // GET form's URL, which redirects to the next page keeping its query, whose
 // page loads an image with it as its Referer and has a form without an
-// action, which is sent to that URL.
+// action, which is sent to that URL; and a one-time code the page sends by
+// itself, over a WebSocket and with fetch, the moment its last digit is
+// typed, or the moment it spreads one dropped on its boxes.
 // The page sends each under a name that says nothing of it wherever it can.
 //
 // Typed values are recorded; with Mask credentials on, as a fresh profile
@@ -74,6 +76,8 @@ function secretsFor(token) {
     exp: '12/31',
     csc: digits(3),
     otp: digits(6),
+    otpTyped: digits(6),
+    otpDropped: digits(6),
     billing: cardNumber('52'),
     sectionCsc: digits(3),
     confirm: `confirm-${token}`,
@@ -369,7 +373,24 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#again-button');
   const again = await wait((e) => e.kind === 'submit' && e.name === 'Resend', 'the submit of the form on /welcome');
 
-  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome'], {
+  // --- a one-time code that sends itself --------------------------------------------------------
+  // On its last digit, typed at once, and dropped as text the page spreads over the boxes itself.
+  await page.goto(site.url(`/otp-auto?token=${token}`));
+  await ready(page);
+  await h.waitFor(async () => (await armed())?.ready, { what: 'the agent armed on /otp-auto' });
+  await page.click('#d1');
+  await page.keyboard.type(S.otpTyped);
+  await waitCount(page, 'sent', 1);
+  {
+    const d1 = await box('#d1');
+    const dropCdp = await page.createCDPSession();
+    const text = { items: [{ mimeType: 'text/plain', data: `${S.otpDropped.slice(0, 3)} ${S.otpDropped.slice(3)}` }], dragOperationsMask: 1 };
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await dropCdp.send('Input.dispatchDragEvent', { type, x: d1.x, y: d1.y, data: text });
+    await dropCdp.detach();
+  }
+  await waitCount(page, 'sent', 2);
+
+  await ext.waitForAllRecorded(['kind=post', 'kind=autosave', '/api/lookup?q=s', 'kind=login', 'kind=login-echo', 'kind=card', 'kind=filled', 'kind=frame-pay', 'kind=otp', '/verified?c=', '/welcome?c=', '/image.png', 'token=welcome', 'how=typed', 'how=dropped'], {
     server: ref,
     project: PROJECT,
   });
@@ -667,6 +688,17 @@ await h.scenario('page-inputs', async (t) => {
       verified._masked?.some((m) => m.at === 'response.header:location') &&
       row((p) => p === `/verified?c=${S.otp}`),
     JSON.stringify({ url: verified?.request.url, headers: verified?.response.headers, redirectURL: verified?.response.redirectURL, masked: verified?._masked }),
+  );
+  const autoSent = site.sockets.find((l) => l.path.includes(`token=${token}-otp`));
+  const autoSocket = har.log.entries.find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-otp`));
+  const autoPosts = ['typed', 'dropped'].map((how) => entry((u) => u.endsWith(`kind=otp-auto&how=${how}`)));
+  const CODE_MASKED = '{"code":"[masked:one-time-code]"}';
+  t.check(
+    'a one-time code the page sends the moment its last digit is typed, or the moment it spreads one dropped on its boxes, is masked in the frame and the request that carry it',
+    h.canonical((autoSocket?._webSocketMessages ?? []).filter((m) => m.type === 'send').map((m) => m.data)) === h.canonical([CODE_MASKED, CODE_MASKED]) &&
+      autoPosts.every((e) => e?.request.postData?.text === CODE_MASKED) &&
+      h.canonical(autoSent?.frames.filter((f) => f.dir === 'in').map((f) => f.data)) === h.canonical([JSON.stringify({ code: S.otpTyped }), JSON.stringify({ code: S.otpDropped })]),
+    JSON.stringify({ frames: autoSocket?._webSocketMessages?.map((m) => [m.type, m.data]), posts: autoPosts.map((e) => e?.request.postData?.text) }),
   );
   const againClick = events.find((e) => e.kind === 'click' && e.name === 'Send again');
   t.check(

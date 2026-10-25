@@ -39,11 +39,14 @@
 // fieldReason() and its kin in page/describe.js) is {masked: reason} before
 // it leaves the page. The service worker still gets it, as a live value, in
 // memory only, to mask the network data that carries it (see page.js and
-// mask.js): the agent reports the value of the field being edited at most
-// every 100 ms for a credential and every 250 ms otherwise, and before each
-// action, and on each submit, and each click and Enter in a form, the
-// values of the credential fields of that form, which a password manager
-// may have filled in with events of its own.
+// mask.js): the agent reports the value of the field being edited at each
+// input for a credential, before the page's own listeners can send it, and
+// at most every 250 ms otherwise, and before each action; on each submit,
+// and each click and Enter in a form, the values of the credential fields
+// of that form, which a password manager may have filled in with events of
+// its own; and on a paste or a drop of text into a credential field, what
+// it brings, at once, and the field and its form again once the page's own
+// listeners have run, which may have spread it over split boxes.
 
 (function (root) {
   'use strict';
@@ -90,8 +93,7 @@
   const SAMPLES = 4096;
   /** A field left alone this long, in milliseconds, has its value committed. */
   const IDLE_MS = 1000;
-  /** How often the value of a field being edited goes to the worker: a credential's, and another's. */
-  const LIVE_MASKED_MS = 100;
+  /** How often the value of a field being edited goes to the worker, when it is not a credential's, which goes at each input. */
   const LIVE_MS = 250;
   /** The longest value sent as live; a longer one could not be matched whole. The longest recorded. */
   const LIVE_CHARS = 8192;
@@ -160,7 +162,6 @@
   let liveQueue = new Map();
   let liveTimer = null;
   let liveDue = 0;
-  let liveSentAt = -Infinity;
   /** The HTML5 drag under way, begun in this document: { at, x, y, el, from }. */
   let dragging = null;
   /** When the last pointer drag ended, whose click is not one. */
@@ -726,19 +727,23 @@
     queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, Boolean(namedReason(field) ?? valueReasons.get(field.el)));
   }
 
-  /** Queue what goes to the worker for field `f`, the latest only, and say when it goes: soon for a credential. */
+  /**
+   * Queue what goes to the worker for field `f`, the latest only, and say
+   * when it goes: a credential's at once, since the page's own listeners,
+   * which run after the agent's, may send it there and then, as a one-time
+   * code that submits itself on its last digit does; another's within
+   * LIVE_MS. A credential's values are short.
+   */
   function queueLive(f, entry, credential) {
     if (liveQueue.size >= LIVE_HELD && !liveQueue.has(f)) liveQueue.delete(liveQueue.keys().next().value);
     liveQueue.delete(f);
     liveQueue.set(f, entry);
+    if (credential) return flushLive();
     const now = performance.now();
-    const delay = credential ? LIVE_MASKED_MS : LIVE_MS;
-    // A credential's first value goes at once, the next ones at most every LIVE_MASKED_MS.
-    if (credential && now - liveSentAt >= LIVE_MASKED_MS) return flushLive();
-    if (liveTimer && liveDue <= now + delay) return;
+    if (liveTimer && liveDue <= now + LIVE_MS) return;
     clearTimeout(liveTimer);
-    liveDue = now + delay;
-    liveTimer = setTimeout(flushLive, delay);
+    liveDue = now + LIVE_MS;
+    liveTimer = setTimeout(flushLive, LIVE_MS);
   }
 
   /** What a queued entry sends: { f, v, r, c, at } for its field, and each group of a card number's boxes too. */
@@ -769,7 +774,6 @@
     const items = [];
     for (const [f, entry] of liveQueue) items.push(...liveItems(f, entry));
     liveQueue = new Map();
-    liveSentAt = performance.now();
     if (!items.length) return;
     try {
       port.postMessage({ t: 'live', items });
@@ -964,6 +968,55 @@
     flushLive();
   }
 
+  /**
+   * Text pasted into a field, or dropped on it: with Mask credentials on,
+   * into a credential field, split boxes included, what it brings goes to
+   * the worker as live values at once, as it is and without its spaces and
+   * dashes, before the page's own listeners run. A page may take a paste
+   * itself, spread it over split boxes by script, with no input event a
+   * person made, and send the code from that very listener. Once those
+   * listeners have run, the field, its boxes and its form's credential
+   * fields are read again (see readFilled()).
+   */
+  function onTransfer(el, text) {
+    if (!masks() || !el) return;
+    const field = fieldFrom(el);
+    if (!field || field.kind !== 'text') return;
+    const brought = typeof text === 'string' && text.length <= LIVE_CHARS ? text : '';
+    const reason = reasonOf(field, () => brought);
+    if (!reason) return;
+    const at = Date.now();
+    for (const v of new Set([brought, brought.replace(/[\s-]+/g, '')])) {
+      if (!v) continue;
+      // Each a field of its own, so that neither replaces the other's latest value.
+      const f = `${INSTANCE}:${++fieldCount}`;
+      queueLive(f, { item: { f, v, r: reason, at } }, false);
+    }
+    flushLive();
+    setTimeout(() => {
+      if (state !== 'armed' && state !== 'pending') return;
+      try {
+        const again = fieldFrom(el);
+        const value = again ? valueOf(again) : '';
+        if (value && reasonOf(again, value)) live(again);
+        readFilled(el);
+      } catch {
+        // A field the page took apart meanwhile.
+      }
+      flushLive();
+    }, 0);
+  }
+
+  function onPaste(event) {
+    let text = '';
+    try {
+      text = event.clipboardData?.getData('text/plain') ?? '';
+    } catch {
+      text = '';
+    }
+    onTransfer(describe.targetOf(event), text);
+  }
+
   /** The page's inputs, a list Chrome keeps up to date, read through rather than searched: a search of the whole page at each click costs more. */
   let pageInputs = null;
 
@@ -1098,6 +1151,16 @@
       const field = describe.fieldOf(on);
       if (field?.kind === 'file') return holdDrop(field.el, timeOf(event), files);
       return onFiles(timeOf(event), on, 'drop', files);
+    }
+    // Text dropped on a field, as a paste.
+    if (!files?.length) {
+      let text = '';
+      try {
+        text = event.dataTransfer?.getData('text/plain') ?? '';
+      } catch {
+        text = '';
+      }
+      onTransfer(el, text);
     }
     const begun = dragging;
     dragging = null;
@@ -1241,6 +1304,7 @@
     pointerup: measured('pointerup', onPointerUp),
     dragstart: measured('dragstart', onDragStart),
     drop: measured('drop', onDrop),
+    paste: measured('paste', onPaste),
     dragend: measured('dragend', onDragEnd),
     wheel: measured('wheel', onWheel),
     pageshow: measured('pageshow', onPageShow),

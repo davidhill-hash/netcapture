@@ -197,8 +197,9 @@ project uses [Semantic Versioning](https://semver.org/).
   under an identifier's name, or a value typed into a credential field.
 - The live-value rule, with Mask credentials and Actions on: the values
   typed into credential fields, which the page agent hands the service
-  worker in memory only while they are edited (at most every 100 ms, before
-  each action, and on each submit and each click or Enter in a form, where
+  worker in memory only while they are edited (at each input, before the
+  page's own listeners, before each action, on a paste or a drop of text
+  into one, and on each submit and each click or Enter in a form, where
   it also reads the credential fields a password manager filled in), are
   masked wherever a request sends them, whatever their name: a value of a
   parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
