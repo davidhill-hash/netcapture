@@ -135,10 +135,13 @@ async function paintPages(state, record) {
   $('#pagesChange').classList.remove('hidden');
   shownPages = pagesChoice ? (pagesChoice.all ? 'all' : normalizePages(pagesChoice.text)) : await proposedPages();
   $('#pagesText').textContent = pagesLabel(shownPages);
-  // Not while the person is typing the sites.
-  if (document.activeElement !== $('#pagesInput')) {
-    $('#pagesInput').value = shownPages === 'all' ? '' : shownPages.join(', ');
-    $('#pagesAll').checked = shownPages === 'all';
+  // The box follows the proposal until the person changes the sites, and
+  // not while they are typing them. From then on it holds what they typed,
+  // also while All sites is checked, so that unchecking it goes back to
+  // those sites rather than to none.
+  if (!pagesChoice && document.activeElement !== $('#pagesInput')) {
+    $('#pagesInput').value = shownPages.join(', ');
+    $('#pagesAll').checked = false;
   }
   $('#pagesInput').disabled = $('#pagesAll').checked;
 }

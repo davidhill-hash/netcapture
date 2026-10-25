@@ -4,8 +4,10 @@
 // reaches the reference server and the CLI. The descriptors themselves are
 // checked first, element by element, through page/describe.js in the
 // agent's own isolated world, open, closed and slotted shadow DOM among
-// them. Then: arming only on the page sites, not in a tab of another site,
-// not in the netcapture server's frames; a frame of the same site and an
+// them. The capture records on two sites typed into the popup's Pages line,
+// which All sites, checked and unchecked, leaves as they were. Then: arming
+// only on the page sites, not in a tab of another site, not in the
+// netcapture server's frames; a frame of the same site and an
 // out-of-process frame of another, each named by the debugger's frame id;
 // nothing typed and no event the page made itself recorded; a selector in
 // Settings that the page cannot read left out, not failing the others; a
@@ -48,10 +50,32 @@ await h.scenario('page-agent', async (t) => {
   const otherTab = await ext.tabIdOf(other);
 
   await ext.chooseRecording({ actions: true });
+  // The Pages line: two sites typed, then All sites checked, and unchecked
+  // again once the popup has refreshed, which goes back to the sites typed.
+  const SITES = ['blog.example.test', 'shop.example.org'];
+  await ext.choosePages(SITES);
+  const popup = await ext.openPopup();
+  await popup.click('#pagesAll');
+  await ext.waitForPopup((p) => p.pages?.text === 'all sites', { what: 'All sites checked' });
+  // The popup paints what it shows every second: the window gives it one.
+  await h.observationWindow(1500);
+  const whileAll = (await ext.readPopup()).pages;
+  await popup.click('#pagesAll');
+  const unchecked = await ext.waitForPopup((p) => p.pages?.text === SITES.join(', '), { what: 'the sites typed, again' }).catch(() => ext.readPopup());
+  t.check(
+    'the Pages line keeps the sites typed while All sites is checked, and goes back to them when it is unchecked',
+    whileAll?.input === SITES.join(', ') && whileAll.all === true && unchecked?.pages?.text === SITES.join(', '),
+    JSON.stringify({ whileAll, unchecked: unchecked?.pages }),
+  );
   const started = await ext.startCapture({ label: 'page agent', project: PROJECT });
   const { captureId } = started.state;
   await ext.waitForAttached([tabId, otherTab]);
-  t.check('the capture records page activity on the blog only', h.canonical(started.state.policy?.pages) === h.canonical(['blog.example.test']), JSON.stringify(started.state.policy?.pages));
+  const recordingLine = await ext.waitForPopup((p) => p.pages && !p.pages.change, { what: 'the Pages line while recording' }).catch(() => null);
+  t.check(
+    'the capture records page activity on the sites chosen, which the popup shows while it records',
+    h.canonical(started.state.policy?.pages) === h.canonical(SITES) && recordingLine?.pages?.text === SITES.join(', '),
+    JSON.stringify({ policy: started.state.policy?.pages, line: recordingLine?.pages }),
+  );
 
   /** Every frame of a tab, with its agent's state, as the agent's own world sees it. */
   const agents = (tab) =>
