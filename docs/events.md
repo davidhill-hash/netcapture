@@ -152,7 +152,8 @@ is on the capture's page sites, in the page and in every frame of it
 target in `detail.target` (see [Target descriptors](#target-descriptors)).
 The row repeats the target's `role` and `name`, and for a click its `field`.
 Only what a person did is recorded: an event a page's script made, as with
-`element.click()`, is not.
+`element.click()`, is not. A scroll is the exception: one the page makes
+itself is recorded as a person's ([`scroll`](#scroll)).
 
 ### `click`
 

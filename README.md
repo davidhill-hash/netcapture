@@ -29,8 +29,9 @@ It consists of three parts:
 - With **Actions** on, a capture also records page activity on the sites
   chosen at Start: navigations with their titles and causes, tabs, dialogs
   and marks added from the popup, from the same debugger connection, and the
-  clicks, form submits, keys and scrolls a person makes, each with what it was
-  on, from a script the extension runs in the page out of the page's reach.
+  clicks, form submits and keys a person makes, and scrolls, a page's own
+  among them, each with what it was on, from a script the extension runs in
+  the page out of the page's reach.
   Events name the tab, frame, page and document request they belong with
   ([docs/events.md](docs/events.md)). What is typed is not recorded. Off by
   default.

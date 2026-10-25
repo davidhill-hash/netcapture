@@ -378,7 +378,9 @@ change what it reads, and it cannot change the page.
   submit and a scroller's scrollend inside a shadow root stop at the root,
   so it also listens on each shadow root, open or closed, that a person
   clicks, focuses, presses a key or turns the mouse wheel in. An event a
-  page's script made rather than a person is not recorded.
+  page's script made rather than a person is not recorded, but for a
+  scroll, which Chrome reports alike whoever made it
+  ([Limitations](#limitations)).
 - **Sending.** Each action goes to the service worker over a port: clicks,
   submits and keys at once, scrolls within 250 milliseconds, and scrolls first
   when both wait, so that the order holds. A scroller that comes to rest again

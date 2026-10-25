@@ -143,9 +143,11 @@ project uses [Semantic Versioning](https://semver.org/).
   names the debugger's frame of the action, and records at most 20 actions a
   second per tab after a burst of 100; `gap` gets the reasons `rate-limit`
   and `queue-full`, with `dropped` and `tab`. Only actions a person made are
-  recorded, not events a page's script dispatched. What is typed is not
-  recorded yet. The extension needs the `scripting` permission for it, which
-  adds no install warning. Every start of the service worker closes the
+  recorded, not events a page's script dispatched, but for scrolls: one a
+  page's script makes, as `scrollTo()` does, is recorded as a person's, since
+  Chrome reports both alike. What is typed is not recorded yet. The
+  extension needs the `scripting` permission for it, which adds no install
+  warning. Every start of the service worker closes the
   extension's local storage, which holds the ingest secret, to content
   scripts; on a Chrome that cannot, the agent does not run, with a `gap`
   of reason `agent-unavailable`.
