@@ -573,15 +573,17 @@
 
   /**
    * The other readings of percent-encoded text[start, end), whose UTF-8
-   * reading is `value`: when its bytes are not UTF-8, or it holds %uXXXX,
-   * each %XX as a character of ISO-8859-1 and of windows-1252 and each
-   * %uXXXX as a UTF-16 unit, as escape() writes them; and each reading with
-   * its numeric character references decoded.
+   * reading is `value`: when it holds a byte above 0x7F or %uXXXX, each %XX
+   * as a character of ISO-8859-1 and of windows-1252 and each %uXXXX as a
+   * UTF-16 unit, as escape() writes them; and each reading with its
+   * numeric character references decoded. Bytes a legacy charset writes
+   * can be UTF-8 too: Ö² is %D6%B2 in windows-1252, which is U+05B2 in
+   * UTF-8.
    */
   function percentReadings(text, start, end, plus, value) {
     const out = [];
     const raw = text.slice(start, end);
-    if (value.includes('\uFFFD') || /%u[0-9a-fA-F]{4}/.test(raw)) {
+    if (/%(?:[89a-fA-F][0-9a-fA-F]|u[0-9a-fA-F]{4})/.test(raw)) {
       let latin = '';
       for (let i = 0; i < raw.length; ) {
         if (/^%u[0-9a-fA-F]{4}/.test(raw.slice(i, i + 6))) {

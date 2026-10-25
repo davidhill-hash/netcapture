@@ -952,6 +952,10 @@ check('a form value is also read as a legacy charset sends it: ISO-8859-1 and wi
   const r = M.maskText(body, 'application/x-www-form-urlencoded', LEGACY);
   assert.equal(r.text, `user=J%FCrgen&a=${PW_URL}&b=${PW_URL}&c=${PW_URL}&d=${PW_URL}&e=${PW_URL}&f=${PW_URL}&g=p%E4ssw%F6rdX`);
   same(r.masked.map((m) => m.path), ['a', 'b', 'c', 'd', 'e', 'f']);
+  // Bytes a legacy charset writes that are UTF-8 as well: Ö² (U+05B2 in UTF-8) and ß€ (U+07C0).
+  const valid = M.liveValues([{ value: '\u00d6\u00b2xyz123', reason: 'password' }, { value: '\u00df\u20acxyz12', reason: 'password' }]);
+  assert.equal(M.maskText('user=ada&k=%D6%B2xyz123&j=%DF%80xyz12', 'application/x-www-form-urlencoded', valid).text, `user=ada&k=${PW_URL}&j=${PW_URL}`);
+  assert.equal(M.maskUrl('https://blog.example.com/login?k=%D6%B2xyz123', valid), `https://blog.example.com/login?k=${PW_URL}`);
   // A query string, and a field one level down a string.
   assert.equal(M.maskUrl('https://blog.example.com/login?a=p%E4ssw%F6rd&next=%2F', LEGACY), `https://blog.example.com/login?a=${PW_URL}&next=%2F`);
   assert.equal(M.maskText('{"data":"x=1&a=p%E4ssw%F6rd"}', 'application/json', LEGACY).text, `{"data":"x=1&a=${PW_URL}"}`);
