@@ -286,7 +286,9 @@ Files picked in a file input, or dropped on the page from outside it.
 | `more` | How many files the row has no room for, when they do not fit in its 2,048 bytes; `detail.files` then has them all |
 
 The row repeats the target's `role`, `name` and `field`; `detail.target` is
-the file input, or the element the files were dropped on.
+the file input, or the element the files were dropped on. Files dropped on a
+file input, as on one laid over a "Drag files here" area, are one event, via
+`drop`, whether the input takes them, and changes, or the page does.
 
 ### `drag`
 

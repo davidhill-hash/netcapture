@@ -719,7 +719,9 @@ const pages = {
    * form whose user and password the page fills by script, with events it
    * makes itself, as a password manager does, sent as JSON (u, k); an HTML5
    * board whose card can be dragged to the other list; a sorter whose items
-   * a pointer drags onto each other; a drop zone for files; and a frame of
+   * a pointer drags onto each other; a drop zone for files; a file input
+   * to drop them on, and one whose drop the page takes itself, so that the
+   * input does not change; and a frame of
    * pay.example.test with card fields (inputsPay). The post form and the
    * editor are saved every 500 ms while they change, as JSON to
    * /api/sink?kind=autosave. Every request goes to /api/sink, which echoes
@@ -803,6 +805,8 @@ const pages = {
            <div id="slot-3" role="button" tabindex="0" style="padding:12px;border:1px solid #888">Slot three</div>
          </div>
          <div id="dropzone" role="region" aria-label="Drop files here" style="height:60px;border:1px dashed #888">Drop files here</div>
+         <p><label for="upload">Upload</label> <input type="file" id="upload" name="upload" style="width:300px;height:60px"></p>
+         <p><label for="upload-own">Upload here</label> <input type="file" id="upload-own" name="upload-own" style="width:300px;height:60px"></p>
          <iframe id="pay-frame" src="${payFrame}" width="420" height="140"></iframe>
        </main>`,
       `const $ = (id) => document.getElementById(id);
@@ -885,6 +889,10 @@ const pages = {
        $('slot-3').addEventListener('pointerup', () => {
          if (held) count('sorted');
          held = null;
+       });
+       $('upload-own').addEventListener('drop', (e) => {
+         e.preventDefault();
+         count('ownDropped');
        });
        $('dropzone').addEventListener('dragover', (e) => e.preventDefault());
        $('dropzone').addEventListener('drop', (e) => {

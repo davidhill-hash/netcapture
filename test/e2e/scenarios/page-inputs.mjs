@@ -313,8 +313,17 @@ await h.scenario('page-inputs', async (t) => {
   const cdp = await page.createCDPSession();
   const data = { items: [], files: [filePath], dragOperationsMask: 1 };
   for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: zone.x, y: zone.y, data });
-  await cdp.detach();
   await waitCount(page, 'dropped');
+  // Dropped on a file input, which takes the files and changes.
+  await page.evaluate(() => document.getElementById('upload').scrollIntoView({ block: 'center' }));
+  const upload = await box('#upload');
+  for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: upload.x, y: upload.y, data });
+  await page.waitForFunction(() => document.getElementById('upload').files.length === 1, { polling: 50, timeout: 10_000 });
+  // And on one whose drop the page takes itself: the input does not change.
+  const own = await box('#upload-own');
+  for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: own.x, y: own.y, data });
+  await cdp.detach();
+  await waitCount(page, 'ownDropped');
 
   // --- the card frame ------------------------------------------------------------------
   // At the top of the page first: headless Chrome hit tests an
@@ -478,7 +487,7 @@ await h.scenario('page-inputs', async (t) => {
   );
 
   const files = events.filter((e) => e.kind === 'file');
-  const [picked, dropped] = [files.find((e) => e.via === 'picker' && e.field === 'post[cover]'), files.find((e) => e.via === 'drop')];
+  const [picked, dropped] = [files.find((e) => e.via === 'picker' && e.field === 'post[cover]'), files.find((e) => e.via === 'drop' && e.name === 'Drop files here')];
   const fileJson = JSON.stringify(files);
   t.check(
     'a file picked and one dropped name the file, its size and type, and neither its path nor its contents',
@@ -491,6 +500,14 @@ await h.scenario('page-inputs', async (t) => {
       !JSON.stringify(events).includes(fileContents) &&
       !JSON.stringify(events).includes(filesDir),
     fileJson,
+  );
+
+  const uploads = files.filter((e) => e.field === 'upload' || e.field === 'upload-own');
+  t.check(
+    'files dropped on a file input are one file event, via drop, whether the input took them or the page did',
+    h.canonical(uploads.map((e) => [e.field, e.via, e.name])) === h.canonical([['upload', 'drop', 'Upload'], ['upload-own', 'drop', 'Upload here']]) &&
+      uploads.every((e) => h.canonical(e.files) === h.canonical(picked?.files)),
+    JSON.stringify(uploads),
   );
 
   // --- credentials -----------------------------------------------------------------------------

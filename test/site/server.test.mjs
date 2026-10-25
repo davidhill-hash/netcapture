@@ -378,6 +378,8 @@ try {
       'id="card-a" draggable="true"',
       'id="sorter"',
       'id="dropzone"',
+      'type="file" id="upload" name="upload"',
+      "$('upload-own').addEventListener('drop'",
     ]) {
       assert.ok(page.includes(part), part);
     }

@@ -99,6 +99,8 @@
   /** The most fields whose live values wait for the port, and the most files a file event names. */
   const LIVE_HELD = 50;
   const FILES_MAX = 20;
+  /** How long the files dropped on a file input wait for its change, which records them, in milliseconds. */
+  const DROP_CHANGE_MS = 1000;
   /** A pointer drag: at least this far, in CSS pixels, and this long, in milliseconds. */
   const DRAG_PX = 10;
   const DRAG_MS = 150;
@@ -163,6 +165,8 @@
   let dragging = null;
   /** When the last pointer drag ended, whose click is not one. */
   let draggedAt = -Infinity;
+  /** Files dropped on a file input, waiting for its change: { el, at, list, timer }. See onDrop(). */
+  let droppedOn = null;
   /** The split boxes found for a field at its focus, for its inputs. */
   let boxesOf = new WeakMap();
   const stats = {};
@@ -283,6 +287,8 @@
     liveTimer = null;
     liveQueue = new Map();
     dragging = null;
+    if (droppedOn) clearTimeout(droppedOn.timer);
+    droppedOn = null;
     portReady = false;
     if (port) {
       const gone = port;
@@ -581,6 +587,7 @@
   /** The edit under way committed, every deferred scroll into the batch, and the batch and the live values to the worker: what the agent holds, sent. */
   function flushAll() {
     commitEdit(Date.now());
+    flushDrop();
     for (const entry of [...deferred]) sendDeferred(entry);
     flushBatch();
     flushLive();
@@ -846,11 +853,13 @@
 
   /**
    * Before an action of another kind: the field being edited committed
-   * first, unless the action is in that field and is not Enter, and the
-   * live values sent.
+   * first, unless the action is in that field and is not Enter, the files
+   * of a drop still waiting for their input's change recorded, and the live
+   * values sent.
    */
   function beforeAction(el, at, { enter = false } = {}) {
     if (edit && (enter || !inEdit(el))) commitEdit(at);
+    flushDrop();
     flushLive();
   }
 
@@ -898,7 +907,15 @@
     const target = describe.targetOf(event);
     const field = fieldFrom(target);
     if (!field || field.kind === 'editable') return;
-    if (field.kind === 'file') return onFiles(event, field.el, 'picker', field.el.files);
+    if (field.kind === 'file') {
+      // The files a drop on it gave it, or those picked.
+      const dropped = droppedOn?.el === field.el ? droppedOn : null;
+      if (dropped) {
+        clearTimeout(dropped.timer);
+        droppedOn = null;
+      }
+      return onFiles(dropped ? dropped.at : timeOf(event), field.el, dropped ? 'drop' : 'picker', field.el.files);
+    }
     if (field.kind === 'choice') {
       beforeAction(field.el, timeOf(event));
       return commitField(field, timeOf(event), undefined, { choice: true });
@@ -1017,8 +1034,8 @@
 
   // --- files and drags --------------------------------------------------------------------
 
-  /** Files picked or dropped: their names, sizes and types, never a path and nothing of what they hold. */
-  function onFiles(event, el, via, list) {
+  /** Files picked or dropped at `at`: their names, sizes and types, never a path and nothing of what they hold. */
+  function onFiles(at, el, via, list) {
     const files = [];
     try {
       for (const file of list ?? []) {
@@ -1029,9 +1046,35 @@
       return;
     }
     if (!files.length) return;
-    beforeAction(el, timeOf(event));
+    beforeAction(el, at);
     const target = describeEl(el);
-    if (!target.ignored) send({ kind: 'file', at: timeOf(event), via, files, target }, [el]);
+    if (!target.ignored) send({ kind: 'file', at, via, files, target }, [el]);
+  }
+
+  /**
+   * Files dropped on a file input: the input takes them, and its change
+   * follows, which records them once, as dropped. A page that takes them
+   * itself, and stops the input from getting them, gives no change: they
+   * are recorded DROP_CHANGE_MS later, or before what the agent sends next.
+   */
+  function holdDrop(el, at, list) {
+    flushDrop();
+    let files = [];
+    try {
+      files = [...list].slice(0, FILES_MAX);
+    } catch {
+      return;
+    }
+    droppedOn = { el, at, list: files, timer: setTimeout(flushDrop, DROP_CHANGE_MS) };
+  }
+
+  /** The files a drop gave a file input, recorded now, when no change came for them. */
+  function flushDrop() {
+    const held = droppedOn;
+    if (!held) return;
+    clearTimeout(held.timer);
+    droppedOn = null;
+    onFiles(held.at, held.el, 'drop', held.list);
   }
 
   function onDragStart(event) {
@@ -1050,7 +1093,12 @@
     } catch {
       files = null;
     }
-    if (files?.length && !dragging) return onFiles(event, describe.actOn(el) ?? el, 'drop', files);
+    if (files?.length && !dragging) {
+      const on = describe.actOn(el) ?? el;
+      const field = describe.fieldOf(on);
+      if (field?.kind === 'file') return holdDrop(field.el, timeOf(event), files);
+      return onFiles(timeOf(event), on, 'drop', files);
+    }
     const begun = dragging;
     dragging = null;
     if (!begun) return;
