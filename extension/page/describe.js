@@ -1008,6 +1008,7 @@
     contextOf,
     ignoreSelectors,
     ignoredBy,
+    matchesAny,
     ignoredFrames,
     formAction,
     formOf,

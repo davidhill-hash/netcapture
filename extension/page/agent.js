@@ -141,7 +141,7 @@
   let scrolls = new WeakMap();
   /** The scrolls deferred within their second (see onScrollEnd()), as their scrollers' entries. */
   let deferred = new Set();
-  /** The field being edited: { el, kind, boxes, started, timer }. See onInput(). */
+  /** The field being edited: { el, kind, boxes, started, timer, ignored }. See onInput(). */
   let edit = null;
   /** What each field last committed, so that a commit with nothing new is not sent. */
   let committed = new WeakMap();
@@ -647,11 +647,18 @@
   /** Elements that begin a line, whose text an editable region's reading puts on a line of its own. */
   const BLOCK = /^(?:address|article|aside|blockquote|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)$/;
 
-  /** The text of an editable region, read without layout: its text, a line break for each <br> and between blocks, at most LIVE_CHARS and a bit. */
+  /**
+   * The text of an editable region, read without layout: its text, a line
+   * break for each <br> and between blocks, at most LIVE_CHARS and a bit.
+   * What is in an element never described is left out.
+   */
   function editableText(host) {
     let out = '';
     let nodes = 0;
-    const walker = root.document.createTreeWalker(host, 5 /* SHOW_ELEMENT | SHOW_TEXT */);
+    const ignore = config?.ignore ?? [];
+    // FILTER_REJECT (2) leaves out an element and all it holds.
+    const filter = ignore.length ? { acceptNode: (node) => (node.nodeType === 1 && describe.matchesAny(node, ignore) ? 2 : 1) } : null;
+    const walker = root.document.createTreeWalker(host, 5 /* SHOW_ELEMENT | SHOW_TEXT */, filter);
     for (let node = walker.nextNode(); node && out.length <= LIVE_CHARS && nodes < 20_000; node = walker.nextNode(), nodes++) {
       if (node.nodeType === 3) out += node.data.slice(0, LIVE_CHARS + 1 - out.length);
       else if (node.localName === 'br' || (BLOCK.test(node.localName) && out && !out.endsWith('\n'))) out += '\n';
@@ -783,7 +790,11 @@
     return out;
   }
 
-  /** Commit a field's value: an input event, and the value, live, to the worker first. Nothing when it is what the field last committed. */
+  /**
+   * Commit a field's value: an input event, and the value, live, to the
+   * worker first. Nothing when it is what the field last committed, and
+   * only the live value for an edit made inside an element never described.
+   */
   function commitField(field, at, via) {
     const el = field.el;
     const value = valueOf(field);
@@ -794,7 +805,7 @@
     committed.set(el, key);
     const item = { kind: 'input', at, state: 'commit', target: describeEl(el) };
     // A field never described is not recorded; its value may still mask what sends it.
-    if (item.target.ignored) {
+    if (item.target.ignored || field.ignored) {
       live(field, { commit: true });
       return flushLive();
     }
@@ -845,14 +856,33 @@
       return;
     }
     if (edit && edit.el !== field.el) commitEdit(at);
+    // Typed inside an element never described in an editable region: the edit is never described either.
+    const inIgnored = field.kind === 'editable' && typedInIgnored(field.el);
     if (!edit) {
-      edit = { ...field, started: at, timer: null };
+      edit = { ...field, started: at, timer: null, ignored: inIgnored };
       const target = describeEl(field.el);
-      if (!target.ignored) send({ kind: 'input', at, state: 'start', via: field.kind === 'editable' ? 'editable' : undefined, target }, [field.el], { batched: true });
+      if (!target.ignored && !inIgnored) send({ kind: 'input', at, state: 'start', via: field.kind === 'editable' ? 'editable' : undefined, target }, [field.el], { batched: true });
+    } else if (inIgnored) {
+      edit.ignored = true;
     }
     clearTimeout(edit.timer);
     edit.timer = setTimeout(() => commitEdit(Date.now()), IDLE_MS);
     live(field);
+  }
+
+  /** Whether the caret of the editable region `host` is in an element never described inside it, where what is typed went. */
+  function typedInIgnored(host) {
+    const ignore = config?.ignore ?? [];
+    if (!ignore.length) return false;
+    try {
+      const at = root.getSelection?.()?.focusNode;
+      const el = at && (at.nodeType === 1 ? at : at.parentElement);
+      if (!el || el === host || !Node.prototype.contains.call(host, el)) return false;
+      for (let node = el; node && node !== host; node = node.parentElement) if (describe.matchesAny(node, ignore)) return true;
+    } catch {
+      return true;
+    }
+    return false;
   }
 
   function onChange(event) {
@@ -946,7 +976,8 @@
     if (!option || option.localName === 'option' || describe.roleOf(option) !== 'option') return null;
     const chooser = describe.chooserOf(option) ?? option.parentElement;
     if (!chooser) return null;
-    const [name = ''] = describe.nameOf(option, 'option');
+    // Its name without the text of what is never described, as its descriptor's.
+    const [name = ''] = describe.nameOf(option, 'option', config?.ignore ?? []);
     const value = option.getAttribute('data-value') ?? option.getAttribute('value') ?? undefined;
     return { option, chooser, name, value, target: describeEl(chooser), described: describeEl(option) };
   }
@@ -960,7 +991,8 @@
   function choose(choice, at) {
     if (!choice) return;
     const { option, chooser, name, value } = choice;
-    if (choice.target.ignored) return;
+    // Neither the chooser nor the option may be one never described, as a listbox put inside one.
+    if (choice.target.ignored || choice.described.ignored) return;
     const reason = describe.choiceReason(chooser);
     const item = { kind: 'input', at, state: 'commit', via: 'option', target: choice.target, option: choice.described };
     shownValue(name, reason, item);

@@ -701,8 +701,10 @@ const pages = {
    * placeholder only, a title only), a select, a checkbox, radios and a file
    * input, which Save sends as multipart; a search box that asks
    * /api/lookup as it is typed into; an editable region; a custom combobox
-   * whose listbox options have data-value, and one named "Memorable word",
-   * whose options are credentials; a note; a field in an element of
+   * whose listbox options have data-value, one whose option holds an
+   * element of class private, one whose listbox is inside one, and one
+   * named "Memorable word", whose options are credentials; an editable
+   * message holding an element of class private; a note; a field in an element of
    * class private, which a scenario never describes; fields classified by
    * autocomplete token lists (billing cc-number, section-a cc-csc) and by
    * the words of their names (passwordConfirm; footprint, which is none,
@@ -748,6 +750,15 @@ const pages = {
            <li role="option" id="opt-news" data-value="cat-news">News</li>
            <li role="option" id="opt-travel" data-value="cat-travel">Travel</li>
          </ul>
+         <div id="account" role="combobox" aria-label="Account" aria-controls="account-list" aria-expanded="false" tabindex="0">Choose</div>
+         <ul id="account-list" role="listbox" hidden>
+           <li role="option" id="acct-checking" data-value="acct-1">Checking <span class="private">acct-${token}</span></li>
+         </ul>
+         <div id="payee" role="combobox" aria-label="Payee" aria-controls="payee-list" aria-expanded="false" tabindex="0">Choose</div>
+         <div class="private"><ul id="payee-list" role="listbox" hidden>
+           <li role="option" id="payee-1" data-value="payee-${token}">Payee ${token}</li>
+         </ul></div>
+         <div id="message" contenteditable="true" role="textbox" aria-label="Message" style="min-height:24px;border:1px solid #888">Hi <span class="private">acct-${token}</span></div>
          <div id="word-pick" role="combobox" aria-label="Memorable word" aria-controls="word-list" aria-expanded="false" tabindex="0">Choose</div>
          <ul id="word-list" role="listbox" hidden>
            <li role="option" id="word-1" data-value="w-rose-${token}" data-testid="word-rose-${token}">rose-${token}</li>
@@ -825,6 +836,8 @@ const pages = {
          }
        };
        combobox('category', 'category-list');
+       combobox('account', 'account-list');
+       combobox('payee', 'payee-list');
        combobox('word-pick', 'word-list');
        $('show-pw').addEventListener('click', () => ($('pw').type = $('pw').type === 'password' ? 'text' : 'password'));
        $('login').addEventListener('submit', async () => {

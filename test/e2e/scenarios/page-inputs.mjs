@@ -201,6 +201,29 @@ await h.scenario('page-inputs', async (t) => {
   await page.click('#category');
   await page.click('#opt-travel');
   const option = await wait((e) => e.kind === 'input' && e.via === 'option', 'the option chosen');
+  // An option holding text never described, and a listbox inside an element never described.
+  await page.click('#account');
+  await page.click('#acct-checking');
+  const account = await wait((e) => e.kind === 'input' && e.via === 'option' && e.name === 'Account', 'the account chosen');
+  await page.click('#payee');
+  await page.click('#payee-1');
+  // An editable region holding text never described: typed beside it, then inside it.
+  const caret = (sel, offset) =>
+    page.evaluate(
+      (s, o) => {
+        const node = document.querySelector(s).firstChild;
+        document.querySelector('#message').focus();
+        getSelection().setBaseAndExtent(node, o, node, o);
+      },
+      sel,
+      offset,
+    );
+  await caret('#message', 3);
+  await page.keyboard.type('ok ');
+  await blur();
+  await caret('#message .private', 2);
+  await page.keyboard.type('zz');
+  await blur();
   // A listbox whose choices are credentials, by its combobox's name.
   await page.click('#word-pick');
   await page.click('#word-2');
@@ -374,6 +397,17 @@ await h.scenario('page-inputs', async (t) => {
   );
   const iban = events.filter((e) => e.field === 'iban' || JSON.stringify(e).includes(TYPED.iban));
   t.check('nothing typed into an element never described is recorded, not even that it was', iban.length === 0, JSON.stringify(iban));
+  const message = inputs.filter((e) => e.name === 'Message');
+  t.check(
+    "an option's name and an editable region's text leave out what is never described: a choice in a listbox inside it, and an edit made inside it, are not recorded",
+    account.value === 'Checking' &&
+      account.optionValue === 'acct-1' &&
+      !inputs.some((e) => e.name === 'Payee') &&
+      h.canonical(message.map((e) => [e.state, e.value])) === h.canonical([['start', undefined], ['commit', 'Hi ok']]) &&
+      !JSON.stringify(events).includes(`acct-${token}`) &&
+      !JSON.stringify(events).includes(`payee-${token}`),
+    JSON.stringify({ account, payee: inputs.filter((e) => e.name === 'Payee'), message }),
+  );
   t.check(
     "a custom listbox's option is committed via option, with its name and value, named by its combobox",
     option.value === 'Travel' &&

@@ -172,7 +172,10 @@ project uses [Semantic Versioning](https://semver.org/).
   (`via: html` or `pointer`), with how far (`dx`, `dy`) and its two ends,
   each by role, name, test id and field; the click Chrome sends after a
   pointer drag is not recorded. What a page's script fills in is no input,
-  and nothing typed or picked in an element never described is recorded.
+  and nothing typed or picked in an element never described is recorded,
+  nor an option of a listbox inside one, nor what is typed inside one in an
+  editable region, whose text, as an option's name, leaves such elements
+  out.
   `netcapture events` prints them (`= "Spring update"`, `= <masked
   password>`, `(typing)`, `(checked)`, `(option "Published")`, file names
   with their sizes, `(html)  by +12,+241`). The `agent-cost` browser test

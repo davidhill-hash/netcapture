@@ -268,7 +268,10 @@ the focus leaves the run, as an input of the first box with
 What a page's script fills in, as a password manager does, with events it
 makes itself, is no input. Nothing at all is recorded of what is typed,
 chosen or picked in an element **Never describe elements matching** keeps
-out, or in a frame inside one: no input, no file event.
+out, or in a frame inside one: no input, no file event. That holds for an
+option of a listbox inside such an element, and for what is typed inside
+one within an editable region. The name of an option, and the text of an
+editable region, leave out the text of such elements in them.
 
 ### `file`
 
