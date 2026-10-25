@@ -323,7 +323,8 @@ export class ValueLinker {
      * and when a field of the tab was last edited.
      */
     this.tabs = new Map();
-    this.stats = { links: 0, dropped: 0 };
+    /** Links made, links dropped for a cap, and the comparisons of a leaf with a commit made to find them. */
+    this.stats = { links: 0, dropped: 0, compared: 0 };
     /** Per tab: the links dropped for a cap and not yet reported, { since, dropped, timer }. */
     this.capped = new Map();
     this.closed = false;
@@ -389,30 +390,36 @@ export class ValueLinker {
     return index;
   }
 
-  /** The commits a leaf of a request that started at `start` could match, by the index. */
-  candidates(tab, leaf, start) {
-    const index = this.indexOf(tab);
+  /**
+   * The commits a leaf could match, by the index: those of its text, its
+   * case-folded text, its digits or what was typed, and, for a leaf long
+   * enough to be a prefix, `editing`, the commits whose edit was under way
+   * when its request started.
+   */
+  candidates(index, leaf, editing) {
     if ('bool' in leaf) return index.booleans;
     const found = new Set();
     for (const list of [index.text.get(leaf.text), index.fold.get(leaf.fold), leaf.digits ? index.digits.get(leaf.digits) : null, index.typed.get(leaf.text)]) {
       if (list) for (const c of list) found.add(c);
     }
-    if (leaf.text.length >= this.limits.prefixChars) {
-      // A prefix: of the commits whose edit was under way when the request started.
-      const { skewMs } = this.limits;
-      for (const c of index.typing) if (start >= c.editAt - skewMs && start <= c.t + skewMs) found.add(c);
-    }
+    if (leaf.text.length >= this.limits.prefixChars) for (const c of editing) found.add(c);
     return found;
   }
 
   /**
    * Link the leaves of a request or frame (`item`) to the tab's commits: of
-   * each field, the latest commit a leaf matches.
+   * each field, the latest commit a leaf matches. The commits being edited
+   * when it started are found once for all its leaves, so that a request
+   * of 5,000 leaves costs lookups, not a scan of the ring for each.
    */
   offer(tabId, tab, item) {
+    const index = this.indexOf(tab);
+    const { skewMs } = this.limits;
+    const editing = index.typing.filter((c) => item.start >= c.editAt - skewMs && item.start <= c.t + skewMs);
     for (const leaf of item.leaves) {
       const best = new Map();
-      for (const commit of this.candidates(tab, leaf, item.start)) {
+      for (const commit of this.candidates(index, leaf, editing)) {
+        this.stats.compared += 1;
         const match = matchOf(commit, leaf, item.start, this.limits);
         if (!match) continue;
         const held = best.get(commit.field);

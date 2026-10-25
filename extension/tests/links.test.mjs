@@ -380,6 +380,27 @@ await (async () => {
   });
 })();
 
+{
+  // A request of 5,000 leaves against a full ring of commits, made one after
+  // another, as a person edits one field at a time, the request sent while the
+  // last was being typed into: each leaf is looked up, not compared with
+  // each commit.
+  const { linker, env, links } = makeLinker();
+  for (let i = 0; i < LINKS.commits; i++) {
+    const t = T0 + i * 1000;
+    linker.commit(commit({ e: `k3f9qa.${i + 1}`, t, editAt: t - 500, field: `f${i}`, values: [{ value: `committed value ${i}`, match: 'exact' }], typed: [{ value: `committed val ${i}`, at: t - 200 }] }));
+  }
+  const last = T0 + (LINKS.commits - 1) * 1000;
+  env.clock = last + 100;
+  // With the URL's two path segments, 5,000 leaves.
+  const leaves = Array.from({ length: LINKS.entryLeaves - 4 }, (_, i) => `leaf number ${i}`).concat(['committed value 7', 'committed val 199']);
+  linker.entry(entry({ t: last - 300, req: 'BIG', body: JSON.stringify(leaves) }));
+  check('a request of 5,000 leaves against 200 commits is compared by lookup: a leaf with the commits it could match only', () => {
+    assert.deepEqual(links().map((l) => `${l.e} ${l.at} ${l.match}`), ['k3f9qa.8 body:$[4996] exact', 'k3f9qa.200 body:$[4997] typing']);
+    assert.ok(linker.stats.compared <= 2 * LINKS.entryLeaves, String(linker.stats.compared));
+  });
+}
+
 check('a commit with nothing to compare is not kept', () => {
   const { linker } = makeLinker();
   linker.commit(commit({ values: [{ value: '   ', match: 'exact' }] }));
