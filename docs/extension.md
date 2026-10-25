@@ -225,7 +225,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
-| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes. A text body has no `_encoding` |
+| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
 
 ## What is never recorded
@@ -620,11 +620,12 @@ them in headers.
   `name=value` pair that begins a line is read to the end of the line, as a
   `text/plain` form writes each field, unless `&` and another `name=` come
   first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
-  A body whose type says it is text but whose bytes are not UTF-8, as a page
-  in a legacy charset sends one (an ISO-8859-1 XML body, a `text/plain`
-  form), and which is therefore recorded as base64, is read byte by byte,
-  since such charsets keep ASCII as it is. Other binary bodies are left as
-  they are;
+  A `text/plain` or multipart form that a page in a legacy charset submits,
+  and a body whose type says it is text that a page built as bytes (an XML
+  Blob in ISO-8859-1: `fetch` and XHR write a string or a document in
+  UTF-8, whatever the page's charset), are recorded as base64 when their
+  bytes are not UTF-8, and are read byte by byte, since such charsets keep
+  ASCII as it is. Other binary bodies are left as they are;
 - the text frames a page sends over a WebSocket, each whole, before it is
   truncated;
 - with [Actions](#page-activity) on, the values typed into credential fields
@@ -686,12 +687,12 @@ that the body still reads:
   (`&#38;`) and hex (`&#x26;`) number, with any leading zeros. An element's
   text is all its character data between two tags, its CDATA sections and
   the text around them, which comments do not interrupt, and a value of
-  several parts is replaced whole. Line ends are read as line feeds, and in an attribute a
-  tab or a line break as a space. A reference to a name XML does not define,
-  as HTML has (`&eacute;`), is read as it is written, and stands for any one
-  character when the value is compared with a typed one (see **Typed
-  values**), provided the rest of the value gives at least 4 of its
-  characters and at least half of them: a run of `&nbsp;` is no PIN.
+  several parts is replaced whole. Line ends are read as line feeds, and in
+  an attribute a tab or a line break as a space. A reference to a name XML
+  does not define, as HTML has (`&eacute;`), is read as it is written, and
+  stands for any one character when the value is compared with a typed one
+  (see **Typed values**), provided the rest of the value gives at least 4
+  of its characters and at least half of them: a run of `&nbsp;` is no PIN.
 
 **Typed values.** With Actions on, the page agent classifies the fields a
 person types into, as [docs/events.md](events.md#what-is-masked) lists them,

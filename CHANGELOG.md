@@ -29,10 +29,10 @@ project uses [Semantic Versioning](https://semver.org/).
   `PATCH` or `DELETE`.
 - `postData._encoding: "base64"` marks a binary request body, as
   `content.encoding` marks a binary response body, and such an entry's
-  `bodySize` counts the body's bytes. A form a page in a legacy charset
-  submits is one when it holds letters outside ASCII: Chrome's text of it
-  leaves those bytes out, and what is left can be ASCII, so its bytes are
-  counted before the text is trusted.
+  `bodySize` counts the body's bytes. A `text/plain` or multipart form a
+  page in a legacy charset submits is one when it holds letters outside
+  ASCII: Chrome's text of it leaves those bytes out, and what is left can
+  be ASCII, so its bytes are counted before the text is trusted.
 - Optional protocol features, listed in the handshake's `features`, and the
   first of them, `policy`: a `start` may carry the recording settings its
   client pinned, which a server with the feature keeps with the capture's
