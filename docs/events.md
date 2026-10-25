@@ -250,9 +250,11 @@ a custom listbox.
 The row repeats the target's `role`, `name` and `field`. A text field
 commits when it loses the focus, when its value changes, when it has not
 been typed into for a second, and before any other action in its page: a
-click elsewhere, a key that is recorded, a submit, a drag, a file. That
-commit comes first, at the time of that action, so that what a click on
-Save sends has been committed before the click. An edit is committed once,
+click elsewhere, a key that is recorded, in the field too (Tab, Escape,
+Enter, Ctrl+S), but for one that moves within it (the arrows, Home, End,
+Page Up and Down), a submit, a drag, a file. That commit comes first, at
+the time of that action, so that what a click on Save, or Ctrl+S, sends has
+been committed before it. An edit is committed once,
 by whichever of these ends it first; the next edit of the field commits
 again, the same value too, as a message sent twice is. A choice commits each
 time it changes, a radio chosen again after another of its group included.

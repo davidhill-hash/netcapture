@@ -180,6 +180,10 @@ await h.scenario('page-inputs', async (t) => {
     await page.click(`#${id}`);
     await page.keyboard.type(TYPED[id]);
   }
+  // A shortcut pressed in the field being edited, as a page that saves on Ctrl+S has.
+  await page.keyboard.down('Control');
+  await page.keyboard.press('s');
+  await page.keyboard.up('Control');
   await page.focus('#status');
   await page.keyboard.type('P');
   await page.click('#featured');
@@ -449,6 +453,14 @@ await h.scenario('page-inputs', async (t) => {
       Number(named.tz.id.split('.')[1]) < Number(saveClick.id.split('.')[1]) &&
       saveClick.t >= beforeSave - 100,
     JSON.stringify({ tz: [named.tz?.id, named.tz?.t], save: [saveClick.id, saveClick.t] }),
+  );
+  const seq = (e) => Number(e?.id.split('.')[1]);
+  const tabKey = events.find((e) => e.kind === 'key' && e.key === 'Tab' && e.name === 'Title');
+  const saveKey = events.find((e) => e.kind === 'key' && e.key === 's' && e.mods?.includes('ctrl') && e.name === 'Author');
+  t.check(
+    'a key recorded in the field being edited comes after its commit: Tab, and Ctrl+S',
+    seq(title) < seq(tabKey) && title.t <= tabKey.t && seq(named.author) < seq(saveKey) && named.author.t <= saveKey.t && commitOf('post[author]').length === 1,
+    JSON.stringify({ title: [title?.id, title?.t], tab: [tabKey?.id, tabKey?.t], author: [named.author?.id, named.author?.t], save: [saveKey?.id, saveKey?.t] }),
   );
   const status = lastCommit('post[status]');
   const featured = commitOf('post[featured]');

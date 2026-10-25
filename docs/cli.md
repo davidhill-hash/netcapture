@@ -138,9 +138,9 @@ $ netcapture events 20260912-101500-blog-admin --project blog --limit 12
     e3  10:15:14.106  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause anchorClick)
     e4  10:15:18.550  tab 3    click     textbox "Title"  [field=post[title]]
     e5  10:15:18.612  tab 3    input     textbox "Title"  [field=post[title]]  (typing)
-    e6  10:15:19.902  tab 3    key       Ctrl+s  in textbox "Title"
-    e7  10:15:20.880  tab 3    dialog    confirm  "Discard your changes?"  → OK
-    e8  10:15:21.004  tab 3    input     textbox "Title"  [field=post[title]]  = "Spring update (revised)"
+    e6  10:15:19.902  tab 3    input     textbox "Title"  [field=post[title]]  = "Spring update (revised)"
+    e7  10:15:19.902  tab 3    key       Ctrl+s  in textbox "Title"
+    e8  10:15:20.880  tab 3    dialog    confirm  "Discard your changes?"  → OK
     e9  10:15:21.031  tab 3    submit    form "Edit post"  (POST /admin/posts/42, override PATCH)
    e10  10:15:21.402  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)
    e11  10:15:30.019  tab 3    mark      "the save took too long"

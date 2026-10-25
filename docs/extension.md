@@ -395,7 +395,9 @@ change what it reads, and it cannot change the page.
 - **What is typed.** A field records an `input` start at its first input,
   and commits the value it holds when it loses the focus, when its value
   changes, when it has not been typed into for a second, and before any
-  other action in the page, which then comes after it. Split boxes, as of a
+  other action in the page, which then comes after it, a key pressed in the
+  field too, but for one that moves within it (the arrows, Home, End, Page
+  Up and Down). Split boxes, as of a
   one-time code or a card number, are one field, committed once, when the
   focus leaves them. The agent classifies each field before its value
   leaves the page: with Mask credentials on, a credential's value is sent

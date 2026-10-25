@@ -157,7 +157,8 @@ project uses [Semantic Versioning](https://semver.org/).
   input into a field, and a `commit` with its `value` (at most 1,000
   characters, `truncated` when clipped) when it loses the focus, when its
   value changes, when it has not been typed into for a second, and before
-  any other action in the page, which comes after it. A checkbox or a radio
+  any other action in the page, which comes after it, a key pressed in the
+  field included, but for one that moves within it. A checkbox or a radio
   says whether it is `checked`, a select names the options chosen in
   `selected`, an option of a custom listbox (`role="option"`, clicked or
   chosen with Enter through `aria-activedescendant`) is a commit of its

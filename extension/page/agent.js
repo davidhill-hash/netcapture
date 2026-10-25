@@ -32,9 +32,11 @@
 // Typed values are recorded as values, never as keystrokes: an input event
 // starts when a field is first typed into, and commits its value when it
 // changes, loses the focus, has been left alone for a second, or before
-// any other action. Keys are only the named ones (Enter, Tab, the arrows
-// ...) and chords with Ctrl or Meta, and in a field whose value is a
-// credential only Enter and Tab. With Mask credentials on, the value of
+// any other action, a key recorded in it included, but for one that moves
+// within it (the arrows, Home, End, Page Up and Down). Keys are only the
+// named ones (Enter, Tab, the arrows ...) and chords with Ctrl or Meta, and
+// in a field whose value is a credential only Enter and Tab. With Mask
+// credentials on, the value of
 // such a field (a password, a one-time code, a card number ...; see
 // fieldReason() and its kin in page/describe.js) is {masked: reason} before
 // it leaves the page. The service worker still gets it, as a live value, in
@@ -114,6 +116,8 @@
   /** This agent's own name for the fields it reports, so that two documents of a frame never share one. */
   const INSTANCE = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
   const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+  /** The keys that move within a field, which do not end its edit: any other key recorded does. */
+  const MOVE_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
   const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'OS', 'Process', 'Dead', 'Unidentified']);
   const MAC = /Mac/i.test(root.navigator?.userAgentData?.platform ?? root.navigator?.platform ?? '');
   const isTop = (() => {
@@ -180,8 +184,21 @@
     }
   }
 
-  /** The time of an event on the wall clock the entries use: from the event's own timestamp, which does not drift. */
-  const timeOf = (event) => Date.now() - (performance.now() - event.timeStamp);
+  /**
+   * The time of an event on the wall clock the entries use: from the event's
+   * own timestamp, which does not drift. Read once per event, so that what
+   * one event records (a commit before a key, and the key) has one time:
+   * Date.now() moves in whole milliseconds, performance.now() in fractions.
+   */
+  const times = new WeakMap();
+  const timeOf = (event) => {
+    let at = times.get(event);
+    if (at === undefined) {
+      at = Date.now() - (performance.now() - event.timeStamp);
+      times.set(event, at);
+    }
+    return at;
+  };
 
   /** This frame's place among its ancestors' frames, from the top: [i, j, ...]. */
   function framePath() {
@@ -520,7 +537,8 @@
     const field = event.key === 'Enter' || event.key === 'Tab' ? null : fieldFrom(el);
     if (field && reasonOf(field, () => valueOf(field))) return;
     const enter = event.key === 'Enter' && !chord;
-    beforeAction(el, timeOf(event), { enter });
+    // The field being edited is committed before the key, unless the key moves within it.
+    beforeAction(el, timeOf(event), { ends: !MOVE_KEYS.has(event.key) });
     if (enter) readFilled(el);
     const mods = [];
     if (event.ctrlKey) mods.push('ctrl');
@@ -865,12 +883,12 @@
 
   /**
    * Before an action of another kind: the field being edited committed
-   * first, unless the action is in that field and is not Enter, the files
-   * of a drop still waiting for their input's change recorded, and the live
-   * values sent.
+   * first, unless the action is in that field and does not end its edit
+   * (`ends`, a key that does not move within it), the files of a drop still
+   * waiting for their input's change recorded, and the live values sent.
    */
-  function beforeAction(el, at, { enter = false } = {}) {
-    if (edit && (enter || !inEdit(el))) commitEdit(at);
+  function beforeAction(el, at, { ends = false } = {}) {
+    if (edit && (ends || !inEdit(el))) commitEdit(at);
     flushDrop();
     flushLive();
   }
