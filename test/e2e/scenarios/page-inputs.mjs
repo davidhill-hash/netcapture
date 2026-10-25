@@ -70,6 +70,9 @@ function secretsFor(token) {
     exp: '12/31',
     csc: digits(3),
     otp: digits(6),
+    billing: cardNumber('52'),
+    sectionCsc: digits(3),
+    confirm: `confirm-${token}`,
   };
 }
 
@@ -122,6 +125,9 @@ await h.scenario('page-inputs', async (t) => {
     query: 'spring',
     body: `Body text ${token}`,
     iban: `DE89-${token}`,
+    footprint: `footprint-${token}`,
+    // A number the card rule takes, typed where it is an identifier.
+    order: cardNumber('4'),
   };
   // A file to pick and drop: its name is recorded, its path and contents never are.
   const filesDir = await h.newDir('files');
@@ -194,6 +200,11 @@ await h.scenario('page-inputs', async (t) => {
 
   await page.click('#iban');
   await page.keyboard.type(TYPED.iban);
+  await blur();
+  for (const [id, value] of [['billing-card', S.billing], ['section-csc', S.sectionCsc], ['confirm', S.confirm], ['footprint', TYPED.footprint], ['order-id', TYPED.order]]) {
+    await page.click(`#${id}`);
+    await page.keyboard.type(value);
+  }
   await blur();
 
   // --- credentials ------------------------------------------------------------------
@@ -417,6 +428,13 @@ await h.scenario('page-inputs', async (t) => {
     'a password stays masked after a Show button made it text, and the user name beside it is not',
     commitOf('p').length >= 2 && commitOf('p').every((e) => masked(e) === 'password') && lastCommit('user')?.value === 'ada',
     JSON.stringify(commitOf('p')),
+  );
+  const classified = Object.fromEntries(['x1', 'x2', 'passwordConfirm', 'footprint', 'orderId'].map((f) => [f, lastCommit(f)?.value]));
+  t.check(
+    'autocomplete is read token by token (billing cc-number, section-a cc-csc), a name word by word (passwordConfirm, not footprint), and a card number under an identifier\'s name is kept',
+    h.canonical(classified) ===
+      h.canonical({ x1: { masked: 'card' }, x2: { masked: 'card-security-code' }, passwordConfirm: { masked: 'password' }, footprint: TYPED.footprint, orderId: TYPED.order }),
+    JSON.stringify(classified),
   );
   const card = lastCommit('g1');
   t.check(

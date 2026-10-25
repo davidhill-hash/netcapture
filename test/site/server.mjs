@@ -699,7 +699,10 @@ const pages = {
    * input, which Save sends as multipart; a search box that asks
    * /api/lookup as it is typed into; an editable region; a custom combobox
    * whose listbox options have data-value; a note; a field in an element of
-   * class private, which a scenario never describes; a sign-in form whose
+   * class private, which a scenario never describes; fields classified by
+   * autocomplete token lists (billing cc-number, section-a cc-csc) and by
+   * the words of their names (passwordConfirm; footprint, which is none,
+   * and orderId, an identifier the card rule leaves); a sign-in form whose
    * password (with a Show button that makes it text), PIN and security
    * answer the page sends as JSON under names that say nothing (p, sa) or
    * something (userPin); a card number in four boxes, which move the focus
@@ -742,6 +745,13 @@ const pages = {
          </ul>
          <p><input id="note" name="note" aria-label="Note"></p>
          <p class="private"><input id="iban" name="iban" aria-label="IBAN"></p>
+         <form id="details" aria-label="Details">
+           <p><input id="billing-card" name="x1" autocomplete="billing cc-number" aria-label="Card on file"></p>
+           <p><input id="section-csc" name="x2" autocomplete="section-a cc-csc" aria-label="Its code"></p>
+           <p><input id="confirm" name="passwordConfirm" aria-label="Again"></p>
+           <p><input id="footprint" name="footprint" aria-label="Footprint"></p>
+           <p><input id="order-id" name="orderId" aria-label="Order"></p>
+         </form>
          <form id="login" aria-label="Sign in">
            <p><input id="user" name="user" autocomplete="username" aria-label="User"></p>
            <p><label for="pw">Password</label> <input type="password" id="pw" name="p"> <button type="button" id="show-pw">Show</button></p>
