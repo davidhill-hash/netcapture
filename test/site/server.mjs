@@ -1050,8 +1050,8 @@ const pages = {
    * Value links: a form whose values travel in each way a page sends them,
    * for the extension to link what was typed to where each request sent it.
    * An edit form saved with fetch as a JSON PATCH (title, a select, a
-   * checkbox), whose title is also saved as JSON every 500 ms while it
-   * changes (autosave); a comment POSTed urlencoded; a search box that asks
+   * checkbox), whose title is also saved as JSON 400 ms after its last
+   * input (autosave); a comment POSTed urlencoded; a search box that asks
    * /api/lookup as it is typed into (typeahead), at once for its first three
    * characters, lower-cased, and for what it holds 80 ms after the last
    * input; a caption and a file uploaded as multipart; a chat whose Enter
@@ -1102,14 +1102,20 @@ const pages = {
            .then(() => count('saved')));
        $('comment').addEventListener('submit', () =>
          fetch('/api/sink?kind=links-comment', { method: 'POST', body: new URLSearchParams(new FormData($('comment'))) }).then((r) => r.text()).then(() => count('commented')));
-       // Autosave: the title, as JSON, every 500 ms while it changes.
+       // Autosave: the title, as JSON, 400 ms after its last input when it
+       // changed: later than the agent reports what a field holds, within
+       // 250 ms of an input, so that what it saves has been reported first.
        let saved = '';
-       setInterval(() => {
-         const draft = JSON.stringify({ title: $('title').value });
-         if (draft === saved) return;
-         saved = draft;
-         fetch('/api/sink?kind=links-autosave', { method: 'PUT', headers: json, body: draft }).then((r) => r.text()).then(() => count('autosaved'));
-       }, 500);
+       let autosave = null;
+       $('title').addEventListener('input', () => {
+         clearTimeout(autosave);
+         autosave = setTimeout(() => {
+           const draft = JSON.stringify({ title: $('title').value });
+           if (draft === saved) return;
+           saved = draft;
+           fetch('/api/sink?kind=links-autosave', { method: 'PUT', headers: json, body: draft }).then((r) => r.text()).then(() => count('autosaved'));
+         }, 400);
+       });
        // Typeahead: asked at once for the first three characters, lower-cased, and for what was
        // typed 80 ms after the last input.
        const ask = (q) => fetch('/api/lookup?q=' + encodeURIComponent(q)).then((r) => r.text()).then(() => count('looked'));
