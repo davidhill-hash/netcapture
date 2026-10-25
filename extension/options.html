@@ -126,16 +126,18 @@
           pages send over WebSockets, with <code>[masked:…]</code> before
           anything is stored. With Actions on, also what is typed into such
           fields, on the page and wherever a request sends it, whatever its
-          name. Response bodies, cookies and tokens are not masked.
+          name, or a response gives it back whole. Response bodies otherwise,
+          cookies and tokens are not masked.
         </div>
       </span>
     </div>
     <label>Never describe elements matching
       <div class="hint">
-        CSS selectors, one per line, at most 100. With Actions on, an action
-        on an element that matches one, or inside one, is recorded as
-        ignored, with nothing of what the element says or where it is on the
-        page.
+        CSS selectors, one per line, at most 100. With Actions on, a click,
+        key or scroll on an element that matches one, or inside one, is
+        recorded as ignored, with nothing of what the element says or where
+        it is on the page; what is typed, chosen or picked there is not
+        recorded at all.
       </div>
       <textarea id="pageIgnore" placeholder=".account-number&#10;[data-private]"></textarea>
       <div class="problem" id="pageIgnoreProblem" role="alert" hidden></div>
