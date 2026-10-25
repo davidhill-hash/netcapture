@@ -542,6 +542,12 @@ from the fields on screen to the fields of the API
   as every link, holds no value. A value is taken whole from its live
   value, a credential's in clear, and otherwise as its `input` event has
   it.
+- **A credential only where it is masked.** A credential's value links
+  only to a place of the request that masking replaced, and only exactly as
+  it was committed: never to what it held while being typed, in another
+  letter case or by its digits, nor to a place masking leaves in clear,
+  such as a URL's path. A link there would say which part of a credential
+  the capture holds in clear.
 - **Plain text, in memory only.** Values are compared trimmed, case-folded,
   by their digits, as a choice's option, as held while being typed, or as a
   prefix of what was being typed. What is compared is kept in the service

@@ -1327,6 +1327,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   const links = {
     entry: (entry) => seen.push({ kind: 'entry', entry: JSON.parse(JSON.stringify(entry)) }),
     frame: (frame) => seen.push({ kind: 'frame', ...frame }),
+    masked: (where) => seen.push({ kind: 'masked', ...where }),
   };
   const entries = [];
   const capture = new Capture({
@@ -1366,10 +1367,22 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.equal(entries[1]._webSocketMessages[1].data, '{"password":"[masked:password]"}');
   });
   check("and the socket's entry, for its URL, once it is filed", () => {
-    const socket = seen.at(-1);
-    assert.equal(socket.kind, 'entry');
+    const socket = seen.findLast((s) => s.kind === 'entry');
     assert.equal(socket.entry.request.url, 'wss://app.example.test/socket?pin=4321');
     assert.equal(socket.entry._requestId, 'lnws.1');
+  });
+  check('each, once masked, with where it was masked: an entry by its _masked places, a frame by its own', () => {
+    assert.deepEqual(
+      seen.map((s) => (s.kind === 'masked' ? ['masked', s.tabId, s.req, s.frame ?? null, s.places] : [s.kind, s.kind === 'entry' ? s.entry._requestId : s.index])),
+      [
+        ['entry', 'ln.1'],
+        ['masked', 7, 'ln.1', null, ['url:password', 'body:$.password']],
+        ['frame', 1],
+        ['masked', 7, 'lnws.1', 1, ['frame:1:$.password']],
+        ['entry', 'lnws.1'],
+        ['masked', 7, 'lnws.1', null, ['frame:1:$.password', 'url:pin']],
+      ],
+    );
   });
 
   const broken = new Capture({

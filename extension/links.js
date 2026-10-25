@@ -10,9 +10,13 @@
 // Values are compared as plain text, in the service worker's memory, and
 // nothing of them is kept but there: not queued, not stored, not uploaded,
 // and lost with the worker. A link carries no value. One of a credential
-// field is linked as any other, and says only why it is masked (`masked`):
-// requests are linked before capture.js masks them, so the value is still
-// there to be found.
+// field says why it is masked (`masked`), and is linked only where the
+// request has it masked: capture.js says where it masked each request and
+// frame it handed over (see masked()), and the value links there exactly
+// as it was committed, from either side, never as it was being typed, in
+// another case or by its digits, nor where a request holds it in clear,
+// such as a URL's path, since a link would then say which part of a
+// credential the capture holds in clear.
 //
 // A link is emitted by whichever side comes second:
 //
@@ -248,6 +252,20 @@ function prepared(value) {
   return { text, fold: text.toLowerCase(), digits: digitsOf(text) };
 }
 
+/**
+ * Where the masker names the place `at` names, as an entry's `_masked`
+ * lists it (see maskEntry() in mask.js): `url:` for the query, `body:` for
+ * a body of every format, `frame:<i>` for a frame; null for a URL's path,
+ * which it never masks.
+ */
+function maskedAt(at) {
+  if (at.startsWith('query:')) return `url:${at.slice(6)}`;
+  if (at.startsWith('form:') || at.startsWith('part:')) return `body:${at.slice(5)}`;
+  if (at === 'body' || at.startsWith('body:')) return at;
+  if (at.startsWith('ws:')) return `frame:${at.slice(3)}`;
+  return null;
+}
+
 /** A leaf ready to compare. */
 const prepareLeaf = (leaf) => (leaf.bool ? { at: leaf.at, bool: leaf.value === 'true' } : { at: leaf.at, ...prepared(leaf.value) });
 
@@ -349,6 +367,11 @@ export class ValueLinker {
     this.stats = { links: 0, dropped: 0, compared: 0 };
     /** Per tab: the links dropped for a cap and not yet reported, { since, dropped, timer }. */
     this.capped = new Map();
+    /**
+     * What a tab sent last, { tabId, holder }, which capture.js masks next
+     * (see masked()): the item read, or what is held unread.
+     */
+    this.last = null;
     this.closed = false;
   }
 
@@ -426,7 +449,8 @@ export class ValueLinker {
   /**
    * The commits of a tab by the values a leaf could equal: their text,
    * case-folded and digits, and what was typed. Made again when the commits
-   * change, which is far less often than requests come.
+   * change, which is far less often than requests come. Masked commits are
+   * not in it: they link only where a request was masked (see masked()).
    */
   indexOf(tab) {
     if (tab.index) return tab.index;
@@ -437,6 +461,7 @@ export class ValueLinker {
       else map.set(key, [commit]);
     };
     for (const commit of tab.commits) {
+      if (commit.masked) continue;
       for (const v of commit.values) {
         put(index.text, v.text, commit);
         put(index.fold, v.fold, commit);
@@ -478,8 +503,7 @@ export class ValueLinker {
     const index = this.indexOf(tab);
     const { skewMs } = this.limits;
     const editing = index.typing.filter((c) => item.start >= c.editAt - skewMs && item.start <= c.t + skewMs);
-    const reedited = new Set();
-    for (const [field, edit] of tab.edits) if (edit.at <= item.start + skewMs) reedited.add(field);
+    const reedited = this.reedited(tab, item);
     for (const leaf of item.leaves) {
       const best = new Map();
       for (const commit of this.candidates(index, leaf, editing)) {
@@ -489,6 +513,58 @@ export class ValueLinker {
         if (!match) continue;
         const held = best.get(commit.field);
         if (!held || commit.t > held.commit.t) best.set(commit.field, { commit, match });
+      }
+      for (const { commit, match } of best.values()) this.link(tabId, commit, item, leaf, match);
+    }
+  }
+
+  /** The fields of a tab being edited again when `item` started, whose commits to come it waits for. */
+  reedited(tab, item) {
+    const fields = new Set();
+    for (const [field, edit] of tab.edits) if (edit.at <= item.start + this.limits.skewMs) fields.add(field);
+    return fields;
+  }
+
+  /**
+   * Where capture.js masked the request or the frame it handed over last:
+   * the `at` of its entry's `_masked` items, or a frame's as `frame:<i>…`.
+   * Kept with it, for the masked commits of its tab, now and to come (see
+   * linkMasked()).
+   */
+  masked({ tabId, req, frame = null, places }) {
+    const last = this.last;
+    this.last = null;
+    if (this.closed || !last || last.tabId !== tabId || last.holder.req !== req || (last.holder.frame ?? null) !== frame) return;
+    if (!Array.isArray(places) || !places.length) return;
+    last.holder.places = new Set(places);
+    const tab = this.tabs.get(tabId);
+    if (tab && last.holder.leaves) this.linkMasked(tabId, tab, last.holder, tab.commits.filter((c) => c.masked));
+  }
+
+  /**
+   * Link masked commits (`commits`) to the leaves of `item` at the places
+   * it was masked, and there only: exactly as committed, a choice's option
+   * as one, within the windows of any other link, and of each field the
+   * latest. The whole body, `body`, is every place in it, as for a binary
+   * body left out whole. With `earlier`, the commits of the same field
+   * before, a place one of them took is left to it.
+   */
+  linkMasked(tabId, tab, item, commits, earlier = []) {
+    if (!item.places || !commits.length) return;
+    const whole = item.places.has('body');
+    const reedited = this.reedited(tab, item);
+    for (const leaf of item.leaves) {
+      const place = 'bool' in leaf ? null : maskedAt(leaf.at);
+      if (!place || !(item.places.has(place) || (whole && place.startsWith('body')))) continue;
+      const key = `${item.req}\n${leaf.at}`;
+      if (earlier.some((other) => other.links.has(key))) continue;
+      const best = new Map();
+      for (const commit of commits) {
+        if (reedited.has(commit.field)) continue;
+        const value = commit.values.find((v) => v.text === leaf.text);
+        if (!value || matchOf(commit, leaf, item.start, this.limits) !== value.match) continue;
+        const held = best.get(commit.field);
+        if (!held || commit.t > held.commit.t) best.set(commit.field, { commit, match: value.match });
       }
       for (const { commit, match } of best.values()) this.link(tabId, commit, item, leaf, match);
     }
@@ -563,6 +639,11 @@ export class ValueLinker {
     tab.commits.push(commit);
     tab.index = null;
     this.prune(tab, this.now());
+    // A masked value only where those requests were masked.
+    if (commit.masked) {
+      for (const item of tab.items) if (item.start >= commit.editAt - this.limits.skewMs) this.linkMasked(c.tab, tab, item, [commit], earlier);
+      return;
+    }
     // The requests sent before it, as it was typed: those that started after
     // its edit began, and that no earlier commit of its field took already,
     // when the request came before the worker heard of this edit.
@@ -579,6 +660,7 @@ export class ValueLinker {
 
   /** A request, as capture.js emits its entry, before masking. */
   entry(entry) {
+    this.last = null;
     if (this.closed || !isObject(entry)) return;
     const tabId = entry._tabId;
     const req = entry._requestId;
@@ -597,9 +679,10 @@ export class ValueLinker {
    * `index` its place among the socket's frames, `t` when it was sent.
    */
   frame({ tabId, req, index, text, t }) {
+    this.last = null;
     if (this.closed || tabId == null || typeof req !== 'string' || !req || !Number.isInteger(index)) return;
     const now = this.now();
-    this.sent(tabId, { req, start: typeof t === 'number' && Number.isFinite(t) ? t : now, arrived: now, read: () => frameLeaves(index, text, this.limits.entryLeaves) });
+    this.sent(tabId, { req, frame: index, start: typeof t === 'number' && Number.isFinite(t) ? t : now, arrived: now, read: () => frameLeaves(index, text, this.limits.entryLeaves) });
   }
 
   /**
@@ -613,15 +696,21 @@ export class ValueLinker {
     if (this.busy(tab, sent.arrived)) return this.read(tabId, tab, sent);
     tab.held.push(sent);
     while (tab.held.length > this.limits.held || sent.arrived - tab.held[0].arrived > this.limits.heldMs) tab.held.shift();
+    this.last = { tabId, holder: sent };
   }
 
   /** Read what a tab sent, compare it with the commits there are, and keep it in the leaf ring. */
   read(tabId, tab, sent) {
     const leaves = sent.read().map(prepareLeaf);
     if (!leaves.length) return;
-    const item = { req: sent.req, start: sent.start, arrived: sent.arrived, leaves, links: 0 };
-    if (tab.commits.length) this.offer(tabId, tab, item);
+    // Where it was masked, when it was held meanwhile.
+    const item = { req: sent.req, frame: sent.frame ?? null, start: sent.start, arrived: sent.arrived, leaves, links: 0, places: sent.places ?? null };
+    if (tab.commits.length) {
+      this.offer(tabId, tab, item);
+      this.linkMasked(tabId, tab, item, tab.commits.filter((c) => c.masked));
+    }
     this.keep(tab, item);
+    this.last = { tabId, holder: item };
   }
 
   /** An edit begun at `at` heard of: what the tab sent since, and holds unread, is read. */

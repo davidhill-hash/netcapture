@@ -507,7 +507,12 @@ With **Mask credentials** on, as it is by default
 
 A value that is masked is still linked to the requests that sent it
 ([Value links](#value-links)): the link says why it was masked, and holds no
-value, as no link does.
+value, as no link does. It is linked only where the request has it masked,
+and only exactly as it was committed (`exact`, or `option` for a masked
+listbox's option): never as what the field held while it was typed into,
+in another letter case or by its digits, nor to a place masking leaves in
+clear, such as a segment of a URL's path, since the link would then say
+which part of a credential the capture holds in clear.
 
 With Mask credentials off, values are recorded as they were typed,
 credentials included.

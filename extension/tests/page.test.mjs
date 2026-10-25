@@ -1466,6 +1466,8 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'Tr0ub4dor&3', r: 'password', at: T + 2050 }]);
   env.clock = T + 2200;
   request('S1', T + 2100, 'https://blog.example.com/session', JSON.stringify({ user: 'ada', p: 'Tr0ub4dor&3' }));
+  // Where capture.js then masked it.
+  linker.masked({ tabId: 7, req: 'S1', places: ['body:$.p'] });
   check('a masked value is linked from its live value, with masked: <reason>, and its value is in no event', () => {
     assert.ok(links().includes(`${key} S1 body:$.p exact masked:password`), links().join('\n'));
     assert.ok(!JSON.stringify(events).includes('Tr0ub4dor'));
@@ -1492,6 +1494,7 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   const cover = idOf((e) => e.kind === 'file');
   env.clock = T + 3500;
   request('P2', T + 3100, 'https://blog.example.com/api/posts/42', JSON.stringify({ status: 'Published', featured: true, word: 'w-rose-17' }));
+  linker.masked({ tabId: 7, req: 'P2', places: ['body:$.word'] });
   const boundary = 'nc7xq';
   request('U1', T + 3200, 'https://blog.example.com/api/posts/42/cover', `--${boundary}\r\nContent-Disposition: form-data; name="cover"; filename="cover.jpg"\r\nContent-Type: image/jpeg\r\n\r\nJPEG\r\n--${boundary}--\r\n`, `multipart/form-data; boundary=${boundary}`);
   check("a select links by its option's name or value, a checkbox by its state, a masked listbox's option by its value, a file by its name", () => {
