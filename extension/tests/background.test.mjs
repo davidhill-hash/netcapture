@@ -3800,12 +3800,20 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.deepEqual([frameArmed.arm, 'frameIgnored' in frameArmed], [true, false]);
   });
   const script = registered.get('netcapture-page');
+  // The person closes tab 9, which the restarted worker took over without
+  // the debugger reporting its page.
+  const nine = tabs.splice(tabs.findIndex((t) => t.id === 9), 1)[0];
+  held.delete(9);
+  listeners.tabRemoved(9);
+  const closed = await eventSeen(captureId, (e) => e.kind === 'tab' && e.what === 'closed', 'tab 9 closed after the restart');
   await stopAndDrain();
+  tabs.push(nine);
   const session = sentEvents(captureId).find((e) => e.kind === 'session' && e.resumed);
   check('a restarted worker registers the agent again and injects it into the tabs it takes over', () => {
     assert.deepEqual(script?.js, AGENT_FILES);
     assert.deepEqual(injections.slice(injected).map((i) => i.target.tabId).sort(), [7, 9]);
   });
+  check('a tab it took over on the sites is recorded as closed, with the URL it showed', () => assert.deepEqual([closed.tab, closed.url], [9, 'https://example.com/other']));
   check('an agent that reconnects meanwhile is armed once the capture has resumed, with the new boot, and recorded', () => {
     assert.equal(reconnected.sent[0].t, 'arm');
     assert.equal(reconnected.sent[0].boot, session.boot);

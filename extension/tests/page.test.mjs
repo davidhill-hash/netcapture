@@ -653,6 +653,39 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
   check('with no site, no page activity is recorded, and the session is', () => assert.deepEqual(events.map((e) => e.kind), ['session']));
 }
 
+{
+  // A capture resumed after a worker restart or an extension reload, with
+  // sites chosen: the tabs it takes over are attached again, with the URL
+  // chrome.tabs gives, and the debugger has reported nothing of their pages,
+  // nor is any navigate how existing recorded for them.
+  const { recorder, events } = makeRecorder({ pages: ['blog.example.com'] });
+  recorder.track(7, 'https://blog.example.com/admin/posts');
+  recorder.track(8, 'https://shop.example.org/cart');
+  await recorder.learnFrames(7);
+  // A popup the blog opens at about:blank, and a dialog of a frame of another site in it.
+  await recorder.tabOpened({ id: 9, openerTabId: 7, url: '' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Card saved', url: 'https://pay.example.test/card', frameId: 'PAY' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true });
+  await recorder.tabClosed(8);
+  await recorder.tabClosed(7);
+  check('tabs taken over after a restart are recorded by the URL they showed when attached: their popups, dialogs and closing', () =>
+    assert.deepEqual(
+      events.map((e) => [e.kind, e.what ?? e.dialog, e.tab, e.url ?? null]),
+      [
+        ['tab', 'opened', 9, null],
+        ['dialog', 'alert', 7, 'https://pay.example.test/card'],
+        ['tab', 'closed', 7, 'https://blog.example.com/admin/posts'],
+      ],
+    ));
+
+  // A page the debugger reported before the attach was done: the newer URL.
+  const later = makeRecorder({ pages: ['blog.example.com'] });
+  await navigated(later.recorder, { url: 'https://shop.example.org/' });
+  later.recorder.track(7, 'https://blog.example.com/admin/posts');
+  await later.recorder.tabClosed(7);
+  check('a URL the debugger reported before the attach was done is kept over the one the attach was given', () => assert.deepEqual(later.events, []));
+}
+
 // --- the agent's actions -------------------------------------------------------------------
 //
 // What page/agent.js reports from a frame, as background.js hands it over:

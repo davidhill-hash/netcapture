@@ -362,7 +362,10 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     await enableDomains({ tabId });
     if (await undoneByStop()) return;
     ctx.attached.add(tabId);
-    ctx.page?.track(tabId);
+    // With the URL it shows, for its tab events to be recorded by until the
+    // debugger reports its page: a tab a resumed capture takes over, which
+    // Start never read, included.
+    ctx.page?.track(tabId, url);
     // The frames its page loaded before it was attached, for the agent's
     // actions to name (see PageRecorder.frameOf()). Not waited for.
     if (ctx.agents) ctx.page.learnFrames(tabId);

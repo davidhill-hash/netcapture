@@ -855,10 +855,18 @@ export class PageRecorder {
   // not for the tabs those open in turn. Which tabs are recorded is
   // background.js's to say.
 
-  /** A tab the capture records. */
-  track(tabId) {
+  /**
+   * A tab the capture records, showing `url` when it was attached, as
+   * chrome.tabs gave it. Its tab events, and its dialogs, are recorded by the
+   * URL its page shows, so a tab whose page the debugger has not reported,
+   * as one a restarted worker took over, takes that one until it navigates.
+   * A URL the recorder already holds, which the debugger reported since, is
+   * the newer, and is kept.
+   */
+  track(tabId, url = null) {
     this.recorded.add(tabId);
     this.known.add(tabId);
+    if (typeof url === 'string' && url) this.tab(tabId).url ||= url;
   }
 
   /**
