@@ -1,6 +1,6 @@
 // What the page agent's listeners cost on the page's main thread
 // (design risk 3, docs/extension.md#what-the-agent-costs): with Actions on,
-// a person's clicks, keys and scrolls on two heavy fixture pages, a
+// a person's clicks, keys, scrolls and typing on two heavy fixture pages, a
 // server-rendered admin table of 500 posts on blog.example.test and a
 // client-rendered app of 2,000 cards with shadow DOM on app.example.test,
 // and the time each listener of the agent took, as the agent measures it
@@ -10,7 +10,7 @@
 //
 //   node test/e2e/scenarios/agent-cost.mjs
 //
-//   AGENT_COST_ROUNDS=<n>   clicks per page (default 150); keys and scrolls follow it
+//   AGENT_COST_ROUNDS=<n>   clicks per page (default 150); keys, scrolls and typing follow it
 
 import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -98,8 +98,9 @@ await h.scenario('agent-cost', async (t) => {
     app: (i) => [`.card:nth-child(${i + 1}) app-button`, `.card:nth-child(${i + 1}) h3`, `.card:nth-child(${i + 1}) p b`][i % 3],
   };
   const rows = { admin: 500, app: 2000 };
+  const search = { admin: '#q', app: '#filter' };
 
-  /** A person's clicks, keys and scrolls on a page, `rounds` of each kind, more or less. */
+  /** A person's clicks, keys, scrolls and typing on a page, `rounds` of each kind, more or less. */
   const walk = async (name, p, rounds) => {
     await p.bringToFront();
     for (let round = 0; round < rounds; round++) {
@@ -115,6 +116,15 @@ await h.scenario('agent-cost', async (t) => {
       await p.mouse.wheel({ deltaY: round % 2 ? -700 : 900 });
       await h.sleep(120);
     }
+    // Typing into a search field, a character at a time, now and then
+    // leaving it, which commits what it holds.
+    await p.$eval(search[name], (el) => el.scrollIntoView({ block: 'center' }));
+    for (let round = 0; round < rounds / 3; round++) {
+      if (round % 25 === 0) await p.click(search[name], { count: 3 });
+      await p.keyboard.type(String.fromCharCode(97 + (round % 26)));
+      if (round % 25 === 24) await p.keyboard.press('Tab');
+    }
+    await p.keyboard.press('Tab');
   };
 
   const measured = {};
@@ -134,7 +144,7 @@ await h.scenario('agent-cost', async (t) => {
     await p.emulateCPUThrottling(null);
   }
   const stopped = await ext.stopCapture();
-  const events = (await ext.capturedEvents({ server: ref, project: PROJECT, captureId: stopped.state.captureId })).filter((e) => ['click', 'key', 'scroll'].includes(e.kind));
+  const events = (await ext.capturedEvents({ server: ref, project: PROJECT, captureId: stopped.state.captureId })).filter((e) => ['click', 'key', 'scroll', 'input'].includes(e.kind));
 
   const chrome = await browser.version();
   const report = { chrome, platform: process.platform, arch: process.arch, cpus: os.cpus()[0]?.model, rounds: ROUNDS, nodes, measured, describe: benched, slowed4x: slowed, events: events.length };
@@ -152,8 +162,10 @@ await h.scenario('agent-cost', async (t) => {
 
   const calls = (name, listener) => measured[name]?.[listener]?.n ?? 0;
   t.check(
-    'every click, key and scroll went through the agent on both pages, and was recorded',
-    Object.keys(pages).every((name) => calls(name, 'pointerdown') >= ROUNDS && calls(name, 'click') >= ROUNDS && calls(name, 'keydown') >= ROUNDS / 2) && events.length >= 2 * ROUNDS,
+    'every click, key, scroll and character typed went through the agent on both pages, and was recorded',
+    Object.keys(pages).every((name) => calls(name, 'pointerdown') >= ROUNDS && calls(name, 'click') >= ROUNDS && calls(name, 'keydown') >= ROUNDS / 2 && calls(name, 'input') >= ROUNDS / 3) &&
+      events.length >= 2 * ROUNDS &&
+      events.some((e) => e.kind === 'input' && e.state === 'commit'),
     JSON.stringify({ calls: Object.fromEntries(Object.entries(measured).map(([k, v]) => [k, Object.fromEntries(Object.entries(v ?? {}).map(([l, s]) => [l, s.n]))])), events: events.length }),
   );
   const worst = Object.entries(measured).flatMap(([name, stats]) => Object.entries(stats ?? {}).map(([listener, s]) => ({ name, listener, ...s })));

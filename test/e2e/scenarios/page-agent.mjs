@@ -9,11 +9,12 @@
 // only on the page sites, not in a tab of another site, not in the
 // netcapture server's frames; a frame of the same site and an
 // out-of-process frame of another, each named by the debugger's frame id;
-// nothing typed and no event the page made itself recorded; a selector in
-// Settings that the page cannot read left out, not failing the others; a
-// page loaded at a view the exclude filter leaves out armed once it moves
-// on; and the agent carrying on after a worker restart and an extension
-// reload, and gone after Stop.
+// what is typed recorded only as input events (page-inputs checks those),
+// a password and a card number nowhere, and no event the page made itself
+// recorded; a selector in Settings that the page cannot read left out, not
+// failing the others; a page loaded at a view the exclude filter leaves out
+// armed once it moves on; and the agent carrying on after a worker restart
+// and an extension reload, and gone after Stop.
 //
 //   node test/e2e/scenarios/page-agent.mjs
 
@@ -702,14 +703,30 @@ await h.scenario('page-agent', async (t) => {
   t.check('every row is within 2,048 bytes, and every event, with its target, within 16 KB', all.every((e) => bytes(e) <= 2048), String(Math.max(...all.map(bytes))));
   const whole = har.log._events ?? [];
   t.check('the HAR download carries the targets', whole.some((e) => e.kind === 'click' && e.detail?.target?.testId === 'save-post') && whole.every((e) => bytes(e) <= 16_384), String(whole.length));
-  // Typed: nowhere at all. The page's own text, its form's unmasked action
-  // and its editor's draft, is in the HTML the network recorded, and in no event.
-  const places = [JSON.stringify(har), stored, lines].map((text) => [TYPED, PASSWORD, CARD, '4242424242424242'].filter((secret) => text.includes(secret)));
-  const inEvents = [`fixture-${token}`, 'draft written', ...typedText, ...privateText].filter((text) => JSON.stringify(whole).includes(text));
+  // A password and a card number: nowhere at all. What else was typed is
+  // in input events, and in no other: the page's own text, its form's
+  // unmasked action and its editor's draft, is in the HTML the network
+  // recorded, and in no descriptor.
+  const places = [JSON.stringify(har), stored, lines].map((text) => [PASSWORD, CARD, '4242424242424242'].filter((secret) => text.includes(secret)));
+  const notInputs = whole.filter((e) => e.kind !== 'input');
+  const inEvents = [TYPED, `fixture-${token}`, 'draft written', ...typedText, ...privateText].filter((text) => JSON.stringify(notInputs).includes(text));
+  const typedInputs = whole.filter((e) => e.kind === 'input' && e.state === 'commit').map((e) => [e.field ?? e.name, e.value]);
   t.check(
-    'nothing typed, no password and no card number is anywhere in the extension or on the server, and no event has the unmasked action or the editors\' text',
+    "no password and no card number is anywhere in the extension or on the server, and no event but an input has what was typed, the unmasked action or the editors' text",
     places.every((found) => found.length === 0) && inEvents.length === 0,
     JSON.stringify({ places, inEvents }),
+  );
+  // The card number typed into the pay frame is committed by the click that
+  // follows the frame's route to a view the exclude filter leaves out, and
+  // is not recorded: page-inputs checks a card frame's commits.
+  t.check(
+    'what was typed is in input events: the title as typed, the password masked, the editor its text',
+    typedInputs.some(([f, v]) => f === 'post[title]' && v === TYPED) &&
+      typedInputs.some(([f, v]) => f === 'password' && v?.masked === 'password') &&
+      !typedInputs.some(([f]) => f === 'cardnumber') &&
+      // Typed where the click put the caret, inside the draft.
+      typedInputs.some(([, v]) => typeof v === 'string' && v.replace(` more ${TYPED}`, '') === `draft written in ${token}`),
+    JSON.stringify(typedInputs),
   );
   t.check(
     'events prints each action on one line, with its target',

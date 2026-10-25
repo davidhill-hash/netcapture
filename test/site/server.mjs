@@ -692,6 +692,211 @@ const pages = {
     ),
 
   /**
+   * What a person types, chooses, picks, drops and drags, for the page
+   * agent's inputs: a post form whose fields are named in every way a field
+   * is (a label for it, a label around it, aria-label, aria-labelledby, a
+   * placeholder only, a title only), a select, a checkbox, radios and a file
+   * input, which Save sends as multipart; a search box that asks
+   * /api/lookup as it is typed into; an editable region; a custom combobox
+   * whose listbox options have data-value; a note; a field in an element of
+   * class private, which a scenario never describes; a sign-in form whose
+   * password (with a Show button that makes it text), PIN and security
+   * answer the page sends as JSON under names that say nothing (p, sa) or
+   * something (userPin); a card number in four boxes, which move the focus
+   * on when full, and its security code, sent urlencoded (g1..g4, cvc); a
+   * form whose user and password the page fills by script, with events it
+   * makes itself, as a password manager does, sent as JSON (u, k); an HTML5
+   * board whose card can be dragged to the other list; a sorter whose items
+   * a pointer drags onto each other; a drop zone for files; and a frame of
+   * pay.example.test with card fields (inputsPay). The post form and the
+   * editor are saved every 500 ms while they change, as JSON to
+   * /api/sink?kind=autosave. Every request goes to /api/sink, which echoes
+   * nothing. Ready when the frame has loaded and the form has been filled
+   * (body data-ready).
+   */
+  inputs: ({ token, payFrame }) =>
+    html(
+      `Inputs ${token}`,
+      `<main>
+         <h1>Inputs</h1>
+         <form id="post" aria-label="Edit post" method="post" action="/api/sink?kind=post-form">
+           <p><label for="title">Title</label> <input id="title" name="post[title]"></p>
+           <p><label>Summary <textarea id="summary" name="post[summary]" rows="2"></textarea></label></p>
+           <p><input id="tags" name="post[tags]" aria-label="Tags"></p>
+           <p><span id="slug-label">Slug</span> <input id="slug" name="post[slug]" aria-labelledby="slug-label"></p>
+           <p><input id="author" name="post[author]" placeholder="Author"></p>
+           <p><input id="tz" name="post[tz]" title="Time zone"></p>
+           <p><select id="status" name="post[status]" aria-label="Status"><option value="draft">Draft</option><option value="published">Published</option></select></p>
+           <p><label><input type="checkbox" id="featured" name="post[featured]"> Featured</label>
+              <label><input type="radio" id="vis-public" name="post[vis]" value="public" checked> Public</label>
+              <label><input type="radio" id="vis-private" name="post[vis]" value="private"> Private</label></p>
+           <p><label for="cover">Cover image</label> <input type="file" id="cover" name="post[cover]"></p>
+           <p><button id="save">Save</button></p>
+         </form>
+         <form id="search" role="search" aria-label="Search" action="/api/sink"><input type="search" id="q" name="q" aria-label="Search posts" autocomplete="off"></form>
+         <div id="body" contenteditable="true" role="textbox" aria-label="Body" style="min-height:24px;border:1px solid #888"></div>
+         <div id="category" role="combobox" aria-label="Category" aria-controls="category-list" aria-expanded="false" tabindex="0">Choose</div>
+         <ul id="category-list" role="listbox" aria-label="Categories" hidden>
+           <li role="option" id="opt-news" data-value="cat-news">News</li>
+           <li role="option" id="opt-travel" data-value="cat-travel">Travel</li>
+         </ul>
+         <p><input id="note" name="note" aria-label="Note"></p>
+         <p class="private"><input id="iban" name="iban" aria-label="IBAN"></p>
+         <form id="login" aria-label="Sign in">
+           <p><input id="user" name="user" autocomplete="username" aria-label="User"></p>
+           <p><label for="pw">Password</label> <input type="password" id="pw" name="p"> <button type="button" id="show-pw">Show</button></p>
+           <p><label for="pin">PIN</label> <input id="pin" name="userPin" inputmode="numeric"></p>
+           <p><label for="answer">Security answer</label> <input id="answer" name="sa"></p>
+           <p><button id="sign-in">Sign in</button></p>
+         </form>
+         <form id="card" aria-label="Card">
+           <p><span id="card-label">Card number</span>
+              <input id="g1" name="g1" maxlength="4" inputmode="numeric" aria-labelledby="card-label" size="4"><input id="g2" name="g2" maxlength="4" inputmode="numeric" size="4"><input id="g3" name="g3" maxlength="4" inputmode="numeric" size="4"><input id="g4" name="g4" maxlength="4" inputmode="numeric" size="4"></p>
+           <p><label for="cvc">Security code</label> <input id="cvc" name="cvc" autocomplete="cc-csc" size="4"></p>
+           <p><button id="pay">Pay</button></p>
+         </form>
+         <form id="filled" aria-label="Continue">
+           <p><input id="af-user" name="u" autocomplete="username" aria-label="Account"> <input type="password" id="af-pw" name="k" aria-label="Account key"></p>
+           <p><button id="continue">Continue</button></p>
+         </form>
+         <div id="board" style="display:flex;gap:16px">
+           <ul id="todo" aria-label="To do" style="min-width:150px;min-height:60px;border:1px solid #888"><li id="card-a" draggable="true" data-testid="card-a">Draft A</li></ul>
+           <ul id="done" aria-label="Done" style="min-width:150px;min-height:60px;border:1px solid #888"></ul>
+         </div>
+         <div id="sorter" aria-label="Sorter" style="user-select:none;display:flex;gap:40px">
+           <div id="item-1" role="button" tabindex="0" style="padding:12px;border:1px solid #888">Item one</div>
+           <div id="slot-3" role="button" tabindex="0" style="padding:12px;border:1px solid #888">Slot three</div>
+         </div>
+         <div id="dropzone" role="region" aria-label="Drop files here" style="height:60px;border:1px dashed #888">Drop files here</div>
+         <iframe id="pay-frame" src="${payFrame}" width="420" height="140"></iframe>
+       </main>`,
+      `const $ = (id) => document.getElementById(id);
+       const sink = (kind, body, headers = {}) => fetch('/api/sink?kind=' + kind, { method: 'POST', headers, body }).then((r) => r.text());
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       for (const form of document.forms) form.addEventListener('submit', (e) => e.preventDefault());
+       $('post').addEventListener('submit', () => sink('post', new FormData($('post'))).then(() => count('saved')));
+       // Typeahead: what is typed, asked for as it is typed.
+       let lookup = null;
+       $('q').addEventListener('input', () => {
+         clearTimeout(lookup);
+         lookup = setTimeout(() => fetch('/api/lookup?q=' + encodeURIComponent($('q').value)).then((r) => r.text()).then(() => count('looked')), 80);
+       });
+       // Autosave: the post's title and the editor's text, while they change.
+       let saved = '';
+       setInterval(() => {
+         const draft = JSON.stringify({ title: $('title').value, body: $('body').innerText });
+         if (draft === saved) return;
+         saved = draft;
+         sink('autosave', draft, { 'content-type': 'application/json' }).then(() => count('autosaved'));
+       }, 500);
+       // The custom combobox.
+       $('category').addEventListener('click', () => {
+         const list = $('category-list');
+         list.hidden = !list.hidden;
+         $('category').setAttribute('aria-expanded', String(!list.hidden));
+       });
+       for (const option of document.querySelectorAll('[role=option]')) {
+         option.addEventListener('click', () => {
+           $('category').textContent = option.textContent;
+           for (const other of document.querySelectorAll('[role=option]')) other.setAttribute('aria-selected', String(other === option));
+           $('category-list').hidden = true;
+           $('category').setAttribute('aria-expanded', 'false');
+         });
+       }
+       $('show-pw').addEventListener('click', () => ($('pw').type = $('pw').type === 'password' ? 'text' : 'password'));
+       $('login').addEventListener('submit', () =>
+         sink('login', JSON.stringify({ user: $('user').value, p: $('pw').value, userPin: $('pin').value, sa: $('answer').value }), { 'content-type': 'application/json' }).then(() => count('signedIn')),
+       );
+       // The card's boxes move the focus on when full.
+       for (const [i, id] of ['g1', 'g2', 'g3'].entries()) $(id).addEventListener('input', () => $(id).value.length === 4 && $(['g2', 'g3', 'g4'][i]).focus());
+       $('card').addEventListener('submit', () => sink('card', new URLSearchParams(new FormData($('card'))), { 'content-type': 'application/x-www-form-urlencoded' }).then(() => count('paid')));
+       $('filled').addEventListener('submit', () => sink('filled', JSON.stringify({ u: $('af-user').value, k: $('af-pw').value }), { 'content-type': 'application/json' }).then(() => count('continued')));
+       // HTML5 drag and drop: the card to the other list.
+       $('card-a').addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'card-a'));
+       for (const list of [$('todo'), $('done')]) {
+         list.addEventListener('dragover', (e) => e.preventDefault());
+         list.addEventListener('drop', (e) => {
+           e.preventDefault();
+           list.appendChild($('card-a'));
+           count('moved');
+         });
+       }
+       // A pointer drag: the item onto the slot, by pointerdown and pointerup.
+       let held = null;
+       $('item-1').addEventListener('pointerdown', () => (held = 'item-1'));
+       $('slot-3').addEventListener('pointerup', () => {
+         if (held) count('sorted');
+         held = null;
+       });
+       $('dropzone').addEventListener('dragover', (e) => e.preventDefault());
+       $('dropzone').addEventListener('drop', (e) => {
+         e.preventDefault();
+         $('dropzone').textContent = [...e.dataTransfer.files].map((f) => f.name).join(', ');
+         count('dropped');
+       });
+       // A password manager's stand-in: values set by script, with events it makes itself.
+       const fill = () => {
+         for (const [id, value] of [['af-user', 'ada'], ['af-pw', 'filled-${token}']]) {
+           $(id).value = value;
+           $(id).dispatchEvent(new Event('input', { bubbles: true }));
+           $(id).dispatchEvent(new Event('change', { bubbles: true }));
+         }
+       };
+       const frame = $('pay-frame');
+       const framed = new Promise((r) => (frame.contentDocument?.readyState === 'complete' && frame.src === frame.contentWindow?.location.href ? r() : frame.addEventListener('load', r, { once: true })));
+       framed.then(() => {
+         fill();
+         document.body.dataset.ready = 'yes';
+       });`,
+    ),
+  /** The card frame of /inputs, on pay.example.test: a card number, expiry and security code by autocomplete, sent as JSON under names that say nothing of two of them. */
+  inputsPay: ({ token }) =>
+    html(
+      `Pay ${token}`,
+      `<form id="pay-form" aria-label="Pay">
+         <label for="pan">Card</label> <input id="pan" name="pan-field" autocomplete="cc-number">
+         <label for="exp">Expires</label> <input id="exp" name="e" autocomplete="cc-exp" size="5">
+         <label for="csc">CVC</label> <input id="csc" name="cvc" autocomplete="cc-csc" size="4">
+         <button id="frame-pay">Pay now</button>
+       </form>`,
+      `document.getElementById('pay-form').addEventListener('submit', (e) => {
+         e.preventDefault();
+         const v = (id) => document.getElementById(id).value;
+         fetch('/api/sink?kind=frame-pay', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: v('pan'), exp: v('exp'), cvc: v('csc') }) })
+           .then((r) => r.text())
+           .then(() => (document.body.dataset.paid = 'yes'));
+       });`,
+    ),
+  /**
+   * A one-time code in six boxes of one digit each (inputmode numeric),
+   * which move the focus on as each is typed. Verify sends the code joined
+   * as JSON (code) and in an X-Verify header, then submits the form with GET
+   * to /welcome with the code in a hidden field (c), so that it is in the
+   * next page's URL and the Referer of what that page loads. Ready at once.
+   */
+  inputsOtp: ({ token }) =>
+    html(
+      `Verify ${token}`,
+      `<form id="otp" aria-label="Verify" method="get" action="/welcome">
+         <p id="otp-label">Code</p>
+         <p>${[1, 2, 3, 4, 5, 6].map((i) => `<input id="d${i}" maxlength="1" inputmode="numeric" size="1" aria-label="Digit ${i}">`).join('')}</p>
+         <input type="hidden" name="c" id="c">
+         <button id="verify">Verify</button>
+       </form>`,
+      `const boxes = [1, 2, 3, 4, 5, 6].map((i) => document.getElementById('d' + i));
+       boxes.forEach((box, i) => box.addEventListener('input', () => box.value && boxes[i + 1]?.focus()));
+       const form = document.getElementById('otp');
+       form.addEventListener('submit', async (e) => {
+         e.preventDefault();
+         const code = boxes.map((b) => b.value).join('');
+         document.getElementById('c').value = code;
+         await fetch('/api/sink?kind=otp', { method: 'POST', headers: { 'content-type': 'application/json', 'x-verify': code }, body: JSON.stringify({ code }) }).then((r) => r.text());
+         form.submit();
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A server-rendered admin page, for what the agent's listeners cost: a
    * search form and a table of `rows` posts, each with a checkbox, a link,
    * an author, a status and Edit and Delete buttons in nested markup.
@@ -726,7 +931,7 @@ const pages = {
   appView: ({ token, rows }) =>
     html(
       `App ${token}`,
-      '<div id="app"></div>',
+      '<input type="search" id="filter" aria-label="Filter orders"><div id="app"></div>',
       `customElements.define('app-button', class extends HTMLElement {
          constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button part="b"><span class="i"></span><slot></slot></button>'; }
        });
@@ -970,6 +1175,13 @@ function routes(site) {
   r.set('/agent-frame', (req, res, url) => sendHtml(res, pages.agentFrame({ token: params(url).text('token', 'agent') })));
   r.set('/agent-excluded', (req, res, url) => sendHtml(res, pages.agentExcluded({ token: params(url).text('token', 'agent') })));
   r.set('/agent-base', (req, res, url) => sendHtml(res, pages.agentBase({ token: params(url).text('token', 'agent') })));
+  // The page agent's inputs (see pages.inputs).
+  r.set('/inputs', (req, res, url) => {
+    const token = params(url).text('token', 'inputs');
+    sendHtml(res, pages.inputs({ token, payFrame: `${site.origin('pay')}/inputs-pay?token=${token}` }));
+  });
+  r.set('/inputs-pay', (req, res, url) => sendHtml(res, pages.inputsPay({ token: params(url).text('token', 'inputs') })));
+  r.set('/inputs-otp', (req, res, url) => sendHtml(res, pages.inputsOtp({ token: params(url).text('token', 'inputs') })));
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
@@ -996,6 +1208,11 @@ function routes(site) {
         { id: 3, name: 'gamma' },
       ],
     });
+  });
+  /** A typeahead's answer: the names, of a fixed few, that begin with what q says, which is not echoed. */
+  r.set('/api/lookup', (req, res, url) => {
+    const q = String(url.searchParams.get('q') ?? '').toLowerCase();
+    sendJson(res, { names: ['spring update', 'summer plans', 'winter notes'].filter((name) => q && name.startsWith(q)) });
   });
   /** Answers any method with the method and the request body (parsed when it is JSON). */
   r.set('/api/echo', async (req, res) => {
