@@ -121,6 +121,9 @@ await h.scenario('page-agent', async (t) => {
     slottedText: ['#slotted span'],
     privateButton: ['#private'],
     account: ['#account'],
+    copy: ['#copy'],
+    acctCopy: ['#acct-copy'],
+    acctDetails: ['#acct-details'],
     editor: ['#editor'],
     noteLink: ['#note-link'],
     mention: ['#mention'],
@@ -178,6 +181,15 @@ await h.scenario('page-agent', async (t) => {
     "an editable region's text is never its name",
     d.editor?.role === 'textbox' && !JSON.stringify(d.editor).includes('draft written'),
     JSON.stringify(d.editor),
+  );
+  const privateText = [`IBAN of ${token}`, `number of ${token}`, `item of ${token}`, `card of ${token}`];
+  t.check(
+    "the text of an element never described is no other element's: not a row's, a list item's or a name it labels",
+    h.canonical(d.copy?.context) === h.canonical(['main', 'table "Posts"', 'row "Copy"']) &&
+      h.canonical(pick(d.acctCopy, ['name', 'nameFrom'])) === h.canonical({ name: 'Copy number', nameFrom: 'contents' }) &&
+      h.canonical(d.acctDetails?.context) === h.canonical(['main', 'listitem "details"']) &&
+      !privateText.some((text) => JSON.stringify([d.copy, d.acctCopy, d.acctDetails]).includes(text)),
+    JSON.stringify({ copy: d.copy, acctCopy: d.acctCopy, acctDetails: d.acctDetails }),
   );
   const typedText = [`noted in ${token}`, `@chip-${token}`, `labelled in ${token}`, `chosen in ${token}`];
   t.check(
@@ -253,6 +265,7 @@ await h.scenario('page-agent', async (t) => {
     return all.length >= 2 ? all : null;
   }, { what: 'the submit by the button' });
   await page.click('#row-edit');
+  await page.click('#copy');
   await page.click('#open');
   await page.click('#closed');
   await page.click('#slotted');
@@ -271,6 +284,12 @@ await h.scenario('page-agent', async (t) => {
   await page.evaluate(() => window.scrollTo(0, 0));
 
   // --- frames -----------------------------------------------------------------------------
+  // The frames brought to the top of the page first: headless Chrome hit
+  // tests an out-of-process frame against its window, which is smaller than
+  // the viewport puppeteer emulates, so a click low on the page goes to the
+  // parent.
+  await page.evaluate(() => document.getElementById('pay').scrollIntoView({ block: 'start' }));
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const payFrame = page.frames().find((f) => f.url().startsWith(site.url('/agent-frame', 'pay')));
   const otherFrame = page.frames().find((f) => f.url().includes('127.0.0.1') && f.url().includes('/agent-frame'));
   // The debugger's frame ids, as puppeteer holds them.
@@ -440,6 +459,13 @@ await h.scenario('page-agent', async (t) => {
   // (docs/extension.md, Limitations): its frame is the one Chrome gave
   // puppeteer, which has the debugger's ids.
   const payDoc = docRow((u) => u.startsWith(site.url('/agent-frame', 'pay')));
+  // A frame says hello on its first click, and that click, described
+  // before arming brought the ignore list, is described again with it.
+  t.check(
+    "a frame's first click, made before it was armed, leaves out what the ignore list keeps out",
+    [pay, oop].every((click) => h.canonical(click.detail?.target?.context) === h.canonical(['listitem "Pay now"'])),
+    JSON.stringify([pay.detail?.target, oop.detail?.target]),
+  );
   t.check(
     "a click in a frame is the frame's, joined to its document by frame id, the same site and an out-of-process frame of another",
     !pay.top && pay.frame && pay.frame === payDoc?.frame && pay.frame === payFrameId && !oop.top && oop.frame && oop.frame === oopFrameId && save.frame === topFrameId,
@@ -452,7 +478,7 @@ await h.scenario('page-agent', async (t) => {
   // Typed: nowhere at all. The page's own text, its form's unmasked action
   // and its editor's draft, is in the HTML the network recorded, and in no event.
   const places = [JSON.stringify(har), stored, lines].map((text) => [TYPED, PASSWORD, CARD, '4242424242424242'].filter((secret) => text.includes(secret)));
-  const inEvents = [`fixture-${token}`, 'draft written', ...typedText].filter((text) => JSON.stringify(whole).includes(text));
+  const inEvents = [`fixture-${token}`, 'draft written', ...typedText, ...privateText].filter((text) => JSON.stringify(whole).includes(text));
   t.check(
     'nothing typed, no password and no card number is anywhere in the extension or on the server, and no event has the unmasked action or the editors\' text',
     places.every((found) => found.length === 0) && inEvents.length === 0,

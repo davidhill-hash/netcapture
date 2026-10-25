@@ -588,7 +588,8 @@ const pages = {
    * password field, a checkbox inside its label, and a _method override (its
    * submit stays on the page), a table row, a scroller, open, closed and
    * slotted shadow DOM, elements Settings' pageIgnore keeps out (.private,
-   * [data-account]), an editable region with text in it, an editor whose
+   * [data-account]), and controls beside one, in a table row, a list item
+   * and labelled by one, an editable region with text in it, an editor whose
    * list item holds a link and a mention chip, a button labelled by an
    * editable span, a list item with a custom combobox showing its choice,
    * and two frames: one of pay.example.test, which is the same site, and
@@ -616,7 +617,9 @@ const pages = {
            <label id="remember-label"><input type="checkbox" id="remember" name="remember"> <span id="remember-text">Remember me</span></label>
            <button id="update" type="submit">Update</button>
          </form>
-         <table aria-label="Posts"><tbody><tr id="row"><td>Spring update</td><td><button id="row-edit">Edit</button></td></tr></tbody></table>
+         <table aria-label="Posts"><tbody><tr id="row"><td>Spring update</td><td><button id="row-edit">Edit</button></td></tr><tr><td class="private">IBAN of ${token}</td><td><button id="copy">Copy</button></td></tr></tbody></table>
+         <p><span id="acct" class="private">number of ${token}</span> <button id="acct-copy" aria-labelledby="acct">Copy number</button></p>
+         <ul><li><span class="private">item of ${token}</span> <a id="acct-details" href="#acct">details</a></li></ul>
          <div id="scroller" aria-label="Log" tabindex="0" style="height:80px;width:300px;overflow:auto"><div style="height:2000px">log</div></div>
          <open-widget id="open" style="display:block;width:200px"></open-widget>
          <closed-widget id="closed" style="display:block;width:200px"></closed-widget>
@@ -642,11 +645,11 @@ const pages = {
        const frames = [...document.querySelectorAll('iframe')];
        Promise.all(frames.map((f) => new Promise((r) => (f.contentDocument?.readyState === 'complete' && f.src === f.contentWindow?.location.href ? r() : f.addEventListener('load', r, { once: true }))))).then(() => (document.body.dataset.ready = 'yes'));`,
     ),
-  /** A frame of /agent: a button, and a card number field. */
+  /** A frame of /agent: a button in a list item beside text pageIgnore keeps out (.private), and a card number field. */
   agentFrame: ({ token }) =>
     html(
       `Pay ${token}`,
-      `<button id="pay-button">Pay now</button> <label for="card">Card number</label> <input id="card" name="cardnumber" autocomplete="cc-number">`,
+      `<ul><li><span class="private">card of ${token}</span> <button id="pay-button">Pay now</button></li></ul> <label for="card">Card number</label> <input id="card" name="cardnumber" autocomplete="cc-number">`,
     ),
 
   /**

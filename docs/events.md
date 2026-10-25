@@ -246,7 +246,7 @@ with a widget role, a tab stop or a click handler). At most 1.5 KB of JSON.
 | `context` | Up to 4 landmarks and groups it is in, the outermost first: `main`, `navigation "Primary"`, `form "Edit post"`, `dialog "Delete post"`, `table "Posts"`, `row "Spring update Edit"` |
 | `rect` | `[x, y, width, height]` of its box, in CSS pixels in the frame's viewport |
 | `shadow` | `open` or `closed` when it is inside a shadow root |
-| `ignored` | `true` for an element matching **Never describe elements matching** in Settings, or inside one: the descriptor is then this alone |
+| `ignored` | `true` for an element matching **Never describe elements matching** in Settings, or inside one: the descriptor is then this alone. The text of such an element is in no other descriptor either: not a name it labels, nor the `context` of a row or list item it is in |
 
 A name never comes from what was typed: a field is named by its label, its
 placeholder or its title, never its value, and an editable region by its

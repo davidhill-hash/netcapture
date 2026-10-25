@@ -48,6 +48,7 @@
   const getAttribute = Element.prototype.getAttribute;
   const hasAttribute = Element.prototype.hasAttribute;
   const closest = Element.prototype.closest;
+  const matches = Element.prototype.matches;
   const querySelector = Element.prototype.querySelector;
   const getRootNode = Node.prototype.getRootNode;
   const rectOf = Element.prototype.getBoundingClientRect;
@@ -271,11 +272,13 @@
    * value (a custom textbox, combobox, searchbox or spinbutton). Nothing at
    * all is read of a node inside an editable region.
    */
-  function textOf(node, max = NAME_CHARS) {
+  function textOf(node, max = NAME_CHARS, ignore = []) {
     // A read that begins inside an editable region, at a list item of an
-    // editor or a part of it that is not editable itself, reads nothing.
+    // editor or a part of it that is not editable itself, reads nothing,
+    // and so does one that begins inside an element never described.
     if (!node || inEditable(node)) return '';
-    const out = { text: '', nodes: 0, max: max * 2 };
+    if (ignore.length && ignoredBy(node.nodeType === ELEMENT ? node : flatParent(node), ignore)) return '';
+    const out = { text: '', nodes: 0, max: max * 2, ignore };
     readText(node, out, true);
     return clean(out.text, max);
   }
@@ -308,6 +311,9 @@
     }
     // Never what was typed or chosen, the element the read began at included.
     if (node.nodeType === ELEMENT && holdsValue(node)) return;
+    // Nor the text of an element never described, which would otherwise
+    // be its row's or its list item's.
+    if (node.nodeType === ELEMENT && !first && matchesAny(node, out.ignore)) return;
     if (node.nodeType === ELEMENT && !first) {
       const tag = node.localName;
       if (SKIP_TEXT.has(tag) || has(node, 'hidden') || attr(node, 'aria-hidden') === 'true') return;
@@ -338,15 +344,15 @@
     if (block) out.text += ' ';
   }
 
-  /** The text of the elements an aria-labelledby names, in its tree. */
-  function labelledBy(el, ids) {
+  /** The text of the elements an aria-labelledby names, in its tree, but those never described. */
+  function labelledBy(el, ids, ignore = []) {
     const scope = getRootNode.call(el);
     const parts = [];
     for (const id of String(ids).trim().split(/\s+/).slice(0, 8)) {
       const target = scope.getElementById?.(id) ?? el.ownerDocument.getElementById(id);
-      if (!target) continue;
+      if (!target || ignoredBy(target, ignore)) continue;
       const label = attr(target, 'aria-label');
-      parts.push(label && label.trim() ? label : textOf(target));
+      parts.push(label && label.trim() ? label : textOf(target, NAME_CHARS, ignore));
     }
     return clean(parts.join(' '));
   }
@@ -354,7 +360,7 @@
   const LABELABLE = new Set(['input', 'select', 'textarea', 'button', 'meter', 'output', 'progress']);
 
   /** The text of the <label> elements of a form field, without the field's own. */
-  function labelOf(el) {
+  function labelOf(el, ignore = []) {
     if (!LABELABLE.has(el.localName)) return '';
     let labels;
     try {
@@ -363,7 +369,7 @@
       return '';
     }
     if (!labels || !labels.length) return '';
-    return clean([...labels].slice(0, 4).map((label) => textOf(label)).join(' '));
+    return clean([...labels].slice(0, 4).map((label) => textOf(label, NAME_CHARS, ignore)).join(' '));
   }
 
   /** Whether a field holds what a person types, whose value is therefore never a name. */
@@ -380,18 +386,18 @@
    * it, and never for a field or an editable region), a button's value, alt
    * text, its placeholder, its title. [name, nameFrom], or [] for none.
    */
-  function nameOf(el, role) {
+  function nameOf(el, role, ignore = []) {
     const ids = attr(el, 'aria-labelledby');
     if (ids) {
-      const text = labelledBy(el, ids);
+      const text = labelledBy(el, ids, ignore);
       if (text) return [text, 'labelledby'];
     }
     const label = attr(el, 'aria-label');
     if (label && label.trim()) return [clean(label), 'aria-label'];
-    const own = labelOf(el);
+    const own = labelOf(el, ignore);
     if (own) return [own, 'label'];
     if (!typedInto(el) && (role === null || NAME_FROM_CONTENT.has(role))) {
-      const text = textOf(el);
+      const text = textOf(el, NAME_CHARS, ignore);
       if (text) return [text, 'contents'];
     }
     if (el.localName === 'input' && BUTTON_INPUTS.has(String(attr(el, 'type') ?? '').toLowerCase())) {
@@ -436,10 +442,10 @@
   }
 
   /** A form's name: its label, else its name attribute, else its title. */
-  function formName(form) {
+  function formName(form, ignore = []) {
     const ids = attr(form, 'aria-labelledby');
     if (ids) {
-      const text = labelledBy(form, ids);
+      const text = labelledBy(form, ids, ignore);
       if (text) return text;
     }
     return clean(attr(form, 'aria-label') || attr(form, 'name') || attr(form, 'title') || '');
@@ -463,10 +469,10 @@
   }
 
   /** What a descriptor says of a form: { name, id, method, action }, the action masked. */
-  function formPart(form, maskUrl) {
+  function formPart(form, maskUrl, ignore = []) {
     const action = absolute(attr(form, 'action'), form);
     const part = {
-      name: formName(form) || undefined,
+      name: formName(form, ignore) || undefined,
       id: clean(attr(form, 'id') ?? '') || undefined,
       method: String(attr(form, 'method') || 'get').toUpperCase(),
       action: action ? clean(maskUrl ? maskUrl(action) : action, 300) : undefined,
@@ -476,23 +482,23 @@
   }
 
   /** The name a context entry has: its label, or for a row or a list item its text. */
-  function contextName(el, role) {
-    if (role === 'form') return formName(el);
+  function contextName(el, role, ignore = []) {
+    if (role === 'form') return formName(el, ignore);
     const ids = attr(el, 'aria-labelledby');
     if (ids) {
-      const text = labelledBy(el, ids);
+      const text = labelledBy(el, ids, ignore);
       if (text) return clean(text, CONTEXT_CHARS);
     }
     const label = attr(el, 'aria-label');
     if (label && label.trim()) return clean(label, CONTEXT_CHARS);
-    if (role === 'row' || role === 'listitem') return textOf(el, CONTEXT_CHARS);
+    if (role === 'row' || role === 'listitem') return textOf(el, CONTEXT_CHARS, ignore);
     if (el.localName === 'fieldset') {
       const legend = querySelector.call(el, ':scope > legend');
-      if (legend) return textOf(legend, CONTEXT_CHARS);
+      if (legend) return textOf(legend, CONTEXT_CHARS, ignore);
     }
     if (role === 'table') {
       const caption = querySelector.call(el, ':scope > caption');
-      if (caption) return textOf(caption, CONTEXT_CHARS);
+      if (caption) return textOf(caption, CONTEXT_CHARS, ignore);
     }
     return '';
   }
@@ -505,19 +511,33 @@
    * first: ['main', 'form "Edit post"', 'row "Spring update"']. A group is
    * named only when it has a name; a row or list item by its text.
    */
-  function contextOf(el) {
+  function contextOf(el, ignore = []) {
     const found = [];
     let node = flatParent(el);
     for (let i = 0; node && i < CONTEXT_LEVELS && found.length < CONTEXT_MAX; i++, node = flatParent(node)) {
-      // A list or table a person writes in an editor is what they typed.
-      if (node.isContentEditable) continue;
+      // A list or table a person writes in an editor is what they typed,
+      // and a group never described says nothing.
+      if (node.isContentEditable || matchesAny(node, ignore)) continue;
       const role = roleOf(node);
       if (!role || (!LANDMARKS.has(role) && !GROUPS.has(role))) continue;
-      const name = contextName(node, role);
+      const name = contextName(node, role, ignore);
       if (GROUPS.has(role) && !name) continue;
       found.push(name ? `${role} ${JSON.stringify(name)}` : role);
     }
     return found.reverse();
+  }
+
+  /** Whether `el` itself matches one of `selectors`, one that cannot be tested counting as a match. */
+  function matchesAny(el, selectors) {
+    if (!Array.isArray(selectors) || !selectors.length || el.nodeType !== ELEMENT) return false;
+    for (const selector of selectors) {
+      try {
+        if (matches.call(el, selector)) return true;
+      } catch {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -599,9 +619,11 @@
     }
     if (ignoredBy(el, ignore)) return { ignored: true };
     const node = interactiveFrom(el);
+    // Reached through a slot, the control can be in a part of a shadow tree never described.
+    if (node !== el && ignoredBy(node, ignore)) return { ignored: true };
     const role = roleOf(node);
-    const [name, nameFrom] = nameOf(node, role);
-    const label = labelOf(node);
+    const [name, nameFrom] = nameOf(node, role, ignore);
+    const label = labelOf(node, ignore);
     const d = {
       role: role ?? undefined,
       name: name || undefined,
@@ -618,8 +640,10 @@
     const states = statesOf(node);
     if (states.length) d.state = states;
     const form = formOf(node);
-    if (form) d.form = formPart(form, maskUrl);
-    const context = contextOf(node);
+    // A form elsewhere, under an element never described, as a field's
+    // form attribute can name one, is left out.
+    if (form && !ignoredBy(form, ignore)) d.form = formPart(form, maskUrl, ignore);
+    const context = contextOf(node, ignore);
     if (context.length) d.context = context;
     const box = rectOf.call(node);
     d.rect = [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)];

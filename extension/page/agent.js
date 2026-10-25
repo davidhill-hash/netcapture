@@ -171,8 +171,10 @@
     // The password fields there are, before a show-password toggle can make them text.
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', () => describe.notePasswords(root.document), { once: true });
     else describe.notePasswords(root.document);
-    // What a pending subframe recorded before it knew what to leave out.
+    // What a pending subframe recorded before it knew what to leave out,
+    // and the pointerdown whose click is still to come.
     for (const held of [...buffer, ...batch]) refilter(held);
+    if (pointer) pointer.target = again(pointer.el, pointer.target);
     connect();
   }
 
@@ -525,12 +527,31 @@
     bufferChars += chars;
   }
 
-  /** An action held before arming said what to leave out: its targets under the ignore list are ignored. */
+  /**
+   * An action held before arming said what to leave out, its targets
+   * described again with the ignore list: one under it is ignored, and the
+   * text of what is under it, which another element's name or row can
+   * hold, is left out.
+   */
   function refilter(held) {
-    if (!config?.ignore.length) return;
     const [el, other] = held.els;
-    if (el && describe.ignoredBy(el, config.ignore)) held.item.target = { ignored: true };
-    if (other && held.item.submitter && describe.ignoredBy(other, config.ignore)) held.item.submitter = { ignored: true };
+    if (held.item.target) held.item.target = again(el, held.item.target);
+    if (held.item.submitter) held.item.submitter = again(other, held.item.submitter);
+  }
+
+  /**
+   * A descriptor made before the ignore list was known, made again with
+   * it, where the action left it (its box and states as they were). An
+   * element no longer in the document cannot be checked, and is ignored.
+   */
+  function again(el, was) {
+    if (!config?.ignore.length || !was || was.ignored || !el || el.nodeType !== 1) return was;
+    if (!el.isConnected) return { ignored: true };
+    const now = describe.describe(el, describeOptions());
+    if (now.ignored) return now;
+    delete now.rect;
+    delete now.state;
+    return { ...now, ...(was.rect ? { rect: was.rect } : {}), ...(was.state ? { state: was.state } : {}) };
   }
 
   function flushBuffer() {

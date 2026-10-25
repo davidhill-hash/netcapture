@@ -148,7 +148,9 @@ project uses [Semantic Versioning](https://semver.org/).
   adds no install warning.
 - **Never describe elements matching**, a Privacy setting: CSS selectors of
   elements the page agent describes only as `{"ignored": true}`, with
-  nothing of what they say or where they are. The policy counts them as
+  nothing of what they say or where they are, and whose text is in no other
+  element's description, such as the table row they share with a button.
+  Each selector is tested on its own. The policy counts them as
   `pageIgnore`.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
