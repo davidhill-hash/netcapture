@@ -479,10 +479,13 @@ project uses [Semantic Versioning](https://semver.org/).
   and with escapes decoded (`localhost:3000/login?password=päss%21word`),
   which is no title, and so is not taken for one. A title is masked as a
   URL is, the credentials of a query string in it, whatever comes before
-  it, a host and a port included, and clipped to 300 characters.
-- A tab open when recording starts gets a page of the capture at once, a
-  baseline page marked `_baseline: true`, titled as the tab shows it, and
-  its requests are filed under it until it navigates. Such a tab had no
+  it, a host and a port included, and clipped to 300 characters. It is
+  read only from a document whose URL the URL filters let through: one
+  **Only record URLs matching** leaves out keeps its URL.
+- A tab open when recording starts, on a URL the URL filters let through,
+  gets a page of the capture at once, a baseline page marked
+  `_baseline: true`, titled as the tab shows it, and its requests are filed
+  under it until it navigates. Such a tab had no
   page until then, and its requests none. With **Actions** on, its
   `navigate` event, how `existing`, names that page.
 - A WebSocket is recorded as it happens, as a handshake entry
@@ -527,6 +530,12 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A document the **Never record URLs matching** filter leaves out has a page
+  of the capture with an empty title. Its page was titled with its URL, so
+  the URL of a page the filter was to keep out was uploaded all the same.
+  What its tab requests that the filters let through is still filed under
+  it, as when a single-page app's sign-in view moves on within it to views
+  that are recorded.
 - `netcapture index` and `search` print a request's URL as it is only when
   it is printable ASCII with no space, its error only when it is printable
   ASCII, and its method and status only when each is a single word, as

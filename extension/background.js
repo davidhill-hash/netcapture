@@ -1354,9 +1354,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
     if (resume) run.links.stats.links = Number(resume.links) || 0;
   }
 
+  // The exclude filter leaves out documents too, the include filter only
+  // requests: the page of a document it leaves out is untitled, and with
+  // Actions it is no navigation of the page activity.
+  const exclude = compileMatchers(config.excludeUrls);
+  const excluded = (url) => exclude.some((match) => match(url));
   run.capture = new Capture({
     config,
     matches: urlFilter(config),
+    excluded,
     // Body reads, and the question what a session first seen after a worker
     // restart is (see Capture.sessionTarget), without a time limit: a body
     // Chrome hands over late, after a dialog the page showed, is still kept,
@@ -1403,7 +1409,6 @@ async function start({ label, project = null, windowId = null, resume = null, st
   }
 
   if (actions) {
-    const exclude = compileMatchers(config.excludeUrls);
     run.page = new PageRecorder({
       boot: BOOT,
       maskUrl: (url) => run.capture.maskUrl(url),
@@ -1411,8 +1416,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
       pageRef: (tabId) => run.capture.pageRef(tabId),
       documentRequest: (source, loaderId) => run.capture.documentRequest(source, loaderId),
       onServer: (url) => run.capture.onServer(url),
-      // The exclude filter leaves out documents too, the include filter only requests.
-      excluded: (url) => exclude.some((match) => match(url)),
+      excluded,
       // As Start chose them, from its pinned settings on a resume, as the
       // exclude filter is: the policy describes them, and a long list there
       // is clipped, with a count of what it left out (see clipPolicy()).

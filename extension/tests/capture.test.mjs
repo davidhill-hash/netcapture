@@ -2244,6 +2244,64 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.deepEqual(raced.pages.map((p) => [p.title, p._baseline ?? false]), [['https://app.example.test/next', false]]));
 }
 
+// --- the URL filters and pages ------------------------------------------------
+{
+  // Never record URLs matching mail.example.com, with every tab: a webmail
+  // tab is open at Start, and navigates on; another tab loads a document
+  // the filters let through. A document the exclude filter leaves out has
+  // nothing of it in the capture's pages, its URL nor its title: a tab open
+  // at Start on one gets no page, and one loaded since an untitled page.
+  const never = (url) => url.includes('mail.example.com');
+  const { capture, pages, entries, tabs } = makeCapture({ matches: (url) => !never(url) }, { 'cdn.1': '{}' }, { excluded: never });
+  tabs.set(7, { url: 'https://mail.example.com/inbox', title: 'Inbox (3) - alice@example.com - Mail' });
+  const opened = await capture.baseline(7);
+  tabs.set(7, { url: 'https://mail.example.com/msg/42', title: 'Re: your bank PIN reset - Mail' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'M1', url: 'https://mail.example.com/msg/42' } });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 7000 });
+  await xhr(capture, { id: 'cdn.1', url: 'https://cdn.example.test/avatar.json' });
+  const other = { tabId: 8 };
+  tabs.set(8, { url: 'https://app.example.test/orders', title: 'Orders – Acme Shop' });
+  await capture.handleEvent(other, 'Page.frameNavigated', { frame: { id: 'G1', loaderId: 'A1', url: 'https://app.example.test/orders' } });
+  await capture.handleEvent(other, 'Page.domContentEventFired', { timestamp: 7001 });
+  check('a tab open at Start on a URL the exclude filter leaves out gets no page, and nothing of its document is recorded', () => {
+    assert.equal(opened, null);
+    assert.ok(!/mail\.example\.com|Inbox|alice|PIN/.test(JSON.stringify(pages)), JSON.stringify(pages));
+  });
+  check('a navigation to one opens an untitled page, which what its tab requests after is filed under', () => {
+    const latest = [...new Map(pages.map((p) => [p.id, p])).values()];
+    assert.deepEqual(latest.map((p) => [p._tabId, p.title]), [[7, ''], [8, 'Orders – Acme Shop']]);
+    assert.equal(entries[0].pageref, latest[0].id);
+    assert.ok(latest[0].pageTimings.onContentLoad >= 0);
+  });
+
+  // Only record URLs matching acme-shop: the include filter filters
+  // requests, so a navigation it leaves out still opens the page its tab's
+  // requests are filed under, titled with its URL; nothing of the
+  // document's own is read, nor is a page made at Start for a tab it leaves
+  // out, whose document the capture would not have recorded.
+  const only = (url) => url.includes('acme-shop');
+  let reads = 0;
+  const narrowed = makeCapture({ matches: only }, {}, { tabInfo: async (tabId) => (reads++, narrowed.tabs.get(tabId) ?? null) });
+  narrowed.tabs.set(7, { url: 'https://mail.example.com/inbox', title: 'Inbox (3) - alice@example.com - Mail' });
+  narrowed.tabs.set(9, { url: 'https://acme-shop.example.test/cart', title: 'Cart – Acme Shop' });
+  const outside = await narrowed.capture.baseline(7);
+  const inside = await narrowed.capture.baseline(9);
+  const readsAtStart = reads;
+  narrowed.tabs.set(7, { url: 'https://mail.example.com/msg/42', title: 'Re: your bank PIN reset - Mail' });
+  await narrowed.capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'M2', url: 'https://mail.example.com/msg/42' } });
+  await narrowed.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 7100 });
+  check('with an include filter, a tab open at Start whose URL it leaves out gets no page, and one whose URL it keeps does', () => {
+    assert.equal(outside, null);
+    assert.equal(inside?.title, 'Cart – Acme Shop');
+  });
+  check("a navigation it leaves out opens a page titled with its URL, and its document's title is not read", () => {
+    const latest = [...new Map(narrowed.pages.map((p) => [p.id, p])).values()];
+    assert.deepEqual(latest.map((p) => [p._tabId, p.title]), [[9, 'Cart – Acme Shop'], [7, 'https://mail.example.com/msg/42']]);
+    assert.equal(reads, readsAtStart);
+    assert.ok(!/Inbox|alice|PIN/.test(JSON.stringify(narrowed.pages)), JSON.stringify(narrowed.pages));
+  });
+}
+
 // --- page titles ------------------------------------------------------------
 {
   // A page is titled with its document's title once its head has been read,

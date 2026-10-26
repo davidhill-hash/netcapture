@@ -600,6 +600,8 @@ export class Capture {
    * @param {object} opts
    * @param {object} opts.config          resolved config (see config.js)
    * @param {(url: string) => boolean} opts.matches  URL filter
+   * @param {(url: string) => boolean} [opts.excluded]  whether the exclude
+   *        filter leaves out a document at `url`, whose page is then untitled
    * @param {(entry: object) => void} opts.onEntry
    * @param {(page: object) => void} opts.onPage
    * @param {(target: object, method: string, params?: object) => Promise<any>} opts.send
@@ -619,9 +621,10 @@ export class Capture {
    * @param {number} [opts.tabReadMs]  see TAB_READ_MS
    * @param {{ms: number, bytes: number, frames: number, frameBytes: number}} [opts.segments]  see SEGMENTS
    */
-  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS }) {
+  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS }) {
     this.config = config;
     this.matches = matches;
+    this.excluded = excluded;
     this.onEntry = onEntry;
     this.onPage = onPage;
     this.send = send;
@@ -1008,6 +1011,12 @@ export class Capture {
       this.pages.delete(source.tabId);
       return;
     }
+    // A document the exclude filter leaves out is a page of the capture
+    // still, which what its tab requests that the filters let through is
+    // filed under, as a single-page app's sign-in view moves on to views
+    // that are recorded within it; but its page holds nothing of it, its URL
+    // nor its title, as it is no navigate event (page.js).
+    const excluded = this.excluded(frame.url || '');
     // The document this navigation loaded was requested, and got its
     // response, before the page existed. Its request id is the navigation's
     // loader id, and it is still in flight: the body reaches the page after
@@ -1040,7 +1049,7 @@ export class Capture {
     // have been read meanwhile (see onPageTiming), and is kept.
     const synced = this.agentsSynced();
     if (synced) await synced;
-    page.title ??= this.maskUrl(frame.url || 'about:blank');
+    page.title ??= excluded ? '' : this.maskUrl(frame.url || 'about:blank');
     // A page restored from the back/forward cache fires no DOMContentLoaded:
     // its document, title included, is there already.
     if (params.type === 'BackForwardCacheRestore') await this.readTitle(source.tabId, page);
@@ -1053,15 +1062,17 @@ export class Capture {
    * attached, so no navigation opens one, and what it requests from now on
    * is filed under it. Titled with its document's title, else its URL, as
    * chrome.tabs.get gives them. None for an empty tab, one on the netcapture
-   * server, one that cannot be read, or one whose navigation the debugger
-   * reported first, which opened its page. Returns the page, or null.
+   * server, one whose URL the URL filters leave out, whose document the
+   * capture would not have recorded, one that cannot be read, or one whose
+   * navigation the debugger reported first, which opened its page. Returns
+   * the page, or null.
    */
   async baseline(tabId) {
     if (this.pages.has(tabId)) return null;
     const at = Date.now();
     const info = await this.readTab(tabId);
     const url = typeof info?.url === 'string' ? info.url : '';
-    if (!url || url === 'about:blank' || this.onServer(url) || this.pages.has(tabId)) return null;
+    if (!url || url === 'about:blank' || this.onServer(url) || !this.matches(url) || this.pages.has(tabId)) return null;
     this.pageSeq += 1;
     const title = documentTitle(info);
     const page = {
@@ -1114,11 +1125,15 @@ export class Capture {
    * Title `page` with the title of the document its tab shows, masked like a
    * URL, as page.js masks a navigate event's: while it is still the tab's
    * page, and the tab still shows the URL it was opened at, apart from the
-   * fragment. A document without a title of its own keeps its URL. Like the
-   * URL, it is masked once the page agents have handed over what they sent
-   * (see agentsSynced()). Returns whether the title changed.
+   * fragment. A document without a title of its own keeps its URL. One
+   * whose URL the URL filters leave out keeps what it has, its URL, or
+   * nothing when the exclude filter left it out: the capture takes what is
+   * a document's own only from one it records, as it records its request.
+   * Like the URL, it is masked once the page agents have handed over what
+   * they sent (see agentsSynced()). Returns whether the title changed.
    */
   async readTitle(tabId, page) {
+    if (!this.matches(this.pageUrls.get(page) ?? '')) return false;
     const info = await this.readTab(tabId);
     const current = () => this.pages.get(tabId) === page && withoutHash(info.url) === withoutHash(this.pageUrls.get(page));
     if (!info || !current()) return false;
