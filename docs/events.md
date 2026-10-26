@@ -111,7 +111,10 @@ more, its tab events included, until it is recorded again.
 ### `dialog`
 
 An `alert()`, `confirm()`, `prompt()` or prompt to leave a page, recorded when
-it closes. The extension never answers one: the person does.
+it closes. The extension never answers one: the person does. A dialog is
+recorded only in a tab whose page is one a navigation would be recorded to,
+whatever frame opened it, and not when that frame shows the netcapture
+server or a document the **Never record URLs matching** filter leaves out.
 
 | Member | Meaning |
 |---|---|

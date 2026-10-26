@@ -90,8 +90,9 @@ project uses [Semantic Versioning](https://semver.org/).
   page did to cause it (`anchorClick`, `formSubmissionPost`, ...) and the
   `_requestId` of the document's request; `tab` when a recorded tab, or a
   tab one opened, is opened, brought to the front or closed; `dialog` for
-  `alert()`, `confirm()`, `prompt()` and leave-page prompts, with how they
-  were answered, a prompt's answer masked when it asks for a credential;
+  `alert()`, `confirm()`, `prompt()` and leave-page prompts of a page it
+  records, whatever frame opened them, with how they were answered, a
+  prompt's answer masked when it asks for a credential;
   `session` at Start and at every resume, with the policy; `gap` after a
   service worker restart, an extension reload, or a server that did not keep
   events; and `mark`, from the popup's new **Mark** button, with an optional

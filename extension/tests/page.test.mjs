@@ -1661,6 +1661,28 @@ function linkedRecorder(overrides = {}) {
   check('nor one whose route moves to a view the exclude filter leaves out', () => assert.deepEqual(links(), []));
 }
 
+{
+  // With every site, a tab on a view the exclude filter leaves out, and a
+  // frame of another site in it whose prompt is answered: the dialog is not
+  // recorded, as the frame's own URL is not excluded, and its answer is no
+  // commit, which would have value links read what that view sends.
+  const { recorder, events, env, links, linker, request } = linkedRecorder({ pages: 'all' });
+  const T = env.clock;
+  const url = 'https://blog.example.com/analytics/report';
+  recorder.tabUpdated(7, url);
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url, navigationType: 'historyApi' });
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogOpening', { url: 'https://widgets.example.net/form', frameId: 'W1', message: 'Your name', type: 'prompt', defaultPrompt: '' });
+  env.clock = T + 1000;
+  await recorder.handleEvent(TAB, 'Page.javascriptDialogClosed', { result: true, userInput: 'Ada Lovelace' });
+  env.clock = T + 60_000;
+  request('X1', T + 59_000, 'https://blog.example.com/api/report', JSON.stringify({ owner: 'Ada Lovelace' }));
+  check('with every site, a dialog of a frame in a view the exclude filter leaves out is not recorded, nor linked', () => {
+    assert.deepEqual(events.filter((e) => e.kind === 'dialog'), []);
+    assert.deepEqual(links(), []);
+    assert.equal(linker.tabs.get(7)?.commits.length ?? 0, 0);
+  });
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();

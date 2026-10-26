@@ -1012,8 +1012,11 @@ export class PageRecorder {
 
   emitDialog(open, closed) {
     if (open.url && (this.onServer(open.url) || this.excluded(open.url))) return;
-    // A dialog of a page on another site than the page sites, whatever its frame.
-    if (!this.allSites && !this.recordable(this.tabs.get(open.tabId)?.url || open.url)) return;
+    // A dialog of a page the capture does not record, whatever its frame:
+    // on another site than the page sites, or, with every site too, the
+    // netcapture server or a view the exclude filter leaves out, which
+    // value links keep nothing of.
+    if (!this.recordable(this.tabs.get(open.tabId)?.url || open.url)) return;
     const message = clip(open.message, MESSAGE_MAX_CHARS);
     const answered = open.type === 'prompt' && closed?.result === true ? this.answer(message, closed.userInput) : {};
     const main = this.tabs.get(open.tabId)?.mainFrame;
