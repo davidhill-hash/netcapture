@@ -491,6 +491,10 @@ check('--limit keeps the first lines, and says where the next begins; 0 keeps th
   assert.deepEqual([first.next, first.around], [T + 12_000, null]);
   assert.equal(selectLines(lines, { limit: 0 }).lines.length, LINES.length);
   assert.deepEqual([selectLines(lines, { limit: 0 }).next, selectLines(lines, { limit: 0 }).around], [null, null]);
+  // The time a page shows with frames among its lines: from the block before it to the first it does not reach.
+  assert.deepEqual(first.span, { from: null, to: T + 12_000 });
+  assert.deepEqual(selectLines(lines, { around: findRef(tl, parseRef('e8')), limit: 8 }).span, { from: title.t, to: scroll.t });
+  assert.deepEqual(selectLines(lines, { from: T + 30_000, limit: 0 }).span, { from: T + 30_000, to: null });
   // A page ends before an event whose lines it would cut, which the next page holds whole.
   const cut = selectLines(lines, { limit: 8 });
   assert.deepEqual(texts(cut), LINES.slice(0, 6));

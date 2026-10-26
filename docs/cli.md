@@ -250,9 +250,12 @@ falls under: `10:15:22.900  r402#17  ws recv   "{\"event\":\"post.updated\"}"`,
 "progress"` for an event stream's message, numbered across the channel's segments as value links count them (`ws:17`),
 a binary frame by its size (`<binary 120 bytes>`), and one clipped when it
 was recorded with `(truncated, 70000 bytes)`. They are read from the
-channel's entries, of those whose time runs into `--from` and `--to`, or
-from its one entry for a socket recorded whole, as release 1.0 and other
-tools record one. Frames whose times are no time of day, before the
+entries of the channels whose time runs into `--from` and `--to`, several
+at once, or from its one entry for a socket recorded whole, as release 1.0
+and other tools record one. With a `--limit` and no `--grep`, only the
+channels that run into the lines printed are read: the second line then
+says so, `frames of 5 of 30 channels, those that run into these lines`,
+and counts the frames of those alone. Frames whose times are no time of day, before the
 channel began, as release 1.0.0 recorded them on Chrome's clock since the
 computer started, are not placed, and are counted on one line in the
 channel's place: `ws        14 frames with no wall-clock time, not placed`.
@@ -284,11 +287,13 @@ channel's place: `ws        14 frames with no wall-clock time, not placed`.
   millisecond of the next; and a fold, or a channel's line of frames not
   placed, that comes next is printed beyond the limit too.
 - `--format json` prints `{capture, project, events, requests, total, next,
-  around, recorded, policy, lines}`: `next` the time to read on from with
-  `--from`, or `around` the line to read on around with `--around`, or both
-  null when no line is left out after,
-  `recorded` whether the capture recorded page activity, and each line as
-  an object. An event's is `{type: "event", e, id, t, tab, kind, event}`,
+  around, recorded, frames, policy, lines}`: `next` the time to read on
+  from with `--from`, or `around` the line to read on around with
+  `--around`, or both null when no line is left out after; `recorded`
+  whether the capture recorded page activity; `frames`, with `--frames
+  on`, `{channels, read}`, how many channels run into `--from` and `--to`
+  and how many of them were read, and null otherwise; and each line as an
+  object. An event's is `{type: "event", e, id, t, tab, kind, event}`,
   `event` its row as `events --format json` gives it. A request's is
   `{type: "request", r, rows, t, ms, tab, under, offset, label, score,
   polling, exact, carries, entry}`: `rows` the `n` of each of its entries,

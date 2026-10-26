@@ -132,7 +132,7 @@ export declare function timelineLines(
 export declare function selectLines(
   lines: readonly TimelineLine[],
   options?: { from?: number | null; to?: number | null; grep?: string | RegExp | null; around?: FoundRef | null; limit?: number },
-): { lines: TimelineLine[]; total: number; next: number | null; around: string | null };
+): { lines: TimelineLine[]; total: number; next: number | null; around: string | null; span: { from: number | null; to: number | null } };
 export declare function parseRef(text: unknown): { kind: 'e' | 'r'; n: number; i?: number } | null;
 export declare function findRef(timeline: Timeline, ref: { kind: 'e' | 'r'; n: number; i?: number } | null): FoundRef | null;
 export declare function spanOf(events: readonly unknown[] | null | undefined, rows: readonly unknown[] | null | undefined): { first: number | null; last: number | null };

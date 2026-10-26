@@ -14,6 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -43,6 +44,7 @@ const MANY = '20261016-130000-network-only';
 const OLD = '20261016-140000-release-1-0';
 const POLLS = '20261016-150000-polls';
 const LONG = '20261016-160000-long-load';
+const SOCKETS = '20261016-170000-reconnecting';
 
 const cli = async (base, args) => {
   try {
@@ -112,6 +114,35 @@ const EVENTS = [
   ev(20_000, 'mark', { frame: undefined, top: undefined, text: 'done\u001b[2J' }), // e8
 ];
 
+/**
+ * A proxy in front of `base` that counts the entries read through it and
+ * how many were read at once at most, each answered 20 ms late so that
+ * reads that are sent together are seen together.
+ */
+async function countingProxy(base) {
+  const counts = { entries: 0, inFlight: 0, most: 0 };
+  const proxy = createServer(async (req, res) => {
+    const entry = req.url.includes('view=entry');
+    if (entry) {
+      counts.entries += 1;
+      counts.most = Math.max(counts.most, ++counts.inFlight);
+    }
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const answer = await fetch(`${base}${req.url}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' }, body: chunks.length ? Buffer.concat(chunks) : undefined });
+      const body = Buffer.from(await answer.arrayBuffer());
+      if (entry) await new Promise((done) => setTimeout(done, 20));
+      res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' });
+      res.end(body);
+    } finally {
+      if (entry) counts.inFlight -= 1;
+    }
+  });
+  await new Promise((done) => proxy.listen(0, '127.0.0.1', done));
+  return { base: `http://127.0.0.1:${proxy.address().port}`, counts, stop: () => new Promise((done) => proxy.close(done)) };
+}
+
 async function upload(base, { id, policy, events, entries }) {
   const post = async (body) => {
     const res = await fetch(`${base}/api/ingest`, {
@@ -169,6 +200,21 @@ try {
     ],
     entries: Array.from({ length: 25 }, (_, i) => entry(i * 10, 'GET', i ? `/assets/${i}.js` : '/admin', i ? 'Script' : 'Document', { _requestId: i ? `L${i}` : 'L0', _initiator: { type: 'parser' } })),
   });
+  // A socket that reconnects every 30 s for 15 minutes: 30 channels, each a
+  // handshake and a segment with one frame.
+  await upload(server.base, {
+    id: SOCKETS,
+    policy: light,
+    events: [],
+    entries: Array.from({ length: 30 }, (_, i) => {
+      const at = i * 30_000;
+      const piece = (k, t, time, frames) => {
+        const { _frameId, _initiator, ...socket } = entry(t, 'GET', 'wss://blog.example.com/live', 'WebSocket', { _requestId: `R${i}`, _segment: k, time });
+        return { ...socket, ...status(101), ...(frames ? { _webSocketMessages: frames } : {}) };
+      };
+      return [piece(0, at, 5), piece(1, at + 5, 20_000, [frame('receive', at + 1_000, `hello ${i}`)])];
+    }).flat(),
+  });
   // A page polling every second for two minutes, recorded Network only.
   const polling = Array.from({ length: 120 }, (_, i) => entry(i * 1_000, 'GET', '/api/unread', 'XHR', { _requestId: `U${i}` }));
   await upload(server.base, { id: POLLS, policy: network, events: null, entries: polling });
@@ -221,6 +267,16 @@ try {
   }
   const polledWindow = await cli(server.base, ['timeline', POLLS, '--from', '12:01', '--to', '12:01:29']);
   const refused = await cli(bare.base, ['timeline', ID]);
+  const proxy = await countingProxy(server.base);
+  const everyFrame = await cli(proxy.base, ['timeline', SOCKETS, '--frames', 'on', '--limit', '0']);
+  const readAll = { ...proxy.counts };
+  Object.assign(proxy.counts, { entries: 0, most: 0 });
+  const someFrames = await cli(proxy.base, ['timeline', SOCKETS, '--frames', 'on', '--around', 'r20', '--limit', '4']);
+  const readSome = { ...proxy.counts };
+  Object.assign(proxy.counts, { entries: 0, most: 0 });
+  const aroundFrame = await cli(proxy.base, ['timeline', SOCKETS, '--frames', 'on', '--around', 'r41#0', '--limit', '2', '--format', 'json']);
+  const readFrame = { ...proxy.counts };
+  await proxy.stop();
   const bad = {};
   for (const [name, args] of Object.entries({
     format: ['--format', 'yaml'],
@@ -329,6 +385,28 @@ try {
     assert.equal(lines(longPages.at(-1))[1].includes('more with'), false);
     const seen = new Set(longPages.flatMap((p) => lines(p).slice(3)));
     assert.deepEqual(every.filter((l) => !seen.has(l)), []);
+  });
+  check("--frames on reads the channels' entries through one pool, and for a page only the channels that run into it", () => {
+    assert.equal(everyFrame.code, 0, everyFrame.stderr);
+    assert.equal(lines(everyFrame).filter((l) => / ws recv {3}"hello \d+"$/.test(l)).length, 30);
+    assert.deepEqual([readAll.entries, readAll.most > 2], [60, true], JSON.stringify(readAll));
+    assert.equal(someFrames.code, 0, someFrames.stderr);
+    // The lines around r20 without frames are those of r18 to r24: the
+    // channels from r16, whose frame could come before r18, to r24.
+    assert.deepEqual(lines(someFrames).slice(1), [
+      '0 events · 60 requests · 4 of 35 lines · around r20 · frames of 5 of 30 channels, those that run into these lines; more with --from 12:05:31.000',
+      'a request is listed under the last action or page load in its tab that it started after, which is not to say that it caused it; "exact" and "carries" are recorded facts',
+      '12:04:31.000  r18#0  ws recv   "hello 9"',
+      '12:05:00.000  r20   101 GET    wss://blog.example.com/live  websocket · 2 entries',
+      '12:05:01.000  r20#0  ws recv   "hello 10"',
+      '12:05:30.000  r22   101 GET    wss://blog.example.com/live  websocket · 2 entries',
+    ]);
+    assert.deepEqual([readSome.entries, readSome.most > 2], [10, true], JSON.stringify(readSome));
+    const parsed = JSON.parse(aroundFrame.stdout);
+    assert.equal(aroundFrame.code, 0, aroundFrame.stderr);
+    assert.deepEqual(parsed.lines.map((l) => [l.type, l.r, l.i ?? null]), [['frame', 40, 0], ['request', 42, null]]);
+    assert.deepEqual(parsed.frames, { channels: 30, read: 3 });
+    assert.deepEqual(readFrame.entries, 6, JSON.stringify(readFrame));
   });
   check('a flag that is not one it takes is refused, with what it takes', () => {
     const said = Object.fromEntries(Object.entries(bad).map(([name, out]) => [name, [out.code, out.stderr.trim()]]));

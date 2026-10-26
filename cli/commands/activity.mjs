@@ -95,25 +95,57 @@ export async function timeline({ client, flag }, id) {
   let to = toText == null ? null : parseClock(toText, first, last);
   if (from && to && to.start < from.start) to = { start: to.start + 86_400_000, end: to.end + 86_400_000 };
 
+  const window = { from: from?.start ?? null, to: to?.end ?? null };
+  let channels = null;
   if (frames) {
     // The channels whose entries run into the time asked for: their frames
     // are read from their entries, joined, or from the one entry a socket
     // is when it was recorded whole, as release 1.0 and other tools do.
-    const overlaps = ({ request }) =>
-      request.start === null || ((to === null || request.start < to.end) && (from === null || request.start + request.ms >= from.start));
+    const runsInto = ({ request }, span) =>
+      request.start === null || ((span.to === null || request.start < span.to) && (span.from === null || request.start + request.ms >= span.from));
+    const all = channelsOf(read).filter((channel) => runsInto(channel, window));
     const joined = new Map();
-    for (const { request, rows } of channelsOf(read).filter(overlaps)) {
-      const entries = await client.entries(id, project, rows);
-      const entry = entries.some(isSegment) ? joinChannel(entries) : entries[0];
-      if (entry) joined.set(request.r, entry);
+    const fetched = new Set();
+    // Every channel's entries through one pool, as many at once as the client reads.
+    const readFrames = async (list) => {
+      const todo = list.filter(({ request }) => !fetched.has(request.r));
+      for (const { request } of todo) fetched.add(request.r);
+      const entries = await client.entries(id, project, todo.flatMap(({ rows }) => rows));
+      let at = 0;
+      for (const { request, rows } of todo) {
+        const own = entries.slice(at, (at += rows.length));
+        const entry = own.some(isSegment) ? joinChannel(own) : own[0];
+        if (entry) joined.set(request.r, entry);
+      }
+    };
+    let wanted = all;
+    if (limit > 0 && !grep) {
+      // A page holds the frames of the channels that run into its time only:
+      // it is chosen without frames first, around the frame --around names
+      // by that frame's time.
+      let plainRef = ref?.i === undefined ? (ref ? findRef(read, ref) : null) : null;
+      if (ref?.i !== undefined) {
+        const channel = all.find(({ request }) => request.rows.includes(ref.n));
+        if (channel) await readFrames([channel]);
+        const frame = findRef(withFrames(read, joined), ref);
+        if (!frame) fail(`no ${aroundText} in ${id}`);
+        // Without frames, no line is the frame's: the first at its time.
+        plainRef = { kind: 'r', n: -1, t: frame.t };
+      }
+      const plain = selectLines(timelineLines(read, { requests, force: plainRef?.force ?? null, ...window }), { ...window, around: plainRef, limit });
+      // A frame --around names begins its page, before the first line at its time.
+      const span = ref?.i !== undefined && plain.span.from !== null ? { ...plain.span, from: Math.min(plain.span.from, plainRef.t) } : plain.span;
+      wanted = all.filter((channel) => runsInto(channel, span));
     }
+    await readFrames(wanted);
     read = withFrames(read, joined);
+    channels = { channels: all.length, read: fetched.size };
   }
 
   const found = ref ? findRef(read, ref) : null;
   if (ref && !found) fail(`no ${aroundText} in ${id}`);
-  const all = timelineLines(read, { requests, force: found?.force ?? null, from: from?.start ?? null, to: to?.end ?? null });
-  const chosen = selectLines(all, { from: from?.start ?? null, to: to?.end ?? null, grep, around: found, limit });
+  const all = timelineLines(read, { requests, force: found?.force ?? null, ...window });
+  const chosen = selectLines(all, { ...window, grep, around: found, limit });
   // Attribution says something only of a capture that recorded actions.
   const recorded = linksRecorded(index.capture) || read.events.some((row) => TRIGGERS.includes(row.kind));
   const summary = {
@@ -127,7 +159,7 @@ export async function timeline({ client, flag }, id) {
     recorded,
   };
   if (format === 'json') {
-    return console.log(JSON.stringify({ ...summary, policy: index.capture?.policy ?? null, lines: chosen.lines.map(lineJson) }, null, 2));
+    return console.log(JSON.stringify({ ...summary, frames: channels, policy: index.capture?.policy ?? null, lines: chosen.lines.map(lineJson) }, null, 2));
   }
   const qualifiers = [
     tab != null ? `tab ${tab}` : null,
@@ -136,7 +168,7 @@ export async function timeline({ client, flag }, id) {
     grep ? `matching ${quote(flag('grep'))}` : null,
     aroundText != null ? `around ${aroundText}` : null,
     requests !== 'api' ? `requests ${requests}` : null,
-    frames ? 'frames' : null,
+    !frames ? null : channels.read < channels.channels ? `frames of ${channels.read} of ${channels.channels} channels, those that run into these lines` : 'frames',
   ].filter(Boolean);
   for (const line of summaryLines({ ...summary, policy: policyLine(index.capture), shown: chosen.lines.length, qualifiers })) console.log(line);
   for (const line of chosen.lines) console.log(line.text);

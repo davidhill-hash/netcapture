@@ -682,9 +682,14 @@ function readOn(pool, start, end, target, limit) {
  * (findRef()) from a quarter of the limit before its line, or the first
  * line at or after its time. A request line is never given without the
  * line it is listed under, which comes first, beyond the limit when it must.
- * Returns { lines, total, next, around }: `total` the lines there were to
- * choose from; `next` the time --from takes to read on, or `around` the
- * reference --around takes, when lines are left out after (readOn()).
+ * Returns { lines, total, next, around, span }: `total` the lines there
+ * were to choose from; `next` the time --from takes to read on, or `around`
+ * the reference --around takes, when lines are left out after (readOn());
+ * `span` { from, to } the time such a page shows when lines placed in time
+ * are put among these, as frames are, which the frames of a page are all
+ * within: from the block before the one it begins in (or the `from` asked
+ * for), as a frame after that block can come first, to the first block it
+ * would not reach (null for none).
  */
 export function selectLines(lines, { from = null, to = null, grep = null, around = null, limit = DEFAULT_LIMIT } = {}) {
   let pool = lines.filter((line) => (from === null || (line.bt !== null && line.bt >= from)) && (to === null || (line.bt !== null && line.bt < to)));
@@ -720,13 +725,19 @@ export function selectLines(lines, { from = null, to = null, grep = null, around
     start = Math.max(0, at - Math.floor(limit / 4));
     if (start + limit > pool.length) start = Math.max(0, pool.length - limit);
   }
-  const { end, next, around: on } = limit > 0 ? readOn(pool, start, Math.min(pool.length, start + limit), target, limit) : { end: pool.length, next: null, around: null };
+  const reach = limit > 0 ? Math.min(pool.length, start + limit) : pool.length;
+  const { end, next, around: on } = limit > 0 ? readOn(pool, start, reach, target, limit) : { end: pool.length, next: null, around: null };
   const out = pool.slice(start, end);
   if (out[0]?.depth === 1) {
     const anchor = pool.slice(0, start).findLast((line) => line.block === out[0].block && line.depth === 0);
     if (anchor) out.unshift(anchor);
   }
-  return { lines: out, total, next, around: on };
+  // Lines put among these by their times come after the block they fall in:
+  // a page that took in fewer of these reaches no further than its last.
+  let beyond = reach;
+  while (beyond < pool.length && !begins(pool, beyond)) beyond += 1;
+  const span = { from: start === 0 ? from : pool[start - 1].bt, to: beyond < pool.length ? pool[beyond].bt : null };
+  return { lines: out, total, next, around: on, span };
 }
 
 /** A reference as the command line gives it: e<n> for an event, r<n> for a request, r<n>#<i> for a frame of a channel; null for anything else. */
