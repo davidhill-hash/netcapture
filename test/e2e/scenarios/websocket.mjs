@@ -290,8 +290,9 @@ await h.scenario('websocket', async (t) => {
   }
 
   // ===== the CLI's view agrees ===================================================
-  // The CLI prints entries as they are stored: a row for the handshake entry
-  // and for each segment.
+  // index prints entries as they are stored: a row for the handshake entry
+  // and for each segment. entry prints any of them as the whole socket, as
+  // the shared normaliser joins it.
   t.section('cli');
   const index = h.parseIndex(await h.cli(['index', captureId], { url: ref.url }));
   const timedRows = index.filter((r) => r.url.startsWith('ws://') && r.url.includes(`token=${token}`));
@@ -299,14 +300,14 @@ await h.scenario('websocket', async (t) => {
   const shakeCli = timedRows[0] ? JSON.parse(await h.cli(['entry', captureId, String(timedRows[0].n)], { url: ref.url })) : null;
   const lastCli = timedRows.at(-1) ? JSON.parse(await h.cli(['entry', captureId, String(timedRows.at(-1).n)], { url: ref.url })) : null;
   t.check(
-    'index and entry show each of its entries with the same times',
+    'index shows each of its entries with the same times, and entry any of them as the whole socket',
     timedRows.length === timedHits.length &&
       timedRows.every((r, i) => r.status === '101' && r.ms === Math.round(timedHits[i].time)) &&
       refusedRow?.status === '0' &&
       refusedRow.ms === 0 &&
-      h.canonical(shakeCli) === h.canonical(timedHits[0]) &&
-      h.canonical(lastCli) === h.canonical(timedHits.at(-1)),
+      h.canonical(shakeCli) === h.canonical(timed) &&
+      h.canonical(lastCli) === h.canonical(timed),
     `index: timed ${timedRows.map((r) => `${r.status} ${r.ms}ms`).join(', ')}, refused ${refusedRow?.status} ${refusedRow?.ms}ms; ` +
-      `entry: handshake ${shakeCli?._segment}, last ${lastCli?._segment}`,
+      `entry: the handshake's row ${shakeCli?._segments} entries joined, the last segment's ${lastCli?._segments}, of ${timedHits.length}`,
   );
 });

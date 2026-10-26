@@ -33,6 +33,8 @@ export interface Har {
   [member: string]: unknown;
 }
 
+/** Whether an entry is one of a live channel's, as capture.js writes them: its handshake or a segment. */
+export declare function isSegment(entry: unknown): entry is HarEntry & { _segment: number; _requestId: string };
 /**
  * The entries of one live channel joined into one, or null when none is a
  * segment. A frame an upload left out is `{ _dropped: true }` in its place.

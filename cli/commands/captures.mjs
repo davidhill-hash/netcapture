@@ -11,6 +11,8 @@ import { pipeline } from 'node:stream/promises';
 import { policyLine, presetLabel } from '../../extension/policy.js';
 import { withProject } from '../lib/client.mjs';
 import { clip, fmtBytes } from '../lib/format.mjs';
+// How a reader joins the entries of a live channel.
+import { isSegment, joinChannel } from '../lib/normalise.mjs';
 
 export async function projects({ client }) {
   const res = await client.api('/api/captures?view=projects');
@@ -67,10 +69,44 @@ export async function index({ client, flag }, id) {
   }
 }
 
+/** How many entries of a live channel `entry` fetches at once. */
+const CHANNEL_READS = 6;
+
+/** `fn` of each of `items`, at most `limit` at a time, in their order. */
+async function eachLimited(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+/**
+ * One entry, or for one of a live channel's the whole channel: a WebSocket
+ * or an event stream is recorded as a handshake entry and segments of its
+ * frames, which a reader joins (cli/lib/normalise.mjs), so that the frames
+ * are counted across them, as value links count them. The channel's entries
+ * are the index rows with its request id, tab and type, which a server
+ * gives with the events feature; on one without it, the entry is printed as
+ * stored.
+ */
 export async function entry({ client }, id, n) {
   const project = await client.projectOf(id);
-  const data = await (await client.api(withProject(id, project, `&view=entry&n=${Number(n)}`))).json();
-  console.log(JSON.stringify(data.entry, null, 2));
+  const read = async (at) => (await (await client.api(withProject(id, project, `&view=entry&n=${at}`))).json()).entry;
+  const stored = await read(Number(n));
+  if (!isSegment(stored)) return console.log(JSON.stringify(stored, null, 2));
+  const { entries: rows } = await (await client.api(withProject(id, project, '&view=index'))).json();
+  const same = (rows ?? []).filter(
+    (row) => row.req === stored._requestId && (row.tab ?? null) === (stored._tabId ?? null) && (row.type ?? null) === (stored._resourceType ?? null),
+  );
+  if (!same.some((row) => row.n === Number(n))) return console.log(JSON.stringify(stored, null, 2));
+  const pieces = await eachLimited(same, CHANNEL_READS, (row) => (row.n === Number(n) ? stored : read(row.n)));
+  console.log(JSON.stringify(joinChannel(pieces) ?? stored, null, 2));
 }
 
 export async function search({ client, flag }, id, q) {

@@ -487,10 +487,13 @@ project uses [Semantic Versioning](https://semver.org/).
   response headers Chrome reports for it, then segments (`_segment: 1, 2,
   ...`) of the frames since the one before, each filed 10 seconds after its
   first frame, at 500 frames or 256 KB of them, and at the close or Stop.
-  Readers join them by `_requestId`. A socket was one entry, filed only
-  when it closed or at Stop, with no headers, so a socket open for long sat
-  in the service worker's memory and could make an entry too large to
-  upload. A socket that fails before its handshake completes is one entry
+  Readers join them by `_requestId`, and `netcapture entry` prints any of
+  them as the whole socket, on a server with the events feature, whose
+  index rows name requests, so that `fields`, which lists a value sent over
+  a socket under its handshake row, leads to the frame. A socket was one
+  entry, filed only when it closed or at Stop, with no headers, so a socket
+  open for long sat in the service worker's memory and could make an entry
+  too large to upload. A socket that fails before its handshake completes is one entry
   of status `0` with Chrome's error in `_error`, where it was `101`.
 - A WebSocket frame larger than 65,536 bytes is clipped to them and marked
   `_truncated: true`, with its length in `_bytes`; a binary frame's base64

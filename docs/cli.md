@@ -121,6 +121,15 @@ policy: Network only · bodies text ≤2M · credentials masked · cookies kept
 Prints one HAR entry as JSON, including headers, POST data and the response
 body. `<n>` is the index shown by `index` and `search`.
 
+A row of a live channel, a WebSocket's or an `EventSource`'s handshake entry
+or any of its segments, prints the whole channel: its entries joined as
+[Reading entries](#reading-entries) says, with `_segments` the number joined,
+so that frame `i` of its `_webSocketMessages` is the frame a value link
+names `ws:<i>`. It finds them by the index rows that share the channel's
+request id (`req`), tab and type, which a server with the
+[`events` feature](protocol.md#events) gives; on a server without it, the
+row prints as stored.
+
 ### `events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]`
 
 Prints a capture's page activity, one line per event, in the order recorded:
@@ -209,7 +218,9 @@ r640  GET     wss://blog.example.com/live
 
 Where a value went is as [docs/events.md](events.md#link) names it:
 `query:<name>`, `path:<i>`, `form:<name>`, `part:<name>`, `body:<path>`, `body`,
-`ws:<i>:<path>` for the `i`-th frame of a WebSocket. A value the request sent
+`ws:<i>:<path>` for the `i`-th frame of a WebSocket, counted across its
+segments: such a value is listed under the socket's handshake row, which
+`entry` prints with every frame of the socket. A value the request sent
 other than exactly as it was entered says how: `(other case)`, `(digits
 only)`, `(while typing)` for one the field held while it was typed into, as
 an autosave sends, `(prefix while typing)` for its start, as a typeahead
@@ -329,7 +340,7 @@ capture is typically a few hundred kilobytes and contains no bodies.
 ## Reading entries
 
 The commands print entries as the server stores them, as the extension
-recorded them. Two kinds of entry are recorded as facts that a reader means
+recorded them, except that `entry` prints a live channel whole (below). Two kinds of entry are recorded as facts that a reader means
 otherwise, and `cli/lib/normalise.mjs`, the module every reader of the CLI
 and of the web UI goes through, reads them as such:
 
@@ -337,7 +348,8 @@ and of the web UI goes through, reads them as such:
   recorded as it happens: a handshake entry (`_segment: 0`), then segments
   of its frames or messages (`_segment: 1, 2, ...`), all with the channel's
   `_requestId` (see [Live channels](extension.md#live-channels)). `index`
-  lists each of them, a row per entry. Read whole, they are one entry: the
+  lists each of them, a row per entry, and `entry` prints any of them as the
+  whole channel. Read whole, they are one entry: the
   handshake's request and response, every frame or message in order, in
   `_webSocketMessages` or `_eventSourceMessages`, and a `time` to the end of
   the last segment, with `_segments` the number of entries joined and

@@ -74,7 +74,7 @@ const EVENTS = [
   { id: 'q7m2xa.7', kind: 'link', t: T + 9_200, tab: 3, e: 'q7m2xa.6', req: '100.3', at: 'body:$.post.title', match: 'exact' },
 ];
 
-async function upload(base, { events = true, id = ID, pinned = policy, rows = EVENTS } = {}) {
+async function upload(base, { events = true, id = ID, pinned = policy, rows = EVENTS, entries = ENTRIES } = {}) {
   const post = async (body) => {
     const res = await fetch(`${base}/api/ingest`, {
       method: 'POST',
@@ -86,8 +86,8 @@ async function upload(base, { events = true, id = ID, pinned = policy, rows = EV
     return JSON.parse(text);
   };
   await post({ op: 'start', label: 'new post', startedAt: new Date(T).toISOString(), scope: 'all-tabs', bodies: 'text', redacted: false, ...(pinned ? { policy: pinned } : {}) });
-  await post({ op: 'chunk', seq: 1, pages: [], entries: ENTRIES, ...(events ? { events: rows } : {}) });
-  await post({ op: 'finish', endedAt: new Date(T + 60_000).toISOString(), entries: ENTRIES.length, chunks: 1, ...(events ? { events: rows.length } : {}) });
+  await post({ op: 'chunk', seq: 1, pages: [], entries, ...(events ? { events: rows } : {}) });
+  await post({ op: 'finish', endedAt: new Date(T + 60_000).toISOString(), entries: entries.length, chunks: 1, ...(events ? { events: rows.length } : {}) });
 }
 
 // Captures that recorded no value links: Network only, and one without a
@@ -95,6 +95,38 @@ async function upload(base, { events = true, id = ID, pinned = policy, rows = EV
 const NETWORK_ONLY = '20261016-111500-network-only';
 const NO_POLICY = '20261016-112000-no-policy';
 const networkPolicy = { v: 1, preset: 'network', bodies: 'text', maxBodyBytes: 2_000_000, bodyCeiling: 2_000_000, actions: false, maskCredentials: true, maskRules: 1 };
+
+// A chat page whose WebSocket is recorded as it happens: a handshake entry,
+// then segments of its frames, another request between them. What was typed
+// went out in the socket's fourth frame, the first of its second segment,
+// which a link names as the socket's frame 3, counting across segments.
+const LIVE = '20261016-113000-live-chat';
+const segment = (k, t, time, frames = undefined) => ({
+  startedDateTime: new Date(t).toISOString(),
+  time,
+  request: { method: 'GET', url: 'wss://blog.example.com/live', headers: k === 0 ? [{ name: 'Sec-WebSocket-Key', value: 'k' }] : [] },
+  response: { status: 101, statusText: 'Switching Protocols', headers: [], content: { size: 0, mimeType: 'x-unknown' } },
+  timings: { send: 0, wait: k === 0 ? time : 0, receive: k === 0 ? 0 : time },
+  _resourceType: 'WebSocket',
+  _requestId: 'ws.7',
+  _tabId: 3,
+  _segment: k,
+  ...(frames ? { _webSocketMessages: frames } : {}),
+});
+const frame = (type, t, data) => ({ type, time: t / 1000, opcode: 1, data });
+const SAID = '{"text":"hello there"}';
+const LIVE_ENTRIES = [
+  request('200.1', T + 1_000, 'GET', 'https://blog.example.com/chat'),
+  segment(0, T + 2_000, 30),
+  segment(1, T + 2_030, 10_000, [frame('receive', T + 3_000, '{"joined":1}'), frame('receive', T + 4_000, '{"n":1}'), frame('receive', T + 5_000, '{"n":2}')]),
+  request('200.2', T + 6_000, 'GET', 'https://blog.example.com/api/me'),
+  segment(2, T + 12_030, 4_000, [frame('send', T + 13_000, SAID), frame('receive', T + 13_100, '{"ok":1}')]),
+];
+const LIVE_EVENTS = [
+  { id: 'r8k3wd.1', kind: 'session', t: T, boot: 'r8k3wd', detail: { policy } },
+  { id: 'r8k3wd.2', kind: 'input', t: T + 12_900, tab: 3, state: 'commit', role: 'textbox', name: 'Message', field: 'say', value: 'hello there' },
+  { id: 'r8k3wd.3', kind: 'link', t: T + 13_000, tab: 3, e: 'r8k3wd.2', req: 'ws.7', at: 'ws:3:$.text', match: 'exact' },
+];
 
 const server = await startReferenceServer({ secret: SECRET, name: 'netcapture-fields-command-' });
 const bare = await startReferenceServer({ secret: SECRET, name: 'netcapture-fields-command-bare-', env: { NETCAPTURE_FEATURES: 'policy' } });
@@ -112,6 +144,15 @@ try {
   const networkOnly = await cli(server.base, ['fields', NETWORK_ONLY]);
   const networkJson = await cli(server.base, ['fields', NETWORK_ONLY, '--format', 'json']);
   const noPolicy = await cli(server.base, ['fields', NO_POLICY]);
+  await upload(server.base, { id: LIVE, rows: LIVE_EVENTS, entries: LIVE_ENTRIES });
+  await upload(bare.base, { id: LIVE, events: false, entries: LIVE_ENTRIES });
+  const liveText = await cli(server.base, ['fields', LIVE]);
+  const liveJson = await cli(server.base, ['fields', LIVE, '--format', 'json']);
+  const liveN = JSON.parse(liveJson.stdout).requests[0]?.n;
+  const handshake = await cli(server.base, ['entry', LIVE, String(liveN)]);
+  const lastSegment = await cli(server.base, ['entry', LIVE, '4']);
+  const notChannel = await cli(server.base, ['entry', LIVE, '3']);
+  const bareHandshake = await cli(bare.base, ['entry', LIVE, '1']);
   const lines = (out) => out.stdout.trimEnd().split('\n');
 
   check('fields prints the requests that carry values, from link events and index rows, as r<n> and e<n>', () => {
@@ -152,6 +193,31 @@ try {
     assert.deepEqual(lines(networkOnly), ['value links not recorded (policy: Network only · bodies text ≤2M · credentials masked)']);
     assert.deepEqual(JSON.parse(networkJson.stdout), { capture: NETWORK_ONLY, recorded: false, requests: [] });
     assert.deepEqual(lines(noPolicy), ['value links not recorded (policy: not recorded (bodies text))']);
+  });
+  check("a value sent over a WebSocket is listed under the socket's handshake row, by its frame across the segments", () => {
+    assert.equal(liveText.code, 0, liveText.stderr);
+    assert.deepEqual(lines(liveText), ['1 request carries values entered on the page', 'r1  GET     wss://blog.example.com/live', '        e1  textbox "Message" [field=say]  ws:3:$.text']);
+    assert.equal(liveN, 1);
+  });
+  let joined;
+  check('and entry prints that row as the whole socket, whose frame 3 is the one the link names', () => {
+    assert.equal(handshake.code, 0, handshake.stderr);
+    joined = JSON.parse(handshake.stdout);
+    assert.equal(joined._segments, 3);
+    assert.equal('_segment' in joined, false);
+    assert.deepEqual(joined.request.headers, [{ name: 'Sec-WebSocket-Key', value: 'k' }]);
+    assert.equal(joined._webSocketMessages.length, 5);
+    assert.deepEqual([joined._webSocketMessages[3].type, joined._webSocketMessages[3].data], ['send', SAID]);
+    assert.equal(joined.time, 14_030);
+  });
+  check('as it prints any other row of the socket, and an entry of no channel as stored', () => {
+    assert.equal(lastSegment.code, 0, lastSegment.stderr);
+    assert.deepEqual(JSON.parse(lastSegment.stdout), joined);
+    assert.deepEqual(JSON.parse(notChannel.stdout), LIVE_ENTRIES[3]);
+  });
+  check("on a server whose index rows do not name requests, without the events feature, a socket's row is printed as stored", () => {
+    assert.equal(bareHandshake.code, 0, bareHandshake.stderr);
+    assert.deepEqual(JSON.parse(bareHandshake.stdout), LIVE_ENTRIES[1]);
   });
   check('a server without the events feature is refused, with the reason', () => {
     assert.equal(refused.code, 1);

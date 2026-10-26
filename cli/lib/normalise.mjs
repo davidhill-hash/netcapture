@@ -34,8 +34,8 @@ const FRAME_KEYS = ['_webSocketMessages', '_eventSourceMessages'];
  */
 const DROPPED_FILLED_MAX = 1000;
 
-/** Whether `entry` is an entry of a live channel, as capture.js writes one. */
-const isSegment = (entry) => isObject(entry) && Number.isSafeInteger(entry._segment) && entry._segment >= 0 && typeof entry._requestId === 'string' && entry._requestId !== '';
+/** Whether `entry` is an entry of a live channel, as capture.js writes one: its handshake or a segment. */
+export const isSegment = (entry) => isObject(entry) && Number.isSafeInteger(entry._segment) && entry._segment >= 0 && typeof entry._requestId === 'string' && entry._requestId !== '';
 
 /** The channel a segment belongs to: its tab, its request id and its type. */
 const channelOf = (entry) => JSON.stringify([entry._tabId ?? null, entry._requestId, entry._resourceType ?? null]);
