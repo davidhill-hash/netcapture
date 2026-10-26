@@ -39,6 +39,12 @@ await h.scenario('light-timeline', async (t) => {
   const TITLE = `Spring update ${token}`;
   const ready = (p) => p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 15_000 });
   const counted = (p, name, n = 1) => p.waitForFunction((k, m) => Number(document.body.dataset[k] || 0) >= m, { polling: 50, timeout: 15_000 }, name, n);
+  // A person's pause between seeing the page answer and acting again. A
+  // person does not act within the 20 ms the timeline allows between the
+  // page's clock and the network's, which would list a request the page
+  // sent just before under the next action; puppeteer can, once the page's
+  // count has moved.
+  const beat = () => h.sleep(200);
   const armedIn = async (tab, path) =>
     (
       await ext.evaluate(
@@ -99,22 +105,26 @@ await h.scenario('light-timeline', async (t) => {
   await page.click('#title');
   await page.keyboard.type(TITLE);
   await counted(page, 'autosaved');
+  await beat();
   await page.click('#search');
   await counted(page, 'searched');
-  // A person does not click again within the 20 ms the timeline allows
-  // between the page's clock and the network's, which would list the
-  // search under the next click: the click on Search reaches the server
-  // first.
-  await wait((e) => e.kind === 'click' && e.tab === tabId && e.name === 'Search', 'the click on Search');
+  await beat();
   await page.click('#odd');
   await wait((e) => e.kind === 'click' && e.tab === tabId && String(e.name ?? '').startsWith('Delete'), 'the click on the oddly named button');
-  await Promise.all([page.waitForNavigation(), page.click('#save')]);
+  // Held down as a person holds a button, rather than pressed and released
+  // at once: a click is timed from its press, and the agent puts a page's
+  // times on the wall clock to within a millisecond, so a press in the
+  // millisecond of the submit it makes can be timed after it, and the POST
+  // would be listed under the click.
+  await Promise.all([page.waitForNavigation(), page.click('#save', { delay: 50 })]);
   await ready(page);
   await h.waitFor(() => armedIn(tabId, '/timeline/post'), { what: 'the agent armed on /timeline/post' });
   await counted(page, 'present');
+  await beat();
   await page.click('#comments');
   await counted(page, 'comments');
   await wait((e) => e.kind === 'navigate' && e.how === 'same-document' && e.tab === tabId, 'the route to the comments');
+  await beat();
   await page.click('#live');
   await counted(page, 'closed');
   await page.mouse.wheel({ deltaY: 6000 });
