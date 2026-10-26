@@ -207,7 +207,7 @@ A request scores, for what it is:
 |---|---|
 | A method other than `GET`, `HEAD` or `OPTIONS` | +3 |
 | A document, XHR, fetch, `EventSource` or WebSocket | +2 |
-| Sent by a script (its initiator) | +1 |
+| Sent by a script (its initiator), as a WebSocket or an `EventSource` always is: only a script opens one, though Chrome names no initiator for a WebSocket | +1 |
 | An image, font, stylesheet, media, ping or manifest | −2 |
 | A poll: its tab sent the same method, URL without its query, and operation at least 3 times in the 30 seconds before | −3 |
 

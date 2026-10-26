@@ -10,13 +10,15 @@
 // revisions), types a new title, which the page autosaves, searches (a
 // GraphQL operation the page does not poll), clicks a button whose name a
 // page wrote to reverse and colour a terminal's line, and saves (a form
-// POSTed and redirected to the post). There the person opens a WebSocket,
-// scrolls to the end, which asks for more posts, and marks a moment. All the
+// POSTed and redirected to the post). The post opens a WebSocket as it
+// loads; there the person opens another, scrolls to the end, which asks for
+// more posts, and marks a moment. All the
 // while the edit page polls for notifications and for an unread count over
 // the same GraphQL endpoint, and another tab, open since before Start, asks
 // for its items by timer. The timeline lists each of these where it
 // belongs, the document of each navigation as exact, the values the
-// autosave and the form carried, the polls folded once they are polls, no
+// autosave and the form carried, the sockets listed though Chrome names no
+// frame or initiator for one, the polls folded once they are polls, no
 // request under another tab's action, every request once, the frames of
 // the socket with --frames on, and what the page wrote quoted and escaped.
 
@@ -107,6 +109,7 @@ await h.scenario('light-timeline', async (t) => {
   await Promise.all([page.waitForNavigation(), page.click('#save')]);
   await ready(page);
   await h.waitFor(() => armedIn(tabId, '/timeline/post'), { what: 'the agent armed on /timeline/post' });
+  await counted(page, 'present');
   await page.click('#live');
   await counted(page, 'closed');
   await page.mouse.wheel({ deltaY: 6000 });
@@ -124,6 +127,7 @@ await h.scenario('light-timeline', async (t) => {
       'kind=timeline-autosave',
       `/timeline/save?token=${token}`,
       `/timeline/post?token=${token}`,
+      `/ws?token=${token}-presence`,
       `/ws?token=${token}-live`,
       `${token}-more`,
       `${token}-other`,
@@ -182,6 +186,12 @@ await h.scenario('light-timeline', async (t) => {
     submit.some((l) => new RegExp(`^ +r\\d+ +302 POST {3}/timeline/save\\?token=${tok} +\\+\\d+ms {2}document · likely · carries e\\d+ form:title$`).test(l)) &&
       new RegExp(`^ +r\\d+ +200 GET {4}/timeline/post\\?token=${tok} +\\+0ms {2}document · exact: navigation$`).test(post[1] ?? ''),
     [...submit, ...post].join('\n'),
+  );
+  const presenceJson = json.lines.find((l) => l.type === 'request' && String(l.entry?.url ?? '').includes(`/ws?token=${token}-presence`));
+  t.check(
+    'the WebSocket the post opened as it loaded is listed under its navigation, likely, though Chrome names no frame or initiator for a socket',
+    post.some((l) => new RegExp(`^ +r\\d+ +101 GET {4}ws://${host}/ws\\?token=${tok}-presence +\\+\\d+ms {2}websocket · likely · \\d+ entries$`).test(l)),
+    JSON.stringify({ lines: post, entry: presenceJson?.entry }),
   );
 
   t.section('actions');

@@ -1368,16 +1368,22 @@ const pages = {
        document.body.dataset.ready = 'yes';`,
     ),
   /**
-   * The post, after Save: Live opens a WebSocket, sends a message and closes
-   * the socket once its echo is back (closed, so that it is filed before
-   * Stop); the page is tall, and scrolled to its end asks for more posts (a
-   * fetch), once. Its title has quotes in it.
+   * The post, after Save: as it loads, it opens a WebSocket for presence,
+   * sends "here" and closes it once its echo is back (present); Live opens
+   * another, sends a message and closes it once its echo is back (closed),
+   * each closed so that it is filed before Stop; the page is tall, and
+   * scrolled to its end asks for more posts (a fetch), once. Its title has
+   * quotes in it.
    */
   timelinePost: ({ token }) =>
     html(
       `Post "42" ${token}`,
       `<main><h1>Spring update</h1><p><button id="live" type="button">Live</button></p><div style="height: 4000px"></div><p id="end">end</p></main>`,
       `const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       const presence = new WebSocket('ws://' + location.host + '/ws?token=${token}-presence');
+       presence.onopen = () => presence.send('here');
+       presence.onmessage = () => presence.close(1000, 'done');
+       presence.onclose = () => count('present');
        document.getElementById('live').addEventListener('click', () => {
          const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-live');
          ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', channel: 'posts' }));

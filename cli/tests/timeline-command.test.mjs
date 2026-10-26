@@ -75,11 +75,12 @@ const entry = (t, method, url, type, fields = {}) => ({
   ...fields,
 });
 const status = (code) => ({ response: { status: code, headers: [], content: { size: 0, mimeType: 'text/html' } } });
-const segment = (k, t, time, frames) => ({
-  ...entry(t, 'GET', 'wss://blog.example.com/live', 'WebSocket', { _requestId: 'W1', _segment: k, time }),
-  ...status(101),
-  ...(frames ? { _webSocketMessages: frames } : {}),
-});
+// A WebSocket's entries, as capture.js records them: Chrome names no frame
+// and no initiator for a socket.
+const segment = (k, t, time, frames) => {
+  const { _frameId, _initiator, ...socket } = entry(t, 'GET', 'wss://blog.example.com/live', 'WebSocket', { _requestId: 'W1', _segment: k, time });
+  return { ...socket, ...status(101), ...(frames ? { _webSocketMessages: frames } : {}) };
+};
 const frame = (type, t, data) => ({ type, time: (T + t) / 1000, opcode: 1, data });
 const ENTRIES = [
   entry(50, 'GET', '/admin/posts/42/edit', 'Document', { _requestId: 'D0', _initiator: { type: 'other' } }), // r0

@@ -111,17 +111,18 @@ const ROWS = [
   row(21_058, 'POST', '/admin/posts/42', 'Document', { req: 'P1', status: 302, initiator: 'other' }), // r15
   row(21_150, 'GET', '/admin/posts/42', 'Document', { req: 'P1', initiator: 'other' }), // r16
   row(21_300, 'GET', '/sw/sync', 'Fetch', { req: 'SW1', frame: undefined, initiator: 'other', target: 'service_worker' }), // r17
-  row(22_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 30, size: 0, hasBody: false }), // r18
+  // A WebSocket's entries, as Chrome reports a socket: no frame and no initiator.
+  row(22_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 30, size: 0, hasBody: false, frame: undefined, initiator: undefined }), // r18
   row(23_000, 'POST', '/graphql', 'Fetch', { req: 'G4', op: 'graphql:Unread' }), // r19
   row(23_500, 'POST', '/graphql', 'Fetch', { req: 'G5', op: 'graphql:SearchPosts' }), // r20
   row(24_000, 'GET', '/api/notifications?since=4', 'XHR', { req: 'N4' }), // r21
   row(30_400, 'GET', '/api/posts?page=2', 'XHR', { req: 'X4', initiator: 'other' }), // r22
   row(30_410, 'GET', 'https://pay.example.com/api/rates', 'XHR', { req: 'X5', initiator: 'other', frame: 'F2' }), // r23
   row(30_500, 'GET', '/assets/lazy.png', 'Image', { req: 'S4', initiator: 'parser' }), // r24
-  row(32_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 10_000, size: 0, hasBody: false }), // r25
+  row(32_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 10_000, size: 0, hasBody: false, frame: undefined, initiator: undefined }), // r25
   row(40_000, 'GET', '/api/notifications?since=5', 'XHR', { req: 'N5' }), // r26
   row(40_100, 'GET', '/assets/late.png', 'Image', { req: 'S5', initiator: 'parser' }), // r27
-  row(42_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 3_000, size: 0, hasBody: false }), // r28
+  row(42_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 3_000, size: 0, hasBody: false, frame: undefined, initiator: undefined }), // r28
 ];
 
 const tl = buildTimeline(EVENTS, ROWS);
@@ -240,9 +241,21 @@ check("a live channel's entries are one request, in the place of its first, its 
   assert.equal(tl.byRow.get(28), ws);
   assert.deepEqual(ws.rows, [18, 25, 28]);
   assert.equal(ws.ms, 23_000);
-  assert.deepEqual(placed(18), [10, 'likely', 3]);
+  assert.deepEqual(placed(18), [10, 'likely', 3], 'a WebSocket 2, opened by a script 1, though Chrome names neither its frame nor its initiator');
   assert.equal(tl.requests.length, ROWS.length - 2);
   assert.deepEqual(channelsOf(tl).map((c) => [c.request.r, c.rows]), [[18, [18, 25, 28]]]);
+});
+
+check('a WebSocket opened on load, or more than 100 ms after a click, is listed: only a script opens one', () => {
+  const load = ev(50_000, 'navigate', { url: `${BLOG}/admin/live`, how: 'load', req: 'D5' });
+  const click = ev(52_000, 'click', { url: `${BLOG}/admin/live`, role: 'button', name: 'Live' });
+  const socket = (t, req, n) => ({ ...row(t, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req, status: 101, frame: undefined, initiator: undefined }), n });
+  const read = buildTimeline([load, click], [{ ...row(50_000, 'GET', '/admin/live', 'Document', { req: 'D5', initiator: 'other' }), n: 0 }, socket(50_800, 'W5', 1), socket(52_300, 'W6', 2)]);
+  assert.deepEqual([read.byRow.get(1).anchor.e, read.byRow.get(1).label, read.byRow.get(1).score], [load.n, 'likely', 3]);
+  assert.deepEqual([read.byRow.get(2).anchor.e, read.byRow.get(2).label, read.byRow.get(2).score], [click.n, 'likely', 3]);
+  const text = timelineLines(read).map((l) => l.text);
+  assert.ok(!text.some((l) => l.includes('background')), text.join('\n'));
+  assert.equal(text.filter((l) => / websocket · likely$/.test(l)).length, 2, text.join('\n'));
 });
 
 check('a value a request carries is a recorded fact, on the hop it went in, and makes the request likely', () => {

@@ -474,7 +474,7 @@ try {
     }
   });
 
-  await check('/timeline links to its edit page, which loads its assets, polls, autosaves, searches and is saved with a redirect to the post', async () => {
+  await check('/timeline links to its edit page, which loads its assets, polls, autosaves, searches and is saved with a redirect to the post, which opens a socket as it loads', async () => {
     const list = await (await fetch(local('/timeline?token=tl'))).text();
     assert.ok(list.includes('<a id="edit" href="/timeline/edit?token=tl">Edit</a>'), list);
     const edit = await (await fetch(local('/timeline/edit?token=tl'))).text();
@@ -509,6 +509,8 @@ try {
     for (const part of [
       '<title>Post "42" tl</title>',
       '<button id="live" type="button">Live</button>',
+      "new WebSocket('ws://' + location.host + '/ws?token=tl-presence')",
+      "presence.onopen = () => presence.send('here');",
       "new WebSocket('ws://' + location.host + '/ws?token=tl-live')",
       "ws.send(JSON.stringify({ type: 'subscribe', channel: 'posts' }))",
       "fetch('/api/items.json?token=tl-more')",

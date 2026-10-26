@@ -28,13 +28,15 @@
 //   method other than GET, HEAD or OPTIONS     +3
 //   document, XHR, fetch, EventSource, WebSocket   +2
 //   same frame as the action                  +2   (an action, not a navigation)
-//   initiator script                           +1
+//   initiator script (a live channel's always)  +1
 //   started within 100 ms of the action        +1   (an action, not a navigation)
 //   image, font, stylesheet, media, ping, manifest -2
 //   polling: the same method, URL without its query and operation at
 //   least 3 times in the 30 s before, in its tab   -3, and never likely by its score
 //
-// A score of 3 is likely. A service worker's request that carries no value
+// A score of 3 is likely. Only a script opens a WebSocket or an EventSource,
+// and Chrome names no initiator for a WebSocket, nor a frame: a live channel
+// counts as a script's. A service worker's request that carries no value
 // is background, whatever its score. A request listed under nothing, before
 // the first action, more than 10 s after the last or in a tab without any,
 // is shown with a score of 2 (a document, an XHR or a fetch) and has no
@@ -233,7 +235,8 @@ function scoreOf(request, action) {
   let score = 0;
   if (method && !READ_METHODS.has(method)) score += 3;
   if (API_TYPES.has(request.type)) score += 2;
-  if (row.initiator === 'script') score += 1;
+  // Only a script opens a live channel, though Chrome names no initiator for a WebSocket.
+  if (row.initiator === 'script' || request.channel) score += 1;
   if (STATIC_TYPES.has(request.type)) score -= 2;
   if (request.polling >= POLL_COUNT) score -= 3;
   if (action) {
