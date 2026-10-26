@@ -41,8 +41,8 @@ await h.scenario('page-events', async (t) => {
   const record = await ext.chooseRecording({ actions: true });
   const idle = await ext.waitForPopup((p) => p.pages !== null, { what: 'the Pages line' });
   t.check(
-    'Actions is a switch under Streams, and with it the Record choice is Custom; Light is not offered yet',
-    record.actions === true && record.preset === 'custom' && idle.record.preset === 'custom' && idle.record.actions === true && !idle.record.presets.includes('light'),
+    'Actions is a switch under Streams, and switched on over Network only it makes the Record choice Light',
+    record.actions === true && record.preset === 'light' && idle.record.preset === 'light' && idle.record.actions === true && idle.record.presets.includes('light'),
     JSON.stringify({ record, popup: idle.record }),
   );
   t.check(
@@ -57,7 +57,7 @@ await h.scenario('page-events', async (t) => {
   const policy = started.state.policy;
   t.check(
     "the policy pins actions on the site the popup proposed, and the server keeps events",
-    policy?.actions === true && h.canonical(policy.pages) === h.canonical(['blog.example.test']) && policy.preset === 'custom' && !policy.off && policy.server?.events === true,
+    policy?.actions === true && h.canonical(policy.pages) === h.canonical(['blog.example.test']) && policy.preset === 'light' && !policy.off && policy.server?.events === true,
     JSON.stringify(policy),
   );
   // Once the popup's refresh has shown the pinned policy, after Start's answer.

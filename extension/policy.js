@@ -127,12 +127,11 @@ export const PRESET_LABELS = Object.freeze({
 });
 
 /**
- * The presets the popup and Settings offer, besides Custom. The others
- * switch on page streams that this version does not record yet, or not
- * fully: Light is actions with the timeline that reads them, which comes in
- * a later version, and until then Actions is a switch of Custom.
+ * The presets the popup and Settings offer, besides Custom: Network only,
+ * and Light, which adds Actions, read with `netcapture timeline`. The others
+ * switch on page streams that this version does not record yet.
  */
-export const OFFERED_PRESETS = Object.freeze(['network']);
+export const OFFERED_PRESETS = Object.freeze(['network', 'light']);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isCap = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 1;
@@ -154,8 +153,8 @@ export function matchPreset(record) {
 /**
  * What a record made of these switches is named: the preset it matches, when
  * this version offers that preset, and Custom otherwise. Switches that
- * happen to match a preset not offered yet, such as Actions alone, which is
- * Light's, are Custom until a version offers it.
+ * happen to match a preset not offered yet, such as Standard's, are Custom
+ * until a version offers it.
  */
 function nameOf(record) {
   const name = matchPreset(record);

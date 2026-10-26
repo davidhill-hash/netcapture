@@ -95,7 +95,7 @@ check('Light adds actions, Standard outlines, Full site everything with no body 
   });
 });
 
-check('only Network only is offered until the page streams exist', () => assert.deepEqual(OFFERED_PRESETS, ['network']));
+check('Network only and Light are offered: the other presets record streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light']));
 
 check('every preset and Custom has a label', () =>
   assert.deepEqual(PRESET_LABELS, { network: 'Network only', light: 'Light', standard: 'Standard', full: 'Full site', custom: 'Custom' }));
@@ -150,14 +150,21 @@ check('Custom keeps its own switches, and is Custom only when they match no pres
   assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), { preset: 'custom', ...PRESETS.full });
 });
 
-check('Actions alone is Custom until Light is offered, though its switches are Light\'s', () => {
+check("Actions switched on over Network only is Light, and a record saved as Custom with Light's switches reads as Light", () => {
   const actions = withSwitches(presetRecord('network'), { actions: true });
-  assert.deepEqual(actions, { preset: 'custom', ...PRESETS.light });
-  assert.equal(normalizeRecord(actions).preset, 'custom');
-  assert.equal(resolvePolicy({ record: actions }).preset, 'custom');
+  assert.deepEqual(actions, { preset: 'light', ...PRESETS.light });
+  // As a version that did not offer Light saved Actions switched on.
+  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.light }), presetRecord('light'));
+  assert.equal(resolvePolicy({ record: { preset: 'custom', ...PRESETS.light } }).preset, 'light');
   assert.equal(withSwitches(actions, { actions: false }).preset, 'network');
-  // A Light saved by a version that offers it is still Light.
+  assert.equal(withSwitches(actions, { bodies: 'all' }).preset, 'custom');
   assert.deepEqual(normalizeRecord({ preset: 'light' }), presetRecord('light'));
+});
+
+check("Standard's switches are Custom until Standard is offered", () => {
+  const outlines = withSwitches(presetRecord('light'), { outlines: true });
+  assert.deepEqual(outlines, { preset: 'custom', ...PRESETS.standard });
+  assert.equal(normalizeRecord(outlines).preset, 'custom');
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {

@@ -72,12 +72,13 @@ project uses [Semantic Versioning](https://semver.org/).
   with it. It sends no more events, and warns, when a reply does not count
   the ones it was sent, and says so when the server does not offer the
   feature.
-- The popup chooses what to **Record**: Network only, or Custom, with
-  **Streams** for the body settings, Bodies (Text, All or None) and Cap
-  (1 MB, 2 MB, 10 MB, 32 MB or No limit). Each change is saved at once, and
-  while recording the controls show what the capture started with. Settings
-  has the same choice. The presets that also record page activity come with
-  it in later versions.
+- The popup chooses what to **Record**: Network only, Light, which adds
+  **Actions** (below), or Custom, with **Streams** for the body settings,
+  Bodies (Text, All or None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No
+  limit), and Actions. Each change is saved at once, and while recording the
+  controls show what the capture started with. Settings has the same
+  choice. The presets that record more of the page, Standard and Full site,
+  come in later versions.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,
@@ -111,9 +112,9 @@ project uses [Semantic Versioning](https://semver.org/).
   starts or **Discard**. A reply that does not count the events it was sent
   keeps them in the browser, records a gap and sends that server no more,
   and so does a server that stops listing the feature mid-capture. The popup
-  counts a capture's events. Actions alone is Custom: the Light preset,
-  which it makes, is offered with the timeline that reads it, in a later
-  version.
+  counts a capture's events. Network only with Actions is the **Light**
+  preset, and `netcapture timeline` reads what it records with the
+  requests.
 - Page activity is recorded only on the sites chosen when recording starts.
   With Actions on, the popup's **Pages on** line proposes the site of the
   active tab, its host without a leading `www.`, and **change** takes other
