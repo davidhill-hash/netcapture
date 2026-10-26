@@ -23,8 +23,10 @@ skips a kind it does not know.
 
 ## Reading events
 
-- `netcapture events <id>` lists them, one line each, and
-  `netcapture event <id> e<n>` prints one whole ([docs/cli.md](cli.md)).
+- `netcapture timeline <id>` lists them with the capture's requests, in
+  time, each request under the action it started after, `netcapture events
+  <id>` lists them alone, one line each, and `netcapture event <id> e<n>`
+  prints one whole ([docs/cli.md](cli.md)).
 - `view=events` and `view=event` of the read API return them as rows and as
   stored ([docs/protocol.md](protocol.md#viewevents)).
 - The HAR download ends with them, as `log._events`, in the order recorded.
@@ -460,6 +462,20 @@ A server with the events feature gives index rows these fields, so the joins
 need no entry fetched. The requests made after a navigation, in its tab and
 page, are those it led to; that a request followed an event in time does not
 say the event caused it.
+
+`netcapture timeline` reads the joins with the times
+([docs/cli.md](cli.md#reading-a-capture)): it lists each request under the
+last action of its tab that it started after, within 10 seconds, or under
+the navigation that loaded a document since, and labels it. Two labels are
+recorded facts: `exact`, the request a navigation names by its `req`, and
+`carries`, a value link. The others, `likely` and `nearby`, are read when the
+capture is read, from when a request started and what it is: its method,
+type, frame and initiator, and whether its tab sends it again and again. A
+request listed under a click started after the click and before the next
+action; something else may have sent it, such as a timer, a poll, another
+frame or a service worker, and an action may have caused a request that
+started later. The reading can improve in a later version without the
+capture being recorded again.
 
 ## What is masked
 

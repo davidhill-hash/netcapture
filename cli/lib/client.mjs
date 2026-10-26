@@ -23,6 +23,23 @@ export const withProject = (id, project, extra = '') =>
 /** The largest page a server returns from a listing. */
 const PAGE = 200;
 
+/** How many entries a command reads at once, as for the segments of a live channel. */
+const ENTRY_READS = 6;
+
+/** `fn` of each of `items`, at most `limit` at a time, in their order. */
+async function eachLimited(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 /**
  * A client of the server at `base`, which sends `secret` in a header, never
  * in the URL. The protocol also accepts ?key= so a capture can be opened by
@@ -104,6 +121,20 @@ export function createClient({ base, secret, flag }) {
     return matches[0].project;
   }
 
+  /** Entry `n` of capture `id` in `project`, as stored (view=entry). */
+  async function entry(id, project, n) {
+    return (await (await api(withProject(id, project, `&view=entry&n=${n}`))).json()).entry;
+  }
+
+  /**
+   * The entries `ns` of capture `id` in `project`, in their order, read at
+   * most ENTRY_READS at a time; `known` maps the n of an entry already read
+   * to it.
+   */
+  function entries(id, project, ns, known = new Map()) {
+    return eachLimited(ns, ENTRY_READS, (n) => (known.has(n) ? known.get(n) : entry(id, project, n)));
+  }
+
   /**
    * What the server answers at GET /api/ingest, unauthenticated: its
    * capabilities, or null when it does not say.
@@ -130,5 +161,5 @@ export function createClient({ base, secret, flag }) {
     fail('this server does not store page activity (no "events" feature)');
   }
 
-  return { base, secret, auth, api, captures, projectOf, capabilities, requireEvents };
+  return { base, secret, auth, api, captures, projectOf, entry, entries, capabilities, requireEvents };
 }
