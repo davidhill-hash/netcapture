@@ -508,7 +508,9 @@ project uses [Semantic Versioning](https://semver.org/).
   arguments and prints what it printed.
 - `cli/lib/normalise.mjs` is how every reader reads a capture's entries: a
   live channel's handshake entry and segments joined by `_requestId` into
-  one, as release 1.0 recorded a socket, and a `304` with the body Chrome
+  one, as release 1.0 recorded a socket, with each frame an upload left
+  out as `{"_dropped": true}` in its place, so that a frame is where value
+  links and `_masked` say it is, and a `304` with the body Chrome
   kept read as the `200` it stands for, with a `Content-Type` from Chrome's
   `mimeType` where the response has none. docs/cli.md, under Reading
   entries, says how a script can read a downloaded HAR with it. Each module

@@ -33,7 +33,10 @@ export interface Har {
   [member: string]: unknown;
 }
 
-/** The entries of one live channel joined into one, or null when none is a segment. */
+/**
+ * The entries of one live channel joined into one, or null when none is a
+ * segment. A frame an upload left out is `{ _dropped: true }` in its place.
+ */
 export declare function joinChannel(entries: readonly unknown[]): HarEntry | null;
 /** An entry as a reader takes it: a revalidated 304 with its body read as a 200, and a Content-Type from its mimeType. */
 export declare function normaliseEntry<T>(entry: T): T | HarEntry;

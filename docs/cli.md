@@ -342,7 +342,12 @@ and of the web UI goes through, reads them as such:
   `_webSocketMessages` or `_eventSourceMessages`, and a `time` to the end of
   the last segment, with `_segments` the number of entries joined and
   `_segmentsMissing` how many were not there. A segment's `_masked` places
-  name its own frames; joined, they count from the channel's first frame.
+  name its own frames; joined, they count from the channel's first frame. A
+  frame an upload left out of a segment, cut to fit after a `413` and
+  counted in `_webSocketMessagesDropped` or `_eventSourceMessagesDropped`,
+  is `{"_dropped": true}` in its place, after the frames the segment kept,
+  so that frame `i` of the joined list is the channel's frame `i`, as
+  `_masked` places and value links (`ws:<i>`) count them.
 - **Revalidated responses.** A `304` that revalidated a cached response
   carries the body Chrome kept, and Chrome reports no `Content-Type` for it.
   With a body, it reads as the `200` it stands for, marked `_revalidated:

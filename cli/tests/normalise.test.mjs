@@ -6,6 +6,8 @@
 
 import assert from 'node:assert/strict';
 
+import { byteSize } from '../../extension/batch.js';
+import { fitEntry } from '../../extension/capture.js';
 import { joinChannel, normaliseEntries, normaliseEntry, normaliseHar } from '../lib/normalise.mjs';
 
 const results = [];
@@ -85,8 +87,16 @@ const request = (url, start, extra = {}) => ({
     assert.deepEqual(out[0], entries[0]);
     assert.deepEqual(out[2], entries[2]);
   });
-  check('carrying every frame of every segment, in order', () =>
-    assert.deepEqual(socket._webSocketMessages.map((m) => m.data), ['{"type":"subscribe"}', '{"ok":true}', '{"password":"[masked:password]"}', '{"bye":1}']));
+  check('carrying every frame of every segment, in order, and a placeholder for each an upload left out', () =>
+    assert.deepEqual(socket._webSocketMessages.map((m) => m.data ?? m), [
+      '{"type":"subscribe"}',
+      '{"ok":true}',
+      '{"password":"[masked:password]"}',
+      '{"bye":1}',
+      { _dropped: true },
+      { _dropped: true },
+      { _dropped: true },
+    ]));
   check('from the start of its handshake to the end of its last segment', () => {
     assert.equal(socket.startedDateTime, at(100));
     assert.equal(socket.time, 14_900);
@@ -104,6 +114,52 @@ const request = (url, start, extra = {}) => ({
     assert.equal('_segment' in socket, false);
     assert.equal('_segmentsMissing' in socket, false);
     assert.equal(socket._webSocketMessagesDropped, 3);
+  });
+}
+
+// --- a segment cut to fit an upload, with more after it ---------------------------
+{
+  // Twelve frames in segments of six, as the page exchanged them: frames 4
+  // and 8 it sent, each with a password, masked where they are in their
+  // segments. The first segment was cut to its first two frames after a
+  // 413, and the frames it left out are counted; its _masked still names
+  // frame 4, as capture.js leaves it.
+  const frame = (i) => (i === 4 || i === 8 ? wsFrame('send', 1_000 + i, `{"i":${i},"password":"[masked:password]"}`) : wsFrame('receive', 1_000 + i, `{"i":${i}}`));
+  const [cut] = normaliseEntries([
+    piece(0, { start: 0, time: 5 }),
+    piece(1, { start: 5, time: 1_000, frames: [0, 1].map(frame), masked: [{ at: 'frame:4:$.password', reason: 'password' }], dropped: 4 }),
+    piece(2, { start: 1_005, time: 1_000, frames: [6, 7, 8, 9, 10, 11].map(frame), masked: [{ at: 'frame:2:$.password', reason: 'password' }] }),
+  ]);
+  const list = cut._webSocketMessages;
+  check('frames a cut left out of a segment are placeholders in their places, so that frame i of the channel is frame i of the list', () => {
+    assert.equal(list.length, 12);
+    assert.deepEqual(list.slice(2, 6), [{ _dropped: true }, { _dropped: true }, { _dropped: true }, { _dropped: true }]);
+    assert.deepEqual(list.map((m, i) => (m._dropped ? null : JSON.parse(m.data).i === i)), [true, true, null, null, null, null, true, true, true, true, true, true]);
+    assert.equal(cut._webSocketMessagesDropped, 4);
+  });
+  check("each segment's masked places name the channel's frames they named, one a cut left out included", () => {
+    assert.deepEqual(cut._masked, [{ at: 'frame:4:$.password', reason: 'password' }, { at: 'frame:8:$.password', reason: 'password' }]);
+    assert.deepEqual(list[4], { _dropped: true });
+    assert.equal(JSON.parse(list[8].data).password, '[masked:password]');
+  });
+
+  // The same, cut as the extension cuts a segment the server refused: by
+  // fitEntry(), to the size of the segment with its first two frames.
+  const whole = piece(1, { start: 5, time: 1_000, frames: [0, 1, 2, 3, 4, 5].map(frame), masked: [{ at: 'frame:4:$.password', reason: 'password' }] });
+  const room = byteSize({ ...whole, _webSocketMessages: whole._webSocketMessages.slice(0, 2), _webSocketMessagesDropped: 4 });
+  const fitted = fitEntry(whole, room);
+  const [refitted] = normaliseEntries([piece(0, { start: 0, time: 5 }), fitted, piece(2, { start: 1_005, time: 1_000, frames: [6, 7, 8, 9, 10, 11].map(frame), masked: [{ at: 'frame:2:$.password', reason: 'password' }] })]);
+  check('and so are the frames the extension cuts from a segment to fit, by fitEntry()', () => {
+    assert.deepEqual([fitted._webSocketMessages.length, fitted._webSocketMessagesDropped], [2, 4]);
+    assert.deepEqual(refitted, cut);
+  });
+
+  // A count of frames left out that no segment netcapture writes could
+  // have: counted, and not filled in.
+  const [made] = normaliseEntries([piece(1, { start: 5, time: 5, frames: [frame(0)], dropped: 1e12 }), piece(2, { start: 10, time: 5, frames: [frame(1)] })]);
+  check('a count of left-out frames larger than any segment holds is added up, and not filled in', () => {
+    assert.equal(made._webSocketMessagesDropped, 1e12);
+    assert.deepEqual(made._webSocketMessages.map((m) => JSON.parse(m.data).i), [0, 1]);
   });
 }
 
@@ -153,7 +209,7 @@ const request = (url, start, extra = {}) => ({
     piece(2, { kind: 'sse', id: 'sse.1', start: 1_000, time: 500, frames: [message(1_200, '2')], error: 'net::ERR_ABORTED', dropped: 1 }),
   ]);
   check("an event stream's messages are joined, and it ends as its last segment did", () => {
-    assert.deepEqual(stream._eventSourceMessages.map((m) => m.eventId), ['0', '1', '2']);
+    assert.deepEqual(stream._eventSourceMessages.map((m) => m.eventId ?? m), ['0', '1', '2', { _dropped: true }]);
     assert.equal(stream._webSocketMessages, undefined);
     assert.equal(stream.time, 1_500);
     assert.equal(stream._error, 'net::ERR_ABORTED');

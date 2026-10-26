@@ -353,7 +353,7 @@ before [masking](#what-is-masked). `netcapture fields` prints them
 | `part:<name>` | A text part of a multipart body, or the file name of a file part |
 | `body:<path>` | A value of a JSON body, by its path (`$.post.title`, `$.tags[0]`), GraphQL variables among them (`$.variables.name`); a string argument written into a GraphQL document; an element or attribute of an XML body (`/post/title`), read as a parser reads it, its references decoded and an element's CDATA sections joined with the text around them |
 | `body` | A body of no format, as `text/plain`, whole |
-| `ws:<i>:<path>` | A value of the `i`-th frame of a WebSocket, which the page sent, counted from 0 among all the socket's frames, across its segments, as a reader that joins them counts them (see [docs/extension.md](extension.md#live-channels)) |
+| `ws:<i>:<path>` | A value of the `i`-th frame of a WebSocket, which the page sent, counted from 0 among all the socket's frames, across its segments, as a reader that joins them counts them (see [docs/extension.md](extension.md#live-channels)), frames an upload left out included ([Reading entries](cli.md#reading-entries)) |
 | `ws:<i>` | Such a frame of no format, whole |
 | `<at>><path>` | What a string there holds one level down, JSON, a GraphQL query or urlencoded fields: `form:data>$.slug`, `query:variables>$.id`, `body:$.query>colour` |
 

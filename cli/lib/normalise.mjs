@@ -8,7 +8,10 @@
 //     (`_segment: 1, 2, ...`; docs/extension.md, Live channels). Its entries
 //     are joined into one, in the place of its first, as release 1.0
 //     recorded a socket: its handshake's request and response, every frame
-//     in order, and a duration to the end of its last segment.
+//     in order, and a duration to the end of its last segment. A frame an
+//     upload left out of a segment, after a 413, is a placeholder in its
+//     place, so that the i-th frame joined is the channel's i-th, as
+//     `_masked` places and value links count them.
 //   - A 304 that revalidated a cached response carries the body Chrome kept,
 //     and no Content-Type. With a body, it is read as the 200 it stands for,
 //     marked `_revalidated: true`.
@@ -22,6 +25,14 @@
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const FRAME_KEYS = ['_webSocketMessages', '_eventSourceMessages'];
+/**
+ * The most frames left out of one segment that are put back as
+ * placeholders. capture.js ends a segment at 500 frames (SEGMENTS there), so
+ * a cut leaves out at most as many; a count over twice that is not one it
+ * wrote, and is added up but not filled in, so that a made-up count cannot
+ * have a reader make millions of placeholders.
+ */
+const DROPPED_FILLED_MAX = 1000;
 
 /** Whether `entry` is an entry of a live channel, as capture.js writes one. */
 const isSegment = (entry) => isObject(entry) && Number.isSafeInteger(entry._segment) && entry._segment >= 0 && typeof entry._requestId === 'string' && entry._requestId !== '';
@@ -45,8 +56,12 @@ const rebased = (place, offset) => (offset && typeof place === 'string' ? place.
  * segment by `_segment` (its handshake, `_segment: 0`, when it is there)
  * with every frame or message of them all, in order, `time` running to the
  * end of the last, `timings.receive` by as much, and the `_error` of the
- * last that has one. `_masked` lists each place once, a frame's counted from
- * the channel's first frame. `_segments` says how many entries were joined,
+ * last that has one. A frame cut from a segment to fit an upload, which
+ * its `_webSocketMessagesDropped` or `_eventSourceMessagesDropped` counts,
+ * is `{ _dropped: true }` in its place, after the frames the segment kept,
+ * so that frame i of the channel is frame i of the list. `_masked` lists
+ * each place once, a frame's counted from the channel's first frame, frames
+ * left out included. `_segments` says how many entries were joined,
  * and `_segmentsMissing` how many numbers from 0 to the last are not there,
  * when any is not. A segment there twice is joined once.
  */
@@ -65,7 +80,8 @@ export function joinChannel(entries) {
   let error = base._error;
   let end = spanOf(base)?.end ?? null;
   for (const piece of pieces) {
-    // A frame's place in a segment is counted from that segment's first.
+    // A frame's place in a segment is counted from that segment's first,
+    // and in the channel from its first, placeholders included.
     const offset = FRAME_KEYS.reduce((n, key) => n + frames.get(key).length, 0);
     for (const item of Array.isArray(piece._masked) ? piece._masked : []) {
       const place = isObject(item) ? { ...item, at: rebased(item.at, offset) } : item;
@@ -79,8 +95,11 @@ export function joinChannel(entries) {
       // arguments a call takes, which a long segment from another tool is over.
       const list = frames.get(key);
       if (Array.isArray(piece[key])) for (const frame of piece[key]) list.push(frame);
+      // A cut keeps a segment's first frames, and leaves out the rest.
       const count = Number(piece[`${key}Dropped`]);
-      if (Number.isSafeInteger(count) && count > 0) dropped.set(key, (dropped.get(key) ?? 0) + count);
+      if (!Number.isSafeInteger(count) || count <= 0) continue;
+      dropped.set(key, (dropped.get(key) ?? 0) + count);
+      if (count <= DROPPED_FILLED_MAX) for (let i = 0; i < count; i++) list.push({ _dropped: true });
     }
     if (piece._error !== undefined) error = piece._error;
     const span = spanOf(piece);
@@ -88,7 +107,7 @@ export function joinChannel(entries) {
   }
 
   for (const key of FRAME_KEYS) {
-    if (pieces.some((piece) => key in piece)) joined[key] = frames.get(key);
+    if (dropped.has(key) || pieces.some((piece) => key in piece)) joined[key] = frames.get(key);
     if (dropped.has(key)) joined[`${key}Dropped`] = dropped.get(key);
   }
   if (masked.length) joined._masked = masked;
