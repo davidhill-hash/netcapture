@@ -79,7 +79,16 @@ export interface TimelineFrame {
   frame: Record<string, unknown>;
 }
 
-export type TimelineItem = TimelineEvent | TimelineAlone | TimelineFrame;
+/** The frames of a channel whose times are no time of day, as release 1.0.0 recorded them: how many, in the channel's place. */
+export interface TimelineUntimed {
+  type: 'untimed';
+  t: number | null;
+  request: TimelineRequest;
+  count: number;
+  channel: 'ws' | 'sse';
+}
+
+export type TimelineItem = TimelineEvent | TimelineAlone | TimelineFrame | TimelineUntimed;
 
 export interface Timeline {
   items: TimelineItem[];
@@ -92,7 +101,7 @@ export interface Timeline {
 
 export interface TimelineLine {
   text: string;
-  type: 'event' | 'request' | 'background' | 'frame';
+  type: 'event' | 'request' | 'background' | 'frame' | 'untimed';
   depth: 0 | 1;
   block: number;
   /** The time of its block's first line. */

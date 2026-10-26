@@ -44,8 +44,12 @@
 //
 // A live channel's entries, its handshake and segments, are one request in
 // the place of its first: the index rows of one tab, request id and type
-// WebSocket or EventSource. Its frames come from its entries, which the
-// command fetches for --frames on (channelsOf(), withFrames()).
+// WebSocket or EventSource. A socket recorded as one entry, without a request
+// id, as release 1.0 and other tools record one, is a channel of its own.
+// Its frames come from its entries, which the command fetches for --frames
+// on (channelsOf(), withFrames()), and are placed in time when their times
+// are times of day: release 1.0.0 recorded Chrome's monotonic clock, seconds
+// since the computer started.
 //
 // Every string here came from a page, a server or another client, and is
 // printed as cli/lib/events.mjs prints such strings: quoted, escaped and
@@ -59,6 +63,8 @@ export const SKEW_MS = 20;
 export const WINDOW_MS = 10_000;
 /** A request started this soon after an action scores for it. */
 export const QUICK_MS = 100;
+/** How long before its channel began a frame's time can be and be a time of day still: an earlier one is on another clock. */
+const FRAME_SLACK_MS = 60_000;
 /** How far back polling is looked for, and how many requests before make one a poll. */
 export const POLL_MS = 30_000;
 export const POLL_COUNT = 3;
@@ -145,7 +151,7 @@ function newRequest(row) {
     type,
     start,
     ms: num(row.ms) ? row.ms : 0,
-    channel: CHANNEL_TYPES.has(type) && str(row.req),
+    channel: CHANNEL_TYPES.has(type),
     links: [],
     exact: null,
     anchor: null,
@@ -175,7 +181,8 @@ function spanChannel(request, rows) {
 /**
  * The requests of `rows` (view=index rows), a live channel's entries as one
  * in the place of its first, with { r, rows, row, start, ms, ... }: r is the
- * n of its first row, rows the n of every row joined.
+ * n of its first row, rows the n of every row joined. A channel's entries
+ * share a request id; one without is a channel of one entry.
  */
 function requestsOf(rows) {
   const list = [];
@@ -183,7 +190,7 @@ function requestsOf(rows) {
   for (const row of rows) {
     if (!isObject(row) || !Number.isSafeInteger(row.n)) continue;
     const request = newRequest(row);
-    if (request.channel) {
+    if (request.channel && str(row.req)) {
       const id = JSON.stringify([key(row.tab), row.req, request.type]);
       const known = channels.get(id);
       if (known) {
@@ -345,10 +352,13 @@ export function channelsOf(timeline) {
 
 /**
  * `timeline` with the frames of its live channels as items of their own, in
- * time: `joined` maps a channel's r to its entries joined
- * (cli/lib/normalise.mjs joinChannel()). A frame is numbered by its place
- * among the channel's, as value links count them (`ws:<i>`), a frame an
- * upload left out included.
+ * time: `joined` maps a channel's r to its entry, its entries joined
+ * (cli/lib/normalise.mjs joinChannel()) or the one entry it is. A frame is
+ * numbered by its place among the channel's, as value links count them
+ * (`ws:<i>`), a frame an upload left out included. A frame is placed by its
+ * time when that is a time of day, from FRAME_SLACK_MS before its channel
+ * began; those that are not, as release 1.0.0 recorded them, are counted on
+ * one item of the channel's, { type: 'untimed', count }, in its place.
  */
 export function withFrames(timeline, joined) {
   const items = [...timeline.items];
@@ -357,11 +367,18 @@ export function withFrames(timeline, joined) {
     if (!request || !isObject(entry)) continue;
     const ws = Array.isArray(entry._webSocketMessages);
     const frames = ws ? entry._webSocketMessages : Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : [];
+    const channel = ws ? 'ws' : 'sse';
+    let untimed = 0;
     frames.forEach((frame, i) => {
-      const t = isObject(frame) && !frame._dropped && num(frame.time) ? timeOf(frame.time * 1000) : null;
-      if (t === null) return;
-      items.push({ type: 'frame', t, rank: 2, n: request.r, i, request, frame, channel: ws ? 'ws' : 'sse' });
+      if (!isObject(frame) || frame._dropped) return;
+      const t = num(frame.time) ? timeOf(frame.time * 1000) : null;
+      if (t === null || request.start === null || t < request.start - FRAME_SLACK_MS) {
+        untimed += 1;
+        return;
+      }
+      items.push({ type: 'frame', t, rank: 2, n: request.r, i, request, frame, channel });
     });
+    if (untimed) items.push({ type: 'untimed', t: request.start, rank: 2, n: request.r, i: -1, request, count: untimed, channel });
   }
   items.sort((a, b) => byTime(a, b) || (a.i ?? 0) - (b.i ?? 0));
   return { ...timeline, items };
@@ -447,8 +464,9 @@ function frameText(item) {
 /**
  * The lines of `timeline`: each { text, type, depth, block, bt, t, item }
  * and, for a line of a request, `request`, of the folded ones `folded`.
- * `type` is event, request, background or frame; `depth` 1 for a line
- * listed under the event of its block (`block`, whose time is `bt`).
+ * `type` is event, request, background, frame or untimed (the frames of a
+ * channel that have no time of day); `depth` 1 for a line listed under the
+ * event of its block (`block`, whose time is `bt`).
  *
  * `requests` is api (the default: requests shown, the others folded into
  * "+N background"), all (every request, with its label) or none. `force`
@@ -523,6 +541,11 @@ export function timelineLines(timeline, { requests = 'api', force = null } = {})
     if (item.type === 'frame') {
       const kind = `${item.channel} ${dirOf(item.frame)}`;
       push({ text: `${head(item.t, `r${item.request.r}#${item.i}`, item.request.row.tab)}${kind.padEnd(9)} ${frameText(item)}`.trimEnd(), type: 'frame', depth: 0, t: item.t, item });
+      continue;
+    }
+    if (item.type === 'untimed') {
+      const said = `${item.count} ${item.count === 1 ? 'frame' : 'frames'} with no wall-clock time, not placed`;
+      push({ text: `${head(item.t, `r${item.request.r}`, item.request.row.tab)}${item.channel.padEnd(9)} ${said}`, type: 'untimed', depth: 0, t: item.t, item });
       continue;
     }
     const said = describe(item.row, timeline.ids);
@@ -666,7 +689,8 @@ export function summaryLines({ capture, project, policy, events, requests, shown
  * index row (a channel's first), its time (a channel's, to the end of its
  * last entry), what it is listed under (`under`, an e), its label, score,
  * polling count and the values it carries, the folded requests' count,
- * types and r, or the frame.
+ * types and r, the frame, or how many frames of a channel have no time of
+ * day.
  */
 export function lineJson(line) {
   const under = line.depth === 1 ? line.item.e : null;
@@ -704,6 +728,9 @@ export function lineJson(line) {
       types: Object.fromEntries(typesOf(line.folded)),
       requests: line.folded.map((q) => q.r),
     };
+  }
+  if (line.type === 'untimed') {
+    return { type: 'untimed', t: line.t, tab: tabOf(line.item.request.row), r: line.item.request.r, channel: line.item.channel, count: line.item.count };
   }
   const { frame } = line.item;
   return {

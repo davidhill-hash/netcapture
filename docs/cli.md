@@ -238,7 +238,12 @@ falls under: `10:15:22.900  r402#17  ws recv   "{\"event\":\"post.updated\"}"`,
 "progress"` for an event stream's message, numbered across the channel's segments as value links count them (`ws:17`),
 a binary frame by its size (`<binary 120 bytes>`), and one clipped when it
 was recorded with `(truncated, 70000 bytes)`. They are read from the
-channel's entries, of those whose time runs into `--from` and `--to`.
+channel's entries, of those whose time runs into `--from` and `--to`, or
+from its one entry for a socket recorded whole, as release 1.0 and other
+tools record one. Frames whose times are no time of day, before the
+channel began, as release 1.0.0 recorded them on Chrome's clock since the
+computer started, are not placed, and are counted on one line in the
+channel's place: `ws        14 frames with no wall-clock time, not placed`.
 
 **Choosing lines.**
 
@@ -271,7 +276,8 @@ channel's entries, of those whose time runs into `--from` and `--to`.
   their `e`, `id`, `at`, `match` and `masked`, and `entry` its index row. A
   fold is `{type: "background", t, tab, under, count, types, requests}`, and
   a frame `{type: "frame", t, tab, r, i, channel, dir, opcode, event, data,
-  truncated}`, `dir` being `send`, `recv` or `error`.
+  truncated}`, `dir` being `send`, `recv` or `error`, and the frames not
+  placed `{type: "untimed", t, tab, r, channel, count}`.
 
 A capture that recorded no page activity, such as one recorded Network
 only, lists its requests by when they started, and says so on its third

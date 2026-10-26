@@ -9,7 +9,7 @@ import { eventLine, eventRef, filterRows, idsOf, listOf, quote } from '../lib/ev
 // The map from the fields on screen to the fields of an API.
 import { fieldJson, fieldLines, fieldMap, linksRecorded } from '../lib/fields.mjs';
 // How a reader joins the entries of a live channel.
-import { joinChannel } from '../lib/normalise.mjs';
+import { isSegment, joinChannel } from '../lib/normalise.mjs';
 // The events and the requests in time, each request under the action it started after.
 import {
   DEFAULT_LIMIT,
@@ -92,12 +92,14 @@ export async function timeline({ client, flag }, id) {
 
   if (frames) {
     // The channels whose entries run into the time asked for: their frames
-    // are read from their entries, joined.
+    // are read from their entries, joined, or from the one entry a socket
+    // is when it was recorded whole, as release 1.0 and other tools do.
     const overlaps = ({ request }) =>
       request.start === null || ((to === null || request.start < to.end) && (from === null || request.start + request.ms >= from.start));
     const joined = new Map();
     for (const { request, rows } of channelsOf(read).filter(overlaps)) {
-      const entry = joinChannel(await client.entries(id, project, rows));
+      const entries = await client.entries(id, project, rows);
+      const entry = entries.some(isSegment) ? joinChannel(entries) : entries[0];
       if (entry) joined.set(request.r, entry);
     }
     read = withFrames(read, joined);

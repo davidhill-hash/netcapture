@@ -462,6 +462,40 @@ check('--frames on interleaves the frames of each channel by time, numbered acro
   assert.ok(timelineLines(sse).map((l) => l.text).includes('10:15:23.000  r18#0  sse recv  event "progress"  "{\\"pct\\":40}"'));
 });
 
+check('a socket recorded as one entry, as release 1.0 and DevTools record one, is a channel, its frames placed when their times are times of day', () => {
+  const nav = ev(1_000, 'navigate', { url: `${BLOG}/live`, how: 'load', req: 'D7' });
+  const socket = (t, url, type, n) => {
+    const { req, ...rest } = row(t, 'GET', url, type, { status: 101, ms: 5_000 });
+    return { ...rest, n };
+  };
+  const rows = [
+    { ...row(1_000, 'GET', '/live', 'Document', { req: 'D7', initiator: 'other' }), n: 0 },
+    // Release 1.0.1: one entry, no request id, frames in seconds since the epoch.
+    socket(1_200, 'wss://blog.example.com/a', 'WebSocket', 1),
+    // A HAR DevTools saved, its type in lower case.
+    socket(1_300, 'wss://blog.example.com/b', 'websocket', 2),
+    // Release 1.0.0: frames on Chrome's monotonic clock, seconds since the computer started.
+    socket(1_400, 'wss://blog.example.com/c', 'WebSocket', 3),
+  ];
+  const read = buildTimeline([nav], rows);
+  assert.deepEqual(channelsOf(read).map((c) => c.rows), [[1], [2], [3]]);
+  const framed = withFrames(
+    read,
+    new Map([
+      [1, { _webSocketMessages: [{ type: 'send', time: (T + 1_250) / 1000, opcode: 1, data: 'hi' }] }],
+      [2, { _webSocketMessages: [{ type: 'receive', time: (T + 1_350) / 1000, opcode: 1, data: 'yo' }] }],
+      [3, { _webSocketMessages: [{ type: 'send', time: 5_234.5, opcode: 1, data: 'boot' }, { type: 'receive', time: 5_235.1, opcode: 1, data: 'clock' }, { _dropped: true }] }],
+    ]),
+  );
+  const lines = timelineLines(framed);
+  const text = lines.map((l) => l.text);
+  assert.ok(text.includes('10:15:01.250  r1#0  ws send   "hi"'), text.join('\n'));
+  assert.ok(text.includes('10:15:01.350  r2#0  ws recv   "yo"'), text.join('\n'));
+  assert.ok(text.includes('10:15:01.400  r3    ws        2 frames with no wall-clock time, not placed'), text.join('\n'));
+  assert.ok(!text.some((l) => /"boot"|"clock"/.test(l)), text.join('\n'));
+  assert.deepEqual(lineJson(lines.find((l) => l.type === 'untimed')), { type: 'untimed', t: T + 1_400, tab: 3, r: 3, channel: 'ws', count: 2 });
+});
+
 check('the summary says what was read, what is shown, how to read on, and that attribution is not cause', () => {
   assert.deepEqual(
     summaryLines({ capture: '20260912-101500-blog-admin', project: 'blog', policy: 'Light · actions', events: 13, requests: 29, shown: 4, total: 32, next: T + 12_000, recorded: true }),

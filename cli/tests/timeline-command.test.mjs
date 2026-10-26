@@ -40,6 +40,7 @@ const CLI = fileURLToPath(new URL('../netcapture.mjs', import.meta.url));
 const PROJECT = 'blog';
 const ID = '20261016-120000-light-walk';
 const MANY = '20261016-130000-network-only';
+const OLD = '20261016-140000-release-1-0';
 
 const cli = async (base, args) => {
   try {
@@ -155,6 +156,24 @@ try {
   await upload(bare.base, { id: ID, policy: light, events: null, entries: ENTRIES });
   const many = Array.from({ length: 250 }, (_, i) => entry(i * 1_000, 'GET', `/api/items/${i}`, 'XHR', { _requestId: `M${i}` }));
   await upload(server.base, { id: MANY, policy: network, events: null, entries: many });
+  // Sockets recorded whole, one entry each without a request id: as release
+  // 1.0.1 records one, its frames in seconds since the epoch; as a HAR
+  // DevTools saves, its type in lower case; and as release 1.0.0 did, its
+  // frames on Chrome's monotonic clock and its time 0.
+  const whole = (t, url, type, time, frames) => {
+    const { _frameId, _initiator, ...rest } = entry(t, 'GET', url, type, { time, _webSocketMessages: frames });
+    return { ...rest, ...status(101) };
+  };
+  await upload(server.base, {
+    id: OLD,
+    policy: undefined,
+    events: null,
+    entries: [
+      whole(1_000, 'wss://blog.example.com/a', 'WebSocket', 4_000, [frame('send', 1_100, 'hi'), frame('receive', 1_200, 'there')]),
+      whole(2_000, 'wss://blog.example.com/b', 'websocket', 4_000, [frame('receive', 2_500, 'from devtools')]),
+      whole(3_000, 'wss://blog.example.com/c', 'WebSocket', 0, [{ type: 'send', time: 5_234.5, opcode: 1, data: 'boot' }]),
+    ],
+  });
 
   const text = await cli(server.base, ['timeline', ID]);
   const json = await cli(server.base, ['timeline', ID, '--format', 'json']);
@@ -170,6 +189,7 @@ try {
   const folded = await cli(server.base, ['timeline', ID, '--around', 'r9', '--limit', '4']);
   const manyText = await cli(server.base, ['timeline', MANY]);
   const manyAll = await cli(server.base, ['timeline', MANY, '--limit', '0']);
+  const old = await cli(server.base, ['timeline', OLD, '--frames', 'on']);
   const refused = await cli(bare.base, ['timeline', ID]);
   const bad = {};
   for (const [name, args] of Object.entries({
@@ -249,6 +269,18 @@ try {
     assert.equal(out[2], 'page activity was not recorded: requests are listed by when they started');
     assert.equal(out[3], '12:00:00.000  r0    200 GET    https://blog.example.com/api/items/0  xhr');
     assert.equal(lines(manyAll).length, 253);
+  });
+  check('--frames on reads a socket recorded as one entry, as release 1.0 and DevTools record one, and says which frames have no time of day', () => {
+    assert.equal(old.code, 0, old.stderr);
+    assert.deepEqual(lines(old).slice(3), [
+      '12:00:01.000  r0    101 GET    wss://blog.example.com/a  websocket',
+      '12:00:01.100  r0#0  ws send   "hi"',
+      '12:00:01.200  r0#1  ws recv   "there"',
+      '12:00:02.000  r1    101 GET    wss://blog.example.com/b  websocket',
+      '12:00:02.500  r1#0  ws recv   "from devtools"',
+      '12:00:03.000  r2    101 GET    wss://blog.example.com/c  websocket',
+      '12:00:03.000  r2    ws        1 frame with no wall-clock time, not placed',
+    ]);
   });
   check('a flag that is not one it takes is refused, with what it takes', () => {
     const said = Object.fromEntries(Object.entries(bad).map(([name, out]) => [name, [out.code, out.stderr.trim()]]));
