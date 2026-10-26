@@ -510,12 +510,34 @@ check('a capture of more requests than a call takes arguments is read', () => {
 
 check('rows a client wrote that are not as a server writes them are read without throwing', () => {
   const odd = buildTimeline(
-    [null, 7, { kind: 'click' }, { n: 0, kind: 'click', t: 'soon', tab: 3 }, { n: 1, kind: 'link', t: T, e: 'nope', req: 'Q', at: 'query:q' }, { n: 2, kind: 'navigate', t: T, tab: 3, req: 'Q' }],
-    [null, { n: 'x' }, { n: 0 }, { n: 1, at: 'yesterday', tab: 3, req: 'Q' }, { n: 2, at: iso(T), url: 7, method: null, tab: 3, req: 'Q' }],
+    [
+      null,
+      7,
+      { kind: 'click' },
+      { n: 0, kind: 'click', t: 'soon', tab: 3 },
+      { n: 1, kind: 'link', t: T, e: 'nope', req: 'Q', at: 'query:q' },
+      { n: 2, kind: 'navigate', t: T, tab: 3, req: 'Q' },
+      // Numbers, but no time a Date holds: no time.
+      { n: 3, kind: 'mark', t: 1e20, text: 'x' },
+      { n: 4, kind: 'gap', t: T, reason: 'worker-restart', since: -1e20 },
+      { n: 5, kind: 'click', t: 8.7e15, tab: 3 },
+    ],
+    [null, { n: 'x' }, { n: 0 }, { n: 1, at: 'yesterday', tab: 3, req: 'Q' }, { n: 2, at: iso(T), url: 7, method: null, tab: 3, req: 'Q' }, { n: 3, at: iso(T), ms: 1e300, tab: 3, req: 'W', type: 'WebSocket' }],
   );
-  const text = timelineLines(odd, { requests: 'all' }).map((l) => l.text);
+  const framed = withFrames(odd, new Map([[3, { _webSocketMessages: [{ type: 'receive', time: 1e17, opcode: 1, data: 'far' }, { type: 'send', time: (T + 5) / 1000, opcode: 1, data: 'near' }] }]]));
+  const lines = timelineLines(framed, { requests: 'all' });
+  const text = lines.map((l) => l.text);
   assert.ok(text.length > 0);
   assert.ok(text.every((l) => typeof l === 'string'));
+  assert.ok(text.some((l) => /^--:--:--\.--- {2}e3 +mark/.test(l)), text.join('\n'));
+  assert.ok(!text.some((l) => l.startsWith('00:00:00.000')), 'no time is no midnight');
+  assert.ok(text.some((l) => l.includes('worker-restart  since --:--:--.---')), text.join('\n'));
+  assert.ok(!text.some((l) => l.includes('"far"')) && text.some((l) => l.includes('"near"')), text.join('\n'));
+  assert.equal(odd.first, T);
+  const selected = selectLines(lines, { limit: 0 });
+  assert.ok(JSON.stringify(selected.lines.map(lineJson)));
+  assert.ok(summaryLines({ capture: 'x', project: 'blog', policy: 'Light', events: 6, requests: 4, shown: 1, total: 2, next: 1e20 })[1].endsWith('more with --from --:--:--.---'));
+  assert.equal(parseClock('10:15', 1e20).start, Date.UTC(1970, 0, 1, 10, 15));
 });
 
 console.log('timeline');

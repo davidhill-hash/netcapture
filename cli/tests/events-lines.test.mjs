@@ -30,6 +30,12 @@ check('a line has the reference, the time in UTC, the tab and the kind', () => {
   assert.equal(clock(T), '10:15:21.402');
   assert.equal(clock(T + 0.6), '10:15:21.402');
   assert.equal(clock('x'), '--:--:--.---');
+  // A number, but no time a Date holds, as another client can write.
+  assert.equal(clock(1e20), '--:--:--.---');
+  assert.equal(clock(null), '--:--:--.---');
+  assert.equal(clock(-8.64e15 - 1), '--:--:--.---');
+  assert.equal(eventLine(row({ kind: 'mark', t: 1e20, text: 'x' })), '   e31  --:--:--.---  tab 3    mark      "x"');
+  assert.equal(describe({ kind: 'gap', reason: 'worker-restart', since: 1e17 }), 'worker-restart  since --:--:--.---');
   assert.equal(
     eventLine(row({ kind: 'navigate', how: 'load', url: 'https://blog.example.com/admin/posts/42', title: 'Spring update – Blog admin', cause: 'formSubmissionPost', type: 'differentDocument' })),
     '   e31  10:15:21.402  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)',

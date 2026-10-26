@@ -85,6 +85,10 @@ const CARRIES_SHOWN = 5;
 
 const str = (v) => typeof v === 'string' && v !== '';
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
+/** The most a Date holds either side of the epoch, in ms: a time beyond it is no time. */
+const DATE_MS = 8.64e15;
+/** `v` when it is a time, in ms since the epoch, that a Date can hold; null otherwise, as a number another client wrote out of range. */
+const timeOf = (v) => (num(v) && Math.abs(v) <= DATE_MS ? v : null);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** A tab, a frame or a request id as a key: as a string, or null for none. */
 const key = (v) => (v === undefined || v === null ? null : String(v));
@@ -260,7 +264,7 @@ export function buildTimeline(events, rows, { tab = null } = {}) {
   const anchors = new Map();
   for (const row of eventRows) {
     if (row.kind === 'link') continue;
-    const t = num(row.t) ? row.t : null;
+    const t = timeOf(row.t);
     const item = { type: 'event', t, from: t === null ? null : t - SKEW_MS, rank: 0, n: row.n, e: row.n, row, requests: [] };
     items.push(item);
     if (key(row.tab) !== null && item.t !== null && (TRIGGERS.includes(row.kind) || isLoad(row))) {
@@ -349,8 +353,9 @@ export function withFrames(timeline, joined) {
     const ws = Array.isArray(entry._webSocketMessages);
     const frames = ws ? entry._webSocketMessages : Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : [];
     frames.forEach((frame, i) => {
-      if (!isObject(frame) || frame._dropped || !num(frame.time)) return;
-      items.push({ type: 'frame', t: frame.time * 1000, rank: 2, n: request.r, i, request, frame, channel: ws ? 'ws' : 'sse' });
+      const t = isObject(frame) && !frame._dropped && num(frame.time) ? timeOf(frame.time * 1000) : null;
+      if (t === null) return;
+      items.push({ type: 'frame', t, rank: 2, n: request.r, i, request, frame, channel: ws ? 'ws' : 'sse' });
     });
   }
   items.sort((a, b) => byTime(a, b) || (a.i ?? 0) - (b.i ?? 0));
@@ -599,7 +604,7 @@ export function findRef(timeline, ref) {
   if (!ref) return null;
   if (ref.kind === 'e') {
     const row = timeline.events.find((r) => r.n === ref.n);
-    return row ? { kind: 'e', n: ref.n, t: num(row.t) ? row.t : null } : null;
+    return row ? { kind: 'e', n: ref.n, t: timeOf(row.t) } : null;
   }
   const request = timeline.byRow.get(ref.n);
   return request ? { kind: 'r', n: ref.n, t: request.start, request, force: new Set([request.r]) } : null;
@@ -619,9 +624,10 @@ export function parseClock(text, base) {
   if (h > 23 || min > 59 || s > 59) return null;
   const ms = m[4] === undefined ? 0 : Number(m[4].padEnd(3, '0'));
   const unit = m[3] === undefined ? 60_000 : m[4] === undefined ? 1000 : 10 ** (3 - m[4].length);
-  const day = new Date(num(base) ? base : 0);
+  const known = timeOf(base);
+  const day = new Date(known ?? 0);
   let start = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, min, s, ms);
-  if (num(base) && start < base - 60_000) start += 86_400_000;
+  if (known !== null && start < known - 60_000) start += 86_400_000;
   return { start, end: start + unit };
 }
 
