@@ -394,8 +394,10 @@ Which requests are compared:
   it, so that a value committed before a service worker restart is not
   linked to a request after it. A tab whose page goes where page activity
   is not recorded, to another site than the page sites or to a view the
-  exclude filter leaves out, keeps nothing of what was committed in it
-  either: a password typed on one site is not compared with what another
+  exclude filter leaves out, or that closes, compares what was committed in
+  it only with what its page sent before, for a minute, as a message sent
+  the moment the page moves on, which is filed once the page agents have
+  synced: a password typed on one site is not compared with what another
   site's sign-in sends.
 
 A link is a fact recorded when the request was sent: that request carried

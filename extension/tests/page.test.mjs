@@ -1552,7 +1552,7 @@ const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input',
   recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'new-password-typed', r: 'password', at: T + 100 }]);
   check('value links hear of an edit on a view recorded, and not of one on a view the exclude filter leaves out, whose value still masks', () => {
     assert.equal(heard, T);
-    assert.equal(linker.tabs.has(7), false);
+    assert.equal(linker.tabs.get(7)?.editedAt ?? -Infinity, -Infinity);
     assert.deepEqual(recorder.secrets().map((s) => s.value), ['new-password-typed']);
   });
 }
@@ -1659,6 +1659,90 @@ function linkedRecorder(overrides = {}) {
   env.clock = T + 2000;
   request('A9', T + 1900, 'https://blog.example.com/api/report', JSON.stringify({ title: 'Spring update' }));
   check('nor one whose route moves to a view the exclude filter leaves out', () => assert.deepEqual(links(), []));
+}
+
+{
+  // A message committed on a recorded view, which the page sends over a
+  // WebSocket and in a request as it moves on, in the same task, to a view
+  // the exclude filter leaves out, or to another site, or as its tab is
+  // closed. Both wait in the capture for the page agents' sync, which
+  // settles after the worker has heard of the move: they are linked all the
+  // same, as the page that sent them is the one recorded, and what is sent
+  // after the move is not, nor kept, of a tab closed, at all.
+  const MESSAGE = { role: 'textbox', name: 'Message', tag: 'input', field: 'message' };
+  const moves = {
+    'moved on to a view the exclude filter leaves out': (recorder) => {
+      const url = 'https://blog.example.com/analytics/sent';
+      recorder.tabUpdated(7, url);
+      return recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url, navigationType: 'historyApi' });
+    },
+    'moved on to another site': (recorder) => navigated(recorder, { url: 'https://forum.example.test/', loaderId: 'L9' }),
+    // Nothing is sent after this one, but a request stamped when it is handed over.
+    'had its tab closed': (recorder) => recorder.tabClosed(7),
+  };
+  for (const [where, move] of Object.entries(moves)) {
+    const syncs = [];
+    let answering = false;
+    let made;
+    const linker = new ValueLinker({ emit: (fields) => made.recorder.emit(fields), now: () => made.env.clock });
+    const capture = new Capture({
+      config: { ...DEFAULTS },
+      matches: () => true,
+      onEntry: () => {},
+      onPage: () => {},
+      send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+      secrets: () => [],
+      synced: () => (answering ? null : new Promise((resolve) => syncs.push(resolve))),
+      links: linker,
+    });
+    made = agentRecorder({ links: linker });
+    const { recorder, events, env } = made;
+    const T = env.clock;
+    recorder.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Refund order 4417', c: true, at: T }]);
+    recorder.agentAction(TOP, { kind: 'input', at: T, state: 'commit', f: 'k2m9ax:3', value: 'Refund order 4417', target: MESSAGE });
+    const commit = events.find((e) => e.kind === 'input')?.id;
+    const body = JSON.stringify({ text: 'Refund order 4417' });
+    const post = (requestId, t) =>
+      (async () => {
+        await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+          requestId,
+          frameId: 'MAIN',
+          wallTime: t / 1000,
+          timestamp: 9000 + (t - T) / 1000,
+          type: 'Fetch',
+          initiator: { type: 'script' },
+          request: { url: 'https://blog.example.com/api/messages', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: body, hasPostData: true },
+        });
+        await capture.handleEvent(TAB, 'Network.responseReceived', { requestId, type: 'Fetch', response: { status: 200, statusText: 'OK', mimeType: 'text/plain', headers: {} } });
+        return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId, timestamp: 9000.1 + (t - T) / 1000, encodedDataLength: 2 });
+      })();
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'WS1', url: 'wss://blog.example.com/socket' });
+    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'WS1', timestamp: 8999, wallTime: (T - 1000) / 1000, request: { headers: {} } });
+    // Enter: the frame and the request, then the move, which the worker hears of first.
+    env.clock = T + 10;
+    await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'WS1', timestamp: 9000.005, response: { opcode: 1, payloadData: body } });
+    const sent = post('M1', T + 6);
+    await move(recorder);
+    // What the page sends from there, the same text included.
+    env.clock = T + 400;
+    await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'WS1', timestamp: 9000.3, response: { opcode: 1, payloadData: body } });
+    const after = post('M2', T + 300);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const before = events.filter((e) => e.kind === 'link').length;
+    env.clock = T + 1200;
+    answering = true;
+    for (const resolve of syncs.splice(0)) resolve();
+    await Promise.all([sent, after]);
+    await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'WS1', timestamp: 9002 });
+    const links = events.filter((e) => e.kind === 'link').map((l) => `${l.e} ${l.req} ${l.at} ${l.match}`);
+    check(`what a page sent as it ${where}, handed over once the agents synced, is linked; what it sent after is not`, () => {
+      assert.equal(before, 0);
+      assert.deepEqual(links.sort(), [`${commit} M1 body:$.text exact`, `${commit} WS1 ws:0:$.text exact`]);
+      const tab = linker.tabs.get(7);
+      assert.deepEqual([tab.commits.length, tab.items.length], [0, 0]);
+      if (where === 'had its tab closed') assert.equal(tab.held.length, 0);
+    });
+  }
 }
 
 {

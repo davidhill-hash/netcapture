@@ -45,6 +45,16 @@
 // while the field was being edited again waits for that edit's commit, and
 // a request already linked to one commit of a field is not linked to
 // another.
+//
+// A tab whose page goes where page activity is not recorded, or that is no
+// longer recorded at all, is forgotten at the moment page.js hears of it
+// (see forget()). What was committed in it is set aside, and compared from
+// then on only with what its page sent before then: capture.js hands a
+// request or frame over once the page agents have synced, which may be
+// after the page has moved on, or the tab closed. Those set aside go
+// LINKS.leafMs later. Nothing the tab sent before it was forgotten is kept
+// for a commit to come, and a tab no longer recorded keeps nothing of what
+// it sends.
 
 // A classic script that defines globalThis.netcaptureMask (see its header).
 import './mask.js';
@@ -372,13 +382,16 @@ export class ValueLinker {
   constructor({ emit, now = () => Date.now(), limits = LINKS }) {
     Object.assign(this, { emit, now, limits });
     /**
-     * Per tab: { commits, index, items, leafCount, editedAt, edits, held }:
-     * the commit ring, oldest first, and its index (see indexOf()); the leaf
-     * ring, as the requests and frames that gave them, and how many leaves
-     * it holds; when the worker last heard of an edit in the tab; the edits
-     * not yet committed, by field, { at, seen }: when each began, and when
-     * it was last heard of (see editBegan()); and the requests and frames
-     * held unread while the tab was not busy (see sent()).
+     * Per tab: { commits, index, items, leafCount, editedAt, edits, held,
+     * left, leftAt, gone }: the commit ring, oldest first, and its index
+     * (see indexOf()); the leaf ring, as the requests and frames that gave
+     * them, and how many leaves it holds; when the worker last heard of an
+     * edit in the tab; the edits not yet committed, by field, { at, seen }:
+     * when each began, and when it was last heard of (see editBegan()); the
+     * requests and frames held unread while the tab was not busy (see
+     * sent()); and, once it was forgotten, the commits set aside, as
+     * [{ at, commits, index, edits }], when it last was, and whether it is
+     * recorded no more (see forget()).
      */
     this.tabs = new Map();
     /**
@@ -395,9 +408,16 @@ export class ValueLinker {
   tab(tabId) {
     let tab = this.tabs.get(tabId);
     if (!tab) {
-      tab = { commits: [], index: null, items: [], leafCount: 0, editedAt: -Infinity, edits: new Map(), held: [] };
+      tab = { commits: [], index: null, items: [], leafCount: 0, editedAt: -Infinity, edits: new Map(), held: [], left: [], leftAt: -Infinity, gone: false };
       this.tabs.set(tabId, tab);
     }
+    return tab;
+  }
+
+  /** The record of a tab something is edited or committed in: page.js says so of a tab it records, so one forgotten as gone is recorded again. */
+  recordedTab(tabId) {
+    const tab = this.tab(tabId);
+    tab.gone = false;
     return tab;
   }
 
@@ -412,7 +432,7 @@ export class ValueLinker {
   editBegan(tabId, field, at = this.now()) {
     if (this.closed || tabId == null) return;
     const now = this.now();
-    const tab = this.tab(tabId);
+    const tab = this.recordedTab(tabId);
     tab.editedAt = now;
     if (field != null) {
       const open = tab.edits.get(field);
@@ -432,7 +452,7 @@ export class ValueLinker {
   edited(tabId, field, at = this.now()) {
     if (this.closed || tabId == null) return;
     const now = this.now();
-    const tab = this.tab(tabId);
+    const tab = this.recordedTab(tabId);
     tab.editedAt = now;
     const open = field == null ? null : tab.edits.get(field);
     if (open) {
@@ -448,9 +468,14 @@ export class ValueLinker {
     return tab.commits.length > 0 || now - tab.editedAt <= this.limits.leafMs;
   }
 
-  /** Forget what is too old, or over the rings' sizes, and an edit not heard of for LINKS.editMs, whose commit is not coming. */
+  /**
+   * Forget what is too old, or over the rings' sizes, an edit not heard of
+   * for LINKS.editMs, whose commit is not coming, and the commits set aside
+   * LINKS.leafMs ago (see forget()).
+   */
   prune(tab, now) {
     const { commits, commitMs, leafMs, editMs } = this.limits;
+    if (tab.left.length) tab.left = tab.left.filter((group) => now - group.at <= leafMs);
     for (const [field, edit] of tab.edits) {
       if (now - edit.seen <= editMs) break;
       tab.edits.delete(field);
@@ -633,7 +658,7 @@ export class ValueLinker {
     // Its field's edit is over, whatever the commit holds.
     this.tabs.get(c.tab)?.edits.delete(commit.field);
     if (!commit.values.length && commit.bool == null && !commit.typed.length) return;
-    const tab = this.tab(c.tab);
+    const tab = this.recordedTab(c.tab);
     // Those held since its edit began, as when nothing was typed before it.
     this.wake(c.tab, tab, commit.editAt);
     const earlier = tab.commits.filter((other) => other.field === commit.field);
@@ -697,25 +722,51 @@ export class ValueLinker {
    * What a tab sent, { req, start, arrived, places, read }, `read` giving
    * its leaves: read now while something in the tab is edited or
    * committed, else held unread for LINKS.heldMs, at most LINKS.held a tab,
-   * for an edit the worker hears of after it (see wake()).
+   * for an edit the worker hears of after it (see wake()). What a tab sent
+   * before it was forgotten is compared with the commits set aside then,
+   * and not kept; what a tab no longer recorded sends after is not read.
    */
   sent(tabId, sent) {
-    const tab = this.tab(tabId);
+    const known = this.tabs.get(tabId);
+    if (known && sent.start < known.leftAt + this.limits.skewMs) return this.readLeft(tabId, known, sent);
+    if (known?.gone) return;
+    const tab = known ?? this.tab(tabId);
     if (this.busy(tab, sent.arrived)) return this.read(tabId, tab, sent);
     tab.held.push(sent);
     while (tab.held.length > this.limits.held || sent.arrived - tab.held[0].arrived > this.limits.heldMs) tab.held.shift();
   }
 
+  /** A request or frame read: its leaves, ready to compare, or null when it has none. */
+  itemOf(sent) {
+    const leaves = sent.read().map(prepareLeaf);
+    return leaves.length ? { req: sent.req, start: sent.start, arrived: sent.arrived, leaves, links: 0, places: sent.places } : null;
+  }
+
   /** Read what a tab sent, compare it with the commits there are, and keep it in the leaf ring. */
   read(tabId, tab, sent) {
-    const leaves = sent.read().map(prepareLeaf);
-    if (!leaves.length) return;
-    const item = { req: sent.req, start: sent.start, arrived: sent.arrived, leaves, links: 0, places: sent.places };
+    const item = this.itemOf(sent);
+    if (!item) return;
     if (tab.commits.length) {
       this.offer(tabId, tab, item);
       this.linkMasked(tabId, tab, item, tab.commits.filter((c) => c.masked));
     }
     this.keep(tab, item);
+  }
+
+  /**
+   * What a page a tab has left sent before it left, handed over since:
+   * compared with what was committed in the tab until then, set aside
+   * when it was forgotten, and not kept.
+   */
+  readLeft(tabId, tab, sent) {
+    this.prune(tab, sent.arrived);
+    const groups = tab.left.filter((group) => sent.start < group.at + this.limits.skewMs);
+    const item = groups.length ? this.itemOf(sent) : null;
+    if (!item) return;
+    for (const group of groups) {
+      this.offer(tabId, group, item);
+      this.linkMasked(tabId, group, item, group.commits.filter((c) => c.masked));
+    }
   }
 
   /** An edit begun at `at` heard of: what the tab sent since, and holds unread, is read. */
@@ -732,10 +783,26 @@ export class ValueLinker {
     }
   }
 
-  /** A tab no longer recorded: nothing of it is kept. */
-  forget(tabId) {
+  /**
+   * A tab whose page went, at `at`, where page activity is not recorded, or,
+   * `gone`, that is no longer recorded at all, as when it closed. What was
+   * committed in it is set aside, compared only with what its page sent
+   * before `at` that capture.js hands over still, and goes LINKS.leafMs
+   * later; nothing else of it is kept. What it sent before is never kept for
+   * a commit to come, and a tab gone keeps nothing of what it sends until
+   * something is edited or committed in it again.
+   */
+  forget(tabId, at = this.now(), { gone = false } = {}) {
+    const was = this.tabs.get(tabId);
     this.tabs.delete(tabId);
     if (this.capped.has(tabId)) this.capGap(tabId);
+    if (this.closed) return;
+    const tab = this.tab(tabId);
+    tab.left = was ? [...was.left] : [];
+    if (was?.commits.length) tab.left.push({ at, commits: was.commits, index: was.index, edits: was.edits });
+    tab.leftAt = Math.max(was?.leftAt ?? -Infinity, at);
+    tab.gone = gone;
+    this.prune(tab, this.now());
   }
 
   /** Recording stops: the drops not yet reported are, and nothing is linked after. */

@@ -568,9 +568,10 @@ from the fields on screen to the fields of the API
   was sent for 2 seconds, at most 100 a tab, and read only if the service
   worker hears meanwhile of an edit that began before it, as a page that
   sends what was pasted at once does before the edit is reported. A tab
-  whose page goes where page activity is not recorded keeps nothing of
-  what was committed in it, and what is typed there, whose live values
-  still mask, is no edit for value links.
+  whose page goes where page activity is not recorded, or that closes,
+  compares what was committed in it only with what its page sent before,
+  which may come once the agents have synced, for a minute, and what is
+  typed there, whose live values still mask, is no edit for value links.
 - **Caps.** At most 20 links a request or frame, and 50,000 a capture; past
   them, a `gap` with the reason `cap` says how many were dropped.
 

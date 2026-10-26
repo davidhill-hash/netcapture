@@ -770,10 +770,11 @@ export class PageRecorder {
    * A tab whose top-level document is no longer one recorded: its agents
    * are disarmed (onLeave), and value links forget what was committed in
    * it, which is not compared with the requests of a page not recorded,
-   * as of another site the same password is typed into.
+   * as of another site the same password is typed into, only with what
+   * the page it left sent before now, still to be handed over.
    */
   left(tabId) {
-    this.links?.forget(tabId);
+    this.links?.forget(tabId, this.now());
     this.onLeave(tabId);
   }
 
@@ -858,9 +859,10 @@ export class PageRecorder {
     if (!this.recordable(raw)) {
       // A view the exclude filter leaves out: what still waits for its title
       // is recorded without one, since the title the tab shows now is that
-      // view's, and nothing typed before is linked to its requests.
+      // view's, and nothing typed before is linked to its requests, only
+      // to those the views before it sent.
       if (tab.document === document) for (const item of [...tab.pending]) this.release(tabId, item, { title: false });
-      this.links?.forget(tabId);
+      this.links?.forget(tabId, now);
       return;
     }
     // From a view not recorded, as a single-page app that loads at a sign-in
@@ -1138,11 +1140,13 @@ export class PageRecorder {
    * open, because the person turned down its debugging banner or it went to
    * the netcapture server. Nothing more is recorded of it, its activation
    * and its closing included, until it is recorded again (track()). A
-   * navigation still waiting for its title is recorded without it.
+   * navigation still waiting for its title is recorded without it. Value
+   * links compare what was committed in it only with what it sent before,
+   * still to be handed over, and keep nothing of what it sends after.
    */
   untrack(tabId) {
     if (this.tabs.has(tabId)) this.supersede(tabId);
-    this.links?.forget(tabId);
+    this.links?.forget(tabId, this.now(), { gone: true });
     this.recorded.delete(tabId);
     this.known.delete(tabId);
     this.tabs.delete(tabId);

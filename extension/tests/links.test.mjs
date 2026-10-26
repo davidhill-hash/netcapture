@@ -516,7 +516,7 @@ check('booleans: a checkbox checked links to true within 10 s; the same true lat
   assert.deepEqual(links().map(linkOf), ['k3f9qa.4 B1 body:$.post.featured exact']);
 });
 
-check('commits are kept 30 minutes, at most 200 a tab; a tab forgotten keeps none', () => {
+check('commits are kept 30 minutes, at most 200 a tab; a tab forgotten compares none with what it sends after', () => {
   const { linker, env, links } = makeLinker();
   for (let i = 0; i < 201; i++) linker.commit(commit({ e: `k3f9qa.${i + 1}`, t: T0 + i, field: `f${i}`, values: [{ value: `value-${i}`, match: 'exact' }] }));
   assert.equal(linker.tabs.get(TAB).commits.length, 200);
@@ -528,8 +528,49 @@ check('commits are kept 30 minutes, at most 200 a tab; a tab forgotten keeps non
   assert.equal(links().length, 1, 'too old');
   linker.commit(commit({ e: 'k3f9qa.300', t: env.clock, values: [{ value: 'value-x', match: 'exact' }] }));
   linker.forget(TAB);
-  linker.entry(entry({ t: env.clock + 10, req: 'C3', body: JSON.stringify({ b: 'value-x' }) }));
+  linker.entry(entry({ t: env.clock + LINKS.skewMs, req: 'C3', body: JSON.stringify({ b: 'value-x' }) }));
   assert.equal(links().length, 1, 'forgotten');
+});
+
+check('a tab forgotten links what its page sent before, handed over late, for a minute, and keeps none of it', () => {
+  // A message committed, sent over a WebSocket and in a request as the
+  // page moves on to a view not recorded: capture.js hands both over once
+  // the page agents have synced, after the worker heard of the move.
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.1', t: T0, editAt: T0 - 2000, field: 'msg', values: [{ value: 'Refund order 4417', match: 'exact' }] }));
+  env.clock = T0 + 30;
+  linker.forget(TAB, T0 + 30);
+  env.clock = T0 + 900;
+  linker.frame({ tabId: TAB, req: 'WS1', index: 0, text: JSON.stringify({ text: 'Refund order 4417' }), t: T0 + 5 });
+  linker.entry(entry({ t: T0 + 8, req: 'M1', body: JSON.stringify({ text: 'Refund order 4417' }) }));
+  // What the view not recorded sends after, whatever it holds.
+  linker.entry(entry({ t: T0 + 200, req: 'M2', body: JSON.stringify({ text: 'Refund order 4417' }) }));
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.1 WS1 ws:0:$.text exact', 'k3f9qa.1 M1 body:$.text exact']);
+  const tab = linker.tabs.get(TAB);
+  assert.deepEqual([tab.commits.length, tab.items.length, tab.held.map((h) => h.req)], [0, 0, ['M2']], 'nothing of the page left is kept');
+  // A minute after, the commits set aside are gone.
+  env.clock = T0 + 30 + LINKS.leafMs + 1;
+  linker.entry(entry({ t: T0 + 9, req: 'M3', body: JSON.stringify({ text: 'Refund order 4417' }) }));
+  assert.equal(links().length, 2);
+  assert.equal(linker.tabs.get(TAB).left.length, 0);
+});
+
+check('a tab gone links what it sent before, and keeps nothing of what is handed over after, until something is committed in it again', () => {
+  const { linker, env, links } = makeLinker();
+  linker.commit(commit({ e: 'k3f9qa.1', t: T0, editAt: T0 - 2000, field: 'pw', masked: 'password', values: [{ value: 'Tr0ub4dor&3x', match: 'exact' }] }));
+  env.clock = T0 + 50;
+  linker.forget(TAB, T0 + 50, { gone: true });
+  env.clock = T0 + 1500;
+  linker.entry(entry({ t: T0 + 20, req: 'S1', body: JSON.stringify({ password: 'Tr0ub4dor&3x' }) }), ['body:$.password']);
+  // Stamped when it is handed over, as a frame without a clock is.
+  linker.entry(entry({ t: env.clock, req: 'S2', body: JSON.stringify({ password: 'Tr0ub4dor&3x' }) }), ['body:$.password']);
+  assert.deepEqual(links().map(linkOf), ['k3f9qa.1 S1 body:$.password exact masked:password']);
+  const tab = linker.tabs.get(TAB);
+  assert.deepEqual([tab.commits.length, tab.items.length, tab.held.length], [0, 0, 0]);
+  // Recorded again: what it sends is held for an edit as before.
+  linker.edited(TAB, 'q', env.clock);
+  linker.entry(entry({ t: env.clock + 10, req: 'S3', body: JSON.stringify({ q: 'spring' }) }));
+  assert.equal(linker.tabs.get(TAB).items.length, 1);
 });
 
 check('the leaf ring holds at most 2,000 leaves a tab, the latest', () => {
