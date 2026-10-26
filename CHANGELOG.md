@@ -270,8 +270,9 @@ project uses [Semantic Versioning](https://semver.org/).
   request a page sends at once, as for a paste, links all the same. A tab
   whose page leaves the page sites, or goes to a view the exclude filter
   leaves out, or that closes, compares what was committed in it only with
-  what its page sent before, for a minute. At most 20 links
-  a request and 50,000 a capture, then a `gap` with the new reason `cap`.
+  what its page sent before, for a minute, and an edit begun while it was
+  away counts from when it came back. At most 20 links a request and
+  50,000 a capture, then a `gap` with the new reason `cap`.
   docs/events.md describes the kind. The page agent names each input's
   field by the id its live values carry, for this.
 - `netcapture events <id>` lists a capture's page activity, one line per

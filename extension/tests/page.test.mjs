@@ -1662,6 +1662,38 @@ function linkedRecorder(overrides = {}) {
 }
 
 {
+  // A tab moves within its document to a view the exclude filter leaves
+  // out, where a one-time code is typed, which the page sends at once, and
+  // then back to a recorded view, where the agent commits the code a second
+  // after its last input. The edit began on the view left out: the commit
+  // counts from when the tab came back, so what that view sent is not
+  // linked, and what the recorded view sends after is.
+  const { recorder, events, env, links, request } = linkedRecorder();
+  const T = env.clock;
+  const CODE = { role: 'textbox', name: 'Code', tag: 'input', field: 'n' };
+  const route = (url) => {
+    recorder.tabUpdated(7, url);
+    return recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url, navigationType: 'historyApi' });
+  };
+  await route('https://blog.example.com/analytics/verify');
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:4', v: '518204', r: 'one-time-code', at: T }]);
+  env.clock = T + 400;
+  request('V1', T + 350, 'https://blog.example.com/api/verify', JSON.stringify({ n: '518204' }), 'application/json', ['body:$.n']);
+  env.clock = T + 500;
+  await route('https://blog.example.com/home');
+  env.clock = T + 1300;
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:4', v: '518204', r: 'one-time-code', c: true, at: T + 1300 }]);
+  recorder.agentAction(TOP, { kind: 'input', at: T + 1300, state: 'commit', f: 'k2m9ax:4', value: { masked: 'one-time-code' }, target: CODE });
+  const code = events.find((e) => e.kind === 'input')?.id;
+  env.clock = T + 1400;
+  request('V2', T + 1350, 'https://blog.example.com/api/verify', JSON.stringify({ n: '518204' }), 'application/json', ['body:$.n']);
+  check('an edit typed on a view the exclude filter leaves out counts from when the tab came back: what that view sent is not linked', () => {
+    assert.ok(code);
+    assert.deepEqual(links(), [`${code} V2 body:$.n exact masked:one-time-code`]);
+  });
+}
+
+{
   // A message committed on a recorded view, which the page sends over a
   // WebSocket and in a request as it moves on, in the same task, to a view
   // the exclude filter leaves out, or to another site, or as its tab is

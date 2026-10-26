@@ -571,7 +571,9 @@ from the fields on screen to the fields of the API
   whose page goes where page activity is not recorded, or that closes,
   compares what was committed in it only with what its page sent before,
   which may come once the agents have synced, for a minute, and what is
-  typed there, whose live values still mask, is no edit for value links.
+  typed there, whose live values still mask, is no edit for value links:
+  an edit begun there and committed once the page is back counts from
+  then.
 - **Caps.** At most 20 links a request or frame, and 50,000 a capture; past
   them, a `gap` with the reason `cap` says how many were dropped.
 

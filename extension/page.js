@@ -560,7 +560,9 @@ export class PageRecorder {
     if (!tab) {
       // `frames`: the tab's other frames, as the debugger reported them, by
       // id, with the URL each shows, for the agent's actions (see frameOf()).
-      tab = { mainFrame: null, url: null, route: null, pending: [], document: 0, frameTree: null, frames: new Map() };
+      // `linkFrom`: since when what is typed in it can be part of a value
+      // committed, for value links (see unlink()).
+      tab = { mainFrame: null, url: null, route: null, pending: [], document: 0, frameTree: null, frames: new Map(), linkFrom: -Infinity };
       this.tabs.set(tabId, tab);
     }
     return tab;
@@ -740,6 +742,7 @@ export class PageRecorder {
       this.left(tabId);
       return;
     }
+    this.back(tab, now);
     const backForward = params.type === 'BackForwardCacheRestore';
     // The document request this navigation loaded: its request id is the
     // navigation's loader id. A page restored from the back/forward cache
@@ -774,8 +777,34 @@ export class PageRecorder {
    * the page it left sent before now, still to be handed over.
    */
   left(tabId) {
-    this.links?.forget(tabId, this.now());
+    this.unlink(tabId, this.now());
     this.onLeave(tabId);
+  }
+
+  /**
+   * Value links forget a tab whose page went, at `at`, where page activity
+   * is not recorded (see forget() in links.js). Until it comes back
+   * (back()), nothing typed in it is part of a value committed in it: an
+   * edit begun there, or a prompt opened there, counts from when it came
+   * back, so that nothing the page sent there is compared with its value.
+   */
+  unlink(tabId, at) {
+    this.links?.forget(tabId, at);
+    this.tab(tabId).linkFrom = Infinity;
+  }
+
+  /** A tab's page is, at `now`, where page activity is recorded: back, when value links had forgotten it (see unlink()). */
+  back(tab, now) {
+    if (tab.linkFrom === Infinity) tab.linkFrom = now;
+  }
+
+  /**
+   * Since when what is typed in a tab can be part of a value committed in
+   * it (see unlink()): -Infinity for a tab that never left, and now for one
+   * the worker has yet to hear came back, as when chrome.tabs said so first.
+   */
+  linkFrom(tabId) {
+    return Math.min(this.tabs.get(tabId)?.linkFrom ?? -Infinity, this.now());
   }
 
   /** A frame other than the top one committed a document: keep its URL, for the agent's actions in it. */
@@ -862,13 +891,14 @@ export class PageRecorder {
       // view's, and nothing typed before is linked to its requests, only
       // to those the views before it sent.
       if (tab.document === document) for (const item of [...tab.pending]) this.release(tabId, item, { title: false });
-      this.links?.forget(tabId, now);
+      this.unlink(tabId, now);
       return;
     }
     // From a view not recorded, as a single-page app that loads at a sign-in
     // view the exclude filter leaves out moves on from it: the agent its
     // document loaded, which was not armed there, may be now.
     if (!this.recordable(was)) this.onEnter(tabId);
+    this.back(tab, now);
     // The document is the same, so a navigation still waiting for its title
     // reads it at this URL now.
     if (tab.document === document) for (const item of tab.pending) item.url = raw;
@@ -971,6 +1001,7 @@ export class PageRecorder {
       this.left(tabId);
       return;
     }
+    this.back(tab, now);
     const fields = {
       kind: 'navigate',
       t: now,
@@ -1390,7 +1421,7 @@ export class PageRecorder {
       if (!field.edit || (field.edit.done && item.c !== true)) field.edit = { at: Math.min(this.agentTime(item.at), now), done: false };
       if (item.c === true) field.edit.done = true;
       // What the tab's requests send is kept for this edit's commit.
-      else links?.edited(source.tabId, key, field.edit.at);
+      else links?.edited(source.tabId, key, Math.max(field.edit.at, this.linkFrom(source.tabId)));
       this.fields.delete(key);
       this.fields.set(key, field);
       if (field.reason) this.fieldsVersion += 1;
@@ -1421,7 +1452,7 @@ export class PageRecorder {
     const field = this.liveField(key);
     if (!field.edit || field.edit.done) field.edit = { at, done: false };
     else field.edit.at = Math.min(field.edit.at, at);
-    this.links?.editBegan(tabId, key, field.edit.at);
+    this.links?.editBegan(tabId, key, Math.max(field.edit.at, this.linkFrom(tabId)));
   }
 
   // --- value links ----------------------------------------------------------------------------
@@ -1433,9 +1464,17 @@ export class PageRecorder {
   // dropped, a prompt's answer. Nothing here is kept beyond what links.js
   // keeps in memory.
 
-  /** Hand a commit to value links, when there are. */
+  /**
+   * Hand a commit to value links, when there are: of what was typed, and
+   * from when, only what came since the tab's page last came back to where
+   * page activity is recorded (see unlink()).
+   */
   linkCommit(commit) {
     if (!this.links) return;
+    const from = this.linkFrom(commit.tab);
+    if (from > -Infinity) {
+      commit = { ...commit, editAt: Math.max(commit.editAt ?? commit.t, from), typed: commit.typed?.filter((v) => v.at >= from) };
+    }
     try {
       this.links.commit(commit);
     } catch (err) {
