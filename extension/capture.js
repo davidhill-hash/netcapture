@@ -118,6 +118,30 @@ function clipChars(text, max) {
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
+/** How long the `_error` of a WebSocket that failed is, in characters. */
+const SOCKET_ERROR_MAX_CHARS = 200;
+
+/**
+ * What `_error` says of a WebSocket that failed, from Chrome's message for
+ * it (Network.webSocketFrameError): the message, up to the colon before the
+ * first value it quotes, or before a control or format character. Chrome
+ * quotes in it the server's response headers as they were sent, bytes and
+ * all ("Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header
+ * value '…' in response does not match any of sent values"), which the
+ * error frame keeps; `_error` holds Chrome's own words, clipped, as it does
+ * Chrome's error names for a request that failed.
+ */
+function socketError(message) {
+  if (typeof message !== 'string' || !message) return undefined;
+  let end = message.search(/['"\p{Cc}\p{Cf}]/u);
+  if (end !== -1) {
+    const colon = message.lastIndexOf(':', end);
+    if (colon > 0) end = colon;
+  }
+  const text = clipChars((end === -1 ? message : message.slice(0, end)).trimEnd(), SOCKET_ERROR_MAX_CHARS);
+  return text || undefined;
+}
+
 /**
  * The title of the document a tab shows, as chrome.tabs.get gives it, or
  * null. Chrome titles a document without a title with its URL, with or
@@ -1744,7 +1768,7 @@ export class Capture {
       return this.unopenedSocket(socket, params.timestamp);
     }
     if (method === 'Network.webSocketFrameError') {
-      socket.error = params.errorMessage || socket.error;
+      socket.error = socketError(params.errorMessage) ?? socket.error;
       const message = { type: 'error', time: params.timestamp, data: params.errorMessage ?? '' };
       this.queueFrame(socket, this.clipped(message, false), params.timestamp);
       return;

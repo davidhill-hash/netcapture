@@ -203,6 +203,37 @@ try {
     assert.deepEqual(lines(searchLimit).length, 2);
   });
 
+  // --- what index and search print of what a page or a server wrote --------------------
+  // A WebSocket's handshake error quotes the server's response headers as
+  // they were sent, and an imported HAR can hold anything: terminal escapes
+  // in an error, a URL and a method. None reaches the terminal as it is.
+  const handshakeError = "Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header value '\u001b[31mEVIL\u001b]0;pwned\u0007' in response does not match any of sent values";
+  await upload(server.base, {
+    project: 'acme-shop',
+    captureId: '20261016-120000-escapes',
+    label: 'escapes',
+    startedAt: T + 7_200_000,
+    entries: [
+      entry({ at: T + 7_200_100, url: 'wss://shop.example.com/live', status: 0, mimeType: 'x-unknown', error: handshakeError, time: 0 }),
+      entry({ at: T + 7_200_200, method: 'GET\u001b[1A', url: 'https://shop.example.com/\u001b[2Jcleared?q=cart', status: 200, text: '{"cart":1}' }),
+      entry({ at: T + 7_200_300, url: 'https://shop.example.com/api/(slow)', status: 0, mimeType: 'x-unknown', error: 'still in flight when the recording stopped', time: 0 }),
+    ],
+  });
+  const escapes = await cli('index', '20261016-120000-escapes', '--project', 'acme-shop');
+  const escapedSearch = await cli('search', '20261016-120000-escapes', 'cart', '--project', 'acme-shop');
+  check('index prints an error, a URL and a method that are not such text as Chrome writes quoted, with control characters escaped, and clipped', () => {
+    assert.equal(escapes.code, 0, escapes.stderr);
+    assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(escapes.stdout), JSON.stringify(escapes.stdout));
+    assert.deepEqual(lines(escapes).slice(2), [
+      `    0  0   GET         0ms      0  wss://shop.example.com/live  (no body)  ✗ "Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header value '\\u001b[31mEVIL\\u001b]0;pwned\\u0007' in respons…"`,
+      '    1  200 "GET\\u001b[1A"     12ms    10B  "https://shop.example.com/\\u001b[2Jcleared?q=cart"',
+      '    2  0   GET         0ms      0  https://shop.example.com/api/(slow)  (no body)  ✗ still in flight when the recording stopped',
+    ]);
+  });
+  check('and so does search', () => {
+    assert.deepEqual(lines(escapedSearch), ['1 hits in 3 requests', '    1  200 "GET\\u001b[1A" "https://shop.example.com/\\u001b[2Jcleared?q=cart"']);
+  });
+
   // --- get, import and rm ----------------------------------------------------------
   const out = join(dir, 'checkout.har');
   const got = await cli('get', '20261016-100000-checkout', '--project', 'acme-shop', '--out', out);

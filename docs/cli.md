@@ -396,7 +396,12 @@ digits and `_ . : @ + - [ ]`, and quoted like a title otherwise. Where a
 link says a value went (`form:post[title]`), which holds the names of form
 fields and JSON keys a page chose, and a request's URL in `fields`, are
 printed as they are only when they are printable ASCII with no space, quote,
-backslash or parenthesis, and quoted otherwise.
+backslash or parenthesis, and quoted otherwise. `index` and `search` print a
+request's URL as it is when it is printable ASCII with no space, its error
+when it is printable ASCII, and its method and status as such a member, as
+they print what Chrome and the extension write (`net::ERR_ABORTED`, `still
+in flight when the recording stopped`), and quote anything else an entry
+holds, as an imported HAR can.
 
 ## Exit status
 

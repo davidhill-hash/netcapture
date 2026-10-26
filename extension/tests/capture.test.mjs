@@ -2573,6 +2573,43 @@ const header = (list, name) => list.find((h) => h.name.toLowerCase() === name)?.
 }
 
 {
+  // A handshake Chrome refuses quotes the server's response headers in its
+  // error as they were sent: here terminal escapes, which `_error`, Chrome's
+  // own words, leaves out, and the error frame keeps.
+  const { capture, entries } = makeCapture();
+  const quoted =
+    "Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header value '\u001b[31mEVIL\u001b]0;pwned\u0007' in response does not match any of sent values";
+  await handshake(capture, '903.1', { response: false });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.1', timestamp: 7000.1, errorMessage: quoted });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.1', timestamp: 7000.2 });
+  check("a handshake's error is Chrome's message up to the first value it quotes, which the error frame keeps", () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.status, 0);
+    assert.equal(entries[0]._error, 'Error during WebSocket handshake');
+    assert.equal(entries[0]._webSocketMessages[0].data, quoted);
+  });
+
+  const unquoted = makeCapture();
+  await handshake(unquoted.capture, '903.2', { response: false });
+  const said = (message) => unquoted.capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.2', timestamp: 7000.1, errorMessage: message });
+  await said('Error during WebSocket handshake: Unexpected response code: 403');
+  await unquoted.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.2', timestamp: 7000.2 });
+  const controls = makeCapture();
+  await handshake(controls.capture, '903.3', { response: false });
+  await controls.capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.3', timestamp: 7000.1, errorMessage: `Error during WebSocket handshake: Invalid status line \u001b]52;c;${'A'.repeat(400)}\u0007` });
+  await controls.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.3', timestamp: 7000.2 });
+  const long = makeCapture();
+  await handshake(long.capture, '903.4', { response: false });
+  await long.capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.4', timestamp: 7000.1, errorMessage: `Error during WebSocket handshake: ${'x'.repeat(500)}` });
+  await long.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.4', timestamp: 7000.2 });
+  check('one that quotes nothing is kept whole, up to 200 characters; one with a control character, up to the colon before it', () => {
+    assert.equal(unquoted.entries[0]._error, 'Error during WebSocket handshake: Unexpected response code: 403');
+    assert.equal(long.entries[0]._error, `Error during WebSocket handshake: ${'x'.repeat(200 - 34)}`);
+    assert.equal(controls.entries[0]._error, 'Error during WebSocket handshake');
+  });
+}
+
+{
   // Chrome reported no handshake response, but frames came: the socket is open.
   const { capture, entries } = makeCapture();
   await handshake(capture, '904.1', { response: false });

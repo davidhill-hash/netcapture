@@ -493,8 +493,11 @@ project uses [Semantic Versioning](https://semver.org/).
   a socket under its handshake row, leads to the frame. A socket was one
   entry, filed only when it closed or at Stop, with no headers, so a socket
   open for long sat in the service worker's memory and could make an entry
-  too large to upload. A socket that fails before its handshake completes is one entry
-  of status `0` with Chrome's error in `_error`, where it was `101`.
+  too large to upload. A socket that fails before its handshake completes
+  is one entry of status `0` with Chrome's error in `_error`, where it was
+  `101`: Chrome's words, up to the first value its message quotes, which
+  can be the server's response headers as they were sent; the error frame
+  keeps the whole message.
 - A WebSocket frame larger than 65,536 bytes is clipped to them and marked
   `_truncated: true`, with its length in `_bytes`; a binary frame's base64
   is clipped to whole bytes. A frame over 64,000 characters had
@@ -521,6 +524,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `netcapture index` and `search` print a request's URL as it is only when
+  it is printable ASCII with no space, its error only when it is printable
+  ASCII, and its method and status only when each is a single word, as
+  they print what Chrome and the extension write; anything else quoted,
+  with control characters and terminal escapes written out, and clipped.
+  They printed them as stored, so an imported HAR could send escape
+  sequences to the terminal, or text that passed for the CLI's own.
 - With **Tabs** set to the active tab, Start records the active tab of the
   window whose toolbar popup was used. It took the active tab of the last
   focused window, which is the same window when the popup is opened with a

@@ -9,21 +9,10 @@
 // JSON key's name in `at`, a URL. It is printed as events.mjs prints such
 // strings: as it is only when it is plain, quoted and escaped otherwise.
 
-import { NAME_CHARS, TEXT_CHARS, quote, token } from './events.mjs';
+import { NAME_CHARS, plain, quote, token } from './events.mjs';
 
 const str = (v) => typeof v === 'string' && v !== '';
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
-
-/**
- * A string a page wrote that is a place or a URL: as it is, clipped to
- * `max`, when it is printable ASCII with no space, quote, backslash or
- * parenthesis; quoted otherwise.
- */
-export function plain(value, max = TEXT_CHARS) {
-  const text = String(value);
-  if (!/^[\x21-\x7e]+$/.test(text) || /[()"\\]/.test(text)) return quote(text, max);
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
-}
 
 /** A typed value's reason for being masked, as `events` prints it. */
 const masked = (reason) => `<masked ${token(reason)}>`;

@@ -29,7 +29,6 @@ export interface FieldMap {
   requests: FieldRequest[];
 }
 
-export declare function plain(value: unknown, max?: number): string;
 export declare function hopOf(hops: readonly IndexRow[], at: string): IndexRow | null;
 export declare function fieldMap(events: readonly unknown[] | null | undefined, entries: readonly unknown[] | null | undefined): FieldMap;
 export declare function linksRecorded(capture: { policy?: unknown } | null | undefined): boolean;

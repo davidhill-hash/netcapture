@@ -8,7 +8,8 @@
 
 import assert from 'node:assert/strict';
 
-import { enteredIn, fieldJson, fieldLines, fieldMap, linkNote, linksRecorded, plain, requestLine } from '../lib/fields.mjs';
+import { plain } from '../lib/events.mjs';
+import { enteredIn, fieldJson, fieldLines, fieldMap, linkNote, linksRecorded, requestLine } from '../lib/fields.mjs';
 
 const results = [];
 const check = (name, fn) => {

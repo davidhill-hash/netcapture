@@ -58,6 +58,34 @@ export function token(value, max = 40) {
   return text.length <= max && /^[A-Za-z0-9_.:@+\-[\]]+$/.test(text) ? text : quote(text, max);
 }
 
+/** `text` clipped to `max` characters, the last an ellipsis when it was cut. */
+const clipped = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+/**
+ * A string a page wrote that is a place or a URL: as it is, clipped to
+ * `max`, when it is printable ASCII with no space, quote, backslash or
+ * parenthesis; quoted otherwise. `fields` prints places and URLs so.
+ */
+export function plain(value, max = TEXT_CHARS) {
+  const text = String(value);
+  if (!/^[\x21-\x7e]+$/.test(text) || /[()"\\]/.test(text)) return quote(text, max);
+  return clipped(text, max);
+}
+
+/**
+ * A string in the last columns of a table, a URL, or with `spaces` an
+ * error: as it is, clipped to `max`, when it is printable ASCII, with no
+ * space unless `spaces`; quoted otherwise. `index` and `search` print a
+ * request's URL and error so, as release 1.0 printed what Chrome and the
+ * extension write, which is such text, and escape anything else an entry
+ * can hold, as a server's bytes in a WebSocket's error or an imported HAR.
+ */
+export function ascii(value, max = TEXT_CHARS, { spaces = false } = {}) {
+  const text = String(value);
+  if (!(spaces ? /^[\x20-\x7e]+$/ : /^[\x21-\x7e]+$/).test(text)) return quote(text, max);
+  return clipped(text, max);
+}
+
 /** The numbers of event rows by their ids, as describe() takes them: the first row of each id. */
 export function idsOf(rows) {
   const ids = new Map();

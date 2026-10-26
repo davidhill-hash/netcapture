@@ -259,7 +259,9 @@ is recorded as it happens, rather than as one entry when it ends:
   request's.
 - A socket that fails before its handshake completes, as one refused or to a
   name that does not resolve, is one entry of status `0`, with the errors
-  Chrome reported as frames and the last in `_error`. One still in its
+  Chrome reported as frames and the last in `_error`: Chrome's words, up to
+  the first value its message quotes, which can be the server's response
+  headers as they were sent, and which the frame keeps. One still in its
   handshake at **Stop recording** has the `_error` `still in flight when the
   recording stopped`.
 

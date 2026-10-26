@@ -18,6 +18,8 @@ export declare const TEXT_CHARS: number;
 export declare function printable(value: unknown, max?: number): string;
 export declare function quote(value: unknown, max?: number): string;
 export declare function token(value: unknown, max?: number): string;
+export declare function plain(value: unknown, max?: number): string;
+export declare function ascii(value: unknown, max?: number, options?: { spaces?: boolean }): string;
 export declare function idsOf(rows: readonly unknown[] | null | undefined): EventIds;
 export declare function clock(t: unknown): string;
 export declare function describe(row: EventRow, ids?: EventIds | null): string;

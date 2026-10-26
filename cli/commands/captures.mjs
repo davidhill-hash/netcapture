@@ -10,7 +10,9 @@ import { pipeline } from 'node:stream/promises';
 // which writes the policy.
 import { policyLine, presetLabel } from '../../extension/policy.js';
 import { withProject } from '../lib/client.mjs';
-import { clip, fmtBytes } from '../lib/format.mjs';
+// How strings a page or another client wrote are printed: a URL, an error.
+import { TEXT_CHARS, ascii, token } from '../lib/events.mjs';
+import { fmtBytes } from '../lib/format.mjs';
 // How a reader joins the entries of a live channel.
 import { isSegment, joinChannel } from '../lib/normalise.mjs';
 
@@ -60,11 +62,15 @@ export async function index({ client, flag }, id) {
   }
   if (limit) rows = rows.slice(0, limit);
   console.log(`${rows.length} of ${count} requests`);
+  // A row's URL, method, status and error come from the entry, which a page,
+  // a server it talked to or an imported HAR wrote. Each is printed as it is
+  // when it is text such as Chrome and the extension write, and quoted,
+  // escaped and clipped otherwise, as docs/cli.md says.
   for (const e of rows) {
     console.log(
-      `${String(e.n).padStart(5)}  ${String(e.status ?? '---').padEnd(3)} ${String(e.method).padEnd(6)}` +
-        ` ${String(e.ms).padStart(6)}ms ${fmtBytes(e.size).padStart(6)}  ${clip(e.url, 110)}` +
-        `${e.hasBody ? '' : '  (no body)'}${e.error ? `  ✗ ${e.error}` : ''}`,
+      `${String(e.n).padStart(5)}  ${token(e.status ?? '---', 16).padEnd(3)} ${token(e.method, 16).padEnd(6)}` +
+        ` ${String(e.ms).padStart(6)}ms ${fmtBytes(e.size).padStart(6)}  ${ascii(e.url ?? '', 110)}` +
+        `${e.hasBody ? '' : '  (no body)'}${e.error ? `  ✗ ${ascii(e.error, TEXT_CHARS, { spaces: true })}` : ''}`,
     );
   }
 }
@@ -117,7 +123,7 @@ export async function search({ client, flag }, id, q) {
   const data = await (await client.api(path)).json();
   console.log(`${data.hits} hits in ${data.scanned} requests`);
   for (const e of data.entries) {
-    console.log(`${String(e.n).padStart(5)}  ${String(e.status ?? '---')} ${e.method} ${clip(e.url, 120)}`);
+    console.log(`${String(e.n).padStart(5)}  ${token(e.status ?? '---', 16)} ${token(e.method, 16)} ${ascii(e.url ?? '', TEXT_CHARS)}`);
   }
 }
 
