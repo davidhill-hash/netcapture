@@ -6,6 +6,7 @@
 //   node extension/tests/policy.test.mjs
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   BODY_CAPS,
@@ -685,6 +686,15 @@ check('the summary under the Record choice', () => {
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null })), 'Requests and responses, all bodies with no size limit');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: 10_000_000 })), 'Requests and responses, all bodies up to 10 MB');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'none' })), 'Requests and responses, no bodies');
+});
+
+check('the hint over the Record choice in Settings says what each preset it offers records, and what Custom is', () => {
+  const html = readFileSync(new URL('../options.html', import.meta.url), 'utf8');
+  const record = html.slice(html.indexOf('<label>Record'), html.indexOf('<select id="preset">'));
+  const hint = record.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+  for (const name of OFFERED_PRESETS) assert.match(hint, new RegExp(`\\b${PRESET_LABELS[name]} (keeps|is) `), `${name}: ${hint}`);
+  assert.match(hint, /Light is Network only with Actions/, hint);
+  assert.match(hint, /Custom is any choice of the settings below that is no preset's\./, hint);
 });
 
 console.log('policy');
