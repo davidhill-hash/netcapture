@@ -52,7 +52,22 @@ function clipFrame(message) {
   if (message.data.length > FRAME_CHARS) message.data = `${message.data.slice(0, FRAME_CHARS)}…[truncated]`;
 }
 
-const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
+/**
+ * The response types whose bodies are text, which bodies: 'text' keeps:
+ * every text/ type; JSON and JavaScript under their every name; XML, forms
+ * and GraphQL; newline-delimited JSON; and every type with a +json or +xml
+ * suffix, such as application/problem+json, application/manifest+json,
+ * application/atom+xml and image/svg+xml. Chrome gives a response's type
+ * without its parameters.
+ */
+const TEXTUAL =
+  /^(?:text\/|application\/(?:json|javascript|x-javascript|ecmascript|x-ecmascript|xml|x-www-form-urlencoded|graphql|(?:x-)?ndjson)|[\w.+-]+\/[\w.+-]*\+(?:json|xml)\s*(?:;|$))/i;
+/**
+ * A body of no type at all is read up to this size, and kept as text when
+ * its bytes are text (see readBody()): a server that sends JSON or a script
+ * without a Content-Type is common, and such a body is small.
+ */
+const UNTYPED_TEXT_MAX_BYTES = 65_536;
 
 /**
  * The origin of `url`, such as https://example.com:8443, or null for a URL
@@ -175,6 +190,16 @@ function bytesToBase64(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(binary);
+}
+
+/** What `base64` decodes to, as text, when it is UTF-8 with no NUL character in it; else null. */
+function utf8Text(base64) {
+  try {
+    const text = utf8Strict.decode(base64ToBytes(base64));
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
 }
 
 /** The number of bytes base64 `text` holds. */
@@ -1436,8 +1461,9 @@ export class Capture {
     if (size > this.config.maxBodyBytes) return false;
     // A cache hit reports no transferred bytes but still has a body.
     if (record.fromCache) return true;
+    if (this.config.bodies !== 'text') return true;
     const mime = record.response?.mimeType || '';
-    return this.config.bodies !== 'text' || TEXTUAL.test(mime);
+    return TEXTUAL.test(mime) || (!mime && size <= UNTYPED_TEXT_MAX_BYTES);
   }
 
   async fetchBody(record) {
@@ -1456,7 +1482,20 @@ export class Capture {
 
   /** The response body as emit() files it: its text, or why there is none. */
   async readBody(record) {
-    if (this.shouldFetchBody(record)) return (await this.fetchBody(record)) ?? { unavailable: true };
+    if (this.shouldFetchBody(record)) {
+      const body = await this.fetchBody(record);
+      // Chrome hands over as base64 a body of no type, whatever it holds, and
+      // one of some types of text, such as application/x-ndjson: it is kept
+      // as text when its bytes are text, UTF-8 with no NUL in it. One of no
+      // type that is not is binary.
+      const mime = record.response?.mimeType || '';
+      if (body?.base64 && (!mime || TEXTUAL.test(mime))) {
+        const text = utf8Text(body.text);
+        if (text !== null) return { text, base64: false };
+        if (!mime && this.config.bodies === 'text' && !record.fromCache) return { skipped: 'binary' };
+      }
+      return body ?? { unavailable: true };
+    }
     if (this.config.bodies === 'none') return undefined;
     return { skipped: record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary' };
   }
@@ -1479,6 +1518,12 @@ export class Capture {
   /** Build the HAR entry for a hop. Its body, if wanted, has been read. */
   emit(record) {
     const response = record.response || {};
+    // A response that revalidated a cached one: Chrome reports it as the 200
+    // it serves from its cache, with the body it kept and the 304's headers,
+    // which have no Content-Type, and its ExtraInfo the 304 the server sent.
+    // The entry keeps what was on the wire, which readers take for the 200
+    // it stands for (cli/lib/normalise.mjs).
+    const revalidated = record.extraStatus === 304 && response.status === 200;
     const requestHeaders = record.extraRequestHeaders?.length
       ? record.extraRequestHeaders
       : record.requestHeaders || [];
@@ -1525,8 +1570,8 @@ export class Capture {
         postData,
       },
       response: {
-        status: response.status ?? record.extraStatus ?? 0,
-        statusText: response.statusText || (record.error ? 'Failed' : ''),
+        status: revalidated ? 304 : (response.status ?? record.extraStatus ?? 0),
+        statusText: revalidated ? 'Not Modified' : response.statusText || (record.error ? 'Failed' : ''),
         httpVersion: response.protocol || 'HTTP/1.1',
         headers: responseHeaders,
         cookies: parseResponseCookies(responseHeaders),

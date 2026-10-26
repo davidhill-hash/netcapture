@@ -1014,6 +1014,162 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
 }
 
 {
+  // Which types count as text under bodies: 'text'. Each response is read
+  // as Chrome hands it over: `base64` says whether Chrome gave its body as
+  // base64, which it does for a body that is not text.
+  const responses = [
+    // type, body size in bytes, base64, status
+    ['text/javascript', 30],
+    ['application/javascript', 30],
+    ['application/x-javascript', 30],
+    ['application/ecmascript', 30],
+    ['application/json', 30],
+    ['application/problem+json', 30],
+    ['application/vnd.api+json', 30],
+    ['application/manifest+json', 30],
+    ['application/x-ndjson', 30],
+    ['application/atom+xml', 30],
+    ['application/rss+xml', 30],
+    ['image/svg+xml', 30],
+    ['text/event-stream', 30],
+    ['image/png', 30, true],
+    ['font/woff2', 30, true],
+    ['application/octet-stream', 30, true],
+    ['application/pdf', 30, true],
+    ['application/json-seq', 30],
+    ['', 30],
+    ['', 30, true],
+    ['', 70_000],
+    // As Chrome hands over a body of no type: as base64, whatever it holds.
+    ['', 30, 'text'],
+    ['', 30, 'latin1'],
+    // Chrome hands over newline-delimited JSON as base64 too.
+    ['application/x-ndjson', 30, 'text'],
+  ];
+  const id = (i) => `textual.${i}`;
+  const entries = [];
+  const fetched = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS, bodies: 'text' },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method, params) => {
+      if (method !== 'Network.getResponseBody') return {};
+      fetched.push(params.requestId);
+      const i = Number(params.requestId.split('.')[1]);
+      const as = responses[i][2];
+      if (as === 'text') return { body: Buffer.from(`{"body": ${i}, "é": "✓"}`).toString('base64'), base64Encoded: true };
+      if (as === 'latin1') return { body: Buffer.from('caf\xe9', 'latin1').toString('base64'), base64Encoded: true };
+      return as ? { body: 'AAEC', base64Encoded: true } : { body: `body ${i}`, base64Encoded: false };
+    },
+  });
+  for (const [i, [mimeType, size]] of responses.entries()) {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id(i),
+      wallTime: 1_756_000_300,
+      timestamp: 4000,
+      request: { url: `https://cdn.example/file-${i}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id(i), response: { status: 200, mimeType, headers: {} } });
+    await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id(i), dataLength: size, encodedDataLength: size });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id(i), timestamp: 4000.1 });
+  }
+  const of = (mime, i = responses.findIndex(([m]) => m === mime)) => entries.find((e) => e._requestId === id(i))?.response.content;
+  const kept = (mime) => of(mime)?.text === `body ${responses.findIndex(([m]) => m === mime)}`;
+  check('bodies:text keeps scripts of every JavaScript type, x-javascript and ecmascript among them', () => {
+    for (const mime of ['text/javascript', 'application/javascript', 'application/x-javascript', 'application/ecmascript']) assert.ok(kept(mime), mime);
+  });
+  check('and every +json and +xml type, newline-delimited JSON and web app manifests', () => {
+    for (const mime of ['application/problem+json', 'application/vnd.api+json', 'application/manifest+json', 'application/x-ndjson', 'application/atom+xml', 'application/rss+xml', 'image/svg+xml']) {
+      assert.ok(kept(mime), mime);
+    }
+  });
+  check('and JSON, JSON text sequences and event streams, as before', () => assert.ok(kept('application/json') && kept('application/json-seq') && kept('text/event-stream')));
+  check('binary types are skipped as binary, unread', () => {
+    for (const mime of ['image/png', 'font/woff2', 'application/octet-stream', 'application/pdf']) {
+      assert.equal(of(mime)?._bodySkipped, 'binary', mime);
+      assert.ok(!fetched.includes(id(responses.findIndex(([m]) => m === mime))), `${mime} was read`);
+    }
+  });
+  check('a small body with no type at all is kept when Chrome hands it over as text', () => assert.equal(of('', 18)?.text, 'body 18'));
+  check('and kept as text when Chrome hands it over as base64 of UTF-8 text, as it does every body of no type', () => {
+    assert.equal(of('', 21)?.text, '{"body": 21, "é": "✓"}');
+    assert.equal(of('', 21)?.encoding, undefined);
+  });
+  check('so is a body of a type of text that Chrome hands over as base64', () => {
+    assert.equal(of('application/x-ndjson', 23)?.text, '{"body": 23, "é": "✓"}');
+    assert.equal(of('application/x-ndjson', 23)?.encoding, undefined);
+  });
+  check('and skipped as binary when its bytes are not text: a NUL among them, or bytes that are not UTF-8', () => {
+    for (const i of [19, 22]) {
+      assert.equal(of('', i)?._bodySkipped, 'binary', String(i));
+      assert.equal(of('', i)?.text, undefined, String(i));
+    }
+  });
+  check('a large one with no type is skipped as binary, unread', () => {
+    assert.equal(of('', 20)?._bodySkipped, 'binary');
+    assert.ok(!fetched.includes(id(20)));
+  });
+}
+
+{
+  // A response that revalidated a cached one: Chrome reports the 304 with no
+  // Content-Type, its mimeType from the cached resource, and hands over the
+  // cached body.
+  const { capture, entries } = makeCapture({ bodies: 'text' }, { 'reval.1': 'body { color: teal }' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'reval.1',
+    wallTime: 1_756_000_310,
+    timestamp: 4010,
+    type: 'Stylesheet',
+    request: { url: 'https://cdn.example/site.css', method: 'GET', headers: { 'If-None-Match': '"v1"' } },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'reval.1',
+    type: 'Stylesheet',
+    response: { status: 304, statusText: 'Not Modified', mimeType: 'text/css', headers: { etag: '"v1"' } },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'reval.1', timestamp: 4010.05, encodedDataLength: 120 });
+  const [entry] = entries;
+  check('a revalidated 304 keeps its status, the body Chrome hands over and its mimeType', () => {
+    assert.equal(entry.response.status, 304);
+    assert.equal(entry.response.content.text, 'body { color: teal }');
+    assert.equal(entry.response.content.mimeType, 'text/css');
+    assert.equal(entry.response.headers.some((h) => h.name.toLowerCase() === 'content-type'), false);
+  });
+}
+
+{
+  // As Chrome 155 reports a revalidation: a 200, served from its cache with
+  // the 304's headers and the body it kept, and the 304 itself only in the
+  // response's ExtraInfo, which is what the server sent.
+  const { capture, entries } = makeCapture({ bodies: 'text' }, { 'reval.2': 'body { color: navy }' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'reval.2',
+    wallTime: 1_756_000_320,
+    timestamp: 4020,
+    type: 'Fetch',
+    request: { url: 'https://cdn.example/next.css', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: 'reval.2', headers: { 'if-none-match': '"v2"' } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'reval.2',
+    type: 'Fetch',
+    hasExtraInfo: true,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/css', headers: { etag: '"v2"', 'cache-control': 'no-cache' } },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', { requestId: 'reval.2', statusCode: 304, headers: { etag: '"v2"', 'cache-control': 'no-cache' } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'reval.2', timestamp: 4020.05, encodedDataLength: 90 });
+  const [entry] = entries;
+  check('a revalidation Chrome reports as a 200 with its 304 in ExtraInfo is the 304 that was on the wire, with the body', () => {
+    assert.deepEqual([entry.response.status, entry.response.statusText], [304, 'Not Modified']);
+    assert.equal(entry.response.content.text, 'body { color: navy }');
+    assert.equal(entry.response.content.mimeType, 'text/css');
+  });
+}
+
+{
   const big = 'x'.repeat(100);
   const { capture, entries } = makeCapture({ maxBodyBytes: 10 }, { '600.1': big });
   await capture.handleEvent(TAB, 'Network.requestWillBeSent', {

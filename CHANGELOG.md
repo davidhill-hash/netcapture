@@ -459,6 +459,18 @@ project uses [Semantic Versioning](https://semver.org/).
   without the server holding its index, and within Vercel's 4.5 MB limit on
   responses that are not streamed. Their totals (`count`, `scanned`, `hits`)
   now follow the rows in the JSON.
+- **Text only** keeps the bodies of more types of text, which it skipped as
+  `binary`: scripts served as `application/x-javascript` or
+  `application/ecmascript`, every type with a `+json` or `+xml` suffix (such
+  as `application/problem+json`, `application/manifest+json` and
+  `application/atom+xml`), newline-delimited JSON (`application/x-ndjson`),
+  and a body of no type at all, up to 64 KB, when its bytes are UTF-8 text.
+  Chrome hands such a body over as base64, and one of newline-delimited
+  JSON too; both are kept as text.
+- A response that revalidated a cached one is recorded as the `304` the
+  server sent, with the body Chrome kept and its type in
+  `content.mimeType`. It was recorded as the `200` Chrome reports for it,
+  with the `304`'s headers, which have no `Content-Type`.
 - The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
   in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
   clone or through `npm link`, as before, and every command takes the same
