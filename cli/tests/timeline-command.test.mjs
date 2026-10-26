@@ -42,6 +42,7 @@ const ID = '20261016-120000-light-walk';
 const MANY = '20261016-130000-network-only';
 const OLD = '20261016-140000-release-1-0';
 const POLLS = '20261016-150000-polls';
+const LONG = '20261016-160000-long-load';
 
 const cli = async (base, args) => {
   try {
@@ -158,6 +159,16 @@ try {
   await upload(bare.base, { id: ID, policy: light, events: null, entries: ENTRIES });
   const many = Array.from({ length: 250 }, (_, i) => entry(i * 1_000, 'GET', `/api/items/${i}`, 'XHR', { _requestId: `M${i}` }));
   await upload(server.base, { id: MANY, policy: network, events: null, entries: many });
+  // A page load with 25 requests listed under it, longer than a page of 10.
+  await upload(server.base, {
+    id: LONG,
+    policy: light,
+    events: [
+      ev(0, 'navigate', { url: `${BLOG}/admin`, how: 'load', req: 'L0' }),
+      ev(9_000, 'mark', { frame: undefined, top: undefined, text: 'loaded' }),
+    ],
+    entries: Array.from({ length: 25 }, (_, i) => entry(i * 10, 'GET', i ? `/assets/${i}.js` : '/admin', i ? 'Script' : 'Document', { _requestId: i ? `L${i}` : 'L0', _initiator: { type: 'parser' } })),
+  });
   // A page polling every second for two minutes, recorded Network only.
   const polling = Array.from({ length: 120 }, (_, i) => entry(i * 1_000, 'GET', '/api/unread', 'XHR', { _requestId: `U${i}` }));
   await upload(server.base, { id: POLLS, policy: network, events: null, entries: polling });
@@ -198,6 +209,16 @@ try {
   const manyAll = await cli(server.base, ['timeline', MANY, '--limit', '0']);
   const old = await cli(server.base, ['timeline', OLD, '--frames', 'on']);
   const polled = await cli(server.base, ['timeline', POLLS]);
+  // Read on as each page says, to the end.
+  const longAll = await cli(server.base, ['timeline', LONG, '--requests', 'all', '--limit', '0']);
+  const longPages = [];
+  for (let more = []; longPages.length < 10; ) {
+    const page = await cli(server.base, ['timeline', LONG, '--requests', 'all', '--limit', '10', ...more]);
+    longPages.push(page);
+    const said = / more with (--from|--around) (\S+)$/.exec(lines(page)[1]);
+    if (!said) break;
+    more = [said[1], said[2]];
+  }
   const polledWindow = await cli(server.base, ['timeline', POLLS, '--from', '12:01', '--to', '12:01:29']);
   const refused = await cli(bare.base, ['timeline', ID]);
   const bad = {};
@@ -236,7 +257,8 @@ try {
     assert.deepEqual(parsed.lines.find((l) => l.type === 'background' && l.under === 7).requests, [9]);
   });
   check('--around centres the lines on an event, with where to read on', () => {
-    assert.deepEqual(lines(around).slice(1), ['9 events · 12 requests · 3 of 18 lines · around e5; more with --from 12:00:03.150', LINES[2], ...LINES.slice(8, 11)]);
+    // The page ends in e6's lines: the next begins around the first left out.
+    assert.deepEqual(lines(around).slice(1), ['9 events · 12 requests · 3 of 18 lines · around e5; more with --around r3', LINES[2], ...LINES.slice(8, 11)]);
   });
   check('--around a request that would fold shows it', () => {
     assert.equal(folded.code, 0, folded.stderr);
@@ -299,6 +321,15 @@ try {
     assert.deepEqual(lines(polled).slice(-1), ['12:00:03.000        +117 background (117 xhr)']);
     assert.deepEqual(lines(polledWindow).slice(1), ['0 events · 120 requests · 1 of 1 lines · from 12:01 · to 12:01:29', 'page activity was not recorded: requests are listed by when they started', '12:01:00.000        +30 background (30 xhr)']);
   });
+  check('reading on as each page says reaches the end of lines longer than a page, every line printed', () => {
+    const every = lines(longAll).slice(3);
+    assert.equal(every.length, 27);
+    assert.ok(longPages.length <= 4, longPages.map((p) => lines(p)[1]).join('\n'));
+    assert.match(lines(longPages[0])[1], /^2 events · 25 requests · 10 of 27 lines · requests all; more with --around r9$/);
+    assert.equal(lines(longPages.at(-1))[1].includes('more with'), false);
+    const seen = new Set(longPages.flatMap((p) => lines(p).slice(3)));
+    assert.deepEqual(every.filter((l) => !seen.has(l)), []);
+  });
   check('a flag that is not one it takes is refused, with what it takes', () => {
     const said = Object.fromEntries(Object.entries(bad).map(([name, out]) => [name, [out.code, out.stderr.trim()]]));
     assert.deepEqual(said, {
@@ -307,7 +338,7 @@ try {
       frames: [1, '--frames takes on or off'],
       limit: [1, '--limit takes a number of lines, such as 50, or 0 for all of them'],
       limitWord: [1, '--limit takes a number of lines, such as 50, or 0 for all of them'],
-      around: [1, '--around takes an event or a request, as e29 or r618'],
+      around: [1, '--around takes an event, a request or a frame, as e29, r618 or r402#17'],
       missing: [1, `no e99 in ${ID}`],
       from: [1, '--from takes a time of day in UTC, as 10:15, 10:15:21 or 10:15:21.402'],
       to: [1, '--to takes a time of day in UTC, as 10:15, 10:15:21 or 10:15:21.402'],

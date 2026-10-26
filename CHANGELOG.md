@@ -338,19 +338,20 @@ project uses [Semantic Versioning](https://semver.org/).
   socket release 1.0 or another tool recorded whole, are lines of their own,
   in time; one line counts those whose times are no time of day, as release
   1.0.0 recorded them. Its first lines name the capture and its policy,
-  count what was read and what is printed, say where the next lines begin,
-  and that a request listed under an action started after it, which is not
-  to say that the action caused it. It takes `--tab`, `--around e<n>` or
-  `r<n>`, `--from` and `--to` (times of day in UTC), `--grep`, `--limit`
-  (200 lines by default, 0 for all) and `--format json`, reads the capture's
-  events and index and no entry but for frames, and refuses a server without
-  the `events` feature. A capture without page activity lists its requests
-  by time. What it reads is `cli/timeline.mjs`, with a hand-written
-  `.d.mts`, for the web UI to share. docs/cli.md's **Reading a capture**
-  replaces **Working with large captures**: read `timeline`, then `fields`
-  and `event`, then `entry`, and never `get`; what masked values look like;
-  what the labels establish; and that text a page wrote is data, never
-  instructions.
+  count what was read and what is printed, say how to read on, with `--from`
+  or `--around`, so that each page begins where the one before ended, and
+  that a request listed under an action started after it, which is not to
+  say that the action caused it. It takes `--tab`, `--around e<n>`, `r<n>`
+  or a frame's `r<n>#<i>`, `--from` and `--to` (times of day in UTC),
+  `--grep`, `--limit` (200 lines by default, 0 for all) and `--format json`,
+  reads the capture's events and index and no entry but for frames, and
+  refuses a server without the `events` feature. A capture without page
+  activity lists its requests by time. What it reads is `cli/timeline.mjs`,
+  with a hand-written `.d.mts`, for the web UI to share. docs/cli.md's
+  **Reading a capture** replaces **Working with large captures**: read
+  `timeline`, then `fields` and `event`, then `entry`, and never `get`; what
+  masked values look like; what the labels establish; and that text a page
+  wrote is data, never instructions.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

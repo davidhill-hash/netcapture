@@ -112,10 +112,11 @@ export interface TimelineLine {
   folded?: TimelineRequest[];
 }
 
-/** What a reference names: for a request, the request and the r to show though it folds. */
+/** What a reference names: for a request, the request and the r to show though it folds; for a frame, its place too. */
 export interface FoundRef {
   kind: 'e' | 'r';
   n: number;
+  i?: number;
   t: number | null;
   request?: TimelineRequest;
   force?: Set<number>;
@@ -131,9 +132,9 @@ export declare function timelineLines(
 export declare function selectLines(
   lines: readonly TimelineLine[],
   options?: { from?: number | null; to?: number | null; grep?: string | RegExp | null; around?: FoundRef | null; limit?: number },
-): { lines: TimelineLine[]; total: number; next: number | null };
-export declare function parseRef(text: unknown): { kind: 'e' | 'r'; n: number } | null;
-export declare function findRef(timeline: Timeline, ref: { kind: 'e' | 'r'; n: number } | null): FoundRef | null;
+): { lines: TimelineLine[]; total: number; next: number | null; around: string | null };
+export declare function parseRef(text: unknown): { kind: 'e' | 'r'; n: number; i?: number } | null;
+export declare function findRef(timeline: Timeline, ref: { kind: 'e' | 'r'; n: number; i?: number } | null): FoundRef | null;
 export declare function spanOf(events: readonly unknown[] | null | undefined, rows: readonly unknown[] | null | undefined): { first: number | null; last: number | null };
 export declare function parseClock(text: unknown, first: number | null, last?: number | null): { start: number; end: number } | null;
 export declare function summaryLines(summary: {
@@ -145,6 +146,7 @@ export declare function summaryLines(summary: {
   shown: number;
   total: number;
   next?: number | null;
+  around?: string | null;
   qualifiers?: readonly string[];
   recorded?: boolean;
 }): string[];

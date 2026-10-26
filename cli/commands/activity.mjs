@@ -74,7 +74,7 @@ export async function timeline({ client, flag }, id) {
   const grep = grepOf(flag);
   const aroundText = flag('around');
   const ref = aroundText == null ? null : parseRef(aroundText);
-  if (aroundText != null && !ref) fail('--around takes an event or a request, as e29 or r618');
+  if (aroundText != null && !ref) fail('--around takes an event, a request or a frame, as e29, r618 or r402#17');
   const [fromText, toText] = [flag('from'), flag('to')];
   for (const [name, text] of [['from', fromText], ['to', toText]]) if (text != null && !parseClock(text, 0)) fail(`--${name} takes ${CLOCK_SAID}`);
 
@@ -123,6 +123,7 @@ export async function timeline({ client, flag }, id) {
     requests: index.count,
     total: chosen.total,
     next: chosen.next,
+    around: chosen.around,
     recorded,
   };
   if (format === 'json') {

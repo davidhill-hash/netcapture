@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 
+import { clock } from '../lib/events.mjs';
 import {
   DEFAULT_LIMIT,
   POLL_COUNT,
@@ -487,17 +488,80 @@ check('--limit keeps the first lines, and says where the next begins; 0 keeps th
   const first = selectLines(lines, { limit: 4 });
   assert.deepEqual(texts(first), LINES.slice(0, 4));
   assert.equal(first.total, LINES.length);
-  assert.equal(first.next, T + 12_000);
+  assert.deepEqual([first.next, first.around], [T + 12_000, null]);
   assert.equal(selectLines(lines, { limit: 0 }).lines.length, LINES.length);
-  assert.equal(selectLines(lines, { limit: 0 }).next, null);
+  assert.deepEqual([selectLines(lines, { limit: 0 }).next, selectLines(lines, { limit: 0 }).around], [null, null]);
+  // A page ends before an event whose lines it would cut, which the next page holds whole.
+  const cut = selectLines(lines, { limit: 8 });
+  assert.deepEqual(texts(cut), LINES.slice(0, 6));
+  assert.deepEqual([cut.next, cut.around], [openEdit.t, null]);
+});
+
+/**
+ * Every page of `timeline`, read on as each page says to, with --from or
+ * --around, as an agent does: the pages, which must come to an end.
+ */
+const pageThrough = (timeline, { limit, requests = 'api', most = 100 }) => {
+  const pages = [];
+  let ref = null;
+  let from = null;
+  for (let i = 0; i < most; i++) {
+    const found = ref ? findRef(timeline, parseRef(ref)) : null;
+    const all = timelineLines(timeline, { requests, force: found?.force ?? null });
+    const page = selectLines(all, { limit, around: found, from });
+    pages.push(page);
+    [ref, from] = [page.around, page.next === null ? null : parseClock(clock(page.next), T).start];
+    if (page.around !== null) from = null;
+    if (ref === null && from === null) return pages;
+  }
+  throw new Error(`no end after ${most} pages: ${pages.slice(-2).map((p) => p.lines[0]?.text).join(' | ')}`);
+};
+/** Whether `pages` together print every line of `all`, each page beginning where the one before left off or before. */
+const covers = (pages, all) => {
+  const seen = new Set(pages.flatMap((p) => p.lines.map((l) => l.text)));
+  const missing = all.filter((l) => !seen.has(l.text));
+  assert.deepEqual(missing.map((l) => l.text), []);
+};
+
+check('reading on with what a page says reaches the end: a block longer than the limit, and blocks of one millisecond', () => {
+  // A page load with 300 requests listed under it, read 200 lines at a time.
+  const load = ev(500_000, 'navigate', { url: `${BLOG}/admin`, how: 'load', req: 'L0' });
+  const after = ev(520_000, 'mark', { frame: undefined, top: undefined, text: 'after' });
+  const rows = Array.from({ length: 300 }, (_, i) => ({ ...row(500_000 + i * 10, 'GET', `/assets/${i}.js`, 'Script', { req: i ? `L${i}` : 'L0', initiator: 'parser' }), n: i }));
+  const read = buildTimeline([load, after], rows);
+  const all = timelineLines(read, { requests: 'all' });
+  const first = selectLines(all, { limit: 200 });
+  assert.equal(first.lines.length, 200);
+  assert.deepEqual([first.next, first.around], [null, `r${first.lines.at(-1).request.r + 1}`], 'the block began on the page: read on around the next of its lines');
+  const pages = pageThrough(read, { limit: 200, requests: 'all' });
+  assert.ok(pages.length <= 3, String(pages.length));
+  assert.equal(pages.at(-1).lines.at(-1).text, all.at(-1).text);
+  covers(pages, all);
+  // 30 requests begun in one millisecond, each a line of its own, read 12 at a time.
+  const burst = Array.from({ length: 30 }, (_, i) => ({ ...row(600_000, 'GET', `/api/item/${i}`, 'Fetch', { req: `B${i}`, tab: 9 }), n: i }));
+  const many = buildTimeline([], [...burst, { ...row(600_500, 'GET', '/api/done', 'Fetch', { req: 'B99', tab: 9 }), n: 30 }]);
+  const burstPages = pageThrough(many, { limit: 12 });
+  assert.equal(burstPages[0].around, 'r12', 'the 13th began in the millisecond of the 12th');
+  covers(burstPages, timelineLines(many));
+  // Frames of one millisecond, read 3 at a time.
+  const framed = withFrames(
+    many,
+    new Map([[0, { _webSocketMessages: Array.from({ length: 8 }, (_, i) => ({ type: 'receive', time: (T + 600_200 + i * 0.01) / 1000, opcode: 1, data: `f${i}` })) }]]),
+  );
+  const framePages = pageThrough(framed, { limit: 3 });
+  assert.ok(framePages.some((p) => /^r0#\d+$/.test(p.around ?? '')), framePages.map((p) => p.around).join(','));
+  covers(framePages, timelineLines(framed));
 });
 
 check('--around centres on a line, a quarter of the limit before it, and never prints a request without what it is listed under', () => {
   const around = selectLines(lines, { around: findRef(tl, parseRef('e8')), limit: 8 });
-  assert.deepEqual(texts(around), LINES.slice(18, 26));
+  // The fold that ends e10's lines too, beyond the limit: the next page begins with e11.
+  assert.deepEqual(texts(around), LINES.slice(18, 27));
+  assert.deepEqual([around.next, around.around], [scroll.t, null]);
   // r12's window begins at r11, under e5: e5 comes first, beyond the limit.
   const nested = selectLines(lines, { around: findRef(tl, parseRef('r12')), limit: 4 });
   assert.deepEqual(texts(nested), [LINES[13], ...LINES.slice(15, 19)]);
+  assert.deepEqual([nested.next, nested.around], [null, 'r14'], 'e7 began on the page: read on around its first line left out');
   // Near the end, the window takes the lines before instead.
   assert.deepEqual(texts(selectLines(lines, { around: findRef(tl, parseRef('e12')), limit: 2 })), LINES.slice(-2));
 });
@@ -561,7 +625,8 @@ check("a capture's span is every tab's events and requests, to the end of the la
 check('references and clock times as the command line gives them', () => {
   assert.deepEqual(parseRef('e29'), { kind: 'e', n: 29 });
   assert.deepEqual(parseRef('r618'), { kind: 'r', n: 618 });
-  for (const bad of ['29', 'x1', 'e', 'e-1', 'r1.5', '', null]) assert.equal(parseRef(bad), null, String(bad));
+  assert.deepEqual(parseRef('r402#17'), { kind: 'r', n: 402, i: 17 });
+  for (const bad of ['29', 'x1', 'e', 'e-1', 'r1.5', 'e4#2', 'r4#', 'r4#-1', '', null]) assert.equal(parseRef(bad), null, String(bad));
   assert.deepEqual(parseClock('10:15', T), { start: T, end: T + 60_000 });
   assert.deepEqual(parseClock('10:15:21', T), { start: T + 21_000, end: T + 22_000 });
   assert.deepEqual(parseClock('10:15:21.4', T), { start: T + 21_400, end: T + 21_500 });
@@ -646,6 +711,16 @@ check('a socket recorded as one entry, as release 1.0 and DevTools record one, i
   assert.deepEqual(lineJson(lines.find((l) => l.type === 'untimed')), { type: 'untimed', t: T + 1_400, tab: 3, r: 3, channel: 'ws', count: 2 });
 });
 
+check('--around takes a frame, as its line names it, in a timeline read with its frames', () => {
+  // A frame is found in a timeline read with its frames, by any of its channel's rows.
+  const framed = withFrames(tl, new Map([[18, joined]]));
+  assert.deepEqual(findRef(framed, parseRef('r25#2')), { kind: 'r', n: 25, i: 2, t: T + 24_200, request: tl.byRow.get(18) });
+  assert.equal(findRef(tl, parseRef('r18#2')), null, 'not without them');
+  assert.equal(findRef(framed, parseRef('r18#1')), null, 'a frame an upload left out is no line');
+  const at = selectLines(timelineLines(framed), { around: findRef(framed, parseRef('r18#2')), limit: 1 });
+  assert.deepEqual(texts(at), ['10:15:24.200  r18#2  ws recv   "{\\"event\\":\\"post.updated\\",\\"id\\":42}"']);
+});
+
 check('the summary says what was read, what is shown, how to read on, and that attribution is not cause', () => {
   assert.deepEqual(
     summaryLines({ capture: '20260912-101500-blog-admin', project: 'blog', policy: 'Light · actions', events: 13, requests: 29, shown: 4, total: 32, next: T + 12_000, recorded: true }),
@@ -654,6 +729,10 @@ check('the summary says what was read, what is shown, how to read on, and that a
       '13 events · 29 requests · 4 of 32 lines; more with --from 10:15:12.000',
       'a request is listed under the last action or page load in its tab that it started after, which is not to say that it caused it; "exact" and "carries" are recorded facts',
     ],
+  );
+  assert.equal(
+    summaryLines({ capture: 'x', project: 'blog', policy: 'Light', events: 1, requests: 300, shown: 200, total: 301, next: null, around: 'r199' })[1],
+    '1 events · 300 requests · 200 of 301 lines; more with --around r199',
   );
   assert.deepEqual(
     summaryLines({ capture: 'x', project: 'blog', policy: 'Network only', events: 0, requests: 3, shown: 3, total: 3, next: null, recorded: false, qualifiers: ['tab 3', 'around r2'] }).slice(1),

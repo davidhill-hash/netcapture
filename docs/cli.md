@@ -161,8 +161,13 @@ a request is listed under the last action or page load in its tab that it starte
 
 The first lines name the capture and its policy, as `index` prints it; say
 how many events and requests it holds, how many lines are printed of how
-many, with the filters, and where the next ones begin when `--limit` left
-them out (`more with --from 10:15:40.112`); and say what the listing does
+many, with the filters, and how to read on when `--limit` left lines out:
+`more with --from 10:15:40.112`, the time the next ones begin, or, when
+the next line is among the lines of an event the page began, or began in
+a millisecond a line printed did, which `--from` would print again, `more
+with --around r619`, the first line left out. The same command with that
+flag in place of `--from` or `--around` prints the lines after, so reading
+on as each page says reaches the end. Then they say what the listing does
 and does not establish.
 
 **Where a request is listed.** Under the last action of its tab that it
@@ -266,16 +271,22 @@ channel's place: `ws        14 frames with no wall-clock time, not placed`.
 - `--grep` keeps the lines a case-insensitive regular expression finds,
   each with the line it is listed under, and all the lines under an event
   whose own line it finds.
-- `--around e<n>` or `r<n>` prints the lines around an event or a request:
-  a quarter of the limit before it, the rest after. An event that is no
-  line, as a link, is found by its time, and a request that would fold is
-  listed. This is the way to read a capture of many lines, as an agent
-  should.
+- `--around e<n>` or `r<n>` prints the lines around an event or a request,
+  and `--around r<n>#<i>` around a frame with `--frames on`: a quarter of
+  the limit before it, the rest after. An event that is no line, as a link,
+  is found by its time, and a request that would fold is listed. This is
+  the way to read a capture of many lines, as an agent should.
 - `--limit` is 200 lines by default, and 0 prints them all. A request is
   never printed without the line it is listed under, which comes first,
-  one more than the limit when it must.
+  one more than the limit when it must. A page ends where the next can
+  begin: without `--around`, before an event whose lines it would cut,
+  when they fit on the next page, and before lines that began in the
+  millisecond of the next; and a fold, or a channel's line of frames not
+  placed, that comes next is printed beyond the limit too.
 - `--format json` prints `{capture, project, events, requests, total, next,
-  recorded, policy, lines}`: `next` the time the next lines begin, or null,
+  around, recorded, policy, lines}`: `next` the time to read on from with
+  `--from`, or `around` the line to read on around with `--around`, or both
+  null when no line is left out after,
   `recorded` whether the capture recorded page activity, and each line as
   an object. An event's is `{type: "event", e, id, t, tab, kind, event}`,
   `event` its row as `events --format json` gives it. A request's is
@@ -502,8 +513,7 @@ to. Read it in this order, a little at a time:
 
 1. `timeline <id>`: what the person did, and the requests that followed,
    in time, at most 200 lines. `--around e<n>`, `--from` and `--grep` read
-   the part that matters, and the second line says where the next lines
-   begin. A capture without page activity lists its requests the same
+   the part that matters, and the second line says how to read on. A capture without page activity lists its requests the same
    way; `index --grep` and `search` find one by its URL or its bodies.
 2. `fields <id>`, for what was typed and where each value was sent, and
    `event <id> e<n>`, for one event whole, the description of what it was

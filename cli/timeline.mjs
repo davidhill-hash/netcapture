@@ -599,6 +599,80 @@ export function timelineLines(timeline, { requests = 'api', force = null, from =
 
 // --- choosing lines -------------------------------------------------------------
 
+/** Whether `pool[i]` is the first line of its block. */
+const begins = (pool, i) => i === 0 || pool[i].block !== pool[i - 1].block;
+
+/** The latest time a line's block began a request at: a run of requests listed under nothing, its last; any other block, its own time. */
+function lastOf(line) {
+  if (!line) return null;
+  if (line.depth !== 0 || !line.folded) return line.bt;
+  let last = line.bt;
+  for (const q of line.folded) if (q.start !== null && (last === null || q.start > last)) last = q.start;
+  return last;
+}
+
+/** The reference --around takes for a line that begins a block: e<n>, r<n>, the first of a run's r<n>, or a frame's r<n>#<i>. */
+function refOf(line) {
+  if (line.type === 'event') return `e${line.item.e}`;
+  if (line.type === 'frame') return `r${line.item.request.r}#${line.item.i}`;
+  if (line.type === 'background') return `r${line.folded[0].r}`;
+  return `r${line.request.r}`;
+}
+
+/**
+ * Where a page of `pool` that runs from `start` to `end` ends, and how to
+ * read on from it, so that the next page begins where it ended: { end,
+ * next, around }. `next` is the time --from takes to go on, when every line
+ * printed began before its millisecond; `around` otherwise the reference
+ * --around takes, at the first line left out. A page ends at a block's first
+ * line: without --around (`target` null), it ends before a block that it
+ * would cut and that the next page holds whole, and before a millisecond of
+ * blocks that it would cut; a block's last line, a fold, or a channel's
+ * line of frames not placed, is taken in beyond the limit.
+ */
+function readOn(pool, start, end, target, limit) {
+  const floor = Math.max(start, target ?? start);
+  let at = end;
+  for (;;) {
+    if (at >= pool.length) return { end: at, next: null, around: null };
+    const line = pool[at];
+    if (!begins(pool, at)) {
+      let first = at;
+      while (!begins(pool, first)) first -= 1;
+      let last = at;
+      while (last + 1 < pool.length && !begins(pool, last + 1)) last += 1;
+      if (target === null && first > floor && last - first < limit) {
+        at = first;
+        continue;
+      }
+      if (at === last && line.type === 'background') {
+        at += 1;
+        continue;
+      }
+      return { end: at, next: null, around: `r${line.request.r}` };
+    }
+    if (line.type === 'untimed') {
+      at += 1;
+      continue;
+    }
+    // --from takes a time to the millisecond, and keeps every block that began in it.
+    const ms = line.bt === null ? null : Math.floor(line.bt);
+    const exact = (i) => i === 0 || (lastOf(pool[i - 1]) !== null && lastOf(pool[i - 1]) < Math.floor(pool[i].bt));
+    if (ms !== null && exact(at)) return { end: at, next: line.bt, around: null };
+    if (ms !== null) {
+      let j = at;
+      for (;;) {
+        let p = j - 1;
+        while (p > 0 && !begins(pool, p)) p -= 1;
+        if (p <= floor || pool[p].bt === null || pool[p].bt < ms) break;
+        j = p;
+      }
+      if (j < at && exact(j)) return { end: j, next: pool[j].bt, around: null };
+    }
+    return { end: at, next: null, around: refOf(line) };
+  }
+}
+
 /**
  * The lines `timeline` prints of `lines` (timelineLines()): those of the
  * blocks that began between `from` and `to` (ms, `to` exclusive), those
@@ -608,8 +682,9 @@ export function timelineLines(timeline, { requests = 'api', force = null, from =
  * (findRef()) from a quarter of the limit before its line, or the first
  * line at or after its time. A request line is never given without the
  * line it is listed under, which comes first, beyond the limit when it must.
- * Returns { lines, total, next }: `total` the lines there were to choose
- * from, `next` the time of the block the next line left out is in, or null.
+ * Returns { lines, total, next, around }: `total` the lines there were to
+ * choose from; `next` the time --from takes to read on, or `around` the
+ * reference --around takes, when lines are left out after (readOn()).
  */
 export function selectLines(lines, { from = null, to = null, grep = null, around = null, limit = DEFAULT_LIMIT } = {}) {
   let pool = lines.filter((line) => (from === null || (line.bt !== null && line.bt >= from)) && (to === null || (line.bt !== null && line.bt < to)));
@@ -631,34 +706,42 @@ export function selectLines(lines, { from = null, to = null, grep = null, around
   }
   const total = pool.length;
   let start = 0;
+  let target = null;
   if (around && limit > 0) {
-    const matches = (line) =>
-      around.kind === 'e' ? line.type === 'event' && line.item.e === around.n : line.request?.rows.includes(around.n) || line.folded?.some((q) => q.rows.includes(around.n));
+    const matches = (line) => {
+      if (around.kind === 'e') return line.type === 'event' && line.item.e === around.n;
+      if (around.i !== undefined) return line.type === 'frame' && line.item.request.rows.includes(around.n) && line.item.i === around.i;
+      return line.request?.rows.includes(around.n) || line.folded?.some((q) => q.rows.includes(around.n));
+    };
     let at = pool.findIndex(matches);
     if (at === -1 && around.t !== null) at = pool.findIndex((line) => line.t !== null && line.t >= around.t);
     if (at === -1) at = pool.length - 1;
+    target = Math.max(0, at);
     start = Math.max(0, at - Math.floor(limit / 4));
     if (start + limit > pool.length) start = Math.max(0, pool.length - limit);
   }
-  const end = limit > 0 ? Math.min(pool.length, start + limit) : pool.length;
+  const { end, next, around: on } = limit > 0 ? readOn(pool, start, Math.min(pool.length, start + limit), target, limit) : { end: pool.length, next: null, around: null };
   const out = pool.slice(start, end);
   if (out[0]?.depth === 1) {
     const anchor = pool.slice(0, start).findLast((line) => line.block === out[0].block && line.depth === 0);
     if (anchor) out.unshift(anchor);
   }
-  return { lines: out, total, next: end < pool.length ? pool[end].bt : null };
+  return { lines: out, total, next, around: on };
 }
 
-/** A reference as the command line gives it: e<n> for an event, r<n> for a request; null for anything else. */
+/** A reference as the command line gives it: e<n> for an event, r<n> for a request, r<n>#<i> for a frame of a channel; null for anything else. */
 export function parseRef(text) {
-  const m = /^([er])(\d+)$/.exec(String(text ?? '').trim());
-  return m ? { kind: m[1], n: Number(m[2]) } : null;
+  const m = /^(?:(e)(\d+)|(r)(\d+)(?:#(\d+))?)$/.exec(String(text ?? '').trim());
+  if (!m) return null;
+  if (m[1]) return { kind: 'e', n: Number(m[2]) };
+  return m[5] === undefined ? { kind: 'r', n: Number(m[4]) } : { kind: 'r', n: Number(m[4]), i: Number(m[5]) };
 }
 
 /**
  * What `ref` (parseRef()) names in `timeline`: { kind, n, t }, for a request
  * with `request`, and `force` the r to show though it would fold; an event
- * that is no line, as a link, by its time. Null when there is none.
+ * that is no line, as a link, by its time; a frame (with `i`), of a
+ * timeline withFrames() read, by its place. Null when there is none.
  */
 export function findRef(timeline, ref) {
   if (!ref) return null;
@@ -667,7 +750,12 @@ export function findRef(timeline, ref) {
     return row ? { kind: 'e', n: ref.n, t: timeOf(row.t) } : null;
   }
   const request = timeline.byRow.get(ref.n);
-  return request ? { kind: 'r', n: ref.n, t: request.start, request, force: new Set([request.r]) } : null;
+  if (!request) return null;
+  if (ref.i !== undefined) {
+    const frame = timeline.items.find((item) => item.type === 'frame' && item.request === request && item.i === ref.i);
+    return frame ? { kind: 'r', n: ref.n, i: ref.i, t: frame.t, request } : null;
+  }
+  return { kind: 'r', n: ref.n, t: request.start, request, force: new Set([request.r]) };
 }
 
 /** A day, in ms. */
@@ -729,12 +817,13 @@ export function parseClock(text, first, last = null) {
 /**
  * The lines `timeline` prints before its own: the capture and its policy
  * line (extension/policy.js policyLine()), what was read and what is shown,
- * with `qualifiers` (the filters), where to read on, and what the listing
+ * with `qualifiers` (the filters), where to read on (`next`, a time for
+ * --from, or `around`, a reference for --around), and what the listing
  * does and does not say. `recorded` is whether the capture recorded page
  * activity.
  */
-export function summaryLines({ capture, project, policy, events, requests, shown, total, next = null, qualifiers = [], recorded = true }) {
-  const more = next !== null ? `; more with --from ${clock(next)}` : '';
+export function summaryLines({ capture, project, policy, events, requests, shown, total, next = null, around = null, qualifiers = [], recorded = true }) {
+  const more = next !== null ? `; more with --from ${clock(next)}` : around !== null ? `; more with --around ${around}` : '';
   const filters = qualifiers.length ? ` · ${qualifiers.join(' · ')}` : '';
   return [
     `${token(capture, 120)} [${token(project, 120)}]  policy: ${policy}`,

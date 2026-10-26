@@ -302,7 +302,7 @@ await h.scenario('light-timeline', async (t) => {
   const around = (await run('--tab', String(tabId), '--around', submitRef, '--limit', '6')).trimEnd().split('\n');
   t.check(
     '--around the submit prints the lines around it, and says so',
-    new RegExp(` · tab ${tabId} · around ${submitRef}; more with --from \\d\\d:\\d\\d:\\d\\d\\.\\d{3}$`).test(around[1]) && around.slice(3).includes(submit[0]) && around.length - 3 <= 7,
+    new RegExp(` · tab ${tabId} · around ${submitRef}; more with (--from \\d\\d:\\d\\d:\\d\\d\\.\\d{3}|--around r\\d+(#\\d+)?)$`).test(around[1]) && around.slice(3).includes(submit[0]) && around.length - 3 <= 8,
     around.join('\n'),
   );
   const liveAt = live[0]?.slice(0, 12);
