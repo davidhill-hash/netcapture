@@ -339,10 +339,13 @@ capture is typically a few hundred kilobytes and contains no bodies.
 
 ## Reading entries
 
-The commands print entries as the server stores them, as the extension
-recorded them, except that `entry` prints a live channel whole (below). Two kinds of entry are recorded as facts that a reader means
-otherwise, and `cli/lib/normalise.mjs`, the module every reader of the CLI
-and of the web UI goes through, reads them as such:
+`index`, `search` and `get` give entries as the server stores them, as the
+extension recorded them, and so does the web UI: a live channel's handshake
+entry and each of its segments as entries of their own, and a revalidated
+response as the `304`. Two kinds of entry are recorded as facts that a
+reader means otherwise, and `cli/lib/normalise.mjs`, the CLI's shared
+reader, reads them as such: `entry` prints a live channel through it,
+whole, and a script can read a downloaded HAR with it (below).
 
 - **Live channels.** A WebSocket, or the stream of an `EventSource`, is
   recorded as it happens: a handshake entry (`_segment: 0`), then segments

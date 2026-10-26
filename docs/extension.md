@@ -267,8 +267,8 @@ is recorded as it happens, rather than as one entry when it ends:
 
 A channel open for an hour is therefore uploaded as it goes, never as one
 entry too large for the server. Read whole, its entries are joined by
-`_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's readers
-join them (see [Reading entries](cli.md#reading-entries)).
+`_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's shared
+reader joins them (see [Reading entries](cli.md#reading-entries)).
 
 ## What is never recorded
 

@@ -1,7 +1,9 @@
-// The shared reader normaliser: how every reader of a capture (the CLI's
-// commands and exports, and the web UI) reads its HAR entries, so that each
-// reads them the same way. Recording keeps the facts Chrome reported; this
-// turns them into what a reader means:
+// The shared reader normaliser: how a reader of a capture reads its HAR
+// entries, so that the readers that use it read them the same way.
+// `netcapture entry` reads a live channel through it, and the browser tests
+// and scripts read a downloaded HAR with it (docs/cli.md, Reading entries);
+// the other commands and the web UI show entries as stored. Recording keeps
+// the facts Chrome reported; this turns them into what a reader means:
 //
 //   - A live channel, a WebSocket or an EventSource's stream, is recorded as
 //     it happens: a handshake entry (`_segment: 0`) and segments of its frames
