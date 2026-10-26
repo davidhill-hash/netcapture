@@ -45,6 +45,7 @@ const OLD = '20261016-140000-release-1-0';
 const POLLS = '20261016-150000-polls';
 const LONG = '20261016-160000-long-load';
 const SOCKETS = '20261016-170000-reconnecting';
+const BROWSED = '20261016-180000-browsed';
 
 const cli = async (base, args) => {
   try {
@@ -185,6 +186,8 @@ const LINES = [
 
 const server = await startReferenceServer({ secret: SECRET, name: 'netcapture-timeline-command-' });
 const bare = await startReferenceServer({ secret: SECRET, name: 'netcapture-timeline-command-bare-', env: { NETCAPTURE_FEATURES: 'policy' } });
+// Features are independent: a server that keeps events and no policy.
+const unpinned = await startReferenceServer({ secret: SECRET, name: 'netcapture-timeline-command-unpinned-', env: { NETCAPTURE_FEATURES: 'events' } });
 try {
   await upload(server.base, { id: ID, policy: light, events: EVENTS, entries: ENTRIES });
   await upload(bare.base, { id: ID, policy: light, events: null, entries: ENTRIES });
@@ -267,6 +270,23 @@ try {
   }
   const polledWindow = await cli(server.base, ['timeline', POLLS, '--from', '12:01', '--to', '12:01:29']);
   const refused = await cli(bare.base, ['timeline', ID]);
+  // A person who only navigated, with the address bar and reloads, on a server that keeps no policy.
+  await upload(unpinned.base, {
+    id: BROWSED,
+    policy: undefined,
+    events: [
+      ev(0, 'session', { tab: undefined, frame: undefined, top: undefined, boot: 'w7c2qe', extension: '1.1.0', chrome: 155 }),
+      ev(100, 'navigate', { url: `${BLOG}/`, how: 'load', type: 'differentDocument', req: 'D0' }),
+      ev(5_000, 'navigate', { url: `${BLOG}/`, how: 'load', type: 'reload', req: 'D1' }),
+      ev(6_000, 'gap', { tab: undefined, frame: undefined, top: undefined, reason: 'agent-unavailable', since: T + 6_000 }),
+    ],
+    entries: [entry(100, 'GET', '/', 'Document', { _requestId: 'D0', _initiator: { type: 'other' } }), entry(5_000, 'GET', '/', 'Document', { _requestId: 'D1', _initiator: { type: 'other' } })],
+  });
+  // Network only on that server: a session and a gap, no page activity.
+  await upload(unpinned.base, { id: MANY, policy: undefined, events: [ev(0, 'session', { tab: undefined, frame: undefined, top: undefined, boot: 'w7c2qe' }), ev(10, 'gap', { tab: undefined, frame: undefined, top: undefined, reason: 'worker-restart', since: T })], entries: many.slice(0, 3) });
+  const browsed = await cli(unpinned.base, ['timeline', BROWSED]);
+  const browsedTab = await cli(unpinned.base, ['timeline', BROWSED, '--tab', '4', '--format', 'json']);
+  const unrecorded = await cli(unpinned.base, ['timeline', MANY]);
   const proxy = await countingProxy(server.base);
   const everyFrame = await cli(proxy.base, ['timeline', SOCKETS, '--frames', 'on', '--limit', '0']);
   const readAll = { ...proxy.counts };
@@ -408,6 +428,14 @@ try {
     assert.deepEqual(parsed.frames, { channels: 30, read: 3 });
     assert.deepEqual(readFrame.entries, 6, JSON.stringify(readFrame));
   });
+  check('a capture that recorded only navigations, on a server that keeps no policy, says its requests are listed under them', () => {
+    assert.equal(browsed.code, 0, browsed.stderr);
+    assert.equal(lines(browsed)[0], `${BROWSED} [blog]  policy: not recorded (bodies text)`);
+    assert.equal(lines(browsed)[2], LINES[2]);
+    assert.ok(lines(browsed).some((l) => /^ {20}r1 +200 GET {4}\/ +\+0ms {2}document · exact: navigation$/.test(l)), browsed.stdout);
+    assert.equal(JSON.parse(browsedTab.stdout).recorded, true, 'in any tab');
+    assert.equal(lines(unrecorded)[2], 'page activity was not recorded: requests are listed by when they started');
+  });
   check('a flag that is not one it takes is refused, with what it takes', () => {
     const said = Object.fromEntries(Object.entries(bad).map(([name, out]) => [name, [out.code, out.stderr.trim()]]));
     assert.deepEqual(said, {
@@ -436,6 +464,7 @@ try {
 } finally {
   await server.stop();
   await bare.stop();
+  await unpinned.stop();
 }
 
 console.log('timeline command');

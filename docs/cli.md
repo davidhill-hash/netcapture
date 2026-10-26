@@ -307,8 +307,12 @@ channel's place: `ws        14 frames with no wall-clock time, not placed`.
 
 A capture that recorded no page activity, such as one recorded Network
 only, lists its requests by when they started, and says so on its third
-line. The server must offer the [`events` feature](protocol.md#events), as
-for `events`.
+line. A capture recorded page activity when its policy says so, or, kept
+by a server without the [`policy` feature](protocol.md#policy), when it
+holds an action, a navigation, a tab or a mark (a session, a gap or a link
+alone is not enough: a capture recorded Network only can hold them). The
+server must offer the [`events` feature](protocol.md#events), as for
+`events`.
 
 ### `events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]`
 

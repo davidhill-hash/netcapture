@@ -54,6 +54,9 @@ function grepOf(flag) {
 
 const CLOCK_SAID = 'a time of day in UTC, as 10:15, 10:15:21 or 10:15:21.402';
 
+/** The kinds of event only a capture that recorded page activity holds: the actions, navigations, tabs and marks. */
+const ACTIVITY = new Set([...TRIGGERS, 'navigate', 'tab', 'mark']);
+
 /**
  * A capture's page activity and its requests in one list, in time: each
  * request under the last action, or page load, of its tab that it started
@@ -146,8 +149,11 @@ export async function timeline({ client, flag }, id) {
   if (ref && !found) fail(`no ${aroundText} in ${id}`);
   const all = timelineLines(read, { requests, force: found?.force ?? null, ...window });
   const chosen = selectLines(all, { ...window, grep, around: found, limit });
-  // Attribution says something only of a capture that recorded actions.
-  const recorded = linksRecorded(index.capture) || read.events.some((row) => TRIGGERS.includes(row.kind));
+  // Attribution says something only of a capture that recorded page
+  // activity: by its policy, or, as on a server that keeps events but no
+  // policy, by any event of the Actions stream in any tab (not a session, a
+  // gap or a link, which a capture recorded Network only can hold too).
+  const recorded = linksRecorded(index.capture) || (Array.isArray(events.events) && events.events.some((row) => ACTIVITY.has(row?.kind)));
   const summary = {
     capture: id,
     project,
