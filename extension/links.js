@@ -34,7 +34,9 @@
 // LINKS.heldMs as it was sent, unread: the agent reports an edit up to a
 // quarter of a second after its first input, and a page may send what was
 // pasted or typed sooner, so the edit's first report reads those sent since
-// it began.
+// it began. What every tab keeps goes when its window is up, whether the
+// tab sends anything more or not (see sweep()), and a tab that keeps
+// nothing is forgotten.
 //
 // A request links only to a field it started after: no earlier than the
 // first input of the edit that committed the value (or the commit, when
@@ -402,6 +404,9 @@ export class ValueLinker {
     this.stats = { links: 0, dropped: 0, compared: 0, scanned: 0 };
     /** Per tab: the links dropped for a cap and not yet reported, { since, dropped, timer }. */
     this.capped = new Map();
+    /** The timer of the next sweep() of every tab, and when it is due. */
+    this.sweeper = null;
+    this.sweepAt = Infinity;
     this.closed = false;
   }
 
@@ -440,6 +445,7 @@ export class ValueLinker {
       tab.edits.set(field, { at: open ? Math.min(open.at, at) : at, seen: now });
     }
     this.wake(tabId, tab, at);
+    this.schedule(tab);
   }
 
   /**
@@ -460,6 +466,7 @@ export class ValueLinker {
       tab.edits.set(field, { at: Math.min(open.at, at), seen: now });
     }
     this.wake(tabId, tab, at);
+    this.schedule(tab);
   }
 
   /** Whether what a tab sends is read as it comes: the tab has commits, or the worker heard of an edit in it within the last LINKS.leafMs. */
@@ -470,22 +477,87 @@ export class ValueLinker {
 
   /**
    * Forget what is too old, or over the rings' sizes, an edit not heard of
-   * for LINKS.editMs, whose commit is not coming, and the commits set aside
-   * LINKS.leafMs ago (see forget()).
+   * for LINKS.editMs, whose commit is not coming, what was held unread for
+   * LINKS.heldMs, and the commits set aside LINKS.leafMs ago (see forget()),
+   * or made LINKS.commitMs ago, as every commit goes.
    */
   prune(tab, now) {
-    const { commits, commitMs, leafMs, editMs } = this.limits;
-    if (tab.left.length) tab.left = tab.left.filter((group) => now - group.at <= leafMs);
+    const { leafMs, editMs, heldMs } = this.limits;
+    if (tab.left.length) tab.left = tab.left.filter((group) => now - group.at <= leafMs && this.pruneCommits(group, now));
+    while (tab.held.length && now - tab.held[0].arrived > heldMs) tab.held.shift();
     for (const [field, edit] of tab.edits) {
       if (now - edit.seen <= editMs) break;
       tab.edits.delete(field);
     }
-    const before = tab.commits.length;
-    while (tab.commits.length && (tab.commits.length > commits || now - tab.commits[0].t > commitMs)) tab.commits.shift();
-    if (tab.commits.length !== before) tab.index = null;
+    this.pruneCommits(tab, now);
     while (tab.items.length && (tab.leafCount > this.limits.leaves || now - tab.items[0].arrived > leafMs)) {
       tab.leafCount -= tab.items.shift().leaves.length;
     }
+  }
+
+  /** Forget the commits of a tab, or set aside, over the ring's size or LINKS.commitMs old; whether any are left. */
+  pruneCommits(holder, now) {
+    const { commits, commitMs } = this.limits;
+    const before = holder.commits.length;
+    while (holder.commits.length && (holder.commits.length > commits || now - holder.commits[0].t > commitMs)) holder.commits.shift();
+    if (holder.commits.length !== before) holder.index = null;
+    return holder.commits.length > 0;
+  }
+
+  /**
+   * When the first thing a tab keeps is due to go, by its window (see
+   * prune()), or the tab is due to be no longer busy, or no longer to tell
+   * what its page sent before it was forgotten (see forget()): Infinity
+   * when nothing of it is.
+   */
+  dueAt(tab, now) {
+    const { commitMs, leafMs, editMs, heldMs } = this.limits;
+    const edit = tab.edits.values().next().value;
+    const ahead = (at) => (at > now ? at : Infinity);
+    return Math.min(
+      tab.commits.length ? tab.commits[0].t + commitMs : Infinity,
+      tab.items.length ? tab.items[0].arrived + leafMs : Infinity,
+      tab.held.length ? tab.held[0].arrived + heldMs : Infinity,
+      edit ? edit.seen + editMs : Infinity,
+      ...tab.left.map((group) => Math.min(group.at + leafMs, group.commits[0].t + commitMs)),
+      ahead(tab.editedAt + leafMs),
+      ahead(tab.leftAt + leafMs),
+    );
+  }
+
+  /** Have sweep() run once what `tab` keeps first is due, unless it runs sooner. */
+  schedule(tab) {
+    const now = this.now();
+    const at = this.dueAt(tab, now);
+    if (this.closed || !(at < this.sweepAt)) return;
+    clearTimeout(this.sweeper);
+    this.sweepAt = at;
+    // Past the window, which prune() keeps to the millisecond.
+    this.sweeper = setTimeout(() => this.sweep(), Math.max(0, at - now) + 1);
+    // In Node, so that a test can end; a service worker's timers keep nothing up.
+    this.sweeper?.unref?.();
+  }
+
+  /**
+   * Age every tab, whether it sends anything more or not: what it keeps
+   * goes when its window is up, and a tab that keeps nothing, and is no
+   * longer busy nor telling what its page sent before it was forgotten, is
+   * forgotten whole. Then again once the next thing kept is due.
+   */
+  sweep() {
+    clearTimeout(this.sweeper);
+    this.sweeper = null;
+    this.sweepAt = Infinity;
+    if (this.closed) return;
+    const now = this.now();
+    let next = null;
+    for (const [tabId, tab] of this.tabs) {
+      this.prune(tab, now);
+      const due = this.dueAt(tab, now);
+      if (due === Infinity) this.tabs.delete(tabId);
+      else if (!next || due < next.due) next = { tab, due };
+    }
+    if (next) this.schedule(next.tab);
   }
 
   /**
@@ -665,6 +737,7 @@ export class ValueLinker {
     tab.commits.push(commit);
     tab.index = null;
     this.prune(tab, this.now());
+    this.schedule(tab);
     // A masked value only where those requests were masked.
     if (commit.masked) {
       for (const item of tab.items) if (item.start >= commit.editAt - this.limits.skewMs) this.linkMasked(c.tab, tab, item, [commit], earlier);
@@ -731,9 +804,12 @@ export class ValueLinker {
     if (known && sent.start < known.leftAt + this.limits.skewMs) return this.readLeft(tabId, known, sent);
     if (known?.gone) return;
     const tab = known ?? this.tab(tabId);
-    if (this.busy(tab, sent.arrived)) return this.read(tabId, tab, sent);
-    tab.held.push(sent);
-    while (tab.held.length > this.limits.held || sent.arrived - tab.held[0].arrived > this.limits.heldMs) tab.held.shift();
+    if (this.busy(tab, sent.arrived)) this.read(tabId, tab, sent);
+    else {
+      tab.held.push(sent);
+      while (tab.held.length > this.limits.held || sent.arrived - tab.held[0].arrived > this.limits.heldMs) tab.held.shift();
+    }
+    this.schedule(tab);
   }
 
   /** A request or frame read: its leaves, ready to compare, or null when it has none. */
@@ -803,11 +879,15 @@ export class ValueLinker {
     tab.leftAt = Math.max(was?.leftAt ?? -Infinity, at);
     tab.gone = gone;
     this.prune(tab, this.now());
+    this.schedule(tab);
   }
 
   /** Recording stops: the drops not yet reported are, and nothing is linked after. */
   drain() {
     for (const tabId of [...this.capped.keys()]) this.capGap(tabId);
+    clearTimeout(this.sweeper);
+    this.sweeper = null;
+    this.sweepAt = Infinity;
     this.tabs.clear();
     this.closed = true;
   }

@@ -65,9 +65,10 @@ usually act as the recorded user until those sessions expire.
   sent which value entered on the page (value links), the worker compares
   what was committed with what the tab's requests and WebSocket frames send,
   as they were sent, before masking: it keeps what was committed for 30
-  minutes and what requests sent for a minute, credentials among them, in
-  memory only, and a link holds no value. **Never describe
-  elements matching** keeps chosen parts of a page out of its descriptions.
+  minutes at most and what requests sent for a minute at most, whether the
+  tab is still in use or not, credentials among them, in memory only, and a
+  link holds no value. **Never describe elements matching** keeps chosen
+  parts of a page out of its descriptions.
   Chrome lets an extension's content scripts read its local storage, where
   the ingest secret is, unless told otherwise, so every service worker
   start closes it to them, and the agent is not run on a Chrome that cannot

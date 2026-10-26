@@ -557,7 +557,8 @@ from the fields on screen to the fields of the API
   worker's memory and nowhere else: the last 200 commits of each tab for 30
   minutes, and what its requests sent for a minute, at most 2,000 values a
   tab, so that a request sent while a field is typed into, as an autosave
-  or a typeahead is, links once the value is committed. Of a request, at
+  or a typeahead is, links once the value is committed. Each goes when its
+  time is up, whether the tab sends anything more or not. Of a request, at
   most 5,000 values are read, from at most 1 MB of its body (a multipart
   body's parts whatever its length).
 - **Only requests that could carry it.** A request links only to a value

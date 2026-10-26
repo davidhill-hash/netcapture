@@ -573,6 +573,33 @@ check('a tab gone links what it sent before, and keeps nothing of what is handed
   assert.equal(linker.tabs.get(TAB).items.length, 1);
 });
 
+await (async () => {
+  // Tab 7: a password typed, an edit the worker hears of, and the sign-in
+  // it sends read into the leaf ring. Tab 8: nothing edited, a large body
+  // held unread. Tab 9: a value committed. Then nothing more happens in any
+  // of them: each still goes when its window is up, and so does the tab.
+  const limits = { ...LINKS, heldMs: 20, leafMs: 40, editMs: 30, commitMs: 60 };
+  const { linker, env } = makeLinker(limits);
+  linker.edited(7, 'pw', T0);
+  linker.entry(entry({ tab: 7, req: 'S1', body: JSON.stringify({ password: 'Tr0ub4dor&3x' }) }), ['body:$.password']);
+  linker.entry(entry({ tab: 8, req: 'B1', body: JSON.stringify({ blob: 'x'.repeat(5000) }) }));
+  linker.commit(commit({ tab: 9, values: [{ value: 'Spring update', match: 'exact' }] }));
+  const kept = () => [7, 8, 9].map((tab) => [linker.tabs.get(tab)?.items.length ?? 0, linker.tabs.get(tab)?.held.length ?? 0, linker.tabs.get(tab)?.commits.length ?? 0]);
+  const before = kept();
+  // Within its windows, nothing goes however long the worker waits.
+  await sleep(80);
+  const within = kept();
+  env.clock = T0 + 60 * 60_000;
+  await sleep(80);
+  check('every tab ages, whether it sends anything more or not: what it read, held and committed goes when its window is up', () => {
+    assert.deepEqual(before, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+    assert.deepEqual(within, before);
+    assert.deepEqual(kept(), [[0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+    assert.equal(linker.tabs.size, 0, 'and a tab that keeps nothing is forgotten');
+  });
+  linker.drain();
+})();
+
 check('the leaf ring holds at most 2,000 leaves a tab, the latest', () => {
   const { linker } = makeLinker();
   linker.edited(TAB, 'title', T0);
