@@ -251,12 +251,20 @@ await h.scenario('light-timeline', async (t) => {
   const polls = (part) => requests.filter((l) => String(l.entry?.url ?? '').includes(part));
   const notifications = polls('/api/notifications');
   const unread = requests.filter((l) => l.entry?.op === 'graphql:Unread');
+  // A poll is likely by its score only when it started within 100 ms of the
+  // action it is under, in its frame, as a request a person repeats does: a
+  // timer's can, by chance.
+  const eventOf = new Map(json.lines.filter((l) => l.type === 'event').map((l) => [l.e, l.event]));
+  const prompt = (l) => {
+    const action = eventOf.get(l.under);
+    return action && action.kind !== 'navigate' && action.frame === l.entry?.frame && l.offset <= 100;
+  };
   t.check(
     'the notification polls and the unread count become polls by their third repeat, nearby, and fold; the search is none of them',
     notifications.length >= 4 &&
       unread.length >= 4 &&
-      notifications.filter((l) => l.polling >= 3).every((l) => l.label === 'nearby') &&
-      unread.filter((l) => l.polling >= 3).every((l) => l.label === 'nearby') &&
+      notifications.filter((l) => l.polling >= 3 && !prompt(l)).every((l) => l.label === 'nearby') &&
+      unread.filter((l) => l.polling >= 3 && !prompt(l)).every((l) => l.label === 'nearby') &&
       notifications.some((l) => l.polling >= 3) &&
       unread.some((l) => l.polling >= 3) &&
       body.filter((l) => l.includes('/api/notifications')).length === notifications.filter((l) => l.tab === tabId && l.label === 'likely').length,

@@ -203,8 +203,8 @@ how many entries it joins (`3 entries`).
 | Label | The request is |
 |---|---|
 | `exact: navigation` | The document request of the navigation it is listed under, which the navigation names by its `req`: a recorded fact. A form's POST that was redirected is the navigation's request too, and is listed under the submit it started after; the page it was redirected to is the one `exact` |
-| `likely` | One that carries a value entered on the page (`carries e27 form:post[title]`, a recorded [value link](events.md#value-links)), or that scores at least 3 (below) and is no poll |
-| `nearby` | One that scores less, or a poll |
+| `likely` | One that carries a value entered on the page (`carries e27 form:post[title]`, a recorded [value link](events.md#value-links)), or that scores at least 3 (below) and is no poll, or is a poll that started within 100 ms of the action it is listed under, in its frame, as a request a person repeats does |
+| `nearby` | One that scores less, or a poll that a timer could have sent |
 | `background` | A service worker's that carries no value |
 
 A request scores, for what it is:

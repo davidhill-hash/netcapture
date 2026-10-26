@@ -38,17 +38,22 @@
 //   started within 100 ms of the action        +1   (an action, not a navigation)
 //   image, font, stylesheet, media, ping, manifest -2
 //   polling: the same method, URL without its query and operation at
-//   least 3 times in the 30 s before, in its tab   -3, and never likely by its score
+//   least 3 times in the 30 s before, in its tab   -3
 //
-// A score of 3 is likely. Only a script opens a WebSocket or an EventSource,
-// and Chrome names no initiator for a WebSocket, nor a frame: a live channel
-// counts as a script's. A service worker's request that carries no value
-// is background, whatever its score. A request listed under nothing, before
-// the first action, more than 10 s after the last or in a tab without any,
-// is shown with a score of 2 (a document, an XHR or a fetch) and has no
-// label. Index rows do not carry `_methodOverride` or `_prerender`: a POST
-// with `_method` scores as the POST it is, and Chrome prerenders nothing in a
-// tab being recorded (docs/extension.md, Limitations).
+// A score of 3 is likely, but for a poll that a timer could have sent: one
+// is likely by its score only when it started within 100 ms of the action
+// it is listed under, in its frame, as a request a person repeats does (a
+// "Load more" clicked again); otherwise a page's POST poll, which scores
+// 3 + 2 + 1 - 3, would be listed after every action and page load. Only a
+// script opens a WebSocket or an EventSource, and Chrome names no initiator
+// for a WebSocket, nor a frame: a live channel counts as a script's. A
+// service worker's request that carries no value is background, whatever
+// its score. A request listed under nothing, before the first action, more
+// than 10 s after the last or in a tab without any, is shown with a score of
+// 2 (a document, an XHR or a fetch) and has no label. Index rows do not
+// carry `_methodOverride` or `_prerender`: a POST with `_method` scores as
+// the POST it is, and Chrome prerenders nothing in a tab being recorded
+// (docs/extension.md, Limitations).
 //
 // A live channel's entries, its handshake and segments, are one request in
 // the place of its first: the index rows of one tab, request id and type
@@ -343,9 +348,11 @@ export function buildTimeline(events, rows, { tab = null } = {}) {
     request.score = scoreOf(request, action);
     request.background = row.target === 'service_worker' && !request.links.length;
     const polled = request.polling >= POLL_COUNT;
+    // A poll that follows an action closely, in its frame, as a person's repeated request does.
+    const prompt = action !== null && str(row.frame) && row.frame === action.frame && request.offset !== null && request.offset <= QUICK_MS;
     if (request.exact) request.label = 'exact';
     else if (request.background) request.label = 'background';
-    else if (anchor) request.label = request.links.length || (request.score >= LIKELY && !polled) ? 'likely' : 'nearby';
+    else if (anchor) request.label = request.links.length || (request.score >= LIKELY && (!polled || prompt)) ? 'likely' : 'nearby';
     else request.label = null;
     request.shown =
       request.label === 'exact' || request.label === 'likely' || (!anchor && !request.background && (request.links.length > 0 || (request.score >= SHOWN_ALONE && !polled)));

@@ -228,9 +228,27 @@ check('polling: the same method, URL without its query and operation three times
   assert.equal(tl.byRow.get(12).polling, 2);
   assert.deepEqual(placed(21), [10, 'nearby', 0], 'the fourth notifications poll in 30 s: 3, less 3');
   assert.equal(tl.byRow.get(21).polling, 3);
-  assert.deepEqual(placed(19), [10, 'nearby', 3], 'the fourth unread count: a POST scores 6, less 3, and a poll is never likely by its score');
+  assert.deepEqual(placed(19), [10, 'nearby', 3], 'the fourth unread count: a POST scores 6, less 3, and a poll a timer could have sent is not likely by its score');
   assert.deepEqual(placed(20), [10, 'likely', 6], 'another operation of the same endpoint is not that poll');
   assert.equal(tl.byRow.get(20).polling, 0);
+});
+
+check('a request a person repeats is likely, polls or not: one that follows its action within 100 ms, in its frame', () => {
+  // "Load more" clicked five times, 4 s apart, each asking for the next page 30 ms later.
+  const B = 300_000;
+  const clicks = [0, 1, 2, 3, 4].map((i) => ev(B + i * 4_000, 'click', { url: `${BLOG}/admin/posts`, role: 'button', name: 'Load more' }));
+  const pages = clicks.map((click, i) => ({ ...row(B + i * 4_000 + 30, 'GET', `/api/posts?page=${i + 2}`, 'Fetch', { req: `M${i}` }), n: i }));
+  // And a poll by timer 2 s after the last click: no request that click made.
+  const timer = [0, 1, 2, 3].map((i) => ({ ...row(B + 9_000 + i * 3_000, 'GET', '/api/unread', 'Fetch', { req: `U${i}` }), n: 10 + i }));
+  const read = buildTimeline(clicks, [...pages, ...timer]);
+  const q = (n) => read.byRow.get(n);
+  assert.deepEqual([3, 4].map((n) => [q(n).polling, q(n).score, q(n).label]), [[3, 3, 'likely'], [4, 3, 'likely']], 'fetch 2, script 1, frame 2, quick 1, less 3');
+  assert.ok(timelineLines(read).some((l) => l.request?.r === 4), 'the fifth is listed');
+  assert.deepEqual([q(13).polling, q(13).anchor.e, q(13).score, q(13).label], [3, clicks[4].n, 2, 'nearby']);
+  // A POST poll under an action, in its frame but not within 100 ms of it: 5, and not likely.
+  const posts = [0, 1, 2, 3].map((i) => ({ ...row(B + 16_200 + i * 500, 'POST', '/graphql', 'Fetch', { req: `G${i}`, op: 'graphql:Unread' }), n: 20 + i }));
+  const late = buildTimeline([...clicks, ev(B + 17_000, 'click', { url: `${BLOG}/admin/posts`, role: 'button', name: 'Filter' })], posts);
+  assert.deepEqual([late.byRow.get(23).polling, late.byRow.get(23).score, late.byRow.get(23).label], [3, 5, 'nearby']);
 });
 
 check('polling counts what began in the 30 s before, of one method; HEAD and OPTIONS score as GET does', () => {
