@@ -375,10 +375,14 @@ function originOf(url) {
   }
 }
 
-/** A request's URL, by its path when it is of `origin`, and its operation. */
+/**
+ * A request's URL, by its path when it is of `origin`, and its operation. A
+ * path that begins with `//` is the page's to choose, and would read as a URL
+ * of the host after it: such a URL is printed whole.
+ */
 function urlText(row, origin) {
   const url = typeof row.url === 'string' ? row.url : '';
-  const shown = origin && url.startsWith(`${origin}/`) ? url.slice(origin.length) : url;
+  const shown = origin && url.startsWith(`${origin}/`) && !url.startsWith(`${origin}//`) ? url.slice(origin.length) : url;
   const op = str(row.op) ? `  ${plain(row.op, NAME_CHARS)}` : '';
   return `${url ? plain(shown, TEXT_CHARS) : '""'}${op}`;
 }

@@ -182,10 +182,12 @@ action says that it started after it, not that the action caused it: a
 timer, a poll or another frame of the page may have sent it.
 
 **What a request line says.** `r<n>`, as `index` numbers it; its status and
-method; its URL, by its path when it is of the page the action was on, and
-its operation (`graphql:SearchPosts`); when it started after what it is
-listed under (`+470ms`, or `-10ms` within the 20 ms); its type; its label;
-`polling`; the values it carries; and a `✗` with its error. A live
+method; its URL, by its path when it is of the origin of the page the action
+was on, but whole when that path begins with `//`, which would read as a URL
+of another host, and its operation (`graphql:SearchPosts`); when it started
+after what it is listed under (`+470ms`, or `-10ms` within the 20 ms); its
+type; its label; `polling`; the values it carries; and a `✗` with its
+error. A live
 channel, a WebSocket or an `EventSource`, is one line for its handshake
 and segments, by the `r` of its first, which `entry` prints whole, with
 how many entries it joins (`3 entries`).

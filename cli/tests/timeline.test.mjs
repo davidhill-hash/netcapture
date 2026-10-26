@@ -497,6 +497,19 @@ check('what a page or another client wrote is quoted and escaped: names, URLs, t
   assert.ok(text.some((l) => l.endsWith('ws recv   "hi\\u001b[2J\\u2066"')), joinedText);
 });
 
+check("a request of the page's origin is printed by its path, but for a path that would read as another host's URL", () => {
+  const nav = ev(1_000, 'navigate', { url: `${BLOG}/admin`, how: 'load', req: 'D9' });
+  const rows = [
+    { ...row(1_000, 'GET', '/admin', 'Document', { req: 'D9', initiator: 'other' }), n: 0 },
+    { ...row(1_050, 'POST', `${BLOG}//collector.example.test/steal?d=1`, 'Fetch', { req: 'C1' }), n: 1 },
+    { ...row(1_060, 'POST', `${BLOG}/api/save`, 'Fetch', { req: 'C2' }), n: 2 },
+  ];
+  const text = timelineLines(buildTimeline([nav], rows)).map((l) => l.text);
+  assert.ok(text.some((l) => /^ +r1 +200 POST {3}https:\/\/blog\.example\.com\/\/collector\.example\.test\/steal\?d=1 +\+50ms/.test(l)), text.join('\n'));
+  assert.ok(text.some((l) => /^ +r2 +200 POST {3}\/api\/save +\+60ms/.test(l)), text.join('\n'));
+  assert.ok(!text.some((l) => / \/\/collector/.test(l)), text.join('\n'));
+});
+
 check('a capture of more requests than a call takes arguments is read', () => {
   const many = Array.from({ length: 200_000 }, (_, i) => ({ n: i, at: iso(T + i), method: 'GET', url: `${BLOG}/a`, type: 'Image', tab: 3 }));
   const read = buildTimeline([], many);
