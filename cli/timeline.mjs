@@ -10,20 +10,26 @@
 // feature puts on index rows.
 //
 // Attribution is read here, when a capture is read, and is not a recorded
-// fact. A request is listed under the latest trigger of its tab whose window
-// [from, min(next trigger, t + 10 s)) contains its start. A trigger is an
+// fact. A request is listed under the latest trigger of its tab and its page
+// whose window [from, min(next trigger, t + 10 s)) contains its start. A
+// trigger's page is the HAR page shown when it happened, as a request's is
+// its pageref: a navigation's is the page it loaded, which the tab's
+// requests are filed under from its commit on, after the document's
+// response. So an action on a page still shown while a slow server answers
+// takes none of the next page's requests, and the page's last requests,
+// sent before the commit, are not the navigation's. A trigger is an
 // action (TRIGGERS), whose window opens 20 ms before it, for the skew
 // between the page's clock and the network's; a scroll takes XHR and fetch
 // only, and none when it is a text field's, which typing scrolls as its
 // caret moves. Or it is a navigation that loaded a document, whose window
 // opens at its document request, on the network's own clock, and which ends
-// the window of the action before it, so that the requests of a new page
-// are listed with it. That says a request started after, never that it was
-// caused by. Two things are recorded facts, and say so: a navigation's
-// document request (its `req`, the last hop of a redirect), listed under it
-// as `exact`, and the values a request carries (`link` events), which make
-// it `likely`. Otherwise a score only decides whether a request is shown,
-// `likely`, or folded into "+N background", `nearby`:
+// the window of the action before it on that page, so that the requests of
+// a new page are listed with it. That says a request started after, never
+// that it was caused by. Two things are recorded facts, and say so: a
+// navigation's document request (its `req`, the last hop of a redirect),
+// listed under it as `exact`, and the values a request carries (`link`
+// events), which make it `likely`. Otherwise a score only decides whether a
+// request is shown, `likely`, or folded into "+N background", `nearby`:
 //
 //   method other than GET, HEAD or OPTIONS     +3
 //   document, XHR, fetch, EventSource, WebSocket   +2
@@ -109,6 +115,12 @@ const when = (at) => {
   const ms = typeof at === 'string' ? Date.parse(at) : NaN;
   return Number.isFinite(ms) ? ms : null;
 };
+
+/**
+ * Whether the event row `event` and the index row `row` are of one page, as
+ * far as they say: a row or an event without a `page` is of any.
+ */
+const samePage = (event, row) => !str(event.page) || !str(row.page) || event.page === row.page;
 
 /** A navigation that loaded a document, or showed one: what the requests of a new page are listed under. */
 const isLoad = (row) => row.kind === 'navigate' && row.how !== 'same-document';
@@ -320,7 +332,7 @@ export function buildTimeline(events, rows, { tab = null } = {}) {
     const { row } = request;
     if (!request.anchor && request.start !== null) {
       const list = anchors.get(key(row.tab)) ?? [];
-      const i = lastBefore(list, request.start, (item) => takes(item.row, request.type));
+      const i = lastBefore(list, request.start, (item) => takes(item.row, request.type) && samePage(item.row, row));
       if (i !== -1 && request.start < list[i].t + WINDOW_MS) request.anchor = list[i];
     }
     const anchor = request.anchor;

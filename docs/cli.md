@@ -175,9 +175,15 @@ page's clock and the network's are apart, to the next action or 10 seconds
 after it, whichever comes first. A navigation that loads a document ends
 the window of the action before it: the requests of the new page are listed
 under the navigation, whose window opens at its document request, on the
-network's own clock. A request listed under nothing, from before
-the first action, more than 10 seconds after the last, or of a tab without
-one, is a line of its own, with its time. That a request is listed under an
+network's own clock. An action, and a navigation, takes only the requests
+of its page, the HAR page shown when it happened (`page`, when both name
+one): a page's requests are filed under it from when it was committed, after
+its document's response, so a click on the page still shown while a slow
+server answers takes none of the next page's requests, and the requests
+that page sent before it went, as a keepalive, stay with its own actions.
+A request listed under nothing, from before the first action, more than 10
+seconds after the last, or of a tab without one, is a line of its own, with
+its time. That a request is listed under an
 action says that it started after it, not that the action caused it: a
 timer, a poll or another frame of the page may have sent it.
 

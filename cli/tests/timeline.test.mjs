@@ -290,6 +290,34 @@ check('resource types are compared in any letter case, as a HAR DevTools saves n
   assert.equal(buildTimeline([scroll], ROWS.map(lower)).byRow.get(22).anchor.e, scroll.n);
 });
 
+check("an action takes only its own page's requests: a click while a slow server answers takes none of the next page's", () => {
+  // The person clicks Edit, the document is asked for, and the server takes
+  // two seconds; meanwhile the person clicks again on the page still shown,
+  // whose keepalive goes out before the next page is committed.
+  const B = 60_000;
+  const on = (page) => ({ url: `${BLOG}/admin/posts`, page });
+  const edit = ev(B, 'click', { ...on('page_1'), role: 'link', name: 'Edit' });
+  const load = ev(B + 5, 'navigate', { url: `${BLOG}/admin/posts/42/edit`, page: 'page_2', how: 'load', cause: 'anchorClick', req: 'D8' });
+  const again = ev(B + 800, 'click', { ...on('page_1'), role: 'link', name: 'Edit' });
+  const rows = [
+    { ...row(B + 5, 'GET', '/admin/posts/42/edit', 'Document', { req: 'D8', initiator: 'other', page: 'page_2' }), n: 0 },
+    { ...row(B + 400, 'GET', '/api/presence', 'XHR', { req: 'O1', page: 'page_1' }), n: 1 },
+    { ...row(B + 900, 'POST', '/api/beacon', 'Fetch', { req: 'O2', page: 'page_1' }), n: 2 },
+    { ...row(B + 2_200, 'GET', '/assets/edit.js', 'Script', { req: 'S9', initiator: 'parser', page: 'page_2' }), n: 3 },
+    { ...row(B + 2_300, 'GET', '/api/posts/42', 'XHR', { req: 'X9', page: 'page_2' }), n: 4 },
+  ];
+  const read = buildTimeline([edit, load, again], rows);
+  const under = (n) => [read.byRow.get(n).anchor?.e ?? null, read.byRow.get(n).label];
+  assert.deepEqual(under(0), [load.n, 'exact']);
+  assert.deepEqual(under(3), [load.n, 'nearby'], "the new page's script");
+  assert.deepEqual(under(4), [load.n, 'likely'], "the new page's XHR");
+  assert.deepEqual(under(1), [edit.n, 'likely'], "the old page's, before the second click");
+  assert.deepEqual(under(2), [again.n, 'likely'], "the old page's keepalive, before the commit");
+  // A row or an event without a page is of any.
+  const bare = buildTimeline([edit, load, { ...again, page: undefined }], rows);
+  assert.equal(bare.byRow.get(4).anchor.e, again.n);
+});
+
 check("tabs are kept apart: an action takes only its own tab's requests", () => {
   const other = { ...row(21_040, 'GET', 'https://shop.example.com/api/cart', 'XHR', { req: 'Z1' }), n: 99, tab: 5 };
   const two = buildTimeline(EVENTS, [...ROWS, other]);
