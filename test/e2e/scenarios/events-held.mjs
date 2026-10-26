@@ -48,6 +48,12 @@ await h.scenario('events-held', async (t) => {
   );
   await ext.pushNow();
   const stopped = await ext.stopCapture();
+  // Stop's answer paints all of the popup, not only its title and counts.
+  t.check(
+    'when Stop answers, the popup shows the capture stopped throughout: the project picker enabled, no Mark, the note kept',
+    stopped.popup.projectDisabled === false && stopped.popup.mark === false && stopped.popup.pageNote === HELD,
+    JSON.stringify({ projectDisabled: stopped.popup.projectDisabled, mark: stopped.popup.mark, note: stopped.popup.pageNote }),
+  );
   // The popup repaints once a second: the list shows the capture kept once it has caught up.
   const waiting = (
     await ext.waitForPopup((p) => p.waiting.some((w) => w.captureId === heldId && w.text.includes('kept in this browser')), {
@@ -97,6 +103,14 @@ await h.scenario('events-held', async (t) => {
   const next = await ext.startCapture({ label: 'after-held', project: PROJECT });
   const afterNext = await ext.queueCounts();
   t.check('the next Start leaves none of them', !afterNext.byCapture[heldId], JSON.stringify(afterNext.byCapture));
+  // So does Start's: the note of the capture before is gone at once. Left to
+  // the popup's next refresh, up to a second later, it moved Mark away from
+  // under a click meant for it.
+  t.check(
+    'when Start answers, the popup shows the new capture throughout: no note, as its server keeps events, Mark, and the project picker disabled',
+    next.popup.pageNote === null && next.popup.mark === true && next.popup.projectDisabled === true,
+    JSON.stringify({ note: next.popup.pageNote, mark: next.popup.mark, projectDisabled: next.popup.projectDisabled }),
+  );
 
   // --- a server whose operator turns the events feature off meanwhile --------------
   const { captureId } = next.state;

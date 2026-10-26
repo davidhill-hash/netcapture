@@ -463,6 +463,12 @@ project uses [Semantic Versioning](https://semver.org/).
   reference server wrote each one without waiting for the client to take
   the last, so both held what a slow client had not taken yet, all of the
   capture for a slow one.
+- Start and Stop repaint all of the popup with their answer, as do **Push
+  now**, **Mark** and **Discard**. They repainted its title, counts and
+  lists, and left the rest to the next refresh, up to a second later, so
+  that after Start the project picker stayed enabled until then, and after
+  Stop disabled. A refresh that began before an answer no longer paints
+  over it with the state from before.
 
 ## [1.0.1] - UNRELEASED-DATE
 
