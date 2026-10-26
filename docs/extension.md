@@ -139,10 +139,11 @@ takes effect.
 Settings saved by release 1.0, which knew only the two body settings, are read
 once as the record they make: Network only when they are its values, Custom
 otherwise. A choice saved as Custom by an earlier version whose settings are
-Light's, Actions switched on over Network only, reads as Light. The two settings of 1.0 are kept as well, and follow every change,
-for going back to 1.0: the largest body there is the one chosen, but at most
-2,000,000 bytes, which servers of 1.0 accept in one upload, and never no
-limit, which 1.0 would read as 0 and keep no body at all.
+Light's, Actions switched on over Network only, reads as Light. The two
+settings of 1.0 are kept as well, and follow every change, for going back to
+1.0: the largest body there is the one chosen, but at most 2,000,000 bytes,
+which servers of 1.0 accept in one upload, and never no limit, which 1.0 would
+read as 0 and keep no body at all.
 
 ## The policy
 

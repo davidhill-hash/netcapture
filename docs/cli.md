@@ -248,18 +248,19 @@ live channel are lines of their own, in time, after the event their time
 falls under: `10:15:22.900  r402#17  ws recv   "{\"event\":\"post.updated\"}"`,
 `ws send`, `ws error` for what Chrome reported wrong with a frame, such as
 `"Invalid frame header"`, which the server did not send, or `sse recv  event
-"progress"` for an event stream's message, numbered across the channel's segments as value links count them (`ws:17`),
-a binary frame by its size (`<binary 120 bytes>`), and one clipped when it
-was recorded with `(truncated, 70000 bytes)`. They are read from the
-entries of the channels whose time runs into `--from` and `--to`, several
-at once, or from its one entry for a socket recorded whole, as release 1.0
-and other tools record one. With a `--limit` and no `--grep`, only the
-channels that run into the lines printed are read: the second line then
-says so, `frames of 5 of 30 channels, those that run into these lines`,
-and counts the frames of those alone. Frames whose times are no time of day, before the
-channel began, as release 1.0.0 recorded them on Chrome's clock since the
-computer started, are not placed, and are counted on one line in the
-channel's place: `ws        14 frames with no wall-clock time, not placed`.
+"progress"` for an event stream's message, numbered across the channel's
+segments as value links count them (`ws:17`), a binary frame by its size
+(`<binary 120 bytes>`), and one clipped when it was recorded with
+`(truncated, 70000 bytes)`. They are read from the entries of the channels
+whose time runs into `--from` and `--to`, several at once, or from its one
+entry for a socket recorded whole, as release 1.0 and other tools record
+one. With a `--limit` and no `--grep`, only the channels that run into the
+lines printed are read: the second line then says so, `frames of 5 of 30
+channels, those that run into these lines`, and counts the frames of those
+alone. Frames whose times are no time of day, before the channel began, as
+release 1.0.0 recorded them on Chrome's clock since the computer started,
+are not placed, and are counted on one line in the channel's place:
+`ws        14 frames with no wall-clock time, not placed`.
 
 **Choosing lines.**
 
@@ -523,8 +524,9 @@ to. Read it in this order, a little at a time:
 
 1. `timeline <id>`: what the person did, and the requests that followed,
    in time, at most 200 lines. `--around e<n>`, `--from` and `--grep` read
-   the part that matters, and the second line says how to read on. A capture without page activity lists its requests the same
-   way; `index --grep` and `search` find one by its URL or its bodies.
+   the part that matters, and the second line says how to read on. A
+   capture without page activity lists its requests the same way;
+   `index --grep` and `search` find one by its URL or its bodies.
 2. `fields <id>`, for what was typed and where each value was sent, and
    `event <id> e<n>`, for one event whole, the description of what it was
    on included.
@@ -617,12 +619,12 @@ link says a value went (`form:post[title]`), which holds the names of form
 fields and JSON keys a page chose, a request's URL in `fields` and
 `timeline`, and its operation, are printed as they are only when they are
 printable ASCII with no space, quote, backslash or parenthesis, and quoted
-otherwise; a frame's data in `timeline` is always quoted. `index` and `search` print a
-request's URL as it is when it is printable ASCII with no space, its error
-when it is printable ASCII, and its method and status as such a member, as
-they print what Chrome and the extension write (`net::ERR_ABORTED`, `still
-in flight when the recording stopped`), and quote anything else an entry
-holds, as an imported HAR can.
+otherwise; a frame's data in `timeline` is always quoted. `index` and
+`search` print a request's URL as it is when it is printable ASCII with no
+space, its error when it is printable ASCII, and its method and status as
+such a member, as they print what Chrome and the extension write
+(`net::ERR_ABORTED`, `still in flight when the recording stopped`), and
+quote anything else an entry holds, as an imported HAR can.
 
 ## Exit status
 
