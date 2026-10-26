@@ -1,0 +1,522 @@
+// How `netcapture timeline` reads a capture (cli/timeline.mjs): its events
+// and its requests in time, each request listed under the last action, or
+// page load, of its tab that it started after, within 10 seconds, scored,
+// labelled exact, likely or nearby, and folded when it is background; a live
+// channel's entries read as one; the lines and their selection (--around,
+// --from, --to, --grep, --limit), the JSON form, references and times as the
+// command line gives them, and strings a page wrote printed so that they
+// cannot pass for anything else.
+//
+//   node cli/tests/timeline.test.mjs
+
+import assert from 'node:assert/strict';
+
+import {
+  DEFAULT_LIMIT,
+  QUICK_MS,
+  SKEW_MS,
+  TRIGGERS,
+  WINDOW_MS,
+  buildTimeline,
+  channelsOf,
+  findRef,
+  lineJson,
+  parseClock,
+  parseRef,
+  selectLines,
+  summaryLines,
+  timelineLines,
+  withFrames,
+} from '../timeline.mjs';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const T = Date.UTC(2026, 8, 12, 10, 15, 0, 0);
+const iso = (ms) => new Date(ms).toISOString();
+const BLOG = 'https://blog.example.com';
+
+// --- a walk through a blog's admin, in one tab --------------------------------
+//
+// The person opens a post from the list (e2, e3), types a new title (e4, e5),
+// which the page autosaves, and saves it (e7, e8), which POSTs the form and
+// is redirected to the post (e10); then scrolls (e11) and marks a moment
+// (e12). Meanwhile the page polls for notifications, and a GraphQL client
+// asks for the unread count, both on timers.
+
+let en = 0;
+const ev = (t, kind, fields = {}) => ({ n: en, seq: 1, id: `k3f9qa.${++en}`, kind, t: T + t, tab: 3, frame: 'F1', top: true, ...fields });
+const session = ev(0, 'session', { tab: undefined, frame: undefined, top: undefined, boot: 'k3f9qa', extension: '1.1.0', chrome: 155 });
+const existing = ev(100, 'navigate', { url: `${BLOG}/admin/posts`, title: 'Posts – Blog admin', how: 'existing' });
+const clickEdit = ev(14_012, 'click', { url: `${BLOG}/admin/posts`, role: 'link', name: 'Edit', button: 0, count: 1 });
+const openEdit = ev(14_106, 'navigate', { url: `${BLOG}/admin/posts/42/edit`, title: 'Edit post – Blog admin', how: 'load', type: 'differentDocument', cause: 'anchorClick', req: 'D1' });
+const typing = ev(18_000, 'input', { url: `${BLOG}/admin/posts/42/edit`, state: 'start', role: 'textbox', name: 'Title', field: 'post[title]' });
+const title = ev(18_550, 'input', { url: `${BLOG}/admin/posts/42/edit`, state: 'commit', role: 'textbox', name: 'Title', field: 'post[title]', value: 'Spring update (revised)' });
+const autosaved = ev(19_020, 'link', { e: title.id, req: 'A1', at: 'body:$.title', match: 'typing' });
+const clickSave = ev(21_004, 'click', { url: `${BLOG}/admin/posts/42/edit`, role: 'button', name: 'Save', button: 0, count: 1 });
+const submit = ev(21_031, 'submit', { url: `${BLOG}/admin/posts/42/edit`, name: 'Edit post', method: 'POST', action: '/admin/posts/42', override: 'PATCH' });
+const posted = ev(21_058, 'link', { e: title.id, req: 'P1', at: 'form:post[title]', match: 'exact' });
+const saved = ev(21_150, 'navigate', { url: `${BLOG}/admin/posts/42`, title: 'Spring update – Blog admin', how: 'load', type: 'differentDocument', cause: 'formSubmissionPost', req: 'P1' });
+const scroll = ev(30_000, 'scroll', { url: `${BLOG}/admin/posts/42`, role: 'document', x: 0, y: 1200, maxY: 4000 });
+const mark = ev(45_000, 'mark', { frame: undefined, top: undefined, text: 'the save took too long' });
+const EVENTS = [session, existing, clickEdit, openEdit, typing, title, autosaved, clickSave, submit, posted, saved, scroll, mark];
+
+let rn = 0;
+const row = (t, method, url, type, fields = {}) => ({
+  n: rn++,
+  at: iso(T + t),
+  ms: 40,
+  method,
+  url: url.startsWith('/') ? `${BLOG}${url}` : url,
+  status: 200,
+  type,
+  size: 120,
+  hasBody: true,
+  posted: method !== 'GET',
+  tab: 3,
+  page: 'page_1',
+  frame: 'F1',
+  initiator: 'script',
+  ...fields,
+});
+const ROWS = [
+  row(50, 'GET', '/admin/posts', 'Document', { req: 'D0', initiator: 'other' }), // r0
+  row(5_000, 'POST', '/graphql', 'Fetch', { req: 'G1', op: 'graphql:Unread' }), // r1
+  row(12_000, 'GET', '/api/notifications?since=1', 'XHR', { req: 'N1' }), // r2
+  row(14_106, 'GET', '/admin/posts/42/edit', 'Document', { req: 'D1', initiator: 'other' }), // r3
+  // Filed in the order they finished: the script before the stylesheet that started first.
+  row(14_141, 'GET', '/assets/app.js', 'Script', { req: 'S2', initiator: 'parser' }), // r4
+  row(14_140, 'GET', '/assets/app.css', 'Stylesheet', { req: 'S1', initiator: 'parser' }), // r5
+  row(14_160, 'GET', 'https://cdn.example.com/logo.png', 'Image', { req: 'S3', initiator: 'parser' }), // r6
+  row(14_300, 'GET', '/api/posts/42', 'XHR', { req: 'X1' }), // r7
+  row(15_000, 'POST', '/graphql', 'Fetch', { req: 'G2', op: 'graphql:Unread' }), // r8
+  row(16_000, 'GET', '/api/notifications?since=2', 'XHR', { req: 'N2' }), // r9
+  row(19_020, 'PUT', '/admin/posts/42/autosave', 'Fetch', { req: 'A1' }), // r10
+  row(19_500, 'POST', '/graphql', 'Fetch', { req: 'G3', op: 'graphql:Unread' }), // r11
+  row(20_000, 'GET', '/api/notifications?since=3', 'XHR', { req: 'N3' }), // r12
+  row(20_980, 'GET', '/api/presence', 'XHR', { req: 'X2' }), // r13: 24 ms before the click, past the skew
+  row(20_994, 'GET', '/api/drafts', 'Fetch', { req: 'X3' }), // r14: 10 ms before it, within the skew
+  row(21_058, 'POST', '/admin/posts/42', 'Document', { req: 'P1', status: 302, initiator: 'other' }), // r15
+  row(21_150, 'GET', '/admin/posts/42', 'Document', { req: 'P1', initiator: 'other' }), // r16
+  row(21_300, 'GET', '/sw/sync', 'Fetch', { req: 'SW1', frame: undefined, initiator: 'other', target: 'service_worker' }), // r17
+  row(22_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 30, size: 0, hasBody: false }), // r18
+  row(23_000, 'POST', '/graphql', 'Fetch', { req: 'G4', op: 'graphql:Unread' }), // r19
+  row(23_500, 'POST', '/graphql', 'Fetch', { req: 'G5', op: 'graphql:SearchPosts' }), // r20
+  row(24_000, 'GET', '/api/notifications?since=4', 'XHR', { req: 'N4' }), // r21
+  row(30_400, 'GET', '/api/posts?page=2', 'XHR', { req: 'X4', initiator: 'other' }), // r22
+  row(30_410, 'GET', 'https://pay.example.com/api/rates', 'XHR', { req: 'X5', initiator: 'other', frame: 'F2' }), // r23
+  row(30_500, 'GET', '/assets/lazy.png', 'Image', { req: 'S4', initiator: 'parser' }), // r24
+  row(32_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 10_000, size: 0, hasBody: false }), // r25
+  row(40_000, 'GET', '/api/notifications?since=5', 'XHR', { req: 'N5' }), // r26
+  row(40_100, 'GET', '/assets/late.png', 'Image', { req: 'S5', initiator: 'parser' }), // r27
+  row(42_000, 'GET', 'wss://blog.example.com/live', 'WebSocket', { req: 'W1', status: 101, ms: 3_000, size: 0, hasBody: false }), // r28
+];
+
+const tl = buildTimeline(EVENTS, ROWS);
+/** Where request r<n> is listed, and as what: [e<n> it is listed under or null, label, score]. */
+const placed = (n) => {
+  const q = tl.byRow.get(n);
+  return [q.anchor?.e ?? null, q.label, q.score];
+};
+
+check('the rule: 20 ms of skew, a window of 10 s, and the triggers of the design', () => {
+  assert.equal(SKEW_MS, 20);
+  assert.equal(WINDOW_MS, 10_000);
+  assert.equal(QUICK_MS, 100);
+  assert.equal(DEFAULT_LIMIT, 200);
+  assert.deepEqual([...TRIGGERS], ['click', 'submit', 'key', 'input', 'file', 'drag', 'dialog', 'scroll']);
+});
+
+check('events and requests are read in time, not by n, and an event comes first in a tie', () => {
+  const tops = tl.items.map((item) => (item.type === 'event' ? `e${item.e}` : `r${item.request.r}`));
+  assert.deepEqual(tops.slice(0, 4), ['e0', 'r0', 'e1', 'r2']);
+  assert.deepEqual(tl.byRow.get(5).anchor, tl.byRow.get(4).anchor);
+  const under = tl.items.find((item) => item.e === 3).requests.map((q) => q.r);
+  assert.deepEqual(under, [3, 5, 4, 6, 7, 8, 9], 'the stylesheet that started first, before the script filed before it');
+  const tie = buildTimeline([ev(1_000, 'click', { name: 'A' })], [{ ...row(1_000, 'GET', '/x', 'XHR'), n: 0 }]);
+  assert.deepEqual(tie.items.map((item) => item.type), ['event']);
+  assert.equal(tie.items[0].requests[0].offset, 0);
+});
+
+check("a navigation's document is exact under it; a redirect's earlier hop is listed under the action it started after", () => {
+  assert.deepEqual(placed(3).slice(0, 2), [3, 'exact']);
+  assert.equal(tl.byRow.get(3).exact, 'navigation');
+  assert.equal(tl.byRow.get(16).exact, 'navigation');
+  assert.equal(tl.byRow.get(16).anchor.e, 10);
+  assert.deepEqual(placed(15), [8, 'likely', 8], 'the POST: not GET, a document, same frame, within 100 ms of the submit');
+  assert.equal(tl.byRow.get(15).exact, null);
+  assert.equal(tl.byRow.get(15).offset, 27);
+});
+
+check("a redirect's earlier hop is the submit's even when it started within 20 ms of the page it was redirected to, as on a fast server", () => {
+  const fast = [{ ...ROWS[15], at: iso(T + 21_143) }, ROWS[16]];
+  const quick = buildTimeline([clickSave, submit, saved], fast);
+  assert.deepEqual([quick.byRow.get(15).anchor.e, quick.byRow.get(15).label, quick.byRow.get(15).exact], [8, 'likely', null]);
+  assert.deepEqual([quick.byRow.get(16).anchor.e, quick.byRow.get(16).exact], [10, 'navigation']);
+  // A navigation's window opens at its document, the network's own clock: no skew before it.
+  const before = { ...row(21_140, 'GET', '/api/drafts', 'Fetch', { req: 'X9' }), n: 50 };
+  assert.equal(buildTimeline([submit, saved], [...fast, before]).byRow.get(50).anchor.e, 8);
+});
+
+check("a text field's own scroll, as typing moves its caret, takes no request", () => {
+  const caret = ev(18_100, 'scroll', { url: typing.url, role: 'textbox', name: 'Title', x: 16, y: 0, maxY: 0 });
+  const box = { ...row(18_400, 'PUT', '/admin/posts/42/autosave', 'Fetch', { req: 'A9' }), n: 60 };
+  const read = buildTimeline([typing, caret], [box]);
+  assert.equal(read.byRow.get(60).anchor.e, typing.n);
+  assert.ok(read.items.some((item) => item.e === caret.n), 'it is a line of its own all the same');
+  for (const role of ['searchbox', 'combobox', 'spinbutton']) {
+    assert.equal(buildTimeline([typing, { ...caret, role }], [box]).byRow.get(60).anchor.e, typing.n, role);
+  }
+});
+
+check('the score: method, type, same frame, initiator, quickness, static types, polling', () => {
+  assert.deepEqual(placed(10), [5, 'likely', 8], 'the autosave: PUT 3, fetch 2, same frame 2, script 1');
+  assert.deepEqual(placed(13), [5, 'likely', 5], 'an XHR by script in the same frame, 2.4 s after the commit');
+  assert.deepEqual(placed(22), [11, 'likely', 4], 'an XHR of the same frame after a scroll');
+  assert.deepEqual(placed(23), [11, 'nearby', 2], 'one of another frame, after the same scroll');
+  assert.deepEqual(placed(5), [3, 'nearby', -2], 'a stylesheet after a page load');
+  assert.deepEqual(placed(4), [3, 'nearby', 0], 'a script it parsed');
+  assert.deepEqual(placed(7), [3, 'likely', 3], 'an XHR after a page load: no action, so no frame or quickness to compare');
+});
+
+check("an offset is in whole milliseconds, as entries' times are: a document at its navigation's millisecond is +0ms", () => {
+  // Chrome's wallTime has a fraction; startedDateTime keeps the millisecond.
+  const nav = { ...openEdit, t: openEdit.t + 0.7 };
+  const fine = buildTimeline([nav], ROWS.filter((r) => r.req === 'D1'));
+  assert.equal(fine.byRow.get(3).offset, 0);
+  assert.equal(fine.byRow.get(3).exact, 'navigation');
+});
+
+check('the skew: a request 20 ms or less before an action is listed under it, one further before under the one before', () => {
+  assert.deepEqual(placed(14).slice(0, 2), [7, 'likely']);
+  assert.equal(tl.byRow.get(14).offset, -10);
+  assert.deepEqual(placed(13).slice(0, 2), [5, 'likely']);
+  assert.equal(tl.byRow.get(13).offset, 2_430);
+});
+
+check('a scroll takes only XHR and fetch; an image after it stays with the page load before, within its 10 s', () => {
+  assert.deepEqual(placed(24), [10, 'nearby', -2]);
+  assert.deepEqual(placed(22).slice(0, 1), [11]);
+});
+
+check('nothing is listed under an action more than 10 s after it, or before the first', () => {
+  assert.equal(tl.byRow.get(0).anchor, null, 'before the first');
+  assert.equal(tl.byRow.get(2).anchor, null, '11.9 s after the page shown at Start');
+  assert.equal(tl.byRow.get(26).anchor, null, '10 s after the scroll, exactly');
+  assert.equal(tl.byRow.get(27).anchor, null);
+  assert.equal(tl.byRow.get(0).label, null);
+});
+
+check('polling: the same method, URL without its query and operation three times in the 30 s before, op-aware', () => {
+  assert.equal(tl.byRow.get(12).polling, 2);
+  assert.deepEqual(placed(21), [10, 'nearby', 0], 'the fourth notifications poll in 30 s: 3, less 3');
+  assert.equal(tl.byRow.get(21).polling, 3);
+  assert.deepEqual(placed(19), [10, 'nearby', 3], 'the fourth unread count: a POST scores 6, less 3, and a poll is never likely by its score');
+  assert.deepEqual(placed(20), [10, 'likely', 6], 'another operation of the same endpoint is not that poll');
+  assert.equal(tl.byRow.get(20).polling, 0);
+});
+
+check("a service worker's request is background unless it carries a value", () => {
+  assert.deepEqual(placed(17).slice(0, 2), [10, 'background']);
+  const linked = buildTimeline([saved, ev(21_400, 'link', { e: title.id, req: 'SW1', at: 'query:q' })], ROWS);
+  assert.equal(linked.byRow.get(17).label, 'likely');
+});
+
+check("a live channel's entries are one request, in the place of its first, its time to the end of its last", () => {
+  const ws = tl.byRow.get(18);
+  assert.equal(tl.byRow.get(25), ws);
+  assert.equal(tl.byRow.get(28), ws);
+  assert.deepEqual(ws.rows, [18, 25, 28]);
+  assert.equal(ws.ms, 23_000);
+  assert.deepEqual(placed(18), [10, 'likely', 3]);
+  assert.equal(tl.requests.length, ROWS.length - 2);
+  assert.deepEqual(channelsOf(tl).map((c) => [c.request.r, c.rows]), [[18, [18, 25, 28]]]);
+});
+
+check('a value a request carries is a recorded fact, on the hop it went in, and makes the request likely', () => {
+  assert.deepEqual(tl.byRow.get(10).links.map((l) => [l.e, l.link.at, l.link.match]), [[5, 'body:$.title', 'typing']]);
+  assert.deepEqual(tl.byRow.get(15).links.map((l) => [l.e, l.link.at]), [[5, 'form:post[title]']]);
+  assert.deepEqual(tl.byRow.get(16).links, []);
+  // A request that would be nearby by its score is likely when it carries one.
+  const quiet = buildTimeline([scroll, ev(30_500, 'link', { e: title.id, req: 'X5', at: 'query:rate' })], ROWS);
+  assert.equal(quiet.byRow.get(23).label, 'likely');
+});
+
+check("tabs are kept apart: an action takes only its own tab's requests", () => {
+  const other = { ...row(21_040, 'GET', 'https://shop.example.com/api/cart', 'XHR', { req: 'Z1' }), n: 99, tab: 5 };
+  const two = buildTimeline(EVENTS, [...ROWS, other]);
+  assert.equal(two.byRow.get(99).anchor, null);
+  assert.equal(two.byRow.get(14).anchor.e, 7);
+  // With --tab, the other tab is left out altogether.
+  const only = buildTimeline(EVENTS, [...ROWS, other], { tab: '5' });
+  assert.deepEqual(only.items.map((item) => item.type), ['request']);
+});
+
+// --- the lines ----------------------------------------------------------------
+
+const LINES = [
+  '10:15:00.000  e0    session   started  extension 1.1.0  Chrome 155',
+  '10:15:00.050  r0    200 GET    https://blog.example.com/admin/posts  document',
+  '10:15:00.100  e1    navigate  "https://blog.example.com/admin/posts"  "Posts – Blog admin"  (existing)',
+  '                    r1    200 POST   /graphql  graphql:Unread  +4900ms  fetch · likely',
+  '10:15:12.000  r2    200 GET    https://blog.example.com/api/notifications?since=1  xhr',
+  '10:15:14.012  e2    click     link "Edit"',
+  '10:15:14.106  e3    navigate  "https://blog.example.com/admin/posts/42/edit"  "Edit post – Blog admin"  (load, cause anchorClick)',
+  '                    r3    200 GET    /admin/posts/42/edit           +0ms  document · exact: navigation',
+  '                    r7    200 GET    /api/posts/42                +194ms  xhr · likely',
+  '                    r8    200 POST   /graphql  graphql:Unread     +894ms  fetch · likely',
+  '                    r9    200 GET    /api/notifications?since=2  +1894ms  xhr · likely',
+  '                    +3 background (1 image, 1 script, 1 stylesheet)',
+  '10:15:18.000  e4    input     textbox "Title"  [field=post[title]]  (typing)',
+  '10:15:18.550  e5    input     textbox "Title"  [field=post[title]]  = "Spring update (revised)"',
+  '                    r10   200 PUT    /admin/posts/42/autosave     +470ms  fetch · likely · carries e5 body:$.title (typing)',
+  '                    r11   200 POST   /graphql  graphql:Unread     +950ms  fetch · likely',
+  '                    r12   200 GET    /api/notifications?since=3  +1450ms  xhr · likely',
+  '                    r13   200 GET    /api/presence               +2430ms  xhr · likely',
+  '10:15:21.004  e7    click     button "Save"',
+  '                    r14   200 GET    /api/drafts    -10ms  fetch · likely',
+  '10:15:21.031  e8    submit    form "Edit post"  (POST /admin/posts/42, override PATCH)',
+  '                    r15   302 POST   /admin/posts/42    +27ms  document · likely · carries e5 form:post[title]',
+  '10:15:21.150  e10   navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)',
+  '                    r16   200 GET    /admin/posts/42                   +0ms  document · exact: navigation',
+  '                    r18   101 GET    wss://blog.example.com/live     +850ms  websocket · likely · 3 entries',
+  '                    r20   200 POST   /graphql  graphql:SearchPosts  +2350ms  fetch · likely',
+  '                    +4 background (2 fetch, 1 image, 1 xhr)',
+  '10:15:30.000  e11   scroll    document  to 0,1200 of 4000',
+  '                    r22   200 GET    /api/posts?page=2   +400ms  xhr · likely',
+  '                    +1 background (1 xhr)',
+  '10:15:40.000        +2 background (1 image, 1 xhr)',
+  '10:15:45.000  e12   mark      "the save took too long"',
+];
+
+check('timeline prints each event, the requests listed under it and those folded as background, then what no action is listed with', () => {
+  assert.deepEqual(timelineLines(tl).map((l) => l.text), LINES);
+});
+
+check('links are no line of their own: what they say is on the requests that carry the values', () => {
+  const text = timelineLines(tl).map((l) => l.text);
+  assert.ok(!text.some((l) => /^\S+ {2}e\d+ +link /.test(l)), text.join('\n'));
+  assert.ok(!text.some((l) => /\be(6|9)\b/.test(l.split('carries')[0])), 'e6 and e9 are no line');
+  assert.ok(!/caused by/.test(text.join('\n')));
+});
+
+check('--requests all lists every request with its label, polls and background ones included; --requests none none', () => {
+  const all = timelineLines(tl, { requests: 'all' }).map((l) => l.text);
+  assert.ok(!all.some((l) => l.includes('background (')), all.join('\n'));
+  assert.ok(all.some((l) => /^ {20}r5 {4}200 GET {4}\/assets\/app\.css +\+34ms {2}stylesheet · nearby$/.test(l)), all.join('\n'));
+  assert.ok(all.some((l) => /^ {20}r19 .*fetch · nearby · polling$/.test(l)), all.join('\n'));
+  assert.ok(all.some((l) => /^ {20}r17 .*fetch · background$/.test(l)), all.join('\n'));
+  assert.ok(all.some((l) => /^10:15:40\.000 {2}r26 .*xhr · polling$/.test(l)), all.join('\n'));
+  // Every event but the two links, and every request, a channel's entries as one.
+  assert.equal(all.length, 11 + 27);
+  const none = timelineLines(tl, { requests: 'none' }).map((l) => l.text);
+  assert.deepEqual(none, LINES.filter((l) => /^\d\d:\d\d:\d\d\.\d{3} {2}e\d/.test(l)));
+});
+
+check('a request asked for by reference is shown even when it would fold', () => {
+  const lines = timelineLines(tl, { force: new Set([19]) }).map((l) => l.text);
+  assert.ok(lines.some((l) => /^ {20}r19 .*fetch · nearby · polling$/.test(l)), lines.join('\n'));
+  assert.ok(lines.includes('                    +3 background (1 fetch, 1 image, 1 xhr)'), lines.join('\n'));
+});
+
+check('with more than one tab, each line names its tab, in a column as wide as the widest, and nested lines move over with it', () => {
+  const other = { ...row(21_040, 'GET', 'https://shop.example.com/api/cart', 'XHR', { req: 'Z1' }), n: 99, tab: 5 };
+  const lines = timelineLines(buildTimeline(EVENTS, [...ROWS, other])).map((l) => l.text);
+  assert.ok(lines.includes('10:15:21.004  e7    tab 3  click     button "Save"'), lines.join('\n'));
+  assert.ok(lines.includes('                           r14   200 GET    /api/drafts    -10ms  fetch · likely'), lines.join('\n'));
+  assert.ok(lines.includes('10:15:21.040  r99   tab 5  200 GET    https://shop.example.com/api/cart  xhr'), lines.join('\n'));
+  assert.ok(lines.includes('10:15:00.000  e0           session   started  extension 1.1.0  Chrome 155'), lines.join('\n'));
+  // Chrome's tab ids run to nine digits.
+  const wide = timelineLines(buildTimeline(EVENTS, [...ROWS, { ...other, tab: 597_978_415 }])).map((l) => l.text);
+  assert.ok(wide.includes('10:15:21.004  e7    tab 3          click     button "Save"'), wide.join('\n'));
+  assert.ok(wide.includes('10:15:21.040  r99   tab 597978415  200 GET    https://shop.example.com/api/cart  xhr'), wide.join('\n'));
+});
+
+// --- selection ----------------------------------------------------------------
+
+const lines = timelineLines(tl);
+const texts = (selection) => selection.lines.map((l) => l.text);
+
+check('--limit keeps the first lines, and says where the next begins; 0 keeps them all', () => {
+  const first = selectLines(lines, { limit: 4 });
+  assert.deepEqual(texts(first), LINES.slice(0, 4));
+  assert.equal(first.total, LINES.length);
+  assert.equal(first.next, T + 12_000);
+  assert.equal(selectLines(lines, { limit: 0 }).lines.length, LINES.length);
+  assert.equal(selectLines(lines, { limit: 0 }).next, null);
+});
+
+check('--around centres on a line, a quarter of the limit before it, and never prints a request without what it is listed under', () => {
+  const around = selectLines(lines, { around: findRef(tl, parseRef('e8')), limit: 8 });
+  assert.deepEqual(texts(around), LINES.slice(18, 26));
+  // r12's window begins at r11, under e5: e5 comes first, beyond the limit.
+  const nested = selectLines(lines, { around: findRef(tl, parseRef('r12')), limit: 4 });
+  assert.deepEqual(texts(nested), [LINES[13], ...LINES.slice(15, 19)]);
+  // Near the end, the window takes the lines before instead.
+  assert.deepEqual(texts(selectLines(lines, { around: findRef(tl, parseRef('e12')), limit: 2 })), LINES.slice(-2));
+});
+
+check('--around a request folded, or an event that is no line, centres on where it would be', () => {
+  const link = findRef(tl, parseRef('e9'));
+  assert.equal(link.t, posted.t);
+  // The first line at or after it: the POST it was sent in, under the submit.
+  assert.deepEqual(texts(selectLines(lines, { around: link, limit: 1 })), [LINES[20], LINES[21]]);
+  const folded = findRef(tl, parseRef('r21'));
+  assert.equal(folded.n, 21);
+  assert.deepEqual([...folded.force], [21]);
+  assert.equal(findRef(tl, parseRef('r25')).request.r, 18, "a channel's segment is the channel");
+  assert.equal(findRef(tl, parseRef('e99')), null);
+  assert.equal(findRef(tl, parseRef('r99')), null);
+});
+
+check('--from and --to keep the lines of what began between them, with the requests listed under each', () => {
+  const from = parseClock('10:15:21', T);
+  const to = parseClock('10:15:30', T);
+  const window = selectLines(lines, { from: from.start, to: to.end, limit: 0 });
+  assert.deepEqual(texts(window), LINES.slice(18, 30));
+  assert.deepEqual(texts(selectLines(lines, { from: parseClock('10:15:45.000', T).start, limit: 0 })), [LINES.at(-1)]);
+});
+
+check('--grep keeps the lines it finds, with what each is listed under; a whole block when its first line matches', () => {
+  assert.deepEqual(texts(selectLines(lines, { grep: 'AUTOSAVE', limit: 0 })), [LINES[13], LINES[14]]);
+  assert.deepEqual(texts(selectLines(lines, { grep: 'submit', limit: 0 })), [LINES[20], LINES[21]]);
+});
+
+check('references and clock times as the command line gives them', () => {
+  assert.deepEqual(parseRef('e29'), { kind: 'e', n: 29 });
+  assert.deepEqual(parseRef('r618'), { kind: 'r', n: 618 });
+  for (const bad of ['29', 'x1', 'e', 'e-1', 'r1.5', '', null]) assert.equal(parseRef(bad), null, String(bad));
+  assert.deepEqual(parseClock('10:15', T), { start: T, end: T + 60_000 });
+  assert.deepEqual(parseClock('10:15:21', T), { start: T + 21_000, end: T + 22_000 });
+  assert.deepEqual(parseClock('10:15:21.4', T), { start: T + 21_400, end: T + 21_500 });
+  assert.deepEqual(parseClock('10:15:21.402', T), { start: T + 21_402, end: T + 21_403 });
+  // A time earlier in the day than the capture began is on the next day.
+  assert.equal(parseClock('00:05', T).start, Date.UTC(2026, 8, 13, 0, 5));
+  for (const bad of ['25:00', '10:60', '10:15:61', '10', '10:15:21.4567', 'noon', '']) assert.equal(parseClock(bad, T), null, bad);
+});
+
+// --- frames, the summary and JSON ---------------------------------------------
+
+const joined = {
+  _requestId: 'W1',
+  _webSocketMessages: [
+    { type: 'send', time: (T + 22_100) / 1000, opcode: 1, data: '{"type":"subscribe","channel":"posts"}' },
+    { _dropped: true },
+    { type: 'receive', time: (T + 24_200) / 1000, opcode: 1, data: '{"event":"post.updated","id":42}' },
+    { type: 'receive', time: (T + 24_300) / 1000, opcode: 2, data: 'AAEC' },
+    { type: 'receive', time: (T + 24_400) / 1000, opcode: 1, data: 'x'.repeat(10), _truncated: true, _bytes: 70_000 },
+  ],
+};
+
+check('--frames on interleaves the frames of each channel by time, numbered across its segments', () => {
+  const framed = withFrames(tl, new Map([[18, joined]]));
+  const text = timelineLines(framed).map((l) => l.text);
+  assert.ok(text.includes('10:15:22.100  r18#0  ws send   "{\\"type\\":\\"subscribe\\",\\"channel\\":\\"posts\\"}"'), text.join('\n'));
+  assert.ok(text.includes('10:15:24.200  r18#2  ws recv   "{\\"event\\":\\"post.updated\\",\\"id\\":42}"'), text.join('\n'));
+  assert.ok(text.includes('10:15:24.300  r18#3  ws recv   <binary 3 bytes>'), text.join('\n'));
+  assert.ok(text.includes('10:15:24.400  r18#4  ws recv   "xxxxxxxxxx"  (truncated, 70000 bytes)'), text.join('\n'));
+  // Frames come after the block they fall in, not inside it.
+  const at = text.indexOf('10:15:22.100  r18#0  ws send   "{\\"type\\":\\"subscribe\\",\\"channel\\":\\"posts\\"}"');
+  assert.ok(text[at - 1].startsWith('                    +4 background'), text[at - 1]);
+  const sse = withFrames(tl, new Map([[18, { _eventSourceMessages: [{ time: (T + 23_000) / 1000, eventName: 'progress', eventId: '7', data: '{"pct":40}' }] }]]));
+  assert.ok(timelineLines(sse).map((l) => l.text).includes('10:15:23.000  r18#0  sse recv  event "progress"  "{\\"pct\\":40}"'));
+});
+
+check('the summary says what was read, what is shown, how to read on, and that attribution is not cause', () => {
+  assert.deepEqual(
+    summaryLines({ capture: '20260912-101500-blog-admin', project: 'blog', policy: 'Light · actions', events: 13, requests: 29, shown: 4, total: 32, next: T + 12_000, recorded: true }),
+    [
+      '20260912-101500-blog-admin [blog]  policy: Light · actions',
+      '13 events · 29 requests · 4 of 32 lines; more with --from 10:15:12.000',
+      'a request is listed under the last action or page load in its tab that it started after, which is not to say that it caused it; "exact" and "carries" are recorded facts',
+    ],
+  );
+  assert.deepEqual(
+    summaryLines({ capture: 'x', project: 'blog', policy: 'Network only', events: 0, requests: 3, shown: 3, total: 3, next: null, recorded: false, qualifiers: ['tab 3', 'around r2'] }).slice(1),
+    ['0 events · 3 requests · 3 of 3 lines · tab 3 · around r2', 'page activity was not recorded: requests are listed by when they started'],
+  );
+});
+
+check('--format json gives each line as an object: the event row, or the request with its index row, label and score', () => {
+  const json = selectLines(lines, { limit: 0 }).lines.map(lineJson);
+  assert.deepEqual(json[20], { type: 'event', e: 8, id: submit.id, t: submit.t, tab: 3, kind: 'submit', event: submit });
+  assert.deepEqual(json[21], {
+    type: 'request',
+    r: 15,
+    rows: [15],
+    t: T + 21_058,
+    ms: 40,
+    tab: 3,
+    under: 8,
+    offset: 27,
+    label: 'likely',
+    score: 8,
+    polling: 0,
+    exact: null,
+    carries: [{ e: 5, id: title.id, at: 'form:post[title]', match: 'exact', masked: null }],
+    entry: ROWS[15],
+  });
+  assert.deepEqual(json[26], { type: 'background', t: T + 21_300, tab: 3, under: 10, count: 4, types: { fetch: 2, image: 1, xhr: 1 }, requests: [17, 19, 21, 24] });
+  assert.equal(json[30].under, null);
+  assert.equal(json.find((l) => l.r === 18).ms, 23_000, "a channel's time runs to the end of its last entry");
+});
+
+// --- what a page wrote ---------------------------------------------------------
+
+check('what a page or another client wrote is quoted and escaped: names, URLs, types, methods, operations, frames', () => {
+  const hostile = [
+    ev(1_000, 'click', { url: `${BLOG}/admin`, role: 'button', name: 'Save\u001b[31m "now"\u202e' }),
+    ev(1_100, 'navigate', { url: `${BLOG}/a b`, title: 'x\r\nr9  200 GET', how: 'load\u0007', req: 'H1' }),
+  ];
+  const hostileRows = [
+    { ...row(1_010, 'P\u001bST', `${BLOG}/a"b`, 'X\u001bHR', { req: 'H0', op: 'graphql:\u001b]0;pwn\u0007', status: '2\u00000' }), n: 0 },
+    { ...row(1_100, 'GET', `${BLOG}/a b`, 'Document', { req: 'H1', error: 'net::ERR\u001b[2J' }), n: 1 },
+  ];
+  const t2 = withFrames(buildTimeline(hostile, hostileRows), new Map([[1, { _webSocketMessages: [{ type: 'receive', time: (T + 1_200) / 1000, opcode: 1, data: 'hi\u001b[2J\u2066' }] }]]));
+  const text = timelineLines(t2, { requests: 'all' }).map((l) => l.text);
+  const joinedText = text.join('\n');
+  assert.ok(!/[\u0000-\u001f\u007f\u202e\u2066]/.test(joinedText.replace(/\n/g, '')), JSON.stringify(text));
+  assert.ok(text[0].endsWith('button "Save\\u001b[31m \\"now\\"\\u202e"'), text[0]);
+  assert.ok(text[1].includes('"2\\u00000" "P\\u001bST"'), text[1]);
+  assert.ok(text[1].includes('"/a\\"b"  "graphql:\\u001b]0;pwn\\u0007"'), text[1]);
+  assert.ok(text[1].includes('"x\\u001bhr"'), text[1]);
+  assert.ok(text[2].includes('"https://blog.example.com/a b"  "x\\r\\nr9  200 GET"  ("load\\u0007")'), text[2]);
+  assert.ok(text[3].includes('"/a b"') && text[3].endsWith('✗ "net::ERR\\u001b[2J"'), text[3]);
+  assert.ok(text.some((l) => l.endsWith('ws recv   "hi\\u001b[2J\\u2066"')), joinedText);
+});
+
+check('a capture of more requests than a call takes arguments is read', () => {
+  const many = Array.from({ length: 200_000 }, (_, i) => ({ n: i, at: iso(T + i), method: 'GET', url: `${BLOG}/a`, type: 'Image', tab: 3 }));
+  const read = buildTimeline([], many);
+  assert.equal(read.first, T);
+  assert.equal(timelineLines(read).length, 1, 'one run, folded');
+  // And under one page load, every one of them listed.
+  const load = ev(0, 'navigate', { url: `${BLOG}/a`, how: 'load' });
+  const listed = buildTimeline([load], many.map((r, i) => ({ ...r, at: iso(T + Math.floor(i / 40)) })));
+  assert.equal(timelineLines(listed, { requests: 'all' }).length, 1 + many.length);
+});
+
+check('rows a client wrote that are not as a server writes them are read without throwing', () => {
+  const odd = buildTimeline(
+    [null, 7, { kind: 'click' }, { n: 0, kind: 'click', t: 'soon', tab: 3 }, { n: 1, kind: 'link', t: T, e: 'nope', req: 'Q', at: 'query:q' }, { n: 2, kind: 'navigate', t: T, tab: 3, req: 'Q' }],
+    [null, { n: 'x' }, { n: 0 }, { n: 1, at: 'yesterday', tab: 3, req: 'Q' }, { n: 2, at: iso(T), url: 7, method: null, tab: 3, req: 'Q' }],
+  );
+  const text = timelineLines(odd, { requests: 'all' }).map((l) => l.text);
+  assert.ok(text.length > 0);
+  assert.ok(text.every((l) => typeof l === 'string'));
+});
+
+console.log('timeline');
+console.log(results.join('\n'));

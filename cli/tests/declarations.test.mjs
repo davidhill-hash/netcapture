@@ -1,7 +1,7 @@
 // The hand-written types of the CLI's shared modules: every module of
-// cli/lib has a .d.mts beside it, which declares what the module exports,
-// no more and no less. `npm run typecheck` checks the declarations
-// themselves, and the web UI's use of them.
+// cli/lib, and cli/timeline.mjs, has a .d.mts beside it, which declares what
+// the module exports, no more and no less. `npm run typecheck` checks the
+// declarations themselves, and the web UI's use of them.
 //
 //   node cli/tests/declarations.test.mjs
 
@@ -21,7 +21,8 @@ const check = (name, fn) => {
   }
 };
 
-const LIB = fileURLToPath(new URL('../lib/', import.meta.url));
+const CLI = fileURLToPath(new URL('../', import.meta.url));
+const LIB = join(CLI, 'lib');
 
 /** The values a declaration file declares: its exported functions, constants and classes, not its types. */
 function declared(text) {
@@ -30,14 +31,16 @@ function declared(text) {
   return [...names].sort();
 }
 
-const modules = readdirSync(LIB).filter((f) => f.endsWith('.mjs'));
-check('cli/lib has modules', () => assert.ok(modules.length > 0));
+// The modules the web UI may import: those of cli/lib, and the timeline.
+const modules = [...readdirSync(LIB).filter((f) => f.endsWith('.mjs')).map((f) => join(LIB, f)), join(CLI, 'timeline.mjs')];
+check('cli/lib has modules', () => assert.ok(modules.length > 1));
 for (const file of modules) {
-  const types = join(LIB, file.replace(/\.mjs$/, '.d.mts'));
-  check(`${file} has a declaration file`, () => assert.ok(existsSync(types), `no ${types}`));
+  const name = file.slice(CLI.length);
+  const types = file.replace(/\.mjs$/, '.d.mts');
+  check(`${name} has a declaration file`, () => assert.ok(existsSync(types), `no ${types}`));
   if (!existsSync(types)) continue;
-  const exported = Object.keys(await import(pathToFileURL(join(LIB, file)).href)).sort();
-  check(`${file}: its declarations name what it exports`, () => assert.deepEqual(declared(readFileSync(types, 'utf8')), exported));
+  const exported = Object.keys(await import(pathToFileURL(file).href)).sort();
+  check(`${name}: its declarations name what it exports`, () => assert.deepEqual(declared(readFileSync(types, 'utf8')), exported));
 }
 
 console.log('declarations');

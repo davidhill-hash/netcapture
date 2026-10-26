@@ -1,0 +1,707 @@
+// What `netcapture timeline` reads of a capture: its page activity and its
+// requests in one list, in time, each request listed under the last action
+// of its tab that it started after. Shared by the CLI and, later, the web
+// UI's Timeline tab, so that both order, nest and label alike; pure, with no
+// I/O and no dependencies (cli/tests/timeline.test.mjs).
+//
+// It reads the rows the server gives, event rows (view=events) and index
+// rows (view=index), and fetches no entry: the joins are those of
+// docs/events.md (tab, frame, page, req), which a server with the events
+// feature puts on index rows.
+//
+// Attribution is read here, when a capture is read, and is not a recorded
+// fact. A request is listed under the latest trigger of its tab whose window
+// [from, min(next trigger, t + 10 s)) contains its start. A trigger is an
+// action (TRIGGERS), whose window opens 20 ms before it, for the skew
+// between the page's clock and the network's; a scroll takes XHR and fetch
+// only, and none when it is a text field's, which typing scrolls as its
+// caret moves. Or it is a navigation that loaded a document, whose window
+// opens at its document request, on the network's own clock, and which ends
+// the window of the action before it, so that the requests of a new page
+// are listed with it. That says a request started after, never that it was
+// caused by. Two things are recorded facts, and say so: a navigation's
+// document request (its `req`, the last hop of a redirect), listed under it
+// as `exact`, and the values a request carries (`link` events), which make
+// it `likely`. Otherwise a score only decides whether a request is shown,
+// `likely`, or folded into "+N background", `nearby`:
+//
+//   method other than GET, HEAD or OPTIONS     +3
+//   document, XHR, fetch, EventSource, WebSocket   +2
+//   same frame as the action                  +2   (an action, not a navigation)
+//   initiator script                           +1
+//   started within 100 ms of the action        +1   (an action, not a navigation)
+//   image, font, stylesheet, media, ping, manifest -2
+//   polling: the same method, URL without its query and operation at
+//   least 3 times in the 30 s before, in its tab   -3, and never likely by its score
+//
+// A score of 3 is likely. A service worker's request that carries no value
+// is background, whatever its score. A request listed under nothing, before
+// the first action, more than 10 s after the last or in a tab without any,
+// is shown with a score of 2 (a document, an XHR or a fetch) and has no
+// label. Index rows do not carry `_methodOverride` or `_prerender`: a POST
+// with `_method` scores as the POST it is, and Chrome prerenders nothing in a
+// tab being recorded (docs/extension.md, Limitations).
+//
+// A live channel's entries, its handshake and segments, are one request in
+// the place of its first: the index rows of one tab, request id and type
+// WebSocket or EventSource. Its frames come from its entries, which the
+// command fetches for --frames on (channelsOf(), withFrames()).
+//
+// Every string here came from a page, a server or another client, and is
+// printed as cli/lib/events.mjs prints such strings: quoted, escaped and
+// clipped unless it is plain.
+
+import { NAME_CHARS, TEXT_CHARS, ascii, clock, describe, idsOf, plain, quote, token } from './lib/events.mjs';
+import { hopOf } from './lib/fields.mjs';
+
+/** The skew allowed between an event's clock and a request's, and how long after an action its window runs. */
+export const SKEW_MS = 20;
+export const WINDOW_MS = 10_000;
+/** A request started this soon after an action scores for it. */
+export const QUICK_MS = 100;
+/** How far back polling is looked for, and how many requests before make one a poll. */
+export const POLL_MS = 30_000;
+export const POLL_COUNT = 3;
+/** The lines `timeline` prints unless --limit says otherwise. */
+export const DEFAULT_LIMIT = 200;
+
+/** The kinds of event a request is listed under (docs/events.md): the actions. A scroll takes only XHR and fetch. */
+export const TRIGGERS = Object.freeze(['click', 'submit', 'key', 'input', 'file', 'drag', 'dialog', 'scroll']);
+
+const CHANNEL_TYPES = new Set(['WebSocket', 'EventSource']);
+const API_TYPES = new Set(['Document', 'XHR', 'Fetch', 'EventSource', 'WebSocket']);
+const STATIC_TYPES = new Set(['Image', 'Font', 'Stylesheet', 'Media', 'Ping', 'Manifest']);
+const SCROLL_TYPES = new Set(['XHR', 'Fetch']);
+/** The roles of fields a person types into, whose own scroll, as the caret moves, is no scroll of the page's content. */
+const TEXT_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+/** Methods that ask for what is there, as a page's loads do: no score for them. */
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** The score from which a request listed under an action is likely, and from which one listed under nothing is shown. */
+const LIKELY = 3;
+const SHOWN_ALONE = 2;
+/** The widest the URL column of a block is padded to, and how many carried values a line names. */
+const URL_COLUMN = 48;
+const CARRIES_SHOWN = 5;
+
+const str = (v) => typeof v === 'string' && v !== '';
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** A tab, a frame or a request id as a key: as a string, or null for none. */
+const key = (v) => (v === undefined || v === null ? null : String(v));
+const reqKey = (tab, req) => JSON.stringify([key(tab), req]);
+/** When `at` (an ISO time) is, in ms since the epoch, or null. */
+const when = (at) => {
+  const ms = typeof at === 'string' ? Date.parse(at) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** A navigation that loaded a document, or showed one: what the requests of a new page are listed under. */
+const isLoad = (row) => row.kind === 'navigate' && row.how !== 'same-document';
+
+/**
+ * Whether the event row `row` is one a request can be listed under, for a
+ * request of `type`. A scroll takes XHR and fetch only, and none when it is
+ * a text field's, which typing in it scrolls as its caret moves.
+ */
+const takes = (row, type) =>
+  row.kind === 'scroll' ? SCROLL_TYPES.has(type) && !TEXT_ROLES.has(row.role) : TRIGGERS.includes(row.kind) || isLoad(row);
+
+/**
+ * The index of the last of `sorted` (by t) whose window opens (`from`) at
+ * or before `start` and that `ok` takes, or -1. A window opens at most
+ * SKEW_MS before its event, so none of those after the last whose t is
+ * within SKEW_MS of `start` can.
+ */
+function lastBefore(sorted, start, ok) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid].t - SKEW_MS <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo - 1; i >= 0; i--) if (sorted[i].from <= start && ok(sorted[i])) return i;
+  return -1;
+}
+
+/** `a` before `b`: by time, a time that is no number last, then by `rank` (events first in a tie), then by n. */
+const byTime = (a, b) => (a.t ?? Infinity) - (b.t ?? Infinity) || a.rank - b.rank || a.n - b.n;
+
+/** The request an index row starts, or the channel it joins. */
+function newRequest(row) {
+  const start = when(row.at);
+  return {
+    r: row.n,
+    rows: [row.n],
+    row,
+    start,
+    ms: num(row.ms) ? row.ms : 0,
+    channel: CHANNEL_TYPES.has(row.type) && str(row.req),
+    links: [],
+    exact: null,
+    anchor: null,
+    offset: null,
+    score: 0,
+    polling: 0,
+    label: null,
+    background: false,
+  };
+}
+
+/** A channel's start and time, from the first of its entries to the end of the last. */
+function spanChannel(request, rows) {
+  let start = null;
+  let end = null;
+  for (const row of rows) {
+    const s = when(row.at);
+    if (s === null) continue;
+    const e = s + (num(row.ms) ? Math.max(0, row.ms) : 0);
+    if (start === null || s < start) start = s;
+    if (end === null || e > end) end = e;
+  }
+  request.start = start;
+  request.ms = start === null ? 0 : end - start;
+}
+
+/**
+ * The requests of `rows` (view=index rows), a live channel's entries as one
+ * in the place of its first, with { r, rows, row, start, ms, ... }: r is the
+ * n of its first row, rows the n of every row joined.
+ */
+function requestsOf(rows) {
+  const list = [];
+  const channels = new Map();
+  for (const row of rows) {
+    if (!isObject(row) || !Number.isSafeInteger(row.n)) continue;
+    const request = newRequest(row);
+    if (request.channel) {
+      const id = JSON.stringify([key(row.tab), row.req, row.type]);
+      const known = channels.get(id);
+      if (known) {
+        known.rows.push(row.n);
+        known.joined.push(row);
+        continue;
+      }
+      request.joined = [row];
+      channels.set(id, request);
+    }
+    list.push(request);
+  }
+  for (const request of channels.values()) {
+    spanChannel(request, request.joined);
+    delete request.joined;
+  }
+  return list;
+}
+
+/** For each request, how many of its tab's with the same method, URL without its query and operation began in the POLL_MS before it. */
+function countPolls(requests) {
+  const seen = new Map();
+  const sorted = requests.filter((q) => q.start !== null && !q.channel).sort((a, b) => a.start - b.start || a.r - b.r);
+  for (const request of sorted) {
+    const { row } = request;
+    const url = typeof row.url === 'string' ? row.url.split(/[?#]/)[0] : '';
+    const id = JSON.stringify([key(row.tab), String(row.method ?? ''), url, key(row.op)]);
+    const starts = seen.get(id) ?? [];
+    while (starts.length && starts[0] < request.start - POLL_MS) starts.shift();
+    request.polling = starts.length;
+    starts.push(request.start);
+    seen.set(id, starts);
+  }
+}
+
+/** What a request scores for itself, and with `action`, the event row of the action it is listed under, for that. */
+function scoreOf(request, action) {
+  const { row } = request;
+  const method = String(row.method ?? '').toUpperCase();
+  let score = 0;
+  if (method && !READ_METHODS.has(method)) score += 3;
+  if (API_TYPES.has(row.type)) score += 2;
+  if (row.initiator === 'script') score += 1;
+  if (STATIC_TYPES.has(row.type)) score -= 2;
+  if (request.polling >= POLL_COUNT) score -= 3;
+  if (action) {
+    if (str(row.frame) && row.frame === action.frame) score += 2;
+    if (request.offset !== null && request.offset <= QUICK_MS) score += 1;
+  }
+  return score;
+}
+
+/**
+ * The timeline of a capture: its event rows (view=events) and index rows
+ * (view=index), with `tab` only those of one tab. Returns { items,
+ * requests, byRow, ids, events, first }: `items` in time, each
+ * { type: 'event', t, e, row, requests } with the requests listed under it,
+ * or { type: 'request', t, request } for one listed under nothing; `byRow`
+ * maps every row's n to its request, a channel's segments to the channel;
+ * `ids` event ids to their n; `first` the earliest time in it.
+ */
+export function buildTimeline(events, rows, { tab = null } = {}) {
+  const inTab = (v) => tab === null || key(v) === String(tab);
+  const eventRows = (Array.isArray(events) ? events : []).filter((r) => isObject(r) && str(r.kind) && Number.isSafeInteger(r.n) && inTab(r.tab));
+  const ids = idsOf(eventRows);
+  const requests = requestsOf((Array.isArray(rows) ? rows : []).filter((r) => isObject(r) && inTab(r.tab)));
+  const byRow = new Map();
+  for (const request of requests) for (const n of request.rows) byRow.set(n, request);
+
+  // The requests of each request id, by tab, in time: a redirect's hops share one.
+  const byReq = new Map();
+  const byReqAnyTab = new Map();
+  for (const request of requests) {
+    if (!str(request.row.req)) continue;
+    for (const [map, k] of [[byReq, reqKey(request.row.tab, request.row.req)], [byReqAnyTab, request.row.req]]) {
+      if (map.has(k)) map.get(k).push(request);
+      else map.set(k, [request]);
+    }
+  }
+  for (const map of [byReq, byReqAnyTab]) for (const hops of map.values()) hops.sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity) || a.r - b.r);
+
+  const items = [];
+  const anchors = new Map();
+  for (const row of eventRows) {
+    if (row.kind === 'link') continue;
+    const t = num(row.t) ? row.t : null;
+    const item = { type: 'event', t, from: t === null ? null : t - SKEW_MS, rank: 0, n: row.n, e: row.n, row, requests: [] };
+    items.push(item);
+    if (key(row.tab) !== null && item.t !== null && (TRIGGERS.includes(row.kind) || isLoad(row))) {
+      const list = anchors.get(key(row.tab)) ?? [];
+      list.push(item);
+      anchors.set(key(row.tab), list);
+    }
+  }
+  for (const list of anchors.values()) list.sort(byTime);
+
+  // Recorded facts: the values a request carries, on the hop each went in,
+  // and the document request of each navigation, from its start on.
+  for (const link of eventRows) {
+    if (link.kind !== 'link' || !str(link.req) || !str(link.at)) continue;
+    const hops = key(link.tab) === null ? byReqAnyTab.get(link.req) : byReq.get(reqKey(link.tab, link.req));
+    if (!hops?.length) continue;
+    const hop = hopOf(hops.map((q) => q.row), link.at);
+    const request = hops.find((q) => q.row === hop) ?? hops[0];
+    request.links.push({ link, e: str(link.e) && ids.has(link.e) ? ids.get(link.e) : null });
+  }
+  // A navigation names its document by its request id, which the hops of a
+  // redirect share; the document is the last of them, which the navigation
+  // is placed at (docs/events.md). Its window opens there, on the network's
+  // own clock, with no skew before it: an earlier hop, as a form's POST that
+  // was redirected, is listed under what it started after.
+  for (const item of items) {
+    const nav = item.row;
+    if (nav.kind !== 'navigate' || !str(nav.req) || item.t === null) continue;
+    const document = (byReq.get(reqKey(nav.tab, nav.req)) ?? []).filter((q) => q.start !== null).at(-1);
+    if (!document || document.exact) continue;
+    document.exact = 'navigation';
+    document.anchor = item;
+    item.from = Math.min(document.start, item.t);
+  }
+
+  countPolls(requests);
+  for (const request of requests) {
+    const { row } = request;
+    if (!request.anchor && request.start !== null) {
+      const list = anchors.get(key(row.tab)) ?? [];
+      const i = lastBefore(list, request.start, (item) => takes(item.row, row.type));
+      if (i !== -1 && request.start < list[i].t + WINDOW_MS) request.anchor = list[i];
+    }
+    const anchor = request.anchor;
+    // In whole milliseconds, as an entry's start is kept: an event's time
+    // has Chrome's fraction, which the lines' clock leaves out too.
+    if (anchor && request.start !== null) request.offset = Math.round(request.start - Math.floor(anchor.t)) || 0;
+    const action = anchor && TRIGGERS.includes(anchor.row.kind) ? anchor.row : null;
+    request.score = scoreOf(request, action);
+    request.background = row.target === 'service_worker' && !request.links.length;
+    const polled = request.polling >= POLL_COUNT;
+    if (request.exact) request.label = 'exact';
+    else if (request.background) request.label = 'background';
+    else if (anchor) request.label = request.links.length || (request.score >= LIKELY && !polled) ? 'likely' : 'nearby';
+    else request.label = null;
+    request.shown =
+      request.label === 'exact' || request.label === 'likely' || (!anchor && !request.background && (request.links.length > 0 || (request.score >= SHOWN_ALONE && !polled)));
+    if (anchor) anchor.requests.push(request);
+    else items.push({ type: 'request', t: request.start, rank: 1, n: request.r, request });
+  }
+  for (const item of items) if (item.type === 'event') item.requests.sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity) || a.r - b.r);
+  items.sort(byTime);
+  // The earliest time, by a loop: a capture can hold more items than a call takes arguments.
+  let first = null;
+  for (const item of items) if (item.t !== null && (first === null || item.t < first)) first = item.t;
+  return { items, requests, byRow, ids, events: eventRows, first };
+}
+
+/** The live channels of a timeline, each { request, rows }: the n of its entries, for the command to fetch and join for --frames on. */
+export function channelsOf(timeline) {
+  return timeline.requests.filter((q) => q.channel).map((request) => ({ request, rows: [...request.rows] }));
+}
+
+/**
+ * `timeline` with the frames of its live channels as items of their own, in
+ * time: `joined` maps a channel's r to its entries joined
+ * (cli/lib/normalise.mjs joinChannel()). A frame is numbered by its place
+ * among the channel's, as value links count them (`ws:<i>`), a frame an
+ * upload left out included.
+ */
+export function withFrames(timeline, joined) {
+  const items = [...timeline.items];
+  for (const [r, entry] of joined) {
+    const request = timeline.byRow.get(r);
+    if (!request || !isObject(entry)) continue;
+    const ws = Array.isArray(entry._webSocketMessages);
+    const frames = ws ? entry._webSocketMessages : Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : [];
+    frames.forEach((frame, i) => {
+      if (!isObject(frame) || frame._dropped || !num(frame.time)) return;
+      items.push({ type: 'frame', t: frame.time * 1000, rank: 2, n: request.r, i, request, frame, channel: ws ? 'ws' : 'sse' });
+    });
+  }
+  items.sort((a, b) => byTime(a, b) || (a.i ?? 0) - (b.i ?? 0));
+  return { ...timeline, items };
+}
+
+// --- lines ----------------------------------------------------------------------
+
+/** The origin of a page's URL, for a request of the same origin to be printed by its path; null for one that is not http(s). */
+function originOf(url) {
+  if (!str(url)) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A request's URL, by its path when it is of `origin`, and its operation. */
+function urlText(row, origin) {
+  const url = typeof row.url === 'string' ? row.url : '';
+  const shown = origin && url.startsWith(`${origin}/`) ? url.slice(origin.length) : url;
+  const op = str(row.op) ? `  ${plain(row.op, NAME_CHARS)}` : '';
+  return `${url ? plain(shown, TEXT_CHARS) : '""'}${op}`;
+}
+
+/** A resource type as the lines name it: lower-cased. */
+const typeName = (type) => (str(type) ? token(type.toLowerCase()) : null);
+
+/** The values a request carries, as facts: the event each was entered in, where it went and how. */
+function carriesText(links) {
+  if (!links.length) return null;
+  const said = links.slice(0, CARRIES_SHOWN).map(({ link, e }) => {
+    const how = str(link.match) && link.match !== 'exact' ? ` (${token(link.match)})` : '';
+    const masked = str(link.masked) ? ` <masked ${token(link.masked)}>` : '';
+    return `${e !== null ? `e${e}` : 'e?'} ${plain(link.at)}${how}${masked}`;
+  });
+  const more = links.length > CARRIES_SHOWN ? `, +${links.length - CARRIES_SHOWN} more` : '';
+  return `carries ${said.join(', ')}${more}`;
+}
+
+/** What a request line says after its URL: its type, label, whether it polls, what it carries, how many entries it joins, its error. */
+function notesOf(request) {
+  const notes = [typeName(request.row.type)];
+  notes.push(request.label === 'exact' ? `exact: ${request.exact}` : request.label);
+  if (request.polling >= POLL_COUNT && request.label !== 'exact') notes.push('polling');
+  notes.push(carriesText(request.links));
+  if (request.rows.length > 1) notes.push(`${request.rows.length} entries`);
+  const text = notes.filter(Boolean).join(' · ');
+  const error = str(request.row.error) ? `✗ ${ascii(request.row.error, TEXT_CHARS, { spaces: true })}` : '';
+  return [text, error].filter(Boolean).join('  ');
+}
+
+/** The types of folded requests, most first: "2 fetch, 1 image". */
+function typesOf(requests) {
+  const counts = new Map();
+  for (const request of requests) {
+    const name = str(request.row.type) ? request.row.type.toLowerCase() : 'other';
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+/** What a frame says: a text frame quoted, a binary one by its size, an event stream's message with its event's name. */
+function frameText(item) {
+  const { frame } = item;
+  const parts = [];
+  if (item.channel === 'sse' && str(frame.eventName)) parts.push(`event ${quote(frame.eventName)}`);
+  if (frame.opcode === 2) {
+    const bytes = num(frame._bytes) ? frame._bytes : typeof frame.data === 'string' ? Math.floor((frame.data.replace(/=+$/, '').length * 3) / 4) : 0;
+    parts.push(`<binary ${bytes} bytes>`);
+  } else {
+    parts.push(quote(frame.data ?? '', TEXT_CHARS));
+  }
+  if (frame._truncated) parts.push(`(truncated${num(frame._bytes) ? `, ${frame._bytes} bytes` : ''})`);
+  return parts.join('  ');
+}
+
+/**
+ * The lines of `timeline`: each { text, type, depth, block, bt, t, item }
+ * and, for a line of a request, `request`, of the folded ones `folded`.
+ * `type` is event, request, background or frame; `depth` 1 for a line
+ * listed under the event of its block (`block`, whose time is `bt`).
+ *
+ * `requests` is api (the default: requests shown, the others folded into
+ * "+N background"), all (every request, with its label) or none. `force`
+ * holds the r of requests shown whatever their score.
+ */
+export function timelineLines(timeline, { requests = 'api', force = null } = {}) {
+  const tabs = new Set();
+  let widest = 4;
+  for (const item of timeline.items) {
+    if (item.type === 'event') {
+      if (key(item.row.tab) !== null) tabs.add(key(item.row.tab));
+      widest = Math.max(widest, `e${item.e}`.length);
+    }
+  }
+  for (const request of timeline.requests) {
+    if (key(request.row.tab) !== null) tabs.add(key(request.row.tab));
+    widest = Math.max(widest, `r${request.r}`.length);
+  }
+  const tabbed = tabs.size > 1;
+  const tabLabel = (tab) => (key(tab) === null ? '' : `tab ${token(tab, 20)}`);
+  const tabWidth = tabbed ? [...tabs].reduce((most, tab) => Math.max(most, tabLabel(tab).length), 0) + 2 : 0;
+  const tabColumn = (tab) => (tabbed ? tabLabel(tab).padEnd(tabWidth) : '');
+  const indent = ' '.repeat(12 + 2 + widest + 2 + tabWidth);
+  const head = (t, ref, tab) => `${clock(t)}  ${ref.padEnd(widest)}  ${tabColumn(tab)}`;
+  const shown = (request) => requests === 'all' || (requests === 'api' && (request.shown || force?.has(request.r)));
+  const status = (row) => token(row.status ?? '---', 16).padEnd(3);
+  const method = (row) => token(row.method ?? '?', 16).padEnd(6);
+
+  const lines = [];
+  let block = -1;
+  let bt = null;
+  const push = (line) => lines.push({ block, bt, ...line });
+  const fold = (folded, t, tab, depth, item) => {
+    if (!folded.length) return;
+    const types = typesOf(folded)
+      .map(([name, count]) => `${count} ${token(name)}`)
+      .join(', ');
+    const text = `+${folded.length} background (${types})`;
+    push({ text: depth ? `${indent}${text}` : `${head(t, '', tab)}${text}`, type: 'background', depth, t, item, folded });
+  };
+
+  // Requests listed under nothing that fold, one line for each run of them.
+  let alone = [];
+  const flush = () => {
+    if (!alone.length) return;
+    block += 1;
+    bt = alone[0].start;
+    fold(alone, alone[0].start, alone[0].row.tab, 0, null);
+    alone = [];
+  };
+
+  for (const item of timeline.items) {
+    if (item.type === 'request') {
+      const { request } = item;
+      if (requests === 'none') continue;
+      if (!shown(request)) {
+        if (alone.length && key(alone[0].row.tab) !== key(request.row.tab)) flush();
+        alone.push(request);
+        continue;
+      }
+      flush();
+      block += 1;
+      bt = item.t;
+      const notes = notesOf(request);
+      const text = `${head(item.t, `r${request.r}`, request.row.tab)}${status(request.row)} ${method(request.row)} ${urlText(request.row, null)}${notes ? `  ${notes}` : ''}`;
+      push({ text: text.trimEnd(), type: 'request', depth: 0, t: item.t, item, request });
+      continue;
+    }
+    flush();
+    block += 1;
+    bt = item.t;
+    if (item.type === 'frame') {
+      const kind = `${item.channel} ${item.frame.type === 'send' ? 'send' : 'recv'}`;
+      push({ text: `${head(item.t, `r${item.request.r}#${item.i}`, item.request.row.tab)}${kind.padEnd(9)} ${frameText(item)}`.trimEnd(), type: 'frame', depth: 0, t: item.t, item });
+      continue;
+    }
+    const said = describe(item.row, timeline.ids);
+    const kind = token(item.row.kind);
+    push({ text: `${head(item.t, `e${item.e}`, item.row.tab)}${kind.padEnd(9)}${said ? ` ${said}` : ''}`.trimEnd(), type: 'event', depth: 0, t: item.t, item });
+    if (requests === 'none') continue;
+    const listed = item.requests.filter(shown);
+    const folded = item.requests.filter((q) => !shown(q));
+    const origin = originOf(item.row.url);
+    const urls = listed.map((q) => urlText(q.row, origin));
+    const width = Math.min(URL_COLUMN, urls.reduce((most, u) => Math.max(most, u.length), 0));
+    const offsets = listed.map((q) => (q.offset === null ? '' : `${q.offset < 0 ? '-' : '+'}${Math.abs(q.offset)}ms`));
+    listed.forEach((request, i) => {
+      const notes = notesOf(request);
+      const text = `${indent}${`r${request.r}`.padEnd(widest)}  ${status(request.row)} ${method(request.row)} ${urls[i].padEnd(width)}  ${offsets[i].padStart(7)}  ${notes}`;
+      push({ text: text.trimEnd(), type: 'request', depth: 1, t: request.start, item, request });
+    });
+    fold(folded, folded[0]?.start ?? null, item.row.tab, 1, item);
+  }
+  flush();
+  return lines;
+}
+
+// --- choosing lines -------------------------------------------------------------
+
+/**
+ * The lines `timeline` prints of `lines` (timelineLines()): those of the
+ * blocks that began between `from` and `to` (ms, `to` exclusive), those
+ * `grep` (a case-insensitive regular expression) finds, with the line each
+ * is listed under, or all of a block whose first line it finds; then
+ * `limit` of them (0 for all), from the first, or with `around`
+ * (findRef()) from a quarter of the limit before its line, or the first
+ * line at or after its time. A request line is never given without the
+ * line it is listed under, which comes first, beyond the limit when it must.
+ * Returns { lines, total, next }: `total` the lines there were to choose
+ * from, `next` the time of the block the next line left out is in, or null.
+ */
+export function selectLines(lines, { from = null, to = null, grep = null, around = null, limit = DEFAULT_LIMIT } = {}) {
+  let pool = lines.filter((line) => (from === null || (line.bt !== null && line.bt >= from)) && (to === null || (line.bt !== null && line.bt < to)));
+  if (grep) {
+    const re = grep instanceof RegExp ? grep : new RegExp(grep, 'i');
+    const blocks = new Map();
+    for (const line of pool) {
+      if (!blocks.has(line.block)) blocks.set(line.block, []);
+      blocks.get(line.block).push(line);
+    }
+    pool = [];
+    for (const block of blocks.values()) {
+      if (re.test(block[0].text)) pool.push(...block);
+      else {
+        const found = block.slice(1).filter((line) => re.test(line.text));
+        if (found.length) pool.push(block[0], ...found);
+      }
+    }
+  }
+  const total = pool.length;
+  let start = 0;
+  if (around && limit > 0) {
+    const matches = (line) =>
+      around.kind === 'e' ? line.type === 'event' && line.item.e === around.n : line.request?.rows.includes(around.n) || line.folded?.some((q) => q.rows.includes(around.n));
+    let at = pool.findIndex(matches);
+    if (at === -1 && around.t !== null) at = pool.findIndex((line) => line.t !== null && line.t >= around.t);
+    if (at === -1) at = pool.length - 1;
+    start = Math.max(0, at - Math.floor(limit / 4));
+    if (start + limit > pool.length) start = Math.max(0, pool.length - limit);
+  }
+  const end = limit > 0 ? Math.min(pool.length, start + limit) : pool.length;
+  const out = pool.slice(start, end);
+  if (out[0]?.depth === 1) {
+    const anchor = pool.slice(0, start).findLast((line) => line.block === out[0].block && line.depth === 0);
+    if (anchor) out.unshift(anchor);
+  }
+  return { lines: out, total, next: end < pool.length ? pool[end].bt : null };
+}
+
+/** A reference as the command line gives it: e<n> for an event, r<n> for a request; null for anything else. */
+export function parseRef(text) {
+  const m = /^([er])(\d+)$/.exec(String(text ?? '').trim());
+  return m ? { kind: m[1], n: Number(m[2]) } : null;
+}
+
+/**
+ * What `ref` (parseRef()) names in `timeline`: { kind, n, t }, for a request
+ * with `request`, and `force` the r to show though it would fold; an event
+ * that is no line, as a link, by its time. Null when there is none.
+ */
+export function findRef(timeline, ref) {
+  if (!ref) return null;
+  if (ref.kind === 'e') {
+    const row = timeline.events.find((r) => r.n === ref.n);
+    return row ? { kind: 'e', n: ref.n, t: num(row.t) ? row.t : null } : null;
+  }
+  const request = timeline.byRow.get(ref.n);
+  return request ? { kind: 'r', n: ref.n, t: request.start, request, force: new Set([request.r]) } : null;
+}
+
+/**
+ * A time of day as --from and --to take it, in UTC as the lines print it:
+ * hh:mm, hh:mm:ss or hh:mm:ss.mmm, on the day of `base` (ms), or the next
+ * day when that is more than a minute before it, as for a capture that ran
+ * past midnight. Returns { start, end }, `end` the end of the unit given (a
+ * minute, a second, a millisecond); null for anything else.
+ */
+export function parseClock(text, base) {
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(String(text ?? '').trim());
+  if (!m) return null;
+  const [h, min, s] = [Number(m[1]), Number(m[2]), m[3] === undefined ? 0 : Number(m[3])];
+  if (h > 23 || min > 59 || s > 59) return null;
+  const ms = m[4] === undefined ? 0 : Number(m[4].padEnd(3, '0'));
+  const unit = m[3] === undefined ? 60_000 : m[4] === undefined ? 1000 : 10 ** (3 - m[4].length);
+  const day = new Date(num(base) ? base : 0);
+  let start = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, min, s, ms);
+  if (num(base) && start < base - 60_000) start += 86_400_000;
+  return { start, end: start + unit };
+}
+
+// --- what is printed around the lines -------------------------------------------
+
+/**
+ * The lines `timeline` prints before its own: the capture and its policy
+ * line (extension/policy.js policyLine()), what was read and what is shown,
+ * with `qualifiers` (the filters), where to read on, and what the listing
+ * does and does not say. `recorded` is whether the capture recorded page
+ * activity.
+ */
+export function summaryLines({ capture, project, policy, events, requests, shown, total, next = null, qualifiers = [], recorded = true }) {
+  const more = next !== null ? `; more with --from ${clock(next)}` : '';
+  const filters = qualifiers.length ? ` · ${qualifiers.join(' · ')}` : '';
+  return [
+    `${token(capture, 120)} [${token(project, 120)}]  policy: ${policy}`,
+    `${events} events · ${requests} requests · ${shown} of ${total} lines${filters}${more}`,
+    recorded
+      ? 'a request is listed under the last action or page load in its tab that it started after, which is not to say that it caused it; "exact" and "carries" are recorded facts'
+      : 'page activity was not recorded: requests are listed by when they started',
+  ];
+}
+
+/**
+ * A line as --format json gives it: the event row, the request with its
+ * index row (a channel's first), its time (a channel's, to the end of its
+ * last entry), what it is listed under (`under`, an e), its label, score,
+ * polling count and the values it carries, the folded requests' count,
+ * types and r, or the frame.
+ */
+export function lineJson(line) {
+  const under = line.depth === 1 ? line.item.e : null;
+  const tabOf = (row) => row?.tab ?? null;
+  if (line.type === 'event') {
+    const { row } = line.item;
+    return { type: 'event', e: line.item.e, id: row.id ?? null, t: line.t, tab: tabOf(row), kind: row.kind, event: row };
+  }
+  if (line.type === 'request') {
+    const q = line.request;
+    return {
+      type: 'request',
+      r: q.r,
+      rows: [...q.rows],
+      t: q.start,
+      ms: q.ms,
+      tab: tabOf(q.row),
+      under,
+      offset: q.offset,
+      label: q.label,
+      score: q.score,
+      polling: q.polling,
+      exact: q.exact,
+      carries: q.links.map(({ link, e }) => ({ e, id: link.e ?? null, at: link.at, match: link.match ?? null, masked: link.masked ?? null })),
+      entry: q.row,
+    };
+  }
+  if (line.type === 'background') {
+    return {
+      type: 'background',
+      t: line.t,
+      tab: tabOf(line.folded[0]?.row),
+      under,
+      count: line.folded.length,
+      types: Object.fromEntries(typesOf(line.folded)),
+      requests: line.folded.map((q) => q.r),
+    };
+  }
+  const { frame } = line.item;
+  return {
+    type: 'frame',
+    t: line.t,
+    tab: tabOf(line.item.request.row),
+    r: line.item.request.r,
+    i: line.item.i,
+    channel: line.item.channel,
+    dir: frame.type === 'send' ? 'send' : 'recv',
+    opcode: frame.opcode ?? null,
+    event: frame.eventName ?? null,
+    data: frame.data ?? null,
+    truncated: frame._truncated === true,
+  };
+}
