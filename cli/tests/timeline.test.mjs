@@ -13,6 +13,8 @@ import assert from 'node:assert/strict';
 
 import {
   DEFAULT_LIMIT,
+  POLL_COUNT,
+  POLL_MS,
   QUICK_MS,
   SKEW_MS,
   TRIGGERS,
@@ -132,10 +134,12 @@ const placed = (n) => {
   return [q.anchor?.e ?? null, q.label, q.score];
 };
 
-check('the rule: 20 ms of skew, a window of 10 s, and the triggers of the design', () => {
+check('the rule: 20 ms of skew, a window of 10 s, polls by 3 in 30 s, and the triggers of the design', () => {
   assert.equal(SKEW_MS, 20);
   assert.equal(WINDOW_MS, 10_000);
   assert.equal(QUICK_MS, 100);
+  assert.equal(POLL_MS, 30_000);
+  assert.equal(POLL_COUNT, 3);
   assert.equal(DEFAULT_LIMIT, 200);
   assert.deepEqual([...TRIGGERS], ['click', 'submit', 'key', 'input', 'file', 'drag', 'dialog', 'scroll']);
 });
@@ -227,6 +231,37 @@ check('polling: the same method, URL without its query and operation three times
   assert.deepEqual(placed(19), [10, 'nearby', 3], 'the fourth unread count: a POST scores 6, less 3, and a poll is never likely by its score');
   assert.deepEqual(placed(20), [10, 'likely', 6], 'another operation of the same endpoint is not that poll');
   assert.equal(tl.byRow.get(20).polling, 0);
+});
+
+check('polling counts what began in the 30 s before, of one method; HEAD and OPTIONS score as GET does', () => {
+  // Requests listed under nothing, in a tab with no action.
+  const at = (t, method, url, n) => ({ ...row(t, method, url, 'XHR', { req: `Q${n}`, tab: 7 }), n });
+  const B = 100_000;
+  const read = buildTimeline(
+    [],
+    [
+      // Three before, the first 30.001 s back: two in the window.
+      at(B, 'GET', '/api/a?x=1', 0),
+      at(B + 10_000, 'GET', '/api/a?x=2', 1),
+      at(B + 20_000, 'GET', '/api/a?x=3', 2),
+      at(B + 30_001, 'GET', '/api/a?x=4', 3),
+      // Three before, the first 29.999 s back: a poll.
+      at(B + 200_000, 'GET', '/api/b', 4),
+      at(B + 210_000, 'GET', '/api/b', 5),
+      at(B + 220_000, 'GET', '/api/b', 6),
+      at(B + 229_999, 'GET', '/api/b', 7),
+      // Another method of that URL is not that poll.
+      at(B + 229_999, 'POST', '/api/b', 8),
+      // HEAD and OPTIONS ask for what is there, as GET does.
+      at(B + 400_000, 'HEAD', '/api/c', 9),
+      at(B + 400_100, 'OPTIONS', '/api/d', 10),
+    ],
+  );
+  const q = (n) => read.byRow.get(n);
+  assert.deepEqual([q(3).polling, q(3).shown], [2, true], '30.001 s back is out of the window');
+  assert.deepEqual([q(7).polling, q(7).score, q(7).shown], [3, 0, false], '29.999 s back is in it: 3, less 3');
+  assert.deepEqual([q(8).polling, q(8).score], [0, 6]);
+  assert.deepEqual([q(9).score, q(10).score], [3, 3], 'an XHR by script, and no more');
 });
 
 check("a service worker's request is background unless it carries a value", () => {
