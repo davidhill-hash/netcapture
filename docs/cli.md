@@ -69,23 +69,24 @@ Lists captures, newest first. Without `--project`, captures from all projects
 are listed. `--limit` defaults to 50 and is capped at 200 by the server.
 `--before` returns captures older than the given id, for paging.
 
-Each capture's line names what the extension recorded it with, from its
-policy (see `index`): Network only, Custom, or `policy not recorded` for a
-capture without one, such as one recorded by release 1.0 or kept by a server
-without the [`policy` feature](protocol.md#policy). A capture that recorded
-page activity on a server with the [`events` feature](protocol.md#events)
-also gives the number of events its client recorded, once it is finished
-(see `events`): more than `events` lists means that some did not reach the
-server.
+Each capture's line gives its number of requests once it is finished, `?`
+while it records, and names what the extension recorded it with, from its
+policy (see `index`): Network only, Light, Custom, or `policy not recorded`
+for a capture without one, such as one recorded by release 1.0 or kept by a
+server without the [`policy` feature](protocol.md#policy). A capture that
+recorded page activity on a server with the [`events`
+feature](protocol.md#events) also gives the number of events its client
+recorded, once it is finished (see `events`): more than `events` lists means
+that some did not reach the server.
 
 ```
-$ netcapture list --project acme-shop --limit 3
-20260912-101500-blog-admin  [acme-shop]
-  2026-09-12 10:15    944 requests    213 events    7.3M  Custom  walk through admin
+$ netcapture list --limit 3
+20260912-101500-blog-admin  [blog]
+  2026-09-12 10:15    944 requests    213 events    7.3M  Light  walk through admin
 20260909-164200-checkout  [acme-shop]
   2026-09-09 16:42   1204 requests   11.0M  Network only  checkout 500
 20260908-101500-login  [acme-shop]
-  2026-09-08 10:15    312 requests    2.4M ● recording  policy not recorded  login redirect loop
+  2026-09-08 10:15      ? requests    2.4M ● recording  policy not recorded  login redirect loop
 ```
 
 ### `index <id> [--grep <regex>] [--limit <n>]`
@@ -140,23 +141,23 @@ the capture's events and its index, and fetches no entry but with
 `--frames on`.
 
 ```
-$ netcapture timeline 20260912-101500-blog-admin --project blog --around e30 --limit 12
+$ netcapture timeline 20260912-101500-blog-admin --project blog --around e7 --limit 12
 20260912-101500-blog-admin [blog]  policy: Light · pages blog.example.com · bodies text ≤2M · actions · credentials masked · cookies kept
-213 events · 944 requests · 13 of 16 lines · around e30
+213 events · 944 requests · 13 of 529 lines · around e7; more with --from 10:15:40.000
 a request is listed under the last action or page load in its tab that it started after, which is not to say that it caused it; "exact" and "carries" are recorded facts
-10:15:14.190  e24   navigate  "https://blog.example.com/admin/posts/42/edit"  "Edit post – Blog admin"  (load, cause anchorClick)
-                    +2 background (1 script, 1 stylesheet)
-10:15:17.903  e26   input     textbox "Title"  [field=post[title]]  (typing)
-10:15:18.550  e27   input     textbox "Title"  [field=post[title]]  = "Spring update (revised)"
-                    r611  200 POST   /admin/posts/42/autosave   +470ms  fetch · likely · carries e27 form:post[title]
-10:15:20.300  e29   input     combobox "Status"  [field=post[status]]  = "published"  (option "Published")
-10:15:21.004  e30   click     button "Save"
-10:15:21.031  e31   submit    form "Edit post"  (POST /admin/posts/42, override PATCH)
-                    r618  302 POST   /admin/posts/42    +27ms  document · likely · carries e27 form:post[title], e29 form:post[status] (option)
-10:15:21.402  e34   navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)
-                    r619  200 GET    /admin/posts/42     +0ms  document · exact: navigation
-                    +23 background (12 image, 5 script, 4 stylesheet, 2 font)
-10:15:30.019  e35   mark      "the save took too long"
+10:15:18.612  e5    input     textbox "Title"  [field=post[title]]  (typing)
+                    r32   200 PUT    /admin/posts/42/autosave   +468ms  fetch · likely · carries e6 body:$.title (typing)
+                    +1 background (1 xhr)
+10:15:19.902  e6    input     textbox "Title"  [field=post[title]]  = "Spring update (revised)"
+10:15:19.902  e7    key       Ctrl+s  in textbox "Title"
+10:15:20.880  e8    dialog    confirm  "Discard your changes?"  → OK
+10:15:21.031  e9    submit    form "Edit post"  (POST /admin/posts/42, override PATCH)
+                    r33   302 POST   /admin/posts/42    +27ms  document · likely · carries e6 form:post[title]
+10:15:21.402  e10   navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)
+                    r34   200 GET    /admin/posts/42     +0ms  document · exact: navigation
+                    +9 background (4 xhr, 2 image, 1 font, 1 script, 1 stylesheet)
+10:15:30.019  e11   mark      "the save took too long"
+10:15:34.400        +2 background (2 xhr)
 ```
 
 The first lines name the capture and its policy, as `index` prints it; say
@@ -384,7 +385,7 @@ them, and the events they carry `e<n>` as `events` does. It reads the
 capture's events and its index, and fetches no entry.
 
 ```
-$ netcapture fields 20260912-101500-blog-admin --project blog
+$ netcapture fields 20260913-090000-blog-editing --project blog
 5 requests carry values entered on the page
 r214  POST    https://blog.example.com/session
         e8  textbox "Email" [field=session[email]]        form:session[email]
