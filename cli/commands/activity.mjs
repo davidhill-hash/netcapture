@@ -112,7 +112,7 @@ export async function timeline({ client, flag }, id) {
 
   const found = ref ? findRef(read, ref) : null;
   if (ref && !found) fail(`no ${aroundText} in ${id}`);
-  const all = timelineLines(read, { requests, force: found?.force ?? null });
+  const all = timelineLines(read, { requests, force: found?.force ?? null, from: from?.start ?? null, to: to?.end ?? null });
   const chosen = selectLines(all, { from: from?.start ?? null, to: to?.end ?? null, grep, around: found, limit });
   // Attribution says something only of a capture that recorded actions.
   const recorded = linksRecorded(index.capture) || read.events.some((row) => TRIGGERS.includes(row.kind));

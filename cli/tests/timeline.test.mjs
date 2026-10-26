@@ -523,6 +523,26 @@ check('--from and --to keep the lines of what began between them, with the reque
   assert.deepEqual(texts(selectLines(lines, { from: parseClock('10:15:45.000', T).start, limit: 0 })), [LINES.at(-1)]);
 });
 
+check('--from and --to keep the requests listed under nothing that began between them, a run of folded ones too', () => {
+  // A page polling every second for half an hour, recorded Network only.
+  const P = Date.UTC(2026, 8, 12, 10, 0, 0);
+  const polls = Array.from({ length: 1800 }, (_, i) => ({ n: i, at: iso(P + i * 1000), ms: 20, method: 'GET', url: `${BLOG}/api/unread`, status: 200, type: 'XHR', tab: 3, initiator: 'script' }));
+  const read = buildTimeline([], polls);
+  assert.deepEqual(
+    timelineLines(read).map((l) => l.text.replace(/ {2,}/g, ' ')),
+    ['10:00:00.000 r0 200 GET https://blog.example.com/api/unread xhr', '10:00:01.000 r1 200 GET https://blog.example.com/api/unread xhr', '10:00:02.000 r2 200 GET https://blog.example.com/api/unread xhr', '10:00:03.000 +1797 background (1797 xhr)'],
+  );
+  const [from, to] = [parseClock('10:20', P).start, parseClock('10:25', P).end];
+  const window = selectLines(timelineLines(read, { from, to }), { from, to, limit: 0 });
+  assert.deepEqual(
+    window.lines.map((l) => [l.text.replace(/ {2,}/g, ' '), l.folded.length]),
+    [['10:20:00.000 +360 background (360 xhr)', 360]],
+  );
+  assert.deepEqual([window.lines[0].folded[0].r, window.lines[0].folded.at(-1).r], [1200, 1559]);
+  // Without the window, the lines are as before.
+  assert.equal(timelineLines(read, { from: null, to: null }).length, 4);
+});
+
 check('--grep keeps the lines it finds, with what each is listed under; a whole block when its first line matches', () => {
   assert.deepEqual(texts(selectLines(lines, { grep: 'AUTOSAVE', limit: 0 })), [LINES[13], LINES[14]]);
   assert.deepEqual(texts(selectLines(lines, { grep: 'submit', limit: 0 })), [LINES[20], LINES[21]]);

@@ -41,6 +41,7 @@ const PROJECT = 'blog';
 const ID = '20261016-120000-light-walk';
 const MANY = '20261016-130000-network-only';
 const OLD = '20261016-140000-release-1-0';
+const POLLS = '20261016-150000-polls';
 
 const cli = async (base, args) => {
   try {
@@ -157,6 +158,9 @@ try {
   await upload(bare.base, { id: ID, policy: light, events: null, entries: ENTRIES });
   const many = Array.from({ length: 250 }, (_, i) => entry(i * 1_000, 'GET', `/api/items/${i}`, 'XHR', { _requestId: `M${i}` }));
   await upload(server.base, { id: MANY, policy: network, events: null, entries: many });
+  // A page polling every second for two minutes, recorded Network only.
+  const polling = Array.from({ length: 120 }, (_, i) => entry(i * 1_000, 'GET', '/api/unread', 'XHR', { _requestId: `U${i}` }));
+  await upload(server.base, { id: POLLS, policy: network, events: null, entries: polling });
   // Sockets recorded whole, one entry each without a request id: as release
   // 1.0.1 records one, its frames in seconds since the epoch; as a HAR
   // DevTools saves, its type in lower case; and as release 1.0.0 did, its
@@ -193,6 +197,8 @@ try {
   const manyText = await cli(server.base, ['timeline', MANY]);
   const manyAll = await cli(server.base, ['timeline', MANY, '--limit', '0']);
   const old = await cli(server.base, ['timeline', OLD, '--frames', 'on']);
+  const polled = await cli(server.base, ['timeline', POLLS]);
+  const polledWindow = await cli(server.base, ['timeline', POLLS, '--from', '12:01', '--to', '12:01:29']);
   const refused = await cli(bare.base, ['timeline', ID]);
   const bad = {};
   for (const [name, args] of Object.entries({
@@ -288,6 +294,10 @@ try {
       '12:00:03.000  r2    101 GET    wss://blog.example.com/c  websocket',
       '12:00:03.000  r2    ws        1 frame with no wall-clock time, not placed',
     ]);
+  });
+  check('--from and --to keep the polls listed under nothing that began between them, folded', () => {
+    assert.deepEqual(lines(polled).slice(-1), ['12:00:03.000        +117 background (117 xhr)']);
+    assert.deepEqual(lines(polledWindow).slice(1), ['0 events · 120 requests · 1 of 1 lines · from 12:01 · to 12:01:29', 'page activity was not recorded: requests are listed by when they started', '12:01:00.000        +30 background (30 xhr)']);
   });
   check('a flag that is not one it takes is refused, with what it takes', () => {
     const said = Object.fromEntries(Object.entries(bad).map(([name, out]) => [name, [out.code, out.stderr.trim()]]));

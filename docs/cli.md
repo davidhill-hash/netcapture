@@ -232,8 +232,9 @@ listed, and the others under an event are counted on one line by type,
 `+23 background (12 image, 5 script, 4 stylesheet, 2 font)`; one listed
 under nothing is listed when it carries a value or scores at least 2, as a
 document, an XHR or a fetch does, and those that are not are counted by the
-run. `--requests all` lists every request, with its label; `--requests
-none` lists the events alone.
+run, of one tab, a run ending where `--from` or `--to` falls. `--requests
+all` lists every request, with its label; `--requests none` lists the
+events alone.
 
 **Events** are printed as `events` prints them, but for links, whose values
 are on the requests that carry them. With `--frames on`, the frames of each

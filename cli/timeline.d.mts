@@ -124,7 +124,10 @@ export interface FoundRef {
 export declare function buildTimeline(events: readonly unknown[] | null | undefined, rows: readonly unknown[] | null | undefined, options?: { tab?: string | number | null }): Timeline;
 export declare function channelsOf(timeline: Timeline): { request: TimelineRequest; rows: number[] }[];
 export declare function withFrames(timeline: Timeline, joined: ReadonlyMap<number, unknown>): Timeline;
-export declare function timelineLines(timeline: Timeline, options?: { requests?: 'api' | 'all' | 'none'; force?: ReadonlySet<number> | null }): TimelineLine[];
+export declare function timelineLines(
+  timeline: Timeline,
+  options?: { requests?: 'api' | 'all' | 'none'; force?: ReadonlySet<number> | null; from?: number | null; to?: number | null },
+): TimelineLine[];
 export declare function selectLines(
   lines: readonly TimelineLine[],
   options?: { from?: number | null; to?: number | null; grep?: string | RegExp | null; around?: FoundRef | null; limit?: number },

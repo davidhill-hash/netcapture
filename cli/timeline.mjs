@@ -492,9 +492,13 @@ function frameText(item) {
  *
  * `requests` is api (the default: requests shown, the others folded into
  * "+N background"), all (every request, with its label) or none. `force`
- * holds the r of requests shown whatever their score.
+ * holds the r of requests shown whatever their score. `from` and `to`, as
+ * selectLines() takes them, close a run of folded requests listed under
+ * nothing where it crosses one, so that each run began, as each of its
+ * requests did, within them or without, and selectLines() keeps every
+ * request listed under nothing that began between them.
  */
-export function timelineLines(timeline, { requests = 'api', force = null } = {}) {
+export function timelineLines(timeline, { requests = 'api', force = null, from = null, to = null } = {}) {
   const tabs = new Set();
   let widest = 4;
   for (const item of timeline.items) {
@@ -530,7 +534,9 @@ export function timelineLines(timeline, { requests = 'api', force = null } = {})
     push({ text: depth ? `${indent}${text}` : `${head(t, '', tab)}${text}`, type: 'background', depth, t, item, folded });
   };
 
-  // Requests listed under nothing that fold, one line for each run of them.
+  // Requests listed under nothing that fold, one line for each run of them,
+  // a run of one tab and of one side of `from` and of `to`.
+  const sideOf = (t) => (t === null ? -1 : from !== null && t < from ? 0 : to !== null && t >= to ? 2 : 1);
   let alone = [];
   const flush = () => {
     if (!alone.length) return;
@@ -545,7 +551,7 @@ export function timelineLines(timeline, { requests = 'api', force = null } = {})
       const { request } = item;
       if (requests === 'none') continue;
       if (!shown(request)) {
-        if (alone.length && key(alone[0].row.tab) !== key(request.row.tab)) flush();
+        if (alone.length && (key(alone[0].row.tab) !== key(request.row.tab) || sideOf(alone[0].start) !== sideOf(request.start))) flush();
         alone.push(request);
         continue;
       }
