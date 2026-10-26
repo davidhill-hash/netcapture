@@ -39,7 +39,10 @@ usually act as the recorded user until those sessions expire.
   anything is stored or uploaded. See
   [Credential masking](docs/extension.md#credential-masking). A page's
   title is masked by the same rules, as if it were a URL: the credentials
-  of a query string in it, such as `?otp=123456`, and nothing else. With
+  of a query string in it, such as `?otp=123456`, whatever comes before
+  it, and nothing else. A page with no title of its own, which Chrome
+  titles with its URL as it shows URLs (`localhost:3000/verify?otp=…`), is
+  titled with its URL, masked. With
   **Actions** on, the URLs and titles of page activity are masked the same
   way, and a prompt's answer when the prompt asks for a credential.
 - **The page agent.** With **Actions** on, the extension loads a content

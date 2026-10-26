@@ -15,6 +15,8 @@
 //     and a new one starts.
 
 import { byteSize, utf8Length } from './batch.js';
+// Whether a tab's document has a title of its own, and its title masked.
+import { documentTitle, maskTitle } from './title.js';
 // A classic script that defines globalThis.netcaptureMask (see its header).
 import './mask.js';
 
@@ -140,19 +142,6 @@ function socketError(message) {
   }
   const text = clipChars((end === -1 ? message : message.slice(0, end)).trimEnd(), SOCKET_ERROR_MAX_CHARS);
   return text || undefined;
-}
-
-/**
- * The title of the document a tab shows, as chrome.tabs.get gives it, or
- * null. Chrome titles a document without a title with its URL, with or
- * without the scheme; that is no title.
- */
-function documentTitle(info) {
-  const title = typeof info?.title === 'string' ? info.title : '';
-  const url = String(info?.url ?? '');
-  const bare = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
-  if (!title || title === url || title === bare || title === withoutHash(bare)) return null;
-  return title;
 }
 
 /** CDP returns headers as an object whose values may be "\n"-joined duplicates. */
@@ -728,6 +717,11 @@ export class Capture {
     return this.mask ? this.mask.maskUrl(url, this.liveValues()) : url;
   }
 
+  /** A page's title masked as a URL is (see maskTitle() in title.js). */
+  maskTitle(title) {
+    return maskTitle(title, (url) => this.maskUrl(url));
+  }
+
   /**
    * The values the live-value rule masks now, made ready by mask.js: those
    * the page agent reported, which `secrets` gives, and those pinned. Made
@@ -1073,7 +1067,7 @@ export class Capture {
     const page = {
       id: `page_${this.pageTag}_${this.pageSeq}`,
       startedDateTime: new Date(at).toISOString(),
-      title: title === null ? this.maskUrl(url) : clipChars(this.maskUrl(title), PAGE_TITLE_MAX_CHARS),
+      title: title === null ? this.maskUrl(url) : clipChars(this.maskTitle(title), PAGE_TITLE_MAX_CHARS),
       pageTimings: { onContentLoad: -1, onLoad: -1 },
       _baseline: true,
       _tabId: tabId,
@@ -1133,7 +1127,7 @@ export class Capture {
     const synced = this.agentsSynced();
     if (synced) await synced;
     if (!current()) return false;
-    const title = clipChars(this.maskUrl(raw), PAGE_TITLE_MAX_CHARS);
+    const title = clipChars(this.maskTitle(raw), PAGE_TITLE_MAX_CHARS);
     if (title === page.title) return false;
     page.title = title;
     return true;

@@ -164,6 +164,31 @@ const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 }
 
 {
+  // Chrome shows a URL without http://, with its escapes of UTF-8 and of
+  // spaces decoded: the title headless Chrome gives an untitled page at
+  // this URL, which is no title either. A title of a page's own that
+  // begins with a host and a port is masked as a URL all the same.
+  const { recorder, events, env } = makeRecorder();
+  const untitled = 'http://localhost:3000/login?user=a&password=p%C3%A4ss%21word&note=a%20b';
+  env.tabs.set(7, { url: untitled, title: 'localhost:3000/login?user=a&password=päss%21word&note=a b' });
+  await navigated(recorder, { url: untitled });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  const own = 'http://localhost:3000/reset?step=2';
+  env.tabs.set(7, { url: own, title: 'localhost:3000/reset?step=2&password=hunter22' });
+  await navigated(recorder, { url: own, loaderId: 'L2' });
+  await contentLoaded(recorder);
+  await recorder.settled();
+  check('an untitled page at http://localhost has no title, and its password is nowhere', () => {
+    assert.equal(events[0].title, undefined);
+    assert.equal(events[0].url, 'http://localhost:3000/login?user=a&password=%5Bmasked%3Apassword%5D&note=a%20b');
+    assert.ok(!/päss|p%C3%A4ss|hunter22/.test(JSON.stringify(events)), JSON.stringify(events));
+  });
+  check('a title that begins with a host and a port has the credentials of its query masked', () =>
+    assert.equal(events[1].title, 'localhost:3000/reset?step=2&password=%5Bmasked%3Apassword%5D'));
+}
+
+{
   // Credentials in the URL, and a title that holds one.
   const { recorder, events, env } = makeRecorder();
   const url = 'https://blog.example.com/session?user=jane&password=hunter22';

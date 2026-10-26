@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 
 import { Capture, fitEntry } from '../capture.js';
+import { documentTitle, maskTitle } from '../title.js';
 import { DEFAULTS } from '../config.js';
 import { ValueLinker } from '../links.js';
 
@@ -2329,12 +2330,75 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.ok(last(stuck.pages).pageTimings.onContentLoad >= 0);
   });
 
+  // Chrome titles an untitled document with its URL as it shows URLs: no
+  // http://, no user name and password, its escapes of UTF-8 and of spaces
+  // decoded. These are the titles headless Chrome gives untitled pages at
+  // these URLs. Each is no title, and the page keeps its URL, masked.
+  const shown = [
+    ['http://localhost:3000/verify?otp=482913&note=a%20b', 'localhost:3000/verify?otp=482913&note=a b', 'http://localhost:3000/verify?otp=%5Bmasked%3Aone-time-code%5D&note=a%20b'],
+    ['http://localhost:3000/login?user=a&password=p%C3%A4ss%21word', 'localhost:3000/login?user=a&password=päss%21word', 'http://localhost:3000/login?user=a&password=%5Bmasked%3Apassword%5D'],
+    ['http://localhost:3000/caf%C3%A9/login?password=hunter22', 'localhost:3000/café/login?password=hunter22', 'http://localhost:3000/caf%C3%A9/login?password=%5Bmasked%3Apassword%5D'],
+    ['http://jane:pw@app.example.test:8080/session?pin=4321', 'app.example.test:8080/session?pin=4321', 'http://jane:%5Bmasked%3Apassword%5D@app.example.test:8080/session?pin=%5Bmasked%3Apin%5D'],
+  ];
+  for (const [i, [url, title, masked]] of shown.entries()) {
+    const shownAs = makeCapture();
+    shownAs.tabs.set(7, { url, title });
+    await navigate(shownAs.capture, url, { frame: { id: 'F1', loaderId: `S${i}`, url } });
+    await shownAs.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6700 + i });
+    const opened = makeCapture();
+    opened.tabs.set(7, { url, title });
+    await opened.capture.baseline(7);
+    check(`an untitled page Chrome titles "${title}" keeps its URL, masked, at a navigation and at Start`, () => {
+      assert.deepEqual([...new Set(shownAs.pages.map((p) => p.title))], [masked]);
+      assert.equal(opened.pages[0].title, masked);
+      assert.ok(!/482913|päss|p%C3%A4ss|hunter22|4321/.test(JSON.stringify([shownAs.pages, opened.pages])));
+    });
+  }
+
+  // A title of a document's own that begins with a host and a port, which a
+  // URL masker would read as a scheme, is masked as a URL is all the same.
+  const hosted = makeCapture();
+  hosted.tabs.set(7, { url: 'http://localhost:3000/reset?step=2', title: 'localhost:3000/reset?step=2&password=hunter22' });
+  await navigate(hosted.capture, 'http://localhost:3000/reset?step=2');
+  await hosted.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6800 });
+  check('a title that begins with a host and a port has the credentials of its query masked', () => {
+    assert.equal(last(hosted.pages).title, 'localhost:3000/reset?step=2&password=%5Bmasked%3Apassword%5D');
+  });
+
   // An out-of-process frame's DOMContentLoaded is its own, and reads nothing.
   let reads = 0;
   const framed = makeCapture({}, {}, { tabInfo: async () => (reads++, { url: 'https://app.example.test/x', title: 'X' }) });
   await navigate(framed.capture, 'https://app.example.test/x');
   await framed.capture.handleEvent({ tabId: 7, sessionId: 'S-frame' }, 'Page.domContentEventFired', { timestamp: 6600 });
   check("a frame's DOMContentLoaded reads no title", () => assert.equal(reads, 0));
+}
+
+// --- titles: a document's own, or its URL as Chrome shows it ------------------
+{
+  const own = (url, title) => documentTitle({ url, title });
+  check('Chrome titles an untitled document with its URL as it shows URLs, which is no title', () => {
+    assert.equal(own('https://app.example.test/plain', 'https://app.example.test/plain'), null);
+    assert.equal(own('https://app.example.test/plain', 'app.example.test/plain'), null);
+    assert.equal(own('https://app.example.test/p?q=%C3%A4#top', 'https://app.example.test/p?q=ä'), null);
+    assert.equal(own('http://localhost:3000/', 'localhost:3000'), null);
+    assert.equal(own('http://xn--caf-dma.example.test/menu', 'café.example.test/menu'), null);
+    assert.equal(own('http://example.test/%D7%A9%D7%9C%D7%95%D7%9D?otp=123456', '\u202aexample.test/שלום?otp=123456\u202c'), null);
+    assert.equal(own('https://app.example.test/', ''), null);
+  });
+  check('a title of its own is one, also one that is a URL other than the tab\'s', () => {
+    assert.equal(own('https://app.example.test/orders', 'Orders – Acme Shop'), 'Orders – Acme Shop');
+    assert.equal(own('http://localhost:3000/a', 'localhost:3000/b'), 'localhost:3000/b');
+    assert.equal(own('https://app.example.test/a', 'Admin'), 'Admin');
+  });
+  const mask = globalThis.netcaptureMask.maskUrl;
+  check('a title is masked as a URL, whatever reads as a scheme at its start', () => {
+    assert.equal(maskTitle('Session ?user=jane&password=hunter22', mask), 'Session ?user=jane&password=%5Bmasked%3Apassword%5D');
+    assert.equal(maskTitle('https://app.example.test/?password=hunter22', mask), 'https://app.example.test/?password=%5Bmasked%3Apassword%5D');
+    assert.equal(maskTitle('app.example.test:8080/x?otp=482913', mask), 'app.example.test:8080/x?otp=%5Bmasked%3Aone-time-code%5D');
+    assert.equal(maskTitle('Error: see ?password=hunter22', mask), 'Error: see ?password=%5Bmasked%3Apassword%5D');
+    assert.equal(maskTitle('Orders – Acme Shop', mask), 'Orders – Acme Shop');
+    assert.equal(maskTitle('localhost:3000/x?password=hunter22', (url) => url), 'localhost:3000/x?password=hunter22');
+  });
 }
 
 // --- live channels: WebSockets ----------------------------------------------

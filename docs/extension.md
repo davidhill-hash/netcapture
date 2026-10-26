@@ -204,7 +204,7 @@ has answered (see [Reliability](#reliability)).
 | Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
 | Bodies | Response bodies and request POST data, subject to the settings above. A response that revalidated a cached one is recorded as the `304` the server sent, which Chrome reports as a `200`, with the body Chrome kept and its type in `content.mimeType`: a `304` has no `Content-Type` (see [Reading entries](cli.md#reading-entries)) |
 | Timings | DNS, connect, TLS, send, wait and receive |
-| Pages | One HAR page for each document a tab loads, from when the document was requested, titled with the document's title as the tab shows it once the page's head has been read (at `DOMContentLoaded`), or with its URL when it has none. Masked like a URL (see [Credential masking](#credential-masking)) and clipped to 300 characters. A tab open when recording starts gets a page at once, marked `_baseline: true`, from the moment it was attached and titled as the tab showed it then: what the page loaded before is not in the capture, and its requests from then on are filed under it |
+| Pages | One HAR page for each document a tab loads, from when the document was requested, titled with the document's title as the tab shows it once the page's head has been read (at `DOMContentLoaded`), or with its URL when it has none, which Chrome then titles it with, as it shows URLs. Masked like a URL (see [Credential masking](#credential-masking)) and clipped to 300 characters. A tab open when recording starts gets a page at once, marked `_baseline: true`, from the moment it was attached and titled as the tab showed it then: what the page loaded before is not in the capture, and its requests from then on are filed under it |
 
 Entries follow HAR 1.2 with additional fields, including:
 
@@ -640,8 +640,13 @@ them in headers.
   `response.redirectURL`;
 - `_initiator.url` and the URLs of its stack frames, `_target.url`, and the
   titles of the capture's pages: a document's title by the same rules, as if
-  it were a URL (the credentials of a query string in it, and nothing else
-  of its text), and the URL of a page whose document has none. A login form
+  it were a URL (the credentials of a query string in it, whatever comes
+  before it, and nothing else of its text), and the URL of a page whose
+  document has none. Chrome titles such a document with its URL as it shows
+  URLs, without `http://` or a user name and password and with escapes
+  decoded, as `localhost:3000/login?password=päss%21word` for
+  `http://localhost:3000/login?password=p%C3%A4ss%21word`, which is taken
+  for no title, and the page keeps its URL, masked. A login form
   sent with GET puts the password in the next page's URL, and so in the
   `Referer` and initiator of everything that page loads;
 - the URLs in [page activity](#page-activity), and a navigation's title as
@@ -1038,6 +1043,7 @@ masked.
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
 | `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with and for value links |
+| `title.js` | A document's title as a tab shows it: whether it has one of its own, or is its URL as Chrome shows URLs, and the title masked as a URL is. Pure, shared by `capture.js` and `page.js` |
 | `links.js` | Value links: reads what each request and frame sends, compares it with what was committed, and makes `link` events. Pure, in memory only |
 | `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
 | `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |

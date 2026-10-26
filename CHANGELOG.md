@@ -474,9 +474,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - A capture's pages are titled with their documents' titles, as the tab
   shows them once the page's head has been read, at `DOMContentLoaded`, or
   at once for a page restored from the back/forward cache. They were titled
-  with their URLs, as a page whose document has no title still is. A title
-  is masked as a URL is, the credentials of a query string in it, and
-  clipped to 300 characters.
+  with their URLs, as a page whose document has no title still is: Chrome
+  titles such a document with its URL as it shows URLs, without `http://`
+  and with escapes decoded (`localhost:3000/login?password=päss%21word`),
+  which is no title, and so is not taken for one. A title is masked as a
+  URL is, the credentials of a query string in it, whatever comes before
+  it, a host and a port included, and clipped to 300 characters.
 - A tab open when recording starts gets a page of the capture at once, a
   baseline page marked `_baseline: true`, titled as the tab shows it, and
   its requests are filed under it until it navigates. Such a tab had no

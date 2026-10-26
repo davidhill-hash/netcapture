@@ -10,7 +10,9 @@
 //    URL, and the first tab's request before it navigates is filed under its
 //    page. The pages it then loads are titled with their documents' titles,
 //    one that carries a one-time code as a query string does masked as a URL
-//    is.
+//    is; an untitled one whose URL carries the code and an escaped space,
+//    which Chrome titles with its URL as it shows URLs (no http://, the
+//    space decoded), is titled with its URL, masked.
 // 2. The tab fetches a JSON body served as application/x-javascript,
 //    application/ecmascript, application/problem+json,
 //    application/manifest+json, application/x-ndjson and
@@ -84,6 +86,11 @@ await h.scenario(LABEL, async (t) => {
 
   // A page whose title carries a one-time code, as a query string does.
   await tab.goto(site.url(`/titled?token=${token}-v&otp=${CODE}`));
+  // An untitled page whose URL carries it, and a space.
+  await tab.goto(site.url(`/titled?token=${token}-w&untitled=1&otp=${CODE}&note=a%20b`));
+  const shownTitle = await tab.evaluate(() => [document.title, location.href]);
+  // The title Chrome gives it, as the extension reads it.
+  const tabTitle = await ext.evaluate((id) => chrome.tabs.get(id).then((x) => x.title), tabId);
 
   // --- 2. bodies of types of text, and a revalidated 304 ---------------------------
   await tab.goto(site.url(`/typed-page?token=${token}`));
@@ -180,10 +187,21 @@ await h.scenario(LABEL, async (t) => {
       !JSON.stringify(pages).includes(CODE),
     `"${coded?.title}", URL ${codedDoc?.request.url}; the code ${JSON.stringify(pages).includes(CODE) ? 'is' : 'is not'} in the pages`,
   );
+  const untitledDoc = docOf(`/titled?token=${token}-w&untitled=1`);
+  const untitledPage = pageOf(untitledDoc);
+  t.note(`Chrome's title for the untitled page at ${shownTitle[1]}: ${JSON.stringify(tabTitle)}`);
+  t.check(
+    'an untitled page whose URL carries the code is titled with its URL, masked, and not with the title Chrome made of it',
+    untitledPage?.title === untitledDoc.request.url &&
+      untitledDoc.request.url.includes('otp=%5Bmasked%3Aone-time-code%5D&note=a%20b') &&
+      shownTitle[0] === '' &&
+      tabTitle === shownTitle[1].replace(/^http:\/\//, '').replace('%20', ' '),
+    `"${untitledPage?.title}", URL ${untitledDoc?.request.url}; Chrome titled it ${JSON.stringify(tabTitle)}`,
+  );
   t.check(
     'and each with its timings',
-    [coded, typedPage, livePage].every((p) => p && p.pageTimings.onContentLoad >= 0 && p.pageTimings.onLoad >= 0),
-    JSON.stringify([coded?.pageTimings, typedPage?.pageTimings, livePage?.pageTimings]),
+    [coded, untitledPage, typedPage, livePage].every((p) => p && p.pageTimings.onContentLoad >= 0 && p.pageTimings.onLoad >= 0),
+    JSON.stringify([coded?.pageTimings, untitledPage?.pageTimings, typedPage?.pageTimings, livePage?.pageTimings]),
   );
 
   // ===== 2. bodies ======================================================================
