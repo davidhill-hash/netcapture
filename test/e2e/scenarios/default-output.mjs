@@ -15,10 +15,12 @@
 //    space decoded), is titled with its URL, masked.
 // 2. The tab fetches a JSON body served as application/x-javascript,
 //    application/ecmascript, application/problem+json,
-//    application/manifest+json, application/x-ndjson and
-//    application/atom+xml, and one with no Content-Type at all, each kept
-//    as text under Text only, also those Chrome hands over as base64 (no
-//    type, and NDJSON); and a stylesheet twice, the second time revalidated
+//    application/manifest+json, application/x-ndjson, application/atom+xml
+//    and application/vnd.example+xml, and one with no Content-Type at all,
+//    each kept as text under Text only, also those Chrome hands over as
+//    base64 (no type, and NDJSON). Chrome reports the vendor +xml type as it
+//    is, and application/atom+xml, a feed, as text/plain, which a recorder
+//    took for text before; and a stylesheet twice, the second time revalidated
 //    with a 304, which keeps the body Chrome hands over and reads, through
 //    cli/lib/normalise.mjs, as a 200.
 // 3. A page keeps a WebSocket open that the site pushes 24 messages over,
@@ -55,7 +57,7 @@ const SSE_CLOSE = 3;
 /** A one-time code a page's URL and title carry. */
 const CODE = '482913';
 /** The types /typed serves, by its `as` (test/site/server.mjs). */
-const TYPED = ['x-javascript', 'ecmascript', 'problem-json', 'manifest-json', 'ndjson', 'atom-xml', 'none'];
+const TYPED = ['x-javascript', 'ecmascript', 'problem-json', 'manifest-json', 'ndjson', 'atom-xml', 'vnd-xml', 'none'];
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isEpochSec = (v) => isNum(v) && v > 1.7e9 && v < 2e9;
@@ -212,7 +214,16 @@ await h.scenario(LABEL, async (t) => {
     typed.every(({ as, entry }) => entry?.response.content.text === JSON.stringify({ as, token }) && !entry.response.content._bodySkipped && !entry.response.content.encoding),
     typed.map(({ as, entry }) => `${as}: ${entry?.response.content.mimeType || '(no type)'} ${entry?.response.content.text ? 'kept' : entry?.response.content._bodySkipped ?? 'missing'}`).join('; '),
   );
-  t.note(`Chrome's mimeType for a response with no Content-Type: "${typed.at(-1).entry?.response.content.mimeType}"`);
+  const typeOf = (as) => typed.find((x) => x.as === as)?.entry?.response.content.mimeType;
+  // What keeps a +xml body under Text only is its suffix, not a type of
+  // text Chrome put in its place: it reports a feed's type as text/plain.
+  t.check(
+    'Chrome reports a vendor +xml type as it is, which is kept for its suffix',
+    typeOf('vnd-xml') === 'application/vnd.example+xml',
+    `application/vnd.example+xml is reported as "${typeOf('vnd-xml')}"`,
+  );
+  t.note(`Chrome's mimeType for application/atom+xml: "${typeOf('atom-xml')}"`);
+  t.note(`the mimeType recorded for a response with no Content-Type, for the empty one Chrome reports: "${typeOf('none')}"`);
   const [fresh, revalidated] = mine(`/etag-asset?token=${token}`);
   const css = `/* ${token} */ body { color: teal; }`;
   // Chrome reports the revalidation as the 200 it serves from its cache, and

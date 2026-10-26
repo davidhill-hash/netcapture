@@ -109,6 +109,7 @@ export const TYPED = {
   'manifest-json': 'application/manifest+json',
   ndjson: 'application/x-ndjson',
   'atom-xml': 'application/atom+xml',
+  'vnd-xml': 'application/vnd.example+xml',
   none: null,
 };
 
