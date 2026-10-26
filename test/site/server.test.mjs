@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, randomJson, startSite } from './server.mjs';
+import { BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, randomJson, startSite, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -519,6 +519,50 @@ try {
     const events = text.split('\n\n').filter((block) => block.includes('event: tick'));
     assert.equal(events.length, 3);
     assert.deepEqual(JSON.parse(events[2].match(/^data: (.*)$/m)[1]), { i: 2, token: 'e' });
+  });
+
+  await check('/titled has a title of its own, an empty one, or one with a code in a query string, and requests nothing', async () => {
+    const titled = await (await fetch(local('/titled?token=tt'))).text();
+    assert.ok(titled.includes('<title>Titled tt</title>') && !titled.includes('<script'), titled);
+    const untitled = await (await fetch(local('/titled?token=tt&untitled=1'))).text();
+    assert.ok(untitled.includes('<title></title>') && !untitled.includes('<script'), untitled);
+    const coded = await (await fetch(local('/titled?token=tt&otp=482913'))).text();
+    assert.ok(coded.includes('<title>Verify tt ?otp=482913</title>') && !coded.includes('<script'), coded);
+  });
+
+  await check('/typed serves a JSON body as each type it names, or with no type at all; /typed-page fetches each', async () => {
+    for (const [as, type] of Object.entries(TYPED)) {
+      const res = await fetch(local(`/typed?as=${as}&token=ty`));
+      assert.equal(res.headers.get('content-type'), type, as);
+      assert.deepEqual(await res.json(), { as, token: 'ty' });
+    }
+    assert.equal((await fetch(local('/typed?as=html'))).status, 400);
+    const page = await (await fetch(local('/typed-page?token=ty'))).text();
+    assert.ok(page.includes(JSON.stringify(Object.keys(TYPED))) && page.includes("fetch('/etag-asset?token=ty')"), page);
+  });
+
+  await check('/etag-asset answers its ETag with a 304 that has no body and no type', async () => {
+    const first = await fetch(local('/etag-asset?token=et'));
+    assert.deepEqual([first.status, first.headers.get('content-type'), first.headers.get('etag'), first.headers.get('cache-control')], [200, 'text/css', '"et"', 'no-cache']);
+    assert.equal(await first.text(), '/* et */ body { color: teal; }');
+    const again = await fetch(local('/etag-asset?token=et'), { headers: { 'if-none-match': '"et"' } });
+    assert.deepEqual([again.status, again.headers.get('content-type'), await again.text()], [304, null, '']);
+  });
+
+  await check('/live-page opens a socket the site pushes over and an event stream, and sends a text and a binary frame', async () => {
+    const page = await (await fetch(local('/live-page?token=lv&push=4&interval=20&frame=70000&sse=5&sseInterval=10&sseClose=2'))).text();
+    assert.ok(page.includes('<title>Live lv</title>'), page);
+    for (const part of [
+      "'/ws?token=lv&push=4&interval=20'",
+      "ws.send('lv-' + 'x'.repeat(70000))",
+      'new Uint8Array(70000)',
+      'window.closeLive = () => ws.close(1000',
+      "new EventSource('/sse?n=5&interval=10&token=lv')",
+      'if (log.sse.length === 2) { es.close();',
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    assert.doesNotThrow(() => new Function(page.match(/<script>([\s\S]*)<\/script>/)[1]));
   });
 
   await check('the request log records each request, and waitFor awaits one', async () => {

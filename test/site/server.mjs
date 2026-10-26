@@ -98,6 +98,20 @@ export const BINARY_FILE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 2
 /** A 1x1 transparent PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
+/**
+ * The types /typed serves a body as, by the name its `as` takes: types of
+ * text that a recorder may not take for text, and `none`, no Content-Type.
+ */
+export const TYPED = {
+  'x-javascript': 'application/x-javascript',
+  ecmascript: 'application/ecmascript',
+  'problem-json': 'application/problem+json',
+  'manifest-json': 'application/manifest+json',
+  ndjson: 'application/x-ndjson',
+  'atom-xml': 'application/atom+xml',
+  none: null,
+};
+
 // ---------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------
@@ -208,6 +222,61 @@ const pages = {
           es.addEventListener('tick', (e) => { window.__sse.push(e.data); if (window.__sse.length === ${n}) { es.close(); resolve(); } });
           es.onerror = () => { if (window.__sse.length < ${n}) { es.close(); reject(new Error('event stream failed')); } };
         });`),
+    ),
+
+  /**
+   * A page with a title of its own, `Titled <token>`, or with an empty one
+   * (untitled), or one that carries a one-time code as a query string does,
+   * `Verify <token> ?otp=<otp>`, that requests nothing.
+   */
+  titled: ({ token, untitled, otp }) => html(untitled ? '' : otp ? `Verify ${token} ?otp=${otp}` : `Titled ${token}`, `<p>titled ${token}</p>`),
+
+  /**
+   * Fetches a body of each type of text /typed serves, one of no type at
+   * all, and /etag-asset twice, the second time revalidated with a 304.
+   */
+  typedPage: ({ token }) =>
+    html(
+      'loading',
+      '<p>typed</p>',
+      finish(`
+        for (const as of ${JSON.stringify(Object.keys(TYPED))}) await (await fetch('/typed?as=' + as + '&token=${token}')).text();
+        await (await fetch('/etag-asset?token=${token}')).text();
+        await (await fetch('/etag-asset?token=${token}')).text();`),
+    ),
+
+  /**
+   * Live channels, left open: a WebSocket to /ws that the site pushes `push`
+   * messages over, `interval` ms apart, on which the page sends a text frame
+   * and a binary frame of `frame` bytes each (echoed back), and which
+   * window.closeLive() closes with 1000; and an EventSource on /sse for `sse`
+   * events `sseInterval` ms apart, which the page closes after `sseClose`.
+   * window.__live keeps the page's clock for each step.
+   */
+  livePage: ({ token, push, interval, frame, sse, sseInterval, sseClose }) =>
+    html(
+      `Live ${token}`,
+      '<p>live</p>',
+      `const log = (window.__live = { received: [], sse: [] });
+       log.createdAt = Date.now();
+       const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}&push=${push}&interval=${interval}');
+       ws.binaryType = 'arraybuffer';
+       ws.onopen = () => {
+         log.openAt = Date.now();
+         ws.send('${token}-' + 'x'.repeat(${frame}));
+         const bytes = new Uint8Array(${frame});
+         for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+         ws.send(bytes);
+         log.sentAt = Date.now();
+       };
+       ws.onmessage = (e) => log.received.push({ at: Date.now(), binary: typeof e.data !== 'string', size: typeof e.data === 'string' ? e.data.length : e.data.byteLength });
+       ws.onclose = (e) => { log.closedAt = Date.now(); log.code = e.code; };
+       window.closeLive = () => ws.close(1000, 'bye');
+       const es = new EventSource('/sse?n=${sse}&interval=${sseInterval}&token=${token}');
+       es.addEventListener('tick', (e) => {
+         log.sse.push({ at: Date.now(), id: e.lastEventId, data: e.data });
+         if (log.sse.length === ${sseClose}) { es.close(); log.sseClosedAt = Date.now(); }
+       });`,
     ),
 
   /**
@@ -1418,6 +1487,26 @@ function routes(site) {
       pages.ssePage({ n: p.int('n', 3, { min: 1, max: 1000 }), interval: p.int('interval', 100, { max: 60_000 }), token: p.text('token', 'sse') }),
     );
   });
+  r.set('/titled', (req, res, url) => {
+    const p = params(url);
+    sendHtml(res, pages.titled({ token: p.text('token', 'titled'), untitled: p.int('untitled', 0, { max: 1 }) === 1, otp: p.text('otp', '') }));
+  });
+  r.set('/typed-page', (req, res, url) => sendHtml(res, pages.typedPage({ token: params(url).text('token', 'typed') })));
+  r.set('/live-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.livePage({
+        token: p.text('token', 'live'),
+        push: p.int('push', 24, { max: 10_000 }),
+        interval: p.int('interval', 500, { max: 60_000 }),
+        frame: p.int('frame', 100_000, { min: 1, max: 1_000_000 }),
+        sse: p.int('sse', 6, { min: 1, max: 1000 }),
+        sseInterval: p.int('sseInterval', 300, { max: 60_000 }),
+        sseClose: p.int('sseClose', 3, { min: 1, max: 1000 }),
+      }),
+    );
+  });
   r.set('/headers-page', (req, res, url) => {
     const p = params(url);
     sendHtml(
@@ -1724,6 +1813,32 @@ function routes(site) {
       res.write(`id: ${i}\nevent: tick\ndata: ${JSON.stringify({ i, token })}\n\n`);
     }
     res.end();
+  });
+  /**
+   * A small JSON body served as the type `as` names (see TYPED), or with no
+   * Content-Type at all for `none`.
+   */
+  r.set('/typed', (req, res, url) => {
+    const p = params(url);
+    const as = p.text('as', 'none');
+    if (!Object.hasOwn(TYPED, as)) throw new BadRequest('bad as');
+    res.writeHead(200, { ...(TYPED[as] ? { 'content-type': TYPED[as] } : {}), 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ as, token: p.text('token', 'typed') }));
+  });
+  /**
+   * A stylesheet with an ETag, which a browser revalidates each time it is
+   * asked for (no-cache): a request with its ETag in If-None-Match gets a 304,
+   * without a body or a Content-Type.
+   */
+  r.set('/etag-asset', (req, res, url) => {
+    const token = params(url).text('token', 'etag');
+    const etag = `"${token}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+      return res.end();
+    }
+    res.writeHead(200, { 'content-type': 'text/css', etag, 'cache-control': 'no-cache' });
+    res.end(`/* ${token} */ body { color: teal; }`);
   });
   /** Sets a session cookie for the /headers-page in question. split with late=1. */
   r.set('/set-cookie', async (req, res, url) => {
