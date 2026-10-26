@@ -664,24 +664,57 @@ export function findRef(timeline, ref) {
   return request ? { kind: 'r', n: ref.n, t: request.start, request, force: new Set([request.r]) } : null;
 }
 
+/** A day, in ms. */
+const DAY_MS = 86_400_000;
+
+/**
+ * When a capture's events and requests began and ended, { first, last } in
+ * ms, of every tab's (view=events rows and view=index rows, as given): the
+ * day a time of --from and --to is read on. Null for each when it has none.
+ */
+export function spanOf(events, rows) {
+  let first = null;
+  let last = null;
+  const see = (t) => {
+    if (t === null) return;
+    if (first === null || t < first) first = t;
+    if (last === null || t > last) last = t;
+  };
+  for (const row of Array.isArray(events) ? events : []) if (isObject(row)) see(timeOf(row.t));
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const start = isObject(row) ? when(row.at) : null;
+    if (start === null) continue;
+    see(start);
+    see(timeOf(start + (num(row.ms) ? Math.max(0, row.ms) : 0)));
+  }
+  return { first, last };
+}
+
 /**
  * A time of day as --from and --to take it, in UTC as the lines print it:
- * hh:mm, hh:mm:ss or hh:mm:ss.mmm, on the day of `base` (ms), or the next
- * day when that is more than a minute before it, as for a capture that ran
- * past midnight. Returns { start, end }, `end` the end of the unit given (a
- * minute, a second, a millisecond); null for anything else.
+ * hh:mm, hh:mm:ss or hh:mm:ss.mmm, on the day of `first` (ms), the
+ * capture's start (spanOf()). When the capture ran past midnight, its
+ * `last` time on a later day, a time of day before `first`'s is on the day
+ * after when that is nearer to the capture. Returns { start, end }, `end`
+ * the end of the unit given (a minute, a second, a millisecond); null for
+ * anything else.
  */
-export function parseClock(text, base) {
+export function parseClock(text, first, last = null) {
   const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(String(text ?? '').trim());
   if (!m) return null;
   const [h, min, s] = [Number(m[1]), Number(m[2]), m[3] === undefined ? 0 : Number(m[3])];
   if (h > 23 || min > 59 || s > 59) return null;
   const ms = m[4] === undefined ? 0 : Number(m[4].padEnd(3, '0'));
   const unit = m[3] === undefined ? 60_000 : m[4] === undefined ? 1000 : 10 ** (3 - m[4].length);
-  const known = timeOf(base);
-  const day = new Date(known ?? 0);
+  const from = timeOf(first);
+  const to = timeOf(last);
+  const day = new Date(from ?? 0);
   let start = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, min, s, ms);
-  if (known !== null && start < known - 60_000) start += 86_400_000;
+  if (from !== null && to !== null && Math.floor(to / DAY_MS) > Math.floor(from / DAY_MS) && start < from) {
+    // How far a time is from the capture's.
+    const away = (t) => (t < from ? from - t : t > to ? t - to : 0);
+    if (away(start + DAY_MS) < away(start)) start += DAY_MS;
+  }
   return { start, end: start + unit };
 }
 

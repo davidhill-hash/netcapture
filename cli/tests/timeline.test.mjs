@@ -26,6 +26,7 @@ import {
   parseClock,
   parseRef,
   selectLines,
+  spanOf,
   summaryLines,
   timelineLines,
   withFrames,
@@ -527,6 +528,16 @@ check('--grep keeps the lines it finds, with what each is listed under; a whole 
   assert.deepEqual(texts(selectLines(lines, { grep: 'submit', limit: 0 })), [LINES[20], LINES[21]]);
 });
 
+check("a capture's span is every tab's events and requests, to the end of the last", () => {
+  assert.deepEqual(spanOf(EVENTS, ROWS), { first: T, last: T + 45_000 });
+  assert.deepEqual(spanOf([], [{ n: 0, at: iso(T + 5), ms: 100, tab: 5 }, { n: 1, at: iso(T), ms: 40, tab: 3 }]), { first: T, last: T + 105 });
+  assert.deepEqual(spanOf([{ n: 0, kind: 'mark', t: 1e20 }, null], [{ n: 0, at: 'x' }]), { first: null, last: null });
+  // --tab reads one tab, and its first time can be later than the capture's.
+  const other = { ...row(600_000, 'GET', '/api/x', 'XHR', { req: 'Z9' }), n: 99, tab: 5 };
+  assert.equal(buildTimeline(EVENTS, [...ROWS, other], { tab: '5' }).first, T + 600_000);
+  assert.equal(spanOf(EVENTS, [...ROWS, other]).first, T);
+});
+
 check('references and clock times as the command line gives them', () => {
   assert.deepEqual(parseRef('e29'), { kind: 'e', n: 29 });
   assert.deepEqual(parseRef('r618'), { kind: 'r', n: 618 });
@@ -535,8 +546,17 @@ check('references and clock times as the command line gives them', () => {
   assert.deepEqual(parseClock('10:15:21', T), { start: T + 21_000, end: T + 22_000 });
   assert.deepEqual(parseClock('10:15:21.4', T), { start: T + 21_400, end: T + 21_500 });
   assert.deepEqual(parseClock('10:15:21.402', T), { start: T + 21_402, end: T + 21_403 });
-  // A time earlier in the day than the capture began is on the next day.
-  assert.equal(parseClock('00:05', T).start, Date.UTC(2026, 8, 13, 0, 5));
+  // A time before the capture began, rounded down, is on its day: a capture
+  // that did not run past midnight has no other.
+  assert.equal(parseClock('10:10', T).start, T - 5 * 60_000);
+  assert.equal(parseClock('10:10', T, T + 30 * 60_000).start, T - 5 * 60_000);
+  assert.equal(parseClock('00:05', T, T + 30 * 60_000).start, Date.UTC(2026, 8, 12, 0, 5));
+  // One that ran past midnight, 10:15 to 01:15: a time before 10:15 is on
+  // the day after when that is nearer.
+  const late = T + 15 * 3_600_000;
+  assert.equal(parseClock('00:05', T, late).start, Date.UTC(2026, 8, 13, 0, 5));
+  assert.equal(parseClock('10:10', T, late).start, T - 5 * 60_000);
+  assert.equal(parseClock('23:59', T, late).start, Date.UTC(2026, 8, 12, 23, 59));
   for (const bad of ['25:00', '10:60', '10:15:61', '10', '10:15:21.4567', 'noon', '']) assert.equal(parseClock(bad, T), null, bad);
 });
 

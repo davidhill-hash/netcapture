@@ -21,6 +21,7 @@ import {
   parseClock,
   parseRef,
   selectLines,
+  spanOf,
   summaryLines,
   timelineLines,
   withFrames,
@@ -84,10 +85,14 @@ export async function timeline({ client, flag }, id) {
     client.api(withProject(id, project, '&view=index')).then((res) => res.json()),
   ]);
   let read = buildTimeline(events.events, index.entries, { tab });
-  // Times of day are read on the day the capture began.
-  const base = read.first ?? Date.parse(index.capture?.startedAt ?? '');
-  const from = fromText == null ? null : parseClock(fromText, base);
-  let to = toText == null ? null : parseClock(toText, base);
+  // Times of day are read on the day the capture began, every tab's, and on
+  // the day after for one that ran past midnight; without a time in it, by
+  // when it started and ended.
+  const span = spanOf(events.events, index.entries);
+  const first = span.first ?? Date.parse(index.capture?.startedAt ?? '');
+  const last = span.last ?? Date.parse(index.capture?.endedAt ?? '');
+  const from = fromText == null ? null : parseClock(fromText, first, last);
+  let to = toText == null ? null : parseClock(toText, first, last);
   if (from && to && to.start < from.start) to = { start: to.start + 86_400_000, end: to.end + 86_400_000 };
 
   if (frames) {

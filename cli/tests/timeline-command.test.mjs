@@ -180,6 +180,8 @@ try {
   const json = await cli(server.base, ['timeline', ID, '--format', 'json']);
   const around = await cli(server.base, ['timeline', ID, '--around', 'e5', '--limit', '3']);
   const range = await cli(server.base, ['timeline', ID, '--from', '12:00:05', '--to', '12:00:20']);
+  const early = await cli(server.base, ['timeline', ID, '--from', '11:55', '--to', '12:00:04']);
+  const earlyTab = await cli(server.base, ['timeline', ID, '--tab', '3', '--from', '11:59', '--to', '12:00:04']);
   const grep = await cli(server.base, ['timeline', ID, '--grep', 'NOTIFICATIONS']);
   const none = await cli(server.base, ['timeline', ID, '--requests', 'none']);
   const all = await cli(server.base, ['timeline', ID, '--requests', 'all']);
@@ -237,6 +239,10 @@ try {
   check('--from and --to keep what began between them, the end of the second given included', () => {
     assert.deepEqual(lines(range).slice(3), LINES.slice(13, 20));
     assert.match(lines(range)[1], /^9 events · 12 requests · 7 of 7 lines · from 12:00:05 · to 12:00:20$/);
+  });
+  check('--from before the capture began, as a time rounded down, is on its day, with --tab too', () => {
+    assert.deepEqual(lines(early).slice(1), ['9 events · 12 requests · 10 of 10 lines · from 11:55 · to 12:00:04', LINES[2], ...LINES.slice(3, 13)]);
+    assert.deepEqual(lines(earlyTab).slice(3), LINES.slice(4, 13));
   });
   check('--grep keeps the lines it finds, with what they are listed under', () => {
     assert.deepEqual(lines(grep).slice(3), [LINES[13], ...LINES.slice(15, 18)]);

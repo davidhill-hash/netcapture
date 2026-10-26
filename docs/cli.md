@@ -256,9 +256,12 @@ channel's place: `ws        14 frames with no wall-clock time, not placed`.
 - `--tab` keeps one tab's events and requests.
 - `--from` and `--to` keep the events, and requests listed under nothing,
   that began between two times of day, in UTC as the lines print them:
-  `10:15`, `10:15:21` or `10:15:21.402`, on the day the capture began, or
-  the next day for a time before it. `--to` includes the minute, second or
-  millisecond it names. The requests listed under an event go with it.
+  `10:15`, `10:15:21` or `10:15:21.402`, on the day the capture began, in
+  any of its tabs, so that a time rounded down before its first line
+  begins with it; for a capture that ran past midnight, a time before it
+  began is on the day after when that is nearer to the capture. `--to`
+  includes the minute, second or millisecond it names. The requests listed
+  under an event go with it.
 - `--grep` keeps the lines a case-insensitive regular expression finds,
   each with the line it is listed under, and all the lines under an event
   whose own line it finds.
