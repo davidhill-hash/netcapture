@@ -254,6 +254,29 @@ check('a value a request carries is a recorded fact, on the hop it went in, and 
   assert.equal(quiet.byRow.get(23).label, 'likely');
 });
 
+check('resource types are compared in any letter case, as a HAR DevTools saves names them: xhr, fetch, websocket', () => {
+  // As `import` stores such a HAR, and as Chrome's protocol names them: read alike.
+  const lower = (r) => ({ ...r, type: r.type.toLowerCase() });
+  const same = (events, rows) => {
+    const [upper, low] = [buildTimeline(events, rows), buildTimeline(events, rows.map(lower))];
+    assert.deepEqual(timelineLines(low, { requests: 'all' }).map((l) => l.text), timelineLines(upper, { requests: 'all' }).map((l) => l.text));
+    assert.deepEqual(timelineLines(low).map((l) => l.text), timelineLines(upper).map((l) => l.text));
+    assert.deepEqual(
+      low.requests.map((q) => [q.r, q.score, q.label, q.shown, q.channel, q.rows.length]),
+      upper.requests.map((q) => [q.r, q.score, q.label, q.shown, q.channel, q.rows.length]),
+    );
+    return low;
+  };
+  same(EVENTS, ROWS);
+  // No events, as a HAR from DevTools: a GET fetch is shown, an image folds, a socket's entries are one.
+  const har = same([], ROWS);
+  assert.deepEqual([har.byRow.get(7).shown, har.byRow.get(7).score], [true, 3], 'a GET XHR by script');
+  assert.deepEqual([har.byRow.get(6).shown, har.byRow.get(6).score], [false, -2], 'an image');
+  assert.equal(har.byRow.get(25), har.byRow.get(18), "a socket's entries");
+  // A scroll takes a lower-case xhr.
+  assert.equal(buildTimeline([scroll], ROWS.map(lower)).byRow.get(22).anchor.e, scroll.n);
+});
+
 check("tabs are kept apart: an action takes only its own tab's requests", () => {
   const other = { ...row(21_040, 'GET', 'https://shop.example.com/api/cart', 'XHR', { req: 'Z1' }), n: 99, tab: 5 };
   const two = buildTimeline(EVENTS, [...ROWS, other]);

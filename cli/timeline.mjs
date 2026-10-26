@@ -68,10 +68,13 @@ export const DEFAULT_LIMIT = 200;
 /** The kinds of event a request is listed under (docs/events.md): the actions. A scroll takes only XHR and fetch. */
 export const TRIGGERS = Object.freeze(['click', 'submit', 'key', 'input', 'file', 'drag', 'dialog', 'scroll']);
 
-const CHANNEL_TYPES = new Set(['WebSocket', 'EventSource']);
-const API_TYPES = new Set(['Document', 'XHR', 'Fetch', 'EventSource', 'WebSocket']);
-const STATIC_TYPES = new Set(['Image', 'Font', 'Stylesheet', 'Media', 'Ping', 'Manifest']);
-const SCROLL_TYPES = new Set(['XHR', 'Fetch']);
+// Resource types in lower case, as a request's is compared (newRequest()):
+// Chrome's protocol names them WebSocket and XHR, and a HAR DevTools saves,
+// which `import` stores as it is, websocket and xhr.
+const CHANNEL_TYPES = new Set(['websocket', 'eventsource']);
+const API_TYPES = new Set(['document', 'xhr', 'fetch', 'eventsource', 'websocket']);
+const STATIC_TYPES = new Set(['image', 'font', 'stylesheet', 'media', 'ping', 'manifest']);
+const SCROLL_TYPES = new Set(['xhr', 'fetch']);
 /** The roles of fields a person types into, whose own scroll, as the caret moves, is no scroll of the page's content. */
 const TEXT_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 /** Methods that ask for what is there, as a page's loads do: no score for them. */
@@ -104,7 +107,7 @@ const isLoad = (row) => row.kind === 'navigate' && row.how !== 'same-document';
 
 /**
  * Whether the event row `row` is one a request can be listed under, for a
- * request of `type`. A scroll takes XHR and fetch only, and none when it is
+ * request of `type` (in lower case). A scroll takes XHR and fetch only, and none when it is
  * a text field's, which typing in it scrolls as its caret moves.
  */
 const takes = (row, type) =>
@@ -131,16 +134,18 @@ function lastBefore(sorted, start, ok) {
 /** `a` before `b`: by time, a time that is no number last, then by `rank` (events first in a tie), then by n. */
 const byTime = (a, b) => (a.t ?? Infinity) - (b.t ?? Infinity) || a.rank - b.rank || a.n - b.n;
 
-/** The request an index row starts, or the channel it joins. */
+/** The request an index row starts, or the channel it joins; `type` its resource type in lower case, or '' for none. */
 function newRequest(row) {
   const start = when(row.at);
+  const type = str(row.type) ? row.type.toLowerCase() : '';
   return {
     r: row.n,
     rows: [row.n],
     row,
+    type,
     start,
     ms: num(row.ms) ? row.ms : 0,
-    channel: CHANNEL_TYPES.has(row.type) && str(row.req),
+    channel: CHANNEL_TYPES.has(type) && str(row.req),
     links: [],
     exact: null,
     anchor: null,
@@ -179,7 +184,7 @@ function requestsOf(rows) {
     if (!isObject(row) || !Number.isSafeInteger(row.n)) continue;
     const request = newRequest(row);
     if (request.channel) {
-      const id = JSON.stringify([key(row.tab), row.req, row.type]);
+      const id = JSON.stringify([key(row.tab), row.req, request.type]);
       const known = channels.get(id);
       if (known) {
         known.rows.push(row.n);
@@ -220,9 +225,9 @@ function scoreOf(request, action) {
   const method = String(row.method ?? '').toUpperCase();
   let score = 0;
   if (method && !READ_METHODS.has(method)) score += 3;
-  if (API_TYPES.has(row.type)) score += 2;
+  if (API_TYPES.has(request.type)) score += 2;
   if (row.initiator === 'script') score += 1;
-  if (STATIC_TYPES.has(row.type)) score -= 2;
+  if (STATIC_TYPES.has(request.type)) score -= 2;
   if (request.polling >= POLL_COUNT) score -= 3;
   if (action) {
     if (str(row.frame) && row.frame === action.frame) score += 2;
@@ -305,7 +310,7 @@ export function buildTimeline(events, rows, { tab = null } = {}) {
     const { row } = request;
     if (!request.anchor && request.start !== null) {
       const list = anchors.get(key(row.tab)) ?? [];
-      const i = lastBefore(list, request.start, (item) => takes(item.row, row.type));
+      const i = lastBefore(list, request.start, (item) => takes(item.row, request.type));
       if (i !== -1 && request.start < list[i].t + WINDOW_MS) request.anchor = list[i];
     }
     const anchor = request.anchor;
@@ -387,9 +392,6 @@ function urlText(row, origin) {
   return `${url ? plain(shown, TEXT_CHARS) : '""'}${op}`;
 }
 
-/** A resource type as the lines name it: lower-cased. */
-const typeName = (type) => (str(type) ? token(type.toLowerCase()) : null);
-
 /** The values a request carries, as facts: the event each was entered in, where it went and how. */
 function carriesText(links) {
   if (!links.length) return null;
@@ -404,7 +406,7 @@ function carriesText(links) {
 
 /** What a request line says after its URL: its type, label, whether it polls, what it carries, how many entries it joins, its error. */
 function notesOf(request) {
-  const notes = [typeName(request.row.type)];
+  const notes = [request.type ? token(request.type) : null];
   notes.push(request.label === 'exact' ? `exact: ${request.exact}` : request.label);
   if (request.polling >= POLL_COUNT && request.label !== 'exact') notes.push('polling');
   notes.push(carriesText(request.links));
@@ -418,7 +420,7 @@ function notesOf(request) {
 function typesOf(requests) {
   const counts = new Map();
   for (const request of requests) {
-    const name = str(request.row.type) ? request.row.type.toLowerCase() : 'other';
+    const name = request.type || 'other';
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));

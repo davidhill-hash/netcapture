@@ -30,6 +30,8 @@ export interface TimelineRequest {
   /** The n of every index row it reads, a channel's segments included. */
   rows: number[];
   row: IndexRow;
+  /** Its resource type in lower case, as it is compared: '' for none. */
+  type: string;
   /** When it started, ms since the epoch, and for how long it ran. */
   start: number | null;
   ms: number;
