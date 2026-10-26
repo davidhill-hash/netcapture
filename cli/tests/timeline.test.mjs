@@ -417,6 +417,8 @@ const joined = {
     { type: 'receive', time: (T + 24_200) / 1000, opcode: 1, data: '{"event":"post.updated","id":42}' },
     { type: 'receive', time: (T + 24_300) / 1000, opcode: 2, data: 'AAEC' },
     { type: 'receive', time: (T + 24_400) / 1000, opcode: 1, data: 'x'.repeat(10), _truncated: true, _bytes: 70_000 },
+    // What Chrome reported as wrong with a frame (Network.webSocketFrameError): no message the server sent.
+    { type: 'error', time: (T + 24_500) / 1000, data: 'Invalid frame header' },
   ],
 };
 
@@ -427,6 +429,9 @@ check('--frames on interleaves the frames of each channel by time, numbered acro
   assert.ok(text.includes('10:15:24.200  r18#2  ws recv   "{\\"event\\":\\"post.updated\\",\\"id\\":42}"'), text.join('\n'));
   assert.ok(text.includes('10:15:24.300  r18#3  ws recv   <binary 3 bytes>'), text.join('\n'));
   assert.ok(text.includes('10:15:24.400  r18#4  ws recv   "xxxxxxxxxx"  (truncated, 70000 bytes)'), text.join('\n'));
+  assert.ok(text.includes('10:15:24.500  r18#5  ws error  "Invalid frame header"'), text.join('\n'));
+  const json = timelineLines(framed).filter((l) => l.type === 'frame').map(lineJson);
+  assert.deepEqual(json.map((l) => [l.i, l.dir]), [[0, 'send'], [2, 'recv'], [3, 'recv'], [4, 'recv'], [5, 'error']]);
   // Frames come after the block they fall in, not inside it.
   const at = text.indexOf('10:15:22.100  r18#0  ws send   "{\\"type\\":\\"subscribe\\",\\"channel\\":\\"posts\\"}"');
   assert.ok(text[at - 1].startsWith('                    +4 background'), text[at - 1]);

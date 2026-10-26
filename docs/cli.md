@@ -233,8 +233,9 @@ none` lists the events alone.
 are on the requests that carry them. With `--frames on`, the frames of each
 live channel are lines of their own, in time, after the event their time
 falls under: `10:15:22.900  r402#17  ws recv   "{\"event\":\"post.updated\"}"`,
-`ws send`, or `sse recv  event "progress"` for an event stream's message,
-numbered across the channel's segments as value links count them (`ws:17`),
+`ws send`, `ws error` for what Chrome reported wrong with a frame, such as
+`"Invalid frame header"`, which the server did not send, or `sse recv  event
+"progress"` for an event stream's message, numbered across the channel's segments as value links count them (`ws:17`),
 a binary frame by its size (`<binary 120 bytes>`), and one clipped when it
 was recorded with `(truncated, 70000 bytes)`. They are read from the
 channel's entries, of those whose time runs into `--from` and `--to`.
@@ -270,7 +271,7 @@ channel's entries, of those whose time runs into `--from` and `--to`.
   their `e`, `id`, `at`, `match` and `masked`, and `entry` its index row. A
   fold is `{type: "background", t, tab, under, count, types, requests}`, and
   a frame `{type: "frame", t, tab, r, i, channel, dir, opcode, event, data,
-  truncated}`.
+  truncated}`, `dir` being `send`, `recv` or `error`.
 
 A capture that recorded no page activity, such as one recorded Network
 only, lists its requests by when they started, and says so on its third

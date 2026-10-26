@@ -424,6 +424,9 @@ function typesOf(requests) {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+/** Which way a frame went: sent by the page, received, or an error Chrome reported on the socket (Network.webSocketFrameError). */
+const dirOf = (frame) => (frame.type === 'send' ? 'send' : frame.type === 'error' ? 'error' : 'recv');
+
 /** What a frame says: a text frame quoted, a binary one by its size, an event stream's message with its event's name. */
 function frameText(item) {
   const { frame } = item;
@@ -516,7 +519,7 @@ export function timelineLines(timeline, { requests = 'api', force = null } = {})
     block += 1;
     bt = item.t;
     if (item.type === 'frame') {
-      const kind = `${item.channel} ${item.frame.type === 'send' ? 'send' : 'recv'}`;
+      const kind = `${item.channel} ${dirOf(item.frame)}`;
       push({ text: `${head(item.t, `r${item.request.r}#${item.i}`, item.request.row.tab)}${kind.padEnd(9)} ${frameText(item)}`.trimEnd(), type: 'frame', depth: 0, t: item.t, item });
       continue;
     }
@@ -708,7 +711,7 @@ export function lineJson(line) {
     r: line.item.request.r,
     i: line.item.i,
     channel: line.item.channel,
-    dir: frame.type === 'send' ? 'send' : 'recv',
+    dir: dirOf(frame),
     opcode: frame.opcode ?? null,
     event: frame.eventName ?? null,
     data: frame.data ?? null,
