@@ -227,6 +227,15 @@ const request = (url, start, extra = {}) => ({
     assert.deepEqual(out[6]._webSocketMessages, [{ data: 'a' }]);
     assert.equal({}.polluted, undefined);
   });
+  // A segment far longer than capture.js writes, as in a HAR another tool
+  // wrote: more frames than a call takes arguments.
+  const many = Array.from({ length: 200_000 }, (_, i) => wsFrame('receive', i, String(i)));
+  check('a segment of 200,000 frames is joined whole, and nothing throws', () => {
+    const long = joinChannel([piece(0, { start: 0, time: 5 }), piece(1, { start: 5, time: 200_000, frames: many }), piece(2, { start: 200_005, time: 5, frames: [wsFrame('receive', 200_001, 'last')] })]);
+    assert.equal(long._webSocketMessages.length, 200_001);
+    assert.equal(long._webSocketMessages[199_999].data, '199999');
+    assert.equal(long._webSocketMessages.at(-1).data, 'last');
+  });
   check('joinChannel joins the entries of one channel it is given', () => {
     const one = joinChannel([piece(1, { start: 5, time: 5, frames: [wsFrame('receive', 6, 'b')] }), piece(0, { start: 0, time: 5 })]);
     assert.deepEqual([one._segments, one._webSocketMessages.map((m) => m.data)], [2, ['b']]);

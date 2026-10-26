@@ -75,7 +75,10 @@ export function joinChannel(entries) {
       masked.push(place);
     }
     for (const key of FRAME_KEYS) {
-      if (Array.isArray(piece[key])) frames.get(key).push(...piece[key]);
+      // One at a time: a list spread into push() is limited by how many
+      // arguments a call takes, which a long segment from another tool is over.
+      const list = frames.get(key);
+      if (Array.isArray(piece[key])) for (const frame of piece[key]) list.push(frame);
       const count = Number(piece[`${key}Dropped`]);
       if (Number.isSafeInteger(count) && count > 0) dropped.set(key, (dropped.get(key) ?? 0) + count);
     }
