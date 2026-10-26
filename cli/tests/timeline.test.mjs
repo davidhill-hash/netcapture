@@ -290,6 +290,22 @@ check('resource types are compared in any letter case, as a HAR DevTools saves n
   assert.equal(buildTimeline([scroll], ROWS.map(lower)).byRow.get(22).anchor.e, scroll.n);
 });
 
+check("a single-page app's route change is no page load: the click before it keeps the requests after it", () => {
+  const B = 70_000;
+  const posts = ev(B, 'click', { url: `${BLOG}/admin`, role: 'link', name: 'Posts' });
+  const route = ev(B + 5, 'navigate', { url: `${BLOG}/admin/posts`, how: 'same-document', type: 'historyApi' });
+  const fetched = { ...row(B + 45, 'GET', '/api/posts', 'Fetch', { req: 'R1' }), n: 0 };
+  const read = buildTimeline([posts, route], [fetched]);
+  const q = read.byRow.get(0);
+  assert.deepEqual([q.anchor.e, q.label, q.score, q.offset], [posts.n, 'likely', 6, 45], 'fetch 2, script 1, the same frame 2, within 100 ms 1');
+  assert.deepEqual(read.items.find((item) => item.e === route.n).requests, [], 'the route has none under it');
+  // A page restored from the back/forward cache is a page shown: what it asks for then is listed under it.
+  const back = ev(B + 1_000, 'navigate', { url: `${BLOG}/admin`, how: 'back-forward', type: 'backForward' });
+  const restored = buildTimeline([posts, route, back], [fetched, { ...row(B + 1_030, 'GET', '/api/session', 'Fetch', { req: 'R2' }), n: 1 }]);
+  assert.deepEqual([restored.byRow.get(1).anchor.e, restored.byRow.get(1).label, restored.byRow.get(1).score], [back.n, 'likely', 3], 'no frame or quickness to compare with a navigation');
+  assert.equal(restored.byRow.get(0).anchor.e, posts.n);
+});
+
 check("an action takes only its own page's requests: a click while a slow server answers takes none of the next page's", () => {
   // The person clicks Edit, the document is asked for, and the server takes
   // two seconds; meanwhile the person clicks again on the page still shown,

@@ -11,13 +11,15 @@
 // GraphQL operation the page does not poll), clicks a button whose name a
 // page wrote to reverse and colour a terminal's line, and saves (a form
 // POSTed and redirected to the post). The post opens a WebSocket as it
-// loads; there the person opens another, scrolls to the end, which asks for
-// more posts, and marks a moment. All the
+// loads; there the person opens its comments, a route the page changes to
+// with pushState before it asks for them, opens another socket, scrolls to
+// the end, which asks for more posts, and marks a moment. All the
 // while the edit page polls for notifications and for an unread count over
 // the same GraphQL endpoint, and another tab, open since before Start, asks
 // for its items by timer. The timeline lists each of these where it
 // belongs, the document of each navigation as exact, the values the
-// autosave and the form carried, the sockets listed though Chrome names no
+// autosave and the form carried, the comments under their click and not
+// the route, which loads no page, the sockets listed though Chrome names no
 // frame or initiator for one, the polls folded once they are polls, no
 // request under another tab's action, every request once, the frames of
 // the socket with --frames on, and what the page wrote quoted and escaped.
@@ -110,6 +112,9 @@ await h.scenario('light-timeline', async (t) => {
   await ready(page);
   await h.waitFor(() => armedIn(tabId, '/timeline/post'), { what: 'the agent armed on /timeline/post' });
   await counted(page, 'present');
+  await page.click('#comments');
+  await counted(page, 'comments');
+  await wait((e) => e.kind === 'navigate' && e.how === 'same-document' && e.tab === tabId, 'the route to the comments');
   await page.click('#live');
   await counted(page, 'closed');
   await page.mouse.wheel({ deltaY: 6000 });
@@ -128,6 +133,7 @@ await h.scenario('light-timeline', async (t) => {
       `/timeline/save?token=${token}`,
       `/timeline/post?token=${token}`,
       `/ws?token=${token}-presence`,
+      `${token}-comments`,
       `/ws?token=${token}-live`,
       `${token}-more`,
       `${token}-other`,
@@ -216,6 +222,13 @@ await h.scenario('light-timeline', async (t) => {
       searchJson?.score >= 8 &&
       searchJson.polling === 0,
     JSON.stringify({ lines: search, score: searchJson?.score, polling: searchJson?.polling }),
+  );
+  const comments = blockOf(/click {5}button "Comments"$/);
+  const route = blockOf(new RegExp(`navigate {2}"http://blog\\.example\\.test:\\d+/timeline/post/comments\\?token=${tok}" .*\\(same-document, historyApi\\)$`));
+  t.check(
+    "a route a single-page app changes to is no page load: the comments asked for after it are under the click before it, and nothing is under the route",
+    comments.some((l) => new RegExp(`/api/items\\.json\\?token=${tok}-comments +\\+\\d+ms {2}fetch · likely$`).test(l)) && route.length === 1,
+    [...comments, ...route].join('\n'),
   );
   const live = blockOf(/click {5}button "Live"$/);
   const socketLine = live.find((l) => l.includes(`/ws?token=${token}-live`));

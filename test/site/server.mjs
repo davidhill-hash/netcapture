@@ -1369,21 +1369,26 @@ const pages = {
     ),
   /**
    * The post, after Save: as it loads, it opens a WebSocket for presence,
-   * sends "here" and closes it once its echo is back (present); Live opens
-   * another, sends a message and closes it once its echo is back (closed),
-   * each closed so that it is filed before Stop; the page is tall, and
-   * scrolled to its end asks for more posts (a fetch), once. Its title has
-   * quotes in it.
+   * sends "here" and closes it once its echo is back (present); Comments
+   * changes the route with pushState, as a single-page app does, and asks
+   * for the comments (a fetch); Live opens another socket, sends a message
+   * and closes it once its echo is back (closed), each closed so that it is
+   * filed before Stop; the page is tall, and scrolled to its end asks for
+   * more posts (a fetch), once. Its title has quotes in it.
    */
   timelinePost: ({ token }) =>
     html(
       `Post "42" ${token}`,
-      `<main><h1>Spring update</h1><p><button id="live" type="button">Live</button></p><div style="height: 4000px"></div><p id="end">end</p></main>`,
+      `<main><h1>Spring update</h1><p><button id="comments" type="button">Comments</button> <button id="live" type="button">Live</button></p><div style="height: 4000px"></div><p id="end">end</p></main>`,
       `const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
        const presence = new WebSocket('ws://' + location.host + '/ws?token=${token}-presence');
        presence.onopen = () => presence.send('here');
        presence.onmessage = () => presence.close(1000, 'done');
        presence.onclose = () => count('present');
+       document.getElementById('comments').addEventListener('click', () => {
+         history.pushState({}, '', '/timeline/post/comments?token=${token}');
+         fetch('/api/items.json?token=${token}-comments').then((r) => r.text()).then(() => count('comments'));
+       });
        document.getElementById('live').addEventListener('click', () => {
          const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-live');
          ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', channel: 'posts' }));
