@@ -2672,6 +2672,256 @@ const header = (list, name) => list.find((h) => h.name.toLowerCase() === name)?.
   check('every entry of the socket has its URL masked', () => assert.ok(entries.every((e) => e.request.url === 'wss://chat.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D')));
 }
 
+// --- live channels: server-sent events ---------------------------------------
+//
+// An EventSource's stream is a live channel too: its request, with the
+// response's headers, is its handshake entry once the response has come,
+// and the messages Chrome reports (Network.eventSourceMessageReceived) go
+// out in segments, in _eventSourceMessages. 1.0.1 dropped the messages.
+
+/** An EventSource's request and its response, as Chrome reports them; the ExtraInfo `late` comes after the messages. */
+async function stream(capture, id, { status = 200, mimeType = 'text/event-stream', late = false } = {}) {
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: id,
+    loaderId: 'L-sse',
+    frameId: 'F1',
+    wallTime: 1_756_000_800,
+    timestamp: 8000,
+    type: 'EventSource',
+    initiator: { type: 'script' },
+    request: { url: `https://app.example.test/api/stream?id=${id}`, method: 'GET', headers: { Accept: 'text/event-stream' } },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: id, headers: { accept: 'text/event-stream', cookie: 'session=abc123' } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: id,
+    type: 'EventSource',
+    timestamp: 8000.05,
+    hasExtraInfo: true,
+    response: { status, statusText: status === 200 ? 'OK' : 'Error', mimeType, protocol: 'http/1.1', headers: { 'content-type': mimeType } },
+  });
+  const extra = () =>
+    capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', { requestId: id, statusCode: status, headers: { 'content-type': mimeType, 'cache-control': 'no-store' } });
+  if (!late) await extra();
+  return extra;
+}
+const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
+  capture.handleEvent(TAB, 'Network.eventSourceMessageReceived', { requestId: id, timestamp: ts, eventName: 'tick', eventId: String(i), data });
+
+{
+  const { capture, entries } = makeCapture({}, { 'sse.1': 'id: 0\ndata: never read\n\n' });
+  const reads = [];
+  const send = capture.send;
+  capture.send = async (target, method, params) => (method === 'Network.getResponseBody' && reads.push(params.requestId), send(target, method, params));
+  await stream(capture, 'sse.1');
+  const atResponse = entries.length;
+  for (let i = 0; i < 3; i++) await message(capture, 'sse.1', 8001 + i, i);
+  const beforeClose = entries.length;
+  // The page closes it: Chrome reports the request as failed, aborted.
+  await capture.handleEvent(TAB, 'Network.loadingFailed', { requestId: 'sse.1', timestamp: 8004, errorText: 'net::ERR_ABORTED', canceled: true });
+  const [shake, segment] = entries;
+
+  check("an event stream's request is its handshake entry, filed once the response has come, before any message", () => {
+    assert.deepEqual([atResponse, beforeClose], [1, 1]);
+    assert.deepEqual([shake._segment, shake._resourceType, shake.response.status], [0, 'EventSource', 200]);
+  });
+  check('with the headers on the wire, cookies included, and no body, which is in the segments', () => {
+    assert.equal(header(shake.request.headers, 'cookie'), 'session=abc123');
+    assert.equal(header(shake.response.headers, 'cache-control'), 'no-store');
+    assert.equal(shake.response.content.mimeType, 'text/event-stream');
+    assert.equal(shake.response.content.text, undefined);
+    assert.equal(shake.response.content._bodySkipped, undefined);
+    assert.deepEqual(reads, []);
+  });
+  check('lasting from the request to its response', () => {
+    assert.equal(shake.startedDateTime, new Date(1_756_000_800_000).toISOString());
+    assert.equal(Math.round(shake.time), 50);
+  });
+  check('its messages go out in a segment, with their names, ids and data, at wall-clock times', () => {
+    assert.deepEqual(segment._eventSourceMessages, [0, 1, 2].map((i) => ({ time: 1_756_000_801 + i, eventName: 'tick', eventId: String(i), data: JSON.stringify({ i }) })));
+    assert.equal(segment._webSocketMessages, undefined);
+    assert.deepEqual([segment._segment, segment._resourceType, segment._requestId, segment.response.status], [1, 'EventSource', 'sse.1', 200]);
+  });
+  check('the last ends when the stream did, with why', () => {
+    assert.equal(segment.startedDateTime, new Date(1_756_000_800_050).toISOString());
+    assert.equal(Math.round(segment.time), 3950);
+    assert.equal(segment._error, 'net::ERR_ABORTED');
+    assert.equal(entries.length, 2);
+  });
+}
+
+{
+  // The server ends the stream; segments by count; a long message.
+  const { capture, entries } = makeCapture({}, {}, { segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 16 } });
+  await stream(capture, 'sse.2');
+  for (let i = 0; i < 3; i++) await message(capture, 'sse.2', 8001 + i, i);
+  await message(capture, 'sse.2', 8004, 3, 'x'.repeat(40));
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'sse.2', timestamp: 8005, encodedDataLength: 400 });
+  check("an event stream's messages go out in segments, as a WebSocket's frames do", () =>
+    assert.deepEqual(segmentsOf(entries, 'sse.2').map((e) => [e._segment, (e._eventSourceMessages ?? []).map((m) => m.eventId)]), [[0, []], [1, ['0', '1']], [2, ['2', '3']], [3, []]]));
+  check('a stream the server ended has a last segment with no error', () => assert.equal(entries.at(-1)._error, undefined));
+  check('a message longer than a frame is kept is clipped, and says so', () => {
+    const long = framesOf(entries, 'sse.2', '_eventSourceMessages').at(-1);
+    assert.deepEqual([long.data, long._truncated, long._bytes], ['x'.repeat(16), true, 40]);
+  });
+}
+
+{
+  // Messages before the response's ExtraInfo: the handshake entry waits
+  // for it, and the messages wait for the handshake entry.
+  const { capture, entries } = makeCapture({}, {}, { segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 } });
+  const extra = await stream(capture, 'sse.3', { late: true });
+  for (let i = 0; i < 3; i++) await message(capture, 'sse.3', 8001 + i, i);
+  const waiting = entries.length;
+  await extra();
+  await capture.drain({ endedAt: 1_756_000_810_000 });
+  check("a stream's handshake entry waits for its wire headers, and its messages for it", () => {
+    assert.equal(waiting, 0);
+    assert.deepEqual(entries.map((e) => e._segment), [0, 1, 2]);
+    assert.equal(header(entries[0].response.headers, 'cache-control'), 'no-store');
+  });
+  check('a stream open at Stop has its last segment end at Stop', () => {
+    const last = entries.at(-1);
+    assert.equal(Date.parse(last.startedDateTime) + last.time, 1_756_000_810_000);
+    assert.deepEqual(framesOf(entries, 'sse.3', '_eventSourceMessages').map((m) => m.eventId), ['0', '1', '2']);
+  });
+}
+
+{
+  // An EventSource whose response is no event stream is a request as any other.
+  const { capture, entries } = makeCapture({}, { 'sse.4': 'gone' });
+  await stream(capture, 'sse.4', { status: 503, mimeType: 'text/plain' });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'sse.4', timestamp: 8000.1, encodedDataLength: 4 });
+  check('an EventSource refused by its server is one entry, with its body', () => {
+    assert.equal(entries.length, 1);
+    assert.deepEqual([entries[0]._segment, entries[0].response.status, entries[0].response.content.text], [undefined, 503, 'gone']);
+  });
+}
+
+// --- live channels, while the page agents sync -------------------------------
+//
+// A frame the page sent waits for the agents' sync before it is masked
+// (agentsSynced()), and so does the URL of a channel's handshake entry: a
+// segment that falls due meanwhile, by its count, its size or its timer,
+// goes out once its frames are masked, and every entry of a channel goes out
+// in order, its handshake entry first.
+{
+  const CODE = '274913';
+  let secrets = [];
+  const syncs = [];
+  const answer = () => {
+    secrets = [{ value: CODE, reason: 'one-time-code' }];
+    for (const resolve of syncs.splice(0)) resolve();
+  };
+  const turn = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+  const syncing = () => ({ secrets: () => secrets, synced: () => new Promise((resolve) => syncs.push(resolve)) });
+
+  // By count: two frames make a segment, the first of them sent with the code.
+  const counted = makeCapture({}, {}, { ...syncing(), segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 } });
+  // Its handshake event settles once its entry is filed, which waits for the agents.
+  const shaken = handshake(counted.capture, 'sync.1', { url: `wss://chat.example.test/socket?c=${CODE}` });
+  await turn();
+  await frame(counted.capture, 'sync.1', 'send', 7001, `{"n":"${CODE}"}`);
+  await frame(counted.capture, 'sync.1', 'receive', 7002, '{"ok":true}');
+  await frame(counted.capture, 'sync.1', 'receive', 7003, '{"ok":2}');
+  await turn();
+  const heldCounted = counted.entries.length;
+  answer();
+  await turn();
+  const closed = counted.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'sync.1', timestamp: 7004 });
+  await turn();
+  answer();
+  await Promise.all([shaken, closed]);
+  check('a segment due by its count while a frame in it waits for the agents goes out once it is masked, after the handshake entry', () => {
+    assert.equal(heldCounted, 0);
+    assert.deepEqual(counted.entries.map((e) => e._segment), [0, 1, 2]);
+    assert.deepEqual(framesOf(counted.entries, 'sync.1').map((m) => m.data), ['{"n":"[masked:one-time-code]"}', '{"ok":true}', '{"ok":2}']);
+    assert.deepEqual(JSON.parse(JSON.stringify(counted.entries[1]._masked)), [
+      { at: 'frame:0:$.n', reason: 'one-time-code' },
+      { at: 'url:c', reason: 'one-time-code' },
+    ]);
+    assert.equal(JSON.stringify(counted.entries).includes(CODE), false);
+  });
+  check("and each of its segments repeats the URL as its handshake entry masked it", () =>
+    assert.ok(counted.entries.every((e) => e.request.url === 'wss://chat.example.test/socket?c=%5Bmasked%3Aone-time-code%5D'), counted.entries.map((e) => e.request.url).join(' ')));
+
+  // By its timer.
+  secrets = [];
+  const timed = makeCapture({}, {}, { ...syncing(), segments: { ms: 20, bytes: 262_144, frames: 500, frameBytes: 65_536 } });
+  const timedShaken = handshake(timed.capture, 'sync.2');
+  await turn();
+  answer();
+  await timedShaken;
+  secrets = [];
+  await frame(timed.capture, 'sync.2', 'send', 7001, `{"n":"${CODE}"}`);
+  await turn(60);
+  const heldTimed = timed.entries.map((e) => e._segment);
+  answer();
+  await turn();
+  check("a segment due by its timer while a frame in it waits for the agents goes out once it is masked", () => {
+    assert.deepEqual(heldTimed, [0]);
+    assert.deepEqual(timed.entries.map((e) => e._segment), [0, 1]);
+    assert.equal(timed.entries[1]._webSocketMessages[0].data, '{"n":"[masked:one-time-code]"}');
+  });
+  await timed.capture.drain({ endedAt: 1_756_000_610_000 });
+  check('Stop sends the last segment after it', () => assert.deepEqual(timed.entries.map((e) => e._segment), [0, 1, 2]));
+
+  // An event stream whose URL carries the code, which ends before the agents answer.
+  secrets = [];
+  const streamed = makeCapture({}, {}, { ...syncing(), segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 } });
+  await streamed.capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'sync.3',
+    wallTime: 1_756_000_800,
+    timestamp: 8000,
+    type: 'EventSource',
+    request: { url: `https://app.example.test/api/stream?c=${CODE}`, method: 'GET', headers: { Accept: 'text/event-stream' } },
+  });
+  await streamed.capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'sync.3',
+    type: 'EventSource',
+    timestamp: 8000.05,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/event-stream', headers: { 'content-type': 'text/event-stream' } },
+  });
+  for (let i = 0; i < 3; i++) await message(streamed.capture, 'sync.3', 8001 + i, i);
+  const ended = streamed.capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'sync.3', timestamp: 8004, encodedDataLength: 200 });
+  await turn();
+  const heldStream = streamed.entries.length;
+  answer();
+  await ended;
+  await turn();
+  check("an event stream's handshake entry waits for the agents, and its segments, the last too, for it", () => {
+    assert.equal(heldStream, 0);
+    assert.deepEqual(streamed.entries.map((e) => e._segment), [0, 1, 2]);
+    assert.deepEqual(framesOf(streamed.entries, 'sync.3', '_eventSourceMessages').map((m) => m.eventId), ['0', '1', '2']);
+    assert.ok(streamed.entries.every((e) => e.request.url === 'https://app.example.test/api/stream?c=%5Bmasked%3Aone-time-code%5D'));
+  });
+
+  // A stream still waiting for the agents at Stop.
+  secrets = [];
+  const stopped = makeCapture({}, {}, syncing());
+  await stopped.capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'sync.4',
+    wallTime: 1_756_000_900,
+    timestamp: 9000,
+    type: 'EventSource',
+    request: { url: 'https://app.example.test/api/stream', method: 'GET', headers: {} },
+  });
+  await stopped.capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'sync.4',
+    type: 'EventSource',
+    timestamp: 9000.05,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/event-stream', headers: {} },
+  });
+  await message(stopped.capture, 'sync.4', 9001, 0);
+  const drained = stopped.capture.drain({ endedAt: 1_756_000_905_000 });
+  await turn();
+  answer();
+  await drained;
+  check('a stream whose handshake entry waits for the agents at Stop is filed whole by it, with no error on its request', () => {
+    assert.deepEqual(stopped.entries.map((e) => [e._segment, e._error]), [[0, undefined], [1, undefined]]);
+    assert.equal(stopped.entries[1]._eventSourceMessages.length, 1);
+  });
+}
+
 // --- stopping mid-flight ----------------------------------------------------
 {
   const { capture, entries } = makeCapture();
@@ -2877,6 +3127,21 @@ const header = (list, name) => list.find((h) => h.name.toLowerCase() === name)?.
     const again = fitEntry(cut, 300_000);
     assert.ok(utf8(again) <= 300_000, `${utf8(again)} bytes`);
     assert.equal(again._webSocketMessagesDropped, 70 - again._webSocketMessages.length);
+  });
+
+  const sse = {
+    request: { method: 'GET', url: 'https://example.com/stream' },
+    response: { status: 200, content: { size: 0, mimeType: 'text/event-stream' } },
+    _resourceType: 'EventSource',
+    _segment: 1,
+    _eventSourceMessages: Array.from({ length: 70 }, (_, i) => ({ time: i, eventName: 'tick', eventId: String(i), data: 'x'.repeat(64_000) })),
+  };
+  const cutSse = fitEntry(sse, 750_000);
+  check("a segment of an event stream keeps the messages that fit and counts the rest", () => {
+    assert.ok(utf8(cutSse) <= 750_000, `${utf8(cutSse)} bytes`);
+    assert.ok(cutSse._eventSourceMessages.length > 0 && cutSse._eventSourceMessages.length < 70);
+    assert.deepEqual(cutSse._eventSourceMessages, sse._eventSourceMessages.slice(0, cutSse._eventSourceMessages.length));
+    assert.equal(cutSse._eventSourceMessagesDropped, 70 - cutSse._eventSourceMessages.length);
   });
 
   const small = { request: { url: 'https://example.com/' }, response: { status: 200, content: { size: 2, text: 'ok' } } };

@@ -643,6 +643,8 @@ export class Capture {
     this.pages = new Map();
     /** Open WebSockets, as live channels (see queueFrame()). */
     this.sockets = new Map();
+    /** Open EventSource streams, as live channels, by the key of their request. */
+    this.streams = new Map();
     /**
      * The targets Chrome auto-attached in recorded tabs (out-of-process
      * frames, workers, prerendering pages), by `${tabId}:${sessionId}`, as
@@ -835,6 +837,8 @@ export class Capture {
         return this.onLoadingFailed(source, params);
       case 'Network.requestServedFromCache':
         return this.onServedFromCache(source, params);
+      case 'Network.eventSourceMessageReceived':
+        return this.onEventSourceMessage(source, params);
       case 'Network.webSocketCreated':
       case 'Network.webSocketWillSendHandshakeRequest':
       case 'Network.webSocketHandshakeResponseReceived':
@@ -1279,6 +1283,9 @@ export class Capture {
       if (!hop.pageref) hop.pageref = this.pageRef(source.tabId);
     }
     this.learnExtraInfo(req, hop, params.hasExtraInfo);
+    // An EventSource whose stream has begun: a live channel, whose messages
+    // come as they are sent, until it ends.
+    if (!hop.skipped && hop.resourceType === 'EventSource' && params.response?.status === 200) this.openStream(req, hop, params.timestamp);
   }
 
   onDataReceived(source, params) {
@@ -1310,6 +1317,7 @@ export class Capture {
     const req = this.requests.get(this.key(source, params.requestId));
     const hop = req && this.end(req);
     if (!hop) return;
+    if (hop.live) return this.closeStream(req, hop, params.timestamp);
     hop.endTs = params.timestamp;
     if (params.encodedDataLength) hop.encodedLength = params.encodedDataLength;
     await this.finish(req, hop);
@@ -1319,6 +1327,7 @@ export class Capture {
     const req = this.requests.get(this.key(source, params.requestId));
     const hop = req && this.end(req);
     if (!hop) return;
+    if (hop.live) return this.closeStream(req, hop, params.timestamp, params.errorText || 'failed');
     hop.endTs = params.timestamp;
     hop.error = params.errorText || 'failed';
     hop.blockedReason = params.blockedReason;
@@ -1382,28 +1391,31 @@ export class Capture {
 
   // --- live channels ---------------------------------------------------------
   //
-  // A WebSocket is recorded as it happens, so that a channel open for an
-  // hour never sits in the worker's memory, never makes one entry too large
-  // to upload, and survives a worker restart up to its last segment. Its
-  // handshake entry (_segment: 0) goes out when the handshake completes,
-  // with the request and response headers Chrome reports for it; then
-  // segments (_segment: 1, 2, ...), each with the frames since the one
-  // before, in _webSocketMessages (see segmentOut()). Readers concatenate
-  // them by _requestId (cli/lib/normalise.mjs). 1.0.1 emitted one entry per
-  // socket, at its close or at Stop, with no headers.
+  // A WebSocket, and an EventSource's stream (see openStream()), is recorded
+  // as it happens, so that a channel open for an hour never sits in the
+  // worker's memory, never makes one entry too large to upload, and survives
+  // a worker restart up to its last segment. Its handshake entry
+  // (_segment: 0) goes out when the handshake completes, with the request
+  // and response headers Chrome reports for it; then segments (_segment: 1,
+  // 2, ...), each with the frames since the one before, in
+  // _webSocketMessages or _eventSourceMessages (see segmentOut()). Readers
+  // concatenate them by _requestId (cli/lib/normalise.mjs). 1.0.1 emitted
+  // one entry per socket, at its close or at Stop, with no headers, and
+  // dropped an event stream's messages.
   //
   // A channel is { kind, key, requestId, tabId, url, method, httpVersion,
   // status, statusText, resourceType, mimeType, pageref, madeBy, madeByUrl,
   // prerender, clock, open, segment, from, lastTs, seg, frames, timer,
-  // masking, out, maskedUrl, urlMasked }: `open` once its handshake entry
-  // is on its way, `segment` the number of the next segment, `from` the monotonic time
-  // it starts at, `seg` its frames so far, as { messages, masked, bytes },
-  // `masked` their _masked items by their place in it, `frames` how many
-  // frames the channel has had in all, `masking` the masking of the frames
-  // sent that wait for the page agents (see onWebSocket()), `out` its
-  // entries on their way out, in order, and `maskedUrl` its URL as its
-  // handshake entry has it, masked, which its segments repeat, with
-  // `urlMasked`, the _masked items of it.
+  // masking, out, maskedUrl, urlMasked }: `open` once its segments can be
+  // cut, a socket's once its handshake completed, a stream's from its
+  // start; `segment` the number of the next segment, `from` the monotonic
+  // time it starts at, `seg` its frames so far, as { messages, masked,
+  // bytes }, `masked` their _masked items by their place in it; `frames` how
+  // many frames the channel has had in all; `masking` the masking of the
+  // frames sent that wait for the page agents (see onWebSocket()); `out` its
+  // entries on their way out, in order, the handshake entry first; and
+  // `maskedUrl` its URL as its handshake entry has it, masked, which its
+  // segments repeat, with `urlMasked`, the _masked items of it.
 
   /** A frame's place, a monotonic time, as seconds since the epoch through the channel's clock. */
   wallOf(channel, ts) {
@@ -1564,6 +1576,95 @@ export class Capture {
     message._truncated = true;
     message._bytes = cut.bytes;
     return message;
+  }
+
+  // --- event streams --------------------------------------------------------
+  //
+  // An EventSource's request is an ordinary one until its stream begins, a
+  // 200 response: its entry, with the request and response headers, goes
+  // out then as its handshake entry (_segment: 0), once Chrome's ExtraInfo
+  // events have given the headers on the wire (see release()) and the page
+  // agents have handed over what they sent before it (see agentsSynced()),
+  // and without a body: the messages Chrome reports one by one, as they are
+  // sent, go in segments after it, in _eventSourceMessages, until the stream
+  // ends, which Chrome reports as the request finishing, or failing when the
+  // page closed it. Segments are cut from the start of the stream, and go
+  // out once its handshake entry has.
+
+  /** The stream of `hop`'s EventSource began at `ts`: it is a live channel from here. */
+  async openStream(req, hop, ts) {
+    if (hop.live) return;
+    let filed;
+    const live = {
+      kind: 'sse',
+      key: hop.key,
+      requestId: hop.requestId,
+      tabId: hop.tabId,
+      url: hop.url,
+      method: hop.method,
+      httpVersion: hop.response?.protocol || 'HTTP/1.1',
+      status: hop.response.status,
+      statusText: hop.response.statusText || '',
+      resourceType: 'EventSource',
+      mimeType: hop.response.mimeType || 'text/event-stream',
+      pageref: hop.pageref,
+      madeBy: hop.madeBy,
+      madeByUrl: hop.madeByUrl,
+      prerender: hop.prerender,
+      clock: hop.wallTime != null && hop.startTs != null ? { ts: hop.startTs, wall: hop.wallTime } : null,
+      open: true,
+      segment: 1,
+      from: ts ?? hop.startTs,
+      lastTs: ts ?? null,
+      seg: { messages: [], masked: [], bytes: 0 },
+      frames: 0,
+      timer: null,
+      masking: null,
+      // Its segments go out after its handshake entry, which emit() files.
+      out: new Promise((resolve) => (filed = resolve)),
+      filed,
+      maskedUrl: null,
+      urlMasked: null,
+      /** How the stream ended, { ts, error }, once it has. */
+      ended: null,
+    };
+    hop.live = live;
+    this.streams.set(hop.key, live);
+    // Its handshake entry: the request until its response, whose body is
+    // the messages. Its URL may carry a value a page agent sent before it.
+    hop.endTs = ts;
+    const synced = this.agentsSynced();
+    if (synced) await synced;
+    hop.ready = true;
+    this.release(req, hop);
+  }
+
+  onEventSourceMessage(source, params) {
+    const stream = this.streams.get(this.key(source, params.requestId));
+    if (!stream || stream.ended) return;
+    const message = { time: params.timestamp, eventName: params.eventName ?? '', eventId: params.eventId ?? '', data: params.data ?? '' };
+    this.queueFrame(stream, this.clipped(message, false), params.timestamp);
+  }
+
+  /**
+   * A stream ended at `ts`, as the server ended it, or failed with `error`,
+   * as when the page closed it: its handshake entry goes out, at once should
+   * it still wait for its headers, and its last segment after it. Returns
+   * the promise of that.
+   */
+  closeStream(req, hop, ts, error) {
+    const stream = hop.live;
+    if (stream.ended) return stream.out;
+    stream.ended = { ts, error };
+    this.release(req, hop, { force: true });
+    return this.endStream(stream);
+  }
+
+  /** Send the last segment of a stream, once, ending as `stream.ended` says. */
+  endStream(stream) {
+    if (this.streams.get(stream.key) !== stream) return stream.out;
+    this.streams.delete(stream.key);
+    return this.segmentOut(stream, stream.ended.ts, { last: true, error: stream.ended.error });
   }
 
   // --- websockets ----------------------------------------------------------
@@ -2000,6 +2101,8 @@ export class Capture {
       _error: record.error,
       _blockedReason: record.blockedReason,
       _redirect: record.redirect || undefined,
+      // An event stream's request is its handshake entry (see openStream()).
+      _segment: record.live ? 0 : undefined,
     };
     // Last, so that what is read from the request above (its operation and
     // method override), and what value links compare, is what was sent.
@@ -2008,6 +2111,14 @@ export class Capture {
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;
     this.onEntry(entry);
+    const { live } = record;
+    if (live) {
+      // Its URL as it was masked, which its segments repeat (see
+      // emitSegment()), and they go out after it.
+      live.maskedUrl = entry.request.url;
+      live.urlMasked = (entry._masked ?? []).filter((item) => item.at.startsWith('url'));
+      live.filed();
+    }
   }
 
   /**
@@ -2020,6 +2131,7 @@ export class Capture {
    */
   async drain({ endedAt = Date.now() } = {}) {
     const requests = [...this.requests.values()];
+    const streams = [...this.streams.values()];
     this.requests.clear();
     for (const req of requests) {
       this.disarm(req);
@@ -2028,7 +2140,9 @@ export class Capture {
         if (hop.skipped || hop.emitted) continue;
         if (!hop.ready) {
           hop.endTs = hop.endTs ?? hop.startTs;
-          hop.error = hop.error ?? 'still in flight when the recording stopped';
+          // An event stream's request was answered: it is its handshake
+          // entry, which waited for the agents, as they have answered now.
+          if (!hop.live) hop.error = hop.error ?? 'still in flight when the recording stopped';
           hop.ready = true;
         }
         this.release(req, hop, { force: true });
@@ -2040,19 +2154,27 @@ export class Capture {
       if (socket.open) await this.segmentOut(socket, this.openSocketEnd(socket, endedAt), { last: true });
       else await this.unopenedSocket(socket, null, 'still in flight when the recording stopped');
     }
+    // Each stream's handshake entry went out with its request above, or
+    // goes out once the agents have answered, and its last segment after it,
+    // ending at Stop.
+    for (const stream of streams) {
+      if (!stream.ended) stream.ended = { ts: this.openSocketEnd(stream, endedAt) };
+      await this.endStream(stream);
+    }
+    this.streams.clear();
   }
 
   /**
-   * The monotonic time a socket still open at Stop is taken to end at: when
-   * the recording stopped, read on Chrome's clock through the socket's
-   * handshake anchor. The clocks can drift apart, so never before its last
-   * event, which would leave frames after the entry's end. A socket that never
-   * reached its handshake has nothing to measure from and stays at 0.
+   * The monotonic time a live channel still open at Stop is taken to end
+   * at: when the recording stopped, read on Chrome's clock through the
+   * channel's anchor (a socket's handshake, a stream's request). The clocks
+   * can drift apart, so never before its last event, which would leave
+   * frames after its end.
    */
-  openSocketEnd(socket, endedAt) {
-    if (socket.startTs == null || !socket.clock) return null;
-    const stoppedTs = socket.clock.ts + (endedAt / 1000 - socket.clock.wall);
-    return Math.max(stoppedTs, socket.lastTs ?? socket.startTs);
+  openSocketEnd(channel, endedAt) {
+    if (!channel.clock || channel.from == null) return null;
+    const stoppedTs = channel.clock.ts + (endedAt / 1000 - channel.clock.wall);
+    return Math.max(stoppedTs, channel.lastTs ?? channel.from);
   }
 }
 
@@ -2064,8 +2186,8 @@ export class Capture {
  * one that is over the limit by itself: it would be refused on every retry
  * and hold up everything recorded after it. Instead the request is kept and
  * the parts that can be large are given up, stopping as soon as it fits: the
- * response body, then the request body, then the WebSocket frames that do
- * not fit. Each body given up is marked `_bodySkipped: reason`: by default
+ * response body, then the request body, then the WebSocket frames or the
+ * event stream's messages that do not fit. Each body given up is marked `_bodySkipped: reason`: by default
  * 'too-large', as after a 413, and 'too-large-for-server' when the server's
  * limit was known before the send. The input is not modified.
  */
@@ -2090,14 +2212,17 @@ export function fitEntry(entry, maxBytes, reason = 'too-large') {
     if (byteSize(out) <= maxBytes) return out;
   }
 
-  const frames = out._webSocketMessages;
-  if (Array.isArray(frames) && frames.length) {
+  // A live channel's frames, or an event stream's messages.
+  for (const key of ['_webSocketMessages', '_eventSourceMessages']) {
+    const frames = out[key];
+    if (!Array.isArray(frames) || !frames.length) continue;
     // A copy cut once already is cut again when a smaller limit refuses it,
     // so the frames it dropped before still count.
-    const droppedBefore = out._webSocketMessagesDropped || 0;
+    const dropped = `${key}Dropped`;
+    const droppedBefore = out[dropped] || 0;
     // Measured with the count at its largest, so the result can only be smaller.
-    out._webSocketMessages = [];
-    out._webSocketMessagesDropped = droppedBefore + frames.length;
+    out[key] = [];
+    out[dropped] = droppedBefore + frames.length;
     let size = byteSize(out);
     let kept = 0;
     while (kept < frames.length) {
@@ -2106,8 +2231,8 @@ export function fitEntry(entry, maxBytes, reason = 'too-large') {
       size += next;
       kept += 1;
     }
-    out._webSocketMessages = frames.slice(0, kept);
-    out._webSocketMessagesDropped = droppedBefore + frames.length - kept;
+    out[key] = frames.slice(0, kept);
+    out[dropped] = droppedBefore + frames.length - kept;
   }
   return out;
 }

@@ -496,6 +496,12 @@ project uses [Semantic Versioning](https://semver.org/).
   `_truncated: true`, with its length in `_bytes`; a binary frame's base64
   is clipped to whole bytes. A frame over 64,000 characters had
   `…[truncated]` appended, which made a binary frame's base64 undecodable.
+- The messages of a page's `EventSource` (server-sent events) are recorded,
+  in `_eventSourceMessages`, as `{time, eventName, eventId, data}`, as a
+  WebSocket's frames are: its request is its handshake entry, filed once its
+  response has come and without a body, and its messages go in segments
+  until the stream ends. They were not recorded, and the request was filed
+  only when the stream ended.
 - The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
   in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
   clone or through `npm link`, as before, and every command takes the same

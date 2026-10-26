@@ -90,7 +90,8 @@ setting says:
   tokens, client secrets, API keys, CSRF tokens, and OAuth `code` and `state`,
   in headers, URLs and bodies alike. **Redact cookies and auth headers**
   replaces them in headers only.
-- **WebSocket frames received** from the server, and binary frames.
+- **WebSocket frames received** from the server, binary frames, and the
+  messages of server-sent events (`EventSource`), which a server sends.
 - **Secrets under other names.** Values are recognised by the name they are
   sent under, and card numbers by their digits: a password sent as `p`, or in
   a URL's path or fragment, is recorded. With **Actions** on, a value typed

@@ -199,7 +199,7 @@ has answered (see [Reliability](#reliability)).
 
 | | |
 |---|---|
-| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop) and WebSocket connections with their frames, as they happen (see [Live channels](#live-channels)) |
+| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop), and WebSocket connections and `EventSource` streams with their frames and messages, as they happen (see [Live channels](#live-channels)) |
 | Targets | All tabs, including out-of-process iframes, popups and workers |
 | Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
 | Bodies | Response bodies and request POST data, subject to the settings above. A response that revalidated a cached one is recorded as the `304` the server sent, which Chrome reports as a `200`, with the body Chrome kept and its type in `content.mimeType`: a `304` has no `Content-Type` (see [Reading entries](cli.md#reading-entries)) |
@@ -224,6 +224,8 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_segment` | The place of an entry among those of a [live channel](#live-channels): `0` for its handshake entry, then `1`, `2`, ... for its segments |
 | `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
+| `_eventSourceMessages` | A segment's messages of an `EventSource` stream since the segment before, as `{time, eventName, eventId, data}`, `time` in seconds since the epoch. A message larger than 65,536 bytes is clipped as a text frame is, and marked `_truncated` and `_bytes` |
+| `_eventSourceMessagesDropped` | Number of messages left out of `_eventSourceMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` (a type that is not text, under Text only) |
@@ -232,8 +234,8 @@ Entries follow HAR 1.2 with additional fields, including:
 
 ### Live channels
 
-A WebSocket is recorded as it happens, rather than as one entry when it
-closes:
+A WebSocket, and the stream of a page's `EventSource` (server-sent events),
+is recorded as it happens, rather than as one entry when it ends:
 
 - **The handshake entry** (`_segment: 0`) is filed when the handshake
   completes, with the request and response headers Chrome reports for it:
@@ -248,13 +250,20 @@ closes:
   them, whichever comes first, and the last when the socket closes or at
   **Stop recording**, with no frames if none came since, to say when the
   socket ended.
+- An `EventSource`'s request is its handshake entry, filed once its response
+  has come, with the headers on the wire and without a body; its messages,
+  as Chrome reports them, go in its segments, in `_eventSourceMessages`.
+  Its last segment is filed when the stream ends: when the server ends it,
+  or with the `_error` Chrome gives (`net::ERR_ABORTED`) when the page
+  closes it. An `EventSource` whose response is not `200` is an entry as any
+  request's.
 - A socket that fails before its handshake completes, as one refused or to a
   name that does not resolve, is one entry of status `0`, with the errors
   Chrome reported as frames and the last in `_error`. One still in its
   handshake at **Stop recording** has the `_error` `still in flight when the
   recording stopped`.
 
-A socket open for an hour is therefore uploaded as it goes, never as one
+A channel open for an hour is therefore uploaded as it goes, never as one
 entry too large for the server. Read whole, its entries are joined by
 `_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's readers
 join them (see [Reading entries](cli.md#reading-entries)).
@@ -959,10 +968,14 @@ masked.
   requests afterwards is recorded as usual.
 - A WebSocket frame larger than 65,536 bytes is clipped to them, and marked
   `_truncated`.
-- The frames of a WebSocket that have not gone out in a segment yet, at most
-  10 seconds of them, are lost when the extension's service worker restarts,
-  and so is the rest of a socket open across the restart: Chrome does not
-  say again which socket its frames belong to.
+- An event stream a page reads with `fetch()` rather than `EventSource` is a
+  request as any other, filed when it ends, with its body: Chrome reports
+  messages one by one only for an `EventSource`.
+- The frames of a WebSocket, and the messages of an `EventSource`, that have
+  not gone out in a segment yet, at most 10 seconds of them, are lost when
+  the extension's service worker restarts, and so is the rest of a channel
+  open across the restart: Chrome does not say again which channel its
+  frames belong to.
 - Chrome does not prerender pages in a tab that is being recorded. While an
   extension debugs a tab, Chrome turns down the prerenders its speculation
   rules ask for, as "disabled by DevTools", and loads such a page only when it
