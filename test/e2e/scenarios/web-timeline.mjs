@@ -31,7 +31,8 @@
 //
 // Then, each in a tab of its own, the web UI against a server that fails in
 // a way the protocol allows, answered in the tab's place: a capture whose
-// events cannot be read shows its Requests, and its Timeline says why.
+// events cannot be read shows its Requests, and its Timeline says why; an
+// outline that cannot be read says so in the panel.
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -373,6 +374,35 @@ await h.scenario('web-timeline', async (t) => {
     await broken.page.evaluate(() => document.body.innerText.slice(0, 600)),
   );
   await broken.page.close();
+
+  // The outline nearest the click, gone from the server, as after the capture was uploaded again.
+  t.section('outline unreadable');
+  const lost = await openUi(LABEL, {
+    answer: (req) => (new URL(req.url()).searchParams.get('view') === 'event' && new URL(req.url()).searchParams.get('n') === String(after) ? failing(404, 'no such event') : null),
+  });
+  const clickButton = await lost.page.waitForFunction(
+    (source) => [...document.querySelectorAll('[data-timeline] > [role=listitem] > button')].find((b) => new RegExp(source).test(b.textContent)) ?? null,
+    { polling: 50, timeout: 15_000 },
+    `^\\S+ {2}e${n(click)} +click `,
+  );
+  await clickButton.asElement().click();
+  const panelOf = `[data-panel=event][data-e="${n(click)}"]`;
+  await lost.page.waitForSelector(`${panelOf} table[aria-label=Target]`, { timeout: 15_000 });
+  const outlineSaid = await comes(
+    lost.page,
+    (sel) => {
+      const text = document.querySelector(sel)?.innerText ?? '';
+      return !text.includes('Reading the outline') && /outline could not be read: no such event/.test(text);
+    },
+    panelOf,
+  );
+  const lostPanel = await lost.page.$eval(panelOf, (el) => ({ text: el.innerText, alerts: [...el.querySelectorAll('[role=alert]')].map((a) => a.textContent) }));
+  t.check(
+    "an outline that cannot be read says so where the outline goes, and no longer that it is being read; the event's own reading is untouched",
+    outlineSaid && lostPanel.alerts.length === 1 && lost.calls.some((u) => u.includes(`n=${after}`)),
+    JSON.stringify(lostPanel),
+  );
+  await lost.page.close();
 
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });

@@ -301,8 +301,8 @@ type WholeEvent = EventRow & { detail?: Record<string, unknown> };
 
 const asEvent = (value: unknown): WholeEvent | null => (value && typeof value === 'object' && !Array.isArray(value) ? (value as WholeEvent) : null);
 
-/** The outline as `netcapture outline` prints it, read for the panel. */
-type OutlineRead = { lines: string[]; after: boolean } | 'none' | null;
+/** The outline as `netcapture outline` prints it, read for the panel, or why it could not be read; 'none' for no outline, null while it is read. */
+type OutlineRead = { lines: string[]; after: boolean } | { error: string; after: boolean } | 'none' | null;
 
 function EventPanel({
   secret,
@@ -329,12 +329,22 @@ function EventPanel({
     if (!row) return;
     let live = true;
     const read = async (k: number) => asEvent((await apiJson<EventResponse>(secret, `${base}&view=event&n=${k}`)).event);
-    const fail = (err: unknown) => {
-      if (!live) return;
-      if (err instanceof ApiError && err.status === 401) return onRefused();
-      setError(err instanceof Error ? err.message : 'Could not read that event.');
+    /** What a failed read says, or null when it is not for this panel to say: a refused secret ends the view. */
+    const said = (err: unknown): string | null => {
+      if (!live) return null;
+      if (err instanceof ApiError && err.status === 401) {
+        onRefused();
+        return null;
+      }
+      return err instanceof Error ? err.message : 'failed';
     };
-    read(n).then((whole) => live && setEvent(whole), fail);
+    read(n).then(
+      (whole) => live && setEvent(whole),
+      (err: unknown) => {
+        const why = said(err);
+        if (why !== null) setError(`The event could not be read: ${why}`);
+      },
+    );
     // The outline nearest it: the one its settle produced, or the page at its time.
     const near = outlineFor(timeline.events, row);
     if (!near) setOutline('none');
@@ -350,7 +360,11 @@ function EventPanel({
         const ofRow = ofN !== undefined ? (timeline.events.find((r) => r.n === ofN) ?? null) : null;
         const lines = outlineLines(near.row, { event: shown ?? near.row, same, ofRow, ids: timeline.ids });
         if (live) setOutline({ lines, after: near.after });
-      })().catch(fail);
+      })().catch((err: unknown) => {
+        // Said where the outline goes, so that it does not read as the event's own failure.
+        const why = said(err);
+        if (why !== null) setOutline({ error: why, after: near.after });
+      });
     }
     return () => {
       live = false;
@@ -417,6 +431,7 @@ function EventPanel({
 
       <div style={H}>{outline && outline !== 'none' && outline.after ? 'The page after it' : 'The page at its time'}</div>
       {outline === null ? <p style={NOTE}>Reading the outline…</p> : null}
+      {outline && outline !== 'none' && 'error' in outline ? <ErrorLine text={`The outline could not be read: ${outline.error}`} /> : null}
       {outline === 'none' ? (
         <p style={{ ...NOTE, margin: '4px 0' }}>
           {timeline.events.some((r) => r.kind === 'outline')
@@ -424,7 +439,7 @@ function EventPanel({
             : 'Outlines were not recorded in this capture.'}
         </p>
       ) : null}
-      {outline && outline !== 'none' ? (
+      {outline && outline !== 'none' && 'lines' in outline ? (
         <pre style={PRE} data-outline>
           {outline.lines.join('\n')}
         </pre>
