@@ -211,7 +211,8 @@ An endpoint's parameters are its path's, its query's (a name sent twice in
 one URL is `repeated`; brackets stay part of the name), its non-standard
 request headers (not those every browser sends, nor `Authorization`, which
 is counted by scheme), and its cookies, by name. Its request body is read
-as JSON, urlencoded fields, or multipart parts (a file part by its type).
+as JSON, urlencoded fields, or multipart parts (a file part by its type),
+a field or a part sent twice in one body `repeated` as a query's name is.
 Each parameter has its types and format, how many calls sent it of how
 many, how many distinct values were seen (up to 16), masked examples, and
 its [data flows](#data-flows). A value sent as text, in a query or a form,

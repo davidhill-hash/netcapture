@@ -3,8 +3,9 @@
 // capture whose start is not a time gives the document no version from it,
 // a body member called examples, or a form field or response type called
 // __proto__, is described as any other, the operations of one URL whose
-// bodies look alike accept every body recorded, and a query name sent
-// twice in one URL is required only when every call sent it.
+// bodies look alike accept every body recorded, and a query name, a form
+// field or a multipart part sent twice in one call is required only when
+// every call sent it.
 //
 //   node cli/tests/inventory/openapi.test.mjs
 
@@ -165,6 +166,32 @@ check('a query name sent twice in one URL counts once a call, whichever captures
   assert.deepEqual([tag.seen, tag.of, tag.repeated], [2, 3, true]);
   const parameters = openApiDocument(inventory, ORIGIN).paths['/api/search'].get.parameters;
   assert.deepEqual(parameters.map((p) => [p.name, p.required]), [['q', true], ['tag', false]]);
+});
+
+/** A multipart body of `parts`, each [name, value, file name or none], and its type. */
+const multipart = (parts) => [
+  'multipart/form-data; boundary=nc-test',
+  `${parts.map(([name, value, file]) => `--nc-test\r\nContent-Disposition: form-data; name="${name}"${file ? `; filename="${file}"\r\nContent-Type: image/png` : ''}\r\n\r\n${value}\r\n`).join('')}--nc-test--\r\n`,
+];
+
+check('a form field or a multipart part sent twice in one body counts once a call', () => {
+  const inventory = inventoryOf([
+    {
+      id: 'a',
+      entries: [
+        call(0, 'POST', `${ORIGIN}/api/filters`, { post: ['application/x-www-form-urlencoded', 'color=red&color=blue&size=m'], text: '{}' }),
+        call(10, 'POST', `${ORIGIN}/api/filters`, { post: ['application/x-www-form-urlencoded', 'size=l'], text: '{}' }),
+        call(20, 'POST', `${ORIGIN}/api/photos`, { post: multipart([['title', 'Spring'], ['tag', 'a'], ['tag', 'b'], ['file', 'PNG1', 'a.png'], ['file', 'PNG2', 'b.png']]), text: '{}' }),
+        call(30, 'POST', `${ORIGIN}/api/photos`, { post: multipart([['title', 'Summer']]), text: '{}' }),
+      ],
+    },
+  ]);
+  const fields = (path) => inventory.endpoints.find((e) => e.path === path).requestBody.fields.map((f) => [f.name, f.seen, f.of, f.repeated ?? false]);
+  assert.deepEqual(fields('/api/filters'), [['color', 1, 2, true], ['size', 2, 2, false]]);
+  assert.deepEqual(fields('/api/photos'), [['file', 1, 2, true], ['tag', 1, 2, true], ['title', 2, 2, false]]);
+  const doc = openApiDocument(inventory, ORIGIN);
+  assert.deepEqual(doc.paths['/api/filters'].post.requestBody.content['application/x-www-form-urlencoded'].schema.required, ['size']);
+  assert.deepEqual(doc.paths['/api/photos'].post.requestBody.content['multipart/form-data'].schema.required, ['title']);
 });
 
 console.log('openapi');

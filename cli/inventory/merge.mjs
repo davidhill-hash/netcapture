@@ -54,7 +54,8 @@ function mergeEndpoint(a, b) {
   for (const [i, node] of Object.entries(b.path ?? {})) setOwn(a.path, i, own(a.path, i) ? mergeNodes(a.path[i], node) : node);
   for (const [name, part] of Object.entries(b.parts ?? {})) {
     const have = own(a.parts, name);
-    setOwn(a.parts, name, have ? { n: have.n + part.n, files: have.files + part.files, types: addCounts(addCounts(dict(), have.types), part.types), node: mergeNodes(have.node, part.node) } : part);
+    const rep = (have?.rep ?? 0) + (part.rep ?? 0);
+    setOwn(a.parts, name, have ? { n: have.n + part.n, files: have.files + part.files, ...(rep ? { rep } : {}), types: addCounts(addCounts(dict(), have.types), part.types), node: mergeNodes(have.node, part.node) } : part);
   }
   if (b.body) a.body = a.body ? mergeNodes(a.body, b.body) : b.body;
   for (const [name, h] of Object.entries(b.headers ?? {})) setOwn(a.headers, name, own(a.headers, name) ? { name: a.headers[name].name, node: mergeNodes(a.headers[name].node, h.node) } : h);
@@ -405,7 +406,7 @@ function endpointJson(e, templates) {
   for (const name of Object.keys(e.parts).sort()) {
     const part = e.parts[name];
     const types = Object.keys(part.types).sort();
-    fields.push(part.files ? { in: 'part', name, file: true, seen: part.n, of: e.calls, contentTypes: types, flows: [] } : paramJson('part', name, part.node, e.calls, flowsInto(e, `part:${name}`, templates)));
+    fields.push(part.files ? { in: 'part', name, file: true, seen: part.n, of: e.calls, ...(part.rep ? { repeated: true } : {}), contentTypes: types, flows: [] } : paramJson('part', name, part.node, e.calls, flowsInto(e, `part:${name}`, templates)));
   }
   const bodyFlows = [];
   for (const target of Object.keys(e.flows).sort()) {

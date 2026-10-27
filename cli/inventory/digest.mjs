@@ -297,6 +297,22 @@ function echoesLeftOut(sources, sent) {
   return own.size ? sources.filter(([value]) => !own.has(flowValue(value))) : sources;
 }
 
+/**
+ * Observe one call's fields, [name, value] in the order it sent them, in
+ * `into` by name. A name sent again in the same call is a repeat, counted
+ * in its node's `rep` (shapes.mjs), so that n - rep calls sent it.
+ */
+function observeFields(into, fields) {
+  const seen = new Set();
+  for (const [name, value] of fields) {
+    let node = own(into, name);
+    if (!node) node = setOwn(into, name, newNode())[name];
+    if (seen.has(name)) node.rep = (node.rep ?? 0) + 1;
+    seen.add(name);
+    observeText(node, value, name, '');
+  }
+}
+
 /** Split a multipart body's text into its parts: [{ name, fileName, type, text }]. */
 function multipartParts(text, mime) {
   const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(mime ?? ''));
@@ -500,33 +516,32 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       if (!node) node = setOwn(e.path, String(i), newNode())[String(i)];
       observeText(node, decode(segment), shape === 'token' ? 'token' : String(i), '');
     });
-    const seen = new Set();
-    for (const [name, value] of url.searchParams) {
-      let node = own(e.query, name);
-      if (!node) node = setOwn(e.query, name, newNode())[name];
-      if (seen.has(name)) node.rep = (node.rep ?? 0) + 1;
-      seen.add(name);
-      observeText(node, value, name, '');
-    }
+    observeFields(e.query, url.searchParams);
     if (postText) {
       const type = baseMime(post.mimeType);
       if (type === 'application/x-www-form-urlencoded' || (Array.isArray(post.params) && post.params.length && type !== 'multipart/form-data')) {
-        const fields = Array.isArray(post.params) && post.params.length ? post.params.map((p) => [String(p.name ?? ''), String(p.value ?? '')]) : [...new URLSearchParams(postText)];
-        for (const [name, value] of fields) {
-          let node = own(e.form, name);
-          if (!node) node = setOwn(e.form, name, newNode())[name];
-          observeText(node, value, name, '');
-        }
+        observeFields(e.form, Array.isArray(post.params) && post.params.length ? post.params.map((p) => [String(p.name ?? ''), String(p.value ?? '')]) : new URLSearchParams(postText));
       } else if (type === 'multipart/form-data') {
         const parts = Array.isArray(post.params) && post.params.length ? post.params.map((p) => ({ name: String(p.name ?? ''), fileName: p.fileName ?? null, type: p.contentType ?? null, text: String(p.value ?? '') })) : multipartParts(post._encoding === 'base64' ? Buffer.from(postText, 'base64').toString('latin1') : postText, post.mimeType);
+        // A part's n is the calls that sent it, and rep its parts after the
+        // first in one call, as several files under one name; its text
+        // values' node counts its repeats as a field's does.
+        const sent = new Set();
+        const sentText = new Set();
         for (const part of parts) {
           let fact = own(e.parts, part.name);
           if (!fact) fact = setOwn(e.parts, part.name, { n: 0, files: 0, types: dict(), node: newNode() })[part.name];
-          fact.n += 1;
+          if (sent.has(part.name)) fact.rep = (fact.rep ?? 0) + 1;
+          else fact.n += 1;
+          sent.add(part.name);
           if (part.fileName !== null) {
             fact.files += 1;
             if (part.type) bump(fact.types, clip(part.type, 60));
-          } else observeText(fact.node, part.text, part.name, '');
+            continue;
+          }
+          if (sentText.has(part.name)) fact.node.rep = (fact.node.rep ?? 0) + 1;
+          sentText.add(part.name);
+          observeText(fact.node, part.text, part.name, '');
         }
       } else if (postValues.length) {
         e.body ??= newNode();

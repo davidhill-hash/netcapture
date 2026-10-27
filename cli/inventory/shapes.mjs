@@ -20,8 +20,8 @@
 //        there were more: what an enum is read from
 //   ex   up to 3 examples, masked (mask.mjs) and clipped to 80 characters
 //   dx   true when what was below LIMITS.depth was not read
-//   rep  how many of the values were repeats, a query name sent again in
-//        the same URL (digest.mjs): n - rep calls sent it
+//   rep  how many of the values were repeats, a query name or a form field
+//        sent again in the same call (digest.mjs): n - rep calls sent it
 //
 // "Required" is present in every object observed. An enum follows
 // quicktype's rule: at least 10 values and fewer distinct than their
