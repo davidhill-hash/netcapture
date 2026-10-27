@@ -92,13 +92,96 @@ function paint(state) {
     attach.classList.add('hidden');
   }
 
+  paintWaiting(state);
+
   const err = $('#error');
-  if (state.lastError) {
-    err.textContent = state.lastError;
+  const said = [state.detachError, state.lastError].filter(Boolean).join(' ');
+  if (said) {
+    err.textContent = said;
     err.classList.remove('hidden');
   } else {
     err.classList.add('hidden');
   }
+}
+
+/** A Discard clicked once, by capture id: the time until which a second click discards. */
+const armed = new Map();
+const ARMED_MS = 4000;
+// What the waiting list shows, so the 1 Hz refresh only rebuilds it when it changed.
+let renderedWaiting = null;
+
+/** What one stopped capture still waiting to upload is listed as. */
+function describeWaiting(item, shownId) {
+  const what = item.entries
+    ? `${item.entries.toLocaleString()} request${item.entries === 1 ? '' : 's'}`
+    : item.pages
+      ? 'Page details'
+      : null;
+  if (!item.uploadable) {
+    return `${what || 'Nothing'} from ${item.captureId} cannot be uploaded, because the version that recorded ${what ? 'them' : 'it'} did not keep the project.`;
+  }
+  const parts = [what ? `${what} from ${item.captureId} waiting to upload.` : `${item.captureId} waiting to be finished on the server.`];
+  if (item.retryAt) parts.push(`Next try at ${new Date(item.retryAt).toLocaleTimeString()}.`);
+  // The shown capture's error is in the error box already.
+  if (item.lastError && item.captureId !== shownId) parts.push(`Last try: ${item.lastError}`);
+  return parts.join(' ');
+}
+
+/**
+ * List the stopped captures with something left to upload, each with Save
+ * .har and Discard. They are uploaded on their own, by the next tries and
+ * Push now; Discard drops them, on a second click.
+ */
+function paintWaiting(state) {
+  const box = $('#waiting');
+  const now = Date.now();
+  for (const [id, until] of armed) if (until <= now) armed.delete(id);
+  const items = state.waiting || [];
+  const key = JSON.stringify([items, state.captureId, [...armed.keys()]]);
+  if (key === renderedWaiting) return;
+  renderedWaiting = key;
+  box.innerHTML = '';
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'item';
+    row.dataset.capture = item.captureId;
+    const text = document.createElement('div');
+    text.className = 'text';
+    text.textContent = describeWaiting(item, state.captureId);
+    row.appendChild(text);
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const save = document.createElement('button');
+    save.dataset.act = 'save';
+    save.textContent = 'Save .har';
+    save.addEventListener('click', async () => {
+      const result = await send({ type: 'download', captureId: item.captureId });
+      if (result?.error) showError(result.error);
+    });
+    const drop = document.createElement('button');
+    drop.dataset.act = 'discard';
+    drop.textContent = armed.has(item.captureId) ? 'Click again to discard' : 'Discard';
+    drop.addEventListener('click', async () => {
+      if (!armed.has(item.captureId)) {
+        armed.set(item.captureId, Date.now() + ARMED_MS);
+        renderedWaiting = null;
+        return paintWaiting(state);
+      }
+      armed.delete(item.captureId);
+      const after = await send({ type: 'discard', captureId: item.captureId });
+      if (after?.error) showError(after.error);
+      else paint(after);
+    });
+    actions.append(save, drop);
+    row.appendChild(actions);
+    box.appendChild(row);
+  }
+  box.classList.toggle('hidden', !items.length);
+}
+
+function showError(text) {
+  $('#error').textContent = text;
+  $('#error').classList.remove('hidden');
 }
 
 /**
@@ -254,11 +337,8 @@ $('#download').addEventListener('click', async () => {
       return;
     }
   }
-  const result = await send({ type: 'download' });
-  if (result?.error) {
-    $('#error').textContent = result.error;
-    $('#error').classList.remove('hidden');
-  }
+  const result = await send({ type: 'download', captureId: state.captureId });
+  if (result?.error) showError(result.error);
 });
 
 $('#flush').addEventListener('click', async () => paint(await send({ type: 'flush' })));

@@ -4,13 +4,18 @@
 // uploaded and is deleted only after the server acknowledges its chunk. An
 // offscreen document holds a port open so the MV3 worker is not evicted while
 // recording. Attach failures are recorded per tab and are not fatal.
+//
+// Each capture's queue is its own (see store.js), so what a stopped capture
+// could not upload waits for its own upload, to the server and project it was
+// recorded for, while the next capture records: the drain sends it, from the
+// flush alarm, and Push now (see drain()).
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, mergeProjects, pinSettings, selectProject } from './config.js';
 import { Capture, fitEntry } from './capture.js';
+import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
-const ATTACH_VERSION = '1.3';
 const FLUSH_ALARM = 'har-flush';
 /** How long Stop waits for response bodies still being read before it detaches anyway. */
 const STOP_GRACE_MS = 5_000;
@@ -18,6 +23,19 @@ const STOP_GRACE_MS = 5_000;
 const REATTACH_DELAY_MS = 500;
 /** How long Start waits for the tabs to be attached before it goes on without the slow ones. See start(). */
 const ATTACH_WAIT_MS = 5_000;
+/**
+ * How the drain is paced. `runMs` is how long one run goes on starting
+ * uploads: each request keeps its own time limit (see upload.js), and the
+ * next alarm goes on where it stopped. See drain(). Exported for the tests.
+ */
+export const DRAIN = { runMs: 4 * 60_000 };
+/**
+ * How long the drain waits to try a capture again after a failed attempt:
+ * this, doubled after each further failure, up to RETRY_MAX_MS. Chrome
+ * fires an alarm no sooner than 30 seconds after it is set.
+ */
+const RETRY_MIN_MS = 30_000;
+const RETRY_MAX_MS = 15 * 60_000;
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
@@ -28,17 +46,15 @@ const ATTACH_WAIT_MS = 5_000;
  */
 const UNATTACHABLE = /^(chrome|devtools|chrome-extension|edge|view-source):|^about:(?!blank(?:[?#]|$))|^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/;
 
-let live = null; // { config, capture, uploader, attached:Set, inflight:Set, ... }
-let stopped = null; // upload context for a stopped capture's leftovers, see stoppedContext()
+let live = null; // { captureId, config, ctx, capture, attached:Set, inflight:Set, ... }
 let lifecycle = Promise.resolve(); // start() and stop() in turn, see serially()
 let stopAsked = new AbortController(); // aborted by each Stop asked for, see unlessStopped()
-let flushChain = Promise.resolve();
-let flushQueued = false;
 let keepalivePort = null;
 
 // ---------------------------------------------------------------------------
 // State, mirrored to chrome.storage so the popup can read it without waking
-// this worker.
+// this worker. It describes the capture the popup shows: the one recording,
+// or the last one stopped.
 // ---------------------------------------------------------------------------
 
 const EMPTY_STATE = {
@@ -58,20 +74,33 @@ const EMPTY_STATE = {
   settings: null,
   /** The tab active when the capture started, the only one recorded when Tabs is set to it. */
   activeTabId: null,
+  /** Stop's first phase is under way. See stop(). */
+  stopping: false,
+  /** Stop's second phase, the drain, is: what the capture left is still to be uploaded. See drain(). */
+  draining: false,
   lastError: null,
+  /**
+   * The tabs Stop could not detach, with Chrome's reason: kept apart from
+   * lastError, which the drain's uploads set and clear.
+   */
+  detachError: null,
+  /** When the drain tries this capture's upload again, after one that failed. See noteFailure(). */
+  retryAt: null,
   attachErrors: [],
   browseUrl: null,
-  /** The capture's `start` op, until the server acknowledges it. See sendStart(). */
-  unsentStart: null,
-  /** The warning a refused Start showed, which Start clicked again accepts. See keepLeftovers(). */
-  discardOffer: null,
 };
 
 let stateCache = null;
 let persistTimer = null;
 
 async function readState() {
-  if (!stateCache) stateCache = { ...EMPTY_STATE, attachErrors: [], ...(await store.getMeta('state', {})) };
+  if (!stateCache) {
+    // 1.0.1 kept the capture's unacknowledged start here, and the warning of
+    // a refused Start; the start is in the capture's record now (see
+    // upgradeFrom1() in store.js), and Start refuses no more.
+    const { unsentStart, discardOffer, ...stored } = await store.getMeta('state', {});
+    stateCache = { ...EMPTY_STATE, attachErrors: [], ...stored };
+  }
   return stateCache;
 }
 
@@ -82,10 +111,20 @@ async function readState() {
  * and the toolbar badge each time, so the in-memory object is authoritative and
  * is persisted on a short trailing timer. Pass `now` for anything a restarted
  * worker must not get wrong, such as whether a capture is running. The chunk
- * sequence does not depend on it: see lastSeq().
+ * sequence does not depend on it: it is the capture's record's (see
+ * store.commitBatch()).
+ *
+ * `captureId` makes the patch about that capture: it is applied only if the
+ * state still shows it when the patch is merged. A stopped capture's upload
+ * goes on while the next capture starts, and a check made before an await
+ * could otherwise write its counters and errors into the new capture's state.
+ * The patch is merged into the state as it is then, not as it was read, so
+ * two writes that overlap both land.
  */
-async function writeState(patch, { now = false } = {}) {
-  stateCache = { ...(await readState()), ...patch };
+async function writeState(patch, { now = false, captureId } = {}) {
+  await readState();
+  if (captureId !== undefined && stateCache.captureId !== captureId) return stateCache;
+  stateCache = { ...stateCache, ...patch };
   if (now) return persistState();
   if (!persistTimer) {
     persistTimer = setTimeout(() => {
@@ -120,31 +159,53 @@ async function paintBadge(state) {
 }
 
 // ---------------------------------------------------------------------------
-// Keeping the worker alive for the length of the capture
+// Keeping the worker alive while a capture records or drains
 // ---------------------------------------------------------------------------
 
-async function keepaliveOn() {
-  try {
-    const existing = await chrome.offscreen.hasDocument?.();
-    if (existing) return;
-    await chrome.offscreen.createDocument({
-      url: 'offscreen.html',
-      reasons: ['WORKERS'],
-      justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
-    });
-  } catch (err) {
-    // Not fatal. Without it a long idle gap can evict the worker and lose the
-    // requests in flight at that moment; finished entries are already durable.
-    console.warn('[har] keepalive unavailable:', String(err));
-  }
+/**
+ * Whether the worker is to be kept alive: while a capture is recording or
+ * stopping, and while a run of the drain is under way or queued (see
+ * drainOnce()). A request still waiting for its answer does not keep it
+ * alive by itself.
+ */
+function keepaliveWanted() {
+  return Boolean(live) || drainRunning || drainQueued;
 }
 
-async function keepaliveOff() {
-  try {
-    if (await chrome.offscreen.hasDocument?.()) await chrome.offscreen.closeDocument();
-  } catch {
-    /* already gone */
-  }
+let keepaliveChain = Promise.resolve();
+
+/**
+ * Open or close the offscreen document to match keepaliveWanted(), after
+ * any change already under way, and resolve once it does.
+ *
+ * The one place that opens or closes it. A capture's Stop used to close it
+ * whatever else needed it, under an earlier capture's drain, and a drain run
+ * ending as a Start began could close it after the Start had found it open:
+ * the worker was then left to idle out under the drain or the new
+ * recording. Changes go one at a time, and whether it is wanted is read
+ * after the wait for the document, with nothing awaited before it is closed.
+ */
+function syncKeepalive() {
+  keepaliveChain = keepaliveChain.then(async () => {
+    try {
+      const open = await chrome.offscreen.hasDocument?.();
+      if (keepaliveWanted()) {
+        if (open) return;
+        await chrome.offscreen.createDocument({
+          url: 'offscreen.html',
+          reasons: ['WORKERS'],
+          justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
+        });
+      } else if (open) {
+        await chrome.offscreen.closeDocument();
+      }
+    } catch (err) {
+      // Not fatal. Without it a long idle gap can evict the worker and lose the
+      // requests in flight at that moment; finished entries are already durable.
+      console.warn('[har] keepalive:', String(err));
+    }
+  });
+  return keepaliveChain;
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -160,26 +221,13 @@ chrome.runtime.onConnect.addListener((port) => {
 // Debugger attach / detach
 // ---------------------------------------------------------------------------
 
-function sendCommand(target, method, params) {
-  return new Promise((resolve, reject) => {
-    chrome.debugger.sendCommand(target, method, params || {}, (result) => {
-      const err = chrome.runtime.lastError;
-      if (err) reject(new Error(err.message));
-      else resolve(result);
-    });
-  });
-}
-
-function attachDebugger(target) {
-  return new Promise((resolve, reject) => {
-    chrome.debugger.attach(target, ATTACH_VERSION, () => {
-      const err = chrome.runtime.lastError;
-      if (err) reject(new Error(err.message));
-      else resolve();
-    });
-  });
-}
-
+/**
+ * Set a tab, or a frame or worker auto-attached in it, up for recording.
+ *
+ * Without a time limit (see sendCommand in cdp.js): a tab whose page shows a
+ * dialog is set up, and recorded, once the dialog is closed. Start waits for
+ * it at most ATTACH_WAIT_MS, and Stop's detach fails what is still waiting.
+ */
 async function enableDomains(target) {
   await sendCommand(target, 'Network.enable', {
     maxTotalBufferSize: 200 * 1024 * 1024,
@@ -196,12 +244,6 @@ async function enableDomains(target) {
     waitForDebuggerOnStart: false,
     flatten: true,
   }).catch(() => {});
-}
-
-function detachTab(tabId) {
-  return new Promise((resolve) =>
-    chrome.debugger.detach({ tabId }, () => resolve(chrome.runtime.lastError?.message ?? null)),
-  );
 }
 
 async function attachTab(tabId, url) {
@@ -247,7 +289,7 @@ async function attachTab(tabId, url) {
     const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
     if (listed !== -1) {
       ctx.attachErrors.splice(listed, 1);
-      await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
+      await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
     // A tab can go to the server while it is being attached, and its tab
     // event then finds it not attached yet, with nothing to let go of.
@@ -267,7 +309,7 @@ async function attachTab(tabId, url) {
     const message = String(failure.message || failure);
     if (!ctx.attachErrors.some((e) => e.tabId === tabId)) {
       ctx.attachErrors.push({ tabId, url, message });
-      await writeState({ attachErrors: ctx.attachErrors.slice(-10) });
+      await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
   }
 }
@@ -292,19 +334,18 @@ async function letGo(ctx, tabId) {
  * Returns the tracked tabs Chrome would not detach, with its reason. Such a
  * session stays, banner and all, so Stop reports it rather than forgetting it.
  */
-async function detachAll() {
-  if (!live) return [];
+async function detachAll(attached = live?.attached ?? new Set()) {
   const tabs = await chrome.tabs.query({});
-  const tabIds = new Set(live.attached);
+  const tabIds = new Set(attached);
   for (const tab of tabs) if (tab.id != null) tabIds.add(tab.id);
   const stuck = [];
   for (const tabId of tabIds) {
     const message = await detachTab(tabId);
-    if (message && live.attached.has(tabId) && !/not attached/i.test(message)) {
+    if (message && attached.has(tabId) && !/not attached/i.test(message)) {
       stuck.push({ tabId, url: tabs.find((t) => t.id === tabId)?.url, message });
     }
   }
-  live.attached.clear();
+  attached.clear();
   return stuck;
 }
 
@@ -331,7 +372,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // leaves out everything it loads (see Capture.onServer), and records the
     // next page it loads elsewhere.
     if (live.capture.onServer(params.targetInfo?.url)) {
-      sendCommand(source, 'Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
+      // A late answer is of no use: Chrome lets go of the target either way.
+      sendCommandWithin(source, 'Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
       return;
     }
     enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
@@ -487,12 +529,7 @@ function urlFilter(config) {
 }
 
 async function start({ label, project = null, windowId = null, resume = null, stopSignal = null }) {
-  if (live) return readState();
-  // Checked before anything else, so a refused Start changes nothing.
-  if (!resume) {
-    const refused = await keepLeftovers();
-    if (refused) return refused;
-  }
+  if (live) return status();
 
   // The project and the settings are fixed here, and a resume takes them from
   // the state rather than from storage. Chunks are addressed by (project,
@@ -502,12 +539,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // passes the picked project in rather than relying on storage having
   // settled first.
   const config = captureConfig(await loadConfig(), { project, resume });
-  if (!resume) await selectProject(config.project);
-  // A resume continues a capture after the worker was evicted, so the entries
-  // already in the database belong to it and must not be cleared. Otherwise
-  // anything still queued was uploaded by keepLeftovers(), or the user chose
-  // to discard it.
-  if (!resume) await store.clearAll();
+  if (!resume) {
+    await selectProject(config.project);
+    // What earlier captures left queued stays theirs and goes on uploading to
+    // them (see drain()). Only a capture recorded with uploads off, kept in
+    // this browser for Save .har, goes when the next one starts, as in 1.0.
+    for (const record of await store.listCaptures()) {
+      if (!record.uploadEnabled) await discardQueue(record.captureId);
+    }
+  }
 
   const captureId = resume ? resume.captureId : newCaptureId(label);
   const uploader = new Uploader(config);
@@ -521,9 +561,29 @@ async function start({ label, project = null, windowId = null, resume = null, st
   const startTab =
     resume?.activeTabId != null ? await chrome.tabs.get(resume.activeTabId).catch(() => null) : null;
 
-  live = {
+  /** How this capture is uploaded, while recording and after Stop. See contextFor(). */
+  const ctx = {
+    captureId,
     config,
     uploader,
+    handshaken: false,
+    /**
+     * Largest batch this server will accept, in bytes.
+     *
+     * Starts at the configured flush size, is lowered to whatever the server
+     * advertises at handshake, and is halved again on a 413. It only shrinks
+     * within a capture; growing it back would rediscover the same limit.
+     */
+    maxBatchBytes: config.flushBytes,
+    /** Estimated bytes queued since the last upload, which call for the next one. */
+    pendingBytes: 0,
+  };
+  contexts.set(captureId, ctx);
+
+  const run = {
+    captureId,
+    config,
+    ctx,
     attached: new Set(),
     refused: new Set(),
     /** Tabs Chrome detached, by the timer that attaches them again. */
@@ -540,56 +600,93 @@ async function start({ label, project = null, windowId = null, resume = null, st
     inflight: new Set(),
     /** Serialises IndexedDB writes, which must stay ordered. */
     writes: Promise.resolve(),
-    pendingBytes: 0,
-    /**
-     * Largest batch this server will accept, in bytes.
-     *
-     * Starts at the configured flush size, is lowered to whatever the server
-     * advertises at handshake, and is halved again on a 413. It only shrinks
-     * within a capture; growing it back would rediscover the same limit.
-     */
-    maxBatchBytes: config.flushBytes,
     stopping: false,
     capture: null,
   };
+  live = run;
 
-  live.capture = new Capture({
+  run.capture = new Capture({
     config,
     matches: urlFilter(config),
+    // Body reads, without a time limit: a body Chrome hands over late, after
+    // a dialog the page showed, is still kept. Nothing waits for them but
+    // Stop, which waits at most STOP_GRACE_MS (see sendCommand in cdp.js).
     send: sendCommand,
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it
       // is more expensive than the write itself.
-      live.pendingBytes +=
+      ctx.pendingBytes +=
         (entry.response?.content?.size || 0) + (entry.request?.postData?.text?.length || 0) + 2048;
-      live.writes = live.writes.then(async () => {
-        await store.appendEntry(entry);
+      run.writes = run.writes.then(async () => {
+        await store.appendEntry(captureId, entry);
         const state = await writeState({
-          entries: live.capture.stats.entries,
-          bytes: live.capture.stats.bytes,
+          entries: run.capture.stats.entries,
+          bytes: run.capture.stats.bytes,
         });
-        if (state.entries % config.flushEntries === 0 || live.pendingBytes >= config.flushBytes) {
-          flushSoon();
+        if (state.entries % config.flushEntries === 0 || ctx.pendingBytes >= config.flushBytes) {
+          flushSoon(captureId);
         }
       });
     },
     onPage: (page) => {
-      live.writes = live.writes.then(() => store.appendPage(page));
+      run.writes = run.writes.then(() => store.appendPage(captureId, page));
     },
   });
 
   if (resume) {
-    live.capture.stats.entries = resume.entries || 0;
-    live.capture.stats.bytes = resume.bytes || 0;
+    run.capture.stats.entries = resume.entries || 0;
+    run.capture.stats.bytes = resume.bytes || 0;
   }
 
   // What a resume needs to carry on as this capture started. Rewriting it on a
   // resume changes nothing, except for a capture begun by 1.0.0, which saved
   // none, or one whose tab did not survive a browser restart: what it resumed
   // with is then kept for any later restart.
-  const pinned = { settings: pinSettings(config), activeTabId: live.activeTabId };
+  const pinned = { settings: pinSettings(config), activeTabId: run.activeTabId };
   const startedAt = Date.now();
+  if (!resume) {
+    await store.putCapture(
+      store.newCapture({
+        captureId,
+        project: config.project,
+        label: label || '',
+        startedAt,
+        settings: pinned.settings,
+        uploadEnabled: uploader.enabled,
+        unsentStart: uploader.enabled
+          ? {
+              captureId,
+              label: label || '',
+              startedAt: new Date(startedAt).toISOString(),
+              userAgent: navigator.userAgent,
+              scope: config.scope,
+              bodies: config.bodies,
+              redacted: Boolean(config.redactSecrets),
+            }
+          : null,
+      }),
+    );
+  } else {
+    // Its record says where its chunks go. One begun by 1.0.0 had no
+    // settings, and keeps those it resumed with from now on, as the state
+    // does.
+    const record = await store.updateCapture(captureId, (r) => ({ ...r, settings: r.settings ?? pinned.settings }));
+    if (!record) {
+      await store.putCapture({
+        ...store.newCapture({
+          captureId,
+          project: config.project,
+          label: resume.label || '',
+          startedAt: resume.startedAt ?? null,
+          settings: pinned.settings,
+          uploadEnabled: uploader.enabled,
+        }),
+        seq: resume.seq || 0,
+        uploaded: resume.uploaded || 0,
+      });
+    }
+  }
   await writeState(
     resume
       ? { recording: true, captureId, uploadEnabled: uploader.enabled, ...pinned }
@@ -603,152 +700,201 @@ async function start({ label, project = null, windowId = null, resume = null, st
           project: config.project,
           ...pinned,
           attachErrors: [],
-          unsentStart: uploader.enabled
-            ? {
-                captureId,
-                label: label || '',
-                startedAt: new Date(startedAt).toISOString(),
-                userAgent: navigator.userAgent,
-                scope: config.scope,
-                bodies: config.bodies,
-                redacted: Boolean(config.redactSecrets),
-              }
-            : null,
         },
     // Written through immediately: this is what tells the next worker that a
     // capture is in progress if this one is evicted.
     { now: true },
   );
 
-  await keepaliveOn();
+  // After `live` is set, so a drain run ending meanwhile leaves it open.
+  await syncKeepalive();
   // A tab whose page does not answer is attached when it does, and is not
   // waited for: Start, and the Stop or Push now queued behind it, would
   // otherwise wait until its dialog was closed. Stop detaches it meanwhile.
   await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything()));
-  await chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 0.5 });
+  await scheduleTicks();
 
   if (uploader.enabled) {
     // Ask what this server accepts before the first chunk goes out, so a
     // self-hosted server is not held to the conservative default limit.
-    await unlessStopped(stopSignal, () => uploader.handshake());
-    live.maxBatchBytes = Math.min(config.flushBytes, uploader.maxChunkBytes);
+    await unlessStopped(stopSignal, async () => {
+      ctx.handshaken = Boolean(await uploader.handshake());
+    });
+    ctx.maxBatchBytes = Math.min(config.flushBytes, uploader.maxChunkBytes);
     if (uploader.protocolMismatch) await writeState({ lastError: uploader.protocolMismatch });
     if (uploader.browseUrl) await writeState({ browseUrl: uploader.browseUrl });
   }
 
   // Sends the capture's start. A resumed capture's went out before, or goes
-  // with its next upload, as does that of a capture Stop is waiting for.
-  if (uploader.enabled && !resume) await unlessStopped(stopSignal, () => flush());
+  // with its next upload, as does that of a capture Stop is waiting for. Only
+  // this capture's uploads come first: an earlier capture still uploading
+  // what it left does not hold it up.
+  if (uploader.enabled && !resume) await unlessStopped(stopSignal, () => flush(captureId));
 
-  return readState();
+  return status();
 }
 
 /**
- * Before a new capture clears the queue, upload what a stopped capture left in
- * it to that capture, and refuse to start if that fails.
+ * Stop recording, in two phases, so that no single event of the service
+ * worker runs long: Chrome ends a worker whose event runs past five minutes,
+ * and an upload against a slow server, request timeouts and all, can take
+ * that long.
  *
- * Returns the state to answer Start with when refusing, or null to go ahead.
- * Discarding the entries is left to the user: Start clicked again on the
- * warning a refused Start showed goes ahead and clears them. Push now and
- * Save .har show the same warning, but a Start after them has not been
- * refused yet, so it reports the entries first.
+ * The first runs here, inside the popup's message, one at a time with Start
+ * and the resume (see serially()): it detaches the tabs, queues everything
+ * recorded, marks the capture stopped and answers. The second, the upload of
+ * what is left and the finish, is the drain's (see drain()), which starts at
+ * once and runs from the flush alarm under the keepalive; a Start can begin
+ * meanwhile.
  */
-async function keepLeftovers() {
-  const prev = await readState();
-  const shown = prev.lastError;
-  const flushed = await flush({ final: true });
-  const left = await store.counts();
-  if (!prev.uploadEnabled || !prev.captureId) return null;
-  if (!left.entries && !left.pages) {
-    // All uploaded. A finish that failed afterwards (a 404 means the server
-    // has no such capture, so it will not list what was just sent) would be
-    // cleared unseen by the new capture's state, so Start shows it once
-    // instead, and goes ahead when clicked again on it. A capture whose start
-    // has not got through yet tries again each time, and can fail again.
-    if (!flushed?.finishError) return null;
-    const failed = `The requests left from ${prev.captureId} were uploaded, but finishing that capture failed: ${flushed.finishError}. Start again to begin a new capture.`;
-    if (shown === failed) return null;
-    return writeState({ lastError: failed }, { now: true });
+async function stop() {
+  if (!live) return status();
+  const ctx = live;
+  ctx.stopping = true;
+  // What a socket still open now is taken to have lasted until.
+  const endedAt = Date.now();
+
+  // No flush starts while the last entries are being filed; the drain sets
+  // the alarm again for what is left.
+  await chrome.alarms.clear(FLUSH_ALARM);
+  // A worker restarted from here on finishes this Stop rather than resuming
+  // the capture (see finishInterruptedStop()).
+  await writeState({ stopping: true, endedAt }, { now: true });
+  for (const timer of ctx.reattach.values()) clearTimeout(timer);
+  ctx.reattach.clear();
+  // Detaching fails every command still waiting for an answer ("Detached while
+  // handling command."), so handlers still reading a body when Stop was clicked
+  // get time to finish while the debugger is attached. The wait is bounded so
+  // that a page which never answers cannot hold Stop up: detaching then fails
+  // what is left, and those entries are kept without their body. The set is
+  // complete, because events are ignored once `stopping` is set.
+  const settled = Promise.allSettled([...ctx.inflight]);
+  await waitAtMost(STOP_GRACE_MS, settled);
+  const stuck = await detachAll();
+  await settled;
+  await ctx.capture.drain({ endedAt });
+  await ctx.writes.catch(() => {});
+
+  const { captureId } = ctx;
+  const record = await store.updateCapture(captureId, { stopped: true, endedAt, entries: ctx.capture.stats.entries });
+  live = null;
+
+  const end = {
+    recording: false,
+    stopping: false,
+    draining: uploadable(record),
+    endedAt,
+    pending: (await store.counts(captureId)).entries,
+  };
+  if (stuck.length) {
+    const tabs = stuck.map((t) => `${t.url || `tab ${t.tabId}`}: ${t.message}`).join('; ');
+    end.detachError = `${stuck.length} tab${stuck.length > 1 ? 's' : ''} could not be detached, and may still show the debugging banner until closed (${tabs}).`;
   }
-  const warning = leftoversWarning(prev, left);
-  // Still showing, and for the same entries: the count is part of the text.
-  if (shown === warning && prev.discardOffer === warning) return null;
-  return writeState({ lastError: warning, discardOffer: warning }, { now: true });
-}
-
-/** What the popup says about a stopped capture's entries still queued. */
-function leftoversWarning(state, left) {
-  const what = left.entries ? `${left.entries} request${left.entries === 1 ? '' : 's'}` : 'Page details';
-  return keptProject(state)
-    ? `${what} from ${state.captureId} could not be uploaded. Push now to retry, Save .har to keep them, or Start again to discard them.`
-    : `${what} from ${state.captureId} cannot be uploaded, because the version that recorded them did not keep their project. Save .har to keep them, or Start again to discard them.`;
+  await writeState(end, { now: true });
+  // The second phase, from the flush alarm, and from now: not awaited, since
+  // it is not this message's work. Should this worker go, the alarm or the
+  // keepalive starts the next, which picks the drain up (see drain()). The
+  // keepalive stays while any drain needs it, an earlier capture's included.
+  await scheduleTicks();
+  if (end.draining) drainSoon();
+  await syncKeepalive();
+  return status();
 }
 
 /**
- * Whether the state's project is reliably the stopped capture's own.
- *
- * Only start() writes it now. 1.0.0 also wrote it whenever a project was
- * picked in the popup, which is the usual thing to do between Stop and Start,
- * so a capture 1.0.0 stopped may carry the next capture's project instead.
- * Its leftovers sent there would be filed under a capture that does not
- * exist, and dropped locally once the server took them. Such a capture is the
- * one kind with no pinned settings, which 1.0.0 did not save.
+ * Finish a Stop whose first phase a worker restart cut short: the state says
+ * recording, and stopping. Resuming the capture would attach the tabs again,
+ * so this worker does what is left of the first phase that it can: it
+ * detaches every tab, which may still be held, and marks the capture stopped.
+ * What the old worker had not filed yet went with it, as on any restart.
  */
-function keptProject(state) {
-  return state.settings != null;
+async function finishInterruptedStop(state) {
+  await detachAll(new Set());
+  const record = await store.updateCapture(state.captureId, { stopped: true, endedAt: state.endedAt ?? Date.now() });
+  await writeState(
+    { recording: false, stopping: false, draining: uploadable(record), pending: (await store.counts(state.captureId)).entries },
+    { now: true },
+  );
+  // The old worker's keepalive is still open. The drain that follows keeps
+  // it while it has something to upload.
+  await syncKeepalive();
+}
+
+// ---------------------------------------------------------------------------
+// Uploads
+// ---------------------------------------------------------------------------
+
+/** Per capture: how it is uploaded, kept for the worker's life. See contextFor(). */
+const contexts = new Map();
+/** Per capture: its uploads, one after another. See onChain(). */
+const chains = new Map();
+/** Captures with an upload queued by flushSoon() that has not run yet. */
+const flushQueued = new Set();
+
+/**
+ * Whether a capture's queue can be uploaded: it was recorded with uploads on,
+ * and with its settings, the server among them, pinned. A capture recorded by
+ * 1.0.0 has none, and its project is not known (see upgradeFrom1() in
+ * store.js): its entries stay for Save .har, or Discard.
+ */
+function uploadable(record) {
+  return Boolean(record?.uploadEnabled && record.settings);
 }
 
 /**
- * Upload context for a stopped capture whose entries are still queued.
- *
- * A failed final upload leaves entries behind after Stop. They belong to the
- * capture that recorded them, so Push now, Save .har and the next Start send
- * them there: same id, same project, next seq. The context is kept per
- * capture so that a 413's smaller batch size carries over from one attempt to
- * the next. null when there is nothing to send.
+ * What uploading a capture needs: its uploader, and the batch size learnt
+ * from the server. The live capture's is made by start(). A stopped one's is
+ * made from its record, the first time it is needed by this worker: its own
+ * settings and project, and the secret as Settings holds it now, so that a
+ * secret corrected since is used. The handshake is tried again until it gets
+ * through.
  */
-async function stoppedContext() {
-  const state = await readState();
-  if (state.recording || !state.uploadEnabled || !state.captureId) return null;
-  const left = await store.counts();
-  // A capture whose start never got through has something to send even with
-  // nothing queued: the start, then the finish the server refused without it.
-  if (!left.entries && !left.pages && !state.unsentStart) return null;
-  if (!keptProject(state)) {
-    // There is no safe project to send them to. They stay queued for Save
-    // .har, or for Start to discard, and Push now says why nothing happened.
-    await writeState({ lastError: leftoversWarning(state, left) }, { now: true });
-    return null;
+async function contextFor(record) {
+  if (live?.captureId === record.captureId) return live.ctx;
+  const config = captureConfig(await loadConfig(), { resume: record });
+  let ctx = contexts.get(record.captureId);
+  if (!ctx) {
+    ctx = { captureId: record.captureId, config, uploader: new Uploader(config), handshaken: false, maxBatchBytes: config.flushBytes, pendingBytes: 0 };
+    contexts.set(record.captureId, ctx);
+  } else if (ctx.uploader.secret !== config.ingestSecret) {
+    const learnt = ctx.uploader;
+    ctx.uploader = new Uploader(config);
+    Object.assign(ctx.uploader, { maxChunkBytes: learnt.maxChunkBytes, serverProtocol: learnt.serverProtocol, ui: learnt.ui });
   }
-  // The settings and the project it was recorded with, as for a resume, so its
-  // leftovers go to the capture its other chunks went to.
-  const config = captureConfig(await loadConfig(), { resume: state });
-  const uploader = new Uploader(config);
-  if (!uploader.enabled) return null;
-  await uploader.handshake();
-  if (stopped?.captureId !== state.captureId) {
-    stopped = { captureId: state.captureId, pendingBytes: 0, maxBatchBytes: config.flushBytes };
+  ctx.config = config;
+  if (ctx.uploader.enabled && !ctx.handshaken) {
+    ctx.handshaken = Boolean(await ctx.uploader.handshake());
+    ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
   }
-  // Rebuilt each time, so a secret corrected in Settings since is used.
-  stopped.config = config;
-  stopped.uploader = uploader;
-  stopped.maxBatchBytes = Math.min(stopped.maxBatchBytes, uploader.maxChunkBytes);
-  return stopped;
+  return ctx;
 }
 
 /**
- * Push whatever is queued, one run at a time.
+ * Run `work` for a capture after everything already queued for it, and
+ * resolve to what it returned.
  *
- * Chained rather than guarded by a boolean so that awaiting the returned
- * promise waits for a run beginning no earlier than this call, which is what
- * stop() needs. A flag would let stop() return mid-batch and orphan the
- * entries queued behind it. Resolves to what that run returned.
+ * One capture's uploads run one at a time, so a seq is never sent by two at
+ * once; different captures' go side by side, so a capture still uploading what
+ * it left does not hold up the next one's. Awaiting the returned promise waits
+ * for a run beginning no earlier than this call, which is what Stop needs.
  */
-function flush(opts = {}) {
-  flushChain = flushChain
-    .then(() => runFlush(opts))
-    .catch((err) => console.warn('[har] flush', String(err)));
-  return flushChain;
+function onChain(captureId, work) {
+  const run = (chains.get(captureId) ?? Promise.resolve())
+    .then(work)
+    .catch((err) => {
+      console.warn('[har] upload', String(err));
+      return { error: err };
+    });
+  chains.set(captureId, run);
+  run.then(() => {
+    if (chains.get(captureId) === run) chains.delete(captureId);
+  });
+  return run;
+}
+
+/** Upload what a capture has queued, after its uploads under way. Resolves to what runFlush() returned. */
+function flush(captureId, opts = {}) {
+  return onChain(captureId, () => runFlush(captureId, opts));
 }
 
 /**
@@ -762,48 +908,10 @@ function flush(opts = {}) {
  * not answer, and Stop's final upload, Push now and the next Start waited
  * behind every run in it.
  */
-function flushSoon() {
-  if (flushQueued) return;
-  flushQueued = true;
-  flush().finally(() => {
-    flushQueued = false;
-  });
-}
-
-/**
- * The seq of the last chunk the server acknowledged.
- *
- * Read from IndexedDB, where it is committed with the deletion of the batch it
- * numbered, rather than from the state: a restart, or a failure after the
- * deletion, can leave the state one chunk behind, and reusing a seq replaces
- * that chunk on the server. A capture with no chunk yet has no stored seq, and
- * neither does one begun by 1.0.0, which kept it only in the state.
- */
-async function lastSeq(state) {
-  return store.getMeta('seq', state.seq);
-}
-
-/**
- * Send the capture's `start` if the server has not acknowledged one.
- *
- * It is sent once when the capture starts, and a failure there, such as the
- * server being down, used to be final. The server accepts chunks without it,
- * but does not list the capture, and refuses its finish as unknown, so the
- * uploaded entries could not be read at all. It is therefore sent again
- * before every upload until it gets through, which the protocol allows:
- * a repeated start leaves the chunks alone. A failure is shown but does not
- * hold the chunks back.
- */
-async function sendStart(ctx) {
-  const state = await readState();
-  const op = state.unsentStart;
-  if (!op || op.captureId !== state.captureId) return;
-  try {
-    await ctx.uploader.start(op);
-    await writeState({ unsentStart: null }, { now: true });
-  } catch (err) {
-    await writeState({ lastError: `start: ${String(err.message || err)}` }, { now: true });
-  }
+function flushSoon(captureId) {
+  if (flushQueued.has(captureId)) return;
+  flushQueued.add(captureId);
+  flush(captureId).finally(() => flushQueued.delete(captureId));
 }
 
 /** How many uploads one flush makes after a 413 before leaving the rest to the next. */
@@ -820,66 +928,58 @@ const TOO_LARGE_RETRIES = 8;
  * took one click per 413. Bounded, so a server that refuses everything does
  * not hold the flush chain.
  */
-async function runFlush(opts = {}) {
+async function runFlush(captureId, opts = {}) {
   for (let attempt = 0; ; attempt += 1) {
-    const result = await uploadQueued(opts);
+    const result = await uploadQueued(captureId, opts);
     if (!result?.tooLarge || attempt >= TOO_LARGE_RETRIES) return result;
   }
 }
 
-async function uploadQueued({ final = false } = {}) {
-  const ctx = live ?? (await stoppedContext());
-  if (!ctx || !ctx.uploader.enabled) return;
+/**
+ * Upload a capture's queue: one batch, or with `final` all of it, and for a
+ * stopped capture whose queue is empty, its finish (see finishCapture()).
+ * `deadline` stops a final run from starting another batch after it.
+ *
+ * Resolves to null when it ran out of work or time, { finished } once a
+ * stopped capture is all uploaded, { tooLarge, error } after a 413 that
+ * leaves a smaller retry, and { error } after any other failure, which
+ * leaves the batch to be sent again.
+ */
+async function uploadQueued(captureId, { final = false, deadline = Infinity } = {}) {
+  let record = await store.getCapture(captureId);
+  if (!record || !uploadable(record)) return null;
+  const ctx = await contextFor(record);
+  if (!ctx.uploader.enabled) return { error: new Error('no ingest secret is set: open Settings to set one') };
 
   let batch = null;
-  let sent = null; // the captureId and seq the batch went out under
+  let sent = null; // the seq the batch went out under
   try {
-    await sendStart(ctx);
+    record = await sendStart(record, ctx);
     for (;;) {
-      batch = await store.peekBatch({
+      // The batch pinned for the next seq, or a new one pinned now (see
+      // store.pinBatch()). maxBatchBytes is the whole chunk, as the server
+      // counts it, so the batch has what the envelope leaves.
+      batch = await store.pinBatch(captureId, {
         maxEntries: ctx.config.flushEntries,
-        maxBytes: ctx.maxBatchBytes,
+        maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, record.seq + 1),
       });
+      // Discarded meanwhile.
+      if (!batch) return null;
       if (!batch.entries.length && !batch.pages.length) {
-        // A stopped capture's leftovers are all uploaded now. The finish sent
-        // at Stop did not count them, or never arrived, so send it again:
-        // finish merges into the metadata, so repeating it is safe.
-        if (ctx !== live) {
-          const state = await readState();
-          try {
-            await ctx.uploader.finish(state.captureId, {
-              endedAt: new Date(state.endedAt ?? Date.now()).toISOString(),
-              entries: state.uploaded,
-              chunks: await lastSeq(state),
-            });
-          } catch (err) {
-            const finishError = String(err.message || err);
-            await writeState({ lastError: `finish: ${finishError}` });
-            // Returned for keepLeftovers(), which must not let Start clear it.
-            return { finishError };
-          }
-        }
-        break;
+        return record.stopped ? await finishCapture(record, ctx) : null;
       }
 
-      const state = await readState();
-      const seq = (await lastSeq(state)) + 1;
-      sent = { captureId: state.captureId, seq };
-      await ctx.uploader.chunk(state.captureId, seq, batch.entries, batch.pages);
+      sent = { seq: batch.seq };
+      await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages);
       // The local copy is dropped only after the server acknowledged the chunk,
       // and in the same transaction that records its seq as used.
-      await store.dropBatch(batch.keys, batch.pageKeys, seq);
+      record = await store.commitBatch(captureId, batch);
       ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
-      await writeState(
-        {
-          seq,
-          uploaded: state.uploaded + batch.entries.length,
-          pending: (await store.counts()).entries,
-          lastError: null,
-        },
-        { now: true },
-      );
-      if (!final && batch.entries.length < ctx.config.flushEntries) break;
+      // Discarded meanwhile.
+      if (!record) return null;
+      await reflect(record, { lastError: null, retryAt: null });
+      if (!final && batch.entries.length < ctx.config.flushEntries) return null;
+      if (Date.now() > deadline) return null;
     }
   } catch (err) {
     // A 413 means the batch itself is too large, so retrying it unchanged would
@@ -888,7 +988,7 @@ async function uploadQueued({ final = false } = {}) {
       const halved = () =>
         Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
       if (batch?.entries.length === 1) {
-        // A batch of one is refused for its entry's own size, and peekBatch
+        // A batch of one is refused for its entry's own size, and pinBatch
         // always takes the oldest entry, so a smaller batch cannot help: the
         // entry would be refused forever and hold up the queue. A copy cut
         // down to fit is stored in its place instead, and the batch size is
@@ -900,85 +1000,250 @@ async function uploadQueued({ final = false } = {}) {
         let room;
         if (err.maxChunkBytes) {
           ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, err.maxChunkBytes);
-          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(sent.captureId, sent.seq, batch.pages);
+          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, sent.seq, batch.pages);
         } else {
           ctx.maxBatchBytes = halved();
           room = ctx.maxBatchBytes;
         }
-        await store.replaceEntry(batch.keys[0], fitEntry(batch.entries[0], room));
+        await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
       } else {
-        // Halve the limit, and the retry sends a smaller batch.
+        // Halve the limit, so that the retry picks a smaller batch.
         ctx.maxBatchBytes = halved();
       }
+      // The server stored none of this batch, so the retry pins a new one
+      // under the same seq: smaller, or led by the copy cut down to fit,
+      // with whatever fits behind it. Pinned as it was, the copy went alone,
+      // and while recording the entries behind it waited for the next tick.
+      await store.unpin(captureId);
     }
-    // Nothing was deleted, so the same entries go out again: at once after a
-    // 413 (see runFlush), otherwise on the next tick.
-    await writeState(
-      { lastError: String(err.message || err), pending: (await store.counts()).entries },
-      { now: true },
-    );
-    if (err?.tooBig) return { tooLarge: true };
+    // Nothing was deleted. After a 413 the new batch goes out at once (see
+    // runFlush); otherwise the pinned batch goes out again on the next tick.
+    await reflect(record, { lastError: String(err.message || err) });
+    return err?.tooBig ? { tooLarge: true, error: err } : { error: err };
   }
 }
 
-async function stop() {
-  if (!live) return readState();
-  const ctx = live;
-  ctx.stopping = true;
-  // What a socket still open now is taken to have lasted until.
-  const endedAt = Date.now();
-
-  await chrome.alarms.clear(FLUSH_ALARM);
-  for (const timer of ctx.reattach.values()) clearTimeout(timer);
-  ctx.reattach.clear();
-  // Detaching fails every command still waiting for an answer ("Detached while
-  // handling command."), so handlers still reading a body when Stop was clicked
-  // get time to finish while the debugger is attached. The wait is bounded so
-  // that a page which never answers cannot hold Stop up: detaching then fails
-  // what is left, and those entries are kept without their body. The set is
-  // complete, because events are ignored once `stopping` is set.
-  const settled = Promise.allSettled([...ctx.inflight]);
-  await waitAtMost(STOP_GRACE_MS, settled);
-  const stuck = await detachAll();
-  await settled;
-  await ctx.capture.drain({ endedAt });
-  await ctx.writes.catch(() => {});
-  await flush({ final: true });
-
-  const state = await readState();
-  if (ctx.uploader.enabled) {
-    await ctx.uploader
-      .finish(state.captureId, {
-        endedAt: new Date().toISOString(),
-        entries: state.uploaded,
-        chunks: await lastSeq(state),
-      })
-      .catch((err) => writeState({ lastError: `finish: ${String(err.message || err)}` }));
+/**
+ * Send the capture's `start` if the server has not acknowledged one.
+ *
+ * It is sent once when the capture starts, and a failure there, such as the
+ * server being down, used to be final. The server accepts chunks without it,
+ * but does not list the capture, and refuses its finish as unknown, so the
+ * uploaded entries could not be read at all. It is therefore sent again
+ * before every upload until it gets through, which the protocol allows:
+ * a repeated start leaves the chunks alone. A failure is shown but does not
+ * hold the chunks back.
+ */
+async function sendStart(record, ctx) {
+  if (!record.unsentStart) return record;
+  try {
+    await ctx.uploader.start(record.unsentStart);
+    return (await store.updateCapture(record.captureId, { unsentStart: null })) ?? record;
+  } catch (err) {
+    await reflect(record, { lastError: `start: ${String(err.message || err)}` });
+    return record;
   }
+}
 
-  live = null;
-  await keepaliveOff();
-  const pending = (await store.counts()).entries;
-  const end = { recording: false, endedAt: Date.now(), pending };
-  if (stuck.length) {
-    const tabs = stuck.map((t) => `${t.url || `tab ${t.tabId}`}: ${t.message}`).join('; ');
-    const said = `${stuck.length} tab${stuck.length > 1 ? 's' : ''} could not be detached, and may still show the debugging banner until closed (${tabs}).`;
-    end.lastError = [said, (await readState()).lastError].filter(Boolean).join(' ');
+/**
+ * Finish a stopped capture whose queue is empty, and forget it: everything it
+ * recorded is on the server. finish merges into the metadata, so sending it
+ * again after an answer that was lost is safe.
+ *
+ * A 404 once the server has acknowledged the start means it holds no such
+ * capture, as when it was deleted there meanwhile. Sending finish again could
+ * not change that, and nothing else is left to send, so the capture is
+ * forgotten all the same, and the refusal shown.
+ */
+async function finishCapture(record, ctx) {
+  let refused = null;
+  try {
+    await ctx.uploader.finish(record.captureId, {
+      endedAt: new Date(record.endedAt ?? Date.now()).toISOString(),
+      entries: record.uploaded,
+      chunks: record.seq,
+    });
+  } catch (err) {
+    if (!/^ingest 404\b/.test(String(err.message)) || record.unsentStart) throw err;
+    refused = `finish: ${String(err.message || err)}`;
   }
-  return writeState(end, { now: true });
+  await store.discardCapture(record.captureId);
+  contexts.delete(record.captureId);
+  await reflect({ ...record }, { pending: 0, draining: false, lastError: refused, retryAt: null });
+  return { finished: true };
+}
+
+/**
+ * Mirror a capture's upload into the state, when it is the capture the popup
+ * shows. `patch` adds to, or overrides, what the record says.
+ *
+ * Checked again when the patch is merged (see writeState()): a Start can
+ * show its new capture while the count is read.
+ */
+async function reflect(record, patch = {}) {
+  if (!record || (await readState()).captureId !== record.captureId) return;
+  const pending = (await store.counts(record.captureId)).entries;
+  await writeState(
+    { seq: record.seq, uploaded: record.uploaded, pending, ...patch },
+    { now: true, captureId: record.captureId },
+  );
+}
+
+/**
+ * Note an attempt to upload a stopped capture that failed: the drain tries
+ * again RETRY_MIN_MS later, and twice as long after each further failure, up
+ * to RETRY_MAX_MS, so that a server gone for good is not asked every 30
+ * seconds for ever. Any upload that gets through resets it (see
+ * store.commitBatch()), and Push now tries at once.
+ */
+async function noteFailure(captureId, err) {
+  const message = String(err?.message || err);
+  const record = await store.getCapture(captureId);
+  if (!record) return;
+  const failures = (record.failures || 0) + 1;
+  const retryAt = Date.now() + Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1));
+  // The state first, so that once the record says so, the state does too.
+  await reflect(record, { lastError: message, retryAt });
+  await store.updateCapture(captureId, { failures, lastError: message, retryAt });
+}
+
+/** Delete a capture's queue and record, after any upload of it under way. */
+async function discardQueue(captureId) {
+  await onChain(captureId, () => store.discardCapture(captureId));
+  contexts.delete(captureId);
+}
+
+// ---------------------------------------------------------------------------
+// The drain: what stopped captures left, uploaded from the flush alarm
+// ---------------------------------------------------------------------------
+
+let drainChain = Promise.resolve();
+/** A run is queued by drainSoon() and has not begun yet. */
+let drainQueued = false;
+/** A run is under way. See keepaliveWanted(). */
+let drainRunning = false;
+
+/**
+ * Upload what stopped captures still have queued, each to its own server and
+ * project, oldest capture first, and finish each once it is all uploaded.
+ *
+ * Runs from the flush alarm, one run at a time, each under the offscreen
+ * keepalive (a request still waiting does not keep the worker alive) and
+ * starting no upload after DRAIN.runMs; what is left goes with the next.
+ * A capture whose attempt failed is tried again when noteFailure() said, or
+ * at once with `force`, as Push now asks. A worker restarted meanwhile picks
+ * up where this one stopped, from what the queue and the records say: the
+ * drain never attaches anything.
+ */
+function drain(opts = {}) {
+  drainChain = drainChain.then(() => drainOnce(opts)).catch((err) => console.warn('[har] drain', String(err)));
+  return drainChain;
+}
+
+/**
+ * drain(), unless a run is queued that has not begun yet: that one will see
+ * whatever is due by the time it begins. A run already under way may not, as
+ * when Stop comes while it is busy with an earlier capture, so it does not
+ * count.
+ */
+function drainSoon() {
+  if (drainQueued) return;
+  drainQueued = true;
+  drainChain = drainChain
+    .then(() => {
+      drainQueued = false;
+      return drainOnce();
+    })
+    .catch((err) => console.warn('[har] drain', String(err)));
+}
+
+async function drainOnce({ force = false } = {}) {
+  drainRunning = true;
+  try {
+    const now = Date.now();
+    const due = (await store.listCaptures()).filter(
+      (r) => r.stopped && uploadable(r) && (force || r.retryAt == null || r.retryAt <= now),
+    );
+    if (due.length) {
+      await syncKeepalive();
+      const deadline = now + DRAIN.runMs;
+      for (const record of due) {
+        if (Date.now() > deadline) break;
+        const result = await flush(record.captureId, { final: true, deadline });
+        if (result?.error) await noteFailure(record.captureId, result.error);
+      }
+    }
+  } finally {
+    // Closed unless a capture records, or another run is queued: a run with
+    // nothing due also lets go of a keepalive a restarted worker inherited.
+    drainRunning = false;
+    await syncKeepalive();
+  }
+  await scheduleTicks();
+}
+
+/**
+ * Keep the flush alarm set while it has something to do: every 30 seconds
+ * while recording, and otherwise for the next stopped capture due to be tried
+ * again. Cleared when nothing is left.
+ */
+async function scheduleTicks() {
+  if (live && !live.stopping) return chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 0.5 });
+  const waiting = (await store.listCaptures()).filter((r) => r.stopped && uploadable(r));
+  if (!waiting.length) return chrome.alarms.clear(FLUSH_ALARM);
+  const due = Math.min(...waiting.map((r) => r.retryAt ?? 0));
+  return chrome.alarms.create(FLUSH_ALARM, { when: Math.max(Date.now() + RETRY_MIN_MS, due) });
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === FLUSH_ALARM) flushSoon();
+  if (alarm.name !== FLUSH_ALARM) return;
+  if (live && !live.stopping) flushSoon(live.captureId);
+  drainSoon();
 });
+
+// ---------------------------------------------------------------------------
+// What the popup shows
+// ---------------------------------------------------------------------------
+
+/**
+ * The state, with the entries the shown capture has queued, and `waiting`:
+ * every stopped capture with something left to upload, the shown one
+ * included, for the popup to list with Save .har and Discard.
+ */
+async function status() {
+  const state = await readState();
+  const waiting = [];
+  for (const record of await store.listCaptures()) {
+    if (!record.stopped || !record.uploadEnabled) continue;
+    const queued = await store.counts(record.captureId);
+    waiting.push({
+      captureId: record.captureId,
+      project: record.project,
+      label: record.label,
+      entries: queued.entries,
+      pages: queued.pages,
+      uploadable: uploadable(record),
+      lastError: record.lastError,
+      retryAt: record.retryAt,
+    });
+  }
+  // Whether the shown capture's upload is still under way after Stop: what
+  // its record says, rather than what the state last mirrored.
+  const shown = state.recording ? null : await store.getCapture(state.captureId);
+  const draining = Boolean(shown?.stopped && uploadable(shown));
+  return { ...state, draining, pending: (await store.counts(state.captureId)).entries, waiting };
+}
 
 // ---------------------------------------------------------------------------
 // Local HAR, for when no server is configured or the server is unreachable
 // ---------------------------------------------------------------------------
 
-async function buildLocalHar() {
+async function buildLocalHar(captureId) {
   const state = await readState();
-  const { entries, pages } = await store.readAll();
+  const record = await store.getCapture(captureId);
+  // Filed under the capture's own project, whatever was picked since.
+  const about = record ?? (state.captureId === captureId ? state : {});
+  const { entries, pages } = await store.readAll(captureId);
   const byId = new Map();
   for (const page of pages) byId.set(page.id, page);
   return {
@@ -989,25 +1254,24 @@ async function buildLocalHar() {
       pages: [...byId.values()].map(({ _tabId, _startTs, ...page }) => page),
       entries: entries.sort((a, b) => String(a.startedDateTime).localeCompare(String(b.startedDateTime))),
       _capture: {
-      id: state.captureId,
-      project: state.project,
-      label: state.label,
-      startedAt: state.startedAt,
-    },
+        id: captureId,
+        project: about.project,
+        label: about.label,
+        startedAt: about.startedAt,
+      },
     },
   };
 }
 
-async function downloadLocal() {
-  const har = await buildLocalHar();
-  const state = await readState();
+async function downloadLocal(captureId) {
+  const har = await buildLocalHar(captureId);
   // A data URL is the only route to chrome.downloads from an MV3 service
   // worker: URL.createObjectURL is not available there.
   const json = JSON.stringify(har);
   const url = `data:application/json;base64,${bytesToBase64(new TextEncoder().encode(json))}`;
   await chrome.downloads.download({
     url,
-    filename: `${state.captureId || 'capture'}.har`,
+    filename: `${captureId || 'capture'}.har`,
     saveAs: true,
   });
   return { entries: har.log.entries.length };
@@ -1022,6 +1286,17 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
+/** Drop what a stopped capture has queued, as the popup's Discard asks. */
+async function discard(captureId) {
+  if (!captureId || live?.captureId === captureId) {
+    return { ...(await status()), error: 'a capture being recorded cannot be discarded' };
+  }
+  await discardQueue(captureId);
+  await writeState({ pending: 0, draining: false, lastError: null, retryAt: null }, { now: true, captureId });
+  await scheduleTicks();
+  return status();
+}
+
 // ---------------------------------------------------------------------------
 // Messages from the popup and options page
 // ---------------------------------------------------------------------------
@@ -1029,10 +1304,8 @@ function bytesToBase64(bytes) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     switch (msg?.type) {
-      case 'status': {
-        const state = await readState();
-        return { ...state, pending: (await store.counts()).entries };
-      }
+      case 'status':
+        return status();
       case 'start': {
         const stopSignal = stopAsked.signal;
         return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, stopSignal }));
@@ -1040,11 +1313,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'setProject': {
         // Refused while recording because start() pins the project.
         if (live) return { error: 'stop the current capture before switching project' };
-        // Only the setting changes. state.project stays the last capture's
-        // project, which its leftovers are uploaded to and saved under (see
-        // stoppedContext()), and picking the next project between Stop and
-        // Start is the usual order. start() writes the new capture's project,
-        // and the popup shows the setting while idle.
+        // Only the setting changes. A stopped capture keeps its own project,
+        // which what it left is uploaded to and saved under (see
+        // contextFor()), and picking the next project between Stop and Start
+        // is the usual order. start() writes the new capture's project, and
+        // the popup shows the setting while idle.
         const project = await selectProject(msg.project);
         return { project };
       }
@@ -1059,12 +1332,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         stopAsked = new AbortController();
         return serially(stop);
       case 'flush':
-        // After a resume or a Stop under way, so it flushes what they leave.
+        // After a resume or a Stop under way, so it flushes what they leave:
+        // the recording capture's queue, and every stopped capture's at once.
         await lifecycle;
-        await flush({ final: true });
-        return readState();
+        await Promise.all([live && !live.stopping ? flush(live.captureId, { final: true }) : null, drain({ force: true })]);
+        return status();
       case 'download':
-        return downloadLocal();
+        return downloadLocal(msg.captureId ?? (await readState()).captureId);
+      case 'discard':
+        return discard(msg.captureId);
       default:
         return { error: 'unknown message' };
     }
@@ -1076,11 +1352,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 // If the worker was evicted during a capture, resume it: the stored entries are
 // intact and the tabs are re-attached. Queued before any message can be
-// handled, so a Start or Stop that woke this worker waits for it.
+// handled, so a Start or Stop that woke this worker waits for it. Then the
+// drain picks up whatever stopped captures still have to send.
 {
   const stopSignal = stopAsked.signal;
   serially(async () => {
     const state = await readState();
-    if (state.recording && !live) await start({ label: state.label, resume: state, stopSignal });
-  }).catch((err) => console.warn('[har] resume failed', String(err)));
+    if (state.recording && state.stopping) await finishInterruptedStop(state);
+    else if (state.recording && !live) await start({ label: state.label, resume: state, stopSignal });
+  })
+    .catch((err) => console.warn('[har] resume failed', String(err)))
+    .finally(() => drainSoon());
 }

@@ -37,7 +37,12 @@ Until both a server and a secret are set, the popup shows a notice and captures
 stay in the browser. They can still be exported with **Save .har**.
 
 To update the extension, download it again, replace the folder and click the
-reload icon in `chrome://extensions`. Settings are kept.
+reload icon in `chrome://extensions`. Settings are kept, and so are entries
+still waiting to upload. Release 1.0.1 and earlier cannot read the queue
+later versions keep them in, so going back to one, for example to the
+extension a server of release 1.0.1 hands out, needs the extension removed
+first, which deletes whatever is still waiting: upload it, or **Save .har**,
+before.
 
 ## Record a capture
 
@@ -46,7 +51,10 @@ reload icon in `chrome://extensions`. Settings are kept.
 3. Optionally enter a **label** describing the capture.
 4. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-5. Click **Stop recording** when done.
+5. Click **Stop recording** when done. Stop answers once the tabs are
+   detached; what has not been uploaded yet goes up afterwards, and the
+   capture is finished on the server once it is all there. A new capture can
+   be started meanwhile.
 
 The popup shows the number of requests recorded, uploaded and waiting, and
 links to the server's web UI. **Push now** uploads pending entries
@@ -54,13 +62,19 @@ immediately. **Save .har** uploads pending entries and opens the web UI, or,
 when uploading is disabled, saves the locally held entries to a file.
 
 Entries that could not be uploaded by the time recording stopped stay waiting
-and still belong to that capture. **Push now** uploads them to it, **Save
-.har** saves any that still cannot be uploaded to a file, and the next
-**Start** uploads them before it begins a new capture. If they still cannot be
-uploaded, Start reports how many are waiting and discards them only when it is
-clicked again. Picking the next capture's project in between does not change
-where they go. Entries left waiting by version 1.0.0 are not uploaded, because
-1.0.0 did not keep track of their project; **Save .har** keeps them.
+and still belong to that capture: they go to its project on its server,
+whatever is picked or configured since. The extension tries again on its own,
+30 seconds later and then twice as long after each attempt that fails, up to
+15 minutes apart; **Push now** tries at once. The capture is finished on the
+server once everything it recorded is there. The popup lists every capture
+with something waiting, with **Save .har** to save what is waiting to a file
+and **Discard** to drop it, which takes a second click. Starting the next
+capture neither waits for them nor discards them. Entries left waiting by
+version 1.0.0 are not uploaded, because 1.0.0 did not keep track of their
+project; **Save .har** keeps them.
+
+A capture recorded with uploading off, or with no server or secret set, stays
+in this browser until the next capture starts.
 
 A capture id has the form `<date>-<time>-<label>` in UTC, for example
 `20260909-164200-checkout`. Ids sort chronologically.
@@ -158,12 +172,18 @@ Whatever the settings say:
 
 - **Store before send.** Each completed entry is written to IndexedDB and is
   deleted only after the server acknowledges the chunk that contains it. A
-  failed upload is retried with the same sequence number, and the server
-  replaces the chunk, so retries do not duplicate entries.
+  failed upload is retried with the same sequence number and the same
+  entries, which are fixed before the chunk is first sent, also across a
+  service worker restart, and the server replaces the chunk, so retries do not
+  duplicate entries. A chunk refused as too large (`413`) is the exception:
+  the server stored none of it, so the retry under its sequence number takes
+  a smaller batch, or the entry cut down to fit and what fits after it (see
+  below).
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`. An entry too large to upload even on its own is cut
+  responds with `413`. A batch is measured as the server measures a chunk, in
+  bytes of its uncompressed JSON, page details included. An entry too large to upload even on its own is cut
   down to the size the server reports it accepts, rather than holding up the
   entries recorded after it: it is sent without its bodies (`_bodySkipped:
   "too-large"`) and, for a WebSocket, without the frames that do not fit
@@ -183,11 +203,20 @@ Whatever the settings say:
   detaches the tabs without waiting for the server, even while Start is still
   waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
-  offscreen document keeps the worker alive while recording. If the worker is
-  stopped anyway, it resumes the capture when it restarts, with the settings it
-  started with. Chrome keeps the extension's debugger sessions through the
+  offscreen document keeps the worker alive while recording, and while what
+  a stopped capture left is being uploaded, whichever capture that is: it is
+  closed only once nothing is recording or being uploaded. If the worker is
+  stopped anyway, it resumes the capture when it restarts, with the settings
+  it started with. Chrome keeps the extension's debugger sessions through the
   restart, so the tabs already being recorded carry on and the rest are
-  attached again.
+  attached again. A worker stopped while uploading after Stop goes on with
+  the upload when it restarts, and attaches nothing; one stopped while Stop
+  was detaching the tabs finishes that Stop.
+- **Stop in two phases.** Stop detaches the tabs and queues what was recorded
+  within the popup's request, and answers. The upload of what is left, and
+  the capture's `finish`, run afterwards, so that no single event of the
+  service worker runs long: Chrome ends a worker whose event runs for more
+  than five minutes, which a long queue against a slow server could take.
 
 ## Permissions
 
@@ -197,7 +226,7 @@ Whatever the settings say:
 | `tabs` | Discover tabs to attach to |
 | `storage` | Settings and capture state |
 | `alarms` | Periodic upload of pending entries |
-| `offscreen` | Keep the service worker alive while recording |
+| `offscreen` | Keep the service worker alive while recording, and while uploading after Stop |
 | `downloads` | **Save .har** |
 | Host access to all URLs | Upload to the configured server and record any site |
 
@@ -242,10 +271,12 @@ Whatever the settings say:
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `store.js` | IndexedDB queue of entries awaiting upload |
+| `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time (no caller waits for its answer yet) |
+| `batch.js` | What goes into one chunk, measured as the server measures it |
+| `store.js` | IndexedDB queue of entries awaiting upload, kept per capture |
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
-| `offscreen.*` | Keeps the service worker alive while recording |
+| `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |
 | `tests/` | Unit tests (`npm test`) |

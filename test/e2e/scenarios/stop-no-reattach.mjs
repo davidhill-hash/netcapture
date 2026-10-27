@@ -4,10 +4,12 @@
 //   E2E_ITERATIONS=5 node test/e2e/scenarios/stop-no-reattach.mjs   (race rounds, default 2)
 //
 // An all-tabs capture uploads through a proxy that holds the `finish` request
-// for 3 s, so Stop stays under way (the capture still live, tabs already
-// detached) for that long. While it is, a new tab is opened and a recorded tab
-// navigates to another site. Afterwards the extension must hold no debugger
-// session, and the capture must hold nothing requested after Stop began.
+// for 3 s. Stop answers once the tabs are detached, and the upload it leaves,
+// finish last, runs afterwards (the drain), so it stays under way for that
+// long after Stop. While Stop or its drain is under way, a new tab is opened
+// and a recorded tab navigates to another site. Afterwards the extension must
+// hold no debugger session, and the capture must hold nothing requested after
+// Stop began.
 //
 // Idle tabs are parked on chrome://version, which is never attached: a tab at
 // about:blank is attached so that it is recorded once it navigates, and
@@ -20,8 +22,8 @@
 //                  judged by each entry's startedDateTime against the moment
 //                  the worker began Stop: a request started before it was in
 //                  flight at Stop, which Stop keeps
-//   mid-finish     Stop clicked; once the proxy holds `finish` (the tabs are
-//                  detached by then), the same tab activity
+//   mid-finish     Stop clicked; once the proxy holds `finish`, in the drain
+//                  after Stop answered, the same tab activity
 //   race-N         a new window is opened and Stop sent in one task of an
 //                  extension page, so the new tab's onCreated, and its attach,
 //                  reach the worker just ahead of Stop
@@ -34,8 +36,9 @@
 // The worker is instrumented from outside: chrome.debugger.attach and detach
 // and chrome.alarms.clear are wrapped to log calls, and listeners log
 // tabs.onCreated and requestWillBeSent. Stop's first act after setting
-// `stopping` is chrome.alarms.clear('har-flush'), so that call is "Stop
-// began".
+// `stopping` is chrome.alarms.clear('har-flush'), so the first such call after
+// Start answered is "Stop began". (The drain clears the alarm too, when it
+// has finished; each round waits for its drain before the next begins.)
 
 import * as h from '../lib/index.mjs';
 
@@ -115,6 +118,7 @@ async function round(t, ctx, { mode, tag, solo = false }) {
   await resetLog(ext);
   if (solo) await other.goto('chrome://version');
   const { state: started } = await ext.startCapture({ label: `no-reattach ${tag}`, project: PROJECT });
+  const startedAt = Date.now();
   const captureId = started.captureId;
 
   // --- something recorded before Stop ---------------------------------------
@@ -164,34 +168,42 @@ async function round(t, ctx, { mode, tag, solo = false }) {
 
   // --- Stop, and tab activity while it runs ------------------------------------
   let stopReply = null;
+  let stopAnsweredAt = null;
+  const answered = (reply) => {
+    stopAnsweredAt = Date.now();
+    return reply;
+  };
   let newPage;
   if (mode === 'race') {
     const messenger = await ext.messenger();
     stopReply = settledLater(
-      messenger.evaluate((u) => {
-        chrome.windows.create({ url: u, focused: false, width: 800, height: 600 });
-        return chrome.runtime.sendMessage({ type: 'stop' });
-      }, newTabUrl),
+      messenger
+        .evaluate((u) => {
+          chrome.windows.create({ url: u, focused: false, width: 800, height: 600 });
+          return chrome.runtime.sendMessage({ type: 'stop' });
+        }, newTabUrl)
+        .then(answered),
     );
     const target = await browser.waitForTarget((x) => x.url() === newTabUrl, { timeout: 10_000 });
     [newPage] = await Promise.all([target.page(), other.goto(navUrl)]);
   } else {
-    stopReply = settledLater(ext.clickToggle());
+    stopReply = settledLater(ext.clickToggle().then(answered));
     if (mode === 'immediate') await began;
     if (mode === 'mid-finish') await finishRow('received');
     [newPage] = await Promise.all([h.openPage(browser, newTabUrl), other.goto(navUrl)]);
   }
   await Promise.all([h.pageDone(newPage), h.pageDone(other)]);
 
-  // While the proxy holds finish, Stop is still running with the capture
-  // live and the tabs already detached.
+  // While the proxy holds finish, the drain is still running, with the tabs
+  // detached.
   const finish = await finishRow('received');
   const heldProbe = finish.releasedAt == null ? { at: Date.now(), tabs: (await ext.attachedTabs()).map((x) => x.tabId) } : null;
   if (heldProbe) heldProbe.stillHeld = finish.releasedAt == null;
 
   await stopReply;
-  const stopDoneAt = Date.now();
-  const state = await ext.status();
+  const stopDoneAt = stopAnsweredAt;
+  await finishRow('row');
+  const state = await ext.waitForDrain(captureId);
   const rightAfter = (await ext.attachedTabs()).map((x) => x.tabId);
   await h.observationWindow(AFTER_STOP_WINDOW_MS);
   const settledAfter = (await ext.attachedTabs()).map((x) => x.tabId);
@@ -200,7 +212,7 @@ async function round(t, ctx, { mode, tag, solo = false }) {
 
   const newTabId = await ext.tabIdOf(newPage).catch(() => null);
   const rec = await readLog(ext);
-  const stopAt = rec.clears.find((c) => c.name === 'har-flush')?.at ?? null;
+  const stopAt = rec.clears.find((c) => c.name === 'har-flush' && c.at >= startedAt)?.at ?? null;
   const rel = (at) => (at == null || stopAt == null ? 'n/a' : `${at - stopAt}ms`);
   const created = rec.created.find((c) => c.tabId === newTabId);
   const attachesAfterStop = rec.attaches.filter((a) => stopAt != null && a.at >= stopAt);
@@ -214,10 +226,13 @@ async function round(t, ctx, { mode, tag, solo = false }) {
   );
 
   t.check(
-    'Stop began, and the held finish kept it under way',
-    stopAt != null && finish.releasedAt - finish.at >= FINISH_DELAY_MS - 50 && finish.status === 200 && stopDoneAt - stopAt >= FINISH_DELAY_MS - 50,
-    `Stop began ${stopAt != null ? 'yes' : 'NO alarms.clear seen'}; finish held ${finish.releasedAt - finish.at} ms, status ${finish.status}; ` +
-      `Stop took ${stopAt != null ? stopDoneAt - stopAt : 'n/a'} ms`,
+    'Stop began, answered without waiting for the held finish, and the drain then sent it',
+    stopAt != null &&
+      stopDoneAt < finish.releasedAt &&
+      finish.releasedAt - finish.at >= FINISH_DELAY_MS - 50 &&
+      finish.status === 200,
+    `Stop began ${stopAt != null ? 'yes' : 'NO alarms.clear seen'}; answered ${rel(stopDoneAt)}; ` +
+      `finish received ${rel(finish.at)}, held ${finish.releasedAt - finish.at} ms, status ${finish.status}`,
   );
   const navDuringStop = servedNav.length > 0 && stopAt != null && servedNav[0].at >= stopAt && servedNav[0].at < finish.releasedAt;
   if (mode === 'race') {
@@ -229,7 +244,7 @@ async function round(t, ctx, { mode, tag, solo = false }) {
     );
   } else {
     t.check(
-      'a new tab was opened and the other tab navigated while Stop was under way',
+      'a new tab was opened and the other tab navigated while Stop or its drain was under way',
       created && stopAt != null && created.at >= stopAt && created.at < finish.releasedAt && navDuringStop && servedNew.length > 0,
       `created ${rel(created?.at)}, navigation served ${servedNav.map((r) => rel(r.at)).join(', ') || 'never'}, ` +
         `new tab served ${rel(servedNew[0]?.at)}, finish released ${rel(finish.releasedAt)}`,
@@ -249,7 +264,7 @@ async function round(t, ctx, { mode, tag, solo = false }) {
     );
   }
   t.check(
-    'nothing was attached while the proxy held finish',
+    'nothing was attached while the proxy held finish, in the drain',
     heldProbe?.stillHeld && heldProbe.tabs.length === 0,
     heldProbe ? `probe at ${rel(heldProbe.at)}: ${JSON.stringify(heldProbe.tabs)}` : 'finish was no longer held when probed',
   );
@@ -368,10 +383,12 @@ async function restartRound(t, ctx, delayMs, extraTabs = 4) {
   await Promise.all([h.pageDone(newPage), h.pageDone(other)]);
   const reply = await stopReply;
   const stopDoneAt = Date.now();
-  const state = await ext.status();
   const rightAfter = (await ext.attachedTabs()).map((x) => x.tabId);
   await h.observationWindow(AFTER_STOP_WINDOW_MS);
   const settledAfter = (await ext.attachedTabs()).map((x) => x.tabId);
+  const state = (await ext.status()).recording ? await ext.status() : await ext.waitForDrain(captureId);
+  // The drain clears the alarm once it has finished, a moment after the capture is.
+  await h.waitFor(async () => !(await ext.flushAlarm()), { timeout: 5000, what: 'the flush alarm cleared' }).catch(() => {});
   const alarm = await ext.flushAlarm();
   const newTabId = await ext.tabIdOf(newPage).catch(() => null);
   t.log(
@@ -383,7 +400,7 @@ async function restartRound(t, ctx, delayMs, extraTabs = 4) {
   if (dropped) await ext.sendMessage({ type: 'stop' }); // so the next round starts clean
   t.check(
     'a Stop sent to a resuming worker is honoured',
-    reply?.recording === false && !dropped && stopDoneAt - stopSentAt >= FINISH_DELAY_MS - 50,
+    reply?.recording === false && !dropped,
     `reply recording ${reply?.recording}, still recording afterwards ${dropped}; Stop took ${stopDoneAt - stopSentAt} ms (finish held ${FINISH_DELAY_MS} ms)`,
   );
   t.check(
@@ -402,7 +419,11 @@ async function restartRound(t, ctx, delayMs, extraTabs = 4) {
     `${har.log.entries.length} entries on the server, ` +
       `${post.length} from after Stop${post.length ? `: ${JSON.stringify(post.map((e) => h.short(e.request.url)))}` : ''}`,
   );
-  t.check('Stop leaves no flush alarm behind', dropped || !alarm, alarm ? `har-flush still set (every ${alarm.periodInMinutes} min)` : 'cleared');
+  t.check(
+    'Stop and its drain leave no flush alarm behind',
+    dropped || !alarm,
+    alarm ? `har-flush still set (every ${alarm.periodInMinutes} min)` : 'cleared',
+  );
 
   await newPage.close().catch(() => {});
   for (const page of extras) await page.close().catch(() => {});

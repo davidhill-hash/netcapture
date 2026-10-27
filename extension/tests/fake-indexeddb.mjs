@@ -1,17 +1,57 @@
 // An in-memory IndexedDB with only the surface store.js uses, so the upload
 // queue can be tested in Node, which has no IndexedDB.
 //
-// It keeps the two properties the queue's correctness rests on: a readwrite
-// transaction applies all of its writes together when it completes, and a
-// transaction may only touch the object stores it was opened on. Every commit
-// is logged, so replay(n) can rebuild the database as a restarted worker would
-// find it after a crash following the first n commits.
+// It keeps the properties the queue's correctness rests on:
+//
+//   - a readwrite transaction applies all of its writes together when it
+//     completes, and readwrite transactions run one at a time, so a read and
+//     a write in one transaction see nothing another wrote in between;
+//   - a transaction may only touch the object stores it was opened on;
+//   - opening with a higher version runs onupgradeneeded with the old version,
+//     inside a versionchange transaction that can read and rewrite records;
+//   - an index lists only records whose value has its key path, in key order
+//     and then primary-key order.
+//
+// Every commit is logged, so replay(n) can rebuild the database as a restarted
+// worker would find it after a crash following the first n commits.
+//
+// seed(version, stores) sets up a database as an older release left it,
+// before store.js opens it.
+//
+// hold(test) holds back the next request test(store, method) picks, such as
+// an index's count, until release() is called, so a test can run something
+// else at the moment the code under test is waiting for that request.
 
 const later = (fn) => setTimeout(fn, 0);
 
-/** IndexedDB key order, for the key types store.js uses. */
-const compare = (a, b) =>
-  typeof a === typeof b ? (a < b ? -1 : a > b ? 1 : 0) : typeof a === 'number' ? -1 : 1;
+const rank = (k) => (typeof k === 'number' ? 0 : typeof k === 'string' ? 1 : 2);
+/** IndexedDB key order, for the key types store.js uses: numbers, strings, arrays of them. */
+function compare(a, b) {
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  if (Array.isArray(a)) {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      const c = compare(a[i], b[i]);
+      if (c) return c;
+    }
+    return a.length - b.length;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+const validKey = (k) =>
+  (typeof k === 'number' && !Number.isNaN(k)) || typeof k === 'string' || (Array.isArray(k) && k.every(validKey));
+
+globalThis.IDBKeyRange = {
+  // As in Chrome, a range of a value that is no key, such as null, is refused.
+  only: (value) => {
+    if (!validKey(value)) throw new Error('DataError: The parameter is not a valid key.');
+    return { includes: (k) => compare(k, value) === 0 };
+  },
+  bound: (lower, upper) => ({ includes: (k) => compare(k, lower) >= 0 && compare(k, upper) <= 0 }),
+};
+
+/** The key a record has at `keyPath` (a property name), or undefined. */
+const keyAt = (value, keyPath) => (value != null && typeof value === 'object' ? value[keyPath] : undefined);
 
 function applyTo(rows, [, op, key, value]) {
   if (op === 'put') rows.set(key, value);
@@ -22,111 +62,205 @@ function applyTo(rows, [, op, key, value]) {
 export function installFakeIndexedDB() {
   /** Committed rows: store name -> Map(key -> value). */
   const data = new Map();
-  const autoKeys = new Map();
+  /** Store name -> { keyPath, autoIncrement, next, indexes: Map(name -> keyPath) }. */
+  const schema = new Map();
   /** One array of [store, op, key, value] per committed readwrite transaction. */
   const commits = [];
+  let version = 0;
+  /** Readwrite transactions run one after another, each starting once the last has finished. */
+  let writer = Promise.resolve();
+  /** Requests to hold back, see hold(). */
+  const holds = [];
+  /** The hold that picks a request for `name`'s `method`, taken off the list: what to wait for, or null. */
+  const heldFor = (name, method) => {
+    const i = holds.findIndex((h) => h.test(name, method));
+    if (i === -1) return null;
+    const [h] = holds.splice(i, 1);
+    h.caught();
+    return h.released;
+  };
 
   const db = {
-    objectStoreNames: { contains: (name) => data.has(name) },
-    createObjectStore(name, { autoIncrement = false } = {}) {
+    get version() {
+      return version;
+    },
+    objectStoreNames: { contains: (name) => data.has(name), [Symbol.iterator]: () => data.keys() },
+    createObjectStore(name, { keyPath = null, autoIncrement = false } = {}) {
       data.set(name, new Map());
-      if (autoIncrement) autoKeys.set(name, 0);
+      schema.set(name, { keyPath, autoIncrement, next: 0, indexes: new Map() });
     },
     transaction(names, mode = 'readonly') {
-      const scope = [].concat(names);
-      const ops = [];
-      let outstanding = 0;
-      let finished = false;
-      const t = { error: null, oncomplete: null, onerror: null, onabort: null };
+      return transaction([].concat(names), mode);
+    },
+    close() {},
+  };
 
-      // Like IndexedDB, the transaction completes once a turn of the event
-      // loop passes with no request outstanding.
-      const complete = () => {
-        if (finished || outstanding) return;
-        finished = true;
-        if (ops.length) {
-          commits.push(ops);
-          for (const op of ops) applyTo(data.get(op[0]), op);
-        }
-        t.oncomplete?.();
-      };
-      const settle = (req, run) => {
-        outstanding++;
+  function transaction(scope, mode, { versionchange = false } = {}) {
+    const ops = [];
+    let outstanding = 0;
+    let finished = false;
+    const t = { error: null, oncomplete: null, onerror: null, onabort: null };
+    const writes = mode === 'readwrite';
+    let release;
+    // A readwrite transaction waits for the one before it to finish.
+    const ready = writes && !versionchange ? writer : Promise.resolve();
+    if (writes && !versionchange) writer = new Promise((resolve) => (release = resolve));
+    let active = false;
+    ready.then(() => {
+      active = true;
+      later(complete);
+    });
+
+    // Like IndexedDB, the transaction completes once a turn of the event loop
+    // passes with no request outstanding.
+    const complete = () => {
+      if (finished || outstanding || !active) return;
+      finished = true;
+      if (ops.length) {
+        commits.push(ops);
+        for (const op of ops) applyTo(data.get(op[0]), op);
+      }
+      release?.();
+      t.oncomplete?.();
+    };
+    const settle = (req, run, what) => {
+      outstanding++;
+      const held = what ? heldFor(...what) : null;
+      (held ? Promise.all([ready, held]) : ready).then(() =>
         later(() => {
           try {
             req.result = run();
-            req.onsuccess?.();
+            req.onsuccess?.({ target: req });
           } catch (err) {
             req.error = err;
             req.onerror?.();
             finished = true;
             t.error = err;
+            release?.();
             t.onerror?.();
           } finally {
             outstanding--;
             later(complete);
           }
+        }),
+      );
+      return req;
+    };
+    const request = (run, what) => settle({ result: undefined, error: null, onsuccess: null, onerror: null }, run, what);
+
+    /** What this transaction sees: the committed rows plus its own writes, in key order. */
+    const view = (name) => {
+      const rows = new Map(data.get(name));
+      for (const op of ops) if (op[0] === name) applyTo(rows, op);
+      return [...rows].sort(([a], [b]) => compare(a, b));
+    };
+
+    /** A cursor over `rows` ([key, primaryKey, value] in order), with update and delete in `name`. */
+    const cursorOver = (name, rows, write) => {
+      let i = 0;
+      const req = { result: null, error: null, onsuccess: null, onerror: null };
+      const step = () =>
+        settle(req, () => {
+          if (i >= rows.length) return null;
+          const [key, primaryKey, value] = rows[i++];
+          return {
+            key,
+            primaryKey,
+            value: structuredClone(value),
+            continue: step,
+            update: (next) => write([name, 'put', primaryKey, structuredClone(next)]),
+            delete: () => write([name, 'delete', primaryKey]),
+          };
         });
-        return req;
-      };
-      const request = (run) => settle({ result: undefined, error: null, onsuccess: null, onerror: null }, run);
-      later(complete);
+      return step();
+    };
 
-      /** What this transaction sees: the committed rows plus its own writes. */
-      const view = (name) => {
-        const rows = new Map(data.get(name));
-        for (const op of ops) if (op[0] === name) applyTo(rows, op);
-        return [...rows].sort(([a], [b]) => compare(a, b));
+    t.objectStore = (name) => {
+      if (!versionchange && !scope.includes(name)) throw new Error(`NotFoundError: ${name} is not in this transaction's scope`);
+      if (!data.has(name)) throw new Error(`NotFoundError: no object store ${name}`);
+      const meta = schema.get(name);
+      const write = (op) => {
+        if (mode !== 'readwrite') throw new Error('ReadOnlyError: the transaction is read-only');
+        return request(() => {
+          if (op[1] === 'add' || (op[1] === 'put' && op[2] === undefined)) {
+            let key = meta.keyPath ? keyAt(op[3], meta.keyPath) : op[2];
+            if (key === undefined && meta.autoIncrement) key = ++meta.next;
+            if (!validKey(key)) throw new Error(`DataError: no valid key for ${name}`);
+            if (op[1] === 'add' && view(name).some(([k]) => compare(k, key) === 0)) throw new Error('ConstraintError: key exists');
+            ops.push([name, 'put', key, op[3]]);
+            return key;
+          }
+          if (op[1] === 'put' && typeof op[2] === 'number' && meta.autoIncrement) meta.next = Math.max(meta.next, op[2]);
+          ops.push(op);
+          return op[2];
+        });
       };
-
-      t.objectStore = (name) => {
-        if (!scope.includes(name)) throw new Error(`NotFoundError: ${name} is not in this transaction's scope`);
-        const write = (op) => {
-          if (mode !== 'readwrite') throw new Error('ReadOnlyError: the transaction is read-only');
-          return request(() => {
-            if (op[1] === 'add') {
-              const key = autoKeys.get(name) + 1;
-              autoKeys.set(name, key);
-              ops.push([name, 'put', key, op[3]]);
-              return key;
-            }
-            ops.push(op);
-            return op[2];
-          });
-        };
-        return {
-          add: (value) => write([name, 'add', undefined, structuredClone(value)]),
-          put: (value, key) => write([name, 'put', key, structuredClone(value)]),
-          delete: (key) => write([name, 'delete', key]),
-          clear: () => write([name, 'clear']),
-          get: (key) => request(() => structuredClone(new Map(view(name)).get(key))),
-          getAll: () => request(() => view(name).map(([, value]) => structuredClone(value))),
-          getAllKeys: () => request(() => view(name).map(([key]) => key)),
-          count: () => request(() => view(name).length),
-          openCursor() {
-            const rows = view(name);
-            let i = 0;
-            const req = { result: null, error: null, onsuccess: null, onerror: null };
-            const step = () =>
-              settle(req, () => {
-                if (i >= rows.length) return null;
-                const [key, value] = rows[i++];
-                return { key, value: structuredClone(value), continue: step };
-              });
-            return step();
-          },
-        };
+      const inRange = (range) => (key) => range == null || (range.includes ? range.includes(key) : compare(key, range) === 0);
+      const store = {
+        add: (value) => write([name, 'add', undefined, structuredClone(value)]),
+        put: (value, key) => write([name, 'put', meta.keyPath ? undefined : key, structuredClone(value)]),
+        delete: (key) => write([name, 'delete', key]),
+        clear: () => write([name, 'clear']),
+        get: (key) => request(() => structuredClone(new Map(view(name)).get(key))),
+        getAll: (range) => request(() => view(name).filter(([k]) => inRange(range)(k)).map(([, value]) => structuredClone(value))),
+        getAllKeys: (range) => request(() => view(name).filter(([k]) => inRange(range)(k)).map(([key]) => key)),
+        count: (range) => request(() => view(name).filter(([k]) => inRange(range)(k)).length),
+        openCursor: (range) => cursorOver(name, view(name).filter(([k]) => inRange(range)(k)).map(([k, v]) => [k, k, v]), write),
+        createIndex(indexName, keyPath) {
+          if (!versionchange) throw new Error('InvalidStateError: createIndex outside a version change');
+          meta.indexes.set(indexName, keyPath);
+        },
+        get indexNames() {
+          return { contains: (n) => meta.indexes.has(n) };
+        },
+        index(indexName) {
+          const keyPath = meta.indexes.get(indexName);
+          if (!keyPath) throw new Error(`NotFoundError: no index ${indexName} on ${name}`);
+          /** [indexKey, primaryKey, value], in index order then primary-key order. */
+          const rows = (range) =>
+            view(name)
+              .map(([k, v]) => [keyAt(v, keyPath), k, v])
+              .filter(([ik]) => ik !== undefined && validKey(ik) && inRange(range)(ik))
+              .sort((a, b) => compare(a[0], b[0]) || compare(a[1], b[1]));
+          return {
+            count: (range) => request(() => rows(range).length, [name, 'index.count']),
+            getAll: (range) => request(() => rows(range).map(([, , v]) => structuredClone(v))),
+            getAllKeys: (range) => request(() => rows(range).map(([, k]) => k)),
+            openCursor: (range) => cursorOver(name, rows(range), write),
+          };
+        },
       };
-      return t;
-    },
-  };
+      return store;
+    };
+    return t;
+  }
 
+  /** Open the database, upgrading it to `wanted` first if it is older. */
   globalThis.indexedDB = {
-    open() {
-      const req = { result: db, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+    open(_name, wanted = version || 1) {
+      const req = { result: db, error: null, transaction: null, onupgradeneeded: null, onsuccess: null, onerror: null };
       later(() => {
-        if (!data.size) req.onupgradeneeded?.();
-        req.onsuccess?.();
+        if (wanted < version) {
+          req.error = new Error(`VersionError: the database is version ${version}, ${wanted} was asked for`);
+          return req.onerror?.();
+        }
+        if (wanted === version) return req.onsuccess?.();
+        // Upgrades wait for any readwrite transaction under way.
+        writer.then(() => {
+          const oldVersion = version;
+          const upgrade = transaction([], 'readwrite', { versionchange: true });
+          req.transaction = upgrade;
+          upgrade.oncomplete = () => {
+            version = wanted;
+            req.transaction = null;
+            req.onsuccess?.();
+          };
+          upgrade.onerror = () => {
+            req.error = upgrade.error;
+            req.onerror?.();
+          };
+          req.onupgradeneeded?.({ oldVersion, newVersion: wanted, target: req });
+        });
       });
       return req;
     },
@@ -139,5 +273,31 @@ export function installFakeIndexedDB() {
     return out;
   }
 
-  return { commits, replay, data };
+  /**
+   * A database as an older release left it: `stores` maps a store name to
+   * { autoIncrement, rows: [[key, value], ...] }.
+   */
+  function seed(atVersion, stores) {
+    version = atVersion;
+    for (const [name, { autoIncrement = false, keyPath = null, rows = [] }] of Object.entries(stores)) {
+      data.set(name, new Map(rows));
+      const next = autoIncrement ? Math.max(0, ...rows.map(([k]) => (typeof k === 'number' ? k : 0))) : 0;
+      schema.set(name, { keyPath, autoIncrement, next, indexes: new Map() });
+    }
+  }
+
+  /**
+   * Hold back the next request that test(store, method) picks. `reached`
+   * resolves once one is held, and release() lets it run.
+   */
+  function hold(test) {
+    let caught;
+    let release;
+    const reached = new Promise((resolve) => (caught = resolve));
+    const released = new Promise((resolve) => (release = resolve));
+    holds.push({ test, caught, released });
+    return { reached, release };
+  }
+
+  return { commits, replay, data, seed, hold };
 }

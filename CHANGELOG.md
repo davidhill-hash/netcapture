@@ -6,6 +6,39 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Stop answers once the tabs are detached and what was recorded is queued.
+  The upload of what is left, and the capture's `finish`, run afterwards,
+  under the keepalive, and a new capture can start meanwhile. Stop ran the
+  final upload and `finish` inside the popup's request, and against a slow
+  server with a long queue that could take long enough for Chrome to end the
+  service worker, which it does to an event running for more than five
+  minutes. A service worker restarted during that upload goes on with it and
+  attaches no tab; one restarted while Stop was detaching the tabs finishes
+  the Stop, where it would have resumed recording.
+- Start no longer waits for, or discards, what an earlier capture could not
+  upload. Each capture's entries are queued apart, with the server and
+  project it was recorded for, and go on uploading there while the next
+  capture records. Start used to upload them first and, when that failed,
+  refuse to begin until they were uploaded or Start was clicked again to
+  discard them.
+- Entries left waiting after Stop are uploaded on their own: the extension
+  tries again 30 seconds later, then twice as long after each attempt that
+  fails, up to 15 minutes apart. Only Push now and the next Start used to
+  upload them. The popup lists every capture with something waiting, with
+  **Save .har** and **Discard**, which takes a second click.
+- A capture is finished on the server once everything it recorded is
+  uploaded. A Stop that could not upload everything sent `finish` anyway,
+  and again once the rest was uploaded.
+- A chunk sent again, after a timeout or a service worker restart, carries
+  the same entries and pages as the first time. It used to take whatever was
+  queued by then.
+- The extension's IndexedDB queue is version 2, keyed by capture. What 1.0.0
+  and 1.0.1 left queued is kept, and assigned to its capture, when the
+  extension is updated. Going back to 1.0.1 afterwards is not supported: it
+  cannot open the new version.
+
 ### Fixed
 
 - With **Tabs** set to the active tab, Start records the active tab of the
@@ -13,6 +46,13 @@ project uses [Semantic Versioning](https://semver.org/).
   focused window, which is the same window when the popup is opened with a
   click, but not when another window took the focus since, as under
   automation.
+- An upload batch is measured in bytes, as a server counts a chunk, and page
+  details count towards it. Measured in characters, a batch of non-ASCII
+  text came to as much as three times what the server counts, and was
+  refused as too large and halved before it got through. Every chunk also
+  carried every page detail still queued, uncounted, so with enough of them
+  queued, as after a long outage of the server, every chunk was refused and
+  nothing more was uploaded.
 
 ## [1.0.1] - UNRELEASED-DATE
 

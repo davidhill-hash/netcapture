@@ -179,7 +179,9 @@ const HOP_BY_HOP = ['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 
  * request arrived, so a scenario can tell which step sent it.
  *
  * hold(row) may return a number of milliseconds to keep a request before
- * forwarding it (releasedAt stays null until then). refuse(row) may return {
+ * forwarding it, or a promise to keep it until that settles, for a scenario
+ * that releases it after a step of its own (releasedAt stays null until
+ * then). refuse(row) may return {
  * status, headers, body } to answer without forwarding, as a proxy with its
  * own body-size limit does.
  */
@@ -238,7 +240,9 @@ export async function startIngestProxy({ target, hold = () => 0, refuse = () => 
       return answer(refusal.status, { 'content-type': 'text/plain', ...refusal.headers }, refusal.body ?? '');
     }
     const delay = hold(row) || 0;
-    if (delay) {
+    if (typeof delay?.then === 'function') {
+      await Promise.resolve(delay).catch(() => {});
+    } else if (delay) {
       await new Promise((resolveP) => {
         const timer = setTimeout(() => {
           timers.delete(timer);

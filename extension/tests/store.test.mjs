@@ -1,14 +1,12 @@
 // The upload queue in store.js, against an in-memory IndexedDB that logs every
-// commit, so a crash can be simulated after any one of them.
+// commit, so a crash can be simulated after any one of them, and that can be
+// seeded with what an older release left.
 //
 //   node extension/tests/store.test.mjs
 
 import assert from 'node:assert/strict';
 
 import { installFakeIndexedDB } from './fake-indexeddb.mjs';
-
-const idb = installFakeIndexedDB();
-const store = await import('../store.js');
 
 const results = [];
 const check = (name, fn) => {
@@ -28,40 +26,235 @@ const check = (name, fn) => {
 };
 
 const entry = (n) => ({ request: { method: 'GET', url: `https://example.com/${n}` }, response: { status: 200 } });
+const page = (n) => ({ id: `page_x_${n}`, title: `https://example.com/${n}` });
+const batchOf = (entries, seq) => ({ seq, keys: entries, pageKeys: [] });
 
-// Two entries, uploaded as chunk 1, then what runFlush does once the server
-// has acknowledged that chunk.
-await store.setMeta('state', { recording: true, seq: 0 });
-await store.appendEntry(entry(1));
-await store.appendEntry(entry(2));
-const acknowledged = idb.commits.length;
-await store.dropBatch([1, 2], [], 1);
-await store.setMeta('state', { recording: true, seq: 1 });
-
-// The seq a restarted worker numbers its next chunk from, read the way
-// runFlush reads it.
-const crashes = [];
-for (let n = acknowledged; n <= idb.commits.length; n++) {
-  const db = idb.replay(n);
-  const meta = db.get('meta');
-  crashes.push({ n, dropped: !db.get('entries').has(1), seq: meta.get('seq') ?? meta.get('state')?.seq ?? 0 });
+/** A fresh database, seeded as `seed` says, and a store module of its own to open it. */
+let instances = 0;
+async function fresh(seed = null) {
+  const idb = installFakeIndexedDB();
+  if (seed) idb.seed(seed.version, seed.stores);
+  const store = await import(`../store.js?instance=${++instances}`);
+  return { idb, store };
 }
 
-check('a restart never reuses the seq of a chunk whose entries are already deleted', () => {
-  // Chunks are stored by replacement, so sending the next batch under seq 1
-  // again would overwrite chunk 1 on the server after its local copy is gone.
-  for (const { n, dropped, seq } of crashes) {
-    if (dropped) {
-      assert.ok(seq >= 1, `crash after commit ${n}: chunk 1's entries are deleted but the next batch would be sent as seq ${seq + 1}, replacing chunk 1`);
-    }
-  }
-});
+// --- the seq a restarted worker numbers its next chunk from -----------------
+{
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'c1', project: 'acme-shop', settings: {}, uploadEnabled: true }));
+  await store.appendEntry('c1', entry(1));
+  await store.appendEntry('c1', entry(2));
+  // Uploaded as chunk 1, then what the upload does once the server has
+  // acknowledged that chunk.
+  const acknowledged = idb.commits.length;
+  await store.commitBatch('c1', batchOf([1, 2], 1));
 
-await store.clearAll();
-const seqAfterClear = await store.getMeta('seq', 0);
-check('a new capture numbers its chunks from 1 again', () => {
-  assert.equal(seqAfterClear, 0);
+  const crashes = [];
+  for (let n = acknowledged; n <= idb.commits.length; n++) {
+    const db = idb.replay(n);
+    crashes.push({ n, dropped: !db.get('entries').has(1), seq: db.get('captures').get('c1')?.seq ?? 0 });
+  }
+  check('a restart never reuses the seq of a chunk whose entries are already deleted', () => {
+    // Chunks are stored by replacement, so sending the next batch under seq 1
+    // again would overwrite chunk 1 on the server after its local copy is gone.
+    for (const { n, dropped, seq } of crashes) {
+      if (dropped) {
+        assert.ok(seq >= 1, `crash after commit ${n}: chunk 1's entries are deleted but the next batch would be sent as seq ${seq + 1}, replacing chunk 1`);
+      }
+    }
+  });
+  const record = await store.getCapture('c1');
+  check('and the entries a chunk carried are counted as uploaded with it', () => assert.equal(record.uploaded, 2));
+}
+
+// --- several captures queued at once ------------------------------------------
+{
+  const { store } = await fresh();
+  for (const id of ['first', 'second']) {
+    await store.putCapture(store.newCapture({ captureId: id, project: 'acme-shop', settings: {}, uploadEnabled: true }));
+  }
+  // Interleaved, as when the second records while the first still uploads.
+  for (const n of [1, 2, 3]) {
+    await store.appendEntry('first', entry(`first-${n}`));
+    await store.appendEntry('second', entry(`second-${n}`));
+  }
+  await store.appendPage('second', page(1));
+  const first = await store.pinBatch('first', { maxEntries: 150, maxBytes: 1_000_000 });
+  const second = await store.pinBatch('second', { maxEntries: 150, maxBytes: 1_000_000 });
+  const countsBefore = [await store.counts('first'), await store.counts('second')];
+  await store.discardCapture('first');
+  const countsAfter = [await store.counts('first'), await store.counts('second')];
+  const saved = await store.readAll('second');
+  const records = (await store.listCaptures()).map((r) => r.captureId);
+
+  check("a capture's batch holds its own entries and pages, oldest first", () => {
+    assert.deepEqual(first.entries.map((e) => e.request.url.split('/').pop()), ['first-1', 'first-2', 'first-3']);
+    assert.deepEqual(first.pages, []);
+    assert.deepEqual(second.entries.map((e) => e.request.url.split('/').pop()), ['second-1', 'second-2', 'second-3']);
+    assert.deepEqual(second.pages.map((p) => p.id), ['page_x_1']);
+  });
+  check('and is counted on its own', () =>
+    assert.deepEqual(countsBefore, [{ entries: 3, pages: 0 }, { entries: 3, pages: 1 }]));
+  check('discarding one capture leaves the other untouched', () => {
+    assert.deepEqual(countsAfter, [{ entries: 0, pages: 0 }, { entries: 3, pages: 1 }]);
+    assert.deepEqual(records, ['second']);
+    assert.equal(saved.entries.length, 3);
+    assert.deepEqual(saved.pages.map((p) => p.id), ['page_x_1']);
+  });
+  // No capture yet, as on a fresh install: IndexedDB refuses null as a key.
+  const none = await store.readAll(null).catch((err) => err);
+  const noneCounted = await store.counts(null).catch((err) => err);
+  check('no capture holds nothing, rather than failing on a key IndexedDB refuses', () => {
+    assert.deepEqual(none, { entries: [], pages: [] });
+    assert.deepEqual(noneCounted, { entries: 0, pages: 0 });
+  });
+}
+
+// --- the chunk a seq carries is pinned ---------------------------------------
+{
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'p', project: 'acme-shop', settings: {}, uploadEnabled: true }));
+  for (const n of [1, 2, 3]) await store.appendEntry('p', entry(n));
+  await store.appendPage('p', page(1));
+  const first = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000 });
+  // Recorded after the first attempt at seq 1, which was not acknowledged.
+  for (const n of [4, 5]) await store.appendEntry('p', entry(n));
+  await store.appendPage('p', page(2));
+  const again = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000 });
+  const smaller = await store.pinBatch('p', { maxEntries: 1, maxBytes: 10 });
+  const pinned = (await store.getCapture('p')).pin;
+  await store.commitBatch('p', again);
+  const next = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000 });
+  const urls = (b) => b.entries.map((e) => e.request.url.split('/').pop());
+
+  check("a seq's batch is pinned before it is first sent, and is the same on every attempt", () => {
+    assert.equal(first.seq, 1);
+    assert.deepEqual([again.seq, urls(again), again.pages.map((p) => p.id)], [1, ['1', '2', '3'], ['page_x_1']]);
+    assert.deepEqual([smaller.seq, urls(smaller)], [1, ['1', '2', '3']]);
+    assert.deepEqual(pinned, { seq: 1, entryKeys: [1, 2, 3], pageKeys: [1] });
+  });
+  check('until the server acknowledges it, and the next seq takes what came after', () => {
+    assert.deepEqual([next.seq, urls(next), next.pages.map((p) => p.id)], [2, ['4', '5'], ['page_x_2']]);
+  });
+
+  // A 413 for the whole batch: the server kept nothing, so a smaller one is
+  // pinned in its place under the same seq.
+  await store.unpin('p');
+  const cut = await store.pinBatch('p', { maxEntries: 1, maxBytes: 1_000_000 });
+  check('a batch refused as too large is unpinned, and a smaller one pinned under the same seq', () =>
+    assert.deepEqual([cut.seq, urls(cut)], [2, ['4']]));
+}
+
+// --- what 1.0.0 and 1.0.1 left ------------------------------------------------
+/** A version 1 database: one capture's entries and pages, unlabelled, and its state. */
+const version1 = ({ state, seq, entries = [], pages = [] }) => ({
+  version: 1,
+  stores: {
+    entries: { autoIncrement: true, rows: entries.map((e, i) => [i + 1, e]) },
+    pages: { autoIncrement: true, rows: pages.map((p, i) => [i + 1, p]) },
+    meta: { rows: [['state', state], ...(seq != null ? [['seq', seq]] : [])] },
+  },
 });
+const SETTINGS = { serverBase: 'https://netcapture.example.test', uploadEnabled: true, bodies: 'text', scope: 'all-tabs', flushEntries: 150, flushBytes: 1_500_000 };
+
+{
+  // 1.0.1 stopped a capture with three entries and a page it could not upload,
+  // after two chunks, with its start never acknowledged.
+  const state = {
+    recording: false,
+    captureId: '20261015-120000-checkout',
+    label: 'checkout',
+    startedAt: 1_760_529_600_000,
+    endedAt: 1_760_529_900_000,
+    entries: 9,
+    uploaded: 6,
+    seq: 1, // a restart left the state a chunk behind; meta's seq is the truth
+    uploadEnabled: true,
+    project: 'acme-shop',
+    settings: SETTINGS,
+    unsentStart: { captureId: '20261015-120000-checkout', label: 'checkout' },
+    discardOffer: null,
+  };
+  const { store, idb } = await fresh(version1({ state, seq: 2, entries: [entry(7), entry(8), entry(9)], pages: [page(3)] }));
+  const record = await store.getCapture(state.captureId);
+  const queued = await store.counts(state.captureId);
+  const batch = await store.pinBatch(state.captureId, { maxEntries: 150, maxBytes: 1_000_000 });
+  const metaSeq = await store.getMeta('seq');
+  const stateAfter = await store.getMeta('state');
+
+  check("1.0.1's queue is the stopped capture's, in its order", () => {
+    assert.deepEqual(queued, { entries: 3, pages: 1 });
+    assert.deepEqual(batch.entries.map((e) => e.request.url.split('/').pop()), ['7', '8', '9']);
+    assert.deepEqual(batch.pages.map((p) => p.id), ['page_x_3']);
+    assert.deepEqual(batch.keys, [1, 2, 3]);
+  });
+  check('it gets a record with its project, settings and unacknowledged start', () => {
+    assert.equal(record.project, 'acme-shop');
+    assert.deepEqual(record.settings, SETTINGS);
+    assert.deepEqual(record.unsentStart, state.unsentStart);
+    assert.equal(record.uploadEnabled, true);
+    assert.equal(record.stopped, true);
+    assert.equal(record.label, 'checkout');
+    assert.equal(record.endedAt, state.endedAt);
+  });
+  check('its chunks go on from the seq 1.0.1 committed, not the state', () => {
+    assert.equal(record.seq, 2);
+    assert.equal(record.uploaded, 6);
+    assert.equal(metaSeq, null);
+  });
+  check('the state is kept as it was', () => assert.deepEqual(stateAfter, state));
+  check('in one transaction, so a crash leaves version 1 or version 2 whole', () =>
+    assert.equal(idb.commits.findIndex((ops) => ops.some(([name]) => name === 'captures')), 0));
+  check('and the next chunk it sends is seq 3', () => assert.equal(batch.seq, 3));
+}
+
+{
+  // 1.0.0 kept the seq only in its state, and saved no settings: the project
+  // in its state may be one picked after Stop.
+  const state = {
+    recording: false,
+    captureId: '20261015-130000-legacy',
+    label: 'legacy',
+    entries: 4,
+    uploaded: 3,
+    seq: 1,
+    uploadEnabled: true,
+    project: 'blog',
+  };
+  const { store } = await fresh(version1({ state, entries: [entry(4)] }));
+  const record = await store.getCapture(state.captureId);
+  check("1.0.0's queue gets a record with no settings, and the seq of its state", () => {
+    assert.equal(record.settings, null);
+    assert.equal(record.seq, 1);
+    assert.equal(record.stopped, true);
+    assert.deepEqual(record.unsentStart, null);
+  });
+}
+
+{
+  // An update while 1.0.1 was recording: the capture resumes under this version.
+  const state = { recording: true, captureId: '20261015-140000-live', entries: 2, uploaded: 0, uploadEnabled: true, project: 'acme-shop', settings: SETTINGS };
+  const { store } = await fresh(version1({ state, entries: [entry(1), entry(2)] }));
+  const record = await store.getCapture(state.captureId);
+  const queued = await store.counts(state.captureId);
+  check('a capture 1.0.1 was recording gets a record, not stopped', () => {
+    assert.equal(record.stopped, false);
+    assert.equal(record.seq, 0);
+    assert.deepEqual(queued, { entries: 2, pages: 0 });
+  });
+}
+
+{
+  // Stopped with everything uploaded: nothing to keep a record for.
+  const state = { recording: false, captureId: '20261015-150000-done', entries: 3, uploaded: 3, seq: 1, uploadEnabled: true, project: 'acme-shop', settings: SETTINGS };
+  const { store } = await fresh(version1({ state, seq: 1 }));
+  const records = await store.listCaptures();
+  const metaSeq = await store.getMeta('seq');
+  check('a capture 1.0.1 finished uploading gets no record', () => {
+    assert.deepEqual(records, []);
+    assert.equal(metaSeq, null);
+  });
+}
 
 console.log('store');
 console.log(results.join('\n'));

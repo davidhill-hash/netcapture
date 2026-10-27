@@ -30,17 +30,29 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    and produces one HAR entry per completed request. It leaves out every
    request on the server's origin and redacts the `x-netcapture-secret`
    header (see [What is never recorded](extension.md#what-is-never-recorded)).
-3. Each entry is written to IndexedDB (`store.js`).
-4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
-   next sequence number, and deletes the batch only after the server responds
-   with `200`, in the same transaction that records the sequence number as
-   used. A failed upload, or one the server does not answer in time, leaves
-   the batch in place and is retried with the same sequence number.
-5. On Stop, response bodies still being read get up to five seconds to arrive
-   before the debugger detaches. A Start or resume still waiting for the
-   server, or for a tab that does not answer, does not hold Stop up. Remaining entries are then flushed and
-   `finish` is sent. Entries that still cannot be uploaded stay queued for that
-   capture until Push now or the next Start uploads them.
+3. Each entry is written to IndexedDB (`store.js`), labelled with its
+   capture. Each capture has a record there of the server and project its
+   chunks go to, and of the last sequence number the server acknowledged.
+4. The flush loop picks a batch from IndexedDB for the next sequence number,
+   measured in bytes as the server counts them, and pins it in the capture's
+   record before sending it as a chunk. It deletes the batch only after the
+   server responds with `200`, in the same transaction that records the
+   sequence number as used. A failed upload, or one the server does not
+   answer in time, leaves the batch in place and pinned, and the retry sends
+   the same entries and pages with the same sequence number.
+5. Stop runs in two phases, so that no event of the service worker runs
+   long. In the first, inside the popup's message, response bodies still
+   being read get up to five seconds to arrive before the debugger detaches,
+   what is still held is queued, the capture is marked stopped, and Stop
+   answers. A Start or resume still waiting for the server, or for a tab that
+   does not answer, does not hold Stop up. The second, the drain, uploads what
+   is left from the flush alarm, under the offscreen keepalive, starting at
+   once, and sends `finish` once it is all uploaded. What cannot be uploaded
+   yet stays queued for that capture: the drain tries again later, less often
+   after each failure, and Push now at once, while the next capture records.
+   A worker restarted during the drain picks it up from the queue and never
+   attaches a tab; one restarted during the first phase finishes it, rather
+   than resuming the capture.
 
 The capture's project, settings and current sequence number are persisted, so
 a service worker restart resumes the same capture with the same settings and
@@ -106,7 +118,7 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, upload queue and upload path), the storage backends' path and key checks (`lib/tests`), a concurrent-write test, an oversized-chunk test and a dot-only-name test, each of which starts the reference server on a free local port, and a test that the conformance suite's "v1 clarifications" leave a server affected by dot-only names as it was (`cli/tests`) |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, batch sizing, DevTools command time limits, upload queue and upload path), the storage backends' path and key checks (`lib/tests`), a concurrent-write test, an oversized-chunk test and a dot-only-name test, each of which starts the reference server on a free local port, and a test that the conformance suite's "v1 clarifications" leave a server affected by dot-only names as it was (`cli/tests`) |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 | `npm run test:browser` | The extension in headless Chrome (`test/e2e/`), recording a local fixture site (`test/site/`) to the reference server: capture, upload and Stop, WebSockets, worker restarts, uploads that fail or are refused as too large, an upgrade from release 1.0.0, how tabs are attached, the server and its secret kept out of a capture. Also release 1.0.0's extension against this checkout's servers, and this checkout's extension against release 1.0.0's reference server |
