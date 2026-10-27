@@ -8,16 +8,23 @@
 // with no role, with text and a button each, and as bare nested elements, a
 // server-rendered admin table of 500 posts, and a client-rendered app of
 // 2,000 and of 20,000 cards with shadow DOM. It also checks what the budgets
-// promise there: no walk past its 30 ms by more than a step, an outline on
-// the storm, which never settles, taken 3 seconds after its click, and the
-// next outline of a frame whose outline reached a budget twice as long
-// after. The numbers are printed as notes and written to outline-cost.json
-// in the run directory; the checks guard against a cost far above what
+// promise there: the median walk within a step of its 30 ms, no call far
+// past it, an outline on the storm, which never settles, taken 3 seconds
+// after its click, and a frame's gap doubled by an outline that reached a
+// budget and waited out by the next, as the agent reports it. The numbers
+// are printed as notes and written to outline-cost.json in the run
+// directory; the checks guard against a cost far above what
 // docs/extension.md gives. Which budget a walk reaches first, its nodes or
 // its time, depends on how fast the machine is, so what the walk keeps and
 // how far it goes is checked on an outline taken with a clock that never
 // runs out, the same on any machine, and a step past the time budget is
-// allowed four times as long with the CPU slowed four times.
+// allowed four times as long with the CPU slowed four times. A shared
+// machine can pause any one call for tens of milliseconds (another process,
+// a garbage collection), which no budget prevents, so the time budget is
+// checked on the median call and the slowest only against a ceiling of four
+// times the budget; that the budget stops a walk at all is checked exactly in
+// the outline scenario. The gap is read from the agent rather than from
+// upload times, which say more of the machine than of it.
 //
 //   node test/e2e/scenarios/outline-cost.mjs
 //
@@ -30,9 +37,11 @@ import * as h from '../lib/index.mjs';
 
 const PROJECT = 'acme-shop';
 const RUNS = Number(process.env.OUTLINE_COST_RUNS) || 30;
-/** The time budget of a walk, and how far past it a walk may go: it is checked every 32 elements, and a slow name read can fall between. */
+/** The time budget of a walk, and how far past it the median walk may go: it is checked every 32 elements, and a slow name read can fall between. */
 const BUDGET_MS = 30;
 const OVER_MS = 15;
+/** How long any one call may take, pauses of the machine and all: four times the budget, far past what a step beyond it costs, so only a walk that stalls reaches it. That the time budget stops a walk is checked exactly, with a clock that jumps, in the outline scenario. */
+const RUNAWAY_MS = 120;
 /** How many times slower the slowed calls run: a step past the budget takes that much longer too. */
 const SLOWDOWN = 4;
 
@@ -108,7 +117,9 @@ await h.scenario('outline-cost', async (t) => {
               }
               times.sort((a, b) => a - b);
               const at = (q) => times[Math.min(times.length - 1, Math.floor(q * times.length))];
+              const untimedStarted = performance.now();
               const untimed = O.outline({ ignore: [], maskUrl: globalThis.netcaptureMask.maskUrl, mask: true, clock: () => 0 });
+              const untimedMs = performance.now() - untimedStarted;
               return {
                 n,
                 mean: times.reduce((a, b) => a + b, 0) / n,
@@ -121,6 +132,7 @@ await h.scenario('outline-cost', async (t) => {
                 truncated: last.truncated ?? null,
                 bytes: new TextEncoder().encode(JSON.stringify(last.nodes)).length,
                 shape: { nodes: untimed.nodes.length, walked: untimed.walked, truncated: untimed.truncated ?? null },
+                untimedMs,
               };
             },
           })
@@ -146,26 +158,42 @@ await h.scenario('outline-cost', async (t) => {
   // --- while recording: the outlines the agent takes, after a person's clicks ----------
   t.section('recording');
   const outlineAfter = (tabId, since, what) =>
-    ext.waitForEvent((e) => e.kind === 'outline' && e.tab === tabId && e.reason === 'action' && e.t > since, { server: ref, project: PROJECT, what, timeout: 20_000 });
-  const clickAt = async (name) => {
+    ext.waitForEvent((e) => e.kind === 'outline' && !e.skipped && e.tab === tabId && e.reason === 'action' && e.t > since, { server: ref, project: PROJECT, what, timeout: 20_000 });
+  /** A click on a page's poke, and when it was sent. */
+  const click = async (name) => {
     await pages[name].bringToFront();
     const before = Date.now();
     await pages[name].click(PAGES[name].poke);
-    const click = await ext.waitForEvent((e) => e.kind === 'click' && e.tab === tabs[name] && e.t >= before - 50, { server: ref, project: PROJECT, what: `the click on ${name}` });
-    return click;
+    return before;
   };
+  const clickEvent = (name, since) =>
+    ext.waitForEvent((e) => e.kind === 'click' && e.tab === tabs[name] && e.t >= since - 50, { server: ref, project: PROJECT, what: `the click on ${name}` });
+  /** What the agent of a tab says of itself once it has taken `n` outlines since its stats were reset. */
+  const agentAfter = (tabId, n, what) =>
+    h.waitFor(
+      async () => {
+        const agent = await agentOf(tabId);
+        return (agent?.stats?.outline?.n ?? 0) >= n ? agent : null;
+      },
+      { what, timeout: 20_000 },
+    );
   const settles = {};
   const gaps = {};
   for (const name of Object.keys(PAGES)) {
-    await agentOf(tabs[name], { reset: true });
-    // Two clicks a second apart: the second outline waits for the first's
-    // gap, twice as long after one that reached a budget.
-    const first = await clickAt(name);
+    const gapBefore = (await agentOf(tabs[name], { reset: true }))?.state?.gap ?? null;
+    // Two clicks, the second as soon as the agent has taken the first's
+    // outline: the second outline waits out the gap the first left, which
+    // the agent says, twice what it was after one that reached a budget.
+    const firstAt = await click(name);
+    const afterFirst = await agentAfter(tabs[name], 1, `the outline after the first click on ${name}`);
+    const secondAt = await click(name);
+    await agentAfter(tabs[name], 2, `the outline after the second click on ${name}`);
+    const first = await clickEvent(name, firstAt);
+    const second = await clickEvent(name, secondAt);
     const firstOutline = await outlineAfter(tabs[name], first.t, `the outline after the first click on ${name}`);
-    const second = await clickAt(name);
     const secondOutline = await outlineAfter(tabs[name], firstOutline.t, `the outline after the second click on ${name}`);
     settles[name] = { first: firstOutline.t - first.t, second: secondOutline.t - second.t, truncated: firstOutline.truncated ?? null };
-    gaps[name] = secondOutline.t - firstOutline.t;
+    gaps[name] = { before: gapBefore, after: afterFirst.state?.gap ?? null, apart: secondOutline.t - firstOutline.t };
   }
   const taken = {};
   for (const [name, tabId] of Object.entries(tabs)) taken[name] = (await agentOf(tabId))?.stats?.outline ?? null;
@@ -179,16 +207,19 @@ await h.scenario('outline-cost', async (t) => {
   const ms = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
   for (const [label, all] of [['', alone], [` at ${SLOWDOWN}x slowdown`, slowed]]) {
     for (const [name, s] of Object.entries(all)) {
-      t.note(`${name} (${elements[name]} elements)${label}: mean ${ms(s.mean)} ms, median ${ms(s.p50)} ms, p95 ${ms(s.p95)} ms, max ${ms(s.max)} ms; ${s.nodes} nodes, ${s.walked} walked, ${s.bytes} bytes${s.truncated ? `, cut at ${s.truncated}` : ''}`);
+      t.note(`${name} (${elements[name]} elements)${label}: mean ${ms(s.mean)} ms, median ${ms(s.p50)} ms, p95 ${ms(s.p95)} ms, max ${ms(s.max)} ms; ${s.nodes} nodes, ${s.walked} walked, ${s.bytes} bytes${s.truncated ? `, cut at ${s.truncated}` : ''}; untimed ${ms(s.untimedMs)} ms`);
     }
   }
-  for (const [name, s] of Object.entries(taken)) t.note(`${name} while recording: ${s?.n} outlines, mean ${ms(s?.mean)} ms, max ${ms(s?.max)} ms; settled ${settles[name].first} ms after the click, next ${gaps[name]} ms later`);
+  for (const [name, s] of Object.entries(taken)) t.note(`${name} while recording: ${s?.n} outlines, mean ${ms(s?.mean)} ms, max ${ms(s?.max)} ms; settled ${settles[name].first} ms after the click, gap ${gaps[name].before} -> ${gaps[name].after} ms, next ${gaps[name].apart} ms later`);
   t.note(`${chromeVersion}, ${process.platform} ${process.arch}, ${report.cpus}`);
 
   t.check(
-    `no walk went past its ${BUDGET_MS} ms by more than ${OVER_MS} ms as is, or by ${SLOWDOWN} times that slowed ${SLOWDOWN} times`,
-    Object.values(alone).every((s) => s.max <= BUDGET_MS + OVER_MS) && Object.values(slowed).every((s) => s.max <= BUDGET_MS + SLOWDOWN * OVER_MS),
-    Object.entries({ ...alone }).map(([name, s]) => `${name} ${ms(s.max)} / ${ms(slowed[name].max)}`).join('; '),
+    `the median walk stops within ${OVER_MS} ms of its ${BUDGET_MS} ms as is, and within ${SLOWDOWN} times that slowed ${SLOWDOWN} times; no call took over ${RUNAWAY_MS} ms`,
+    Object.values(alone).every((s) => s.p50 <= BUDGET_MS + OVER_MS && s.max <= RUNAWAY_MS) &&
+      Object.values(slowed).every((s) => s.p50 <= BUDGET_MS + SLOWDOWN * OVER_MS && s.max <= RUNAWAY_MS),
+    Object.entries(alone)
+      .map(([name, s]) => `${name} median/max ${ms(s.p50)}/${ms(s.max)}, slowed ${ms(slowed[name].p50)}/${ms(slowed[name].max)}`)
+      .join('; '),
   );
   t.check(
     'every outline is within its budgets of nodes and bytes, on every page',
@@ -217,13 +248,17 @@ await h.scenario('outline-cost', async (t) => {
     JSON.stringify(settles),
   );
   t.check(
-    "after an outline that reached a budget, that frame's next waits twice as long",
-    settles.stormDivs.truncated !== null && gaps.stormDivs >= 2000 && gaps.admin < gaps.stormDivs,
-    JSON.stringify({ gaps, divs: settles.stormDivs }),
+    "an outline that reached a budget doubles its frame's gap, one that did not leaves it, and the next outline waits the gap out",
+    Object.entries(gaps).every(
+      ([name, g]) => typeof g.before === 'number' && g.after === (settles[name].truncated ? Math.min(30_000, g.before * 2) : g.before) && g.apart >= g.after - 2,
+    ) &&
+      settles.stormDivs.truncated !== null &&
+      settles.stormBare.truncated !== null,
+    JSON.stringify({ gaps, truncated: Object.fromEntries(Object.entries(settles).map(([name, s]) => [name, s.truncated])) }),
   );
   t.check(
-    'the agent took each outline it was asked for, within its budget, and no frame more than one a second',
-    Object.values(taken).every((s) => s?.n >= 2 && s.max <= BUDGET_MS + OVER_MS) && perSecondOk(outlines),
+    'the agent took each outline it was asked for, none over the ceiling, and no frame more than one a second',
+    Object.values(taken).every((s) => s?.n >= 2 && s.max <= RUNAWAY_MS) && perSecondOk(outlines),
     JSON.stringify(taken),
   );
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
