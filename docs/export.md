@@ -68,8 +68,9 @@ after it. Its body then counts as not seen, and its seq is not cached, so
 that the next run reads it again.
 
 At most 4 requests are in flight at once. Chunks are read 4 seqs ahead of
-the one being digested, and each is held only until it is, so that a
-capture is never held whole through the chunk views either; the bodies a
+the one being digested, and no more than 64 MB of them past the first by
+the sizes the chunk list gives, and each is held only until it is, so that
+a capture is never held whole through the chunk views either; the bodies a
 chunk needs read again come before the chunks after it. A request the
 server answers with `429` or `503`, or that does not connect, is sent
 again after the server's `Retry-After`, or after a backoff, up to 5 times,
@@ -456,10 +457,12 @@ The capture is read through the server's chunk views when it offers them,
 else through its HAR download, a piece at a time by the splitter that
 reads it for the reports ([Reading](#reading)), or from a local HAR with
 `--file`, with no server or secret. The file is written as it is read, so
-that memory holds one body at a time, and the index's lines. A body a
-chunk view gives as a blob reference is read again with `view=entry`,
-whatever its type, and taken only when it is the chunk's request; one
-that is not is left out as not read. A capture's id, which record ids
+that memory holds the body being written, the chunks read ahead
+([Reading](#reading)), and the index's lines. A body a chunk view gives as
+a blob reference is read again with `view=entry`, whatever its type, as
+its entry comes, at most 4 ahead of the one being written, and let go of
+once it is: never all of a chunk's bodies at once. It is taken only when
+it is the chunk's request; one that is not is left out as not read. A capture's id, which record ids
 derive from, is its listing's, or the `_capture.id` of a HAR, wherever
 `_capture` is in its `log` (a server's download gives it before the
 entries, the extension's **Save .har** after them), when it is a name as

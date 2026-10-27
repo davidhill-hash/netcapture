@@ -26,7 +26,7 @@
 // body for an empty one, and an empty script breaks its page.
 //
 // The writer streams: records go into the ZIP as their entries are given,
-// so memory holds one body at a time, and the index's lines; the events go
+// so it holds one body at a time, and the index's lines; the events go
 // to a temporary file of their own until the archive is complete. With a
 // file to write, each entry's local header is written again in place once
 // its size and CRC are known; to a stream, they follow it in a data

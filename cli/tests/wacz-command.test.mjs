@@ -12,8 +12,9 @@
 // of a directory as --out before anything is read among them; a failure
 // to write said as --out's, never as the HAR's; and a server's answer that
 // is not JSON, or an error page, said without the escapes it holds; a
-// request the server stalls given up, and sent again; and the chunks read
-// ahead given up once the export stops reading.
+// request the server stalls given up, and sent again; the chunks read
+// ahead given up once the export stops reading; and a few bodies read again
+// at a time, and chunks read ahead held to 64 MB.
 //
 //   node cli/tests/wacz-command.test.mjs
 //
@@ -33,7 +34,7 @@ import { promisify } from 'node:util';
 
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
 import { CliError, createClient } from '../lib/client.mjs';
-import { createReader } from '../inventory/reader.mjs';
+import { CONCURRENCY, createReader, isBlobReference } from '../inventory/reader.mjs';
 import { parseRules } from '../inventory/rules.mjs';
 import { parseCdx, plainOf, readWacz } from './wacz-read.mjs';
 
@@ -113,11 +114,12 @@ async function upload(base, id, { log }, { size = 9 } = {}) {
  * `swapEntries` answer view=entry with another entry; and with `answer`,
  * answer a request itself when answer(url) gives { status, body }, never
  * answer it for { stall: true }, and stop after the first `cutAt` bytes of
- * the upstream's answer for { cutAt }, the request then held open. `log`
+ * the upstream's answer for { cutAt }, the request then held open; with
+ * `rewrite`, give rewrite(url, json) for the upstream's JSON. `log`
  * is every request it was sent; `held` counts those held open, and those of
  * them the client closed.
  */
-async function startProxy(target, { noChunkViews = false, blobs = false, swapEntries = false, answer = null } = {}) {
+async function startProxy(target, { noChunkViews = false, blobs = false, swapEntries = false, answer = null, rewrite = null } = {}) {
   const log = [];
   const held = { open: 0, closed: 0 };
   const hold = (req) => {
@@ -153,6 +155,7 @@ async function startProxy(target, { noChunkViews = false, blobs = false, swapEnt
       }
       body = Buffer.from(JSON.stringify(chunk));
     }
+    if (rewrite && upstream.ok) body = Buffer.from(JSON.stringify(rewrite(url, JSON.parse(body))));
     res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
     if (own?.cutAt !== undefined) {
       res.write(body.subarray(0, own.cutAt));
@@ -332,6 +335,42 @@ try {
     assert.equal(early.error, undefined, early.error?.message);
     assert.ok(stallLater.held.open >= 1, 'no read ahead was held');
     assert.equal(stallLater.held.closed, stallLater.held.open);
+  });
+
+  // --- memory -------------------------------------------------------------------------
+  // A capture of two seqs of 30 entries, each with a body, given as blob references.
+  const MANY_ID = '20261027-150000-many-bodies';
+  const manyEntries = Array.from({ length: 60 }, (_, i) => ({ ...NETWORK.log.entries.find((e) => e.response.content.text && e.response.status === 200), pageref: undefined, startedDateTime: new Date(Date.UTC(2026, 9, 27, 15) + i).toISOString(), _requestId: `many-${i}` }));
+  for (const [i, e] of manyEntries.entries()) e.request = { ...e.request, url: `https://shop.example.com/api/item/${i}` };
+  await upload(base, MANY_ID, { log: { ...NETWORK.log, _capture: { ...NETWORK.log._capture, id: MANY_ID }, pages: [], entries: manyEntries, _events: [] } }, { size: 30 });
+  const asBlobs = await startProxy(base, { blobs: true });
+  proxies.push(asBlobs);
+  const heldBlobs = await startProxy(base, { blobs: true, rewrite: (url, json) => (url.searchParams.get('view') === 'chunks' ? { ...json, chunks: json.chunks.map((c) => ({ ...c, bytes: 40_000_000 })) } : json) });
+  proxies.push(heldBlobs);
+  const holdsBlobRef = (entry) => isBlobReference(entry?.response?.content) || isBlobReference(entry?.request?.postData);
+  /** At the first entry: how many view=entry and view=chunk requests the proxy had been sent; and how many entries came, with their bodies. */
+  const firstSeen = async (proxy) => {
+    let first = null;
+    let bodies = 0;
+    let entries = 0;
+    for await (const item of readerOf(proxy.base).items({ id: MANY_ID, entries: 60 }, PROJECT, { want: holdsBlobRef })) {
+      if (item.kind !== 'entry') continue;
+      first ??= { entry: proxy.log.filter((u) => /view=entry/.test(u)).length, chunk: proxy.log.filter((u) => /view=chunk&/.test(u)).length };
+      entries += 1;
+      if (typeof item.value.response.content.text === 'string') bodies += 1;
+    }
+    return { ...first, entries, bodies };
+  };
+  const windowed = await firstSeen(asBlobs);
+  const byBytes = await firstSeen(heldBlobs);
+  check('the export holds a few bodies read again at a time, not a chunk\'s: each is read as its entry comes, at most 4 ahead', () => {
+    assert.deepEqual([windowed.entries, windowed.bodies], [60, 60]);
+    assert.ok(windowed.entry <= 1 + CONCURRENCY, `${windowed.entry} bodies read before the first entry was taken`);
+  });
+  check('the chunks read ahead are held to 64 MB by the sizes the chunk list gives, past the one being read', () => {
+    assert.deepEqual([byBytes.entries, byBytes.bodies], [60, 60]);
+    assert.equal(byBytes.chunk, 1, `${byBytes.chunk} chunks of 40 MB read before the first entry was taken`);
+    assert.equal(windowed.chunk, 2);
   });
 
   // --- standard output, reproducibility ---------------------------------------------
