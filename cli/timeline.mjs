@@ -69,7 +69,7 @@
 // clipped unless it is plain.
 
 import { NAME_CHARS, TEXT_CHARS, ascii, clock, describe, idsOf, plain, quote, token } from './lib/events.mjs';
-import { hopOf } from './lib/fields.mjs';
+import { hopOf, linksRecorded } from './lib/fields.mjs';
 
 /** The skew allowed between an event's clock and a request's, and how long after an action its window runs. */
 export const SKEW_MS = 20;
@@ -86,6 +86,21 @@ export const DEFAULT_LIMIT = 200;
 
 /** The kinds of event a request is listed under (docs/events.md): the actions. A scroll takes only XHR and fetch. */
 export const TRIGGERS = Object.freeze(['click', 'submit', 'key', 'input', 'file', 'drag', 'dialog', 'scroll']);
+
+/** The kinds of event only a capture that recorded page activity holds: the actions, navigations, tabs and marks. */
+export const ACTIVITY = Object.freeze([...TRIGGERS, 'navigate', 'tab', 'mark']);
+
+/**
+ * Whether a capture recorded page activity, which is what attribution says
+ * something of: by its policy (`capture` as view=index gives it), Actions
+ * on and not turned off; or, as on a server that keeps events but no
+ * policy, by any event of the Actions stream in any tab of `events`
+ * (view=events rows), not a session, a gap or a link, which a capture
+ * recorded Network only can hold too.
+ */
+export function activityRecorded(capture, events) {
+  return linksRecorded(capture) || (Array.isArray(events) && events.some((row) => isObject(row) && ACTIVITY.includes(row.kind)));
+}
 
 // Resource types in lower case, as a request's is compared (newRequest()):
 // Chrome's protocol names them WebSocket and XHR, and a HAR DevTools saves,

@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 
 import { clock } from '../lib/events.mjs';
 import {
+  ACTIVITY,
   DEFAULT_LIMIT,
   POLL_COUNT,
   POLL_MS,
@@ -20,6 +21,7 @@ import {
   SKEW_MS,
   TRIGGERS,
   WINDOW_MS,
+  activityRecorded,
   buildTimeline,
   channelsOf,
   findRef,
@@ -846,6 +848,24 @@ check('rows a client wrote that are not as a server writes them are read without
   assert.ok(JSON.stringify(selected.lines.map(lineJson)));
   assert.ok(summaryLines({ capture: 'x', project: 'blog', policy: 'Light', events: 6, requests: 4, shown: 1, total: 2, next: 1e20 })[1].endsWith('more with --from --:--:--.---'));
   assert.equal(parseClock('10:15', 1e20).start, Date.UTC(1970, 0, 1, 10, 15));
+});
+
+// --- whether a capture recorded page activity -------------------------------------
+check('the kinds only a capture that recorded page activity holds: the actions, navigations, tabs and marks', () =>
+  assert.deepEqual([...ACTIVITY].sort(), [...TRIGGERS, 'navigate', 'tab', 'mark'].sort()));
+check('a capture recorded page activity when its policy has Actions on and not turned off', () => {
+  assert.equal(activityRecorded({ policy: { preset: 'light', actions: true } }, []), true);
+  assert.equal(activityRecorded({ policy: { preset: 'light', actions: true, off: { actions: 'server' } } }, []), false);
+  assert.equal(activityRecorded({ policy: { preset: 'network' } }, []), false);
+});
+check('or, without such a policy, as on a server that keeps events and no policy, when it holds an event of those kinds in any tab', () => {
+  assert.equal(activityRecorded({}, [{ n: 0, kind: 'session' }, { n: 1, kind: 'click', tab: 7 }]), true);
+  assert.equal(activityRecorded(null, [{ n: 0, kind: 'mark', text: 'x' }]), true);
+});
+check('a session, a gap or a link alone, which Network only can hold too, is no page activity, nor is a kind of another recorder', () => {
+  assert.equal(activityRecorded({}, [{ n: 0, kind: 'session' }, { n: 1, kind: 'gap' }, { n: 2, kind: 'link' }, { n: 3, kind: 'acme.click' }]), false);
+  assert.equal(activityRecorded(undefined, null), false);
+  assert.equal(activityRecorded({ policy: 'light' }, [null, 7, { kind: 'Click' }]), false);
 });
 
 console.log('timeline');

@@ -13,6 +13,10 @@ export declare const POLL_COUNT: number;
 export declare const DEFAULT_LIMIT: number;
 /** The kinds of event a request is listed under: the actions. */
 export declare const TRIGGERS: readonly string[];
+/** The kinds of event only a capture that recorded page activity holds: the actions, navigations, tabs and marks. */
+export declare const ACTIVITY: readonly string[];
+/** Whether a capture recorded page activity: by its policy, or by an event of ACTIVITY's kinds. */
+export declare function activityRecorded(capture: { policy?: unknown } | null | undefined, events: readonly unknown[] | null | undefined): boolean;
 
 /** exact: a navigation's document; likely and nearby by score or carried values; background: folded whatever its score. */
 export type Label = 'exact' | 'likely' | 'nearby' | 'background';
