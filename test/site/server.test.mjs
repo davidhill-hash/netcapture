@@ -487,7 +487,7 @@ try {
       "fetch('/api/items.json?token=hx&q=' + encodeURIComponent('<script>alert(1)</' + 'script>'))",
       "fetch('/api/sink?kind=hostile-note', { method: 'PUT'",
       "new WebSocket('ws://' + location.host + '/ws?token=hx-live')",
-      `ws.send('<img src=x onerror="window.__pwned=\\'frame\\'"> \\u001b[31m');`,
+      `ws.send('<img src=x onerror="window.__pwned=\\'frame\\'"> \\u001b[31m \\u202eemarf');`,
       'window.closeLive = () => ws.close(1000, \'done\');',
     ]) {
       assert.ok(page.includes(part), part);

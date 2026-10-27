@@ -81,3 +81,25 @@ export function trimEntry(entry: unknown): Trimmed {
   const value = Array.isArray(entry) ? entry.map(one) : one(entry);
   return { value, truncated, framesLeft };
 }
+
+/**
+ * What JSON.stringify leaves as itself in a string and a line must not hold:
+ * C1 controls, the line and paragraph separators, format characters (those
+ * that reorder a line among them, such as U+202E) and unpaired surrogates.
+ * It escapes C0 controls itself, and its own line breaks are the layout.
+ */
+const RAW = /[\u007f-\u009f\p{Zl}\p{Zp}\p{Cf}\p{Cs}]/gu;
+
+/**
+ * `value` as the panel draws it: its JSON, laid out, with what RAW names
+ * written as the \u escape JSON reads back, as cli/lib/events.mjs writes
+ * what a page wrote, so that a frame or a body cannot reorder what is drawn
+ * around it.
+ */
+export function entryText(value: unknown): string {
+  return (JSON.stringify(value, null, 2) ?? String(value)).replace(RAW, (c) => {
+    let out = '';
+    for (let i = 0; i < c.length; i++) out += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
+    return out;
+  });
+}

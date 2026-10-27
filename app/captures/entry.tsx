@@ -6,14 +6,15 @@
 // Requests tab and from the Timeline. What it reads and draws is bounded
 // (entry-view.ts): a channel's first entries, and bodies and frames cut, with
 // a note of what was left out. Every string in it came from a recorded page
-// or server, and is rendered as React text.
+// or server, and is rendered as React text, its JSON with what would reorder
+// or break a line written out as \u escapes.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { joinChannel } from '../../cli/lib/normalise.mjs';
 import type { TimelineRequest } from '../../cli/timeline.mjs';
 import { ApiError, apiJson } from './api';
-import { BODY_LIMIT, ENTRIES_READ, FRAME_LIMIT, FRAMES_SHOWN, entryReads, trimEntry } from './entry-view';
+import { BODY_LIMIT, ENTRIES_READ, FRAME_LIMIT, FRAMES_SHOWN, entryReads, entryText, trimEntry } from './entry-view';
 import { ErrorLine, NOTE, QUIET_BUTTON } from './ui';
 
 /** How many of a channel's entries are read at once. */
@@ -127,7 +128,7 @@ export function EntryPanel({
             </p>
           ) : null}
           <pre style={{ maxHeight: 480, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-            {JSON.stringify(trimmed.value, null, 2)}
+            {entryText(trimmed.value)}
           </pre>
         </>
       ) : null}

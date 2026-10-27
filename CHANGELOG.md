@@ -412,8 +412,10 @@ project uses [Semantic Versioning](https://semver.org/).
   entry` joins it. An entry shows at most a channel's first 20 entries, its
   first 200 frames of each kind, 2,000 characters of a frame and 20,000 of
   a body, and says what it left out, which `netcapture entry` prints. The
-  capture's header prints its policy line, as `index` does. What a recorded page wrote is shown as the CLI shows it, quoted and
-  escaped, and always as text, never as markup.
+  capture's header prints its policy line, as `index` does. What a
+  recorded page wrote is shown as the CLI shows it, quoted and escaped, an
+  entry as its JSON with what would reorder or break a line written as
+  `\u` escapes, and always as text, never as markup.
 - `netcapture outline <id>` prints what the page showed: an outline, named
   as `e<n>`, or the page at a moment with `--at`, an event, a request or a
   time of day, the latest outline of its tab's top frame taken at or before

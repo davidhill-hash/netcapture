@@ -1461,7 +1461,7 @@ const pages = {
        let ws = null;
        $('live').addEventListener('click', () => {
          ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-live');
-         ws.onopen = () => ws.send('<img src=x onerror="window.__pwned=\\'frame\\'"> \\u001b[31m');
+         ws.onopen = () => ws.send('<img src=x onerror="window.__pwned=\\'frame\\'"> \\u001b[31m \\u202eemarf');
          ws.onmessage = () => count('said');
          ws.onclose = () => count('closed');
        });

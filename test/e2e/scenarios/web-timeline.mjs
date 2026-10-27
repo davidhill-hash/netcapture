@@ -271,7 +271,7 @@ await h.scenario('web-timeline', async (t) => {
   const entry = await ui.$eval('[data-panel=entry]', (el) => ({ head: el.querySelector('strong').textContent, json: el.querySelector('pre').textContent }));
   t.check(
     'and it opens as one entry, joined as `netcapture entry` joins it, its frame in it',
-    entry.head === `channel r${socket[0]?.r}: ${socketRows.length} entries joined` && entry.json.includes('"_webSocketMessages"') && entry.json.includes(`<img src=x onerror=\\"window.__pwned='frame'\\"> \\u001b[31m`),
+    entry.head === `channel r${socket[0]?.r}: ${socketRows.length} entries joined` && entry.json.includes('"_webSocketMessages"') && entry.json.includes(`<img src=x onerror=\\"window.__pwned='frame'\\"> \\u001b[31m \\u202eemarf`),
     `${entry.head}\n${entry.json.slice(0, 400)}`,
   );
 
