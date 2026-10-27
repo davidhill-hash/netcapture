@@ -374,10 +374,11 @@ than one. What it describes is what was recorded, not what the API allows:
 
 - each path template is a path, its parameters declared, a path's
   required, a query's, header's or cookie's required when every call sent
-  it;
+  it, and a query name that is `repeated` an array of its values;
 - request bodies as `application/json` with their schema, as
   `application/x-www-form-urlencoded` or `multipart/form-data` with their
-  fields (a file part as a binary string), required when every call had one;
+  fields (a file part as a binary string, a `repeated` field or part an
+  array), required when every call had one;
 - responses by status, `Seen N times`, with their schemas, and a redirect's
   `Location` as a header;
 - a GraphQL or JSON-RPC endpoint, whose operations share one URL, is one

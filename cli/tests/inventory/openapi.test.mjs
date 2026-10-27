@@ -5,7 +5,7 @@
 // __proto__, is described as any other, the operations of one URL whose
 // bodies look alike accept every body recorded, and a query name, a form
 // field or a multipart part sent twice in one call is required only when
-// every call sent it.
+// every call sent it, and is an array of its values.
 //
 //   node cli/tests/inventory/openapi.test.mjs
 
@@ -192,6 +192,34 @@ check('a form field or a multipart part sent twice in one body counts once a cal
   const doc = openApiDocument(inventory, ORIGIN);
   assert.deepEqual(doc.paths['/api/filters'].post.requestBody.content['application/x-www-form-urlencoded'].schema.required, ['size']);
   assert.deepEqual(doc.paths['/api/photos'].post.requestBody.content['multipart/form-data'].schema.required, ['title']);
+});
+
+check('a query name, a form field or a part sent twice in a call is an array of its values, as OpenAPI serialises repeats', () => {
+  const inventory = inventoryOf([
+    {
+      id: 'a',
+      entries: [
+        call(0, 'GET', `${ORIGIN}/api/search?tag=red&tag=blue&q=x`, { text: '[]' }),
+        call(10, 'GET', `${ORIGIN}/api/search?tag=red&q=y`, { text: '[]' }),
+        call(20, 'POST', `${ORIGIN}/api/filters`, { post: ['application/x-www-form-urlencoded', 'color=red&color=blue&size=m'], text: '{}' }),
+        call(30, 'POST', `${ORIGIN}/api/photos`, { post: multipart([['title', 'Spring'], ['tag', 'a'], ['tag', 'b'], ['file', 'PNG1', 'a.png'], ['file', 'PNG2', 'b.png']]), text: '{}' }),
+      ],
+    },
+  ]);
+  for (const examples of [false, true]) {
+    const doc = JSON.parse(JSON.stringify(openApiDocument(inventory, ORIGIN, { examples })));
+    const query = Object.fromEntries(doc.paths['/api/search'].get.parameters.map((p) => [p.name, p.schema]));
+    assert.deepEqual(query.tag, { type: 'array', items: { type: 'string', ...(examples ? { examples: ['red', 'blue'] } : {}) } }, `examples: ${examples}`);
+    assert.deepEqual(query.q, { type: 'string', ...(examples ? { examples: ['x', 'y'] } : {}) });
+    const form = doc.paths['/api/filters'].post.requestBody.content['application/x-www-form-urlencoded'].schema.properties;
+    assert.equal(form.color.type, 'array');
+    assert.equal(form.size.type, 'string');
+    const parts = doc.paths['/api/photos'].post.requestBody.content['multipart/form-data'].schema.properties;
+    assert.deepEqual(parts.file, { type: 'array', items: { type: 'string', format: 'binary', contentMediaType: 'image/png' } });
+    assert.equal(parts.tag.type, 'array');
+    assert.equal(parts.title.type, 'string');
+    assert.deepEqual(openApiProblems(doc), []);
+  }
 });
 
 console.log('openapi');

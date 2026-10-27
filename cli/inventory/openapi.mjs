@@ -11,9 +11,10 @@
 // `x-netcapture-operations`, and its bodies and responses as any of theirs
 // (`anyOf`: two operations' bodies can have one shape, which `oneOf`
 // rejects). Form bodies are application/x-www-form-urlencoded or
-// multipart/form-data, a redirect's Location a header of its response, and
-// security schemes are inferred from the names of headers and cookies, and
-// an Authorization header's scheme, never their values. Examples and
+// multipart/form-data, a query name or a field a call sent more than once
+// an array, a redirect's Location a header of its response, and security
+// schemes are inferred from the names of headers and cookies, and an
+// Authorization header's scheme, never their values. Examples and
 // enums, which are recorded values, are left out unless asked for, and are
 // then the masked examples the inventory holds and the enums read from
 // what was not masked: one user's email, sent in every call, is an enum by
@@ -54,14 +55,24 @@ function schemaFor(schema, examples) {
   return out;
 }
 
-/** A parameter's schema from its types and format. */
+/**
+ * A parameter's schema from its types and format, or a form field's. One
+ * sent more than once in a call (`repeated`) is an array of such values,
+ * which a query or a form serialises as the name repeated.
+ */
 function paramSchema(p, examples) {
   const types = p.types?.length ? p.types : ['string'];
   const schema = types.length === 1 ? { type: types[0] } : { type: types };
   if (p.format) schema.format = p.format;
   if (examples && p.enum) schema.enum = p.enum;
   if (examples && p.examples?.length) schema.examples = p.examples;
-  return schema;
+  return p.repeated ? { type: 'array', items: schema } : schema;
+}
+
+/** A file part's schema: a binary string, an array of them for a name sent with more than one file. */
+function fileSchema(f) {
+  const schema = { type: 'string', format: 'binary', ...(f.contentTypes?.length === 1 ? { contentMediaType: f.contentTypes[0] } : {}) };
+  return f.repeated ? { type: 'array', items: schema } : schema;
 }
 
 /** The words of a path for an operationId: /shop/api/orders/{orderId} gives ShopApiOrdersByOrderId. */
@@ -115,7 +126,7 @@ function requestBodyOf(e, examples) {
       const properties = dict();
       const required = [];
       for (const f of e.requestBody.fields.filter((x) => (kind === 'form' ? x.in === 'form' : x.in === 'part'))) {
-        setOwn(properties, f.name, f.file ? { type: 'string', format: 'binary', ...(f.contentTypes?.length === 1 ? { contentMediaType: f.contentTypes[0] } : {}) } : paramSchema(f, examples));
+        setOwn(properties, f.name, f.file ? fileSchema(f) : paramSchema(f, examples));
         if (f.seen >= f.of) required.push(f.name);
       }
       setOwn(content, mime, { schema: { type: 'object', properties, ...(required.length ? { required: required.sort() } : {}) } });
