@@ -253,7 +253,10 @@ whatever seqs hold it. Its messages are counted by direction (`send`,
 `recv`) and discriminator: a JSON message's `event`, `type`, `op`,
 `channel` or `action`, a Socket.IO event's name, an event stream's event
 name (`message` by default), else `json`, `text` or `binary`. Each has the
-shape of its payloads and two samples, masked and clipped to 80 characters.
+shape of its payloads and two samples, masked and clipped to 80 characters,
+and the times of the first and the last, which are null for a capture of
+release 1.0.0: it recorded a frame's time on Chrome's monotonic clock,
+not as a time of day.
 
 ## Rules
 

@@ -57,6 +57,12 @@ const SKEW_MS = 20;
 const FLOW_SKEW_MS = 5;
 /** How many channels of one endpoint a chunk's digest tells apart. */
 const CHANNEL_IDS_MAX = 500;
+/**
+ * How long before its channel began a frame's time can be and be a time of
+ * day still, as cli/timeline.mjs reads it: release 1.0.0 recorded Chrome's
+ * monotonic clock, seconds since the computer started.
+ */
+const FRAME_SLACK_MS = 60_000;
 
 const API_TYPES = new Set(['xhr', 'fetch', 'ping', 'cspviolationreport', 'signedexchange']);
 /** An HTTP method, upper-cased: an imported HAR can hold any string, and a key holds its method before a space. */
@@ -617,17 +623,19 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     };
     seen(start);
     seen(end);
+    // A frame's time, when it is a time of day: on or after its channel began, but for the slack.
+    const timeOf = (time) => (typeof time === 'number' && start !== null && time * 1000 >= start - FRAME_SLACK_MS ? time * 1000 : null);
     const frames = Array.isArray(entry._webSocketMessages) ? entry._webSocketMessages : [];
     for (const frame of frames) {
       if (!isObject(frame) || frame._dropped) continue;
       const dir = frame.type === 'send' ? 'send' : 'recv';
-      const t = typeof frame.time === 'number' ? frame.time * 1000 : null;
+      const t = timeOf(frame.time);
       if (frame.opcode !== 1 && frame.opcode !== undefined) message(c, dir, 'binary', undefined, t);
       else message(c, dir, ...readMessage(frame.data), t);
     }
     for (const msg of Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : []) {
       if (!isObject(msg)) continue;
-      const t = typeof msg.time === 'number' ? msg.time * 1000 : null;
+      const t = timeOf(msg.time);
       const parsed = typeof msg.data === 'string' && msg.data.length <= 1_000_000 ? parseBody(msg.data, 'application/json')?.values?.[0] : undefined;
       const name = typeof msg.eventName === 'string' && msg.eventName ? msg.eventName : 'message';
       message(c, 'recv', `event=${clip(name, 40)}`, parsed, t);

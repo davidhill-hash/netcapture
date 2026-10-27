@@ -293,6 +293,25 @@ check('a JWT or padded base64 in a path is a token: neither key, screen nor exam
   for (const token of [jwt, padded, decodeURIComponent(padded), jwt.split('.')[2]]) assert.ok(!text.includes(token), token);
 });
 
+check('a frame time on Chrome\'s monotonic clock, as release 1.0.0 recorded it, is no time of day', () => {
+  const socket = (frameTime, id) => ({
+    startedDateTime: new Date(T).toISOString(),
+    time: 5000,
+    _resourceType: 'WebSocket',
+    _requestId: id,
+    request: { method: 'GET', url: 'wss://x.example.com/live', headers: [] },
+    response: { status: 101, headers: [], content: {} },
+    _webSocketMessages: [{ type: 'receive', time: frameTime, opcode: 1, data: `{"type":"${id}"}` }],
+  });
+  const stream = (eventTime) => ({ ...make(0, 'GET', 'https://x.example.com/feed', { type: 'EventSource', mime: 'text/event-stream' }), _eventSourceMessages: [{ time: eventTime, eventName: 'tick', data: '{"i":1}' }] });
+  const digest = digestEntries([socket(431_234.567, 'old'), socket(T / 1000 + 2, 'new'), stream(431_236.5)]);
+  const ws = digest.channels['websocket wss://x.example.com/live'];
+  assert.deepEqual([ws.messages['recv type=old'].first, ws.messages['recv type=old'].last], [null, null]);
+  assert.deepEqual([ws.messages['recv type=new'].first, ws.messages['recv type=new'].last], [T + 2000, T + 2000]);
+  const tick = digest.channels['eventsource https://x.example.com/feed'].messages['recv event=tick'];
+  assert.deepEqual([tick.first, tick.last, tick.n], [null, null, 1]);
+});
+
 check('a method that is no HTTP method is passed over, and an override that is none is not taken', () => {
   const digest = digestEntries([
     make(0, 'GET X', 'https://x.example.com/api/a'),
