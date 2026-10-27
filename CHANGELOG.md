@@ -402,27 +402,27 @@ project uses [Semantic Versioning](https://semver.org/).
   views has only Requests. The Timeline lists the lines
   `netcapture timeline` prints, from the same module, with its summary, up
   to 2,000 of them, its page ended as `--limit` ends one, with the command
-  that reads on from there: navigations divide it, marks are highlighted
-  and gaps are warnings, and it is filtered by kind of event, by API, all
-  or no requests, and by text. **Refresh** reads the requests again and the
-  events after the last it has. A capture whose events cannot be read
-  still shows its Requests, and its Timeline says why. Clicking an event
-  opens its panel: its
-  members and its target's descriptor as tables, its value or that it was
-  masked, the requests that started after it with their labels, the
-  requests its value was sent in, and the outline taken after it, or the
+  that reads on from there: navigations divide it, marks are highlighted and
+  gaps are warnings, and it is filtered by kind of event, by API, all or no
+  requests, and by text. **Refresh** reads the requests again and the events
+  after the last it has. A capture whose events cannot be read still shows
+  its Requests, and its Timeline says why. Clicking an event opens its
+  panel: its members and its target's descriptor as tables, its value or
+  that it was masked, the requests that started after it with their labels,
+  the requests its value was sent in, and the outline taken after it, or the
   page at its time, as `netcapture outline` prints it; clicking a request
   opens its entry. On a server with the `events` feature, whose index rows
   carry the joins, Requests gains an **Op** column, the operation a GraphQL
   or JSON-RPC request performed, and lists a live channel's handshake and
-  segments as one row, which opens as one entry, joined as `netcapture
-  entry` joins it; on one without, it lists them as before. An entry shows at most a channel's first 20 entries, its
-  first 200 frames of each kind, 2,000 characters of a frame and 20,000 of
-  a body, and says what it left out, which `netcapture entry` prints. The
-  capture's header prints its policy line, as `index` does. What a
-  recorded page wrote is shown as the CLI shows it, quoted and escaped, an
-  entry as its JSON with what would reorder or break a line written as
-  `\u` escapes, and always as text, never as markup.
+  segments as one row, which opens as one entry, joined as
+  `netcapture entry` joins it; on one without, it lists them as before. An
+  entry shows at most a channel's first 20 entries, its first 200 frames of
+  each kind, 2,000 characters of a frame and 20,000 of a body, and says what
+  it left out, which `netcapture entry` prints. The capture's header prints
+  its policy line, as `index` does. What a recorded page wrote is shown as
+  the CLI shows it, quoted and escaped, an entry as its JSON with what would
+  reorder or break a line written as `\u` escapes, and always as text, never
+  as markup.
 - `netcapture outline <id>` prints what the page showed: an outline, named
   as `e<n>`, or the page at a moment with `--at`, an event, a request or a
   time of day, the latest outline of its tab's top frame taken at or before
