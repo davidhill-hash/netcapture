@@ -481,7 +481,8 @@ out, `- (never described)` an element **Never describe elements matching**
 keeps out, and an invalid field's `message` is on a line of its own. The
 last line says how many of the frame's elements are shown, and when the
 walk was cut short, at which budget. One past the capture's 1,000th says it
-was not recorded.
+was not recorded, and so does one skipped for the rate, whose page the next
+outline of its frame shows.
 
 - `--at` takes an event (`e29`: the page when it happened, in its tab), a
   request (`r618`: when it started, in its tab) or a time of day in UTC

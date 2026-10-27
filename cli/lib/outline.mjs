@@ -137,7 +137,11 @@ export function headLine(row, { event = row, same = null, ofRow = null, ids = nu
 export function outlineLines(row, { event = row, same = null, ofRow = null, ids = null } = {}) {
   const lines = [headLine(row, { event, same, ofRow, ids })];
   if (str(row.skipped)) {
-    lines.push(`(not recorded: ${row.skipped === 'cap' ? 'the capture had recorded as many outlines as it keeps' : token(row.skipped)})`);
+    const why = {
+      cap: 'the capture had recorded as many outlines as it keeps',
+      rate: 'the next trigger came too soon after it, and the outline after that one shows the page',
+    };
+    lines.push(`(not recorded: ${why[row.skipped] ?? token(row.skipped)})`);
     return lines;
   }
   const nodes = Array.isArray(event?.detail?.nodes) ? event.detail.nodes : [];

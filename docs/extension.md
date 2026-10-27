@@ -546,17 +546,20 @@ it, call it or change what it reads, and it cannot change the page.
   that animates never settles; a trigger meanwhile takes the place of the
   one before. It then waits for the page to be idle (`requestIdleCallback`,
   a second at most), and takes at most one a second, twice as long after an
-  outline that reached a budget, up to 30 seconds. An outline names the
-  action it followed by the name the agent gave the action when it sent it,
-  which the service worker turns into the action's event id. The service
-  worker records an outline the same as its frame's last as `{same}`, and at
-  most 1,000 a capture, counted on after a worker restart, and then says one
-  of a frame was skipped at most once a minute. With Outlines and without
-  Actions, the agent records no action, and takes only the load, route,
-  Snapshot now and Stop outlines; it still notes the password fields a
-  person focuses and hands the worker the values typed into credential
-  fields, in memory only, which mask the outlines and requests that hold
-  them, and nothing else of what is typed.
+  outline that reached a budget, up to 30 seconds; a trigger meanwhile takes
+  the place of the one waiting too. A trigger whose place another took is
+  recorded as an outline `skipped: "rate"`, with no nodes, naming what it
+  followed: the outline after the other shows the page after both. An
+  outline names the action it followed by the name the agent gave the action
+  when it sent it, which the service worker turns into the action's event
+  id. The service worker records an outline the same as its frame's last as
+  `{same}`, and at most 1,000 a capture, counted on after a worker restart,
+  and then says one of a frame was skipped at most once a minute. With
+  Outlines and without Actions, the agent records no action, and takes only
+  the load, route, Snapshot now and Stop outlines; it still notes the
+  password fields a person focuses and hands the worker the values typed
+  into credential fields, in memory only, which mask the outlines and
+  requests that hold them, and nothing else of what is typed.
 - **Stop** asks the armed agents for the actions they still hold, the field
   being edited committed, and with Outlines on for an outline of each frame
   as it is then, waits at most half a second for them, 1.5 seconds with

@@ -148,6 +148,13 @@ const SAVE = { role: 'button', name: 'Save', tag: 'button', rect: [120, 340, 64,
       { d: 1, ignored: true },
     ]));
 
+  // A trigger the agent took with a later one's outline: skipped for the rate, naming what it followed.
+  const second = recorder.agentAction(TOP, { kind: 'click', at: 1_789_208_119_600, button: 0, count: 1, x: 1, y: 2, a: 'ab12cd:4', target: SAVE });
+  const rate = await recorder.agentOutline(TOP, { at: 1_789_208_119_700, url: 'https://blog.example.com/admin/posts', reason: 'action', of: 'ab12cd:4', skipped: 'rate', nodes: [{ d: 0, role: 'main' }] });
+  check('a trigger whose outline was taken with a later one is an outline skipped for the rate, naming what it followed, with no detail', () =>
+    assert.deepEqual(rate, { id: rate.id, kind: 'outline', t: 1_789_208_119_700, tab: 7, frame: 'MAIN', top: true, url: 'https://blog.example.com/admin/posts', page: 'page_a1b2c3d4_1', reason: 'action', of: second.id, skipped: 'rate' }));
+  check('and counts toward no cap', () => assert.equal(recorder.outlineCount, 2));
+
   // An unknown reason, or no nodes, is no outline.
   const before = events.length;
   await recorder.agentOutline(TOP, outlineItem({ reason: 'hover' }));
@@ -231,6 +238,8 @@ const SAVE = { role: 'button', name: 'Save', tag: 'button', rect: [120, 340, 64,
   const inFrame = await recorder.agentOutline(FRAME, outlineItem({ url: 'https://pay.example.test/card', at: at + 6000 }));
   env.clock += OUTLINE_LIMITS.skippedMs;
   const later = await recorder.agentOutline(TOP, outlineItem({ at: at + OUTLINE_LIMITS.skippedMs }));
+  const rateAfterCap = await recorder.agentOutline(TOP, { at: at + 7000, url: 'https://blog.example.com/admin/posts', reason: 'action', skipped: 'rate' });
+  check('one skipped for the rate past the cap is not recorded either', () => assert.equal(rateAfterCap, null));
   check(`past the cap, at most one outline of a frame every ${OUTLINE_LIMITS.skippedMs / 1000} s is recorded as skipped`, () => {
     assert.deepEqual(within, [null, null, null, null, null]);
     assert.equal(inFrame?.skipped, 'cap');

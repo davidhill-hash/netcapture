@@ -66,11 +66,12 @@
 // only then. After a trigger it waits for the page to settle, 500 ms
 // without a change to the document or 3 s at most, and then for the page
 // to be idle, and takes at most one a second, longer after an outline that
-// reached a budget. Each action it sends has a name of its own (`a`),
-// which an outline that follows it gives as `of`. With Outlines alone,
-// without Actions, it records no action: only the load, route, manual and
-// stop outlines, and the live values of credential fields, which mask
-// them.
+// reached a budget; a trigger whose outline is taken with a later one's is
+// said to be skipped for the rate. Each action it sends has a name of its
+// own (`a`), which an outline that follows it gives as `of`. With Outlines
+// alone, without Actions, it records no action: only the load, route,
+// manual and stop outlines, and the live values of credential fields,
+// which mask them.
 
 (function (root) {
   'use strict';
@@ -1776,12 +1777,14 @@
     // to a commit before it, as the commit an action makes first.
     if (reason === 'action') stopAnswer();
     if (reason === 'manual') {
+      if (settling) skipped(settling);
       endSettle();
       clearTimeout(outlineTimer);
       outlineTimer = null;
       return outlineSoon({ reason, of }, 0);
     }
     if (settling) {
+      if (settling.reason !== reason || settling.of !== of) skipped(settling);
       settling.reason = reason;
       settling.of = of;
       return;
@@ -1819,6 +1822,7 @@
 
   /** Take `want` once `wait` has passed and the page is idle: it replaces one waiting meanwhile. */
   function outlineSoon(want, wait) {
+    if (wanted && (wanted.reason !== want.reason || wanted.of !== want.of)) skipped(wanted);
     wanted = want;
     if (outlineTimer || idleHandle !== null) return;
     outlineTimer = setTimeout(() => {
@@ -1833,6 +1837,23 @@
       // apart, and the other's could cancel a timer of the same number.
       idleHandle = root.requestIdleCallback ? { id: root.requestIdleCallback(run, { timeout: OUTLINE_IDLE_MS }), idle: true } : { id: setTimeout(run, 0), idle: false };
     }, wait);
+  }
+
+  /**
+   * The trigger `want` ({ reason, of }), whose outline is taken with a later
+   * one's: it came before the page had settled after it, or while it
+   * waited for its frame's pace. Said to the worker, which records it as an
+   * outline skipped for the rate, naming what it followed (docs/events.md),
+   * only on a port that is ready: it is never held, as it would take the
+   * place of an outline held.
+   */
+  function skipped(want) {
+    if (!port || !portReady) return;
+    try {
+      port.postMessage({ t: 'outline', item: { at: Date.now(), url: root.location.href, reason: want.reason, of: want.of, skipped: 'rate' } });
+    } catch {
+      // Gone meanwhile.
+    }
   }
 
   /**

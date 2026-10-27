@@ -10,7 +10,9 @@
 // fresh document, not as far as the first capture left them. An agent whose
 // port does not answer after a worker restart takes an outline after a
 // click, which it holds for the port, and Stop comes first: the next
-// capture records none of it. Stop comes while Snapshot now's outline
+// capture records none of it. A second click while the page still settles
+// after the first has the first's outline recorded as skipped for the
+// rate, naming it. Stop comes while Snapshot now's outline
 // waits for an idle callback whose id is that of a timer of the agent's
 // world, which still fires. A page left under Outlines alone, which
 // listens for no action, is shown again from the back/forward cache under
@@ -141,10 +143,27 @@ await h.scenario('outline-agent', async (t) => {
   await ext.stopCapture();
 
   // --- Stop while an outline waits for the page to be idle -----------------------
-  t.section('Stop while an outline waits for the page to be idle');
+  t.section('two clicks closer than the pace');
   await ext.startCapture({ label: 'idle', project: PROJECT });
   await ext.waitForAttached([shopTab]);
   await eventOf((e) => e.kind === 'outline' && e.tab === shopTab && e.reason === 'load', 'the load outline of the shop');
+  // A second click while the page still settles after the first: one outline after both.
+  await shop.click('#nothing');
+  await h.sleep(200);
+  await shop.click('#add');
+  const clicks = await h.waitFor(async () => {
+    const both = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'click' && e.tab === shopTab);
+    return both.length >= 2 ? both : null;
+  }, { what: 'the two clicks', timeout: 20_000 }).catch(() => []);
+  const afterBoth = await eventOf((e) => e.kind === 'outline' && e.tab === shopTab && e.reason === 'action' && e.of === clicks[1]?.id, 'the outline after the second click');
+  const skippedFirst = await eventOf((e) => e.kind === 'outline' && e.tab === shopTab && e.of === clicks[0]?.id, 'what was recorded of the outline after the first click', 3000);
+  t.check(
+    'the outline after a click the next one came too soon after is recorded as skipped for the rate, naming the click, and the next is taken',
+    afterBoth && skippedFirst?.skipped === 'rate' && skippedFirst.reason === 'action' && !skippedFirst.detail,
+    JSON.stringify({ clicks: clicks.map((c) => c.id), afterBoth: afterBoth?.of, skippedFirst }),
+  );
+
+  t.section('Stop while an outline waits for the page to be idle');
   // A timer of the agent's world, and an idle callback that never comes,
   // given that timer's id: the two kinds of id are numbered apart, and can meet.
   await ext.evaluate(

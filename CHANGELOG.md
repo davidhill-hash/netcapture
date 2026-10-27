@@ -324,16 +324,18 @@ project uses [Semantic Versioning](https://semver.org/).
   values and text again with the values typed into credential fields (inside
   text one of at least 6 characters, and a shorter one as the whole of a
   string), records at most 1,000 a capture, counted on after a worker
-  restart, and then one of a frame a minute as `skipped: "cap"`, and keeps
-  each within 262,144 bytes, and within what a server or a proxy in front
-  of it takes in a chunk, its last nodes left out. With Outlines on and
-  Actions off, nothing of the Actions stream is recorded, and only the load,
-  route, Snapshot now and Stop outlines are taken; the page agent still
-  hands the service worker the values typed into credential fields, which
-  mask outlines and requests. The page agent has a new file,
-  `page/outline.js`, and Stop waits up to 1.5 seconds for the last outlines.
-  The `outline-cost` browser test measures the walk on the fixture site's
-  largest pages, and docs/extension.md gives what it costs.
+  restart, and then one of a frame a minute as `skipped: "cap"`, records a
+  trigger whose outline was taken with the next one's, as one that came
+  before the page had settled, as `skipped: "rate"`, and keeps each within
+  262,144 bytes, and within what a server or a proxy in front of it takes in
+  a chunk, its last nodes left out. With Outlines on and Actions off,
+  nothing of the Actions stream is recorded, and only the load, route,
+  Snapshot now and Stop outlines are taken; the page agent still hands the
+  service worker the values typed into credential fields, which mask
+  outlines and requests. The page agent has a new file, `page/outline.js`,
+  and Stop waits up to 1.5 seconds for the last outlines. The `outline-cost`
+  browser test measures the walk on the fixture site's largest pages, and
+  docs/extension.md gives what it costs.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.

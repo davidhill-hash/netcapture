@@ -82,6 +82,9 @@ check('an outline the same as an earlier one says which, and is printed with its
 
 check('one skipped says it was not recorded; one cut short says at which budget', () => {
   assert.deepEqual(outlineLines({ ...ROW, skipped: 'cap', nodes: undefined, total: undefined }).slice(1), ['(not recorded: the capture had recorded as many outlines as it keeps)']);
+  assert.deepEqual(outlineLines({ ...ROW, skipped: 'rate', nodes: undefined, total: undefined }).slice(1), [
+    '(not recorded: the next trigger came too soon after it, and the outline after that one shows the page)',
+  ]);
   assert.equal(outlineLines(ROW, { event: { ...EVENT, truncated: 'time' } }).at(-1), '(16 of 1,208 elements shown; hidden and decorative elements omitted; walk cut short at its time budget)');
 });
 

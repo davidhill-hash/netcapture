@@ -214,10 +214,12 @@ await h.scenario('standard-outlines', async (t) => {
   } else {
     t.note(`Chrome did not restore the page from its back/forward cache this run (navigate how ${back.how}): nothing to check of it`);
   }
+  // A trigger that came while the page settled after another, as a click
+  // into a field and Snapshot now, is skipped for the rate, with no nodes.
   t.check(
-    'every outline is within its budgets, and none was cut short',
-    outlines.every((r) => !r.truncated && !r.skipped && r.nodes > 0 && r.nodes <= 2000),
-    JSON.stringify(outlines.map((r) => [r.reason, r.nodes, r.total, r.truncated])),
+    'every outline is within its budgets, and none was cut short or skipped but for the rate',
+    outlines.every((r) => r.skipped === 'rate' || (!r.truncated && !r.skipped && r.nodes > 0 && r.nodes <= 2000)),
+    JSON.stringify(outlines.map((r) => [r.reason, r.nodes, r.total, r.truncated, r.skipped])),
   );
   const outlineMs = agentStats?.outline;
   t.note(`the agent's outlines of the shop: ${outlineMs?.n} taken, mean ${outlineMs?.mean?.toFixed?.(2)} ms, max ${outlineMs?.max?.toFixed?.(2)} ms`);
@@ -256,7 +258,7 @@ await h.scenario('standard-outlines', async (t) => {
   );
   const frames = await cli(['outline', captureId, `e${n(manual)}`, '--frames', 'all']);
   // The card frame's latest outline then: after Check, or the one Snapshot now asked it for, should it have come first.
-  const frameThen = outlines.filter((r) => r.top !== true && r.t <= byId.get(manual.id).t).at(-1);
+  const frameThen = outlines.filter((r) => r.top !== true && !r.skipped && r.t <= byId.get(manual.id).t).at(-1);
   t.check(
     'with --frames all, the card frame as it was then, after the page, its card number masked and its status',
     frames.code === 0 && frames.stdout.includes(`manual after e${byId.get(manual.of).n} mark`) && frameThen &&

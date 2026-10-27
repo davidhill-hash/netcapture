@@ -1765,7 +1765,8 @@ export class PageRecorder {
   // (page/outline.js) once the page has settled after a trigger, and sends
   // it as { at, url, reason, of, title, viewport, nodes, total, truncated }:
   // `reason` the trigger, `of` the agent's own name for the action it
-  // followed, if one did. Each is read here as an action is, member by
+  // followed, if one did; for a trigger whose outline it took with a later
+  // one's, as { at, url, reason, of, skipped: 'rate' }. Each is read here as an action is, member by
   // member, its strings masked again with the values typed into credential
   // fields (the live-value rule), and recorded as an `outline` event: its
   // nodes in its detail, `of` the event it followed, or as `{same}` when it
@@ -1785,7 +1786,8 @@ export class PageRecorder {
     const pageUrl = tab?.url || (top ? at : source.topUrl);
     if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at, frameOrigin: source.origin, parentOrigin: source.parent })) return Promise.resolve(null);
     const reason = OUTLINE_REASONS.has(item.reason) ? item.reason : null;
-    if (!reason || !Array.isArray(item.nodes)) return Promise.resolve(null);
+    // One skipped for the rate has no nodes: it says only what it would have followed.
+    if (!reason || (item.skipped !== 'rate' && !Array.isArray(item.nodes))) return Promise.resolve(null);
     const t = this.agentTime(item.at);
     let of;
     if ((reason === 'action' || reason === 'input') && typeof item.of === 'string' && FIELD_ID.test(item.of)) of = this.actionIds.get(`${source.tabId}:${item.of}`);
@@ -1815,6 +1817,10 @@ export class PageRecorder {
       of,
     };
     const frameKey = `${source.tabId}:${top ? 0 : source.frameId}`;
+    // A trigger whose outline the agent took with a later one's, as one that
+    // came while the page settled after it: no detail, and not counted. Past
+    // the cap, nothing is said of it.
+    if (item.skipped === 'rate') return this.outlineCount >= OUTLINE_LIMITS.perCapture ? null : this.emit({ ...base, skipped: 'rate' });
     // Past the cap: said once a minute for each frame, as nothing more of it is recorded.
     if (this.outlineCount >= OUTLINE_LIMITS.perCapture) {
       const said = this.skippedAt.get(frameKey);
