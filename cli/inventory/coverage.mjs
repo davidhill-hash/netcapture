@@ -89,14 +89,15 @@ export function buildCoverage({ screens, inventory, captures }) {
   const partly = [];
   const neverClicked = new Map();
   const downloads = new Map();
-  const skipped = { external: new Set(), schemes: {}, logout: new Set() };
+  // By what a page wrote: a scheme named constructor: is a count like any other.
+  const skipped = { external: new Set(), schemes: new Map(), logout: new Set() };
   const unknownControls = new Set();
 
   for (const s of screens) {
     const on = { origin: s.origin, path: s.path, routing: s.routing };
     for (const link of s.links) {
       if (link.scheme) {
-        skipped.schemes[link.scheme] = (skipped.schemes[link.scheme] ?? 0) + 1;
+        skipped.schemes.set(link.scheme, (skipped.schemes.get(link.scheme) ?? 0) + 1);
         continue;
       }
       const key = `${link.method} ${link.origin}${link.path}${link.query.length ? `?${link.query.join('&')}` : ''}`;
@@ -220,6 +221,6 @@ export function buildCoverage({ screens, inventory, captures }) {
       .sort((a, b) => cmp(where({ on: a.on[0] }), where({ on: b.on[0] })) || cmp(a.name, b.name) || cmp(a.role ?? '', b.role ?? '')),
     controlsNotKnown: unknownControls.size,
     downloads: listed(downloads),
-    skipped: { external: skipped.external.size, schemes: Object.fromEntries(Object.entries(skipped.schemes).sort((a, b) => cmp(a[0], b[0]))), logout: skipped.logout.size },
+    skipped: { external: skipped.external.size, schemes: Object.fromEntries([...skipped.schemes].sort((a, b) => cmp(a[0], b[0]))), logout: skipped.logout.size },
   };
 }

@@ -468,6 +468,14 @@ check('a token a page wrote as a link\'s text is masked whatever its length, a w
   assert.ok(json.includes('"Copy [masked:token]"'), json);
 });
 
+check('a link\'s scheme is counted as skipped whatever its name, constructor: and __proto__-like ones too', () => {
+  const b = logOf('schemes');
+  b.doc(b.page(`${BLOG}/odd`), `${BLOG}/odd`, '<title>Odd</title><a href="constructor:x">A</a> <a href="tostring:y">B</a> <a href="mailto:a@example.com">C</a>', { begin: true });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.skipped.schemes, { constructor: 1, mailto: 1, tostring: 1 });
+  assert.equal(coverageLines('blog', r.coverage).at(-1), 'skipped 1 constructor:, 1 mailto:, 1 tostring:');
+});
+
 check('the same report, byte for byte, whatever order the captures come in', () => {
   const a = captureOf(walk);
   const b = captureOf(adminWalk({ id: '20261027-090000-network', events: false }));
