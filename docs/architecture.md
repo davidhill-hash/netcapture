@@ -201,5 +201,8 @@ server, the application with filesystem storage, and the Docker image. It also
 runs the concurrent-write, oversized-chunk, dot-only-name, streaming,
 read-failure, chunk view and policy tests from `npm test` against the
 application with filesystem storage. The browser tests
-run with Chrome for Testing, and their logs are kept when they fail.
+run with Chrome for Testing, and their logs are kept when they fail. A job
+that does not block a merge exports WACZ files and checks them with
+external validators, py-wacz's `wacz validate` and `warcio check`, which it
+installs for itself: they are never dependencies.
 `test/e2e/README.md` describes the browser-test harness.

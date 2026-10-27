@@ -150,6 +150,56 @@ jobs:
           path: ${{ runner.temp }}/compat-tests
           retention-days: 14
 
+  wacz-validators:
+    # The WACZ export checked by validators of its own makers' (design
+    # decision 4): py-wacz's `wacz validate` and warcio's `warcio check`,
+    # installed in this job only, never dependencies of netcapture. Not
+    # blocking: a validator's release can change what it checks, and a
+    # failure here is read and fixed rather than stopping a merge.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install the validators
+        run: python -m pip install --disable-pip-version-check wacz warcio
+      - name: Export WACZ files
+        # The shop walks the browser tests record, exported by the CLI, and
+        # every WACZ the unit tests write: a compressed index, zip64 records
+        # and data descriptors among them.
+        env:
+          WACZ_OUT: ${{ runner.temp }}/wacz
+        run: |
+          mkdir -p "$WACZ_OUT"
+          for har in cli/tests/fixtures/acme-shop-*.har; do
+            node cli/netcapture.mjs export --format wacz --file "$har" --out "$WACZ_OUT/cli-$(basename "$har" .har).wacz"
+          done
+          node cli/tests/wacz.test.mjs
+      - name: wacz validate
+        run: |
+          status=0
+          for wacz in "$RUNNER_TEMP"/wacz/*.wacz; do
+            echo "::group::$(basename "$wacz")"
+            wacz validate -f "$wacz" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+      - name: warcio check
+        run: |
+          status=0
+          for wacz in "$RUNNER_TEMP"/wacz/*.wacz; do
+            unzip -p "$wacz" archive/data.warc.gz > "$RUNNER_TEMP/data.warc.gz"
+            echo "$(basename "$wacz")"
+            warcio check -v "$RUNNER_TEMP/data.warc.gz" || status=1
+          done
+          exit $status
+
   docker:
     runs-on: ubuntu-latest
     env:

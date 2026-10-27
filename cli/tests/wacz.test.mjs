@@ -13,12 +13,16 @@
 // same capture.
 //
 //   node cli/tests/wacz.test.mjs
+//   WACZ_OUT=<dir> node cli/tests/wacz.test.mjs
+//
+// With WACZ_OUT, each WACZ the tests write is copied into that directory
+// too, for the external validators CI runs on them (.github/workflows/ci.yml).
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,8 +56,8 @@ const dir = await mkdtemp(join(tmpdir(), 'netcapture-wacz-'));
 const unzip = spawnSync('unzip', ['-v'], { encoding: 'utf8' }).status === 0;
 let fileSeq = 0;
 
-/** A HAR's log written as a WACZ; resolves to { bytes, summary, path }. */
-async function exportLog(log, { secrets, events, stream = false, zip64Limit, capture } = {}) {
+/** A HAR's log written as a WACZ, `name` naming it in WACZ_OUT; resolves to { bytes, summary, path }. */
+async function exportLog(name, log, { secrets, events, stream = false, zip64Limit, capture } = {}) {
   const path = join(dir, `export-${++fileSeq}.wacz`);
   let sink;
   let out = null;
@@ -70,6 +74,7 @@ async function exportLog(log, { secrets, events, stream = false, zip64Limit, cap
   const summary = await writer.finish();
   if (out) await new Promise((resolve) => out.end(resolve));
   else await sink.close();
+  if (process.env.WACZ_OUT) await copyFile(path, join(process.env.WACZ_OUT, `${name}.wacz`));
   return { bytes: await readFile(path), summary, path };
 }
 
@@ -210,7 +215,7 @@ try {
   });
 
   // --- a capture exported --------------------------------------------------------
-  const network = await exportLog(NETWORK.log);
+  const network = await exportLog('network', NETWORK.log);
   const wacz = readWacz(network.bytes);
   const lines = wacz.index.map(parseCdx);
   check('the shop walk exports: every file of WACZ 1.1.1, stored', () => {
@@ -359,8 +364,8 @@ try {
     assert.equal(new Set(dp.resources.map((r) => r.name)).size, dp.resources.length);
     assert.deepEqual(wacz.digest, { path: 'datapackage.json', hash: `sha256:${createHash('sha256').update(wacz.files.get('datapackage.json')).digest('hex')}` });
   });
-  const again = await exportLog(NETWORK.log);
-  const toStream = await exportLog(NETWORK.log, { stream: true });
+  const again = await exportLog('network-again', NETWORK.log);
+  const toStream = await exportLog('network-stream', NETWORK.log, { stream: true });
   check('the same capture exports to the same bytes, and to a stream to the same files', () => {
     assert.ok(again.bytes.equals(network.bytes));
     const fromStream = readWacz(toStream.bytes);
@@ -376,8 +381,8 @@ try {
     { id: 'b.4', kind: 'acme.audit', t: T0 + 4 },
   ];
   const lightLog = { ...LIGHT.log, _events: [...LIGHT.log._events, ...background] };
-  const lightNetwork = await exportLog(lightLog);
-  const lightAll = await exportLog(lightLog, { events: 'all' });
+  const lightNetwork = await exportLog('light', lightLog);
+  const lightAll = await exportLog('light-events-all', lightLog, { events: 'all' });
   const eventsOf = (bytes) => readWacz(bytes).files.get('netcapture/events.jsonl').toString().trim().split('\n').map((l) => JSON.parse(l));
   check('--events network: the page\'s events as recorded, without storage, IndexedDB, log or another recorder\'s', () => {
     const kept = eventsOf(lightNetwork.bytes);
@@ -434,8 +439,8 @@ try {
     ],
   });
   made[14].pageref = 'page_2';
-  const stripped = await exportLog(madeLog);
-  const kept = await exportLog(madeLog, { secrets: 'keep' });
+  const stripped = await exportLog('made', madeLog);
+  const kept = await exportLog('made-secrets-keep', madeLog, { secrets: 'keep' });
   const S = readWacz(stripped.bytes);
   const K = readWacz(kept.bytes);
   const indexOf = (w) => w.index.map(parseCdx);
@@ -546,7 +551,7 @@ try {
 
   // --- a large index ----------------------------------------------------------------
   const many = Array.from({ length: 2100 }, (_, i) => entry(i, `https://shop.example.com/item/${String(i).padStart(5, '0')}?q=${i % 7}`, { text: `{"i":${i}}`, headers: [ct('application/json')] }));
-  const large = readWacz((await exportLog(logOf(many))).bytes);
+  const large = readWacz((await exportLog('large-index', logOf(many))).bytes);
   check('2,048 lines or more: index.cdx.gz in gzip blocks of 1,024 lines, and index.idx to find each', () => {
     assert.ok(!large.files.has('indexes/index.cdx'));
     const idx = large.files.get('indexes/index.idx').toString().trim().split('\n');
@@ -569,7 +574,7 @@ try {
   });
 
   // --- zip64 ------------------------------------------------------------------------
-  const tiny = await exportLog(NETWORK.log, { zip64Limit: 1000 });
+  const tiny = await exportLog('zip64', NETWORK.log, { zip64Limit: 1000 });
   const tinyTested = unzipTest(tiny.path);
   check('a WACZ whose offsets and sizes are written as zip64 reads back the same', () => {
     const w = readWacz(tiny.bytes);
