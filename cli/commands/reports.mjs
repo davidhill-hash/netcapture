@@ -105,14 +105,32 @@ async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = 
   return { inventory, read: reader.read, changed };
 }
 
-/** --project, or the server's one project. */
+/**
+ * --project, or the server's one project: by view=projects when the server
+ * lists it among its views, as the view is optional, else by the projects
+ * its listing's rows name, newest first as the view orders them.
+ */
 async function projectOf(client, flag) {
   const named = flag('project');
   if (named) return named;
-  const { projects } = await (await client.api('/api/captures?view=projects')).json();
-  if (projects?.length === 1) return projects[0].project;
-  if (!projects?.length) fail('nothing recorded yet');
-  return fail(`pass --project <name>: the server has ${projects.length} projects (${projects.map((p) => p.project).slice(0, 8).join(', ')}${projects.length > 8 ? ', ...' : ''})`);
+  const caps = await client.capabilities();
+  let projects;
+  if (Array.isArray(caps?.views) && caps.views.includes('projects')) {
+    const listed = (await (await client.api('/api/captures?view=projects')).json()).projects;
+    projects = (Array.isArray(listed) ? listed : []).map((p) => p?.project).filter((p) => typeof p === 'string');
+  } else {
+    const seen = new Set();
+    for (let before = null; ; ) {
+      const rows = await client.captures(null, { limit: 200, before });
+      for (const row of rows ?? []) if (typeof row?.project === 'string') seen.add(row.project);
+      if (!rows?.length || rows.length < 200) break;
+      before = rows.at(-1).id;
+    }
+    projects = [...seen];
+  }
+  if (projects.length === 1) return projects[0];
+  if (!projects.length) fail('nothing recorded yet');
+  return fail(`pass --project <name>: the server has ${projects.length} projects (${projects.slice(0, 8).map((p) => plain(p, 80)).join(', ')}${projects.length > 8 ? ', ...' : ''})`);
 }
 
 /** `netcapture endpoints`: a project's endpoints, one line each under its origin. */

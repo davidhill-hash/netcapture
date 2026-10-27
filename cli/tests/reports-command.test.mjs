@@ -111,21 +111,23 @@ async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infin
 
 /**
  * A proxy in front of `target` that can say the server has no chunk views,
- * give the bodies of its chunk views as blob references, as a server with
- * the blobs feature does, and give `har` as every HAR download. `log` is
- * every request it was sent.
+ * or no view of the projects, and answer that view with the listing, as a
+ * server that does not have it does; give the bodies of its chunk views as
+ * blob references, as a server with the blobs feature does; and give `har`
+ * as every HAR download. `log` is every request it was sent.
  */
-async function startProxy(target, { noChunkViews = false, blobs = false, har = null } = {}) {
+async function startProxy(target, { noChunkViews = false, noProjectsView = false, blobs = false, har = null } = {}) {
   const log = [];
   const server = createServer(async (req, res) => {
     log.push(req.url);
-    const upstream = await fetch(`${target}${req.url}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     const url = new URL(req.url, 'http://x');
+    if (noProjectsView && url.searchParams.get('view') === 'projects') url.searchParams.delete('view');
+    const upstream = await fetch(`${target}${url.pathname}${url.search}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     let body = Buffer.from(await upstream.arrayBuffer());
     if (har !== null && /^\/api\/captures\/[^/]+$/.test(url.pathname) && !url.searchParams.has('view') && upstream.ok) body = Buffer.from(har);
-    if (url.pathname === '/api/ingest' && noChunkViews) {
+    if (url.pathname === '/api/ingest' && (noChunkViews || noProjectsView)) {
       const caps = JSON.parse(body);
-      caps.views = caps.views.filter((v) => v !== 'chunks' && v !== 'chunk');
+      caps.views = caps.views.filter((v) => !(noChunkViews && (v === 'chunks' || v === 'chunk')) && !(noProjectsView && v === 'projects'));
       body = Buffer.from(JSON.stringify(caps));
     }
     if (blobs && url.searchParams.get('view') === 'chunk' && upstream.ok) {
@@ -448,10 +450,14 @@ try {
 
   // --- refusals ----------------------------------------------------------------
   await upload(other.base, NET_ID, NETWORK);
+  const noProjects = await startProxy(other.base, { noProjectsView: true });
+  proxies.push(noProjects);
   const onePrj = await run(['endpoints'], { base: other.base, cache: freshCache() });
+  const onePrjListed = await run(['endpoints'], { base: noProjects.base, cache: freshCache() });
   const p2 = await fetch(`${other.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET }, body: JSON.stringify({ op: 'start', project: 'blog', captureId: '20261027-160000-blog', startedAt: new Date().toISOString() }) });
   await p2.text();
   const twoPrj = await run(['endpoints'], { base: other.base, cache: freshCache() });
+  const twoPrjListed = await run(['endpoints'], { base: noProjects.base, cache: freshCache() });
   const noCapture = await at(['endpoints', '--capture', 'nope']);
   const noSecret = await run(['endpoints'], { base, cache: freshCache(), secret: null });
   const badFormat = await at(['channels', '--format', 'yaml']);
@@ -473,6 +479,13 @@ try {
     assert.match(noSecret.stderr, /^NETCAPTURE_SECRET is not set/);
     assert.equal(badFormat.stderr, '--format takes text or json\n');
     assert.equal(missingFile.stderr, `${join(dir, 'none.har')}: no such file\n`);
+  });
+  check('a server without the view of its projects is asked for none: the listing says what they are', () => {
+    assert.equal(onePrjListed.code, 0, onePrjListed.stderr);
+    assert.deepEqual(lines(onePrjListed), lines(onePrj));
+    assert.equal(twoPrjListed.code, 1);
+    assert.equal(twoPrjListed.stderr, twoPrj.stderr);
+    assert.ok(noProjects.log.every((u) => !u.includes('view=projects')), noProjects.log.join(' '));
   });
   check('a HAR that is not one, from a file or a server, is said to be by where, its text never written to the terminal', () => {
     assert.equal(brokenFile.code, 1);

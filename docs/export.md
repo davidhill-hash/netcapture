@@ -27,8 +27,10 @@ has the commands.
 
 In the CLI, in the dependency-free modules of `cli/inventory/`, from the
 captures a server stores. A server runs no heuristic and needs nothing new
-for them: they read the views every server has, and the chunk views when
-it offers them ([docs/protocol.md](protocol.md#viewchunks-and-viewchunk)).
+for them: they read the views every server has, and the chunk views and
+the list of projects when it offers them
+([docs/protocol.md](protocol.md#viewchunks-and-viewchunk)); without the
+list, the project of a server that has one is the one its listing names.
 What they say is read from the traffic when it is read, not recorded: a
 better heuristic in a later release reads every capture already recorded
 better too.
