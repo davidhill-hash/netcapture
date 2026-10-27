@@ -45,38 +45,43 @@ usually act as the recorded user until those sessions expire.
   titled with its URL, masked. With
   **Actions** on, the URLs and titles of page activity are masked the same
   way, and a prompt's answer when the prompt asks for a credential.
-- **The page agent.** With **Actions** on, the extension loads a content
-  script into every frame while the capture records, the netcapture
-  server's pages excepted, in an isolated world that page scripts cannot
-  reach. It is dormant until the extension arms it, which it does only in
-  the tabs recorded whose page is on the sites chosen at Start. Dormant, a
-  page's top frame listens only for the extension. A frame inside a page,
-  in every tab and on every site, also listens for a first click, key press
-  or focus: on it, it describes that first action, with the text of what it
-  was on, keeps it in memory, and sends the extension the frame's URL, its
-  place among the page's frames and its parent's origin, to ask whether to
-  arm; what it keeps is dropped when the extension says no. Armed, it records
-  clicks, form submits, named keys, scrolls, files picked or dropped (their
-  names, sizes and types) and drags, with the text a page shows on the
-  element acted on, and what is typed or chosen in a field, as the value it
-  came to hold. It never records a key that types a character, mouse
-  movement, the clipboard, or a file's path or contents; in a field that
-  holds a credential, only Enter and Tab, and with Mask credentials on, that
-  field's value as `{"masked": "<reason>"}`. It hands the service worker the
-  values of the credential fields being edited, which the worker keeps in
-  memory only, to mask the requests that send them. To record which request
-  sent which value entered on the page (value links), the worker compares
-  what was committed with what the tab's requests and WebSocket frames send,
-  as they were sent, before masking: it keeps what was committed for 30
-  minutes at most and what requests sent for a minute at most, whether the
-  tab is still in use or not, credentials among them, in memory only, and a
-  link holds no value. **Never describe elements matching** keeps chosen
-  parts of a page out of its descriptions.
-  Chrome lets an extension's content scripts read its local storage, where
-  the ingest secret is, unless told otherwise, so every service worker
-  start closes it to them, and the agent is not run on a Chrome that cannot
-  do that: a page that took over its renderer cannot read the secret
-  through the agent. See [The page agent](docs/extension.md#the-page-agent).
+- **The page agent.** With **Actions** or **Outlines** on, the extension
+  loads a content script into every frame while the capture records, the
+  netcapture server's pages excepted, in an isolated world that page scripts
+  cannot reach. It is dormant until the extension arms it, which it does
+  only in the tabs recorded whose page is on the sites chosen at Start.
+  Dormant, a page's top frame listens only for the extension. A frame inside
+  a page, in every tab and on every site, also listens for a first click,
+  key press or focus: on it, it describes that first action, with the text
+  of what it was on, keeps it in memory, and sends the extension the frame's
+  URL, its place among the page's frames and its parent's origin, to ask
+  whether to arm; what it keeps is dropped when the extension says no.
+  Armed, it records clicks, form submits, named keys, scrolls, files picked
+  or dropped (their names, sizes and types) and drags, with the text a page
+  shows on the element acted on, and what is typed or chosen in a field, as
+  the value it came to hold. It never records a key that types a character,
+  mouse movement, the clipboard, or a file's path or contents; in a field
+  that holds a credential, only Enter and Tab, and with Mask credentials on,
+  that field's value as `{"masked": "<reason>"}`. It hands the service
+  worker the values of the credential fields being edited, which the worker
+  keeps in memory only, to mask the requests that send them. To record which
+  request sent which value entered on the page (value links), the worker
+  compares what was committed with what the tab's requests and WebSocket
+  frames send, as they were sent, before masking: it keeps what was
+  committed for 30 minutes at most and what requests sent for a minute at
+  most, whether the tab is still in use or not, credentials among them, in
+  memory only, and a link holds no value. With **Outlines** on, it also
+  records what a frame shows, as outlines: the text of its main content,
+  forms, dialogs and status messages, the names of its controls, and what
+  each holds, a credential's value as `{"masked": "<reason>"}`, which the
+  worker masks again with the values typed into credential fields. **Never
+  describe elements matching** keeps chosen parts of a page out of its
+  descriptions and its outlines. Chrome lets an extension's content scripts
+  read its local storage, where the ingest secret is, unless told otherwise,
+  so every service worker start closes it to them, and the agent is not run
+  on a Chrome that cannot do that: a page that took over its renderer cannot
+  read the secret through the agent. See [The page
+  agent](docs/extension.md#the-page-agent).
 
 ## What credential masking does not cover
 
@@ -117,14 +122,18 @@ setting says:
   notes added with Mark, a prompt's answer
   when the prompt does not say it asks for a credential, and the names,
   labels and table rows in the descriptions of what was clicked, such as a
-  button labelled with an account number.
-- **What is typed into other fields**, with **Actions** on: the value of
-  any field that is not recognised as a credential is recorded as typed, an
-  account number, an address or a message among them, and so are the names
-  of files picked or dropped. A field is recognised by its type, its
-  `autocomplete`, the words of its name, id or label, split boxes, and a card
-  number typed into it ([docs/events.md](docs/events.md#what-is-masked));
-  one a page gives none of these is not.
+  button labelled with an account number. With **Outlines** on, the text a
+  page shows in its main content, forms, dialogs and status messages, the
+  names of its controls and the first rows of its tables, such as an
+  account balance or an address, but for a typed credential it repeats.
+- **What is typed into other fields**, with **Actions** or **Outlines** on:
+  the value of any field that is not recognised as a credential is recorded
+  as typed, an account number, an address or a message among them, and so
+  are the names of files picked or dropped. A field is recognised by its
+  type, its `autocomplete`, the words of its name, id or label, split boxes,
+  and a card number typed into it
+  ([docs/events.md](docs/events.md#what-is-masked)); one a page gives none
+  of these is not.
 - **Captures made with masking off**, and with versions before it (1.0.x).
 
 ## Recommendations
