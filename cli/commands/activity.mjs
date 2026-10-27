@@ -2,7 +2,7 @@
 // fields and outline. They need a server with the events feature, and say so
 // on one without it.
 
-import { policyLine } from '../../extension/policy.js';
+import { policyLine } from '../lib/policy.mjs';
 import { fail, withProject } from '../lib/client.mjs';
 // How a capture's page activity is printed.
 import { eventLine, eventRef, filterRows, idsOf, listOf, quote } from '../lib/events.mjs';
