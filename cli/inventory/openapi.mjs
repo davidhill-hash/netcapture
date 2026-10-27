@@ -8,15 +8,16 @@
 // the screens it was called from, its data flows, where an optional member
 // was present, and evidence. A GraphQL or JSON-RPC endpoint is one
 // operation, with each operation it was sent under in
-// `x-netcapture-operations` and its bodies as one of theirs. Form bodies are
-// application/x-www-form-urlencoded or multipart/form-data, a redirect's
-// Location a header of its response, and security schemes are inferred
-// from the names of headers and cookies, and an Authorization header's
-// scheme, never their values. Examples and enums, which are recorded
-// values, are left out unless asked for, and are then the masked examples
-// the inventory holds and the enums read from what was not masked: one
-// user's email, sent in every call, is an enum by quicktype's rule. A
-// union's tags, which name its variants, are kept.
+// `x-netcapture-operations`, and its bodies and responses as any of theirs
+// (`anyOf`: two operations' bodies can have one shape, which `oneOf`
+// rejects). Form bodies are application/x-www-form-urlencoded or
+// multipart/form-data, a redirect's Location a header of its response, and
+// security schemes are inferred from the names of headers and cookies, and
+// an Authorization header's scheme, never their values. Examples and
+// enums, which are recorded values, are left out unless asked for, and are
+// then the masked examples the inventory holds and the enums read from
+// what was not masked: one user's email, sent in every call, is an enum by
+// quicktype's rule. A union's tags, which name its variants, are kept.
 
 const METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 const MIMES = { json: 'application/json', form: 'application/x-www-form-urlencoded', multipart: 'multipart/form-data', xml: 'application/xml', text: 'text/plain', html: 'text/html', binary: 'application/octet-stream' };
@@ -199,14 +200,16 @@ function mergedOperation(list, examples) {
   merged.summary = `${first.e.method} ${first.e.path} (${list.map((e) => e.operation ?? 'none').join(', ')})`;
   merged['x-netcapture'] = { ...first.op['x-netcapture'], calls: list.reduce((n, e) => n + e.calls, 0), captures: Math.max(...list.map((e) => e.captures)) };
   merged['x-netcapture-operations'] = ops.map(({ e, op }) => ({ name: e.operation, calls: e.calls, ...(op.requestBody ? { requestBody: op.requestBody } : {}), responses: op.responses, 'x-netcapture': op['x-netcapture'] }));
-  // The bodies as one of the operations'.
+  // The bodies and responses as any of the operations': `anyOf`, as a body
+  // of one can be of another's shape too, and `oneOf` accepts what exactly
+  // one of them does.
   const bodies = ops.map(({ op }) => op.requestBody).filter(Boolean);
   if (bodies.length > 1) {
     const content = dict();
     for (const body of bodies) {
       for (const [mime, { schema }] of Object.entries(body.content)) {
-        if (!own(content, mime)) setOwn(content, mime, { schema: { oneOf: [] } });
-        content[mime].schema.oneOf.push(schema);
+        if (!own(content, mime)) setOwn(content, mime, { schema: { anyOf: [] } });
+        content[mime].schema.anyOf.push(schema);
       }
     }
     merged.requestBody = { required: bodies.every((b) => b.required), content };
@@ -220,7 +223,7 @@ function mergedOperation(list, examples) {
         have.content ??= dict();
         const there = own(have.content, mime);
         if (!there) setOwn(have.content, mime, { schema });
-        else there.schema = { oneOf: [...(there.schema.oneOf ?? [there.schema]), schema] };
+        else there.schema = { anyOf: [...(there.schema.anyOf ?? [there.schema]), schema] };
       }
     }
   }

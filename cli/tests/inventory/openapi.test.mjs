@@ -2,8 +2,9 @@
 // (cli/inventory/openapi.mjs), from captures written to make a point: a
 // capture whose start is not a time gives the document no version from it,
 // a body member called examples, or a form field or response type called
-// __proto__, is described as any other, and a query name sent twice in one
-// URL is required only when every call sent it.
+// __proto__, is described as any other, the operations of one URL whose
+// bodies look alike accept every body recorded, and a query name sent
+// twice in one URL is required only when every call sent it.
 //
 //   node cli/tests/inventory/openapi.test.mjs
 
@@ -13,7 +14,7 @@ import { createDigester } from '../../inventory/digest.mjs';
 import { buildInventory } from '../../inventory/merge.mjs';
 import { openApiDocument } from '../../inventory/openapi.mjs';
 import { parseRules } from '../../inventory/rules.mjs';
-import { openApiProblems } from '../openapi-problems.mjs';
+import { openApiProblems, schemaAccepts } from '../openapi-problems.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -131,6 +132,26 @@ check('one path of several methods names its parameters once, as OpenAPI require
   assert.deepEqual(Object.keys(doc.paths), ['/api/reports/{reportId}', '/api/reports/{reportId}/lines/{lineId}']);
   assert.deepEqual(Object.keys(doc.paths['/api/reports/{reportId}']), ['delete', 'get']);
   assert.deepEqual(doc.paths['/api/reports/{reportId}'].get.parameters, [{ name: 'reportId', in: 'path', required: true, schema: { type: 'string', format: 'date' } }]);
+});
+
+check('operations of one URL whose bodies look alike: the document accepts every body that was recorded', () => {
+  const rpc = (ms, method) => call(ms, 'POST', `${ORIGIN}/rpc`, { post: ['application/json', JSON.stringify({ jsonrpc: '2.0', id: ms, method, params: { cartId: 5 } })], text: JSON.stringify({ jsonrpc: '2.0', id: ms, result: true }) });
+  const graphql = (ms, name, data) => ({
+    ...call(ms, 'POST', `${ORIGIN}/graphql`, { post: ['application/json', JSON.stringify({ operationName: name, query: `query ${name} { viewer { id } }`, variables: {} })], text: JSON.stringify({ data }) }),
+    _operation: `graphql:${name}`,
+  });
+  const entries = [rpc(0, 'cart.clear'), rpc(10, 'cart.lock'), graphql(20, 'Viewer', { viewer: { id: 1 } }), graphql(30, 'ViewerName', { viewer: { id: 1, name: 'Ada' } })];
+  const inventory = inventoryOf([{ id: 'a', entries }], parseRules('split POST /rpc by body:$.method'));
+  for (const examples of [false, true]) {
+    const doc = openApiDocument(inventory, ORIGIN, { examples });
+    assert.deepEqual(openApiProblems(doc), []);
+    for (const entry of entries) {
+      const op = doc.paths[new URL(entry.request.url).pathname].post;
+      const body = JSON.parse(entry.request.postData.text);
+      assert.ok(schemaAccepts(op.requestBody.content['application/json'].schema, body), `request ${entry.request.postData.text}`);
+      assert.ok(schemaAccepts(op.responses['200'].content['application/json'].schema, JSON.parse(entry.response.content.text)), `response ${entry.response.content.text}`);
+    }
+  }
 });
 
 check('a query name sent twice in one URL counts once a call, whichever captures hold the calls', () => {

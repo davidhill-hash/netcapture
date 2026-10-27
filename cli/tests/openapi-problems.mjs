@@ -1,7 +1,7 @@
 // What OpenAPI 3.1 requires of the documents `export --format openapi`
-// writes, checked by the reports' tests (reports-command.test.mjs,
-// inventory/openapi.test.mjs) without a validator, which would be a
-// dependency.
+// writes, and whether a schema of theirs accepts a body, checked by the
+// reports' tests (reports-command.test.mjs, inventory/openapi.test.mjs)
+// without a validator, which would be a dependency.
 
 /**
  * What OpenAPI 3.1 requires of what export writes: a version, an info
@@ -25,7 +25,7 @@ export function openApiProblems(doc) {
     for (const [k, v] of Object.entries(schema.properties ?? {})) walkSchema(v, `${at}.${k}`);
     if (schema.items) walkSchema(schema.items, `${at}[]`);
     if (schema.additionalProperties && typeof schema.additionalProperties === 'object') walkSchema(schema.additionalProperties, `${at}{}`);
-    for (const v of schema.oneOf ?? []) walkSchema(v, `${at}|`);
+    for (const v of [...(schema.oneOf ?? []), ...(schema.anyOf ?? [])]) walkSchema(v, `${at}|`);
   };
   const hierarchies = new Map();
   for (const [path, item] of Object.entries(doc.paths ?? {})) {
@@ -55,4 +55,36 @@ export function openApiProblems(doc) {
     }
   }
   return problems;
+}
+
+/**
+ * Whether `schema` accepts `value`, parsed JSON, by what of JSON Schema
+ * 2020-12 the export writes: type, const, enum, properties, required,
+ * items, additionalProperties, oneOf (exactly one) and anyOf (one or
+ * more). Formats are annotations, as 2020-12 has them by default.
+ */
+export function schemaAccepts(schema, value) {
+  if (schema === true || schema === undefined) return true;
+  if (schema === false || !schema || typeof schema !== 'object') return false;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'number' ? (Number.isInteger(v) ? 'integer' : 'number') : typeof v);
+  if (schema.type !== undefined) {
+    const t = typeOf(value);
+    if (![schema.type].flat().some((want) => want === t || (want === 'number' && t === 'integer'))) return false;
+  }
+  if (Object.hasOwn(schema, 'const') && !same(schema.const, value)) return false;
+  if (Array.isArray(schema.enum) && !schema.enum.some((v) => same(v, value))) return false;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const properties = schema.properties ?? {};
+    for (const name of schema.required ?? []) if (!Object.hasOwn(value, name)) return false;
+    for (const [name, v] of Object.entries(value)) {
+      if (Object.hasOwn(properties, name)) {
+        if (!schemaAccepts(properties[name], v)) return false;
+      } else if (schema.additionalProperties !== undefined && !schemaAccepts(schema.additionalProperties, v)) return false;
+    }
+  }
+  if (Array.isArray(value) && schema.items !== undefined && !value.every((v) => schemaAccepts(schema.items, v))) return false;
+  if (Array.isArray(schema.oneOf) && schema.oneOf.filter((s) => schemaAccepts(s, value)).length !== 1) return false;
+  if (Array.isArray(schema.anyOf) && !schema.anyOf.some((s) => schemaAccepts(s, value))) return false;
+  return true;
 }
