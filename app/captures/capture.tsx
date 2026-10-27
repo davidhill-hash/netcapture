@@ -9,8 +9,10 @@
 //
 // Both tabs read one timeline, built from the capture's event rows and index
 // rows, so a live channel's handshake and segments are one request in each.
-// Refresh reads the index again and the events after the last it has.
-// Every string from the capture is rendered as React text.
+// Refresh reads the index again and the events after the last it has. The
+// index and the events are read apart: a capture whose events cannot be
+// read shows its Requests, and its Timeline says why it has none. Every
+// string from the capture is rendered as React text.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -56,11 +58,23 @@ interface EventsResponse {
   events: EventRow[];
 }
 
-/** What a read of the capture gave: its index, and its event rows on a server with the events views (`events` null without). */
+/**
+ * What a read of the capture gave: its index, and its event rows on a server
+ * with the events views (`events` null without them, or when they could not
+ * be read, which `eventsError` says). The index is read on its own, so that
+ * a capture whose events cannot be read still shows its Requests.
+ */
 interface Read {
   index: IndexResponse;
   events: EventRow[] | null;
   eventCount: number;
+  eventsError: string | null;
+}
+
+/** An events read that failed, as the capture view says it; a refused secret and an abort pass through, to end the view. */
+function eventsFailure(err: unknown): { error: string } {
+  if (aborted(err) || (err instanceof ApiError && err.status === 401)) throw err;
+  return { error: err instanceof Error ? err.message : 'failed' };
 }
 
 /** Whether this server lists the events views, by its handshake, which needs no secret. A server that cannot say has none. */
@@ -115,11 +129,15 @@ export function Capture({
       });
       const [index, rows] = await Promise.all([
         apiJson<IndexResponse>(secret, `${base}&view=index`, { signal: controller.signal }),
-        views ? apiJson<EventsResponse>(secret, `${base}&view=events`, { signal: controller.signal }) : Promise.resolve(null),
+        views ? apiJson<EventsResponse>(secret, `${base}&view=events`, { signal: controller.signal }).catch(eventsFailure) : Promise.resolve(null),
       ]);
       if (mine !== run.current) return;
       setEvents(views);
-      setRead({ index, events: rows ? rows.events : null, eventCount: rows?.count ?? 0 });
+      setRead(
+        rows && 'error' in rows
+          ? { index, events: null, eventCount: 0, eventsError: rows.error }
+          : { index, events: rows ? rows.events : null, eventCount: rows?.count ?? 0, eventsError: null },
+      );
     })().catch(failed);
     return () => controller.abort();
   }, [secret, base, failed]);
@@ -130,32 +148,35 @@ export function Capture({
     setRefreshing(true);
     setError(null);
     try {
+      // The events after the last one read, or all of them again when they could not be read before.
       const after = read.events ? lastEvent(read.events) : null;
       const [index, rows] = await Promise.all([
         apiJson<IndexResponse>(secret, `${base}&view=index`),
-        read.events ? apiJson<EventsResponse>(secret, `${base}&view=events${after === null ? '' : `&after=${after}`}`) : Promise.resolve(null),
+        events ? apiJson<EventsResponse>(secret, `${base}&view=events${after === null ? '' : `&after=${after}`}`).catch(eventsFailure) : Promise.resolve(null),
       ]);
       if (mine !== run.current) return;
-      setRead((old) =>
-        old && {
-          index,
-          events: rows && old.events ? mergeEvents(old.events, rows.events) : old.events,
-          eventCount: rows?.count ?? old.eventCount,
-        },
-      );
+      setRead((old) => {
+        if (!old) return old;
+        if (!rows) return { ...old, index };
+        // Rows already read are kept when a later read of the events fails.
+        if ('error' in rows) return { ...old, index, eventsError: old.events ? null : rows.error };
+        return { index, events: old.events ? mergeEvents(old.events, rows.events) : rows.events, eventCount: rows.count, eventsError: null };
+      });
+      if (rows && 'error' in rows && read.events) setError(`The capture's new events could not be read: ${rows.error}`);
     } catch (err) {
       if (mine === run.current) failed(err);
     } finally {
       if (mine === run.current) setRefreshing(false);
     }
-  }, [read, secret, base, failed]);
+  }, [read, events, secret, base, failed]);
 
   const timeline = useMemo(() => (read ? buildTimeline(read.events ?? [], read.index.entries) : null), [read]);
 
   if (!read || !timeline) return error ? <ErrorLine text={error} /> : <p style={NOTE}>Loading…</p>;
 
   const meta = read.index.capture;
-  const shown: CaptureTab = events ? (tab ?? openingTab(meta, read.events)) : 'requests';
+  // A capture whose events could not be read opens on what could be.
+  const shown: CaptureTab = events ? (tab ?? (read.eventsError !== null ? 'requests' : openingTab(meta, read.events))) : 'requests';
   return (
     <div>
       <div
@@ -174,7 +195,7 @@ export function Capture({
         <div style={{ ...MUTED, marginTop: 6 }}>
           started {fmtWhen(meta.startedAt)} · ended {fmtWhen(meta.endedAt)} · <Status status={meta.status} /> ·{' '}
           {read.index.count} requests
-          {events ? ` · ${read.eventCount} events` : ''}
+          {events ? (read.events ? ` · ${read.eventCount} events` : ' · events not read') : ''}
           {meta.redacted ? ' · redacted' : ''}
         </div>
         <div style={{ ...MUTED, ...MONO, fontSize: 12, marginTop: 4, wordBreak: 'break-word' }} data-policy>
@@ -210,7 +231,15 @@ export function Capture({
 
       {error ? <ErrorLine text={error} /> : null}
 
-      {shown === 'timeline' ? (
+      {shown === 'timeline' && read.eventsError !== null ? (
+        <div>
+          <ErrorLine text={`The capture's events could not be read: ${read.eventsError}`} />
+          <p style={NOTE}>Its requests are on the Requests tab.</p>
+          <button type="button" onClick={() => void refresh()} disabled={refreshing} style={QUIET_BUTTON}>
+            {refreshing ? 'Refreshing…' : 'Try again'}
+          </button>
+        </div>
+      ) : shown === 'timeline' ? (
         <TimelineTab
           secret={secret}
           base={base}

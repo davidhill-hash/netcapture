@@ -28,6 +28,10 @@
 // escape or a reversing character; the page saw no violation of its
 // Content-Security-Policy, which refuses a script injected without its
 // nonce.
+//
+// Then, each in a tab of its own, the web UI against a server that fails in
+// a way the protocol allows, answered in the tab's place: a capture whose
+// events cannot be read shows its Requests, and its Timeline says why.
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -121,6 +125,50 @@ await h.scenario('web-timeline', async (t) => {
   const socketRows = har.log.entries.map((e, i) => [e, i]).filter(([e]) => e.request.url.includes(`/ws?token=${token}-live`));
 
   // --- the web UI -------------------------------------------------------------------------
+  /** The element of `page` that `selector` finds whose text is `text` (or holds it). */
+  const findText = async (page, selector, text, { exact = true } = {}) =>
+    (
+      await page.waitForFunction(
+        (sel, want, whole) => [...document.querySelectorAll(sel)].find((el) => (whole ? el.textContent.trim() === want : el.textContent.includes(want))) ?? null,
+        { polling: 50, timeout: 15_000 },
+        selector,
+        text,
+        exact,
+      )
+    ).asElement();
+  /** Whether `fn` comes true in `page` within `timeout`. */
+  const comes = (page, fn, arg, timeout = 5000) => page.waitForFunction(fn, { polling: 50, timeout }, arg).then(() => true, () => false);
+  /**
+   * A tab of its own of the web UI, unlocked, at the capture labelled `label`.
+   * `answer` may answer one of the page's calls itself, as a server that
+   * failed would (null lets it through); `calls` lists every call it made
+   * to the API.
+   */
+  const openUi = async (label, { answer = null } = {}) => {
+    const page = await h.openPage(browser);
+    const calls = [];
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname.startsWith('/api/')) calls.push(req.url());
+    });
+    if (answer) {
+      await page.setRequestInterception(true);
+      page.on('request', (req) => {
+        if (req.isInterceptResolutionHandled()) return;
+        Promise.resolve(answer(req))
+          .then((reply) => (reply ? req.respond(reply) : req.continue()))
+          .catch(() => req.continue().catch(() => {}));
+      });
+    }
+    await page.goto(`${app.url}/captures`);
+    await page.waitForSelector('form input[type=password]', { timeout: 15_000 });
+    await page.type('form input[type=password]', h.SECRET);
+    await page.click('form button');
+    await (await findText(page, 'button', PROJECT)).click();
+    await (await findText(page, 'button', label)).click();
+    return { page, calls };
+  };
+  const failing = (status, error) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
+
   t.section('web UI');
   const ui = await h.openPage(browser);
   // Before the page's own scripts: what its policy refused, and any error.
@@ -157,16 +205,7 @@ await h.scenario('web-timeline', async (t) => {
       response.headers()['x-content-type-options'] === 'nosniff' && response.headers()['referrer-policy'] === 'no-referrer',
     csp,
   );
-  const byText = async (selector, text, { exact = true } = {}) =>
-    (
-      await ui.waitForFunction(
-        (sel, want, whole) => [...document.querySelectorAll(sel)].find((el) => (whole ? el.textContent.trim() === want : el.textContent.includes(want))) ?? null,
-        { polling: 50, timeout: 15_000 },
-        selector,
-        text,
-        exact,
-      )
-    ).asElement();
+  const byText = (selector, text, options) => findText(ui, selector, text, options);
   await ui.waitForSelector('form input[type=password]', { timeout: 15_000 });
   await ui.type('form input[type=password]', h.SECRET);
   await ui.click('form button');
@@ -308,6 +347,32 @@ await h.scenario('web-timeline', async (t) => {
   const plainTab = await ui.$eval('[role=tab][aria-selected=true]', (el) => el.textContent);
   const plainPolicy = await ui.$eval('[data-policy]', (el) => el.textContent);
   t.check('a capture recorded Network only opens on its Requests, as before', plainTab === 'Requests' && plainPolicy.startsWith('policy: Network only'), `${plainTab}; ${plainPolicy}`);
-  t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
   t.log(`second capture ${plain.state.captureId}`);
+
+  // --- a read of the events that fails ------------------------------------------------------
+  // As a server answers when a capture's events file cannot be read.
+  t.section('events unreadable');
+  const broken = await openUi(LABEL, { answer: (req) => (req.url().includes('view=events') ? failing(500, 'events file unreadable') : null) });
+  const brokenRows = await comes(broken.page, () => document.querySelectorAll('[data-requests] tbody tr').length > 0, null, 15_000);
+  const brokenState = await broken.page.evaluate(() => ({
+    rows: document.querySelectorAll('[data-requests] tbody tr').length,
+    tabs: [...document.querySelectorAll('[role=tab]')].map((b) => `${b.textContent}:${b.getAttribute('aria-selected')}`),
+    text: document.body.innerText.slice(0, 600),
+  }));
+  t.check(
+    'a capture whose events cannot be read still shows its Requests, every one, and opens on them',
+    brokenRows && brokenState.rows === rows.length && brokenState.tabs.join(' ') === 'Timeline:false Requests:true',
+    JSON.stringify(brokenState),
+  );
+  const timelineTab = await broken.page.$$('[role=tab]').then((tabs) => tabs[0] ?? null);
+  await timelineTab?.click();
+  t.check(
+    'and its Timeline says that the events could not be read, and why',
+    timelineTab !== null &&
+      (await comes(broken.page, () => [...document.querySelectorAll('[role=alert]')].some((el) => /events could not be read/.test(el.textContent) && el.textContent.includes('events file unreadable')))),
+    await broken.page.evaluate(() => document.body.innerText.slice(0, 600)),
+  );
+  await broken.page.close();
+
+  t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });

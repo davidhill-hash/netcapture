@@ -404,7 +404,9 @@ project uses [Semantic Versioning](https://semver.org/).
   that reads on from there: navigations divide it, marks are highlighted
   and gaps are warnings, and it is filtered by kind of event, by API, all
   or no requests, and by text. **Refresh** reads the requests again and the
-  events after the last it has. Clicking an event opens its panel: its
+  events after the last it has. A capture whose events cannot be read
+  still shows its Requests, and its Timeline says why. Clicking an event
+  opens its panel: its
   members and its target's descriptor as tables, its value or that it was
   masked, the requests that started after it with their labels, the
   requests its value was sent in, and the outline taken after it, or the

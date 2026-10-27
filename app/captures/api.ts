@@ -25,7 +25,7 @@ export function apiFetch(secret: string, path: string, init?: RequestInit): Prom
   return fetch(path, { ...init, headers });
 }
 
-/** The JSON of a call's answer, or an ApiError: the server's own `error` when it gave one. */
+/** The JSON of a call's answer, or an ApiError: the server's own `error` when it gave one, or that its answer could not be read. */
 export async function apiJson<T>(secret: string, path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -44,7 +44,14 @@ export async function apiJson<T>(secret: string, path: string, init?: RequestIni
         : `failed (${res.status})`;
     throw new ApiError(res.status, said);
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    // A streamed view whose read failed after its status went out ends its
+    // body early, and a proxy can answer with a page of its own.
+    throw new ApiError(res.status, "The server's answer could not be read: it was cut off, or is not JSON.");
+  }
 }
 
 /** Whether `err` is an aborted fetch's. */
