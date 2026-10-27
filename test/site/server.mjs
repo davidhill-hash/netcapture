@@ -90,6 +90,18 @@ export function headerSecrets({ tab, phase, run }) {
 
 /** The persisted-query hash /entry-facts sends over GET. Its first 8 characters name the operation. */
 export const PERSISTED_QUERY_HASH = '3f9a1c2e5b7d9f00112233445566778899aabbccddeeff00112233445566778a';
+/**
+ * The CSRF token the shop's pages carry, in a <meta> tag and a hidden
+ * field, for a token: its API refuses a write without it in X-CSRF-Token,
+ * and its sign-in form one without it in _csrf.
+ */
+export const shopCsrf = (token) => `csrf-${token}-7f3a9c2e`;
+/** The orders the shop's API lists; it numbers those it creates from 2001 on. */
+export const SHOP_ORDERS = Object.freeze([
+  Object.freeze({ id: 1001, status: 'paid' }),
+  Object.freeze({ id: 1002, status: 'shipped' }),
+  Object.freeze({ id: 1003, status: 'paid' }),
+]);
 /** The bytes /entry-facts POSTs as a binary body: not valid UTF-8. */
 export const BINARY_BODY = [0, 1, 2, 253, 254, 255, 128, 10];
 /** The bytes of the file /entry-facts uploads in a multipart form: a PNG signature, then bytes that are not UTF-8. */
@@ -124,9 +136,9 @@ const PAGE_HELPERS = [
   "  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());",
 ].join('\n');
 
-function html(title, body, script = '') {
+function html(title, body, script = '', head = '') {
   return (
-    `<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>${title}</title></head>` +
+    `<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>${title}</title>${head}</head>` +
     `<body>${body}${script ? `<script>${PAGE_HELPERS}\n${script}</script>` : ''}</body></html>`
   );
 }
@@ -1422,6 +1434,99 @@ const pages = {
     ),
 
   /**
+   * The shop the endpoint inventory is read from (netcapture endpoints): a
+   * server-rendered page with a CSRF token in a <meta> tag, which its
+   * script sends back in an X-CSRF-Token header, and the JSON API it calls.
+   * As it loads, it reads the cart, the orders, and the first order by the
+   * id the list gave; asks GraphQL for products; sends a beacon to the cdn
+   * host, which serves no pages; subscribes over a WebSocket, which pushes
+   * two events, and reads three messages of an event stream, closing both
+   * so that they are filed before Stop. A person searches, which asks a
+   * typeahead as they type; finds a customer by email; saves the customer,
+   * which the API refuses (422) without an email; places an order, whose
+   * new id the page then reads the order by; asks for an order there is
+   * not (404); opens an order's page, and signs in with a form POSTed and
+   * redirected back. Each step counts itself on document.body.dataset.
+   */
+  shop: ({ token, cdn }) =>
+    html(
+      `Shop ${token}`,
+      `<link rel="stylesheet" href="/shop/shop.css?v=1">
+       <main><h1>Shop</h1>
+         <p><img src="${cdn}/shop/logo.png?v=1" alt="" width="1" height="1"></p>
+         <p><label for="q">Search products</label> <input id="q" autocomplete="off"></p>
+         <p><label for="email">Email</label> <input id="email" value="ada@example.com" autocomplete="off">
+            <button id="find" type="button">Find customer</button> <button id="customer" type="button">Save customer</button></p>
+         <p><button id="order" type="button">Place order</button> <button id="missing" type="button">Missing order</button></p>
+         <p><a id="open" href="/shop/orders/1001?token=${token}">Order 1001</a> <a id="sign-in" href="/shop/sign-in?token=${token}">Sign in</a></p>
+       </main>
+       <script src="/shop/shop.js?v=1"></script>`,
+      `const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       const csrf = document.querySelector('meta[name="csrf-token"]').content;
+       const api = (path, init = {}) =>
+         fetch(path, { ...init, headers: { 'x-csrf-token': csrf, ...(init.body ? { 'content-type': 'application/json' } : {}) } })
+           .then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+       (async () => {
+         await api('/shop/api/cart');
+         const orders = (await api('/shop/api/orders')).body;
+         await api('/shop/api/orders/' + orders.items[0].id);
+         await postJson('/graphql?token=${token}', { operationName: 'SearchProducts', query: 'query SearchProducts($q: String!) { products(q: $q) { id } }', variables: { q: 'tea' } });
+         navigator.sendBeacon('${cdn}/v2/collect?token=${token}', JSON.stringify({ event: 'view', page: 'shop' }));
+         await new Promise((resolve) => {
+           const ws = new WebSocket('ws://' + location.host + '/ws?quiet=1&feed=shop&token=${token}-shop');
+           let pushed = 0;
+           ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', channel: 'cart' }));
+           ws.onmessage = () => { if (++pushed === 2) ws.close(1000, 'done'); };
+           ws.onclose = resolve;
+         });
+         await new Promise((resolve) => {
+           const es = new EventSource('/sse?n=3&interval=30&token=${token}-shop');
+           let ticks = 0;
+           es.addEventListener('tick', () => { if (++ticks === 3) { es.close(); resolve(); } });
+         });
+         document.body.dataset.ready = 'yes';
+       })();
+       let typing = null;
+       $('q').addEventListener('input', () => {
+         clearTimeout(typing);
+         typing = setTimeout(() => fetch('/api/lookup?q=' + encodeURIComponent($('q').value)).then((r) => r.text()).then(() => count('looked')), 80);
+       });
+       $('find').addEventListener('click', () => api('/shop/api/customers/lookup?email=' + encodeURIComponent($('email').value)).then(() => count('found')));
+       $('customer').addEventListener('click', () =>
+         api('/shop/api/cart/customer', { method: 'PATCH', body: JSON.stringify({ email: $('email').value }) }).then(() => count('saved')));
+       $('order').addEventListener('click', async () => {
+         const made = (await api('/shop/api/orders', { method: 'POST', body: JSON.stringify({ sku: 'tea-01', qty: 2 }) })).body;
+         await api('/shop/api/orders/' + made.order.id);
+         count('ordered');
+       });
+       $('missing').addEventListener('click', () => api('/shop/api/orders/999999').then(() => count('missed')));`,
+      `<meta name="csrf-token" content="${shopCsrf(token)}">`,
+    ),
+  /** An order's page in the shop: it reads the order, by the id in its path, sending the CSRF token back. */
+  shopOrder: ({ token, id }) =>
+    html(
+      `Order ${id} – Shop`,
+      `<main><h1>Order ${id}</h1><p><a id="back" href="/shop?token=${token}">Shop</a></p></main>`,
+      `const csrf = document.querySelector('meta[name="csrf-token"]').content;
+       fetch('/shop/api/orders/${id}', { headers: { 'x-csrf-token': csrf } }).then((r) => r.json()).then(() => (document.body.dataset.ready = 'yes'));`,
+      `<meta name="csrf-token" content="${shopCsrf(token)}">`,
+    ),
+  /** The shop's sign-in form: POSTed urlencoded, with the CSRF token in a hidden field, and redirected to the shop. */
+  shopSignIn: ({ token }) =>
+    html(
+      'Sign in – Shop',
+      `<main><h1>Sign in</h1>
+         <form id="form" method="POST" action="/shop/sign-in?token=${token}" aria-label="Sign in">
+           <input type="hidden" name="_csrf" value="${shopCsrf(token)}">
+           <p><label for="user">Email</label> <input id="user" name="email" autocomplete="off"></p>
+           <p><label for="password">Password</label> <input id="password" name="password" type="password" autocomplete="off"></p>
+           <p><button id="go">Sign in</button></p>
+         </form></main>`,
+      `document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A page that writes what a web UI must show as text and never run: HTML
    * and a script in its title, its heading, a button's name, a form's name,
    * a field's label and name, a request's query and a WebSocket frame, with
@@ -2067,6 +2172,64 @@ function routes(site) {
     res.writeHead(302, { location: `/timeline/post?token=${encodeURIComponent(params(url).text('token', 'timeline'))}`, 'cache-control': 'no-store', 'content-length': '0' });
     res.end();
   });
+  // --- the shop (netcapture endpoints) -------------------------------------------
+  const shopToken = (url) => params(url).text('token', 'shop');
+  const shopJson = (res, status, value) => send(res, status, 'application/json', JSON.stringify(value));
+  /** A write the shop's API refuses without the page's CSRF token in X-CSRF-Token. Any token of the site's pages is taken. */
+  const shopAllowed = (req) => /^csrf-[A-Za-z0-9._-]+-7f3a9c2e$/.test(String(req.headers['x-csrf-token'] ?? ''));
+  /** The orders the shop's API has created, by id. */
+  const created = new Map();
+  r.set('/shop', (req, res, url) => sendHtml(res, pages.shop({ token: shopToken(url), cdn: site.origin('cdn') })));
+  r.set('/shop/orders/:id', (req, res, url) => {
+    const id = Number(url.pathname.split('/').pop());
+    sendHtml(res, pages.shopOrder({ token: shopToken(url), id }));
+  });
+  r.set('/shop/sign-in', async (req, res, url, { row }) => {
+    if (req.method !== 'POST') return sendHtml(res, pages.shopSignIn({ token: shopToken(url) }));
+    row.body = (await readBody(req)).toString('utf8');
+    res.writeHead(302, { location: `/shop?token=${encodeURIComponent(shopToken(url))}&signed=1`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
+  r.set('/shop/shop.css', (req, res) => send(res, 200, 'text/css', 'main { font-family: sans-serif; }\n'));
+  r.set('/shop/shop.js', (req, res) => send(res, 200, 'application/javascript', "document.body.dataset.shop = 'loaded';\n"));
+  r.set('/shop/logo.png', (req, res) => send(res, 200, 'image/png', PNG));
+  r.set('/shop/api/cart', (req, res) => shopJson(res, 200, { cart: { id: 5001, total: 12.5, lines: [{ sku: 'tea-01', qty: 2 }] } }));
+  r.set('/shop/api/orders', async (req, res, url, { row }) => {
+    if (req.method !== 'POST') return shopJson(res, 200, { items: SHOP_ORDERS });
+    row.body = (await readBody(req)).toString('utf8');
+    if (!shopAllowed(req)) return shopJson(res, 403, { error: 'no csrf token' });
+    const id = 2001 + created.size;
+    created.set(id, { id, status: 'new' });
+    shopJson(res, 201, { order: { id, status: 'new' } });
+  });
+  r.set('/shop/api/orders/:id', (req, res, url) => {
+    const id = Number(url.pathname.split('/').pop());
+    const order = SHOP_ORDERS.find((o) => o.id === id) ?? created.get(id);
+    if (!order) return shopJson(res, 404, { error: 'not found' });
+    shopJson(res, 200, { order: { ...order, lines: [{ sku: 'tea-01', qty: 2 }], coupon: id === 1002 ? { code: 'SPRING' } : null } });
+  });
+  r.set('/shop/api/cart/customer', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('utf8');
+    if (!shopAllowed(req)) return shopJson(res, 403, { error: 'no csrf token' });
+    let email = '';
+    try {
+      email = String(JSON.parse(row.body).email ?? '');
+    } catch {
+      /* no email */
+    }
+    if (!email.includes('@')) return shopJson(res, 422, { error: 'email required' });
+    shopJson(res, 200, { ok: true, customer: { email } });
+  });
+  r.set('/shop/api/customers/lookup', (req, res, url) => {
+    const email = String(url.searchParams.get('email') ?? '');
+    shopJson(res, 200, { customer: { id: 7001, email, name: 'Ada' } });
+  });
+  /** A beacon's collector, on the cdn host, which serves no pages: 204, whatever it is sent. */
+  r.set('/v2/collect', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('utf8');
+    res.writeHead(204, { 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+    res.end();
+  });
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
@@ -2344,9 +2507,21 @@ function handleSocket(site, ws, { host, url, log }) {
   const p = params(url);
   const token = p.text('token', 'ws');
   const quiet = p.int('quiet', 0, { max: 1 }) === 1;
+  // feed=shop: the shop's events, two of them, pushed once a client subscribes.
+  const feed = p.text('feed', '');
+  const pushFeed = () => {
+    for (const message of [
+      { event: 'cart.updated', cart: { id: 5001, total: 12.5 } },
+      { event: 'order.status', order: { id: 1001 }, status: 'shipped' },
+    ]) {
+      const text = JSON.stringify(message);
+      if (ws.send(text)) log.frames.push({ dir: 'out', at: Date.now(), binary: false, data: text });
+    }
+  };
   ws.on('message', (data, binary) => {
     log.frames.push({ dir: 'in', at: Date.now(), binary, data: binary ? data.toString('base64') : data });
     site.emit('ws-message', log, log.frames.at(-1));
+    if (feed === 'shop' && !binary && /"subscribe"/.test(data)) pushFeed();
     if (quiet) return;
     const reply = binary ? data : `echo:${data}`;
     if (ws.send(reply)) log.frames.push({ dir: 'out', at: Date.now(), binary, data: binary ? data.toString('base64') : reply });
@@ -2451,7 +2626,8 @@ export async function startSite({ basePort } = {}) {
       });
       const status = url.pathname.match(/^\/status\/([2-5]\d\d)$/);
       if (status) return send(res, Number(status[1]), 'text/plain', `status ${status[1]}`);
-      const handler = table.get(url.pathname);
+      // A route whose last segment is a number is set as `/:id` (see the shop's).
+      const handler = table.get(url.pathname) ?? table.get(url.pathname.replace(/\/\d{1,9}$/, '/:id'));
       if (!handler) return send(res, 404, 'text/plain', 'not found');
       Promise.resolve()
         .then(() => handler(req, res, url, { host, site, row }))

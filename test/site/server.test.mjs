@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, randomJson, startSite, TYPED } from './server.mjs';
+import { BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -548,6 +548,59 @@ try {
     }
     const other = await (await fetch(local('/timeline/other?token=tl'))).text();
     assert.ok(other.includes("fetch('/api/items.json?token=tl-other&n=' + n)") && other.includes('setTimeout(tick, 1000);'), other);
+  });
+
+  await check('/shop carries a CSRF token, which its API takes back in X-CSRF-Token: the cart, the orders and one by id, a new order numbered from 2001, a 404, a customer saved or refused (422), a lookup by email; its order page, sign-in form and redirect; a beacon collector on the cdn host; a socket that pushes two events once subscribed', async () => {
+    const page = await (await fetch(local('/shop?token=sh'))).text();
+    for (const part of [
+      '<title>Shop sh</title><meta name="csrf-token" content="csrf-sh-7f3a9c2e"></head>',
+      '<link rel="stylesheet" href="/shop/shop.css?v=1">',
+      `<img src="${site.origin('cdn')}/shop/logo.png?v=1"`,
+      '<script src="/shop/shop.js?v=1"></script>',
+      "await api('/shop/api/orders/' + orders.items[0].id);",
+      "navigator.sendBeacon('" + site.origin('cdn') + "/v2/collect?token=sh'",
+      "new WebSocket('ws://' + location.host + '/ws?quiet=1&feed=shop&token=sh-shop')",
+      "new EventSource('/sse?n=3&interval=30&token=sh-shop')",
+      "fetch('/api/lookup?q=' + encodeURIComponent($('q').value))",
+      "await api('/shop/api/orders/' + made.order.id);",
+      '<a id="open" href="/shop/orders/1001?token=sh">',
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    assert.equal(shopCsrf('sh'), 'csrf-sh-7f3a9c2e');
+    const json = async (path, init = {}) => {
+      const res = await fetch(local(path), init);
+      return { status: res.status, type: res.headers.get('content-type'), body: await res.json() };
+    };
+    const csrf = { 'x-csrf-token': shopCsrf('sh'), 'content-type': 'application/json' };
+    assert.deepEqual(await json('/shop/api/cart'), { status: 200, type: 'application/json', body: { cart: { id: 5001, total: 12.5, lines: [{ sku: 'tea-01', qty: 2 }] } } });
+    assert.deepEqual((await json('/shop/api/orders')).body, { items: SHOP_ORDERS });
+    assert.deepEqual((await json('/shop/api/orders/1002')).body, { order: { id: 1002, status: 'shipped', lines: [{ sku: 'tea-01', qty: 2 }], coupon: { code: 'SPRING' } } });
+    assert.deepEqual(await json('/shop/api/orders/999999'), { status: 404, type: 'application/json', body: { error: 'not found' } });
+    assert.equal((await json('/shop/api/orders', { method: 'POST', body: '{}' })).status, 403, 'a write without the token is refused');
+    const made = await json('/shop/api/orders', { method: 'POST', headers: csrf, body: JSON.stringify({ sku: 'tea-01', qty: 2 }) });
+    assert.equal(made.status, 201);
+    assert.ok(made.body.order.id >= 2001, JSON.stringify(made.body));
+    assert.equal((await json(`/shop/api/orders/${made.body.order.id}`)).body.order.status, 'new');
+    assert.deepEqual(await json('/shop/api/cart/customer', { method: 'PATCH', headers: csrf, body: JSON.stringify({ email: 'ada@example.com' }) }), { status: 200, type: 'application/json', body: { ok: true, customer: { email: 'ada@example.com' } } });
+    assert.equal((await json('/shop/api/cart/customer', { method: 'PATCH', headers: csrf, body: JSON.stringify({ email: '' }) })).status, 422);
+    assert.deepEqual((await json('/shop/api/customers/lookup?email=ada%40example.com')).body, { customer: { id: 7001, email: 'ada@example.com', name: 'Ada' } });
+    const order = await (await fetch(local('/shop/orders/1002?token=sh'))).text();
+    assert.ok(order.includes('<title>Order 1002 – Shop</title><meta name="csrf-token" content="csrf-sh-7f3a9c2e">') && order.includes("fetch('/shop/api/orders/1002'"), order);
+    const form = await (await fetch(local('/shop/sign-in?token=sh'))).text();
+    assert.ok(form.includes('<input type="hidden" name="_csrf" value="csrf-sh-7f3a9c2e">') && form.includes('<input id="password" name="password" type="password"'), form);
+    const signed = await fetch(local('/shop/sign-in?token=sh'), { method: 'POST', body: new URLSearchParams({ email: 'ada@example.com', password: 'x' }), redirect: 'manual' });
+    assert.equal(signed.status, 302);
+    assert.equal(signed.headers.get('location'), '/shop?token=sh&signed=1');
+    assert.equal((await fetch(local('/shop/shop.css'))).headers.get('content-type'), 'text/css');
+    assert.equal((await fetch(local('/shop/logo.png', 'cdn'))).headers.get('content-type'), 'image/png');
+    const beacon = await fetch(local('/v2/collect?token=sh', 'cdn'), { method: 'POST', body: '{"event":"view"}' });
+    assert.equal(beacon.status, 204);
+    const { ws, messages } = await openSocket('/ws?quiet=1&feed=shop&token=sh-shop');
+    ws.send(JSON.stringify({ type: 'subscribe', channel: 'cart' }));
+    await until(() => messages.length === 2, 'two pushed events');
+    assert.deepEqual(messages.map((m) => JSON.parse(m).event), ['cart.updated', 'order.status']);
+    ws.close();
   });
 
   await check('/admin/posts renders as many rows as asked for, /app builds as many cards, under a search field, and /app/views renders hash routes in a shadow root', async () => {
