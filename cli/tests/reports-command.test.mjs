@@ -151,6 +151,19 @@ async function startProxy(target, { noChunkViews = false, noProjectsView = false
 
 const reference = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-' });
 const other = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-other-' });
+// Captures written to make a point about how they are read, on a server of their own.
+const extra = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-extra-' });
+const T0 = Date.UTC(2026, 9, 27, 9);
+/** An entry `ms` after T0. */
+const entryAt = (ms, method, url, { type = 'XHR', status = 200, mime = 'application/json', text, encoding } = {}) => ({
+  startedDateTime: new Date(T0 + ms).toISOString(),
+  time: 10,
+  _resourceType: type,
+  request: { method, url, headers: [] },
+  response: { status, headers: [], content: { mimeType: mime, ...(text === undefined ? {} : { text }), ...(encoding ? { encoding } : {}) } },
+});
+/** Entries as a HAR, as upload() takes one. */
+const harOf = (entries, events = []) => ({ log: { _capture: { label: 'made', startedAt: new Date(T0).toISOString(), endedAt: new Date(T0 + 1000).toISOString(), policy: null }, entries, pages: [], _events: events } });
 const proxies = [];
 try {
   await upload(reference.base, NET_ID, NETWORK);
@@ -256,6 +269,33 @@ try {
     assert.equal(smallBodies.code, 0, smallBodies.stderr);
     const order = JSON.parse(smallBodies.stdout).endpoints.find((e) => e.path === '/shop/api/orders/{orderId}');
     assert.ok(order.responses.every((r) => r.schema === null && r.bodiesNotSeen === r.count), JSON.stringify(order.responses.map((r) => [r.status, r.bodiesNotSeen])));
+  });
+
+  // Bodies the digests read whatever their type says, and bodies they never read.
+  const SHOP = 'https://shop.example.test';
+  const TYPED = '20261027-090000-typed';
+  const typed = [
+    entryAt(0, 'GET', `${SHOP}/api/octet`, { mime: 'application/octet-stream', text: '{"id":1,"kind":"octet"}' }),
+    entryAt(10, 'GET', `${SHOP}/api/untyped`, { mime: 'x-unknown', text: '{"id":2}' }),
+    entryAt(20, 'GET', `${SHOP}/api/jsonp?callback=cb`, { mime: 'text/javascript', text: 'cb({"id":3})' }),
+    entryAt(30, 'GET', `${SHOP}/icons/cart.svg`, { type: 'Image', mime: 'image/svg+xml', text: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
+    entryAt(40, 'GET', `${SHOP}/manifest.json`, { type: 'Manifest', mime: 'application/manifest+json', text: '{"name":"Shop"}' }),
+    entryAt(50, 'GET', `${SHOP}/shop`, { type: 'Document', mime: 'text/html', text: '<title>Shop</title><meta name="csrf-token" content="t">' }),
+    entryAt(60, 'GET', `${SHOP}/api/avatar`, { mime: 'image/png', text: 'iVBORw0KGgo=', encoding: 'base64' }),
+  ];
+  await upload(extra.base, TYPED, harOf(typed), { size: 3 });
+  const extraBlobs = await startProxy(extra.base, { blobs: true });
+  proxies.push(extraBlobs);
+  const typedDirect = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', TYPED], { base: extra.base, cache: freshCache() });
+  const typedBlobs = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', TYPED], { base: extraBlobs.base, cache: freshCache() });
+  check('a blob body is read again when the digests read it: an API call\'s whatever its type, a document\'s HTML, never a static file\'s', () => {
+    assert.equal(typedBlobs.code, 0, typedBlobs.stderr);
+    const asked = extraBlobs.log.filter((u) => u.includes('view=entry')).map((u) => Number(new URL(u, 'http://x').searchParams.get('n')));
+    assert.deepEqual(asked.sort((a, b) => a - b), [0, 1, 2, 5]);
+    // An API call's image is not read again, and is a body not seen.
+    const without = (out) => JSON.parse(out.stdout).endpoints.filter((e) => e.path !== '/api/avatar');
+    assert.deepEqual(without(typedBlobs), without(typedDirect));
+    assert.ok(without(typedDirect).find((e) => e.path === '/api/octet').responses[0].schema.properties.kind, 'the JSON was read');
   });
 
   // --- endpoint ---------------------------------------------------------------
@@ -497,6 +537,7 @@ try {
   for (const proxy of proxies) await proxy.stop();
   await reference.stop();
   await other.stop();
+  await extra.stop();
   await rm(dir, { recursive: true, force: true });
 }
 

@@ -14,11 +14,13 @@
 //
 // Chunk views return entries as stored. A body stored as a blob reference
 // (`_blob`, with no `text`; docs/protocol.md) is read again whole with
-// view=entry, which puts it back, when it is a body the digests read (JSON,
-// HTML, XML, a form or plain text) and no larger than --max-body: so a
-// report loses no body on a server with blobs, at one more request per
-// such entry. Entries are numbered across the chunks in seq order, as
-// view=index numbers them.
+// view=entry, which puts it back, when it is a body the digests read and no
+// larger than --max-body: an API call's request body, and its response
+// whatever its type says but an image, audio, video or a font, as JSON is
+// sniffed whatever the type (digest.mjs), and a document's HTML; never a
+// static file's. So a report loses no body on a server with blobs, at one
+// more request per such entry. Entries are numbered across the chunks in
+// seq order, as view=index numbers them.
 //
 // At most 4 requests are in flight at once, and one the server answers
 // 429 or 503 is sent again after its Retry-After, or a backoff.
@@ -29,7 +31,7 @@ import { createReadStream } from 'node:fs';
 import { CliError, fail, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
 import { isName } from './cache.mjs';
-import { ALGORITHM, FLOW_WINDOW_MS, createDigester, createSources, primeSources } from './digest.mjs';
+import { ALGORITHM, FLOW_WINDOW_MS, classify, createDigester, createSources, primeSources } from './digest.mjs';
 import { harItems } from './har-split.mjs';
 
 /** How many requests are in flight at once, and how often one is sent again. */
@@ -38,7 +40,8 @@ const ATTEMPTS = 5;
 /** The largest blob body read again by default: 5 MB. */
 export const MAX_BODY = 5_000_000;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
-const BODY_TYPES = /json|html|xml|x-www-form-urlencoded|multipart\/form-data|^text\/plain/i;
+/** The types of an API call's response that hold no JSON. */
+const MEDIA_TYPES = /^\s*(?:image|audio|video|font)\/|woff|ttf|otf/i;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -71,9 +74,16 @@ export function isBlobReference(holder) {
   return !!blob && typeof blob === 'object' && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0;
 }
 
-/** Whether a reference holds a body the digests read, within `maxBody`. */
-function wanted(holder, maxBody) {
-  return isBlobReference(holder) && holder._blob.bytes <= maxBody && BODY_TYPES.test(String(holder.mimeType ?? ''));
+/** Whether `entry` has a body stored as a blob reference, within `maxBody`, that the digests read (see the header). */
+function wanted(entry, maxBody) {
+  if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request !== 'object' || typeof entry.request.url !== 'string') return false;
+  const kind = classify(entry);
+  if (kind !== 'api' && kind !== 'document') return false;
+  const fits = (holder) => isBlobReference(holder) && holder._blob.bytes <= maxBody;
+  const content = entry.response?.content;
+  const type = String(content?.mimeType ?? '');
+  if (fits(content) && (kind === 'api' ? !MEDIA_TYPES.test(type) : /html/i.test(type))) return true;
+  return fits(entry.request.postData);
 }
 
 /**
@@ -134,7 +144,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
   async function rehydrate(id, project, entries, offset) {
     const jobs = [];
     entries.forEach((entry, i) => {
-      if (wanted(entry?.response?.content, maxBody) || wanted(entry?.request?.postData, maxBody)) {
+      if (wanted(entry, maxBody)) {
         jobs.push(
           getJson(withProject(id, project, `&view=entry&n=${offset + i}`)).then((body) => {
             if (body?.entry && typeof body.entry === 'object') {

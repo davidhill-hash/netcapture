@@ -52,11 +52,14 @@ Chunk views return entries as stored. A body stored as a blob reference
 (an entry's `response.content` or `request.postData` with a `_blob` and no
 `text`), as a server that stores large bodies once may hold it, is read
 again whole with `view=entry&n=<n>`, which puts it back, when it is a body
-the reports read (JSON, HTML, XML, a urlencoded or multipart form, plain
-text) of at most `--max-body` bytes, 5 MB by default; `n` counts entries
-across the chunks in seq order, as `view=index` does. Other bodies, and
-larger ones, count as not seen. So the reports lose no body they read, at
-one more request per such entry.
+the reports read, of at most `--max-body` bytes, 5 MB by default: an API
+call's request body, and its response whatever its type says but an
+image, audio, video or a font, since JSON is read whatever the type says
+([Shapes](#shapes)); a document's HTML; never a static file's, as a
+stylesheet or an SVG image. `n` counts entries across the chunks in seq
+order, as `view=index` does. Other bodies, and larger ones, count as not
+seen. So the reports lose no body they read, at one more request per such
+entry.
 
 At most 4 requests are in flight at once. A request the server answers
 with `429` or `503`, or that does not connect, is sent again after the
