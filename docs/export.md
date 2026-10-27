@@ -65,9 +65,12 @@ still recording sends again with other entries moves the `n` of those
 after it. Its body then counts as not seen, and its seq is not cached, so
 that the next run reads it again.
 
-At most 4 requests are in flight at once. A request the server answers
-with `429` or `503`, or that does not connect, is sent again after the
-server's `Retry-After`, or after a backoff, up to 5 times.
+At most 4 requests are in flight at once. Chunks are read 4 seqs ahead of
+the one being digested, and each is held only until it is, so that a
+capture is never held whole through the chunk views either; the bodies a
+chunk needs read again come before the chunks after it. A request the
+server answers with `429` or `503`, or that does not connect, is sent
+again after the server's `Retry-After`, or after a backoff, up to 5 times.
 
 ## The cache
 

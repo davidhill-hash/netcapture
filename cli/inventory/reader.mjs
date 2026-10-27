@@ -23,7 +23,10 @@
 // seq order, as view=index numbers them.
 //
 // At most 4 requests are in flight at once, and one the server answers
-// 429 or 503 is sent again after its Retry-After, or a backoff.
+// 429 or 503 is sent again after its Retry-After, or a backoff. Chunks are
+// read 4 seqs ahead of the one being digested, and held only until it is,
+// so that a capture of any size is never held whole; a chunk's bodies are
+// read again before the chunks after it.
 
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
@@ -36,6 +39,8 @@ import { harItems } from './har-split.mjs';
 
 /** How many requests are in flight at once, and how often one is sent again. */
 export const CONCURRENCY = 4;
+/** How many seqs after the one being digested are read ahead. */
+const READ_AHEAD = CONCURRENCY;
 const ATTEMPTS = 5;
 /** The largest blob body read again by default: 5 MB. */
 export const MAX_BODY = 5_000_000;
@@ -45,14 +50,15 @@ const MEDIA_TYPES = /^\s*(?:image|audio|video|font)\/|woff|ttf|otf/i;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A runner of async work, at most `limit` at a time. */
+/** A runner of async work, at most `limit` at a time, in order, work given `first` before the rest. */
 function limiter(limit) {
   let active = 0;
+  const urgent = [];
   const queue = [];
   const next = () => {
-    if (active >= limit || !queue.length) return;
+    if (active >= limit || !(urgent.length || queue.length)) return;
     active += 1;
-    const { fn, resolve, reject } = queue.shift();
+    const { fn, resolve, reject } = urgent.length ? urgent.shift() : queue.shift();
     fn()
       .then(resolve, reject)
       .finally(() => {
@@ -60,9 +66,9 @@ function limiter(limit) {
         next();
       });
   };
-  return (fn) =>
+  return (fn, { first = false } = {}) =>
     new Promise((resolve, reject) => {
-      queue.push({ fn, resolve, reject });
+      (first ? urgent : queue).push({ fn, resolve, reject });
       next();
     });
 }
@@ -122,7 +128,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
       return res;
     }
   }
-  const getJson = (path) => run(() => get(path).then((res) => res.json()));
+  const getJson = (path, options) => run(() => get(path).then((res) => res.json()), options);
 
   /** Whether the server offers the chunk views (its handshake's views). */
   async function chunkViews() {
@@ -160,7 +166,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     entries.forEach((entry, i) => {
       if (wanted(entry, maxBody)) {
         jobs.push(
-          getJson(withProject(id, project, `&view=entry&n=${offset + i}`)).then((body) => {
+          getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true }).then((body) => {
             if (sameRequest(entry, body?.entry)) {
               entries[i] = body.entry;
               read.rehydrated += 1;
@@ -214,11 +220,22 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
         primeSources(sources, primed.entries, rules);
       }
     }
-    // The rest, fetched ahead, digested in order.
-    const pending = list.slice(from).map((c) => ({ c, chunk: fetchChunk(c.seq) }));
-    for (const p of pending) p.chunk.catch(() => {});
-    for (const { c, chunk: fetching } of pending) {
-      const chunk = await fetching;
+    // The rest, digested in order, read READ_AHEAD seqs ahead.
+    const rest = list.slice(from);
+    const fetching = new Map();
+    const readAhead = (k) => {
+      if (k >= rest.length || fetching.has(k)) return;
+      const chunk = fetchChunk(rest[k].seq);
+      chunk.catch(() => {});
+      fetching.set(k, chunk);
+    };
+    for (let k = 0; k < READ_AHEAD; k++) readAhead(k);
+    for (let k = 0; k < rest.length; k++) {
+      const c = rest[k];
+      readAhead(k);
+      const chunk = await fetching.get(k);
+      fetching.delete(k);
+      readAhead(k + READ_AHEAD);
       read.chunks += 1;
       read.bytes += (c.bytes ?? 0) + (c.pages ?? 0) + (c.events ?? 0);
       const { entries, stale } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset);

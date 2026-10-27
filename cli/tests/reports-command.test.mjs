@@ -325,6 +325,29 @@ try {
     assert.notDeepEqual(strip(truth), strip(unread));
   });
 
+  // A capture of many seqs is read a few seqs ahead, its bodies read again before the seqs after them.
+  const MANY = '20261027-110000-many-seqs';
+  await upload(extra.base, MANY, NETWORK, { size: 1 });
+  const ahead = await startProxy(extra.base, { blobs: true });
+  proxies.push(ahead);
+  const manyBlobs = await run(['endpoints', '--format', 'json', '--capture', MANY], { base: ahead.base, cache: freshCache() });
+  const manyDirect = await run(['endpoints', '--format', 'json', '--capture', MANY], { base: extra.base, cache: freshCache() });
+  check('chunks are read a few seqs ahead of the one digested, and its bodies before the chunks after it', () => {
+    assert.equal(manyBlobs.code, 0, manyBlobs.stderr);
+    assert.deepEqual(JSON.parse(manyBlobs.stdout).endpoints, JSON.parse(manyDirect.stdout).endpoints);
+    // One entry a seq: entry n is in seq n + 1. How many chunks were asked for before each body, past its own seq.
+    let chunks = 0;
+    const leads = [];
+    for (const u of ahead.log) {
+      const q = new URL(u, 'http://x').searchParams;
+      if (q.get('view') === 'chunk') chunks += 1;
+      if (q.get('view') === 'entry') leads.push(chunks - (Number(q.get('n')) + 1));
+    }
+    assert.ok(leads.length > 20, `${leads.length} bodies`);
+    assert.ok(Math.max(...leads) <= 8, `chunks read ahead of a body: ${leads.join(' ')}`);
+    assert.equal(chunks, 52);
+  });
+
   // --- endpoint ---------------------------------------------------------------
   const byTemplate = await at(['endpoint', 'GET /shop/api/orders/{orderId}']);
   const byPath = await at(['endpoint', 'GET', `${BLOG}/shop/api/orders/2001?x=1`]);
