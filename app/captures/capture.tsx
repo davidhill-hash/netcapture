@@ -233,7 +233,7 @@ export function Capture({
           rows={read.index.entries}
           count={read.index.count}
           refreshing={refreshing}
-          onRefresh={events !== null ? () => void refresh() : null}
+          onRefresh={() => void refresh()}
           onRefused={onRefused}
         />
       )}
@@ -267,7 +267,7 @@ function RequestsTab({
   rows: IndexRow[];
   count: number;
   refreshing: boolean;
-  onRefresh: (() => void) | null;
+  onRefresh: () => void;
   onRefused: () => void;
 }) {
   const [filter, setFilter] = useState('');
@@ -299,11 +299,9 @@ function RequestsTab({
         <span style={{ ...MUTED, fontSize: 13 }}>
           showing {shown.length} of {all.length} requests{all.length !== count ? ` (${count} entries)` : ''}
         </span>
-        {onRefresh ? (
-          <button type="button" onClick={onRefresh} disabled={refreshing} style={QUIET_BUTTON}>
-            {refreshing ? 'Refreshing…' : 'Refresh'}
-          </button>
-        ) : null}
+        <button type="button" onClick={onRefresh} disabled={refreshing} style={QUIET_BUTTON}>
+          {refreshing ? 'Refreshing…' : 'Refresh'}
+        </button>
       </div>
 
       {matching.length > MAX_ROWS ? (

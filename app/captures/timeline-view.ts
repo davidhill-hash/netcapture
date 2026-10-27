@@ -32,15 +32,19 @@ export function openingTab(meta: { policy?: unknown; events?: unknown } | null |
   return linksRecorded(meta) || (num(meta.events) && meta.events > 0) ? 'timeline' : 'requests';
 }
 
-/** The kinds of the events of a timeline, by name, each with its count: what the kind filter offers. */
-export function eventKinds(timeline: Timeline): { kind: string; count: number }[] {
+/**
+ * The kinds of the events of a timeline, by name, each with its count:
+ * what the kind filter offers. `label` names it as the CLI does: a kind is
+ * what an event says it is, and another recorder's can be any string.
+ */
+export function eventKinds(timeline: Timeline): { kind: string; label: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const item of timeline.items) {
     if (item.type !== 'event') continue;
     const kind = String(item.row.kind);
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
-  return [...counts].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([kind, count]) => ({ kind, count }));
+  return [...counts].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([kind, count]) => ({ kind, label: token(kind), count }));
 }
 
 /** `text` as a regular expression that finds it as it is, without regard to case. */

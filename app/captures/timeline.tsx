@@ -18,7 +18,7 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useState } from 'react';
 
 import type { EventRow } from '../../cli/lib/events.mjs';
-import { quote } from '../../cli/lib/events.mjs';
+import { quote, token } from '../../cli/lib/events.mjs';
 import { outlineLines } from '../../cli/lib/outline.mjs';
 import { policyLine } from '../../cli/lib/policy.mjs';
 import { TRIGGERS, activityRecorded, summaryLines, type Timeline, type TimelineLine, type TimelineRequest } from '../../cli/timeline.mjs';
@@ -124,7 +124,7 @@ export function TimelineTab({
   );
 
   const qualifiers = [
-    kind !== 'all' ? `kind ${kind === 'actions' ? 'actions' : kind.slice('kind:'.length)}` : null,
+    kind !== 'all' ? `kind ${kind === 'actions' ? 'actions' : token(kind.slice('kind:'.length))}` : null,
     typed.trim() ? `matching ${quote(typed.trim())}` : null,
     requests !== 'api' ? `requests ${requests}` : null,
   ].filter((q): q is string => q !== null);
@@ -161,9 +161,9 @@ export function TimelineTab({
         <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind of event" style={SELECT}>
           <option value="all">All events</option>
           <option value="actions">Actions</option>
-          {kinds.map(({ kind: name, count }) => (
+          {kinds.map(({ kind: name, label, count }) => (
             <option key={name} value={`kind:${name}`}>
-              {name} ({count})
+              {label} ({count})
             </option>
           ))}
         </select>
@@ -363,7 +363,7 @@ function EventPanel({
   return (
     <div style={PANEL} data-panel="event" data-e={n}>
       <div style={{ fontWeight: 600, fontSize: 14 }}>
-        e{n} {String(row.kind)}
+        e{n} {token(row.kind)}
       </div>
       {error ? <ErrorLine text={error} /> : null}
 
