@@ -1,5 +1,7 @@
 # Architecture
 
+Proposed changes to this architecture are described in [design documents](design/README.md).
+
 ## Components
 
 ```

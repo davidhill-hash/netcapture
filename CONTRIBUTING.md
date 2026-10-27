@@ -123,3 +123,4 @@ compatible: existing extensions must continue to work with newer servers.
 - Do not commit captures, HAR files or secrets.
 - Use neutral names in examples and tests (`acme-shop`, `example.com`).
 - Describe the reason for a change in the commit message.
+- Propose large or cross-cutting changes as a [design document](docs/design/README.md) first.
