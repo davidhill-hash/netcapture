@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 
 // What a capture's policy says, as one line: shared with the extension,
 // which writes the policy.
-import { policyLine, presetLabel } from '../../extension/policy.js';
+import { policyLine, presetLabel } from '../lib/policy.mjs';
 import { withProject } from '../lib/client.mjs';
 // How strings a page or another client wrote are printed: a URL, an error.
 import { TEXT_CHARS, ascii, token } from '../lib/events.mjs';

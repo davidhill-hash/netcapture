@@ -1,3 +1,8 @@
+// Every page is rendered for its request, a 404 included, which Next.js
+// would otherwise render once at build time: its scripts carry the nonce of
+// the response's own policy (proxy.ts).
+export const dynamic = 'force-dynamic';
+
 export const metadata = {
   title: 'netcapture',
   description: 'Record all network traffic from a Chrome browser as HAR captures on a server you run.',

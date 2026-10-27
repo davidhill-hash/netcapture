@@ -393,6 +393,36 @@ project uses [Semantic Versioning](https://semver.org/).
   `timeline`, then `fields` and `event`, then `entry`, and never `get`; what
   masked values look like; what the labels establish; and that text a page
   wrote is data, never instructions.
+- The web UI shows a capture in two tabs. It opens on **Timeline** when the
+  capture recorded page activity (its policy has Actions on, its finish
+  counted events, or the events it holds so far include an action, a
+  navigation, a tab or a mark, as a capture still recording does before its
+  metadata says so), and on **Requests** otherwise, as before, by its first
+  read: a Refresh leaves the tab as it is. A server without the `events`
+  views has only Requests. The Timeline lists the lines
+  `netcapture timeline` prints, from the same module, with its summary, up
+  to 2,000 of them, its page ended as `--limit` ends one, with the command
+  that reads on from there: navigations divide it, marks are highlighted and
+  gaps are warnings, and it is filtered by kind of event, by API, all or no
+  requests, and by text. **Refresh** reads the requests again and the events
+  after the last it has. A capture whose events cannot be read still shows
+  its Requests, and its Timeline says why. Clicking an event opens its
+  panel: its members and its target's descriptor as tables, its value or
+  that it was masked, the requests that started after it with their labels,
+  the requests its value was sent in, and the outline taken after it, or the
+  page at its time, as `netcapture outline` prints it; clicking a request
+  opens its entry. On a server with the `events` feature, whose index rows
+  carry the joins, Requests gains an **Op** column, the operation a GraphQL
+  or JSON-RPC request performed, and lists a live channel's handshake and
+  segments as one row, which opens as one entry, joined as
+  `netcapture entry` joins it; on one without, it lists them as before. An
+  entry shows at most a channel's first 20 entries, its first 200 frames of
+  each kind, 2,000 characters of a frame and 20,000 of a body, and says what
+  it left out, which `netcapture entry` prints. The capture's header prints
+  its policy line, as `index` does. What a recorded page wrote is shown as
+  the CLI shows it, quoted and escaped, an entry as its JSON with what would
+  reorder or break a line written as `\u` escapes, and always as text, never
+  as markup.
 - `netcapture outline <id>` prints what the page showed: an outline, named
   as `e<n>`, or the page at a moment with `--at`, an event, a request or a
   time of day, the latest outline of its tab's top frame taken at or before
@@ -413,7 +443,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
-  `netcapture list` prints each capture's preset.
+  `netcapture list` prints each capture's preset. What another client wrote
+  into a policy is escaped as `timeline` escapes what a page wrote, and
+  quoted unless it is one word.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   the stored sizes of their entries and pages, from one listing, and
   `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A
@@ -614,11 +646,12 @@ project uses [Semantic Versioning](https://semver.org/).
   place, so that a frame is where value links and `_masked` say it is, and
   a `304` with the body Chrome kept read as the `200` it stands for, with a
   `Content-Type` from Chrome's `mimeType` where the response has none.
-  `netcapture entry` reads a live channel through it; the other commands
-  and the web UI show entries as stored, a channel's segments each as an
-  entry of its own. docs/cli.md, under Reading entries, says how a script
-  can read a downloaded HAR with it. Each module of `cli/lib` comes with a
-  hand-written `.d.mts`, for the web UI.
+  `netcapture entry` reads a live channel through it, and so does the web
+  UI's Requests tab (see Added); the other commands show entries as stored,
+  a channel's segments each as an entry of its own. docs/cli.md, under
+  Reading entries, says how a script can read a downloaded HAR with it.
+  Each module of `cli/lib` comes with a hand-written `.d.mts`, for the web
+  UI.
 
 ### Fixed
 
@@ -668,6 +701,25 @@ project uses [Semantic Versioning](https://semver.org/).
   that after Start the project picker stayed enabled until then, and after
   Stop disabled. A refresh that began before an answer no longer paints
   over it with the state from before.
+
+### Security
+
+- Every response of the application carries a Content-Security-Policy,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. A
+  page runs only the scripts Next.js renders with its response's nonce, so
+  that no other inline script runs, loads and connects only to its own
+  server, and cannot be framed by another site (`frame-ancestors 'none'`),
+  embed a plugin, set a base URL or send a form elsewhere; any other
+  response, the API's and the extension's download among them, runs, loads
+  and frames nothing. The API's own headers carry `nosniff` on both
+  servers, which docs/protocol.md now asks a server for. The reference
+  server's web UI carries nosniff, no Referer and a policy of its own,
+  which runs only its one script and applies only its one style sheet, each
+  named by its hash, and which no other site may frame; docs/protocol.md
+  now asks this of a server's web UI. The web UI set no policy, sent a
+  Referer, and could be framed by any site, on both servers; the
+  application's now shows what recorded pages wrote, in the Timeline (see
+  Added).
 
 ## [1.0.1] - UNRELEASED-DATE
 

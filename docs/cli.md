@@ -105,8 +105,11 @@ units Settings offers caps in: `2M` is 2,000,000 bytes, and `32MiB` is
 Chrome's own ceiling of 33,554,432 bytes, which a capture recorded with No
 limit prints as `≤32MiB (no limit)`. Any other size is printed in bytes. A capture without a policy prints
 `policy: not recorded`, with the `bodies` its start sent when it has one.
-What another client wrote into a policy is printed with control characters
-escaped.
+What another client wrote into a policy, such as a preset, a site or a
+reason, is printed as `timeline` prints what a page wrote: control
+characters, line separators and the characters that reorder a line
+escaped, and quoted unless it is one word, so that it cannot pass for the
+line's own words.
 
 ```
 $ netcapture index 20260909-164200-checkout --grep /api/
@@ -625,12 +628,15 @@ index and its events are typically a few hundred kilobytes, with no bodies.
 ## Reading entries
 
 `index`, `search` and `get` give entries as the server stores them, as the
-extension recorded them, and so does the web UI: a live channel's handshake
-entry and each of its segments as entries of their own, and a revalidated
-response as the `304`. Two kinds of entry are recorded as facts that a
+extension recorded them: a live channel's handshake entry and each of its
+segments as entries of their own, and a revalidated response as the `304`.
+On a server with the `events` feature, whose index rows carry each entry's
+request id, the web UI's Requests tab lists a live channel as one row, and
+opens it joined, as `entry` prints it; on one without, it lists each entry
+as a row, as `index` does. Two kinds of entry are recorded as facts that a
 reader means otherwise, and `cli/lib/normalise.mjs`, the CLI's shared
-reader, reads them as such: `entry` prints a live channel through it,
-whole, and a script can read a downloaded HAR with it (below).
+reader, reads them as such: `entry` prints a live channel through it, whole,
+and a script can read a downloaded HAR with it (below).
 
 - **Live channels.** A WebSocket, or the stream of an `EventSource`, is
   recorded as it happens: a handshake entry (`_segment: 0`), then segments

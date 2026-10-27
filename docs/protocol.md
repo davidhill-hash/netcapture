@@ -109,6 +109,11 @@ carries:
 JSON responses use `Content-Type: application/json`. Clients send
 `x-netcapture-protocol: 1` on uploads; servers are not required to check it.
 
+A server should also send `X-Content-Type-Options: nosniff` on these
+responses, as both servers in this repository do. A body can hold what a
+recorded page wrote, its HTML included, and a browser must read it only as
+the type the response says it is. Clients do not depend on the header.
+
 Cross-origin access (CORS) is outside the scope of the protocol. None of the
 standard clients require it.
 
@@ -788,6 +793,12 @@ Requirements when `ui` is present:
   the secret from the user, and reads data through the API with the secret in
   the `x-netcapture-secret` header.
 - The page never places the secret in a URL.
+
+The page shows what recorded pages wrote. A server should serve it with a
+`Content-Security-Policy` that runs only the server's own scripts and keeps
+other sites from framing it (`frame-ancestors 'none'`), and with
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, as
+both servers in this repository do. Clients do not depend on these headers.
 
 ## Storage layout
 

@@ -113,7 +113,11 @@ upgrades and backups.
 
 ### 4. Read captures
 
-Open `/captures` on the server to browse by project, or use the CLI:
+Open `/captures` on the server to browse by project. A capture recorded with
+page activity opens on its **Timeline**: what was done on the page, and the
+requests that started after each action, as `netcapture timeline` lists them,
+with a panel for each event. **Requests** lists every request, a WebSocket or
+event stream as one on a server with the `events` feature. Or use the CLI:
 
 ```bash
 export NETCAPTURE_URL=https://netcapture.example.com

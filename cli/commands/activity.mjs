@@ -2,7 +2,7 @@
 // fields and outline. They need a server with the events feature, and say so
 // on one without it.
 
-import { policyLine } from '../../extension/policy.js';
+import { policyLine } from '../lib/policy.mjs';
 import { fail, withProject } from '../lib/client.mjs';
 // How a capture's page activity is printed.
 import { eventLine, eventRef, filterRows, idsOf, listOf, quote } from '../lib/events.mjs';
@@ -15,7 +15,7 @@ import { isSegment, joinChannel } from '../lib/normalise.mjs';
 // The events and the requests in time, each request under the action it started after.
 import {
   DEFAULT_LIMIT,
-  TRIGGERS,
+  activityRecorded,
   buildTimeline,
   channelsOf,
   findRef,
@@ -55,9 +55,6 @@ function grepOf(flag) {
 }
 
 const CLOCK_SAID = 'a time of day in UTC, as 10:15, 10:15:21 or 10:15:21.402';
-
-/** The kinds of event only a capture that recorded page activity holds: the actions, navigations, tabs and marks. */
-const ACTIVITY = new Set([...TRIGGERS, 'navigate', 'tab', 'mark']);
 
 /**
  * A capture's page activity and its requests in one list, in time: each
@@ -151,11 +148,8 @@ export async function timeline({ client, flag }, id) {
   if (ref && !found) fail(`no ${aroundText} in ${id}`);
   const all = timelineLines(read, { requests, force: found?.force ?? null, ...window });
   const chosen = selectLines(all, { ...window, grep, around: found, limit });
-  // Attribution says something only of a capture that recorded page
-  // activity: by its policy, or, as on a server that keeps events but no
-  // policy, by any event of the Actions stream in any tab (not a session, a
-  // gap or a link, which a capture recorded Network only can hold too).
-  const recorded = linksRecorded(index.capture) || (Array.isArray(events.events) && events.events.some((row) => ACTIVITY.has(row?.kind)));
+  // Attribution says something only of a capture that recorded page activity.
+  const recorded = activityRecorded(index.capture, events.events);
   const summary = {
     capture: id,
     project,

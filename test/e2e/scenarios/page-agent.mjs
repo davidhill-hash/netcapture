@@ -517,7 +517,9 @@ await h.scenario('page-agent', async (t) => {
   const afterHeld = await wait((e) => e.kind === 'click' && e.name === 'Edit' && e.t >= editAt - 50, 'the click after the held scroll');
   await page.hover('#scroller');
   const goneRest = await scrollOnce(-100);
-  await page.goto(site.url(`/server-frame?port=${new URL(ref.url).port}`));
+  // The server's web UI refuses to be framed, so the frame shows its root,
+  // a plain-text page, in which the agent would run if it were not left out.
+  await page.goto(site.url(`/server-frame?port=${new URL(ref.url).port}&frame=root`));
   const lastScroll = await wait((e) => e.kind === 'scroll' && e.name === 'Log' && e.y === goneRest, 'the scroll held when the page went away');
   const held = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'scroll' && e.name === 'Log' && [firstRest, heldRest].includes(e.y));
   const order = (e) => Number(e.id.split('.')[1]);
@@ -531,13 +533,15 @@ await h.scenario('page-agent', async (t) => {
   // The page above went to it.
   await h.pageDone(page);
   const serverFrame = page.frames().find((f) => f.url().startsWith(ref.url));
+  if (!serverFrame) throw new Error(`no frame of the server in the page: ${page.frames().map((f) => f.url())}`);
   await serverFrame.click('body');
   const serverAgents = await agents(tabId);
   await h.observationWindow(1000);
   const afterServer = await ext.capturedEvents({ server: ref, project: PROJECT });
+  const inServer = serverAgents.filter((f) => f.url.startsWith(ref.url));
   t.check(
     "no agent runs in the netcapture server's frame, and nothing of it is recorded",
-    serverAgents.filter((f) => f.url.startsWith(ref.url)).every((f) => f.agent === null) && !afterServer.some((e) => e.url?.startsWith(ref.url)),
+    inServer.length > 0 && inServer.every((f) => f.agent === null) && !afterServer.some((e) => e.url?.startsWith(ref.url)),
     JSON.stringify({ agents: serverAgents, events: afterServer.filter((e) => e.url?.startsWith(ref.url)) }),
   );
 

@@ -17,10 +17,14 @@ export const ENCODING_HEADER = 'x-netcapture-encoding';
 /**
  * Sent on every response, including errors and the HAR stream, so a client can
  * tell a netcapture server from a proxy's 404 page without parsing a body.
+ * nosniff, which docs/protocol.md asks a server for, keeps a browser from
+ * reading a body as another type than it says, such as captured HTML in a
+ * JSON view as a page.
  */
 export const RESPONSE_HEADERS = {
   'Cache-Control': 'no-store',
   [PROTOCOL_HEADER]: String(PROTOCOL_VERSION),
+  'X-Content-Type-Options': 'nosniff',
 };
 
 /**
