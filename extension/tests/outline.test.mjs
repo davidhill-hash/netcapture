@@ -358,22 +358,26 @@ const SAVE = { role: 'button', name: 'Save', tag: 'button', rect: [120, 340, 64,
 
 {
   // Snapshot now: a mark, and the outlines its tab's agents take now name it.
-  const { recorder, env } = makeRecorder();
+  const { recorder, env, events } = makeRecorder();
   const asked = await recorder.snapshotNow({ tabId: 7, text: 'checkout' });
   const manual = await recorder.agentOutline(TOP, outlineItem({ reason: 'manual' }));
   env.clock += OUTLINE_LIMITS.manualMs + 1;
   const late = await recorder.agentOutline(TOP, outlineItem({ reason: 'manual', total: 1 }));
+  const marks = () => events.filter((e) => e.kind === 'mark').length;
+  const marked = marks();
   const notRecorded = await recorder.snapshotNow({ tabId: 9 });
   recorder.tab(7).url = 'https://shop.example.org/';
   const offSite = await recorder.snapshotNow({ tabId: 7 });
+  const markedSince = marks() - marked;
   check('Snapshot now marks the moment and asks the tab for its outlines, which name the mark', () => {
     assert.equal(asked, 7);
     assert.equal(manual.reason, 'manual');
     assert.match(manual.of, /^k3f9qa\.\d+$/);
   });
-  check('one taken long after names none, and a tab not recorded, or off the sites, is not asked', () => {
+  check('one taken long after names none, and a tab not recorded, or off the sites, is not asked, nor marked', () => {
     assert.equal('of' in late, false);
     assert.deepEqual([notRecorded, offSite], [null, null]);
+    assert.equal(markedSince, 0);
   });
 }
 

@@ -2610,8 +2610,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!run?.page || !run.outlines || run.stopping) return { ...(await status()), error: 'this capture does not record outlines' };
         const inWindow = Number.isInteger(msg.windowId) ? { windowId: msg.windowId } : { currentWindow: true };
         const [tab] = await chrome.tabs.query({ active: true, ...inWindow });
-        const asked = await run.page.snapshotNow({ tabId: tab?.id ?? null, text: typeof msg.text === 'string' ? msg.text : '' });
-        if (asked != null && run.attached.has(asked)) toAgents(asked, { t: 'outline' });
+        // A tab with no agents armed by this capture has nothing to outline:
+        // the popup says so, rather than that it was taken.
+        const notRecorded = async () => ({ ...(await status()), error: 'this tab is not recorded, or its page is not on the page sites' });
+        if (tab?.id == null || !run.attached.has(tab.id)) return notRecorded();
+        const asked = await run.page.snapshotNow({ tabId: tab.id, text: typeof msg.text === 'string' ? msg.text : '' });
+        if (asked == null || !run.attached.has(asked)) return notRecorded();
+        toAgents(asked, { t: 'outline' });
         await run.writes;
         return status();
       }

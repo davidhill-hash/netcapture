@@ -1865,12 +1865,14 @@ export class PageRecorder {
   /**
    * Snapshot now, from the popup, over tab `tabId`: a mark, with Actions
    * on, which the outlines its agents take now name. Resolves to the tab
-   * whose agents are to take them, or null when the capture does not record
-   * it, or its page is not on the page sites.
+   * whose agents are to take them, or null, with nothing marked, when the
+   * capture does not record it, or its page is not on the page sites: no
+   * outline would name the mark.
    */
   async snapshotNow({ tabId = null, text = '' } = {}) {
-    const mark = await this.mark({ tabId, text });
     if (tabId == null || !this.recorded.has(tabId)) return null;
+    if (!this.recordable(this.tabs.get(tabId)?.url)) return null;
+    const mark = await this.mark({ tabId, text });
     const tab = this.tabs.get(tabId);
     if (!tab || !this.recordable(tab.url)) return null;
     tab.manual = { of: mark?.tab === tabId ? mark.id : null, at: this.now() };

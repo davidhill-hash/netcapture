@@ -4208,6 +4208,14 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const snapped = await send({ type: 'snapshot', text: 'cart' });
   const snapshotAsk = tabMessages.slice(asked).find((m) => m.msg.t === 'outline');
   const mark = await eventSeen(captureId, (e) => e.kind === 'mark' && e.text === 'cart', 'the mark of Snapshot now');
+  // Snapshot now over a tab the capture does not record: nothing to outline.
+  tabs.forEach((tab) => (tab.active = false));
+  tabs.push({ id: 41, active: true, url: 'https://example.com/elsewhere' });
+  const unasked = tabMessages.length;
+  const notRecorded = await send({ type: 'snapshot', text: 'elsewhere' });
+  tabs.pop();
+  tabs.forEach((tab) => (tab.active = tab.id === 7));
+  const askedElsewhere = tabMessages.slice(unasked).filter((m) => m.msg.t === 'outline');
   // Stop: the agent answers final with its last outline after a second, which Stop waits for.
   let finalAt = null;
   const answer = port.postMessage;
@@ -4234,6 +4242,11 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(snapped.error, undefined);
     assert.deepEqual([snapshotAsk.tabId, snapshotAsk.options], [7, undefined]);
     assert.equal(mark.tab, 7);
+  });
+  check('Snapshot now over a tab the capture does not record says so, and records no mark that no outline names', () => {
+    assert.match(String(notRecorded.error), /not recorded/);
+    assert.deepEqual(askedElsewhere, []);
+    assert.ok(!events.some((e) => e.kind === 'mark' && e.text === 'elsewhere'), JSON.stringify(events.filter((e) => e.kind === 'mark')));
   });
   check("Stop waits for the agents' last outlines, which are recorded", () => {
     assert.ok(finalAt !== null);

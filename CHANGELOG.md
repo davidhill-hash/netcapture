@@ -313,23 +313,24 @@ project uses [Semantic Versioning](https://semver.org/).
   change; every frame armed after a click, a submit or Enter, after a commit
   the page answers by changing something else within 1.5 seconds, when the
   popup's new **Snapshot now** is clicked, which takes them at once after a
-  mark of the moment, and at Stop, each once the page has settled (half a
-  second without a change, 3 seconds at most) and is idle, at most one a
-  second; a frame inside the page once a person has acted in it. `of` names
-  the event it followed. A walk stops at 20,000 elements, 2,000 nodes, about
-  250 KB or 30 ms, and says which (`truncated`), and its frame's next
-  outline then waits twice as long, up to 30 seconds. One the same as its
-  frame's last is recorded as `detail: {same: "<id>"}`. The service worker
-  checks each member, masks its values and text again with the values typed
-  into credential fields (inside text one of at least 6 characters, and a
-  shorter one as the whole of a string), records at most 1,000 a capture,
-  counted on after a worker restart, and then one of a frame a minute as
-  `skipped: "cap"`, and keeps each within 262,144 bytes. With Outlines on
-  and Actions off, nothing of the Actions stream is recorded, and only the
-  load, route, Snapshot now and Stop outlines are taken. The page agent has
-  a new file, `page/outline.js`, and Stop waits up to 1.5 seconds for the
-  last outlines. The `outline-cost` browser test measures the walk on the
-  fixture site's largest pages, and docs/extension.md gives what it costs.
+  mark of the moment, or says the tab is not recorded, and at Stop, each
+  once the page has settled (half a second without a change, 3 seconds at
+  most) and is idle, at most one a second; a frame inside the page once a
+  person has acted in it. `of` names the event it followed. A walk stops at
+  20,000 elements, 2,000 nodes, about 250 KB or 30 ms, and says which
+  (`truncated`), and its frame's next outline then waits twice as long, up
+  to 30 seconds. One the same as its frame's last is recorded as
+  `detail: {same: "<id>"}`. The service worker checks each member, masks its
+  values and text again with the values typed into credential fields (inside
+  text one of at least 6 characters, and a shorter one as the whole of a
+  string), records at most 1,000 a capture, counted on after a worker
+  restart, and then one of a frame a minute as `skipped: "cap"`, and keeps
+  each within 262,144 bytes. With Outlines on and Actions off, nothing of
+  the Actions stream is recorded, and only the load, route, Snapshot now and
+  Stop outlines are taken. The page agent has a new file, `page/outline.js`,
+  and Stop waits up to 1.5 seconds for the last outlines. The `outline-cost`
+  browser test measures the walk on the fixture site's largest pages, and
+  docs/extension.md gives what it costs.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
