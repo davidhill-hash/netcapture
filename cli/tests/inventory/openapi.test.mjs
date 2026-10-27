@@ -88,5 +88,29 @@ check('a body member called examples is a member, and a field or type called __p
   }
 });
 
+check('without --examples masked, no value recorded is written: no example and no enum, but the tags of a union', () => {
+  // One person's details, the same in every call, as in a capture of one user: an enum by quicktype's rule.
+  const lookups = Array.from({ length: 12 }, (_, i) =>
+    call(i * 100, 'GET', `${ORIGIN}/api/customers/lookup?email=alice.smith%40example.com&phone=%2B1-555-0100`, {
+      headers: [{ name: 'X-Customer-Name', value: 'Alice Smith' }],
+      text: '{"name":"Alice Smith","address":"12 High St","items":[{"type":"post","id":1},{"type":"page","id":2}]}',
+    }),
+  );
+  const saves = Array.from({ length: 12 }, (_, i) => call(2000 + i * 100, 'POST', `${ORIGIN}/api/customers`, { post: ['application/x-www-form-urlencoded', 'city=Springfield'], text: '{}' }));
+  const inventory = inventoryOf([{ id: 'a', entries: [...lookups, ...saves] }]);
+  const recorded = ['alice.smith@example.com', '+1-555-0100', 'Alice Smith', '12 High St', 'Springfield'];
+  const none = JSON.stringify(openApiDocument(inventory, ORIGIN));
+  for (const value of recorded) assert.ok(!none.includes(value), value);
+  assert.ok(!none.includes('"enum"') && !none.includes('"examples"'), none);
+  const lookup = JSON.parse(none).paths['/api/customers/lookup'].get;
+  assert.deepEqual(lookup.parameters.find((p) => p.name === 'email').schema, { type: 'string', format: 'email' });
+  const items = lookup.responses['200'].content['application/json'].schema.properties.items.items;
+  assert.deepEqual(items.oneOf.map((v) => v.properties.type), [{ const: 'page' }, { const: 'post' }], 'a union\'s tags name its variants');
+  const masked = JSON.parse(JSON.stringify(openApiDocument(inventory, ORIGIN, { examples: true })));
+  const email = masked.paths['/api/customers/lookup'].get.parameters.find((p) => p.name === 'email').schema;
+  assert.deepEqual(email.enum, ['alice.smith@example.com'], 'with --examples masked, the enum');
+  assert.deepEqual(masked.paths['/api/customers/lookup'].get.responses['200'].content['application/json'].schema.properties.name.enum, ['Alice Smith']);
+});
+
 console.log('openapi');
 console.log(results.join('\n'));

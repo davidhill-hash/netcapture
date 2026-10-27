@@ -641,8 +641,8 @@ https://shop.example.com/api/stream (SSE)  3 opened in 3 captures  opened by /or
 One origin's API endpoints as an OpenAPI 3.1.0 document
 ([OpenAPI](export.md#openapi)); `--origin` chooses the origin when the
 project has more than one, `<id>` limits it to one capture, and `--out -`
-writes the document to standard output. Examples are left out unless
-`--examples masked` asks for the masked ones.
+writes the document to standard output. Examples and enums, which are
+recorded values, are left out unless `--examples masked` asks for them.
 
 ```
 $ netcapture export --project acme-shop --format openapi --origin shop.example.com --out acme-shop.openapi.json

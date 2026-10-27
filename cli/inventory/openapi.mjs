@@ -12,8 +12,11 @@
 // application/x-www-form-urlencoded or multipart/form-data, a redirect's
 // Location a header of its response, and security schemes are inferred
 // from the names of headers and cookies, and an Authorization header's
-// scheme, never their values. Examples are left out unless asked for, and
-// are then the masked ones the inventory holds.
+// scheme, never their values. Examples and enums, which are recorded
+// values, are left out unless asked for, and are then the masked examples
+// the inventory holds and the enums read from what was not masked: one
+// user's email, sent in every call, is an enum by quicktype's rule. A
+// union's tags, which name its variants, are kept.
 
 const METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 const MIMES = { json: 'application/json', form: 'application/x-www-form-urlencoded', multipart: 'multipart/form-data', xml: 'application/xml', text: 'text/plain', html: 'text/html', binary: 'application/octet-stream' };
@@ -29,15 +32,15 @@ const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
 
 /**
  * A schema of the inventory (shapes.mjs schemaOf()) as the document holds
- * it: its nodes' `examples` left out unless `examples`, and the members it
- * describes (`properties`) kept whatever they are called, `examples` and
- * `__proto__` among them.
+ * it: its nodes' `examples` and `enum` left out unless `examples`, and the
+ * members it describes (`properties`) kept whatever they are called,
+ * `examples`, `enum` and `__proto__` among them.
  */
 function schemaFor(schema, examples) {
   if (!isObject(schema)) return schema;
   const out = {};
   for (const key of Object.keys(schema)) {
-    if (key === 'examples' && !examples) continue;
+    if ((key === 'examples' || key === 'enum') && !examples) continue;
     const value = schema[key];
     let kept = value;
     if (key === 'properties' && isObject(value)) {
@@ -55,7 +58,7 @@ function paramSchema(p, examples) {
   const types = p.types?.length ? p.types : ['string'];
   const schema = types.length === 1 ? { type: types[0] } : { type: types };
   if (p.format) schema.format = p.format;
-  if (p.enum) schema.enum = p.enum;
+  if (examples && p.enum) schema.enum = p.enum;
   if (examples && p.examples?.length) schema.examples = p.examples;
   return schema;
 }

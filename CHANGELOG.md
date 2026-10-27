@@ -478,8 +478,8 @@ project uses [Semantic Versioning](https://semver.org/).
   `Location`, GraphQL and JSON-RPC operations under
   `x-netcapture-operations`, security schemes inferred from names only, and
   `x-netcapture` with calls, screens, data flows and evidence on each
-  operation. Examples are left out unless `--examples masked` asks for the
-  masked ones.
+  operation. Examples and enums, which are recorded values, are left out
+  unless `--examples masked` asks for them.
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin

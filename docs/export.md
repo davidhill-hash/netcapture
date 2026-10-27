@@ -360,8 +360,12 @@ than one. What it describes is what was recorded, not what the API allows:
   `flows`, the `presence` of optional members (`"200 $.order.coupon":
   "2/13"`), `evidence`, and `via` for a method override; and on the
   document, the project and its captures;
-- examples only with `--examples masked`, and then the masked ones the
-  inventory holds: `--examples none` is the default.
+- examples and enums only with `--examples masked`, and then the masked
+  examples the inventory holds and the enums read from the values that were
+  not masked. With `--examples none`, the default, the document holds no
+  value recorded but a tagged union's tags, which name its variants, and
+  what a split or route rule reads, which names an operation: an enum is
+  read from values, and one user's email, sent in every call, is one.
 
 `--out <file>` names the file, `<project>-<host>.openapi.json` in the
 directory the CLI runs in by default, with any character of either that is
