@@ -291,6 +291,44 @@ try {
     assert.ok(welcome.includes('<form id="again" aria-label="Resend"><button id="again-button">'), welcome);
   });
 
+  await check('/xml-login holds no credential, and sends the password it is given as XML in each way a page writes one', async () => {
+    const page = await (await fetch(local('/xml-login?token=xl'))).text();
+    assert.ok(page.includes('<title>XML login xl</title>') && page.includes('type="password" id="pw" name="pw"'), page);
+    for (const part of [
+      "add('k').append(pw);",
+      "add('v').setAttribute('k', pw);",
+      "'<d>' + references(10) + '</d><h>' + references(16) + '</h><c>' + cdata(pw) + '</c><s>' + cdata(pw.slice(0, 4)) + text(pw.slice(4)) + '</s>'",
+      "s.replaceAll(']]>', ']]]]><![CDATA[>')",
+      "new XMLSerializer().serializeToString(doc)",
+      "fetch('/api/sink?kind=xml-login-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })",
+      "body.replace('<u>', '<pad>' + 'x'.repeat(1000001) + '</pad><u>')",
+      "fetch('/api/sink?kind=xml-big-xl', { method: 'POST', headers: { 'content-type': 'application/xml' }, body: big })",
+      "form.append('user', new Blob([JSON.stringify({ u: $('user').value, k: pw })], { type: 'application/json' }));",
+      "fetch('/api/sink?kind=xml-blob-xl', { method: 'POST', body: form })",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    // The script parses: its one string with a line feed is written as an escape.
+    const script = page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>'));
+    assert.doesNotThrow(() => new Function(script));
+  });
+
+  await check('/legacy-login is an ASCII page in windows-1252 whose three forms post the typed password into frames; /legacy-sink keeps the bytes it got', async () => {
+    const res = await fetch(local('/legacy-login?token=lg'));
+    const page = await res.text();
+    assert.equal(res.headers.get('content-type'), 'text/html; charset=windows-1252');
+    assert.ok(/^[\x00-\x7f]*$/.test(page) && page.includes('<meta charset="windows-1252">') && !page.includes('utf-8'), page);
+    for (const [id, enctype] of [['url', 'application/x-www-form-urlencoded'], ['plain', 'text/plain'], ['multi', 'multipart/form-data']]) {
+      assert.ok(page.includes(`<form id="${id}" method="post" action="/legacy-sink?kind=legacy-${id}-lg" enctype="${enctype}" target="frame-${id}">`), id);
+      assert.ok(page.includes(`<iframe name="frame-${id}" title="${id}"></iframe>`), id);
+    }
+    assert.ok(page.includes('name="password" value="gr&uuml;n-hpwlg"') && page.includes("$(id).elements.k.value = $('pw').value;") && page.includes('$(id).submit();'), page);
+    const bytes = Buffer.from('k=gr\xfcn\r\n', 'latin1');
+    const signed = await (await fetch(local('/legacy-sink?kind=check'), { method: 'POST', headers: { 'content-type': 'text/plain' }, body: bytes })).text();
+    assert.ok(!signed.includes('gr'), signed);
+    assert.equal(site.requests.findLast((r) => r.path === '/legacy-sink?kind=check').body, 'k=gr\xfcn\r\n');
+  });
+
   await check('/activity has its title, a link, a form and buttons; its POST redirects to /activity-next; all may be cached', async () => {
     const res = await fetch(local('/activity?token=ac'));
     const page = await res.text();

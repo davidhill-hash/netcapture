@@ -279,13 +279,48 @@
   }
 
   /**
+   * `value` as the bytes of each charset a binary body may hold it in, one
+   * character each, as atob() gives a body's bytes: UTF-8, ISO-8859-1 and
+   * windows-1252 when it has their characters, and UTF-16, little-endian
+   * and big-endian.
+   */
+  function byteForms(value) {
+    const forms = [utf8Bytes(value)];
+    if (/^[\x00-\xff]*$/.test(value)) forms.push(value);
+    // windows-1252 writes 0x80 to 0x9F for the letters and signs of CP1252, and has no other character outside ISO-8859-1.
+    const other = /[^\x00-\x7f\xa0-\xff]/g;
+    if ((value.match(other) ?? []).every((c) => CP1252.includes(c))) forms.push(value.replace(other, (c) => String.fromCharCode(0x80 + CP1252.indexOf(c))));
+    let le = '';
+    let be = '';
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      le += String.fromCharCode(c & 0xff, c >> 8);
+      be += String.fromCharCode(c >> 8, c & 0xff);
+    }
+    return [...new Set(forms.concat(le, be))];
+  }
+
+  /**
+   * The forms in which text of no format may hold `value`: as it is, and
+   * written as JSON, XML (in text, in either quotes, and with every name
+   * XML has) and a URL (with %20 or + for its spaces) escape it.
+   */
+  function textForms(value) {
+    const encoded = encodeURIComponent(value);
+    const named = value.replace(/[&<>"']/g, (c) => `&${{ '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' }[c]};`);
+    return [...new Set([value, jsonEncode(value), escapeText(value), escapeQuoted('"')(value), escapeQuoted("'")(value), named, encoded, encoded.replace(/%20/g, '+')])];
+  }
+
+  /**
    * The values the live-value rule masks, made ready to match, from
    * [{ value, reason }]: each value as it is, trimmed, URI-encoded, with +
    * for its spaces, and JSON-escaped, so that one sent in any of these forms
-   * inside another is found; those long enough to look for inside text; and
-   * each as UTF-8 bytes, to look for in a binary body. What is not a string
-   * of at least LIVE_MIN characters with a reason is left out. The result is
-   * what maskText(), maskUrl(), maskFrame() and maskEntry() take as `live`.
+   * inside another is found; those long enough to look for inside text, in
+   * the forms text may hold them in (see textForms()); and each as the
+   * bytes of the charsets a body may be in (see byteForms()), to look for
+   * in a binary body. What is not a string of at least LIVE_MIN characters
+   * with a reason is left out. The result is what maskText(), maskUrl(),
+   * maskFrame() and maskEntry() take as `live`.
    */
   function liveValues(list) {
     if (!Array.isArray(list) || !list.length) return EMPTY_LIVE;
@@ -307,11 +342,11 @@
       for (const form of [value, value.trim(), encoded, encoded.replace(/%20/g, '+'), jsonEncode(value)]) {
         if (form.length >= LIVE_MIN && !exact.has(form)) exact.set(form, hit);
       }
-      if (value.length >= LIVE_TEXT_MIN) text.push(hit);
-      bytes.push({ hit, bytes: utf8Bytes(value) });
+      if (value.length >= LIVE_TEXT_MIN) for (const form of textForms(value)) text.push({ form, hit });
+      for (const form of byteForms(value)) bytes.push({ hit, bytes: form });
     }
     // The longest first, so that a value inside another is not replaced in it first.
-    text.sort((a, b) => b.value.length - a.value.length);
+    text.sort((a, b) => b.form.length - a.form.length);
     return Object.freeze({ exact, text: Object.freeze(text), bytes: Object.freeze(bytes), size: reasons.size });
   }
 
@@ -324,26 +359,98 @@
     return live.exact.get(text) ?? live.exact.get(text.trim()) ?? null;
   };
 
+  /**
+   * The live value an XML leaf could be whose references to names XML does
+   * not define (leaf.wild, see xmlValue()) are each read as one character,
+   * as nearly every name HTML defines stands for, and the rest of whose
+   * value is as it is; or null. The rest must say enough of it: at least
+   * LIVE_MIN characters, and at least half of the value's, so that a run
+   * of &nbsp; is no PIN. Each value is walked once per part, from the
+   * positions the parts before could have reached, so that none takes more
+   * than linear time however many references there are.
+   */
+  function wildHit(live, leaf) {
+    const parts = [];
+    let at = 0;
+    for (const [from, to] of leaf.wild) {
+      parts.push(leaf.value.slice(at, from), null);
+      at = to;
+    }
+    parts.push(leaf.value.slice(at));
+    const literal = parts.reduce((n, part) => n + (part === null ? 0 : part.length), 0);
+    if (literal < LIVE_MIN) return null;
+    const wilds = leaf.wild.length;
+    for (const [form, hit] of live.exact) {
+      if (form.length < literal + wilds || form.length > literal + 2 * wilds || 2 * literal < form.length) continue;
+      let positions = [0];
+      for (const part of parts) {
+        const next = new Set();
+        for (const p of positions) {
+          if (part === null) {
+            if (p < form.length) next.add(p + (form.codePointAt(p) > 0xffff ? 2 : 1));
+          } else if (form.startsWith(part, p)) next.add(p + part.length);
+        }
+        positions = [...next];
+        if (!positions.length) break;
+      }
+      if (positions.includes(form.length)) return hit;
+    }
+    return null;
+  }
+
+  /**
+   * The live value a leaf is (see liveHit()), read as it is or in one of
+   * its other readings (leaf.readings(), as a form a page in a legacy
+   * charset sends has them, and with `bytes`, for a leaf of a body read
+   * byte by byte, byteReadings() of its value and of each of those), or,
+   * for an XML leaf with references to names XML does not define, could be
+   * (see wildHit()); or null.
+   */
+  function leafHit(live, leaf, bytes = false) {
+    const hit = liveHit(live, leaf.value);
+    if (hit) return hit;
+    const readings = leaf.readings ? leaf.readings() : [];
+    const others = bytes ? readings.concat(...[leaf.value, ...readings].map(byteReadings)) : readings;
+    for (const other of others) {
+      const found = liveHit(live, other);
+      if (found) return found;
+    }
+    return leaf.wild ? wildHit(live, leaf) : null;
+  }
+
   const ALNUM = /[\p{L}\p{N}]/u;
 
   /**
    * The live values of at least LIVE_TEXT_MIN characters inside text of no
-   * format, where each stands between characters that are neither letters
-   * nor digits, as edits, those that would cut into an edit already made left
-   * out.
+   * format, in any of their forms there (see textForms()), where each
+   * stands between characters that are neither letters nor digits, as
+   * edits, those that would cut into an edit already made left out. Then
+   * the same in the text read as XML's character data is (see
+   * xmlTextView()), as an XML body too long to parse, or one that does not
+   * parse, writes a value: through references (&#38;, &#x26;, &quot;) or
+   * across CDATA sections; with `bytes`, also with the bytes 0x80 to 0x9F
+   * read as windows-1252 has them (see byteReadings()).
    */
-  function liveTextEdits(text, live, edits) {
+  function liveTextEdits(text, live, edits, bytes = false) {
     const made = edits.slice();
-    for (const hit of live.text) {
-      for (let i = text.indexOf(hit.value); i !== -1; i = text.indexOf(hit.value, i + 1)) {
-        const end = i + hit.value.length;
-        if ((i > 0 && ALNUM.test(text[i - 1])) || (end < text.length && ALNUM.test(text[end]))) continue;
-        if (made.some((e) => i < e.end && end > e.start)) continue;
-        const edit = { start: i, end, text: marker(hit.reason), path: '', reason: hit.reason, live: hit.value };
-        made.push(edit);
-        edits.push(edit);
+    const search = (s, at) => {
+      for (const { form, hit } of live.text) {
+        for (let i = s.indexOf(form); i !== -1; i = s.indexOf(form, i + 1)) {
+          const end = i + form.length;
+          if ((i > 0 && ALNUM.test(s[i - 1])) || (end < s.length && ALNUM.test(s[end]))) continue;
+          const place = at(i, end, marker(hit.reason));
+          if (made.some((e) => place.start < e.end && place.end > e.start)) continue;
+          const edit = { ...place, path: '', reason: hit.reason, live: hit.value };
+          made.push(edit);
+          edits.push(edit);
+        }
       }
-    }
+    };
+    search(text, (start, end, t) => ({ start, end, text: t }));
+    const view = xmlTextView(text);
+    if (!view) return;
+    search(view.value, view.edit);
+    if (bytes && /[\x80-\x9f]/.test(view.value)) search(cp1252(view.value), view.edit);
   }
 
   // --- views: a decoded value and where each of its characters came from ---
@@ -351,9 +458,14 @@
   // A value is classified by what it decodes to, and replaced where its
   // characters lie in the text. view.at(k) is the position in the text of the
   // value's k-th character (at(value.length) is where the value ends), and
-  // view.encode(s) writes s as the text writes values there.
+  // view.encode(s) writes s as the text writes values there. A view that
+  // needs more to say where a replacement goes, as XML's does (see
+  // xmlValue()), has edit(s, e, t) instead: viewEdit() asks either.
 
   const plainView = (text, start, end) => ({ value: text.slice(start, end), at: (k) => start + k, encode: (s) => s });
+
+  /** How `view` has value[s, e) replaced with `t`: { start, end, text } in the text's own coordinates. */
+  const viewEdit = (view, s, e, t) => (view.edit ? view.edit(s, e, t) : { start: view.at(s), end: view.at(e), text: view.encode(t) });
 
   const jsonEncode = (s) => JSON.stringify(s).slice(1, -1);
   const JSON_ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
@@ -448,6 +560,108 @@
     }
     map.push(end);
     return { value, at: (k) => map[k], encode: encodeURIComponent };
+  }
+
+  // --- other readings of what a form sends ----------------------------------
+  //
+  // A page in a legacy charset sends its forms in that charset, ISO-8859-1
+  // or windows-1252 for most: their bytes, percent-encoded, are not UTF-8,
+  // and a character the charset has not is written as a numeric character
+  // reference (&#1087;), in urlencoded, multipart and text/plain forms
+  // alike. JavaScript's escape() writes ISO-8859-1 bytes too, and %uXXXX
+  // beyond them. The live-value rule reads a form's values these ways as
+  // well as the way they are read for the other rules (leaf.readings()).
+
+  const CP1252 =
+    '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f' +
+    '\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
+  /** Text whose characters are ISO-8859-1 bytes, read as windows-1252, which browsers send for ISO-8859-1 too: 0x80 to 0x9F are its letters and signs. */
+  const cp1252 = (s) => s.replace(/[\x80-\x9f]/g, (c) => CP1252[c.charCodeAt(0) - 0x80]);
+  const NUMERIC_REFERENCE = /&#(?:0*(\d{1,7})|[xX]0*([0-9a-fA-F]{1,6}));/g;
+  /** Text with its numeric character references decoded, as a form's charset fallback writes them. */
+  const numericReferences = (s) => s.replace(NUMERIC_REFERENCE, (m, d, x) => codePoint(d !== undefined ? parseInt(d, 10) : parseInt(x, 16)) ?? m);
+
+  /** Readings of `values` with their numeric character references decoded, for those that hold one. */
+  const withReferences = (values) => values.filter((v) => v.includes('&#')).map(numericReferences);
+
+  /**
+   * The other readings of percent-encoded text[start, end), whose UTF-8
+   * reading is `value`: when it holds a byte above 0x7F or %uXXXX, each %XX
+   * as a character of ISO-8859-1 and of windows-1252 and each %uXXXX as a
+   * UTF-16 unit, as escape() writes them; and each reading with its
+   * numeric character references decoded. Bytes a legacy charset writes
+   * can be UTF-8 too: Ö² is %D6%B2 in windows-1252, which is U+05B2 in
+   * UTF-8.
+   */
+  function percentReadings(text, start, end, plus, value) {
+    const out = [];
+    const raw = text.slice(start, end);
+    if (/%(?:[89a-fA-F][0-9a-fA-F]|u[0-9a-fA-F]{4})/.test(raw)) {
+      let latin = '';
+      for (let i = 0; i < raw.length; ) {
+        if (/^%u[0-9a-fA-F]{4}/.test(raw.slice(i, i + 6))) {
+          latin += String.fromCharCode(parseInt(raw.slice(i + 2, i + 6), 16));
+          i += 6;
+        } else if (hexAt(raw, i, raw.length)) {
+          latin += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
+          i += 3;
+        } else {
+          latin += plus && raw[i] === '+' ? ' ' : raw[i];
+          i += 1;
+        }
+      }
+      out.push(latin);
+      if (/[\x80-\x9f]/.test(latin)) out.push(cp1252(latin));
+    }
+    return out.concat(withReferences([value, ...out]));
+  }
+
+  /** Text whose characters are bytes, read as UTF-8, or null when they are not UTF-8. */
+  function utf8Decode(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; ) {
+      const lead = bytes.charCodeAt(i);
+      if (lead < 0x80) {
+        out += bytes[i];
+        i += 1;
+        continue;
+      }
+      const more = lead >= 0xc2 && lead <= 0xdf ? 1 : lead >= 0xe0 && lead <= 0xef ? 2 : lead >= 0xf0 && lead <= 0xf4 ? 3 : 0;
+      if (!more || i + more >= bytes.length) return null;
+      let cp = lead & (0x3f >> more);
+      for (let k = 1; k <= more; k++) {
+        const next = bytes.charCodeAt(i + k);
+        if ((next & 0xc0) !== 0x80) return null;
+        cp = (cp << 6) | (next & 0x3f);
+      }
+      if ((more === 2 && cp < 0x800) || (more === 3 && cp < 0x10000) || codePoint(cp) === null) return null;
+      out += String.fromCodePoint(cp);
+      i += more + 1;
+    }
+    return out;
+  }
+
+  /**
+   * The other readings of a value read from a body's bytes, one character
+   * each, which is its ISO-8859-1 reading: UTF-8, when its bytes are UTF-8,
+   * and windows-1252; each with its numeric character references decoded.
+   * A character above 0xFF is no byte but what a reference or an escape
+   * the tokenizer decoded stands for, as a page in a legacy charset writes
+   * the letters it has not (&#1087;, \u043f): it stays as it is, and the
+   * runs of bytes between such characters are read as UTF-8 each.
+   */
+  function byteReadings(value) {
+    if (!/[\x80-\xff]/.test(value)) return [];
+    const out = [];
+    let utf8 = true;
+    const decoded = value.replace(/[\x00-\xff]+/g, (run) => {
+      const text = utf8Decode(run);
+      if (text === null) utf8 = false;
+      return text ?? run;
+    });
+    if (utf8) out.push(decoded);
+    if (/[\x80-\x9f]/.test(value)) out.push(cp1252(value));
+    return out.concat(withReferences(out));
   }
 
   // --- tokenizers ----------------------------------------------------------
@@ -590,6 +804,7 @@
             view,
             form: 'url',
             index,
+            readings: () => percentReadings(text, eq + 1, amp, true, view.value),
           });
         }
         index += 1;
@@ -610,9 +825,13 @@
   /**
    * The text fields of a multipart/form-data body. File parts are not read;
    * with `files`, each gives its file name, as a leaf of kind 'file' that no
-   * rule masks, which value links (links.js) read.
+   * rule masks, which value links (links.js) read. With `parts`, an array,
+   * each file part is pushed to it as { start, end, path, type, text }: its
+   * content's span, its field's name, its Content-Type, and whether that is
+   * a type of text, as the part a page appends as a Blob of JSON is (see
+   * maskText()).
    */
-  function multipartLeaves(text, boundary, files = false) {
+  function multipartLeaves(text, boundary, files = false, parts = null) {
     const delimiter = `--${boundary}`;
     const leaves = [];
     let at = text.indexOf(delimiter);
@@ -629,6 +848,10 @@
         const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(text.slice(lineEnd, headEnd))?.[1];
         const file = disposition && /\bfilename\*?=/i.test(disposition);
         const field = disposition ? /\bname="([^"]*)"/i.exec(disposition)?.[1] : undefined;
+        if (file && parts && field != null) {
+          const type = /^content-type:[ \t]*([^\r\n]*)$/im.exec(text.slice(lineEnd, headEnd))?.[1] ?? '';
+          parts.push({ start: headEnd + 4, end: next, path: field, type, text: TEXT_TYPE.test(type) });
+        }
         if (file && files && field != null) {
           // Chrome writes a quote, a carriage return and a line feed in a file name as %22, %0D and %0A.
           const name = /\bfilename="([^"]*)"/i.exec(disposition)?.[1]?.replace(/%22|%0D|%0A/gi, (m) => ({ '%22': '"', '%0D': '\r', '%0A': '\n' })[m.toUpperCase()]);
@@ -637,6 +860,7 @@
         } else if (!file && field != null) {
           const parts = segments(field);
           const start = headEnd + 4;
+          const value = text.slice(start, next);
           leaves.push({
             kind: 'string',
             name: parts.length ? parts[parts.length - 1] : field,
@@ -644,9 +868,10 @@
             path: field,
             start,
             end: next,
-            value: text.slice(start, next),
+            value,
             view: plainView(text, start, next),
             form: 'raw',
+            readings: () => withReferences([value]),
           });
         }
       }
@@ -658,44 +883,221 @@
   const XML_NAME = /[A-Za-z_:][\w.:-]*/y;
   const localName = (name) => name.slice(name.lastIndexOf(':') + 1);
 
-  /** The element text and attribute values of an XML document, or null when it does not read as one. */
+  // An XML value is read as a parser gives it to the server: its references
+  // decoded (the five names XML defines, and characters by decimal or hex
+  // number), an element's CDATA sections joined with the text around them,
+  // a line end read as a line feed, and in an attribute, a tab or a line
+  // break as a space. A reference to a name XML does not define, as HTML
+  // has (&eacute;), is kept as it is written, and is noted in the leaf's
+  // `wild`, for the live-value rule to read it as any character (see
+  // wildHit()). The live-value rule reads a value as it is written too
+  // (leaf.readings()), as a page that writes XML without escaping what was
+  // typed sends it: a tab in an attribute, or &lt; typed as it is. The view
+  // replaces part of a value where its characters lie, written as text is
+  // written there (see xmlValue()).
+
+  /** A leaf's readings() when what is written, text[start, end), is not its value: that text. */
+  const asWritten = (text, start, end, value) => {
+    const raw = text.slice(start, end);
+    return raw === value ? {} : { readings: () => [raw] };
+  };
+
+  const XML_NAMED = new Map([
+    ['amp', '&'],
+    ['lt', '<'],
+    ['gt', '>'],
+    ['quot', '"'],
+    ['apos', "'"],
+  ]);
+  // A number may have any number of leading zeros, as XML allows: &#00038; is &.
+  const REFERENCE = /&(?:#0*(\d{1,7})|#[xX]0*([0-9a-fA-F]{1,6})|([A-Za-z_:][\w.:-]{0,63}));/y;
+  /** The character a numeric reference's code point is, or null for one no character has. */
+  const codePoint = (n) => (n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : null);
+
+  const escapeText = (s) => s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'));
+  const escapeQuoted = (quote) => (s) => s.replace(quote === '"' ? /[&<"]/g : /[&<']/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '"' ? '&quot;' : '&apos;'));
+  const escapeCdata = (s) => s.replaceAll(']]>', ']]]]><![CDATA[>');
+
+  /**
+   * The value of XML character data, from its `segments`: [{ start, end,
+   * cdata, open, close }], one attribute value (`quote` its quote), or the
+   * text and CDATA sections between two tags, `start` and `end` bounding
+   * each one's content, `open` and `close` a CDATA section's markup.
+   * Returns { value, view, wild }: `wild` the [from, to) spans of `value`
+   * that are references to names XML does not define. view.edit(s, e, t)
+   * says how value[s, e) is replaced with `t` in the text: escaped as its
+   * place has text written, and where it runs from one segment into
+   * another, with the CDATA sections it cuts closed before it and opened
+   * again after it. A CDATA section it begins or ends goes with it, markup
+   * and all, unless white space was trimmed from inside it (see
+   * trimRun()), which is not part of the value and stays.
+   */
+  function xmlValue(text, segments, quote = null) {
+    const encodeIn = (segment) => (segment.cdata ? escapeCdata : quote ? escapeQuoted(quote) : escapeText);
+    if (segments.length === 1) {
+      const [only] = segments;
+      const raw = text.slice(only.start, only.end);
+      if (!(only.cdata ? /\r/ : quote ? /[&\r\t\n]/ : /[&\r]/).test(raw)) {
+        const encode = encodeIn(only);
+        return { value: raw, wild: [], view: { value: raw, edit: (s, e, t) => ({ start: only.start + s, end: only.start + e, text: encode(t) }) } };
+      }
+    }
+    let value = '';
+    const starts = [];
+    const ends = [];
+    const owner = [];
+    const wild = [];
+    const first = [];
+    const last = [];
+    const put = (ch, from, to, k) => {
+      value += ch;
+      for (let u = 0; u < ch.length; u++) {
+        starts.push(from);
+        ends.push(to);
+        owner.push(k);
+      }
+    };
+    segments.forEach((segment, k) => {
+      first[k] = value.length;
+      for (let i = segment.start; i < segment.end; ) {
+        const c = text.charCodeAt(i);
+        if (c === 13) {
+          const to = i + 1 < segment.end && text.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
+          put(quote ? ' ' : '\n', i, to, k);
+          i = to;
+          continue;
+        }
+        if (quote && (c === 9 || c === 10)) {
+          put(' ', i, i + 1, k);
+          i += 1;
+          continue;
+        }
+        if (c === 38 && !segment.cdata) {
+          REFERENCE.lastIndex = i;
+          const m = REFERENCE.exec(text);
+          const to = m ? i + m[0].length : 0;
+          if (m && to <= segment.end) {
+            const ch = m[3] === undefined ? codePoint(m[1] !== undefined ? parseInt(m[1], 10) : parseInt(m[2], 16)) : (XML_NAMED.get(m[3]) ?? null);
+            if (ch !== null) {
+              put(ch, i, to, k);
+              i = to;
+              continue;
+            }
+            if (m[3] !== undefined) {
+              const from = value.length;
+              for (let j = i; j < to; j++) put(text[j], j, j + 1, k);
+              wild.push([from, value.length]);
+              i = to;
+              continue;
+            }
+          }
+        }
+        put(text[i], i, i + 1, k);
+        i += 1;
+      }
+      last[k] = value.length - 1;
+    });
+    const edit = (s, e, t) => {
+      const a = owner[s];
+      const b = owner[e - 1];
+      if (a === b) return { start: starts[s], end: ends[e - 1], text: encodeIn(segments[a])(t) };
+      // From one segment into another: text, between the CDATA sections it cuts.
+      let start = starts[s];
+      let end = ends[e - 1];
+      let out = escapeText(t);
+      if (segments[a].cdata) {
+        if (s === first[a] && segments[a].start === segments[a].open + 9) start = segments[a].open;
+        else out = `]]>${out}`;
+      }
+      if (segments[b].cdata) {
+        if (e - 1 === last[b] && segments[b].end === segments[b].close - 3) end = segments[b].close;
+        else out += '<![CDATA[';
+      }
+      return { start, end, text: out };
+    };
+    return { value, wild, view: { value, edit } };
+  }
+
+  /** `run`, the character data between two tags, without the white space it begins and ends with: the segments left. */
+  function trimRun(text, run) {
+    const segments = run.filter((s) => s.end > s.start);
+    while (segments.length) {
+      const s = segments[0];
+      while (s.start < s.end && /\s/.test(text[s.start])) s.start += 1;
+      if (s.start < s.end) break;
+      segments.shift();
+    }
+    while (segments.length) {
+      const s = segments[segments.length - 1];
+      while (s.end > s.start && /\s/.test(text[s.end - 1])) s.end -= 1;
+      if (s.end > s.start) break;
+      segments.pop();
+    }
+    return segments;
+  }
+
+  /**
+   * The element text and attribute values of an XML document, or null when
+   * it does not read as one. An element's text is its character data
+   * between two tags: text, references and CDATA sections, which comments
+   * and processing instructions do not interrupt. A value of more than one
+   * segment spans them whole, the markup of a CDATA section it begins or
+   * ends with included, so that a marker replaces it whole; a CDATA section
+   * alone keeps its markup. Where it lies, and how a marker replaces it
+   * whole, is its view's edit of all of it (see wholeEdit()).
+   */
   function xmlLeaves(text) {
     const leaves = [];
     const stack = [];
     const end = text.length;
-    const textLeaf = (from, to) => {
-      while (from < to && /\s/.test(text[from])) from += 1;
-      while (to > from && /\s/.test(text[to - 1])) to -= 1;
-      if (from === to || !stack.length) return;
+    let run = [];
+    const flush = () => {
+      const segments = trimRun(text, run);
+      run = [];
+      if (!segments.length || !stack.length) return;
+      const { value, view, wild } = xmlValue(text, segments);
+      const span = view.edit(0, value.length, '');
       leaves.push({
         kind: 'string',
         name: stack[stack.length - 1],
         parent: stack[stack.length - 2] ?? '',
         path: `/${stack.join('/')}`,
-        start: from,
-        end: to,
-        value: text.slice(from, to),
-        view: plainView(text, from, to),
+        start: span.start,
+        end: span.end,
+        value,
+        view,
         form: 'raw',
+        ...asWritten(text, segments[0].start, segments[segments.length - 1].end, value),
+        ...(wild.length ? { wild } : {}),
       });
     };
     let i = 0;
     while (i < end) {
       const lt = text.indexOf('<', i);
-      if (lt === -1) break;
-      if (lt > i) textLeaf(i, lt);
+      if (lt === -1) {
+        run.push({ start: i, end, cdata: false });
+        break;
+      }
+      if (lt > i) run.push({ start: i, end: lt, cdata: false });
       if (text.startsWith('<!--', lt)) {
         const close = text.indexOf('-->', lt + 4);
         i = close === -1 ? end : close + 3;
-      } else if (text.startsWith('<![CDATA[', lt)) {
+        continue;
+      }
+      if (text.startsWith('<![CDATA[', lt)) {
         const close = text.indexOf(']]>', lt + 9);
         if (close === -1) return null;
-        textLeaf(lt + 9, close);
+        run.push({ start: lt + 9, end: close, cdata: true, open: lt, close: close + 3 });
         i = close + 3;
-      } else if (text.startsWith('<?', lt)) {
+        continue;
+      }
+      if (text.startsWith('<?', lt)) {
         const close = text.indexOf('?>', lt + 2);
         i = close === -1 ? end : close + 2;
-      } else if (text.startsWith('<!', lt)) {
+        continue;
+      }
+      flush();
+      if (text.startsWith('<!', lt)) {
         const close = text.indexOf('>', lt);
         i = close === -1 ? end : close + 1;
       } else if (text[lt + 1] === '/') {
@@ -732,6 +1134,7 @@
           if (quote !== '"' && quote !== "'") return null;
           const close = text.indexOf(quote, j + 1);
           if (close === -1) return null;
+          const { value, view, wild } = xmlValue(text, [{ start: j + 1, end: close, cdata: false }], quote);
           leaves.push({
             kind: 'string',
             name: localName(attribute),
@@ -739,16 +1142,111 @@
             path: `/${stack.concat(element).join('/')}/@${localName(attribute)}`,
             start: j + 1,
             end: close,
-            value: text.slice(j + 1, close),
-            view: plainView(text, j + 1, close),
+            value,
+            view,
             form: 'raw',
+            ...asWritten(text, j + 1, close, value),
+            ...(wild.length ? { wild } : {}),
           });
           j = close + 1;
         }
         i = j;
       }
     }
+    flush();
     return leaves;
+  }
+
+  /**
+   * Text that is not parsed, read as an XML parser reads character data, to
+   * look for typed values in (see liveTextEdits()): over the whole text,
+   * tags and all, the references XML defines decoded and the markup of
+   * CDATA sections taken out; or null when it has neither. Returns { value,
+   * edit }, edit(s, e, t) saying how value[s, e) is replaced with `t`, a
+   * marker, in the text, as xmlValue()'s view does: a reference it touches
+   * replaced whole, and a CDATA section it runs into or out of closed
+   * before it or opened again after it, or replaced markup and all when it
+   * takes the section's first or last character. Each piece of `value` is
+   * noted by where it begins (at) and where it comes from (from, to), so
+   * that the cost is linear in the text and in its references.
+   */
+  function xmlTextView(text) {
+    if (!text.includes('&') && !text.includes('<![CDATA[')) return null;
+    const at = [];
+    const from = [];
+    const to = [];
+    const ref = [];
+    const section = [];
+    const sections = [];
+    const parts = [];
+    let length = 0;
+    let decoded = false;
+    const piece = (a, b, value, isRef, k) => {
+      at.push(length);
+      from.push(a);
+      to.push(b);
+      ref.push(isRef);
+      section.push(k);
+      parts.push(value);
+      length += value.length;
+    };
+    let run = 0;
+    const SPECIAL = /&|<!\[CDATA\[/g;
+    for (let m; (m = SPECIAL.exec(text)); ) {
+      const i = m.index;
+      if (m[0] === '&') {
+        REFERENCE.lastIndex = i;
+        const r = REFERENCE.exec(text);
+        const ch = !r ? null : r[3] === undefined ? codePoint(r[1] !== undefined ? parseInt(r[1], 10) : parseInt(r[2], 16)) : (XML_NAMED.get(r[3]) ?? null);
+        if (ch === null) continue;
+        if (i > run) piece(run, i, text.slice(run, i), false, -1);
+        piece(i, i + r[0].length, ch, true, -1);
+        run = SPECIAL.lastIndex = i + r[0].length;
+        decoded = true;
+        continue;
+      }
+      const close = text.indexOf(']]>', i + 9);
+      if (close === -1) break;
+      if (i > run) piece(run, i, text.slice(run, i), false, -1);
+      sections.push({ open: i, close: close + 3 });
+      if (close > i + 9) piece(i + 9, close, text.slice(i + 9, close), false, sections.length - 1);
+      run = SPECIAL.lastIndex = close + 3;
+      decoded = true;
+    }
+    if (!decoded) return null;
+    if (text.length > run) piece(run, text.length, text.slice(run), false, -1);
+    /** The piece value[k] lies in. */
+    const locate = (k) => {
+      let low = 0;
+      let high = at.length - 1;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (at[mid] <= k) low = mid;
+        else high = mid - 1;
+      }
+      return low;
+    };
+    const edit = (s, e, t) => {
+      const a = locate(s);
+      const b = locate(e - 1);
+      let start = ref[a] ? from[a] : from[a] + (s - at[a]);
+      let end = ref[b] ? to[b] : from[b] + (e - at[b]);
+      let out = t;
+      if (section[a] !== section[b]) {
+        const head = sections[section[a]];
+        const tail = sections[section[b]];
+        if (head) {
+          if (start === head.open + 9) start = head.open;
+          else out = `]]>${out}`;
+        }
+        if (tail) {
+          if (end === tail.close - 3) end = tail.close;
+          else out += '<![CDATA[';
+        }
+      }
+      return { start, end, text: out };
+    };
+    return { value: parts.join(''), edit };
   }
 
   /** Whether text reads as a GraphQL document (the test capture.js uses for _operation). */
@@ -882,7 +1380,19 @@
   function linearFormLeaf(name, raw, start) {
     const field = percentView(name, 0, name.length, true).value;
     const parts = segments(field);
-    return { kind: 'string', name: parts[parts.length - 1] ?? '', parent: parts[parts.length - 2] ?? '', path: field, start, end: start + raw.length, value: percentView(raw, 0, raw.length, true).value, view: null, form: 'url' };
+    const value = percentView(raw, 0, raw.length, true).value;
+    return {
+      kind: 'string',
+      name: parts[parts.length - 1] ?? '',
+      parent: parts[parts.length - 2] ?? '',
+      path: field,
+      start,
+      end: start + raw.length,
+      value,
+      view: null,
+      form: 'url',
+      readings: () => percentReadings(raw, 0, raw.length, true, value),
+    };
   }
 
   function linearLeaves(text) {
@@ -932,11 +1442,20 @@
   };
 
   /**
+   * How a leaf is replaced whole by the marker for `reason`: { start, end,
+   * text }. An XML value says so through its view, which knows the CDATA
+   * sections it begins and ends with (see xmlValue()); any other leaf by its
+   * span and its form.
+   */
+  const wholeEdit = (leaf, reason) =>
+    leaf.view?.edit ? leaf.view.edit(0, leaf.value.length, marker(reason)) : { start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason) };
+
+  /**
    * The structure a string value holds, one level down: a GraphQL document
    * sent as `query`, JSON, or urlencoded fields. Its edits are in the value's
    * own coordinates, or null when it holds none of these.
    */
-  function nestedEdits(value, name, live) {
+  function nestedEdits(value, name, live, bytes) {
     if (value.length > PARSE_LIMIT) return null;
     let leaves = null;
     if (words(name).includes('query') && GRAPHQL_DOCUMENT.test(value)) leaves = graphqlLeaves(value);
@@ -944,7 +1463,7 @@
     else if (FORM_SHAPE.test(value)) leaves = formLeaves(value);
     if (!leaves) return null;
     const edits = [];
-    for (const leaf of leaves) maskLeaf(leaf, edits, true, live);
+    for (const leaf of leaves) maskLeaf(leaf, edits, true, live, bytes);
     return edits;
   }
 
@@ -953,29 +1472,27 @@
    * live value (`live`, from liveValues(), or null), or, for a string, in
    * parts: what a structure inside it masks, else card numbers written in
    * groups within it. Pushes edits { start, end, text, path, reason }, and
-   * `live`, the value, for one the live-value rule made.
+   * `live`, the value, for one the live-value rule made. With `bytes`, the
+   * leaf was read from a body's bytes (see leafHit()).
    */
-  function maskLeaf(leaf, edits, nested, live = null) {
+  function maskLeaf(leaf, edits, nested, live = null, bytes = false) {
     const { value } = leaf;
     if (value === '' || MARKER.test(value)) return;
-    const whole = (reason, liveValue) =>
-      edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](reason), path: leaf.path, reason, ...(liveValue !== undefined ? { live: liveValue } : {}) });
+    const whole = (reason, liveValue) => edits.push({ ...wholeEdit(leaf, reason), path: leaf.path, reason, ...(liveValue !== undefined ? { live: liveValue } : {}) });
     const reason = keyReason(leaf.name, leaf.parent, value);
     if (reason) return whole(reason);
     const cards = cardsAllowed(leaf.name, leaf.parent);
     if (cards && isCardNumber(value)) return whole('card');
-    const hit = live ? liveHit(live, value) : null;
+    const hit = live ? leafHit(live, leaf, bytes) : null;
     if (hit) return whole(hit.reason, hit.value);
     const view = leaf.view;
     if (leaf.kind !== 'string' || !view) return;
     if (!nested) {
-      const inner = nestedEdits(value, leaf.name, live);
+      const inner = nestedEdits(value, leaf.name, live, bytes);
       if (inner) {
         for (const e of inner) {
           edits.push({
-            start: view.at(e.start),
-            end: view.at(e.end),
-            text: view.encode(e.text),
+            ...viewEdit(view, e.start, e.end, e.text),
             path: `${leaf.path}>${e.path}`,
             reason: e.reason,
             ...(e.live !== undefined ? { live: e.live } : {}),
@@ -986,7 +1503,7 @@
     }
     if (cards && value.length <= FREE_TEXT_LIMIT) {
       for (const [start, end] of groupedCards(value)) {
-        edits.push({ start: view.at(start), end: view.at(end), text: view.encode(marker('card')), path: leaf.path, reason: 'card' });
+        edits.push({ ...viewEdit(view, start, end, marker('card')), path: leaf.path, reason: 'card' });
       }
     }
   }
@@ -1017,17 +1534,28 @@
    * its declared type, as GraphQL clients send it as text/plain), urlencoded,
    * multipart, XML or GraphQL, by its type or by how it reads. Text that is
    * none of these, or longer than PARSE_LIMIT, gets the linear scans and the
-   * live values looked for inside it. `live` is what liveValues() made, or
-   * null. Returns { text, changed, masked: [{ path, reason }] }, the paths
-   * relative to the body ('' for the body as a whole), and `live` on a hit
-   * of the live-value rule.
+   * live values looked for inside it. A multipart file part of a type of
+   * text, as a page that appends a Blob of JSON to a FormData sends one, is
+   * masked as a body of its own type, its paths under its field's name
+   * (`user>$.password`). `live` is what liveValues() made, or null. Returns
+   * { text, changed, masked: [{ path, reason }] }, the paths relative to the
+   * body ('' for the body as a whole), and `live` on a hit of the
+   * live-value rule. With `bytes`, `text` is a body's bytes, one character
+   * each, and the live-value rule reads its values as the charsets it may
+   * be in (see byteReadings()).
    */
-  function maskText(text, mimeType = '', live = null) {
-    live = liveOf(live);
+  function maskText(text, mimeType = '', live = null, bytes = false) {
+    const out = splice(text, textEdits(text, mimeType, liveOf(live), bytes));
+    return { text: out.text, changed: out.changed, masked: out.hits };
+  }
+
+  /** maskText()'s edits, `live` already checked. */
+  function textEdits(text, mimeType, live, bytes) {
     const type = String(mimeType || '').toLowerCase();
     const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
+    const parts = [];
     let leaves = null;
-    if (boundary) leaves = multipartLeaves(text, boundary);
+    if (boundary) leaves = multipartLeaves(text, boundary, false, parts);
     else if (text.length <= PARSE_LIMIT) {
       if (/^\s*application\/graphql\b/.test(type)) leaves = graphqlLeaves(text);
       else if (/json/.test(type) || /^\s*[{[]/.test(text)) leaves = jsonLeaves(text);
@@ -1036,14 +1564,19 @@
     }
     const edits = [];
     if (leaves) {
-      for (const leaf of leaves) maskLeaf(leaf, edits, false, live);
+      for (const leaf of leaves) maskLeaf(leaf, edits, false, live, bytes);
     } else {
-      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live);
+      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live, bytes);
       for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
-      if (live) liveTextEdits(text, live, edits);
+      if (live) liveTextEdits(text, live, edits, bytes);
     }
-    const out = splice(text, edits);
-    return { text: out.text, changed: out.changed, masked: out.hits };
+    for (const part of parts) {
+      if (!part.text) continue;
+      for (const e of textEdits(text.slice(part.start, part.end), part.type, live, bytes)) {
+        edits.push({ ...e, start: part.start + e.start, end: part.start + e.end, path: e.path ? `${part.path}>${e.path}` : part.path });
+      }
+    }
+    return edits;
   }
 
   // --- leaves, for value links --------------------------------------------
@@ -1323,6 +1856,21 @@
   const decodeQueryPart = (text) => percentView(text, 0, text.length, true).value;
 
   /**
+   * The live value text holds anywhere, in any form it was made ready in
+   * (see liveValues()), its charsets' bytes included, as text decoded from
+   * a file's bytes may hold it; or null.
+   */
+  function liveIn(text, live) {
+    for (const [form, hit] of live.exact) if (text.includes(form)) return hit;
+    for (const { form, hit } of live.text) if (text.includes(form)) return hit;
+    for (const { bytes, hit } of live.bytes) if (text.includes(bytes)) return hit;
+    return null;
+  }
+
+  /** Types of text: text/*, and JSON, XML, urlencoded forms and GraphQL, also as a suffix (application/soap+xml). */
+  const TEXT_TYPE = /^\s*(?:text\/|[\w.+-]+\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql)\s*(?:;|$))/i;
+
+  /**
    * Mask a request body (HAR postData) in place. Returns the masked byte
    * length, or null when nothing changed or the body was left out whole: a
    * binary body that holds a live value (`live`) keeps no text, and says
@@ -1337,10 +1885,14 @@
       } catch {
         return null;
       }
-      // Of binary bodies, only a multipart form's text fields are read: its
-      // bytes as one character each, which leaves ASCII as it is. Any binary
-      // body is searched for the live values' bytes.
-      const r = boundaryOf(post.mimeType) ? maskText(text, post.mimeType, live) : { text, changed: false, masked: [] };
+      // Of binary bodies, a multipart form's text fields and its file parts
+      // of a type of text are read, and a body whose type says it is text,
+      // as a page in a legacy charset sends one: its bytes as one character
+      // each, which leaves ASCII as it is in the charsets that keep it
+      // (ISO-8859-1, windows-1252, Shift_JIS). Any binary body is searched
+      // for the live values' bytes.
+      const textual = boundaryOf(post.mimeType) || TEXT_TYPE.test(post.mimeType || '');
+      const r = textual ? maskText(text, post.mimeType, live, true) : { text, changed: false, masked: [] };
       const found = live ? live.bytes.find((b) => r.text.includes(b.bytes)) : null;
       for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason, hit.live);
       if (found) {
@@ -1356,8 +1908,22 @@
       return r.text.length;
     }
     const r = maskText(text, post.mimeType, live);
-    if (!r.changed) return null;
+    // A multipart form's file parts that are not text are not read, as a
+    // binary body is not: one that holds a live value leaves the body out
+    // whole, as it would were the body binary.
+    const boundary = live ? boundaryOf(post.mimeType) : null;
+    const parts = [];
+    if (boundary) multipartLeaves(r.text, boundary, false, parts);
+    const found = parts.reduce((hit, part) => hit ?? (part.text ? null : liveIn(r.text.slice(part.start, part.end), live)), null);
     for (const hit of r.masked) masked.add(joinAt('body', hit.path), hit.reason, hit.live);
+    if (found) {
+      post.text = '';
+      delete post.params;
+      post._masked = 'whole';
+      masked.add('body', found.reason, found.value);
+      return null;
+    }
+    if (!r.changed) return null;
     if (Array.isArray(post.params)) post.params = syncParams(post.params, text, r.text, decodeComponent);
     post.text = r.text;
     return utf8Length(r.text);
@@ -1383,8 +1949,8 @@
     const edits = [];
     for (const leaf of leaves) {
       if (leaf.value === '' || MARKER.test(leaf.value)) continue;
-      const hit = liveHit(live, leaf.value);
-      if (hit) edits.push({ start: leaf.start, end: leaf.end, text: WHOLE[leaf.form](hit.reason), path: leaf.path, reason: hit.reason, live: hit.value });
+      const hit = leafHit(live, leaf);
+      if (hit) edits.push({ ...wholeEdit(leaf, hit.reason), path: leaf.path, reason: hit.reason, live: hit.value });
     }
     return splice(text, edits);
   }

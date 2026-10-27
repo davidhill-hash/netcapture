@@ -29,7 +29,10 @@ project uses [Semantic Versioning](https://semver.org/).
   `PATCH` or `DELETE`.
 - `postData._encoding: "base64"` marks a binary request body, as
   `content.encoding` marks a binary response body, and such an entry's
-  `bodySize` counts the body's bytes.
+  `bodySize` counts the body's bytes. A `text/plain` or multipart form a
+  page in a legacy charset submits is one when it holds letters outside
+  ASCII: Chrome's text of it leaves those bytes out, and what is left can
+  be ASCII, so its bytes are counted before the text is trusted.
 - Optional protocol features, listed in the handshake's `features`, and the
   first of them, `policy`: a `start` may carry the recording settings its
   client pinned, which a server with the feature keeps with the capture's
@@ -211,15 +214,31 @@ project uses [Semantic Versioning](https://semver.org/).
   a password manager filled in), are masked wherever a request sends
   them, whatever their name: a value of a
   parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
-  or a whole request header value, equal to one in any of its encodings, a
+  or a whole request header value, equal to one in any of its encodings
+  (`<k>Tr0ub4dor&amp;3</k>`, a reference to a name only HTML defines, such
+  as `&eacute;`, standing for any one character where the rest of the value
+  gives at least 4 of its characters and half of them; an XML value also
+  as it is written, as a page that does not escape it sends it; a form's
+  field as a page in a legacy charset sends it, in ISO-8859-1 or
+  windows-1252 bytes, as `escape()` writes it, or with numeric character
+  references), a
   query field of a response's Location, Content-Location or Link and of its
   redirectURL, as a redirect that keeps the query repeats one, a value of a
   JSON, urlencoded or XML response body that is one whole, as an API that
   echoes what it was sent gives it back (`response.body:<path>` in
   `_masked`, with the body's sizes reduced to match), and in text of no
-  format one of at least 6 characters between non-alphanumeric characters. A binary body holding one keeps no text, and says
-  `postData._masked: "whole"`. Each field's latest value is used for 60
-  seconds and its last commit for 30 minutes, never what it held while it
+  format one of at least 6 characters between non-alphanumeric characters,
+  as it is or as JSON, XML or a URL escapes it, and as an XML parser reads
+  it, through references and across CDATA sections, as an XML body too long
+  to parse, or one that does not parse, holds it. In a body read byte by byte,
+  a value is read as ISO-8859-1, windows-1252 and UTF-8, the letters a
+  reference or an escape writes beyond those bytes among them, so that a
+  typed value in a multipart text field beside a binary file is masked
+  where it is. A binary body holding one, as UTF-8, ISO-8859-1,
+  windows-1252 or UTF-16 bytes, keeps no text, and says
+  `postData._masked: "whole"`, as does a multipart form whose file part,
+  not of a type of text, holds one. Each
+  field's latest value is used for 60 seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that
   masked a document's URL, as a GET form's does, stays masked for the rest
   of the capture, so that the Referers of what that page loads do not
@@ -336,8 +355,15 @@ project uses [Semantic Versioning](https://semver.org/).
   queue, the server or **Save .har**. Values are recognised by the name they
   are sent under, in request URLs, query strings, headers (Basic credentials
   are encoded again as `user:[masked:password]`), JSON, form, multipart, XML
-  and GraphQL bodies, and the WebSocket frames a page sends; card numbers by
-  their brand prefix and Luhn check, whatever their name. Every URL a request
+  and GraphQL bodies (a multipart file part of a type of text, such as a
+  Blob of JSON appended to a `FormData`, as a body of that type), and the
+  WebSocket frames a page sends; card numbers by
+  their brand prefix and Luhn check, whatever their name. A value is read as
+  the server reads it: through JSON's escapes and percent-encoding, and in
+  XML with its references decoded (`&amp;`, `&#38;`, `&#x26;`) and an
+  element's CDATA sections joined with the text around them. A body of a
+  text type in a legacy charset, which Chrome hands over as bytes, is read
+  byte by byte. Every URL a request
   carries is masked, `:path`, `Referer`, `Location`, `_initiator` and page
   titles included, so a login form sent with GET leaves the password nowhere.
   Only the masked values are replaced: every other byte stays as sent, and

@@ -225,7 +225,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
-| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. A text body has no `_encoding` |
+| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
 
 ## What is never recorded
@@ -609,15 +609,23 @@ them in headers.
   `user:[masked:password]`, and the value of a header that is not a standard
   one and whose name says what it holds, such as `X-OTP`;
 - request bodies: JSON (whatever its declared type), urlencoded and multipart
-  forms (the text fields, also of a form that uploads a binary file), XML and
-  GraphQL, with the string arguments written into a GraphQL query; and one
-  level of JSON or form data held in a string. Text in none of these formats,
+  forms (the text fields, also of a form that uploads a binary file, and a
+  file part of a type of text, such as the Blob of JSON a page appends to a
+  `FormData`, read as a body of that type, its paths under its field's name,
+  as in `user>$.password`), XML and GraphQL, with the string arguments
+  written into a GraphQL query; and one level of JSON or form data held in a
+  string. Text in none of these formats,
   and any body over 1,000,000 characters, is scanned for `"name": "value"`
   and `name=value` pairs and for card numbers written in groups. A
   `name=value` pair that begins a line is read to the end of the line, as a
   `text/plain` form writes each field, unless `&` and another `name=` come
   first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
-  Other binary bodies are left as they are;
+  A `text/plain` or multipart form that a page in a legacy charset submits,
+  and a body whose type says it is text that a page built as bytes (an XML
+  Blob in ISO-8859-1: `fetch` and XHR write a string or a document in
+  UTF-8, whatever the page's charset), are recorded as base64 when their
+  bytes are not UTF-8, and are read byte by byte, since such charsets keep
+  ASCII as it is. Other binary bodies are left as they are;
 - the text frames a page sends over a WebSocket, each whole, before it is
   truncated;
 - with [Actions](#page-activity) on, the values typed into credential fields
@@ -660,6 +668,32 @@ When four groups and a fifth of three digits are no card number, the four
 are tried alone, so a card number followed by its security code is masked
 and the code is left.
 
+**Encodings.** A value is read as the server reads it, and replaced where it
+lies in what was sent, written there as text is written in its place, so
+that the body still reads:
+
+- in JSON, through its escapes (`\u0026`, `\"`); in URLs and urlencoded
+  bodies, percent-decoded as UTF-8, with `+` read as a space. A page in a
+  legacy charset sends its forms in that charset: when a form's or a query
+  field's bytes go beyond ASCII, the live-value rule (see **Typed values**)
+  reads them as ISO-8859-1 and windows-1252 too, since such bytes can be
+  UTF-8 as well (`Ö²` is `%D6%B2`, which is UTF-8 for U+05B2), and
+  `%uXXXX` as JavaScript's `escape()` writes it; and in urlencoded,
+  multipart and `text/plain` forms alike it reads the numeric character
+  references (`&#1087;`) such a form writes for a character its charset has
+  not;
+- in XML, with its references decoded: the five names XML defines
+  (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`), and characters by decimal
+  (`&#38;`) and hex (`&#x26;`) number, with any leading zeros. An element's
+  text is all its character data between two tags, its CDATA sections and
+  the text around them, which comments do not interrupt, and a value of
+  several parts is replaced whole. Line ends are read as line feeds, and in
+  an attribute a tab or a line break as a space. A reference to a name XML
+  does not define, as HTML has (`&eacute;`), is read as it is written, and
+  stands for any one character when the value is compared with a typed one
+  (see **Typed values**), provided the rest of the value gives at least 4
+  of its characters and at least half of them: a run of `&nbsp;` is no PIN.
+
 **Typed values.** With Actions on, the page agent classifies the fields a
 person types into, as [docs/events.md](events.md#what-is-masked) lists them,
 and masks a credential's value on screen, in its `input` events, before it
@@ -671,9 +705,12 @@ every request with them, as their field's reason, whatever their name:
 - a value of a parsed body, query, form field, multipart field, XML element
   or attribute, GraphQL argument or sent frame, or a whole request header
   value, equal to one, as it is, trimmed, URI-encoded, with `+` for its
-  spaces, or JSON-escaped: a password the page sends as `{"p": …}`, a
-  one-time code joined from six boxes and sent as `code`, or one in an
-  `X-Verify` header;
+  spaces, or JSON-escaped, read as **Encodings** says, and in XML with each
+  reference to a name XML does not define as any one character, and also as
+  it is written, as a page that writes XML without escaping a value sends
+  it (a tab in an attribute, `&lt;` typed as it is): a password the page
+  sends as `{"p": …}` or as `<k>Tr0ub4dor&amp;3</k>`, a one-time code joined
+  from six boxes and sent as `code`, or one in an `X-Verify` header;
 - a query field of a response's `Location`, `Content-Location` or `Link`
   URL, and of `response.redirectURL`, equal to one: a redirect that keeps
   the query, as one that adds a trailing slash or `https` does, repeats what
@@ -686,9 +723,24 @@ every request with them, as their field's reason, whatever their name:
   to match. Nothing else of a response body is masked;
 - in text that reads as no format, and in a body over 1,000,000 characters,
   a value of at least 6 characters wherever it stands between characters
-  that are neither letters nor digits;
-- a binary body that holds one, as UTF-8, is left out whole: its
-  `postData.text` is empty and says `_masked: "whole"`, its size as sent.
+  that are neither letters nor digits, as it is or as JSON, XML (`&amp;`,
+  `&quot;`) or a URL (`%26`, `%20` or `+`) escapes it; and the same in that
+  text read as an XML parser reads character data, its references decoded
+  and the markup of its CDATA sections taken out, so that an XML body too
+  long to parse, or one that does not parse, such as HTML, gives up a value
+  written as references (`&#38;`, `&#x26;`), as XMLSerializer escapes an
+  attribute (`&amp;`, `&lt;`, `&gt;` and `&quot;`, with `'` as it is) or
+  across CDATA sections no more than a parsed one does;
+- in a body read byte by byte, a value equal to one read as ISO-8859-1,
+  windows-1252 or UTF-8, as a multipart text field next to a binary file
+  holds it, masked where it is; a character a reference or an escape writes
+  beyond those bytes, as a page in a legacy charset writes a letter its
+  charset has not (`&#1087;`, `\u043f`), is read as itself among them;
+- a binary body that holds one, as UTF-8, ISO-8859-1, windows-1252 or
+  UTF-16 bytes, is left out whole: its `postData.text` is empty and says
+  `_masked: "whole"`, its size as sent. So is a multipart form recorded as
+  text whose file part, of a type that is not text, holds one, in any of
+  those forms, as the same form would be with a binary file beside it.
 
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
@@ -731,8 +783,10 @@ cannot be read from them.
 **What is not masked.** Response bodies, but for a typed value given back
 whole (see **Typed values**), so a page that shows a secret back in its
 text, or an API key, keeps it; the frames a WebSocket receives; cookies and the
-tokens above; URL paths and fragments; a secret sent under a name that says
-nothing of it, unless it was typed into a credential field with Actions on;
+tokens above; URL paths and fragments; a binary body, a body in UTF-16 and
+a compressed one, but for the bytes of a typed value; a secret sent under a
+name that says nothing of it, unless it was typed into a credential field
+with Actions on;
 a typed value shorter than 4 characters sent under such a name; part of a
 typed value, such as the first digits of a code sent while it was typed;
 and the value of a field nothing marks as a credential. Masking is data minimisation, not a security boundary:

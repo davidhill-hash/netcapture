@@ -508,6 +508,88 @@ const pages = {
        </form>`,
     ),
 
+  /**
+   * A sign-in whose password the page sends as XML, under names that say
+   * nothing of it, written in each way a page writes a value into XML:
+   * through XMLSerializer as element text (k) and as an attribute (v/@k),
+   * whose escapes are &amp;, &lt;, &gt; and &quot;; as decimal (d) and hex
+   * (h) character references; in a CDATA section (c), which writes "]]>"
+   * as two sections; and with its first four characters in a CDATA section
+   * and the rest as text after it (s). POSTed as application/xml to
+   * /api/sink?kind=xml-login-<token>, which keeps what it got, and again,
+   * with a <pad> element of 1,000,001 characters before them, as a body
+   * too long for the masker to parse, to /api/sink?kind=xml-big-<token>;
+   * then as JSON ({"u", "k"}) in a Blob part named user of a FormData, as a
+   * page that uploads JSON beside files sends it, to
+   * /api/sink?kind=xml-blob-<token>. The count of sign-ins sent is on body
+   * data-signed-in. Ready at once.
+   */
+  xmlLogin: ({ token }) =>
+    html(
+      `XML login ${token}`,
+      `<form id="login" aria-label="Sign in">
+         <input id="user" name="user" autocomplete="username" aria-label="User">
+         <input type="password" id="pw" name="pw" aria-label="Password">
+         <button id="sign-in">Sign in</button>
+       </form>`,
+      `const $ = (id) => document.getElementById(id);
+       $('login').addEventListener('submit', async (e) => {
+         e.preventDefault();
+         const pw = $('pw').value;
+         const doc = document.implementation.createDocument(null, 'login', null);
+         const add = (name) => doc.documentElement.appendChild(doc.createElement(name));
+         add('u').append($('user').value);
+         add('k').append(pw);
+         add('v').setAttribute('k', pw);
+         const references = (radix) => pw.replace(/[&<>"']/g, (c) => '&#' + (radix === 16 ? 'x' : '') + c.charCodeAt(0).toString(radix) + ';');
+         const cdata = (s) => '<![CDATA[' + s.replaceAll(']]>', ']]]]><![CDATA[>') + ']]>';
+         const text = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+         const more = '<d>' + references(10) + '</d><h>' + references(16) + '</h><c>' + cdata(pw) + '</c><s>' + cdata(pw.slice(0, 4)) + text(pw.slice(4)) + '</s>';
+         const body = '<?xml version="1.0" encoding="UTF-8"?>\\n' + new XMLSerializer().serializeToString(doc).replace('</login>', more + '</login>');
+         await (await fetch('/api/sink?kind=xml-login-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body })).text();
+         const big = body.replace('<u>', '<pad>' + 'x'.repeat(1000001) + '</pad><u>');
+         await (await fetch('/api/sink?kind=xml-big-${token}', { method: 'POST', headers: { 'content-type': 'application/xml' }, body: big })).text();
+         const form = new FormData();
+         form.append('user', new Blob([JSON.stringify({ u: $('user').value, k: pw })], { type: 'application/json' }));
+         await (await fetch('/api/sink?kind=xml-blob-${token}', { method: 'POST', body: form })).text();
+         document.body.dataset.signedIn = String(Number(document.body.dataset.signedIn || 0) + 1);
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
+   * A sign-in on a page in windows-1252, as a legacy site serves one: what
+   * is typed into its password field (#pw), and a password of the page's
+   * own (a hidden field named password, "grün-hpw<token>"), are sent by
+   * three forms, urlencoded, text/plain and multipart, which a browser
+   * writes in the page's charset, the characters it has not as numeric
+   * character references (&#1087;). Sign in (#send) copies #pw into each
+   * form's field k and submits each into a frame of its own, so that the
+   * page stays; they go to /legacy-sink?kind=legacy-<form>-<token>. The
+   * page is ASCII, served as text/html; charset=windows-1252. Ready at once.
+   */
+  legacyLogin: ({ token }) => {
+    const form = (id, enctype) =>
+      `<form id="${id}" method="post" action="/legacy-sink?kind=legacy-${id}-${token}" enctype="${enctype}" target="frame-${id}">` +
+      `<input type="hidden" name="user" value="ada"><input type="hidden" name="k"><input type="hidden" name="password" value="gr&uuml;n-hpw${token}">` +
+      `</form><iframe name="frame-${id}" title="${id}"></iframe>`;
+    return html(
+      `Legacy login ${token}`,
+      `<input type="password" id="pw" aria-label="Password"> <button id="send">Sign in</button>` +
+        form('url', 'application/x-www-form-urlencoded') +
+        form('plain', 'text/plain') +
+        form('multi', 'multipart/form-data'),
+      `const $ = (id) => document.getElementById(id);
+       $('send').addEventListener('click', () => {
+         for (const id of ['url', 'plain', 'multi']) {
+           $(id).elements.k.value = $('pw').value;
+           $(id).submit();
+         }
+       });
+       document.body.dataset.ready = 'yes';`,
+    ).replace('<meta charset="utf-8">', '<meta charset="windows-1252">');
+  },
+
   /** What POST /login answers: a page that says nothing of what it was sent. */
   signedIn: () => html('signed in', '<p>signed in</p>'),
 
@@ -1403,6 +1485,13 @@ function routes(site) {
     sendHtml(res, pages.signedIn());
   });
   r.set('/welcome', (req, res) => sendHtml(res, pages.welcome()));
+  r.set('/xml-login', (req, res, url) => sendHtml(res, pages.xmlLogin({ token: params(url).text('token', 'xml') })));
+  r.set('/legacy-login', (req, res, url) => send(res, 200, 'text/html; charset=windows-1252', pages.legacyLogin({ token: params(url).text('token', 'legacy') })));
+  /** Where /legacy-login's forms go: keeps the body it got as bytes, one character each (row.body, read as latin1), and answers a page that says nothing of it. */
+  r.set('/legacy-sink', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('latin1');
+    sendHtml(res, pages.signedIn());
+  });
   /** /inputs-otp's form: a redirect to /welcome that keeps the query, as one that adds a trailing slash or https does. */
   r.set('/verified', (req, res, url) => {
     res.writeHead(302, { location: `/welcome${url.search}`, 'cache-control': 'no-store', 'content-length': '0' });

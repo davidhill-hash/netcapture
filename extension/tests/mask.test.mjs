@@ -259,6 +259,94 @@ check('XML: element text and attribute values, namespaces ignored', () => {
   ]);
 });
 
+/** The values of an XML text as leavesOf() reads them, by path. */
+const xmlValues = (text) => M.leavesOf(text, 'application/xml').leaves.map((l) => [l.path, l.value]);
+
+check('XML: a value is read as a parser reads it: the five named references, and characters by decimal and hex number', () => {
+  same(xmlValues('<a n="fish &amp; chips &lt;&gt; &quot;x&quot; &apos;y&apos;"><b>&#84;r0ub&#x34;dor&#X26;3 &#038; &#x00041;</b></a>'), [
+    ['/a/@n', `fish & chips <> "x" 'y'`],
+    ['/a/b', 'Tr0ub4dor&3 & A'],
+  ]);
+  // A card number written as references, masked whole by the card rule; the rest as it was.
+  const body = '<checkout><ref>A-1 &amp; B</ref><pay>&#52;&#x32;42424242424242</pay><note>fish &amp; chips</note></checkout>';
+  const r = M.maskText(body, 'application/xml');
+  assert.equal(r.text, body.replace('&#52;&#x32;42424242424242', '[masked:card]'));
+  same(r.masked, [{ path: '/checkout/pay', reason: 'card' }]);
+  // A number may have any number of leading zeros, as XML allows.
+  same(xmlValues('<a k="&#00000038;">&#x0000026; &#0000000000000065;</a>'), [
+    ['/a/@k', '&'],
+    ['/a', '& A'],
+  ]);
+  // What is no reference stays as it is written: a bare &, a number no character has, an unclosed one.
+  same(xmlValues('<a>x & y &#0; &#000; &#xD800; &#x110000; &#00012345678; &amp</a>'), [['/a', 'x & y &#0; &#000; &#xD800; &#x110000; &#00012345678; &amp']]);
+  const kept = '<a k="&#x26;&amp;">&lt;b&gt; &#160;</a>';
+  assert.equal(M.maskText(kept, 'application/xml').text, kept);
+});
+
+check('XML: an element\'s text is all its character data, CDATA sections and the text around them, read as one value', () => {
+  same(xmlValues('<a><![CDATA[x < y & z]]></a>'), [['/a', 'x < y & z']]);
+  same(xmlValues('<a>Tr0ub<![CDATA[4dor&]]>3</a>'), [['/a', 'Tr0ub4dor&3']]);
+  // As a serializer writes "]]>", which a CDATA section cannot hold: two sections.
+  same(xmlValues('<a><![CDATA[x]]]]><![CDATA[>y]]></a>'), [['/a', 'x]]>y']]);
+  // A comment or a processing instruction inside is not part of it; the spaces around it are trimmed.
+  same(xmlValues('<a>\n  ab<!-- c -->cd<?pi x?>ef &amp; <![CDATA[ g ]]>\n</a>'), [['/a', 'abcdef &  g']]);
+  // Child elements end it.
+  same(xmlValues('<a>x<b>y</b>z</a>'), [['/a', 'x'], ['/a/b', 'y'], ['/a', 'z']]);
+  // Masked by name, a value of several parts becomes one marker, a CDATA section alone keeps its markup.
+  assert.equal(masked('<l><password>hunter<![CDATA[2&]]>x</password></l>', 'application/xml'), `<l><password>${PW}</password></l>`);
+  assert.equal(masked('<l><password> <![CDATA[hunter2]]> </password></l>', 'application/xml'), `<l><password> <![CDATA[${PW}]]> </password></l>`);
+  assert.equal(masked('<l><password><![CDATA[a]]><![CDATA[b]]></password><n>&amp;</n></l>', 'application/xml'), `<l><password>${PW}</password><n>&amp;</n></l>`);
+  // White space trimmed from inside a CDATA section it begins or ends with is not part of the value: it stays, in its section.
+  assert.equal(masked('<l><password><![CDATA[ hunter]]>2</password></l>', 'application/xml'), `<l><password><![CDATA[ ]]>${PW}</password></l>`);
+  assert.equal(masked('<l><password>hunter<![CDATA[2\n ]]></password></l>', 'application/xml'), `<l><password>${PW}<![CDATA[\n ]]></password></l>`);
+  assert.equal(masked('<n><![CDATA[  4242 4242 ]]>4242 4242</n>', 'application/xml'), '<n><![CDATA[  ]]>[masked:card]</n>');
+});
+
+check('XML: line ends read as a line feed, and in an attribute, tabs and line breaks as spaces, as a parser normalizes them', () => {
+  same(xmlValues('<a v="x\ty\r\nz\nw">one\r\ntwo\rthree</a>'), [
+    ['/a/@v', 'x y z w'],
+    ['/a', 'one\ntwo\nthree'],
+  ]);
+  // A reference is not normalized: it says the character itself.
+  same(xmlValues('<a v="x&#9;y&#10;z">a&#13;b</a>'), [
+    ['/a/@v', 'x\ty\nz'],
+    ['/a', 'a\rb'],
+  ]);
+});
+
+check('XML: what a decoded value holds is replaced where it lies, written as its place writes text, so the document still reads', () => {
+  // JSON in an attribute, its quotes written as references.
+  const attribute = '<x data="{&quot;pin&quot;:&quot;1234&quot;,&quot;n&quot;:1.50}" other=\'{"pin":"9876"}\'/>';
+  const a = M.maskText(attribute, 'application/xml');
+  assert.equal(a.text, '<x data="{&quot;pin&quot;:&quot;[masked:pin]&quot;,&quot;n&quot;:1.50}" other=\'{"pin":"[masked:pin]"}\'/>');
+  same(a.masked.map((m) => m.path), ['/x/@data>$.pin', '/x/@other>$.pin']);
+  // Fields in element text, their & written as a reference.
+  assert.equal(masked('<q>user=ada&amp;pin=1234&amp;x=1</q>', 'application/xml'), '<q>user=ada&amp;pin=%5Bmasked%3Apin%5D&amp;x=1</q>');
+  // A card number written in groups in a note: around references, across a CDATA section, and into and out of one.
+  const notes = [
+    ['<n>card&#58; 4242 4242 4242 4242 &amp; more</n>', '<n>card&#58; [masked:card] &amp; more</n>'],
+    ['<n>card 4242&#32;4242 <![CDATA[4242 4242]]> ok</n>', '<n>card [masked:card] ok</n>'],
+    ['<n>card 4242 4242 <![CDATA[4242 4242 ok]]></n>', '<n>card [masked:card]<![CDATA[ ok]]></n>'],
+    ['<n><![CDATA[card 4242 4242 ]]>4242 4242 ok</n>', '<n><![CDATA[card ]]>[masked:card] ok</n>'],
+    ['<n><![CDATA[card 4242 4242 4242 4242 ok]]></n>', '<n><![CDATA[card [masked:card] ok]]></n>'],
+    // From a CDATA section whose white space was trimmed, or into one: that white space stays, in its section.
+    ['<n><![CDATA[  4242 4242 ]]>4242 4242 x</n>', '<n><![CDATA[  ]]>[masked:card] x</n>'],
+    ['<n>x 4242 4242 <![CDATA[4242 4242  ]]></n>', '<n>x [masked:card]<![CDATA[  ]]></n>'],
+  ];
+  for (const [body, out] of notes) {
+    assert.equal(masked(body, 'application/xml'), out, body);
+    same(xmlValues(out), [['/n', M.leavesOf(body, 'application/xml').leaves[0].value.replace(/4242[ ]4242 4242 4242/, '[masked:card]')]], out);
+  }
+});
+
+check('XML: a response that gives a typed value back with references has it masked too', () => {
+  const echo = M.maskEntry(
+    { request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [], content: { size: 40, mimeType: 'application/xml', text: '<r><p>Tr0ub4dor&amp;3</p><q>x &amp; y</q></r>' } } },
+    { live: M.liveValues([{ value: 'Tr0ub4dor&3', reason: 'password' }]) },
+  );
+  assert.equal(echo.response.content.text, `<r><p>${PW}</p><q>x &amp; y</q></r>`);
+});
+
 check('GraphQL: variables, and string arguments written into the query', () => {
   const body = JSON.stringify({
     operationName: 'Login',
@@ -376,6 +464,129 @@ check('a binary body is left alone, except a multipart form, whose text fields a
   M.maskEntry(octets);
   assert.equal(octets.request.postData.text, btoa('pw=1'));
   assert.equal(octets._masked, undefined);
+});
+
+/** A request whose body Chrome handed over as bytes, not UTF-8: base64, marked postData._encoding. */
+const bytesEntry = (mimeType, bytes) => ({
+  request: { url: 'https://blog.example.com/x', headers: [{ name: 'Content-Length', value: String(bytes.length) }], bodySize: bytes.length, postData: { mimeType, text: bytes.toString('base64'), _encoding: 'base64' } },
+});
+const bytesOf = (entry) => Buffer.from(entry.request.postData.text, 'base64');
+
+check('a body whose type says it is text but whose bytes are not UTF-8, as a legacy charset writes them, is masked byte by byte', () => {
+  const cases = [
+    ['text/xml; charset=ISO-8859-1', '<?xml version="1.0" encoding="ISO-8859-1"?><login><user>J\xfcrgen</user><password>gr\xfcn-geheim</password></login>', 'gr\xfcn-geheim', PW],
+    ['application/soap+xml', '<s:Envelope><s:Body><Pin>1234</Pin><Name>Ren\xe9e</Name></s:Body></s:Envelope>', '1234', '[masked:pin]'],
+    ['text/plain', 'user=J\xfcrgen\r\npassword=gr\xfcn geheim\r\n', 'gr\xfcn geheim', PW_URL],
+    ['application/json; charset=windows-1252', '{"name":"\x80 Ren\xe9e","password":"gr\xfcn"}', '"gr\xfcn"', `"${PW}"`],
+  ];
+  for (const [type, latin1, secret, mark] of cases) {
+    const bytes = Buffer.from(latin1, 'latin1');
+    const entry = M.maskEntry(bytesEntry(type, bytes));
+    const out = Buffer.from(latin1.replace(secret, mark), 'latin1');
+    assert.deepEqual(bytesOf(entry), out, type);
+    assert.equal(entry.request.postData._encoding, 'base64', type);
+    same([entry.request.bodySize, entry.request.headers[0].value], [out.length, String(out.length)], type);
+  }
+  // Bytes no type calls text are left alone, as before.
+  const png = bytesEntry('image/png', Buffer.from('\x89PNG password=x\xff', 'latin1'));
+  assert.equal(M.maskEntry(png).request.postData.text, Buffer.from('\x89PNG password=x\xff', 'latin1').toString('base64'));
+});
+
+check('in such a body, a typed value is found as ISO-8859-1, windows-1252 or UTF-8 bytes, and masked where it is', () => {
+  const live = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: '€uro-pass', reason: 'password' }]);
+  const json = M.maskEntry(bytesEntry('application/json', Buffer.from('{"k":"p\xe4ssw\xf6rd","e":"\x80uro-pass","n":"J\xfcrgen"}', 'latin1')), { live });
+  assert.deepEqual(bytesOf(json), Buffer.from(`{"k":"${PW}","e":"${PW}","n":"J\xfcrgen"}`, 'latin1'));
+  // A multipart form with a file, whose text field holds a typed value in UTF-8: masked in place, the file kept.
+  const b = 'nc';
+  const parts = [
+    Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="k"\r\n\r\n`),
+    Buffer.from('pässwörd'),
+    Buffer.from(`\r\n--${b}\r\nContent-Disposition: form-data; name="f"; filename="f.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+    Buffer.from([0, 255, 128, 1]),
+    Buffer.from(`\r\n--${b}--\r\n`),
+  ];
+  const upload = M.maskEntry(bytesEntry(`multipart/form-data; boundary=${b}`, Buffer.concat(parts)), { live });
+  assert.equal(upload.request.postData._masked, undefined);
+  assert.deepEqual(bytesOf(upload), Buffer.concat([parts[0], Buffer.from(PW), parts[2], parts[3], parts[4]]));
+  same(upload._masked, [{ at: 'body:k', reason: 'password' }, { at: 'header:content-length', reason: 'length' }]);
+});
+
+check('in such a body, a value is read in those charsets after its references and escapes are decoded, and as it is written', () => {
+  // windows-1252 bytes beside a letter it has not, written as a reference or a \u escape.
+  const live = M.liveValues([{ value: '\u20acuro\u043fpw', reason: 'password' }, { value: 'p\u00e4ss\u043fw', reason: 'password' }, { value: '\u20acuro\tpw12', reason: 'password' }]);
+  const cases = [
+    ['text/xml; charset=windows-1252', '<x><k>\x80uro&#1087;pw</k><n>Ren\xe9e</n></x>', '\x80uro&#1087;pw'],
+    ['application/json; charset=windows-1252', '{"k":"\x80uro\\u043fpw","n":"Ren\xe9e"}', '\x80uro\\u043fpw'],
+    // UTF-8 bytes, in a body that is not all UTF-8, on either side of a reference.
+    ['application/xml', '<x><k>p\xc3\xa4ss&#x43f;w</k><n>Ren\xe9e</n></x>', 'p\xc3\xa4ss&#x43f;w'],
+    // A tab in an attribute as it is written, beside a windows-1252 byte.
+    ['application/xml', '<x k="\x80uro\tpw12"/>', '\x80uro\tpw12'],
+  ];
+  for (const [type, latin1, secret] of cases) {
+    const entry = M.maskEntry(bytesEntry(type, Buffer.from(latin1, 'latin1')), { live });
+    assert.deepEqual(bytesOf(entry), Buffer.from(latin1.replace(secret, PW), 'latin1'), `${type} ${latin1}`);
+    same(entry._masked.map((m) => m.reason), ['password', 'length'], `${type} ${latin1}`);
+  }
+});
+
+check('a binary body is left out whole when it holds a typed value as UTF-8, ISO-8859-1, windows-1252 or UTF-16 bytes', () => {
+  const live = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: '€uro-pass', reason: 'password' }]);
+  for (const bytes of [Buffer.from('\0pässwörd\0'), Buffer.from('\0p\xe4ssw\xf6rd\0', 'latin1'), Buffer.from('\0\x80uro-pass\0', 'latin1'), Buffer.from('\0pässwörd\0', 'utf16le'), Buffer.from('\0€uro-pass\0', 'utf16le').swap16()]) {
+    const entry = M.maskEntry(bytesEntry('application/octet-stream', bytes), { live });
+    assert.equal(entry.request.postData._masked, 'whole', bytes.toString('hex'));
+  }
+  const miss = M.maskEntry(bytesEntry('application/octet-stream', Buffer.from('\0p\xe4ssw\xf6rt\0', 'latin1')), { live });
+  assert.equal(miss.request.postData._masked, undefined);
+});
+
+check('multipart: a file part of a type of text, as a FormData sends a Blob of JSON, is masked as a body of its type', () => {
+  const b = 'nc';
+  const part = (name, type, content) => `--${b}\r\nContent-Disposition: form-data; name="${name}"; filename="blob"\r\nContent-Type: ${type}\r\n\r\n${content}\r\n`;
+  const body =
+    `--${b}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n` +
+    part('user', 'application/json', '{"email":"ada@example.com","password":"Hunter2Secret","n":12345678901234567890}') +
+    part('soap', 'application/soap+xml; charset=utf-8', '<s:Envelope xmlns:s="urn:x"><s:Body><Pin>1234</Pin></s:Body></s:Envelope>') +
+    part('form', 'application/x-www-form-urlencoded', 'user=ada&otp=834291') +
+    part('cover', 'image/png', '{"password":"not read"}') +
+    `--${b}--\r\n`;
+  const r = M.maskText(body, `multipart/form-data; boundary=${b}`);
+  assert.equal(
+    r.text,
+    body.replace('"Hunter2Secret"', `"${PW}"`).replace('<Pin>1234</Pin>', '<Pin>[masked:pin]</Pin>').replace('otp=834291', 'otp=%5Bmasked%3Aone-time-code%5D'),
+  );
+  same(r.masked, [
+    { path: 'user>$.password', reason: 'password' },
+    { path: 'soap>/Envelope/Body/Pin', reason: 'pin' },
+    { path: 'form>otp', reason: 'one-time-code' },
+  ]);
+  // A typed value under a name that says nothing of it, in a body sent as text and in one sent as bytes, beside a binary file.
+  const live = M.liveValues([{ value: 'Tr0ub4dor&3', reason: 'password' }]);
+  const json = part('user', 'application/json', '{"k":"Tr0ub4dor&3"}');
+  const text = { request: { url: 'https://blog.example.com/signup', headers: [], postData: { mimeType: `multipart/form-data; boundary=${b}`, text: `${json}--${b}--\r\n` } } };
+  M.maskEntry(text, { live });
+  same([text.request.postData.text, text._masked], [`${json.replace('"Tr0ub4dor&3"', `"${PW}"`)}--${b}--\r\n`, [{ at: 'body:user>$.k', reason: 'password' }]]);
+  const png = Buffer.concat([Buffer.from(json), Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="f"; filename="f.png"\r\nContent-Type: image/png\r\n\r\n`), Buffer.from([0x89, 0x50, 0xff, 0]), Buffer.from(`\r\n--${b}--\r\n`)]);
+  const binary = M.maskEntry(bytesEntry(`multipart/form-data; boundary=${b}`, png), { live });
+  assert.equal(binary.request.postData._masked, undefined);
+  assert.deepEqual(bytesOf(binary), Buffer.from(png.toString('latin1').replace('"Tr0ub4dor&3"', `"${PW}"`), 'latin1'));
+});
+
+check('multipart sent as text: a file part that is not text, and holds a typed value, leaves the body out whole, as a binary body does', () => {
+  const b = 'nc';
+  const live = M.liveValues([{ value: 'Tr0ub4dor&3', reason: 'password' }, { value: '\u20acuro-pass', reason: 'password' }]);
+  const upload = (type, content) =>
+    `--${b}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--${b}\r\nContent-Disposition: form-data; name="f"; filename="blob"\r\nContent-Type: ${type}\r\n\r\n${content}\r\n--${b}--\r\n`;
+  const entry = (text) => ({ request: { url: 'https://blog.example.com/up', headers: [{ name: 'Content-Length', value: String(text.length) }], bodySize: text.length, postData: { mimeType: `multipart/form-data; boundary=${b}`, text } } });
+  for (const content of ['secret: Tr0ub4dor&3', 'xTr0ub4dor&3x', 'T\0r\x000\0u\0b\x004\0d\0o\0r\0&\x003\0', '\u20acuro-pass']) {
+    const e = M.maskEntry(entry(upload('application/octet-stream', content)), { live });
+    same([e.request.postData.text, e.request.postData._masked, e._masked], ['', 'whole', [{ at: 'body', reason: 'password' }]], content);
+    assert.equal(e.request.bodySize, upload('application/octet-stream', content).length, content);
+  }
+  // One that holds none is kept as it was, and a text field is read by the rules of text fields only.
+  const kept = M.maskEntry(entry(upload('application/octet-stream', 'Tr0ub4dor-3')), { live });
+  same([kept.request.postData.text, kept._masked ?? null], [upload('application/octet-stream', 'Tr0ub4dor-3'), null]);
+  const note = upload('text/plain', 'x').replace('\r\n\r\nhi\r\n', '\r\n\r\nmy Tr0ub4dor&3\r\n');
+  same([M.maskEntry(entry(note), { live }).request.postData.text], [note]);
 });
 
 // --- URLs ----------------------------------------------------------------------
@@ -693,7 +904,7 @@ check("a leaf equal to a masked field's value is masked whatever its key: JSON, 
   const boundary = 'b0und';
   const multipart = `--${boundary}\r\nContent-Disposition: form-data; name="code"\r\n\r\n${OTP}\r\n--${boundary}--\r\n`;
   assert.equal(live(multipart, `multipart/form-data; boundary=${boundary}`), multipart.replace(OTP, OTP_MARK));
-  assert.equal(live(`<v><c>${OTP}</c><d k="Tr0ub4dor&amp;3">x</d></v>`, 'application/xml'), `<v><c>${OTP_MARK}</c><d k="Tr0ub4dor&amp;3">x</d></v>`);
+  assert.equal(live(`<v><c>${OTP}</c><d k="Tr0ub4dor&amp;3">x</d></v>`, 'application/xml'), `<v><c>${OTP_MARK}</c><d k="${PW}">x</d></v>`);
   const graphql = JSON.stringify({ query: `mutation { verify(code: "${OTP}") { ok } }` });
   assert.equal(M.maskText(graphql, 'application/json', LIVE).text.includes(OTP), false);
   assert.equal(live(JSON.stringify({ payload: JSON.stringify({ x: OTP }) })), JSON.stringify({ payload: JSON.stringify({ x: OTP_MARK }) }));
@@ -703,6 +914,118 @@ check('a value is found in its encoded forms too: URI-encoded, with + for spaces
   assert.equal(live('{"a":"my%20secret%20pw","b":"my+secret+pw","c":"Tr0ub4dor%263"}'), `{"a":"${PW}","b":"${PW}","c":"${PW}"}`);
   // 'pa"ss\9' JSON-escaped is pa\"ss\\9, sent here percent-encoded in a form.
   assert.equal(live('d=pa%5C%22ss%5C%5C9&e=1', 'application/x-www-form-urlencoded'), `d=${PW_URL}&e=1`);
+});
+
+check('XML: a typed value is found whatever references or CDATA sections write it, in element text and in attributes', () => {
+  const cases = [
+    ['<k>Tr0ub4dor&amp;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#38;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#x26;3</k>', `<k>${PW}</k>`],
+    ['<k>&#x54;r0ub4dor&#0038;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#00000038;3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor&#x0000026;3</k>', `<k>${PW}</k>`],
+    ['<k> <![CDATA[Tr0ub4dor&3]]> </k>', `<k> <![CDATA[${PW}]]> </k>`],
+    ['<k>Tr0ub<![CDATA[4dor&]]>3</k>', `<k>${PW}</k>`],
+    ['<k>Tr0ub4dor<![CDATA[&]]><!-- -->3</k>', `<k>${PW}</k>`],
+    ['<k a="Tr0ub4dor&#38;3"/>', `<k a="${PW}"/>`],
+    ["<k a='my secret\tpw'/>", `<k a='${PW}'/>`],
+    ['<k a="pa&quot;ss\\9"/>', `<k a="${PW}"/>`],
+  ];
+  for (const [part, out] of cases) {
+    const body = `<?xml version="1.0"?><login><u>ada &amp; co</u>${part}<n>&#160;</n></login>`;
+    const r = M.maskText(body, 'application/xml', LIVE);
+    assert.equal(r.text, body.replace(part, out), part);
+    same(r.masked.map((m) => m.reason), ['password'], part);
+  }
+});
+
+check('XML: a typed value is also found as it is written, as a page that writes XML without escaping it sends it', () => {
+  const raw = M.liveValues([{ value: 'Tr0ub\t4dor3x', reason: 'password' }, { value: 'a&lt;b-cdef', reason: 'password' }, { value: 'p&#228;ss-w', reason: 'password' }]);
+  // A tab in an attribute, which a parser reads as a space; references typed as they are, which it decodes.
+  for (const [body, out, lives] of [
+    ['<a k="Tr0ub\t4dor3x"/>', `<a k="${PW}"/>`, ['Tr0ub\t4dor3x']],
+    ['<a><b>a&lt;b-cdef</b><c> p&#228;ss-w\n</c></a>', `<a><b>${PW}</b><c> ${PW}\n</c></a>`, ['a&lt;b-cdef', 'p&#228;ss-w']],
+  ]) {
+    const r = M.maskText(body, 'application/xml', raw);
+    same([r.text, r.masked.map((m) => m.live)], [out, lives], body);
+  }
+  // In a response that gives it back too; what a parser reads it as stays a reading of its own.
+  const echo = M.maskEntry(
+    { request: { url: 'https://blog.example.com/api/echo', headers: [] }, response: { headers: [], content: { size: 40, mimeType: 'application/xml', text: '<r p="Tr0ub\t4dor3x" q="Tr0ub 4dor3x"/>' } } },
+    { live: raw },
+  );
+  assert.equal(echo.response.content.text, `<r p="${PW}" q="Tr0ub 4dor3x"/>`);
+});
+
+check('XML: a reference to a name XML does not define, as HTML has, can stand for any one character of a typed value', () => {
+  const html = M.liveValues([{ value: 'pässwörd', reason: 'password' }, { value: 'my secret pw', reason: 'password' }]);
+  assert.equal(M.maskText('<k>p&auml;ssw&ouml;rd</k>', 'application/xml', html).text, `<k>${PW}</k>`);
+  assert.equal(M.maskText('<p v="my&nbsp;secret&nbsp;pw">x</p>', 'text/html', html).text, `<p v="${PW}">x</p>`);
+  // Only where the rest of the value is the typed value's, and a reference stands for one character, never none or two.
+  for (const body of ['<k>p&auml;ssw&ouml;rds</k>', '<k>p&auml;&auml;ssw&ouml;rd</k>', '<k>p&auml;sswrd</k>', '<k>&auml;&auml;&auml;&auml;</k>']) {
+    assert.equal(M.maskText(body, 'application/xml', html).text, body, body);
+  }
+  // And only where the rest says enough of it: at least 4 characters, and at least half of the value's.
+  const short = M.liveValues([{ value: '1234', reason: 'pin' }, { value: '834291', reason: 'one-time-code' }, { value: 'p\u00e4\u00df-w\u00f6r', reason: 'password' }]);
+  for (const body of ['<p>&nbsp;&nbsp;&nbsp;&nbsp;</p>', '<p>1&nbsp;&nbsp;4</p>', '<p>83&x;&y;&z;1</p>', '<p>p&auml;&szlig;-w&ouml;&eacute;</p>']) {
+    const r = M.maskText(body, 'text/html', short);
+    same([r.text, r.masked], [body, []], body);
+  }
+  assert.equal(M.maskText('<p>83&x;&y;91</p>', 'text/html', short).text, '<p>[masked:one-time-code]</p>');
+  const page = { request: { url: 'https://blog.example.com/p', headers: [] }, response: { headers: [], content: { size: 32, mimeType: 'application/xhtml+xml', text: '<p>&nbsp;&nbsp;&nbsp;&nbsp;</p>' } } };
+  same([M.maskEntry(page, { live: short }).response.content, page._masked ?? null], [{ size: 32, mimeType: 'application/xhtml+xml', text: '<p>&nbsp;&nbsp;&nbsp;&nbsp;</p>' }, null]);
+  // Read as written otherwise, and found in bounded time however many there are.
+  same(xmlValues('<k>&eacute;t&eacute;</k>'), [['/k', '&eacute;t&eacute;']]);
+  const many = `<k>${'&x;'.repeat(20_000)}</k>`;
+  const at = Date.now();
+  assert.equal(M.maskText(many, 'application/xml', html).text, many);
+  assert.ok(Date.now() - at < 1000, `${Date.now() - at} ms`);
+});
+
+check('JSON: values and names are read through their escapes, \\u ones included, as in a GraphQL string argument', () => {
+  assert.equal(live('{"k":"Tr0ub4dor\\u00263","m":"my\\u0020secret\\u0020pw","n":"\\u0070a\\"ss\\\\9"}'), `{"k":"${PW}","m":"${PW}","n":"${PW}"}`);
+  assert.equal(masked('{"p\\u0061ssword":"x","note":"\\u0034242 4242 4242 4242"}'), `{"p\\u0061ssword":"${PW}","note":"[masked:card]"}`);
+  assert.equal(M.maskText('mutation { login(k: "Tr0ub4dor\\u00263") { ok } }', 'application/graphql', LIVE).text, `mutation { login(k: "${PW}") { ok } }`);
+});
+
+/** A form's values as a page in a legacy charset writes the characters its charset has not: numeric character references. */
+const references = (s) => s.replace(/[^\x00-\x7f]/g, (c) => `&#${c.codePointAt(0)};`);
+const LEGACY = M.liveValues([
+  { value: 'pässwörd', reason: 'password' },
+  { value: '€uro-pass', reason: 'password' },
+  { value: 'пароль-1', reason: 'password' },
+]);
+
+check('a form value is also read as a legacy charset sends it: ISO-8859-1 and windows-1252 bytes, escape(), character references', () => {
+  const cyrillic = encodeURIComponent(references('пароль-1'));
+  const body = `user=J%FCrgen&a=p%E4ssw%F6rd&b=%80uro-pass&c=${cyrillic}&d=%u043F%u0430%u0440%u043E%u043B%u044C-1&e=p%e4ssw%f6rd&f=p%C3%A4ssw%C3%B6rd&g=p%E4ssw%F6rdX`;
+  const r = M.maskText(body, 'application/x-www-form-urlencoded', LEGACY);
+  assert.equal(r.text, `user=J%FCrgen&a=${PW_URL}&b=${PW_URL}&c=${PW_URL}&d=${PW_URL}&e=${PW_URL}&f=${PW_URL}&g=p%E4ssw%F6rdX`);
+  same(r.masked.map((m) => m.path), ['a', 'b', 'c', 'd', 'e', 'f']);
+  // Bytes a legacy charset writes that are UTF-8 as well: Ö² (U+05B2 in UTF-8) and ß€ (U+07C0).
+  const valid = M.liveValues([{ value: '\u00d6\u00b2xyz123', reason: 'password' }, { value: '\u00df\u20acxyz12', reason: 'password' }]);
+  assert.equal(M.maskText('user=ada&k=%D6%B2xyz123&j=%DF%80xyz12', 'application/x-www-form-urlencoded', valid).text, `user=ada&k=${PW_URL}&j=${PW_URL}`);
+  assert.equal(M.maskUrl('https://blog.example.com/login?k=%D6%B2xyz123', valid), `https://blog.example.com/login?k=${PW_URL}`);
+  // A query string, and a field one level down a string.
+  assert.equal(M.maskUrl('https://blog.example.com/login?a=p%E4ssw%F6rd&next=%2F', LEGACY), `https://blog.example.com/login?a=${PW_URL}&next=%2F`);
+  assert.equal(M.maskText('{"data":"x=1&a=p%E4ssw%F6rd"}', 'application/json', LEGACY).text, `{"data":"x=1&a=${PW_URL}"}`);
+  // A multipart text field, and a text/plain form, which write the references as they are.
+  const boundary = 'b0und';
+  const multipart = `--${boundary}\r\nContent-Disposition: form-data; name="k"\r\n\r\n${references('пароль-1')}\r\n--${boundary}\r\nContent-Disposition: form-data; name="n"\r\n\r\nfish &#38; chips\r\n--${boundary}--\r\n`;
+  assert.equal(M.maskText(multipart, `multipart/form-data; boundary=${boundary}`, LEGACY).text, multipart.replace(references('пароль-1'), PW));
+  assert.equal(M.maskText(`user=ada\r\nk=${references('пароль-1')}\r\n`, 'text/plain', LEGACY).text, `user=ada\r\nk=${PW_URL}\r\n`);
+  // A reference's number may have leading zeros there too.
+  assert.equal(M.maskText(`user=ada\r\nk=${references('пароль-1').replaceAll('&#', '&#0000000')}\r\n`, 'text/plain', LEGACY).text, `user=ada\r\nk=${PW_URL}\r\n`);
+  // Without the values, nothing is read otherwise.
+  assert.equal(M.maskText(body, 'application/x-www-form-urlencoded').text, body);
+  // Every character windows-1252 gives the bytes 0x80 to 0x9F, as TextDecoder reads them.
+  const decoder = new TextDecoder('windows-1252');
+  for (let byte = 0x80; byte <= 0x9f; byte++) {
+    const ch = decoder.decode(new Uint8Array([byte]));
+    if (ch.charCodeAt(0) === byte) continue; // unassigned: the byte's own control character, read as ISO-8859-1
+    const sent = `k=x%${byte.toString(16).toUpperCase()}-pass`;
+    assert.equal(M.maskText(sent, 'application/x-www-form-urlencoded', M.liveValues([{ value: `x${ch}-pass`, reason: 'password' }])).text, `k=${PW_URL}`, ch);
+  }
 });
 
 check('in parsed text a leaf is compared whole, trimmed: a value inside a longer leaf is not masked', () => {
@@ -715,6 +1038,56 @@ check('in text that reads as no format, a value of 6 characters or more is repla
   assert.equal(live(`x${OTP} and ${OTP}9 and _${OTP}_`, 'text/plain'), `x${OTP} and ${OTP}9 and _${OTP_MARK}_`);
   assert.equal(live('a pin of 4242 here', 'text/plain'), 'a pin of 4242 here');
   assert.equal(live('said Tr0ub4dor&3, twice: Tr0ub4dor&3', 'text/plain'), `said ${PW}, twice: ${PW}`);
+});
+
+check('in text that reads as no format, a value is found as JSON, XML and a URL escape it too', () => {
+  // NDJSON is not one JSON value, and an array's values are not "name": "value" pairs.
+  assert.equal(live('{"a":1}\n["pa\\"ss\\\\9", 1]\n', 'application/x-ndjson'), `{"a":1}\n["${PW}", 1]\n`);
+  assert.equal(live('sent my%20secret%20pw and my+secret+pw, then Tr0ub4dor%263.', 'text/plain'), `sent ${PW} and ${PW}, then ${PW}.`);
+  // Over 1 MB an XML body is not parsed: its escapes are looked for, in text and in attributes.
+  const big = `<r><pad>${'x'.repeat(M.PARSE_LIMIT)}</pad><k>Tr0ub4dor&amp;3</k><a v="pa&quot;ss\\9"/><b v='pa"ss\\9'/><d>Tr0ub4dor&#38;3</d><h>Tr0ub4dor&#x26;3</h></r>`;
+  const out = M.maskText(big, 'application/xml', LIVE);
+  assert.equal(
+    out.text,
+    big.replace('Tr0ub4dor&amp;3', PW).replace('pa&quot;ss\\9', PW).replace(`'pa"ss\\9'`, `'${PW}'`).replace('Tr0ub4dor&#38;3', PW).replace('Tr0ub4dor&#x26;3', PW),
+  );
+  same(out.masked.map((m) => m.live), ['Tr0ub4dor&3', 'pa"ss\\9', 'pa"ss\\9', 'Tr0ub4dor&3', 'Tr0ub4dor&3']);
+  // At the same boundaries as the value itself.
+  assert.equal(live('xTr0ub4dor&amp;3 and my%20secret%20pwd', 'text/plain'), 'xTr0ub4dor&amp;3 and my%20secret%20pwd');
+});
+
+check('XML that is not parsed, over 1 MB or not well-formed, is read as a parser reads it for typed values: references, CDATA sections', () => {
+  const typed = `Tr0ub&<"'>]]>xpw1`;
+  const values = M.liveValues([{ value: typed, reason: 'password' }, { value: 'Tr0ub4dor&3', reason: 'password' }, { value: 'p\u00e4ssw\u00f6rd', reason: 'password' }]);
+  const pad = `<pad>${'x'.repeat(M.PARSE_LIMIT)}</pad>`;
+  const cases = [
+    // As XMLSerializer writes an attribute: & < > " escaped, ' as it is.
+    [`<v k="Tr0ub&amp;&lt;&quot;'&gt;]]&gt;xpw1"/>`, `<v k="${PW}"/>`],
+    ['<d>Tr0ub&#38;&#60;&#34;&#39;&#62;]]&#62;xpw1</d>', `<d>${PW}</d>`],
+    ['<h>Tr0ub&#x26;&#x3c;&#x22;&#x27;&#x3e;]]&#x3e;xpw1</h>', `<h>${PW}</h>`],
+    [`<c><![CDATA[Tr0ub&<"'>]]]]><![CDATA[>xpw1]]></c>`, `<c>${PW}</c>`],
+    ['<k>Tr0ub4dor&#38;3</k><k>Tr0ub4dor&#x0026;3</k>', `<k>${PW}</k><k>${PW}</k>`],
+    ['<k>Tr0ub<![CDATA[4dor&]]>3</k>', `<k>${PW}</k>`],
+    ['<k>p&#228;ssw&#xF6;rd</k>', `<k>${PW}</k>`],
+    // Into a CDATA section and out of one, which stays closed and opened around the marker.
+    ['<s><![CDATA[x Tr0u]]>b4dor&amp;3</s>', `<s><![CDATA[x ]]>${PW}</s>`],
+    ['<s>Tr0ub4dor<![CDATA[&3 y]]></s>', `<s>${PW}<![CDATA[ y]]></s>`],
+  ];
+  for (const [part, out] of cases) {
+    for (const body of [`<r>${pad}${part}<n>fish &amp; chips</n></r>`, `<div class=x>${part}<input disabled><n>fish &amp; chips</n></div>`]) {
+      const r = M.maskText(body, body.startsWith('<div') ? 'text/html' : 'application/xml', values);
+      assert.equal(r.text, body.replace(part, out), `${part}${body.startsWith('<div') ? ' in HTML' : ''}`);
+      assert.ok(r.masked.length === (out.match(/masked/g) ?? []).length && r.masked.every((m) => m.reason === 'password' && m.path === ''), part);
+    }
+  }
+  // At the same boundaries as in the text itself, and nothing where the decoded text holds none.
+  const kept = `<r>${pad}<k>xTr0ub4dor&#38;3</k><k>Tr0ub4dor&#38;3x</k><k>Tr0ub&#38;4dor3</k><k>&eacute;Tr0ub4dor&amp;3</k></r>`;
+  assert.equal(M.maskText(kept, 'application/xml', values).text, kept.replace('&eacute;Tr0ub4dor&amp;3', `&eacute;${PW}`));
+  // In a body read byte by byte, also with its bytes read as windows-1252.
+  const legacy = M.liveValues([{ value: '\u20acuro\u043fpw', reason: 'password' }]);
+  const bytes = Buffer.from(`<r>${pad}<k>\x80uro&#1087;pw</k></r>`, 'latin1');
+  const entry = M.maskEntry(bytesEntry('text/xml; charset=windows-1252', bytes), { live: legacy });
+  assert.deepEqual(bytesOf(entry), Buffer.from(`<r>${pad}<k>${PW}</k></r>`, 'latin1'));
 });
 
 check('over 1 MB, the live-value pass runs on the text as it does on text of no format', () => {
