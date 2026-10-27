@@ -118,6 +118,8 @@ export async function exportWacz({ client, flag }, id) {
   const out = flag('out');
   if (out === '') fail('--out takes a file, or - for standard output');
   const toStdout = out === '-';
+  // A ZIP's bytes on a terminal are noise at best, and escapes at worst.
+  if (toStdout && process.stdout.isTTY) fail('--out - writes the WACZ to standard output, which is a terminal here: redirect it to a file or a pipe');
   const say = (line) => (toStdout ? process.stderr : process.stdout).write(`${line}\n`);
 
   /** A local HAR that cannot be read, as the CLI says so. */
