@@ -642,8 +642,13 @@ what a capture holds of a person's sessions.
   tell a credential's field from another, as the page agent tells it by the
   page, so it leaves every value out. What the page wrote, as titles,
   messages and names, is kept, as it is with masking on.
-- Response bodies are written as recorded, and they and URLs may hold
-  tokens, as a session id in a URL or a token in a JSON answer.
+- The masker masks what a person types, never the tokens a server
+  issues (session ids, bearer, access, refresh and id tokens, client
+  secrets, API keys, CSRF tokens, OAuth `code` and `state`): requests,
+  responses and URLs may hold them, as a session id in a URL, a refresh
+  token or a client secret in the body of a token request, or the token in
+  its JSON answer, which a request's masking would not keep out. Response
+  bodies are written as recorded.
 - With `--events network`, the default, `events.jsonl` holds the page
   activity netcapture records (`session`, `navigate`, `tab`, `dialog`,
   `mark`, `gap`, the actions, `link`, `outline`, `snapshot`,

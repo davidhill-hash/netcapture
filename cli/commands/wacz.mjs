@@ -101,7 +101,7 @@ export function summaryLines(summary, { out, secrets, events }) {
     ...(summary.eventsMasked ? [`what was typed left out of ${counted(summary.eventsMasked, 'event')}, recorded with Mask credentials off`] : []),
     events === 'network' ? 'storage and log events left out (--events all to include)' : 'storage and log events included (--events all)',
   ].join('; ');
-  const risk = secrets === 'strip' && events === 'network' ? 'response bodies and URLs may still contain tokens' : 'this WACZ is a credential: keep it as you keep the capture';
+  const risk = secrets === 'strip' && events === 'network' ? 'tokens a server issued may still be in requests, responses and URLs' : 'this WACZ is a credential: keep it as you keep the capture';
   lines.push(`  secrets    ${what};`, `             ${risk}`);
   lines.push('replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)');
   return lines;

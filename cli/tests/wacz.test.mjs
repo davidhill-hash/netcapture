@@ -601,6 +601,15 @@ try {
     assert.equal(stripped.summary.remasked, 1);
     assert.deepEqual(secretsIn(S, 's3cr3t-session', 'tok-made-456', 'csrf-made-123', 'hunter2-made', 'nc-secret-1', 'nc-secret-2'), []);
   });
+  // Machine-issued tokens are no credential a person types (design §6.1): the masker leaves them, and the WACZ says so.
+  const tokenLog = logOf([entry(0, `${ORIGIN}/oauth/token`, { method: 'POST', postData: { mimeType: 'application/x-www-form-urlencoded', text: 'grant_type=refresh_token&refresh_token=rt-oauth-1&client_secret=cs-oauth-2' }, requestHeaders: [ct('application/x-www-form-urlencoded')], text: '{"access_token":"at-oauth-3"}', headers: [ct('application/json')] })]);
+  const tokens = await exportLog('tokens', tokenLog);
+  check('--secrets strip keeps the tokens a server issued, in a request\'s body too, and the WACZ and the CLI say so', () => {
+    const w = readWacz(tokens.bytes);
+    assert.deepEqual(secretsIn(w, 'rt-oauth-1', 'cs-oauth-2', 'at-oauth-3'), ['rt-oauth-1', 'cs-oauth-2', 'at-oauth-3']);
+    assert.match(w.datapackage.description, /tokens a server issued[^.]* may still be in requests, responses and URLs/);
+    assert.equal(summaryLines(tokens.summary, { out: 'tokens.wacz', secrets: 'strip', events: 'network' }).at(-2), '             tokens a server issued may still be in requests, responses and URLs');
+  });
   check('--secrets keep: the headers and the body as recorded, but never netcapture\'s own secret', () => {
     assert.deepEqual(secretsIn(K, 's3cr3t-session', 'tok-made-456', 'csrf-made-123', 'hunter2-made', 'nc-secret-1', 'nc-secret-2'), ['s3cr3t-session', 'tok-made-456', 'csrf-made-123', 'hunter2-made']);
     const request = httpOf(K, `${ORIGIN}/admin`, 'request');

@@ -205,7 +205,7 @@ try {
       '  skipped    12 (binary (Text only) 3 · beacon 3 · event stream 3 · WebSocket 3) → netcapture/skipped.jsonl',
       '  events     none written',
       '  secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);',
-      '             response bodies and URLs may still contain tokens',
+      '             tokens a server issued may still be in requests, responses and URLs',
       'replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)',
     ]);
     assert.equal(net.stderr, '');

@@ -494,7 +494,8 @@ project uses [Semantic Versioning](https://semver.org/).
   preflight or a beacon, is listed in `netcapture/skipped.jsonl` with why,
   instead of written; this version writes no WebSocket records. By default
   it leaves out cookies, authorization and other secret headers, masks
-  requests again, their URLs, headers and bodies, leaves what was typed out
+  the credentials a person types in requests again, their URLs, headers and
+  bodies, but not the tokens a server issued, leaves what was typed out
   of the events of a capture recorded with Mask credentials off, and leaves
   out storage and log events
   (`--secrets keep` and `--events all` keep them, and say the file is then a

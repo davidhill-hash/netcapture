@@ -683,7 +683,7 @@ wrote 20260912-101500-blog-admin.wacz (31.4M)
   skipped    1,966 (failed 41 · preflight 88 · too large 2 · binary (Text only) 1,792 · beacon 23 · WebSocket 6 · not http(s) 14) → netcapture/skipped.jsonl
   events     2,104 → netcapture/events.jsonl
   secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);
-             response bodies and URLs may still contain tokens
+             tokens a server issued may still be in requests, responses and URLs
 replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)
 ```
 

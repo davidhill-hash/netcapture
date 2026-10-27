@@ -1121,7 +1121,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       const title = typeof capture?.label === 'string' && capture.label ? capture.label : captureId;
       const description =
         secrets === 'strip' && events === 'network'
-          ? 'Recorded by netcapture. Secret headers were removed and request bodies masked, and storage and log events left out; response bodies and URLs may still hold tokens.'
+          ? 'Recorded by netcapture. Secret headers were removed, the credentials a person types masked in requests, and storage and log events left out; tokens a server issued, as session, refresh and CSRF tokens, may still be in requests, responses and URLs.'
           : 'Recorded by netcapture, exported with its secrets (--secrets keep) or its storage and log events (--events all): this file is a credential.';
       const datapackage = {
         profile: 'data-package',

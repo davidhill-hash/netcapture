@@ -178,8 +178,9 @@ setting says:
   default `netcapture export --format wacz` leaves out cookies, the
   authorization headers and the other secret headers, masks requests again,
   leaves what was typed out of the events of a capture recorded with
-  masking off, and leaves out storage and log events, but writes response
-  bodies as recorded, which, as URLs, may hold tokens
+  masking off, and leaves out storage and log events, but masks no token a
+  server issued: its requests, responses and URLs may hold session,
+  refresh and CSRF tokens, client secrets and API keys
   ([docs/export.md](docs/export.md#secrets)); one written with `--secrets
   keep` or `--events all` holds credentials, and says so. Open it in
   ReplayWeb.page, whose website reads a file in the browser and sends it
