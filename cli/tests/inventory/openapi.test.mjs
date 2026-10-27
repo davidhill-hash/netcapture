@@ -1,8 +1,9 @@
 // One origin of an inventory as an OpenAPI 3.1.0 document
 // (cli/inventory/openapi.mjs), from captures written to make a point: a
 // capture whose start is not a time gives the document no version from it,
-// and a body member called examples, or a form field or response type
-// called __proto__, is described as any other.
+// a body member called examples, or a form field or response type called
+// __proto__, is described as any other, and a query name sent twice in one
+// URL is required only when every call sent it.
 //
 //   node cli/tests/inventory/openapi.test.mjs
 
@@ -130,6 +131,19 @@ check('one path of several methods names its parameters once, as OpenAPI require
   assert.deepEqual(Object.keys(doc.paths), ['/api/reports/{reportId}', '/api/reports/{reportId}/lines/{lineId}']);
   assert.deepEqual(Object.keys(doc.paths['/api/reports/{reportId}']), ['delete', 'get']);
   assert.deepEqual(doc.paths['/api/reports/{reportId}'].get.parameters, [{ name: 'reportId', in: 'path', required: true, schema: { type: 'string', format: 'date' } }]);
+});
+
+check('a query name sent twice in one URL counts once a call, whichever captures hold the calls', () => {
+  const search = (ms, query) => call(ms, 'GET', `${ORIGIN}/api/search${query}`, { text: '[]' });
+  const inventory = inventoryOf([
+    { id: 'a', entries: [search(0, '?tag=red&tag=blue&q=x')] },
+    { id: 'b', entries: [search(0, '?tag=red&tag=green&q=y')] },
+    { id: 'c', entries: [search(0, '?q=z')] },
+  ]);
+  const tag = inventory.endpoints[0].parameters.find((p) => p.name === 'tag');
+  assert.deepEqual([tag.seen, tag.of, tag.repeated], [2, 3, true]);
+  const parameters = openApiDocument(inventory, ORIGIN).paths['/api/search'].get.parameters;
+  assert.deepEqual(parameters.map((p) => [p.name, p.required]), [['q', true], ['tag', false]]);
 });
 
 console.log('openapi');

@@ -20,6 +20,8 @@
 //        there were more: what an enum is read from
 //   ex   up to 3 examples, masked (mask.mjs) and clipped to 80 characters
 //   dx   true when what was below LIMITS.depth was not read
+//   rep  how many of the values were repeats, a query name sent again in
+//        the same URL (digest.mjs): n - rep calls sent it
 //
 // "Required" is present in every object observed. An enum follows
 // quicktype's rule: at least 10 values and fewer distinct than their
@@ -270,6 +272,7 @@ function structuredMerge(out, b) {
     for (const example of b.ex) if (out.ex.length < LIMITS.examples && !out.ex.includes(example)) out.ex.push(example);
   }
   if (b.dx) out.dx = true;
+  if (b.rep) out.rep = (out.rep ?? 0) + b.rep;
   return out;
 }
 
