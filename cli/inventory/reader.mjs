@@ -74,6 +74,12 @@ export function isBlobReference(holder) {
   return !!blob && typeof blob === 'object' && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0;
 }
 
+/** Whether `other`, an entry view=entry gave, is the request `entry` is. */
+function sameRequest(entry, other) {
+  if (!other || typeof other !== 'object' || !other.request || typeof other.request !== 'object') return false;
+  return other.startedDateTime === entry.startedDateTime && other.request.method === entry.request.method && other.request.url === entry.request.url && other._requestId === entry._requestId;
+}
+
 /** Whether `entry` has a body stored as a blob reference, within `maxBody`, that the digests read (see the header). */
 function wanted(entry, maxBody) {
   if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request !== 'object' || typeof entry.request.url !== 'string') return false;
@@ -140,23 +146,31 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     }
   }
 
-  /** A chunk's entries with every body the digests read put back from its blob, by view=entry. */
+  /**
+   * A chunk's entries with every body the digests read put back from its
+   * blob, by view=entry: { entries, stale }. An entry that view=entry gives
+   * is taken only when it is the chunk's (its start, method, URL and request
+   * id): a capture still recording may send an earlier seq again with other
+   * entries, and `n` then names another request. Such a body stays a blob
+   * reference, not seen, and `stale` says the seq is not to be cached.
+   */
   async function rehydrate(id, project, entries, offset) {
     const jobs = [];
+    let stale = false;
     entries.forEach((entry, i) => {
       if (wanted(entry, maxBody)) {
         jobs.push(
           getJson(withProject(id, project, `&view=entry&n=${offset + i}`)).then((body) => {
-            if (body?.entry && typeof body.entry === 'object') {
+            if (sameRequest(entry, body?.entry)) {
               entries[i] = body.entry;
               read.rehydrated += 1;
-            }
+            } else stale = true;
           }),
         );
       }
     });
     await Promise.all(jobs);
-    return entries;
+    return { entries, stale };
   }
 
   /** The key a capture's cached digests are good for. */
@@ -164,7 +178,10 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
   const sameKey = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const chunkKey = (c) => ({ seq: c.seq, bytes: c.bytes, pages: c.pages ?? 0, events: c.events ?? 0, algorithm: ALGORITHM, rules: rules.digestKey, maxBody });
 
-  /** The digests of one capture, through the chunk views. */
+  /**
+   * The digests of one capture, through the chunk views: { records, stale },
+   * `stale` when a seq read is not to be cached (see rehydrate()).
+   */
   async function byChunks(row, project, previous, refresh) {
     const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'));
     const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
@@ -182,6 +199,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     let offset = records.reduce((n, r) => n + r.digest.entries, 0);
     let state = records.at(-1)?.state ?? null;
     const sources = createSources();
+    let staleSeen = false;
     const fetchChunk = (seq) => getJson(withProject(row.id, project, `&view=chunk&seq=${seq}`));
     if (from < list.length && from > 0) {
       // Flows need the responses of the 30 minutes before the first seq read.
@@ -192,7 +210,8 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
         read.chunks += 1;
         read.bytes += (r.key.bytes ?? 0) + (r.key.events ?? 0);
         const offsetOf = records.slice(0, records.indexOf(r)).reduce((n, x) => n + x.digest.entries, 0);
-        primeSources(sources, await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offsetOf), rules);
+        const primed = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offsetOf);
+        primeSources(sources, primed.entries, rules);
       }
     }
     // The rest, fetched ahead, digested in order.
@@ -202,7 +221,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
       const chunk = await fetching;
       read.chunks += 1;
       read.bytes += (c.bytes ?? 0) + (c.pages ?? 0) + (c.events ?? 0);
-      const entries = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset);
+      const { entries, stale } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset);
       const digester = createDigester({ rules, state, offset, sources });
       for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) digester.addPage(page);
       for (const event of Array.isArray(chunk.events) ? chunk.events : []) digester.addEvent(event);
@@ -212,11 +231,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
       records.push(record);
       offset += record.digest.entries;
       state = record.state;
-      if (row.status !== 'finished') await cache?.writeChunk(project, row.id, record);
+      // A seq with an entry read again that was another request is read again next time.
+      if (stale) staleSeen = true;
+      else if (row.status !== 'finished') await cache?.writeChunk(project, row.id, record);
     }
     // Seqs the capture no longer has.
     for (const old of previous) if (!list.some((c) => c.seq === old.seq)) await cache?.removeChunk(project, row.id, old.seq);
-    return records;
+    return { records, stale: staleSeen };
   }
 
   /** The digests of one capture, through its HAR download, read as one chunk. */
@@ -240,7 +261,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     }
     read.chunks += 1;
     read.bytes += counted.bytes;
-    return [{ seq: 0, key: { har: true }, digest: record.digest, state: record.state }];
+    return { records: [{ seq: 0, key: { har: true }, digest: record.digest, state: record.state }], stale: false };
   }
 
   /**
@@ -259,14 +280,15 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
         continue;
       }
       read.read += 1;
-      let records;
+      let done;
       if (await chunkViews()) {
         const previous = again ? [] : cached?.chunks?.filter((c) => c.key && !c.key.har) ?? (await cache?.readChunks(project, row.id)) ?? [];
-        records = await byChunks(row, project, previous, again);
+        done = await byChunks(row, project, previous, again);
       } else {
-        records = await byHar(row, project);
+        done = await byHar(row, project);
       }
-      if (row.status === 'finished' || !(await chunkViews())) await cache?.writeCapture(project, row.id, { key: keyOf(row), chunks: records });
+      const { records } = done;
+      if (!done.stale && (row.status === 'finished' || !(await chunkViews()))) await cache?.writeCapture(project, row.id, { key: keyOf(row), chunks: records });
       out.push({ ...meta(row), digests: records.map((r) => r.digest) });
     }
     return out;

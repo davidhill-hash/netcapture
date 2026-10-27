@@ -113,15 +113,18 @@ async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infin
  * A proxy in front of `target` that can say the server has no chunk views,
  * or no view of the projects, and answer that view with the listing, as a
  * server that does not have it does; give the bodies of its chunk views as
- * blob references, as a server with the blobs feature does; and give `har`
- * as every HAR download. `log` is every request it was sent.
+ * blob references, as a server with the blobs feature does; give `har`
+ * as every HAR download; and with `swapEntries`, answer view=entry with
+ * another entry than the one asked for. `log` is every request it was sent.
  */
-async function startProxy(target, { noChunkViews = false, noProjectsView = false, blobs = false, har = null } = {}) {
+async function startProxy(target, { noChunkViews = false, noProjectsView = false, blobs = false, har = null, swapEntries = false } = {}) {
   const log = [];
   const server = createServer(async (req, res) => {
     log.push(req.url);
     const url = new URL(req.url, 'http://x');
     if (noProjectsView && url.searchParams.get('view') === 'projects') url.searchParams.delete('view');
+    // As if earlier seqs had been sent again with other entries: view=entry gives its neighbour.
+    if (swapEntries && url.searchParams.get('view') === 'entry') url.searchParams.set('n', String(Number(url.searchParams.get('n')) ^ 1));
     const upstream = await fetch(`${target}${url.pathname}${url.search}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     let body = Buffer.from(await upstream.arrayBuffer());
     if (har !== null && /^\/api\/captures\/[^/]+$/.test(url.pathname) && !url.searchParams.has('view') && upstream.ok) body = Buffer.from(har);
@@ -296,6 +299,30 @@ try {
     const without = (out) => JSON.parse(out.stdout).endpoints.filter((e) => e.path !== '/api/avatar');
     assert.deepEqual(without(typedBlobs), without(typedDirect));
     assert.ok(without(typedDirect).find((e) => e.path === '/api/octet').responses[0].schema.properties.kind, 'the JSON was read');
+  });
+
+  // An entry read again that is not the one the chunk held is not taken.
+  const SWAP_REC = '20261027-100000-swapped-recording';
+  const SWAP_FIN = '20261027-100001-swapped';
+  await upload(extra.base, SWAP_REC, NETWORK, { size: 13, finish: false });
+  await upload(extra.base, SWAP_FIN, NETWORK, { size: 13 });
+  const swapper = await startProxy(extra.base, { blobs: true, swapEntries: true });
+  proxies.push(swapper);
+  const swapCache = freshCache();
+  const both = `${SWAP_REC},${SWAP_FIN}`;
+  const swapped = await run(['endpoints', '--format', 'json', '--capture', both], { base: swapper.base, cache: swapCache });
+  const unread = await run(['endpoints', '--format', 'json', '--capture', both, '--max-body', '0'], { base: extraBlobs.base, cache: freshCache() });
+  const swapCached = join(swapCache, 'netcapture', serverKey(swapper.base), PROJECT, 'captures');
+  const cachedAfterSwap = { chunks: existsSync(join(swapCached, SWAP_REC, 'chunks')) ? readdirSync(join(swapCached, SWAP_REC, 'chunks')) : [], collapsed: existsSync(join(swapCached, SWAP_FIN, 'capture.json')) };
+  const truth = await run(['endpoints', '--format', 'json', '--capture', both], { base: extra.base, cache: freshCache() });
+  const readOnce = await run(['endpoints', '--capture', both], { base: swapper.base, cache: swapCache });
+  check('an entry read again that is another request is not taken: its body is not seen, and its seq is not cached', () => {
+    assert.equal(swapped.code, 0, swapped.stderr);
+    const strip = (out) => JSON.parse(out.stdout).endpoints;
+    assert.deepEqual(strip(swapped), strip(unread), 'as if no body had been read again: nothing counted twice');
+    assert.deepEqual(cachedAfterSwap, { chunks: [], collapsed: false });
+    assert.match(lines(readOnce)[1], /^cache: 0 captures cached, 2 read /);
+    assert.notDeepEqual(strip(truth), strip(unread));
   });
 
   // --- endpoint ---------------------------------------------------------------

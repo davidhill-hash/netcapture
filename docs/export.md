@@ -59,7 +59,11 @@ image, audio, video or a font, since JSON is read whatever the type says
 stylesheet or an SVG image. `n` counts entries across the chunks in seq
 order, as `view=index` does. Other bodies, and larger ones, count as not
 seen. So the reports lose no body they read, at one more request per such
-entry.
+entry. The entry `view=entry` gives is taken only when it is the chunk's,
+by its start, method, URL and request id: an earlier seq that a capture
+still recording sends again with other entries moves the `n` of those
+after it. Its body then counts as not seen, and its seq is not cached, so
+that the next run reads it again.
 
 At most 4 requests are in flight at once. A request the server answers
 with `429` or `503`, or that does not connect, is sent again after the
