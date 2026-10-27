@@ -98,7 +98,7 @@ export function endpointsLines(inventory, { read = null, notes = [], types = 'ap
   const readText = read?.file
     ? `read from ${plain(read.file, 120)}`
     : read
-      ? `cache: ${read.cached} ${read.cached === 1 ? 'capture' : 'captures'} cached, ${read.read} read${read.read ? ` (${plural(read.chunks, 'chunk')}, ${fmtBytes(read.bytes)})` : ''}`
+      ? `cache: ${read.cached} ${read.cached === 1 ? 'capture' : 'captures'} cached, ${read.read} read${read.chunks ? ` (${plural(read.chunks, 'chunk')}, ${fmtBytes(read.bytes)})` : ''}`
       : null;
   const second = [readText, made && `templates: ${made}`].filter(Boolean).join(' · ');
   if (second) out.push(second);

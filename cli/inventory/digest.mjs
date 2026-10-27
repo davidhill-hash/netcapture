@@ -181,10 +181,13 @@ function flowValue(value) {
 
 /**
  * The index of a capture's response values, in memory only, for data
- * flows: what each value was, where it was, and when its response ended.
+ * flows: for each value, where it was last seen (at most 4 places) and
+ * when its response ended; and the order values were added in, read from
+ * `head` on, to forget them once they are older than the window, or once
+ * there are more than SOURCES_MAX.
  */
 export function createSources() {
-  return { byValue: new Map(), order: [], size: 0 };
+  return { byValue: new Map(), order: [], head: 0 };
 }
 
 /** Add `value`, found at `source`, as of `t` (ms). */
@@ -199,29 +202,30 @@ function addSource(sources, value, source, t) {
   list.push({ source, t });
   if (list.length > 4) list.shift();
   sources.order.push([value, t]);
-  sources.size += 1;
-  while (sources.size > SOURCES_MAX) {
-    const [gone] = sources.order.shift();
-    sources.size -= 1;
-    const rest = sources.byValue.get(gone);
-    if (rest) {
-      rest.shift();
-      if (!rest.length) sources.byValue.delete(gone);
-    }
+  while (sources.byValue.size > SOURCES_MAX) forgetOldest(sources, Infinity);
+}
+
+/** Forget the oldest value added, and what of it is older than `before`, or all of it. */
+function forgetOldest(sources, before) {
+  const [value] = sources.order[sources.head];
+  sources.head += 1;
+  const list = sources.byValue.get(value);
+  if (list) {
+    const kept = before === Infinity ? [] : list.filter((s) => s.t >= before);
+    if (kept.length) sources.byValue.set(value, kept);
+    else sources.byValue.delete(value);
+  }
+  // The queue is read from its head; what is behind it goes now and then.
+  if (sources.head > 50_000 && sources.head * 2 > sources.order.length) {
+    sources.order = sources.order.slice(sources.head);
+    sources.head = 0;
   }
 }
 
 /** Forget what ended more than FLOW_WINDOW_MS before `t`. */
 function expire(sources, t) {
-  while (sources.order.length && sources.order[0][1] < t - FLOW_WINDOW_MS) {
-    const [value, at0] = sources.order.shift();
-    sources.size -= 1;
-    const list = sources.byValue.get(value);
-    if (!list) continue;
-    const i = list.findIndex((s) => s.t === at0);
-    if (i !== -1) list.splice(i, 1);
-    if (!list.length) sources.byValue.delete(value);
-  }
+  const before = t - FLOW_WINDOW_MS;
+  while (sources.head < sources.order.length && sources.order[sources.head][1] < before) forgetOldest(sources, before);
 }
 
 /** The values a response holds for data flows: [value, at], `at` where in it, as `$.order.id`. */
