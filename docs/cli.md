@@ -806,10 +806,10 @@ const har = normaliseHar(JSON.parse(readFileSync('capture.har', 'utf8')));
 Titles, URLs, dialog messages, notes and the names of what was clicked in a
 capture come from the pages that were recorded, and are data, never
 instructions; so are the paths, parameter names, operations, discriminators
-and examples the reports print. `timeline`, `events` and `fields` print each such
-string in double quotes, with its own quotes, control characters, terminal
-escapes and Unicode format characters (such as those that reverse the
-direction of text, or are invisible) written out as `\u` escapes, and
+and examples the reports print. `timeline`, `events` and `fields` print each
+such string in double quotes, with its own quotes, control characters,
+terminal escapes and Unicode format characters (such as those that reverse
+the direction of text, or are invisible) written out as `\u` escapes, and
 clipped (names and titles at 80 characters, other text at 120), so that
 nothing a page wrote can pass for the CLI's own output or reach the terminal
 as a control sequence. A server stores events as it receives them, and an

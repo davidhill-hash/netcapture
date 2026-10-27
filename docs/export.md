@@ -119,9 +119,10 @@ name that says csrf, xsrf, nonce, token, secret, session, signature, auth
 or an API key, and when it is a JWT, or hex of 32 characters or more, or
 base64 of 24 or more that mixes letters and digits, or a path segment of
 the shape of a token ([Path templates](#path-templates)), as an invite or
-a reset link carries; a UUID is an id, and kept. Cookie and `Authorization` values are never kept, only the cookies'
-names and the authorization scheme (`Bearer`, `Basic`, ...). Data flows
-record the endpoint and the place a value came from, never the value.
+a reset link carries; a UUID is an id, and kept. Cookie and
+`Authorization` values are never kept, only the cookies' names and the
+authorization scheme (`Bearer`, `Basic`, ...). Data flows record the
+endpoint and the place a value came from, never the value.
 
 ## Endpoints
 
@@ -145,9 +146,10 @@ or route rule](#rules), else the entry's `_operation`
 ([docs/extension.md](extension.md)), as `graphql:SearchProducts` or
 `jsonrpc:cart.update`. A POST that asks for another method with a
 `_method` field or an `X-HTTP-Method-Override` header is listed under that
-method, sent as POST, when it is a method's name. Statuses are counted after a revalidated `304` with a
-body is read as the `200` it stands for ([Reading
-entries](cli.md#reading-entries)); `0` is a request that failed.
+method, sent as POST, when it is a method's name. Statuses are counted
+after a revalidated `304` with a body is read as the `200` it stands for
+([Reading entries](cli.md#reading-entries)); `0` is a request that
+failed.
 
 An origin with no document is listed as serving no pages; one with static
 files only is counted, and listed with `--types all`.
@@ -188,8 +190,9 @@ before it is none or a parameter, and a name used twice in a path is
 numbered (`{id2}`). A path's parameters are named once for every method
 that requests it, by a `path` rule when one names them, else by the shapes
 of them all: `GET /reports/2026-10-01` and `DELETE /reports/1234` are both
-`/reports/{reportId}`, as OpenAPI requires. When new captures turn a path listed on its own into a
-template's, `endpoints` notes `template changed: ... is now ...`.
+`/reports/{reportId}`, as OpenAPI requires. When new captures turn a path
+listed on its own into a template's, `endpoints` notes
+`template changed: ... is now ...`.
 
 `endpoints` names the templates by how they were made: `templates: 9 from
 values, 2 from siblings, 1 from rules`.
