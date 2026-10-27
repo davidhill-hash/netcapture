@@ -96,9 +96,9 @@ jobs:
         # it 20 s later, and waits at most 5 s more for its output. The
         # slowest run takes about a minute, so 3 leaves it room. E2E_SHARD
         # gives each shard the fixture site's test and every third one of the
-        # 30 runs after it (28 scenarios and 2 compatibility runs), so each
-        # shard has 11 runs. Even if all 11 hang, that is 11 x 3 min 25 s,
-        # 37 min 35 s, under the step's 50 minutes, so run.mjs prints its
+        # 31 runs after it (29 scenarios and 2 compatibility runs), so a
+        # shard has at most 12 runs. Even if all 12 hang, that is 12 x 3 min
+        # 25 s, 41 min, under the step's 50 minutes, so run.mjs prints its
         # summary within the step's limit.
         # Every third run added to test/e2e/scenarios adds 3 min 25 s to that
         # sum: raise this limit and the job's with it, or add a shard. A step
