@@ -382,6 +382,12 @@
     if (droppedOn) clearTimeout(droppedOn.timer);
     droppedOn = null;
     stopOutlines();
+    // The next arming, as by the next capture, finds this document as a new
+    // one: outlined at once, and at its first pace, not the one this arming
+    // reached.
+    loadOutlined = false;
+    lastOutline = -Infinity;
+    outlineGap = OUTLINE_MS;
     portReady = false;
     if (port) {
       const gone = port;
