@@ -485,7 +485,8 @@ project uses [Semantic Versioning](https://semver.org/).
   clicked; its URL attributes; what it called, opened and loaded, a
   script's or a stylesheet's source map included; its latest outline,
   snapshot and screenshot; and evidence. They are read from the HTML of the
-  pages' top-level documents, never a frame's or a redirect's, with a
+  pages' top-level documents, never a frame's or a redirect's, in a capture
+  of release 1.0.0 and a HAR of another tool too, with a
   hand-written tokenizer that is linear in the size of the body, through
   the `data-nc-*` attributes of a DOM snapshot, from outlines, and with
   page activity from navigations, a single-page app's routes included,

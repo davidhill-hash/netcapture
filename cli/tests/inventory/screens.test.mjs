@@ -374,6 +374,37 @@ check('without request ids, as a DevTools HAR has none, the next hop of a redire
   assert.equal(canonicalJson(report([captureOf(b.log, { cut: 4 })]).screens), canonicalJson(r.screens));
 });
 
+check('a capture of release 1.0.0, which filed a document under the page before it and the first under none, has its screens', () => {
+  // 1.0.0 began a page when Chrome committed its document, titled it with
+  // the frame's URL, and filed the document under the page open when it was
+  // requested: none for the first navigation after Start. Its entries have
+  // tabs and frames, no request ids, and Chrome's resource type as written.
+  const b = logOf('release-1.0.0');
+  const doc = (url, html, pageref, frame = 'MAIN') => {
+    const e = b.doc(null, url, html, { frame, requestId: 'none' });
+    delete e._requestId;
+    e._resourceType = 'Document';
+    if (pageref) e.pageref = pageref;
+    else delete e.pageref;
+    return e;
+  };
+  // A frame of a tab open at Start, which 1.0.0 began no page for: no screen.
+  doc(`${BLOG}/ads/frame`, '<title>Ad</title>', null, 'AD');
+  doc(`${BLOG}/admin`, '<title>Admin</title><a href="/admin/posts">Posts</a> <a href="/admin/users">Users</a>', null);
+  const p1 = b.page(`${BLOG}/admin`);
+  doc(`${BLOG}/admin/frame`, '<title>Frame</title>', p1, 'CHILD');
+  doc(`${BLOG}/admin/posts`, '<title>Posts</title><form method="post" action="/admin/posts"><input name="title"></form>', p1);
+  const p2 = b.page(`${BLOG}/admin/posts`);
+  doc(`${BLOG}/admin/posts/2`, '<title>Post</title>', p2);
+  b.page(`${BLOG}/admin/posts/2`);
+  for (const e of b.log.entries) e.startedDateTime = new Date(Date.parse(e.startedDateTime) - 5).toISOString();
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits, s.title]), [['/admin', 1, 'Admin'], ['/admin/posts', 1, 'Posts'], ['/admin/posts/{postId}', 1, 'Post']]);
+  assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/admin/users']);
+  assert.deepEqual(r.coverage.neverSubmitted.map((x) => [x.method, x.path]), [['POST', '/admin/posts']]);
+  assert.equal(canonicalJson(report([captureOf(b.log, { cut: 3 })]).screens), canonicalJson(r.screens));
+});
+
 check('a query parameter routes a screen when it is on most visits and its values show different titles; one that does not, and a route rule', () => {
   const b = logOf('routes');
   // page= shows a title of its own; lang= is one value; q= a search, whatever the page.

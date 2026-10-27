@@ -299,7 +299,10 @@ there:
   with HTML when its HAR names no type, as Firefox's and a proxy's do; it
   is top-level when it is of its tab's main frame, else when it is the one
   its HAR page began with, so that a frame's documents and a worker's are
-  none. A document Chrome prerendered and never showed
+  none. A tab's main frame is the one its navigations name, or its first
+  top-level document's; in a capture of release 1.0.0, which filed each
+  document under the page before it and the first under none, the frame of
+  the document whose URL a page is titled with. A document Chrome prerendered and never showed
   is no visit, nor a navigation to the screen the tab already showed, as
   an anchor in the page, though the query names of such a route count for
   the [coverage](#coverage) of the links to it.

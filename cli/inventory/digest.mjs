@@ -772,6 +772,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!isObject(page) || typeof page.id !== 'string') return;
     if (typeof page.startedDateTime === 'string') pageStarts.set(page.id, page.startedDateTime);
     if (typeof page.title === 'string' && /^https?:\/\//.test(page.title)) pageTitles.set(page.id, screenSkeleton(page.title, { rules, method: 'GET' }));
+    screens.page(page);
   }
 
   const events = [];

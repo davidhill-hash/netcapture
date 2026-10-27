@@ -15,7 +15,9 @@
 // their values, and of a field only its name and type.
 //
 // A document is top-level when it is of its tab's main frame, as a navigate
-// event names it, or the document a page began with names it; without
+// event names it, or the document a page began with names it, or, as
+// release 1.0.0 filed a document under the page before it, the document of
+// the URL a page is titled with; without
 // frames, as an imported HAR may be, when it is the document its page began
 // with, or the first of its page. A redirect is no visit: the document it
 // leads to is, the same request's next hop, or without request ids, as a
@@ -201,6 +203,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   const shown = new Map(Object.entries(isObject(state?.shown) ? state.shown : {}).filter(([, key]) => str(key)));
   // The pages whose top-level document so far was a redirect without a request id, with the URL its Location names: the next hop.
   const hops = new Map(Object.entries(isObject(state?.hops) ? state.hops : {}).filter(([, url]) => str(url)));
+  // The URLs pages were titled with, the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
+  const titled = new Set((Array.isArray(state?.titled) ? state.titled : []).filter(str));
   const conventions = rules?.conventions ?? null;
 
   const tabKey = (tab) => (tab === undefined || tab === null ? null : String(tab));
@@ -421,6 +425,14 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     const frame = str(entry._frameId) ? entry._frameId : null;
     const main = tab === null ? undefined : frames.get(tab);
     if (main !== undefined && frame !== null) return frame === main;
+    // Release 1.0.0 began a page when Chrome committed its document, titled
+    // with the frame's URL, and filed the document under the page before
+    // it, the first under none: a document of a tab whose main frame is not
+    // known yet, of a URL a page was titled with, is of that main frame.
+    if (main === undefined && tab !== null && frame !== null && titled.has(urlOf(entry.request?.url))) {
+      frames.set(tab, frame);
+      return true;
+    }
     const ref = str(entry.pageref) ? entry.pageref : null;
     if (!ref) return false;
     const requestId = str(entry._requestId) ? entry._requestId : null;
@@ -463,6 +475,16 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     hops.delete(ref);
     hops.set(ref, to);
     if (hops.size > TOPS_KEPT) hops.delete(hops.keys().next().value);
+  }
+
+  /** A page of the capture, as its HAR gives it: the URL it is titled with, when it is one. */
+  function page(p) {
+    if (!isObject(p) || !str(p.title) || !/^https?:\/\//i.test(p.title)) return;
+    const url = urlOf(p.title);
+    if (!url) return;
+    titled.delete(url);
+    titled.add(url);
+    if (titled.size > TOPS_KEPT) titled.delete(titled.values().next().value);
   }
 
   /**
@@ -610,10 +632,10 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   }
 
   function finish() {
-    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops) } };
+    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops), titled: [...titled] } };
   }
 
-  return { document, event, finish };
+  return { page, document, event, finish };
 }
 
 // --- a project's screens, from its digests -------------------------------------
