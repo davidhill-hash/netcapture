@@ -217,6 +217,28 @@ check('the rules: a path template names what it matches, ignore drops an origin,
   assert.equal(rules.ignores('https://shop.example.com'), false);
 });
 
+check('a literal rule keeps the paths it names as they are: no sibling of theirs, nor a path rule, makes them a template', () => {
+  const post = ['id', 'title', 'body'];
+  const t = build(
+    [
+      ['GET', 'https://blog.example.com/posts/spring-update', post],
+      ['GET', 'https://blog.example.com/posts/summer-plans', post],
+      ['GET', 'https://blog.example.com/posts/winter-notes', post],
+      ['GET', 'https://blog.example.com/posts/archive', post],
+      ['GET', 'https://blog.example.com/tags/alpha-one', ['id']],
+      ['GET', 'https://blog.example.com/tags/beta-two', ['id']],
+      ['GET', 'https://blog.example.com/tags/gamma-three', ['id']],
+    ],
+    parseRules('literal /posts/archive\nliteral /tags/alpha-one'),
+  );
+  assert.equal(name(t, 'GET', 'https://blog.example.com/posts/archive'), '/posts/archive');
+  assert.equal(name(t, 'GET', 'https://blog.example.com/posts/spring-update'), '/posts/{slug}', 'its siblings still are one');
+  assert.equal(name(t, 'GET', 'https://blog.example.com/tags/beta-two'), '/tags/beta-two', 'nor does it count as one of three');
+  const ruled = build([['GET', 'https://blog.example.com/posts/spring-update'], ['GET', 'https://blog.example.com/posts/archive']], parseRules('path /posts/{slug}\nliteral /posts/archive'));
+  assert.equal(name(ruled, 'GET', 'https://blog.example.com/posts/archive'), '/posts/archive');
+  assert.equal(name(ruled, 'GET', 'https://blog.example.com/posts/spring-update'), '/posts/{slug}');
+});
+
 check('split and route rules name what discriminates a request, and match the paths they name', () => {
   const rules = parseRules('split POST /rpc by body:$.method\nroute /index.php by query:page\nsplit POST https://api.example.com/v1 by header:x-action');
   assert.deepEqual(rules.split.map(({ method, origin, path, by }) => ({ method, origin, path, by })), [

@@ -176,7 +176,10 @@ A path's segments become parameters in three steps:
    `all`, `count`, `bulk`, `api`, `v1`, `v2`, ...), and their responses agree:
    the members of their JSON, two levels down, have an average Jaccard
    similarity of at least 0.6, or their documents' titles end alike.
-3. **Rules**: a `path` rule names the template of the paths it matches.
+3. **Rules**: a `path` rule names the template of the paths it matches,
+   and a `literal` rule keeps the paths it matches as they are, whatever
+   their segments' shapes, their siblings or a `path` rule say; they count
+   as no sibling of the paths around them.
 
 A template that differs from another only in the types of its parameters
 merges with it, the parameter taking both, as `/posts/{postId}` for

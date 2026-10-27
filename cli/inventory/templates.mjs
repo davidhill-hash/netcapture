@@ -21,7 +21,9 @@
 //      the keys of their JSON have a Jaccard similarity of at least 0.6, or
 //      the titles of their documents end alike.
 //   3. Rules (rules.mjs): `path` templates name what they match; `literal`
-//      keeps a path as it is, when it is digested.
+//      keeps a path as it is, when it is digested and when it is merged: no
+//      value shape, sibling or path rule makes it a template, and it counts
+//      as no sibling of the paths around it.
 //
 // A template that differs from another only in the shapes of its
 // parameters merges with it, the parameter taking both types, as
@@ -244,10 +246,16 @@ export function buildTemplates(list, rules) {
     key: `${item.method} ${item.origin}${item.path}`,
     segments: item.path.split('/'),
     rule: null,
+    literal: false,
   }));
 
-  // Layer 3 first: a path rule decides, and its paths take no part in the rest.
+  // Layer 3 first: a literal rule keeps its paths as they are, and a path
+  // rule decides the others; neither's paths take part in the rest.
   for (const item of items) {
+    if (rules?.literal.some((r) => ruleMatchesPath(r, item.method, item.origin, item.path))) {
+      item.literal = true;
+      continue;
+    }
     const rule = rules?.path.find((r) => ruleMatchesPath(r, item.method, item.origin, item.path));
     if (!rule) continue;
     item.rule = rule;
@@ -259,7 +267,7 @@ export function buildTemplates(list, rules) {
     changed = false;
     const groups = new Map();
     for (const item of items) {
-      if (item.rule) continue;
+      if (item.rule || item.literal) continue;
       item.segments.forEach((segment, i) => {
         if (!i || shapeOf(segment) || segment.startsWith('{:') || !segment) return;
         const around = [...item.segments];
@@ -286,7 +294,7 @@ export function buildTemplates(list, rules) {
   const out = new Map();
   const byShape = new Map();
   for (const item of items) {
-    if (item.rule) continue;
+    if (item.rule || item.literal) continue;
     const loose = item.segments.map((s) => (shapeOf(s) ? '{}' : s)).join('/');
     const key = `${item.method} ${item.origin} ${loose}`;
     if (!byShape.has(key)) byShape.set(key, []);
@@ -310,6 +318,7 @@ export function buildTemplates(list, rules) {
     for (const m of group) out.set(m.key, template);
   }
   for (const item of items) {
+    if (item.literal) out.set(item.key, { path: item.path, params: [] });
     if (!item.rule) continue;
     const params = [];
     item.rule.segments.forEach((segment, i) => {

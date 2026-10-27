@@ -13,7 +13,8 @@
 // only. `#` begins a comment. `literal`, `split` and `route` decide what a
 // chunk's digest holds, so their text is part of the cache's key
 // (digestKey); `path` and `ignore` apply when digests are merged, and change
-// nothing that is cached.
+// nothing that is cached. `literal` applies then too: no sibling or path
+// rule makes its paths a template.
 
 import { createHash } from 'node:crypto';
 
