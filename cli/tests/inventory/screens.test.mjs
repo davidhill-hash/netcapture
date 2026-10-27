@@ -328,6 +328,25 @@ check('without page activity, screens are read from documents alone, and what wa
   assert.equal(both.screens.find((s) => s.path === '/admin/posts').visits, 4);
 });
 
+check('page activity counts on the capture\'s page sites only: a control of another site is not known, never "never clicked"', () => {
+  const log = adminWalk({ id: 'sites' });
+  log._capture.policy = { actions: true, outlines: true, pages: ['blog.example.com'] };
+  const b = logOf('other-site');
+  const p = b.page('https://shop.example.org/cart');
+  const cart = b.doc(p, 'https://shop.example.org/cart', '<title>Cart</title><button type="button">Apply coupon</button> <a href="#">Remove</a>', { begin: true });
+  log.pages.push(...b.log.pages.map((page) => ({ ...page, id: `x${page.id}` })));
+  log.entries.push({ ...cart, pageref: `x${cart.pageref}`, _tabId: 9, _frameId: 'SHOP' });
+  const r = report([captureOf(log)]);
+  const shop = r.screens.find((s) => s.origin === 'https://shop.example.org');
+  assert.deepEqual([shop.path, shop.visits, shop.visitsWithActions, shop.controls.map((c) => [c.name, c.seenWithActions])], ['/cart', 1, 0, [['Apply coupon', false], ['Remove', false]]]);
+  assert.deepEqual(r.coverage.neverClicked.map((c) => c.name), coverage.neverClicked.map((c) => c.name));
+  assert.equal(r.coverage.controlsNotKnown, 2);
+  assert.ok(coverageLines('blog', r.coverage).includes('                 2 more buttons on screens visited only without page activity, not known'));
+  // Pages "all", or a capture with no policy that recorded actions, records them on every site.
+  log._capture.policy = { actions: true, outlines: true, pages: 'all' };
+  assert.ok(report([captureOf(log)]).coverage.neverClicked.some((c) => c.name === 'Apply coupon'));
+});
+
 check('a redirect is no visit: the document it leads to is, without frames as an imported HAR has none', () => {
   const b = logOf('redirects');
   const p = b.page(`${BLOG}/old`);

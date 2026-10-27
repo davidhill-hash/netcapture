@@ -17,8 +17,9 @@
 // listed as partly covered. A button or a clickable anchor is clicked when
 // a click was recorded on its screen of the same name, its numbers and its
 // case set aside, whatever role the page and the agent gave it; one seen
-// only on screens visited by captures without page activity is not known,
-// and counted as such. One never clicked on a document's screen and on its
+// only on screens visited without page activity, by captures that recorded
+// none or on a site that was none of their page sites, is not known, and
+// counted as such. One never clicked on a document's screen and on its
 // routes', as their outlines show the same document, is listed once, with
 // the screens it is on: a click on one of them still counts on that screen
 // alone. Logouts and targets that delete are flagged and never suggested: a

@@ -880,11 +880,17 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
   }
   for (const capture of sorted) {
     const { actions } = recorded.get(capture.id);
+    const pages = capture.policy?.pages ?? 'all';
     // A capture's visits of each part, by its documents and its navigations: the more of the two.
     const counted = new Map();
     for (const digest of capture.digests) {
       for (const record of Object.values(digest.screens ?? {})) {
-        if (rules?.ignores(splitScreen(record.screen).origin)) continue;
+        const { origin } = splitScreen(record.screen);
+        if (rules?.ignores(origin)) continue;
+        // Page activity is recorded on the capture's page sites only: on a
+        // screen of another, nothing could have been clicked, unless an
+        // event recorded there says the agent ran.
+        const active = actions && (onSites(origin, pages) || record.navs > 0 || record.outlines > 0 || Object.keys(record.clicks ?? {}).length > 0 || Object.keys(record.submits ?? {}).length > 0);
         const template = screenTemplate(record.screen, templates);
         let group = groups.get(template);
         if (!group) {
@@ -898,12 +904,13 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
         }
         const tagged = { ...record, links: dict(), controls: dict() };
         for (const [key, l] of Object.entries(record.links)) setOwn(tagged.links, key, { ...l, captures: [capture.id] });
-        for (const [key, c] of Object.entries(record.controls)) setOwn(tagged.controls, key, { ...c, seenWithActions: actions ? c.n : 0 });
+        for (const [key, c] of Object.entries(record.controls)) setOwn(tagged.controls, key, { ...c, seenWithActions: active ? c.n : 0 });
         mergeFacts(part, tagged);
         part.captures.add(capture.id);
-        const c = counted.get(part) ?? { loads: 0, navs: 0 };
+        const c = counted.get(part) ?? { loads: 0, navs: 0, active: false };
         c.loads += record.loads;
         c.navs += record.navs;
+        c.active ||= active;
         counted.set(part, c);
         for (const kind of ['r', 'e']) for (const n of record.evidence?.[kind] ?? []) part.evidence.push({ capture: capture.id, kind, n });
         for (const [kind, at] of Object.entries(record.latest ?? {})) {
@@ -918,7 +925,7 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
       part.visits += visits;
       part.loads += c.loads;
       part.navs += c.navs;
-      if (actions) part.withActions += visits;
+      if (c.active) part.withActions += visits;
     }
   }
 
@@ -965,6 +972,19 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
   const target = createTargets(templates, extra);
   const out = screens.map(({ template, routing, part }) => screenJson(template, routing, part, { inventory, target })).sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? ''));
   return { screens: out, captures: sorted.map((c) => ({ id: c.id, actions: recorded.get(c.id).actions, navigations: recorded.get(c.id).navigates > 0 })), target };
+}
+
+/** Whether a screen's origin is on a capture's page sites, its policy's `pages`: 'all', or hosts and their subdomains (extension/policy.js onPageSites()). */
+function onSites(origin, pages) {
+  if (pages === 'all') return true;
+  if (!Array.isArray(pages)) return false;
+  let host;
+  try {
+    host = new URL(origin).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return false;
+  }
+  return pages.some((site) => typeof site === 'string' && (host === site.toLowerCase() || host.endsWith(`.${site.toLowerCase()}`)));
 }
 
 /** The query parameters that route the screens of one template (see buildScreens()). */

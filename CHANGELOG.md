@@ -504,8 +504,8 @@ project uses [Semantic Versioning](https://semver.org/).
   downloads never fetched. Logouts, links to other sites, `mailto:` and
   `tel:` are counted as skipped, and a target that deletes is marked
   `⚠ destructive`, never suggested. What was clicked is known only from
-  captures that recorded page activity (Light and Standard), and
-  `coverage` says so when none did.
+  captures that recorded page activity (Light and Standard), on their page
+  sites, and `coverage` says so when none did.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
   form and multipart bodies, responses by status with a redirect's
