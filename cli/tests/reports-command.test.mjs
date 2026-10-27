@@ -14,7 +14,7 @@
 // capture may be called project.json, and `rm` and `cache --clear` remove
 // what is cached. --capture, --origin, --types, --rules, --refresh,
 // --format json, OpenAPI's rules, a server without view=projects, a HAR
-// that is not one, and clear refusals.
+// that is not one, and clear refusals. And that the fixtures are in git.
 //
 //   node cli/tests/reports-command.test.mjs
 //
@@ -23,7 +23,7 @@
 // cache of the user's.
 
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -55,6 +55,16 @@ const check = (name, fn) => {
 const SECRET = 'test-secret';
 const CLI = fileURLToPath(new URL('../netcapture.mjs', import.meta.url));
 const FIXTURES = fileURLToPath(new URL('fixtures/', import.meta.url));
+
+// A fixture only on this disk passes every test here and fails them all in
+// a fresh clone, as in CI, so each one must be in git. Not checked outside a
+// git checkout.
+check('every fixture of cli/tests/fixtures/ is committed, not only on this disk', () => {
+  const git = spawnSync('git', ['ls-files', '--', '.'], { cwd: FIXTURES, encoding: 'utf8' });
+  if (git.status !== 0) return;
+  const tracked = git.stdout.split('\n');
+  assert.deepEqual(readdirSync(FIXTURES).filter((name) => !tracked.includes(name)), [], 'git add them');
+});
 const PROJECT = 'acme-shop';
 const BLOG = 'http://blog.example.test:8790';
 const har = (name) => JSON.parse(readFileSync(join(FIXTURES, name), 'utf8'));

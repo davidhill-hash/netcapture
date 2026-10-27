@@ -31,7 +31,8 @@
 // them without a browser: cli/tests/inventory/har-split.test.mjs,
 // digest.test.mjs and merge.test.mjs, cli/tests/reports-command.test.mjs,
 // and test/compat/new-cli-old-server.mjs. Those that check what the walk
-// holds (its endpoints, counts and evidence) change with it.
+// holds (its endpoints, counts and evidence) change with it. The fixtures
+// are committed, as the CLI's tests are run from a fresh clone.
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
