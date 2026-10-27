@@ -59,6 +59,8 @@ const FLOW_SKEW_MS = 5;
 const CHANNEL_IDS_MAX = 500;
 
 const API_TYPES = new Set(['xhr', 'fetch', 'ping', 'cspviolationreport', 'signedexchange']);
+/** An HTTP method, upper-cased: an imported HAR can hold any string, and a key holds its method before a space. */
+const METHOD = /^[A-Z][A-Z0-9_-]{0,19}$/;
 const READ_METHODS = new Set(['GET', 'HEAD']);
 /** Request headers that every browser sends, or that say nothing of an API: the others are listed. */
 const STANDARD_HEADERS = new Set([
@@ -350,7 +352,12 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const kind = classify(entry);
     if (kind === 'skip') return { entry, start, end, kind };
     if (kind === 'channel') return { entry, start, end, kind };
-    const method = String(entry._methodOverride || request.method || 'GET').toUpperCase();
+    // A request whose method is none is passed over; an override that is none is not taken.
+    const sent = String(request.method || 'GET').toUpperCase();
+    if (!METHOD.test(sent)) return null;
+    const override = typeof entry._methodOverride === 'string' ? entry._methodOverride.toUpperCase() : '';
+    const method = METHOD.test(override) && override !== sent ? override : sent;
+    const via = method === sent ? null : sent;
     const skeleton = skeletonOf(request.url, { rules, method });
     let url;
     try {
@@ -364,7 +371,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const postJson = kind === 'api' && postText && post?._encoding !== 'base64' ? parseBody(postText, post.mimeType)?.values?.[0] : undefined;
     const op = kind === 'api' ? discriminator(entry, method, skeleton.origin, url.pathname, postJson) : null;
     const key = `${method} ${skeleton.origin}${skeleton.path}${op ? ` ${op}` : ''}`;
-    return { entry, start, end, kind, method, skeleton, url, post, postText, postJson, op, key };
+    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postJson, op, key };
   }
 
   /** The facts a response holds for data flows and screens: its JSON, its HTML. */
@@ -400,10 +407,9 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     span(start, end);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);
-    const { method, skeleton, url: raw0, post, postText, postJson, op, key } = r;
+    const { method, via, skeleton, url: raw0, post, postText, postJson, op, key } = r;
     const request = entry.request;
     const response = isObject(entry.response) ? entry.response : {};
-    const via = entry._methodOverride ? String(request.method ?? '').toUpperCase() : null;
     const e = endpointOf(key, { method, origin: skeleton.origin, skeleton: skeleton.path, op, via, kind });
     e.calls += 1;
     if (e.evidence.length < 3) e.evidence.push(n);

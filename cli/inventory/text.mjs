@@ -82,12 +82,18 @@ function requiredQuery(e) {
   return names.length ? ` ?${names.join('&')}` : '';
 }
 
+/** A template that changed since the last run (merge.mjs templateNotes()), as a line. */
+function changedLine({ method, origin, was, now }) {
+  return `template changed: ${token(method, 10)} ${plain(`${origin}${was}`, 120)} is now ${token(method, 10)} ${plain(`${origin}${now}`, 120)}`;
+}
+
 /**
  * `netcapture endpoints`: the project's summary, where it was read from,
  * and one line per endpoint under its origin. `read` is { cached, read,
- * chunks, bytes } or { file }; `notes` lines to add, as templates changed.
+ * chunks, bytes } or { file }; `changed` the templates that changed since
+ * the last run (merge.mjs templateNotes()).
  */
-export function endpointsLines(inventory, { read = null, notes = [], types = 'api' } = {}) {
+export function endpointsLines(inventory, { read = null, changed = [], types = 'api' } = {}) {
   const api = inventory.endpoints.filter((e) => e.kind === 'api');
   const apiOrigins = new Set(api.map((e) => e.origin));
   const out = [
@@ -102,7 +108,7 @@ export function endpointsLines(inventory, { read = null, notes = [], types = 'ap
       : null;
   const second = [readText, made && `templates: ${made}`].filter(Boolean).join(' · ');
   if (second) out.push(second);
-  out.push(...notes);
+  out.push(...changed.map(changedLine));
   const byOrigin = new Map();
   for (const e of inventory.endpoints) {
     if (!byOrigin.has(e.origin)) byOrigin.set(e.origin, []);

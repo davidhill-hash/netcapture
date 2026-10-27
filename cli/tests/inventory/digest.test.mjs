@@ -262,6 +262,20 @@ check('a revalidated 304 counts as its 200, a body not stored as not seen, a met
   assert.deepEqual(Object.keys(patch.form).sort(), ['_method', 'title']);
 });
 
+check('a method that is no HTTP method is passed over, and an override that is none is not taken', () => {
+  const digest = digestEntries([
+    make(0, 'GET X', 'https://x.example.com/api/a'),
+    make(10, 'G\u001b]0;pwned\u0007', 'https://x.example.com/api/a'),
+    make(20, 'POST', 'https://x.example.com/api/a', { _methodOverride: 'PATCH ME' }),
+    make(30, 'post', 'https://x.example.com/api/a', { _methodOverride: 'delete' }),
+    make(40, 'PROPFIND', 'https://x.example.com/dav/a'),
+  ]);
+  assert.equal(digest.entries, 5);
+  assert.deepEqual(Object.keys(digest.endpoints).sort(), ['DELETE https://x.example.com/api/a', 'POST https://x.example.com/api/a', 'PROPFIND https://x.example.com/dav/a']);
+  assert.equal(digest.endpoints['POST https://x.example.com/api/a'].via, null);
+  assert.equal(digest.endpoints['DELETE https://x.example.com/api/a'].via, 'POST');
+});
+
 check('split and route rules make an endpoint of each value they read; a literal rule keeps a path', () => {
   const rules = parseRules('split POST /rpc by body:$.method\nroute /index.php by query:page\nliteral /api/v2/2024');
   const digest = digestEntries(

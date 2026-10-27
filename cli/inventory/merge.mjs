@@ -458,14 +458,17 @@ export function canonicalJson(value, indent = 2) {
   return JSON.stringify(sortKeys(value), null, indent);
 }
 
-/** Notes of templates that changed since the last run: a literal path that is now a parameter's. */
+/**
+ * The templates that changed since the last run, a literal path that is now
+ * a parameter's: [{ method, origin, was, now }], for text.mjs to print.
+ */
 export function templateNotes(before, after) {
   const notes = [];
   for (const [key, was] of Object.entries(before ?? {})) {
-    const now = after[key];
-    if (!now || now === was) continue;
+    const now = own(after, key);
+    if (typeof now !== 'string' || typeof was !== 'string' || now === was) continue;
     const { method, origin } = splitKey(key);
-    if (!/\{/.test(was) && /\{/.test(now)) notes.push(`template changed: ${method} ${origin}${was} is now ${method} ${origin}${now}`);
+    if (!/\{/.test(was) && /\{/.test(now)) notes.push({ method, origin, was, now });
   }
-  return notes.sort();
+  return notes.sort((a, b) => cmp(a.origin, b.origin) || cmp(a.was, b.was) || cmp(a.method, b.method));
 }

@@ -121,7 +121,9 @@ Each entry is one of:
 | static file | everything else: scripts, stylesheets, images, fonts, media |
 | live channel | a WebSocket, an `EventSource` or a `text/event-stream` response ([Live channels](#live-channels)) |
 
-Preflights and URLs that are not http(s) or ws(s) are passed over.
+Preflights, URLs that are not http(s) or ws(s), and requests whose method
+is not an HTTP method's name (a letter, then up to 19 letters, digits, `_`
+or `-`), as an imported HAR can hold, are passed over.
 `endpoints` lists API calls; `--types all` adds documents and static files.
 
 An endpoint is a method, an origin, a path template and, when the requests
@@ -130,7 +132,7 @@ or route rule](#rules), else the entry's `_operation`
 ([docs/extension.md](extension.md)), as `graphql:SearchProducts` or
 `jsonrpc:cart.update`. A POST that asks for another method with a
 `_method` field or an `X-HTTP-Method-Override` header is listed under that
-method, sent as POST. Statuses are counted after a revalidated `304` with a
+method, sent as POST, when it is a method's name. Statuses are counted after a revalidated `304` with a
 body is read as the `200` it stands for ([Reading
 entries](cli.md#reading-entries)); `0` is a request that failed.
 

@@ -62,7 +62,8 @@ const tilde = (path) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homed
 /**
  * The inventory a report reads: of --file, or of the project's captures on
  * the server, those --capture names or all of them. Resolves to {
- * inventory, read, notes }.
+ * inventory, read, changed }, `changed` the templates that changed since
+ * the last run of the whole project.
  */
 async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = {}) {
   if (!['api', 'all'].includes(types)) fail('--types takes api or all');
@@ -73,7 +74,7 @@ async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = 
     const capture = await readHarFile(file, rules);
     const project = flag('project') ?? capture.project ?? capture.id;
     const { inventory } = buildInventory({ project, captures: [capture], rules, types, origin, version: VERSION });
-    return { inventory, read: { file }, notes: [] };
+    return { inventory, read: { file }, changed: [] };
   }
   if (!client.secret) fail('NETCAPTURE_SECRET is not set; --file <path.har> reads a HAR without a server');
   const project = await projectOf(client, flag);
@@ -93,15 +94,15 @@ async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = 
   const refresh = refreshText === 'all' ? 'all' : new Set(refreshText ? refreshText.split(',') : []);
   const captures = await reader.readCaptures(project, chosen, { refresh });
   const { inventory, templates } = buildInventory({ project, captures, rules, types, origin, version: VERSION });
-  let notes = [];
+  let changed = [];
   // What changed since the last run is said of the whole project only.
   if (asked == null) {
     const before = await cache.readProject(project);
-    notes = templateNotes(before?.templates, templates);
+    changed = templateNotes(before?.templates, templates);
     await cache.writeProject(project, { templates });
     await cache.prune(project, new Set(rows.map((r) => r.id)));
   }
-  return { inventory, read: reader.read, notes };
+  return { inventory, read: reader.read, changed };
 }
 
 /** --project, or the server's one project. */
@@ -117,9 +118,9 @@ async function projectOf(client, flag) {
 /** `netcapture endpoints`: a project's endpoints, one line each under its origin. */
 export async function endpoints(ctx) {
   const format = formatOf(ctx.flag);
-  const { inventory, read, notes } = await inventoryOf(ctx);
+  const { inventory, read, changed } = await inventoryOf(ctx);
   if (format === 'json') return console.log(canonicalJson(inventory));
-  console.log(endpointsLines(inventory, { read, notes, types: ctx.flag('types', 'api') }).join('\n'));
+  console.log(endpointsLines(inventory, { read, changed, types: ctx.flag('types', 'api') }).join('\n'));
 }
 
 /** The endpoints of `inventory` that `text` names: "GET /api/orders/{orderId}", a concrete path, a full URL, with or without an operation. */

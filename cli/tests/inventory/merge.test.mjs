@@ -160,10 +160,20 @@ check('rules: an ignored origin is left out, a path rule names a parameter', () 
 });
 
 check('a template that changed since the last run is noted', () => {
-  assert.deepEqual(templateNotes({ 'GET https://x.example.com/posts/spring-update': '/posts/spring-update', 'GET https://x.example.com/a': '/a' }, { 'GET https://x.example.com/posts/spring-update': '/posts/{slug}', 'GET https://x.example.com/a': '/a' }), [
-    'template changed: GET https://x.example.com/posts/spring-update is now GET https://x.example.com/posts/{slug}',
-  ]);
+  const changed = templateNotes({ 'GET https://x.example.com/posts/spring-update': '/posts/spring-update', 'GET https://x.example.com/a': '/a' }, { 'GET https://x.example.com/posts/spring-update': '/posts/{slug}', 'GET https://x.example.com/a': '/a' });
+  assert.deepEqual(changed, [{ method: 'GET', origin: 'https://x.example.com', was: '/posts/spring-update', now: '/posts/{slug}' }]);
+  assert.ok(endpointsLines(inventory, { changed }).includes('template changed: GET https://x.example.com/posts/spring-update is now GET https://x.example.com/posts/{slug}'));
   assert.equal(templates[`GET ${BLOG}/shop/api/orders/{:integer}`], '/shop/api/orders/{orderId}');
+});
+
+check('a template change is printed as the endpoints are, a method a page wrote escaped', () => {
+  const evil = 'G\u001b]0;pwned\u0007';
+  const before = { [`${evil} https://x.example.com/posts/spring-update`]: '/posts/spring-update\u202e' };
+  const after = { [`${evil} https://x.example.com/posts/spring-update`]: '/posts/{slug}' };
+  const lines = endpointsLines(inventory, { changed: templateNotes(before, after) });
+  const note = lines.find((l) => l.startsWith('template changed: '));
+  assert.equal(note, 'template changed: "G\\u001b]0…" "https://x.example.com/posts/spring-update\\u202e" is now "G\\u001b]0…" https://x.example.com/posts/{slug}');
+  for (const line of lines) assert.ok(!/[\u0000-\u001f\u202e]/.test(line), line);
 });
 
 check('endpoints prints the summary, where it was read from, and a line per endpoint under its origin', () => {
