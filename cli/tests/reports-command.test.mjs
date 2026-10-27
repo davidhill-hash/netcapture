@@ -3,14 +3,18 @@
 // browser tests record (cli/tests/fixtures/), uploaded to a reference server
 // in several seqs with their events. They read the same through the chunk
 // views, through the HAR download of a server without them, and from a
-// local --file without any server; through a server that gives bodies as
-// blob references in its chunk views, as one with the blobs feature does,
-// they read each body they need again with view=entry, by its n, and no
-// other; the cache keeps what was read, a run again reads only the
-// listing, a seq added to a capture still recording is read with the seqs
-// its flows need, a finished capture is collapsed, and `rm` and `cache
-// --clear` remove what is cached. --capture, --origin, --types, --rules,
-// --refresh, --format json, OpenAPI's rules, and clear refusals.
+// local --file without any server, whose _capture is taken only for what is
+// valid; through a server that gives bodies as blob references in its chunk
+// views, as one with the blobs feature does, they read each body the
+// digests read again with view=entry, by its n, and no other, a few seqs
+// ahead at most, and take it only when it is the chunk's request; the
+// cache keeps what was read, a run again reads only the listing, a seq
+// added to a capture still recording is read with the seqs its flows need,
+// a seq of events only included, a finished capture is collapsed, a
+// capture may be called project.json, and `rm` and `cache --clear` remove
+// what is cached. --capture, --origin, --types, --rules, --refresh,
+// --format json, OpenAPI's rules, a server without view=projects, a HAR
+// that is not one, and clear refusals.
 //
 //   node cli/tests/reports-command.test.mjs
 //
