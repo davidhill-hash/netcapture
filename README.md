@@ -14,9 +14,9 @@ It consists of three parts:
   recording.
 - A **server** that stores captures and serves them. It runs on Vercel, in
   Docker, or as a plain Node.js process.
-- A **CLI** for listing, searching and downloading captures, and for
-  reports across a project's captures: its endpoints and live channels, and
-  its API as OpenAPI.
+- A **CLI** for listing, searching and downloading captures, for reports
+  across a project's captures: its endpoints and live channels, and its API
+  as OpenAPI, and for exporting a capture as a WACZ file to replay offline.
 
 ## Features
 
@@ -65,6 +65,10 @@ It consists of three parts:
   token); `netcapture channels` its WebSockets and event streams by message;
   and `netcapture export --format openapi` one origin as an OpenAPI 3.1
   document. Computed by the CLI, with a local cache, from any server.
+- `netcapture export <id> --format wacz` writes a capture as a WACZ 1.1.1
+  file, which ReplayWeb.page opens offline to click through its pages as
+  they were recorded, with cookies and authorization headers left out by
+  default. Written by the CLI, with no dependency, from any server.
 - One shared secret protects the API. The server rejects every authenticated
   request when no secret is configured.
 
@@ -148,7 +152,7 @@ netcapture get 20260909-164200-checkout --out checkout.har
 | [Extension](docs/extension.md) | Installation, settings, projects, what is recorded, limitations |
 | [CLI](docs/cli.md) | Installation, configuration and command reference |
 | [Events](docs/events.md) | The page activity a capture records with Actions or Outlines on: every kind of event, and how events join to requests |
-| [Reports and export](docs/export.md) | How the endpoint and channel reports are computed, what they keep, the rules file, the inventory format and the OpenAPI export |
+| [Reports and export](docs/export.md) | How the endpoint and channel reports are computed, what they keep, the rules file, the inventory format, the OpenAPI export, and the WACZ export and what it can replay |
 | [Protocol](docs/protocol.md) | HTTP API reference: endpoints, authentication, errors |
 | [Architecture](docs/architecture.md) | How the parts fit together; adding a storage backend |
 | [Implementing a server](docs/implementing-a-server.md) | Notes for writing a compatible server in another stack |

@@ -4,9 +4,10 @@ The CLI's reports read every capture of a project and say what its traffic
 shows: the endpoints the pages called, with their parameters, the shapes
 of their bodies and where the values they were sent came from, and the
 live channels they opened. `export --format openapi` writes one origin of
-them as an OpenAPI 3.1 document. This document describes how they are
-computed, what they keep, and the formats they write. [docs/cli.md](cli.md)
-has the commands.
+them as an OpenAPI 3.1 document, and `export --format wacz` one capture as
+a WACZ file, which replay tools open offline. This document describes how
+they are computed, what they keep, and the formats they write.
+[docs/cli.md](cli.md) has the commands.
 
 - [Where reports are computed](#where-reports-are-computed)
 - [Reading](#reading)
@@ -22,6 +23,7 @@ has the commands.
 - [Rules](#rules)
 - [The inventory format](#the-inventory-format)
 - [OpenAPI](#openapi)
+- [WACZ](#wacz)
 
 ## Where reports are computed
 
@@ -405,3 +407,244 @@ than one. What it describes is what was recorded, not what the API allows:
 directory the CLI runs in by default, with any character of either that is
 not a letter, a digit, `.`, `_` or `-` written `_`; `--out -` writes it to
 standard output.
+
+## WACZ
+
+`export <id> --format wacz` writes one capture as a
+[WACZ 1.1.1](https://specs.webrecorder.net/wacz/1.1.1/) file: its requests
+and responses as WARC/1.1 records, an index a replay tool looks them up
+by, and the list of its pages. [ReplayWeb.page](https://replayweb.page)
+opens it offline and lets a person click through the pages as they were
+recorded, as far as what was recorded allows ([Replay
+limits](#replay-limits)). Version 1.1.1 and not the 1.2.0 draft, whose
+package profile current replay tools refuse. The CLI writes the file
+itself, in `cli/wacz.mjs`, with no dependency: its own ZIP writer and
+CRC-32, the records, the index and the package.
+
+### What it holds
+
+```
+archive/data.warc.gz      a response and a request record for each entry written
+indexes/index.cdx         the records' CDXJ index; index.cdx.gz and index.idx from 2,048 lines on
+pages/pages.jsonl         the top-level documents loaded with GET
+netcapture/capture.json   the capture's metadata and policy, and what the export did
+netcapture/events.jsonl   its events, as --events chooses them, when there are any
+netcapture/skipped.jsonl  every entry left out, and why, when one was
+datapackage.json          the package: every file with its SHA-256 and size
+datapackage-digest.json   the SHA-256 of datapackage.json
+```
+
+Every file is STORED in the ZIP, never deflated: a replay tool reads a
+record from the WARC by its offset, and what is compressed already is not
+compressed again. The WARC's entry carries a zip64 extra field whatever its
+size, and the end records of zip64 are written when a size, an offset or
+the number of files needs them. `datapackage.json` has `profile:
+"data-package"`, `wacz_version: "1.1.1"`, the capture's label or id as
+`title`, `created`, `software`, the first page as `mainPageUrl` and
+`mainPageDate`, and `netcapture: { captureId, project, policy }`. A JSONL
+file with no lines is left out: a reader of the package takes a `.jsonl`
+for a table, and an empty one is none.
+
+### Reading
+
+The capture is read through the server's chunk views when it offers them,
+else through its HAR download, a piece at a time by the splitter that
+reads it for the reports ([Reading](#reading)), or from a local HAR with
+`--file`, with no server or secret. The file is written as it is read, so
+that memory holds one body at a time, and the index's lines. A body a
+chunk view gives as a blob reference is read again with `view=entry`,
+whatever its type, and taken only when it is the chunk's request; one
+that is not is left out as not read. A capture's id, which record ids
+derive from, is its listing's, or the `_capture.id` of a HAR, when it is a
+name as the protocol allows one, else the HAR file's name.
+
+### Records
+
+Each entry is first read as the shared reader reads it
+([Reading entries](cli.md#reading-entries)): a `304` that carries the body
+Chrome kept is the `200` it stands for, and a live channel's handshake
+and segments are one entry.
+
+| Entry | Written as |
+|---|---|
+| An http(s) request answered with a whole body, or with a status that has no body by its definition: 1xx, 204, 205, 3xx (a redirect's hops included) and an answer to HEAD | A `response` record, then a `request` record with the same `WARC-Target-URI` (the URL without its fragment) and `WARC-Date` (to the millisecond), the request's `WARC-Concurrent-To` the response's id |
+| A revalidated `304` with its body | As the `200` it stands for, with `WARC-JSON-Metadata: {"origStatus":304}` |
+| A `206` whose range is the whole body | As a `200`, without its `Content-Range` |
+| Anything else | Left out, and listed in `skipped.jsonl` ([What is left out](#what-is-left-out)) |
+
+A response record also carries `WARC-Protocol` (`http/1.1`, `h2`, `h3`),
+`WARC-IP-Address`, `WARC-Page-ID` (the entry's HAR page),
+`WARC-Resource-Type` (Chrome's, in lower case), and
+`WARC-Identified-Payload-Type` when the type Chrome read the body as is
+not the type its header gives. Every record has `sha256:` payload and
+block digests and an id of its own, `<urn:uuid:...>`, made from the
+capture's id and the entry's place in it, so that the same capture exports
+to the same records; `created`, the time the package says it was made, is
+`SOURCE_DATE_EPOCH` when it is set, so that it exports to the same bytes.
+Each record is a gzip member of its own, compressed at gzip's lowest level
+when its type is compressed already (images but SVG, audio, video, fonts,
+archives). A body that a later record repeats is written again: no
+`revisit` records.
+
+### Headers and bodies
+
+- A text body, which Chrome decoded from its charset, is written as UTF-8,
+  and its `Content-Type` says `charset=utf-8`, set or replaced. A base64
+  body is written as its bytes.
+- A response without a `Content-Type`, as Chrome reports a revalidated one,
+  has the type Chrome gave its body.
+- `Content-Encoding` and `Transfer-Encoding` are written as
+  `x-orig-content-encoding` and `x-orig-transfer-encoding`, since the body
+  is written decoded, and `Content-Length` is the body's length as written.
+- HTTP/2's pseudo-headers (`:authority`, `:path`, ...) are left out, and so
+  is a header whose value was recorded as `[redacted]`. A value's characters
+  outside ASCII are percent-encoded as UTF-8, and its line breaks dropped.
+- The status line is always `HTTP/1.1 <status> <reason>`, with the standard
+  reason when the entry has none, as an HTTP/2 response has none.
+- A request record's request line is the method and the URL's path and
+  query as recorded. `Host` comes from the `Host` header, else HTTP/2's
+  `:authority`, else the URL. Its body is the request's, its bytes when
+  it was binary. A body that was not kept, as one too large to upload, is
+  written empty, the record marked `WARC-Truncated: length`.
+
+### Lookup keys
+
+A replay tool finds a response by its request's URL and, for a POST or a
+PUT, by its body as well: ReplayWeb.page turns the body into a query
+appended to the URL, as warcio.js's `postToGetUrl()` does, and looks that
+up. The index keys each request that is not a GET the same way, so that
+the page replayed finds the response it was sent:
+
+| Request `Content-Type`, up to its `;`, exactly | Query |
+|---|---|
+| `application/x-www-form-urlencoded` | The body |
+| `application/json` | Its leaves, by key, `key.2_`, `key.3_`, ... when a key repeats; empty strings left out |
+| `text/plain` | The same, the body read as JSON; empty when it is not JSON |
+| `multipart/form-data` | Its simple fields |
+| Anything else, `+json` types included | `__wb_post_data=` and the body in base64 |
+
+The body is read as text, as ReplayWeb.page reads the request a replayed
+page makes: a binary body, or one in another charset, gets the key the
+lookup computes, which is not the base64 of its bytes that warcio.js's own
+indexer writes. The key is the URL with `__wb_method=<METHOD>&` and the
+query appended, the query cut to 4,096 characters as warcio.js's indexer
+cuts it, and read through `decodeURI()`. The index line gives `method` and `requestBody`, the
+query as the key has it. A boundary of a multipart form that holds a
+character a regular expression gives a meaning to gives no fields: warcio.js
+reads it as a pattern, which on a body of a page's making can take hours.
+Golden vectors made once with warcio.js 2.4.12 and wabac.js 2.27.4, which
+are not dependencies, pin the keys (`cli/tests/fixtures/wacz-keys.json`).
+ReplayWeb.page looks up only a POST and a PUT by their bodies: a PATCH or
+a DELETE replayed is looked up by its URL alone, and found when another
+request to that URL is, or by fuzzy matching. Exact matching is best effort:
+a body sent again with other values, as a timestamp, is found by fuzzy
+matching when it is found.
+
+### Index
+
+`indexes/index.cdx` holds a line per response record,
+`<urlkey> <timestamp> <json>`, sorted as bytes are:
+
+- `urlkey` is the URL, or a POST's or a PUT's key, as warcio.js's
+  `getSurt()` makes it: lower-cased, `www.` (and `www2.`, ...) dropped, the
+  host reversed, the port kept, the query's arguments sorted;
+- `timestamp` is `WARC-Date` in 17 digits, to the millisecond;
+- the JSON has `url`, `digest` (the payload's, `sha256:<hex>`), `mime`
+  (the response's type, without its parameters), `filename`
+  (`data.warc.gz`), `offset` and `length` (of the record's gzip member in
+  the WARC), `status`, and for a request that is not a GET, `method` and
+  `requestBody`.
+
+From 2,048 lines on, the lines are in `index.cdx.gz` instead, in gzip
+blocks of 1,024 lines, and `index.idx` begins with `!meta 0
+{"format":"cdxj-gzip-1.0","filename":"index.cdx.gz"}` and gives each
+block's first key and time, with its `offset`, `length` and `digest` in
+the compressed file. Two responses to one URL in the same millisecond are
+one to a replay tool, which shows one of them.
+
+### Pages
+
+`pages/pages.jsonl` begins with `{"format": "json-pages-1.0", "id":
+"pages", "title": "All Pages", "hasText": false}`, without which a replay
+tool drops the first page, then lists each page of the capture whose
+document was loaded with GET and is written as a `200`: `{ id, url, ts,
+title }`, `id` its HAR page, `ts` its response record's `WARC-Date`, and
+`title` the page's, or its URL. A page's document is the document request
+filed under it that started when the page did, else its first. Not listed:
+a single-page app's routes, which load no document; a page loaded by POST,
+as a form's answer, which a replay tool cannot open on its own; and a tab
+open before recording began, whose document was not recorded.
+
+### What is left out
+
+`netcapture/skipped.jsonl` has a line per entry left out, the entries of a
+live channel as one, each with the same members: `n` (`netcapture entry
+<id> <n>` reads it), `method`, `url`, `status`, `type`, `reason` and
+`detail`.
+
+| `reason` | Entries |
+|---|---|
+| `failed` | A request that failed, or has no status; `detail` is Chrome's error |
+| `preflight` | A CORS preflight, which the browser makes again itself |
+| `too-large` | A body larger than the capture kept |
+| `binary` | A body of a type that is not text, under Text only |
+| `body-skipped` | A body not kept for another reason, which `detail` gives |
+| `body-unavailable` | A body Chrome had discarded |
+| `body-unread` | A body stored as a blob reference that was not read again |
+| `no-body` | A response with no body recorded, although it had one |
+| `not-modified` | A `304` without the body it revalidated |
+| `partial` | A `206` that is part of a body |
+| `ping` | A beacon, whose answer a page never reads |
+| `eventsource` | An event stream, with how many segments and messages |
+| `websocket` | A WebSocket, with how many segments and frames: this version writes none, as replay cannot play one back |
+| `scheme` | What is not http(s), as `data:` and `blob:` |
+| `invalid` | What is not a request: no HTTP method, or no time it started |
+
+A response with no body is never written as an empty one: a replay tool
+does not read `WARC-Truncated` on a response, and would serve the empty
+body, which breaks a script or a stylesheet without a word.
+
+### Secrets
+
+A WACZ is a file, made to be opened and shared: by default it leaves out
+what a capture holds of a person's sessions.
+
+- With `--secrets strip`, the default, the `Cookie`, `Set-Cookie`,
+  `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and
+  `X-CSRF-Token` headers are left out of every record, and the network
+  masker is applied to request bodies again
+  ([Credential masking](extension.md#credential-masking)), so that a capture
+  recorded with Mask credentials off still leaves its typed credentials
+  out. Response bodies and URLs are written as recorded, and may hold
+  tokens, as a session id in a URL or a token in a JSON answer.
+- With `--events network`, the default, `events.jsonl` holds the page
+  activity netcapture records (`session`, `navigate`, `tab`, `dialog`,
+  `mark`, `gap`, the actions, `link`, `outline`, `snapshot`,
+  `screenshot`), and leaves out storage, IndexedDB and log events, whose
+  values routinely hold bearer and refresh tokens, and the events of other
+  recorders, of which nothing is known.
+- `--secrets keep` writes those headers and the request bodies as
+  recorded, and `--events all` every event. A WACZ written with either says
+  in its `description` that it is a credential, and the CLI says so.
+- A header whose name holds `x-netcapture-secret` is never written, whatever
+  the flags: the server's own secret is no part of a site.
+
+What the export removed, and what it did not, is in its summary and in
+`netcapture/capture.json`. Open a WACZ in ReplayWeb.page, whose website
+reads a file in the browser and sends it nowhere, or in its desktop app.
+netcapture never shows a WACZ in its own web UI: a page replayed there
+would run its scripts in the origin that holds the secret.
+
+### Replay limits
+
+- Live WebSocket and server-sent updates do not replay: the replay layer
+  stubs WebSocket, and this version writes no records for live channels.
+- A single-page app's routes are not pages of their own: one is reached by
+  replaying its page and clicking through to it.
+- A page loaded by POST cannot be opened from the page list.
+- A subresource that was not recorded is answered with a 404, never fetched
+  from the live site.
+- A capture replays with the bodies it kept. Network only keeps text
+  bodies up to 2 MB, so its pages replay without their fonts, images and
+  large bundles; Custom with Bodies All and No limit keeps every body
+  Chrome gives, up to 32 MiB each.

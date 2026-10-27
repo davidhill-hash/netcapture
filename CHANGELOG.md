@@ -480,6 +480,29 @@ project uses [Semantic Versioning](https://semver.org/).
   `x-netcapture` with calls, screens, data flows and evidence on each
   operation. Examples and enums, which are recorded values, are left out
   unless `--examples masked` asks for them.
+- `netcapture export <id> --format wacz` writes one capture as a WACZ 1.1.1
+  file, which ReplayWeb.page opens offline to click through its pages as
+  they were recorded ([docs/export.md](docs/export.md#wacz)). The CLI writes
+  it itself, with no dependency: its own ZIP writer, WARC/1.1 records of
+  each response and its request with their SHA-256 digests, a CDXJ index
+  that keys a POST or a PUT by its body as ReplayWeb.page looks it up, the
+  pages loaded with GET, the capture's metadata, policy and events, and a
+  datapackage with every file's digest. A revalidated `304` with its body is
+  written as the `200` it stands for, and a live channel's segments as one;
+  a text body is written as UTF-8, a binary one as its bytes. What a replay
+  tool would read wrongly, as a body that was not kept, a failed request, a
+  preflight or a beacon, is listed in `netcapture/skipped.jsonl` with why,
+  instead of written; this version writes no WebSocket records. By default
+  it leaves out cookies, authorization and other secret headers, masks
+  request bodies again, and leaves out storage and log events
+  (`--secrets keep` and `--events all` keep them, and say the file is then a
+  credential); the `x-netcapture-secret` header is never written. It reads
+  the capture through the chunk views, else its HAR download a piece at a
+  time, or a local HAR with `--file`, writes as it reads, and gives the same
+  bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
+  to standard output. CI checks the files it writes with py-wacz's `wacz
+  validate` and `warcio check`, in a job of their own that does not block a
+  merge.
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin
