@@ -21,6 +21,7 @@ they are computed, what they keep, and the formats they write.
 - [Screens](#screens)
 - [Live channels](#live-channels)
 - [Rules](#rules)
+- [Conventions](#conventions)
 - [The inventory format](#the-inventory-format)
 - [OpenAPI](#openapi)
 - [WACZ](#wacz)
@@ -306,6 +307,7 @@ literal /posts/archive                  this path is never templated
 split POST /rpc by body:$.method        an endpoint per value of this part of the request
 route /index.php by query:page          the same, for a page that routes by a parameter
 ignore origin metrics.example.com       leave this origin out
+attr data-bs-target opens #id           what a framework's attribute makes of an element
 ```
 
 A path may be preceded by a method and begin with an origin, as `path POST
@@ -313,10 +315,32 @@ https://shop.example.com/carts/{token}/items`, to match those only; `{name}`
 matches any one segment. `split` and `route` read `body:<$.path>`,
 `query:<name>` or `header:<name>`, the value masked and clipped, and take
 precedence over `_operation`. `ignore origin` takes a host or an origin.
-`literal`, `split` and `route` decide what a digest holds, so changing them
-reads the project again; `path` and `ignore` do not. A rule that cannot be
-read is an error that names its line, and so is an `attr` rule: it is for
-the screen and coverage reports, which this version does not have.
+`attr <attribute> <means>` adds an attribute to the [conventions
+table](#conventions): `link`, `click`, `method`, `remote`, `opens`
+(optionally followed by `#id`, which is what it means) or `request
+<METHOD>`, as `attr data-post request POST`; an attribute of the table
+named again takes the rule's meaning. `literal`, `split`, `route` and
+`attr` decide what a digest holds, so changing them reads the project
+again; `path` and `ignore` do not. A rule that cannot be read is an error
+that names its line.
+
+## Conventions
+
+Frameworks make an element a link, a request or a control with attributes
+of their own, which a page's HTML shows but its traffic does not. The
+reports read them by a table, `cli/inventory/conventions.json`, which a
+rules file extends with `attr` rules ([Rules](#rules)). An attribute
+matches an entry by its name, or by its name and then a dot and
+modifiers, as `@click.prevent` does.
+
+| Means | The element | The table has |
+|---|---|---|
+| `link` | goes to the URL its value names, as a link does | `ng-href` |
+| `request` | sends the entry's method to the URL its value names | htmx's `hx-get`, `hx-post`, `hx-put`, `hx-patch` and `hx-delete`, with or without `data-` |
+| `method` | a link whose own `href` is sent with the method its value names | `data-method` (Rails), `data-turbo-method` (Turbo) |
+| `remote` | a link its page fetches by script | `data-remote` (Rails) |
+| `click` | is clickable, a control | `data-bs-toggle`, `data-toggle`, `x-on:click`, `@click`, `v-on:click`, `wire:click`, `ng-click`, and Stimulus's `data-action` when it names a click (`click->menu#open`) or no event |
+| `opens` | opens the element of the page its value names (`#id`) | `data-bs-target`, `data-target` |
 
 ## The inventory format
 

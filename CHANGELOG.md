@@ -511,9 +511,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin
-  metrics.example.com`, each matched by an optional method and origin. A rule
-  that cannot be read is an error naming its line, as is an `attr` rule, for
-  the screen and coverage reports, which this version does not have.
+  metrics.example.com`, each matched by an optional method and origin, and
+  `attr data-bs-target opens #id`, which tells the reports what a
+  framework's attribute makes of an element, adding to the table of those
+  they know (`cli/inventory/conventions.json`): Rails' `data-method`,
+  htmx's `hx-*`, Turbo, Bootstrap, Alpine.js, Vue, Livewire, Stimulus and
+  AngularJS. A rule that cannot be read is an error naming its line.
 - The reports read a capture through the chunk views when a server lists
   them, else its HAR download a piece at a time, so that no capture is held
   whole, and keep each chunk's digest in a cache under

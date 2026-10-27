@@ -260,7 +260,25 @@ check('a rules file that cannot be read says where', () => {
   assert.throws(() => parseRules('split POST /rpc'), /line 1: split takes/);
   assert.throws(() => parseRules('split POST /rpc by cookie:x'), /line 1: .*body:, query: or header:/);
   assert.throws(() => parseRules('ignore host x'), /line 1: ignore takes/);
-  assert.throws(() => parseRules('attr data-bs-target opens #id'), /line 1: attr rules are read by the screen and coverage reports/);
+  assert.throws(() => parseRules('attr data-x'), /line 1: attr takes/);
+  assert.throws(() => parseRules('attr data-x opens .class'), /line 1: attr takes/);
+  assert.throws(() => parseRules('attr data-x means'), /line 1: attr takes .*not "means"/);
+  assert.throws(() => parseRules('attr data-x request'), /line 1: attr \.\.\. request takes a method/);
+  assert.throws(() => parseRules('attr "x" click'), /line 1: "\\"x\\"" is not an attribute's name/);
+});
+
+check('attr rules add to the conventions table, before its own entries, and change what a digest holds', () => {
+  const rules = parseRules('attr data-bs-target opens #id\nattr data-post request POST\nattr @tap click\nattr data-method link');
+  assert.deepEqual(rules.attr, [
+    { name: 'data-bs-target', means: 'opens' },
+    { name: 'data-post', means: 'request', method: 'POST' },
+    { name: '@tap', means: 'click' },
+    { name: 'data-method', means: 'link' },
+  ]);
+  assert.deepEqual(rules.conventions.slice(0, 4), rules.attr);
+  assert.ok(rules.conventions.some((e) => e.name === 'data-method' && e.means === 'method'), 'the table\'s own entry is still there, after the rule');
+  assert.equal(parseRules('').conventions.length, rules.conventions.length - 4);
+  assert.notEqual(parseRules('attr data-x click').digestKey, parseRules('').digestKey);
 });
 
 console.log('templates');
