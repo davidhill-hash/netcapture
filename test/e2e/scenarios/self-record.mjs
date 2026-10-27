@@ -20,12 +20,11 @@
 //      one on the site's address, 127.0.0.1 like the server, so the frame is
 //      same-site and in the page's own process; one on blog.example.test, so
 //      the frame is out of process, a child target the recorder stays
-//      attached to. Each frame of the reference server is unlocked; the
-//      application refuses to be framed (frame-ancestors 'none'), so its
-//      frames show Chrome's error page, their document requests made all the
-//      same. Each page sends the secret to an API of its own site, which
-//      echoes it in response headers, and to the server's API, which the
-//      browser refuses (CORS).
+//      attached to. Both servers refuse to be framed (frame-ancestors
+//      'none'), so the frames show Chrome's error page, their document
+//      requests made all the same. Each page sends the secret to an API of
+//      its own site, which echoes it in response headers, and to the
+//      server's API, which the browser refuses (CORS).
 //   3. A recorded tab goes to the web UI and unlocks it: it is let go, and
 //      attached again once it comes back to the site.
 //   4. Push now while recording, then Stop, which must upload everything.
@@ -182,25 +181,13 @@ await h.scenario('self-record', async (t) => {
       f.frame = f.page.frames().find((x) => x.parentFrame() === f.page.mainFrame());
       if (!f.frame) throw new Error(`no frame in ${f.url}: ${f.page.frames().map((x) => x.url())}`);
     }
-    if (isApp) {
-      const shown = await Promise.all(framePages.map((f) => f.frame.$('form input[type=password]').then(Boolean, () => false)));
-      t.check(
-        'the application refuses to be framed: neither frame shows its web UI',
-        shown.every((ui) => !ui) && framePages.every((f) => f.frame.url() !== `${server.url}/captures`),
-        JSON.stringify(framePages.map((f, i) => [f.label, f.frame.url(), shown[i]])),
-      );
-    } else {
-      // Chrome reports an out-of-process frame as a target of its own, which
-      // the recorder's auto-attach picks up; a same-site frame is not one.
-      const frameTargets = browser.targets().filter((x) => x.type() !== 'page' && x.url().startsWith(`${server.url}/`));
-      t.check(
-        'the cross-site frame of the server is out of process, and the same-site one is not',
-        frameTargets.length === 1,
-        JSON.stringify(frameTargets.map((x) => [x.type(), x.url()])),
-      );
-    }
+    const shown = await Promise.all(framePages.map((f) => f.frame.$('form input[type=password]').then(Boolean, () => false)));
+    t.check(
+      `the ${name} refuses to be framed: neither frame shows its web UI`,
+      shown.every((ui) => !ui) && framePages.every((f) => f.frame.url() !== `${server.url}/captures`),
+      JSON.stringify(framePages.map((f, i) => [f.label, f.frame.url(), shown[i]])),
+    );
     for (const f of framePages) {
-      if (!isApp) await unlock(f.page, f.frame, server);
       const calls = await f.page.evaluate((secret) => window.callApis(secret), h.SECRET);
       t.check(`the ${f.label} page sends the secret to its own site`, calls.site === 200, `site ${calls.site}, server ${calls.server}`);
     }
@@ -262,11 +249,10 @@ await h.scenario('self-record', async (t) => {
       `server tabs ${serverTabId} and ${newTabId}; attach calls ${JSON.stringify((log?.attaches ?? []).map((a) => a.tabId))}`,
     );
     const seen = log?.serverRequests ?? [];
-    // A frame the application refused has only its document request, which
-    // Chrome reports on whichever session holds the frame then; one of the
-    // reference server is out of process by the time it calls the API.
+    // A frame the server refused has only its document request, which
+    // Chrome reports on whichever session holds the frame then.
     const seenIn = (tabId, child) => seen.filter((r) => r.tabId === tabId && (child === null || r.child === child)).length;
-    const inCrossSite = seenIn(ids.crossSite, isApp ? null : true);
+    const inCrossSite = seenIn(ids.crossSite, null);
     t.check(
       "the recorder's sessions saw the server's requests in both frames, so leaving them out is the capture's doing",
       seenIn(ids.sameSite, false) > 0 && inCrossSite > 0,

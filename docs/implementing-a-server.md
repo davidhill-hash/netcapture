@@ -211,5 +211,7 @@ header. Insert API values into the page as text, not HTML: they come from
 the pages that were recorded. Serve the page with a Content-Security-Policy
 that runs only your own scripts and keeps other sites from framing it
 (`frame-ancestors 'none'`), and with `X-Content-Type-Options: nosniff` and
-`Referrer-Policy: no-referrer`, as the application does
+`Referrer-Policy: no-referrer`, as both servers in this repository do: the
+reference server names its page's one script and style sheet in the policy
+by their hashes, and the application gives each page a nonce
 ([architecture](architecture.md#server)).

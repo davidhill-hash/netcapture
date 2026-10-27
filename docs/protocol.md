@@ -794,6 +794,12 @@ Requirements when `ui` is present:
   the `x-netcapture-secret` header.
 - The page never places the secret in a URL.
 
+The page shows what recorded pages wrote. A server should serve it with a
+`Content-Security-Policy` that runs only the server's own scripts and keeps
+other sites from framing it (`frame-ancestors 'none'`), and with
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, as
+both servers in this repository do. Clients do not depend on these headers.
+
 ## Storage layout
 
 The protocol does not prescribe storage. Both implementations in this

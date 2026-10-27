@@ -701,9 +701,14 @@ project uses [Semantic Versioning](https://semver.org/).
   embed a plugin, set a base URL or send a form elsewhere; any other
   response, the API's and the extension's download among them, runs, loads
   and frames nothing. The API's own headers carry `nosniff` on both
-  servers, which docs/protocol.md now asks a server for. The web UI set no
-  policy, sent a Referer, and could be framed by any site; it now shows
-  what recorded pages wrote, in the Timeline (see Added).
+  servers, which docs/protocol.md now asks a server for. The reference
+  server's web UI carries nosniff, no Referer and a policy of its own,
+  which runs only its one script and applies only its one style sheet, each
+  named by its hash, and which no other site may frame; docs/protocol.md
+  now asks this of a server's web UI. The web UI set no policy, sent a
+  Referer, and could be framed by any site, on both servers; the
+  application's now shows what recorded pages wrote, in the Timeline (see
+  Added).
 
 ## [1.0.1] - UNRELEASED-DATE
 

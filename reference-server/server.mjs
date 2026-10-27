@@ -906,6 +906,37 @@ const BROWSE_PAGE = `<!doctype html>
 </script>
 `;
 
+/**
+ * The headers of BROWSE_PAGE, as docs/implementing-a-server.md asks of a web
+ * UI. The page shows what recorded pages wrote, so its policy runs its one
+ * script and applies its one style sheet, each named by its hash, loads
+ * nothing, connects only to this server, posts no form, and keeps every
+ * other site from framing it; nosniff, and no Referer.
+ */
+const BROWSE_HEADERS = (() => {
+  const hash = (tag) => {
+    const body = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(BROWSE_PAGE)?.[1];
+    if (body === undefined) throw new Error(`BROWSE_PAGE has no <${tag}>`);
+    return `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`;
+  };
+  return {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'content-security-policy': [
+      "default-src 'none'",
+      `script-src ${hash('script')}`,
+      `style-src ${hash('style')}`,
+      "connect-src 'self'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-ancestors 'none'",
+    ].join('; '),
+  };
+})();
+
 // --- wiring -----------------------------------------------------------------
 
 const server = createServer((req, res) => {
@@ -916,7 +947,7 @@ const server = createServer((req, res) => {
     const one = url.pathname.match(/^\/api\/captures\/([^/]+)$/);
     if (one) return captureRoute(req, res, url, decodeURIComponent(one[1]));
     if (url.pathname === '/captures') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.writeHead(200, BROWSE_HEADERS);
       return res.end(BROWSE_PAGE);
     }
     if (url.pathname === '/') {
