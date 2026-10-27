@@ -2,9 +2,10 @@
 // page's Content-Security-Policy (lib/security-headers.mjs) with a nonce of
 // its own. Next.js reads the nonce from the policy it is handed with the
 // request, and puts it on every script it writes, so that no inline script
-// runs without it. Every route has the other headers, and the policy of a
-// response that is not a page, from next.config.mjs; this one replaces that
-// policy on a page.
+// runs without it. Every route has the other headers from next.config.mjs,
+// and what this matcher leaves out the policy of a response that is not a
+// page, so that no response has two policies: keep its NOT_A_PAGE and this
+// matcher each other's opposite (lib/tests/security-headers.test.mjs).
 //
 // The matcher leaves out the API: Next.js buffers the body of a request a
 // proxy is in front of, and only up to 10 MB, where an upload's chunk can be
