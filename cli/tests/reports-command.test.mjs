@@ -256,6 +256,15 @@ try {
     assert.deepEqual(a.endpoints, b.endpoints);
     assert.deepEqual(a.channels, b.channels);
   });
+  // A HAR is anyone's: its _capture's times may be anything.
+  await writeFile(join(dir, 'odd-times.har'), JSON.stringify({ log: { ...NETWORK.log, _capture: { ...NETWORK.log._capture, startedAt: 1789208120412, endedAt: { at: 'noon' } } } }));
+  const oddTimes = await run(['export', '--format', 'openapi', '--origin', 'blog.example.test', '--file', join(dir, 'odd-times.har'), '--out', '-'], { cache: freshCache(), secret: null });
+  const oddJson = await run(['endpoints', '--file', join(dir, 'odd-times.har'), '--format', 'json'], { cache: freshCache(), secret: null });
+  check('a --file whose times are not times is read without them', () => {
+    assert.equal(oddTimes.code, 0, oddTimes.stderr);
+    assert.equal(JSON.parse(oddTimes.stdout).info.version, '0');
+    assert.deepEqual(JSON.parse(oddJson.stdout).captures.map((c) => [c.startedAt, c.endedAt]), [[null, null]]);
+  });
 
   const blobby = await startProxy(base, { blobs: true });
   proxies.push(blobby);

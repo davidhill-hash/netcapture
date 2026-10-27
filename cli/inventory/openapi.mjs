@@ -231,7 +231,9 @@ export function openApiDocument(inventory, origin, { examples = false } = {}) {
     }
     (paths[first.path] ??= {})[first.method.toLowerCase()] = op;
   }
-  const newest = inventory.captures.map((c) => c.startedAt).filter(Boolean).sort().at(-1);
+  // The day the newest capture began, of those whose start is a time.
+  const starts = inventory.captures.map((c) => (typeof c.startedAt === 'string' ? Date.parse(c.startedAt) : NaN)).filter(Number.isFinite);
+  const newest = starts.length ? new Date(Math.max(...starts)).toISOString() : null;
   const document = {
     openapi: '3.1.0',
     info: {

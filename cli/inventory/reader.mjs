@@ -290,5 +290,7 @@ export async function readHarFile(file, rules) {
   }
   const c = record.capture ?? {};
   const name = String(file).split(/[\\/]/).pop().replace(/\.har$/i, '');
-  return { id: typeof c.id === 'string' ? c.id : name, project: typeof c.project === 'string' ? c.project : null, startedAt: c.startedAt ?? null, endedAt: c.endedAt ?? null, status: 'file', entries: record.digest.entries, digests: [record.digest] };
+  // A HAR is anyone's: its times are kept only when they are times.
+  const time = (value) => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null);
+  return { id: typeof c.id === 'string' ? c.id : name, project: typeof c.project === 'string' ? c.project : null, startedAt: time(c.startedAt), endedAt: time(c.endedAt), status: 'file', entries: record.digest.entries, digests: [record.digest] };
 }
