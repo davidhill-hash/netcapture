@@ -28,11 +28,12 @@ test/
 | `stop-no-reattach` | Nothing is attached or recorded once Stop has begun: new tabs and navigations during Stop and the drain after it, and a Stop sent to a worker still resuming after a restart |
 | `two-phase-stop` | Stop answers before the upload it leaves, which runs afterwards under the keepalive; a capture started, and stopped, while the one before is still uploading; a worker restart while that upload waits on a chunk sent before Stop, which the next worker sends again exactly as pinned, with what was recorded since under the next seq, and without attaching anything |
 | `leftovers` | Entries a failed upload leaves after Stop: Push now, Save .har, and a new capture started while they wait, with the popup's waiting list and its Save .har and Discard |
-| `oversized-413` | Entries larger than the server accepts, refused by the server's limit and by a proxy's: cut down, uploaded, nothing stuck |
+| `oversized-413` | Entries larger than the server accepts: cut before they are sent when the handshake gives the limit, so that nothing is refused, and after a refusal by a server whose limit went down or by a proxy's; uploaded, nothing stuck |
 | `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, which cannot be uploaded, and a capture still recording |
 | `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
 | `entry-facts` | The facts an entry carries about its request (`_requestId`, `_loaderId`, `_target`, `_prerender`, `_operation`, `_methodOverride`, `postData._encoding`) on pages built to produce each, as the server's HAR has them; the HAR is valid, `index` is unaffected and release 1.0.0's CLI reads the capture the same; the application keeps them too. A frame and a worker still name themselves after a worker restart |
 | `chunk-views` | A capture uploaded in several chunks reads back chunk by chunk, through `view=chunks` and `view=chunk`, as the HAR download and the streamed index give it: every entry once, in order, and the same pages. Against the reference server, and the application when it is built |
+| `recording-settings` | What to record, chosen in the popup and in Settings: settings of release 1.0 read as the record they make and mirrored back, Network only and Custom with No limit, a choice made in the popup while Settings is open, which Settings shows and its Save keeps, and what each keeps of a JSON body over 2,000,000 bytes, a binary body and an image; the policy pinned at Start, shown while recording whatever Settings say, and kept by a server with the policy feature and, as a proxy in front of one without it sees, not sent to that one |
 | `self-record` | The server a capture uploads to is never recorded: tabs showing its web UI are never attached, a recorded tab that goes there is let go, its frames in recorded pages leave nothing, and the secret is nowhere in the HAR. Against the reference server, and the application when it is built |
 
 ## Compatibility
@@ -117,7 +118,8 @@ another release's). The reference server listens on every interface by
 itself, so it is started with `listen-preload.mjs`, which binds it to
 127.0.0.1 and reports the port it got. `startApp({ dataDir })` runs the built
 application. `startIngestProxy({ target, hold, refuse })` puts a proxy in
-front of either that logs every ingest request (op, seq, entries, status),
+front of either that logs every ingest request (op, seq, entries, the
+payload's top-level fields, status),
 and can hold some back, for a time or until a promise the scenario resolves,
 or refuse them. `startFixtureSite()` starts the site on
 free ports. `serverIndex()` reads a capture's index from the API.
@@ -132,8 +134,9 @@ of its own; `pageDone(page)` waits for a fixture page's script to finish.
 **The extension** (`extension.mjs`). `ext` drives the extension as a person
 does: `startCapture()`, `stopCapture()` (which waits for the upload Stop
 leaves, unless told not to), `pushNow()`, `pickProject()`,
-`saveHar()` and `discardWaiting()` click the real popup; `readPopup()` reads
-what it shows, its list of captures waiting to upload included. It also
+`chooseRecording()`, `saveHar()` and `discardWaiting()` click the real
+popup; `readPopup()` reads what it shows, its list of captures waiting to
+upload and its Record controls included. It also
 reads what the extension holds: `status()`, `recorderState()`,
 `queueCounts()` (with each capture's own counts in `byCapture`),
 `queuedEntries()`, `attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
@@ -147,7 +150,9 @@ secret in an otherwise empty environment, so it never reads a `.env` file.
 
 **Releases** (`release.mjs`). `exportRelease(dir, paths)` exports files of
 release 1.0.0 from its git tag with `git archive`, which writes nothing to the
-repository. A clone without tags needs `git fetch --tags`.
+repository. A clone without tags needs `git fetch --tags`. A release's CLI
+and conformance suite are exported as `RELEASE_CLI_PATHS`, with
+`extension/`, which the CLI imports from 1.1 on.
 
 ## Why the harness works the way it does
 
@@ -170,7 +175,9 @@ repository. A clone without tags needs `git fetch --tags`.
    Close it (`closePopup()`) before anything that depends on the worker being
    left alone.
 6. **Idle eviction does not happen under puppeteer:** its session on the
-   worker keeps it alive. `restartWorker()` stops it explicitly.
+   worker keeps it alive. `restartWorker()` stops it explicitly, after
+   detaching that session: Chrome keeps the target of a worker that stops
+   with a session attached, and gives it to the worker when it starts again.
 7. **The popup lags the worker by up to a second.** Use `waitForPopup()`.
 8. **The recorder writes its counters to storage on a 400 ms timer.** A worker
    stopped before that resumes with older counts, which real eviction, after

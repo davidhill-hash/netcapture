@@ -13,14 +13,19 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 | Extension | `extension/` | Manifest V3 extension. Plain ES modules, no build step. |
 | Server | `app/`, `lib/` | Next.js application (App Router, Node.js runtime). |
 | Web UI | `app/page.tsx`, `app/captures/` | Extension download page, and pages for browsing captures. |
-| CLI | `cli/netcapture.mjs` | Dependency-free Node.js script. |
+| CLI | `cli/netcapture.mjs` | Dependency-free Node.js program, run from a clone or through `npm link`, not a single file to copy: it imports the extension's `policy.js`, which defines the policy it prints. |
 | Conformance suite | `cli/verify.mjs` | Tests a running server against the [protocol](protocol.md). |
 | Reference server | `reference-server/server.mjs` | Single-file protocol implementation on `node:http`. |
 
 ## Recording
 
-1. On Start, the service worker attaches the Chrome debugger to the selected
-   tabs and enables auto-attach for child targets (iframes and workers).
+1. On Start, the service worker asks the server what it accepts and offers,
+   and meanwhile attaches the Chrome debugger to the selected tabs and
+   enables auto-attach for child targets (iframes and workers). Once the
+   server has answered, or failed to, it pins the capture's policy: what the
+   capture records, resolved from the record in Settings (`policy.js`), and
+   what the server offered. Uploads wait for it, and the capture's `start`
+   carries it to a server that keeps it.
    Popups and tabs a page opens do not come through auto-attach: they are
    tabs of their own, attached from `tabs.onCreated`, and only when every tab
    is recorded. A tab showing the server the capture uploads to is not
@@ -57,8 +62,9 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    attaches a tab; one restarted during the first phase finishes it, rather
    than resuming the capture.
 
-The capture's project, settings and current sequence number are persisted, so
-a service worker restart resumes the same capture with the same settings and
+The capture's project, settings, policy and current sequence number are
+persisted, so a service worker restart resumes the same capture with the same
+settings and
 without reusing sequence numbers. Page ids carry a tag drawn by each worker, so
 pages recorded after a restart do not replace earlier pages with the same
 number.
@@ -129,10 +135,10 @@ the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, batch sizing, DevTools command time limits, upload queue and upload path, what the upload client sends for the server's features), the storage backends' path and key checks, chunk listing and failed reads, the read route's streamed views when a storage read fails and when the client reads slowly, and the feature switch and policy limit (`lib/tests`); a concurrent-write test, an oversized-chunk test, a dot-only-name test, a test that a capture of more than 12,000 entries streams through the index and search, and that a client that pauses holds the server's reads back, a test of every view of a capture with a chunk file that cannot be read, and tests of the chunk views and the policy feature, each of which starts the reference server on a free local port, the policy test also the application, when it is built, with each `NETCAPTURE_FEATURES` setting (`reference-server/tests`); and tests of the conformance suite itself: that its "v1 clarifications" leave a server affected by dot-only names as it was, and which of its sections run, and fail, against which servers, and that `import` sends a HAR's policy only to a server that keeps it (`cli/tests`) |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, the presets, the recording record and its migration, the policy pinned at Start and its line, batch sizing, DevTools command time limits, upload queue and upload path, what the upload client sends for the server's features), the storage backends' path and key checks, chunk listing and failed reads, the read route's streamed views when a storage read fails and when the client reads slowly, and the feature switch and policy limit (`lib/tests`); a concurrent-write test, an oversized-chunk test, a dot-only-name test, a test that a capture of more than 12,000 entries streams through the index and search, and that a client that pauses holds the server's reads back, a test of every view of a capture with a chunk file that cannot be read, and tests of the chunk views and the policy feature, each of which starts the reference server on a free local port, the policy test also the application, when it is built, with each `NETCAPTURE_FEATURES` setting (`reference-server/tests`); and tests of the conformance suite itself: that its "v1 clarifications" leave a server affected by dot-only names as it was, and which of its sections run, and fail, against which servers, that `import` sends a HAR's policy only to a server that keeps it, and what `index` and `list` print of a capture's policy (`cli/tests`) |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
-| `npm run test:browser` | The extension in headless Chrome (`test/e2e/`), recording a local fixture site (`test/site/`) to the reference server: capture, upload and Stop, a capture read back through the chunk views, WebSockets, worker restarts, uploads that fail or are refused as too large, an upgrade from release 1.0.0, how tabs are attached, the server and its secret kept out of a capture. Also release 1.0.0's extension against this checkout's servers, and this checkout's extension against release 1.0.0's reference server |
+| `npm run test:browser` | The extension in headless Chrome (`test/e2e/`), recording a local fixture site (`test/site/`) to the reference server: capture, upload and Stop, a capture read back through the chunk views, WebSockets, worker restarts, uploads that fail or are refused as too large, an upgrade from release 1.0.0, how tabs are attached, the server and its secret kept out of a capture, what to record chosen in the popup and Settings and pinned as the capture's policy. Also release 1.0.0's extension against this checkout's servers, and this checkout's extension against release 1.0.0's reference server |
 | `npm run test:compat` | Release 1.0.0's conformance suite and CLI against the reference server and the application, and this checkout's suite against release 1.0.0's reference server (`test/compat/`) |
 
 CI runs all of them, and runs the conformance suite against the reference

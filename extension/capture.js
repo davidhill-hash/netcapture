@@ -1351,15 +1351,17 @@ export class Capture {
 /**
  * A copy of `entry` that serialises to at most `maxBytes`.
  *
- * For an entry the server refuses as too large on its own. A chunk always
- * carries at least the oldest pending entry, so making batches smaller cannot
- * help one that is over the limit by itself: it would be refused on every
- * retry and hold up everything recorded after it. Instead the request is kept
- * and the parts that can be large are given up, stopping as soon as it fits:
- * the response body, then the request body, then the WebSocket frames that do
- * not fit. Each is marked on the entry. The input is not modified.
+ * For an entry too large for the server on its own. A chunk always carries
+ * at least the oldest pending entry, so making batches smaller cannot help
+ * one that is over the limit by itself: it would be refused on every retry
+ * and hold up everything recorded after it. Instead the request is kept and
+ * the parts that can be large are given up, stopping as soon as it fits: the
+ * response body, then the request body, then the WebSocket frames that do
+ * not fit. Each body given up is marked `_bodySkipped: reason`: by default
+ * 'too-large', as after a 413, and 'too-large-for-server' when the server's
+ * limit was known before the send. The input is not modified.
  */
-export function fitEntry(entry, maxBytes) {
+export function fitEntry(entry, maxBytes, reason = 'too-large') {
   if (byteSize(entry) <= maxBytes) return entry;
   const out = structuredClone(entry);
 
@@ -1367,7 +1369,7 @@ export function fitEntry(entry, maxBytes) {
   if (content?.text) {
     delete content.text;
     delete content.encoding;
-    content._bodySkipped = 'too-large';
+    content._bodySkipped = reason;
     if (byteSize(out) <= maxBytes) return out;
   }
 
@@ -1376,7 +1378,7 @@ export function fitEntry(entry, maxBytes) {
     post.text = '';
     delete post.params;
     delete post._encoding;
-    post._bodySkipped = 'too-large';
+    post._bodySkipped = reason;
     if (byteSize(out) <= maxBytes) return out;
   }
 

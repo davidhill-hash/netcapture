@@ -138,7 +138,7 @@ async function upload(server, captureId, label, { entries, pages }) {
 }
 
 await h.scenario('compat-old-cli', async (t) => {
-  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), ['cli']);
+  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), h.RELEASE_CLI_PATHS);
   const old = join(release, 'cli', 'netcapture.mjs');
   const servers = [
     ['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') })],

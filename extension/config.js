@@ -4,6 +4,7 @@
 // opt-in.
 
 import { BAKED_SERVER_BASE } from './baked.js';
+import { bodyCeiling, legacyMirror, normalizeRecord, recordFromLegacy } from './policy.js';
 
 export const DEFAULTS = {
   /**
@@ -34,9 +35,19 @@ export const DEFAULTS = {
   /** false keeps everything in the extension's own database instead of uploading. */
   uploadEnabled: true,
 
-  /** 'all' | 'text' | 'none': which response bodies to pull out of Chrome. */
+  /**
+   * What captures record: a preset, or Custom, and the switches (see
+   * normalizeRecord() in policy.js). null until it is first read, when it is
+   * built from `bodies` and `maxBodyBytes` (see loadRecord()).
+   */
+  record: null,
+  /**
+   * The settings of release 1.0, which a record replaces. Read once, to
+   * build the record, and from then on written with every change to it
+   * (see saveRecord()), for a rollback to 1.0. A capture records with what
+   * loadConfig() derives from the record instead.
+   */
   bodies: 'text',
-  /** Maximum stored size of a single response body, in bytes. */
   maxBodyBytes: 2_000_000,
   /** Chrome inlines request post bodies up to this size, in bytes. */
   maxPostBytes: 1_000_000,
@@ -74,10 +85,47 @@ export function normalizeProject(raw, fallback = 'default') {
   return cleaned && !/^\.+$/.test(cleaned) ? cleaned : fallback;
 }
 
+/** The record in `stored` storage, or the one its legacy keys make when it has none. */
+export function recordOf(stored) {
+  return normalizeRecord(stored?.record) ?? recordFromLegacy(stored ?? {});
+}
+
+/**
+ * Save the record captures will record with, made valid, and mirror it into
+ * the legacy keys (see legacyMirror() in policy.js). The one writer of all
+ * three, so that they never disagree. Resolves to the record saved.
+ */
+export async function saveRecord(record) {
+  const valid = normalizeRecord(record) ?? recordFromLegacy({});
+  await chrome.storage.local.set({ record: valid, ...legacyMirror(valid) });
+  return valid;
+}
+
+/**
+ * The record captures will record with. A browser that has none yet, a
+ * fresh one or one that ran release 1.0, gets the one its legacy keys make,
+ * saved.
+ */
+export async function loadRecord() {
+  const stored = await chrome.storage.local.get({ record: null, bodies: DEFAULTS.bodies, maxBodyBytes: DEFAULTS.maxBodyBytes });
+  const record = recordOf(stored);
+  if (!stored.record) await saveRecord(record);
+  return record;
+}
+
+/**
+ * The settings, with the body settings a capture applies derived from the
+ * record: `bodies`, and `maxBodyBytes` as the largest body kept, a number
+ * also under No limit (see bodyCeiling() in policy.js).
+ */
 export async function loadConfig() {
   const stored = await chrome.storage.local.get(DEFAULTS);
+  const record = stored.record ? recordOf(stored) : await loadRecord();
   return {
     ...stored,
+    record,
+    bodies: record.bodies,
+    maxBodyBytes: bodyCeiling(record.maxBodyBytes),
     serverBase: String(stored.serverBase || '').trim().replace(/\/+$/, ''),
     ingestSecret: String(stored.ingestSecret || '').trim(),
     project: normalizeProject(stored.project),
@@ -100,6 +148,7 @@ export async function loadConfig() {
 export const PINNED_SETTINGS = [
   'serverBase',
   'uploadEnabled',
+  'record',
   'bodies',
   'maxBodyBytes',
   'maxPostBytes',
@@ -125,9 +174,13 @@ export function pinSettings(config) {
  * it did before.
  */
 export function captureConfig(stored, { project = null, resume = null } = {}) {
+  const pinned = resume?.settings || null;
   return {
     ...stored,
-    ...(resume?.settings || {}),
+    ...(pinned || {}),
+    // One begun by 1.0.1 pinned its body settings without a record: the
+    // record they make is what it records with.
+    ...(pinned && !pinned.record ? { record: recordFromLegacy(pinned) } : {}),
     project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
   };
 }

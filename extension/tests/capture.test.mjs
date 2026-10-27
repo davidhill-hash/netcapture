@@ -1654,6 +1654,11 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     assert.equal(fitted.request.postData.params, undefined);
     assert.equal(fitted.request.postData._bodySkipped, 'too-large');
   });
+  check('the bodies it drops are marked with the reason given', () => {
+    const cut = fitEntry(http, 64_000, 'too-large-for-server');
+    assert.equal(cut.response.content._bodySkipped, 'too-large-for-server');
+    assert.equal(cut.request.postData._bodySkipped, 'too-large-for-server');
+  });
   check('the response body goes first, and the request body only if needed', () => {
     const kept = fitEntry(http, 1_100_000);
     assert.equal(kept.response.content.text, undefined);

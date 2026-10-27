@@ -201,6 +201,14 @@ try {
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
   });
 
+  await check('/bodies-mix fetches a body of each kind, of the sizes asked for', async () => {
+    const page = await (await fetch(local('/bodies-mix?token=bm&text=2500000&binary=4096'))).text();
+    assert.ok(page.includes("fetch('/random?bytes=2500000&token=bm-text')"), 'the text body');
+    assert.ok(page.includes("fetch('/binary?bytes=4096&seed=bm-binary')"), 'the binary body');
+    assert.ok(page.includes("fetch('/image.png?token=bm')") && page.includes("fetch('/api/items.json?token=bm-small')"), 'the image and the small JSON');
+    assert.equal((await fetch(local('/bodies-mix?text=many'))).status, 400);
+  });
+
   await check('/redirect follows its hops, also to another host', async () => {
     let res = await fetch(local('/redirect?hops=3&status=301&to=/api/items.json?token=r'), { redirect: 'manual' });
     assert.equal(res.status, 301);

@@ -91,34 +91,62 @@ export class Uploader {
      * Features), from the last handshake that answered. None until then.
      */
     this.features = [];
+    /** Why the last handshake went unanswered, or null. See handshake(). */
+    this.handshakeError = null;
   }
 
   /**
-   * Ask the server what chunk size it accepts, before the first chunk goes out.
+   * Ask the server what it accepts and offers, before anything is sent.
    *
    * The request-body ceiling is a property of the host, not of the protocol, so
-   * a self-hosted server can raise it. Unauthenticated and best-effort: a
-   * server that does not answer keeps the conservative default, which is also
-   * the behaviour for servers predating this endpoint.
+   * a self-hosted server can raise it. Unauthenticated. Resolves to:
+   *
+   * - the capabilities, for a server that answered with them;
+   * - {} for one that answered without them, as one that does not implement
+   *   the handshake does, with a 404 or a body that is not a JSON object: it
+   *   offers no feature, and the conservative default limit applies;
+   * - null when the question went unanswered, with the reason in
+   *   handshakeError: a network error, no answer in time, or a 5xx or 429,
+   *   which a server answers while it cannot serve. What an earlier
+   *   handshake learnt then still holds, and the caller asks again later.
    */
   async handshake() {
     if (!this.base) return null;
+    let res;
+    let text;
     try {
-      const res = await fetchWithin(TIMEOUTS.get, `${this.base}/api/ingest`, { method: 'GET' });
-      if (!res.ok) return null;
-      const caps = await res.json();
-      if (Number(caps.maxChunkBytes) > 0) this.maxChunkBytes = Number(caps.maxChunkBytes);
-      this.serverProtocol = Number(caps.protocol) || null;
-      // Accept only a same-server path: the value ends up in a link the popup
-      // opens.
-      this.ui = typeof caps.ui === 'string' && /^\/[^/\\]/.test(caps.ui) ? caps.ui : null;
-      // Absent, as from a server of 1.0, means none; so does anything that is
-      // not a list of names.
-      this.features = Array.isArray(caps.features) ? caps.features.filter((f) => typeof f === 'string') : [];
-      return caps;
-    } catch {
+      res = await fetchWithin(TIMEOUTS.get, `${this.base}/api/ingest`, { method: 'GET' });
+      if (res.status >= 500 || res.status === 429) {
+        this.handshakeError = `GET /api/ingest ${res.status}`;
+        return null;
+      }
+      text = await res.text();
+    } catch (err) {
+      this.handshakeError = String(err?.message || err);
       return null;
     }
+    this.handshakeError = null;
+    let caps = null;
+    try {
+      caps = res.ok ? JSON.parse(text) : null;
+    } catch {
+      /* not JSON: not a netcapture server's answer */
+    }
+    if (caps === null || typeof caps !== 'object' || Array.isArray(caps)) {
+      this.serverProtocol = null;
+      this.ui = null;
+      this.features = [];
+      return {};
+    }
+    if (Number(caps.maxChunkBytes) > 0) this.maxChunkBytes = Number(caps.maxChunkBytes);
+    this.serverProtocol = Number(caps.protocol) || null;
+    // Accept only a same-server path: the value ends up in a link the popup
+    // opens.
+    this.ui = typeof caps.ui === 'string' && /^\/[^/\\]/.test(caps.ui) ? caps.ui : null;
+    // Absent, as from a server of 1.0, means none; so does anything that is
+    // not a list of names.
+    this.features = Array.isArray(caps.features) ? caps.features.filter((f) => typeof f === 'string') : [];
+    return caps;
   }
 
   /** null when the server is silent or too old to report a version. */

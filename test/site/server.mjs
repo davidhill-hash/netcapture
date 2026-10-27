@@ -251,6 +251,23 @@ const pages = {
     ),
 
   /**
+   * One response body of each kind the body settings tell apart: JSON of
+   * exactly `text` bytes that does not compress (/random), `binary` bytes of
+   * application/octet-stream (/binary), a PNG, and a small JSON. Five
+   * requests with the document.
+   */
+  bodiesMix: ({ token, text, binary }) =>
+    html(
+      'loading',
+      '<p>bodies of every kind</p>',
+      finish(`
+        await (await fetch('/random?bytes=${text}&token=${token}-text')).text();
+        await (await fetch('/binary?bytes=${binary}&seed=${token}-binary')).arrayBuffer();
+        await (await fetch('/image.png?token=${token}')).arrayBuffer();
+        await (await fetch('/api/items.json?token=${token}-small')).json();`),
+    ),
+
+  /**
    * Large entries: a `big`-byte incompressible body, a socket that exchanges
    * `frames` messages of `frame` characters (each echoed) `gap` ms apart and
    * closes, `small` GETs and a POST after both, and with ws2=1 a second such
@@ -612,6 +629,13 @@ function routes(site) {
     sendHtml(
       res,
       pages.bodiesPage({ token: p.text('token', 'bodies'), bytes: p.int('bytes', 5_000_000), slowMs: p.int('slowMs', 1500, { max: 60_000 }) }),
+    );
+  });
+  r.set('/bodies-mix', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.bodiesMix({ token: p.text('token', 'mix'), text: p.int('text', 3_000_000), binary: p.int('binary', 300_000) }),
     );
   });
   r.set('/heavy-page', (req, res, url) => {

@@ -37,6 +37,10 @@
       .waiting .actions { display: flex; gap: 6px; margin-top: 6px; }
       .waiting button { padding: 3px 8px; font-size: 12px; }
       a { color: #0066cc; }
+      .summary { color: #6e6e73; font-size: 12px; margin-top: 3px; }
+      details { margin-top: 8px; }
+      details > summary { cursor: pointer; color: #6e6e73; font-size: 12px; }
+      details .field { margin-top: 6px; }
       .hidden { display: none; }
     </style>
   </head>
@@ -53,6 +57,28 @@
       <label for="label">Label</label>
       <input type="text" id="label" placeholder="e.g. checkout 500s" />
     </div>
+
+    <div class="field">
+      <label for="preset">Record</label>
+      <select id="preset"></select>
+      <div class="summary" id="recordSummary"></div>
+    </div>
+
+    <details id="streams">
+      <summary>Streams</summary>
+      <div class="field">
+        <label for="bodies">Bodies</label>
+        <select id="bodies">
+          <option value="text">Text</option>
+          <option value="all">All</option>
+          <option value="none">None</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="cap">Cap</label>
+        <select id="cap"></select>
+      </div>
+    </details>
 
     <div class="setup hidden" id="setup">
       <div id="setupText"></div>

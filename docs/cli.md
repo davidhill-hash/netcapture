@@ -1,7 +1,10 @@
 # CLI
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
-on a netcapture server. It is a single Node.js script with no dependencies.
+on a netcapture server. It is a Node.js program with no dependencies, run from
+a clone of the repository, or through `npm link` as below. It is not a single
+file to copy: `cli/netcapture.mjs` imports the extension's
+`extension/policy.js`, which defines the recording policy it prints.
 
 - [Install](#install)
 - [Configure](#configure)
@@ -62,21 +65,41 @@ Lists captures, newest first. Without `--project`, captures from all projects
 are listed. `--limit` defaults to 50 and is capped at 200 by the server.
 `--before` returns captures older than the given id, for paging.
 
+Each capture's line names what the extension recorded it with, from its
+policy (see `index`): Network only, Custom, or `policy not recorded` for a
+capture without one, such as one recorded by release 1.0 or kept by a server
+without the [`policy` feature](protocol.md#policy).
+
 ```
 $ netcapture list --project acme-shop --limit 2
 20260909-164200-checkout  [acme-shop]
-  2026-09-09 16:42   1204 requests   11.0M  checkout 500
+  2026-09-09 16:42   1204 requests   11.0M  Network only  checkout 500
 20260908-101500-login  [acme-shop]
-  2026-09-08 10:15    312 requests    2.4M ● recording  login redirect loop
+  2026-09-08 10:15    312 requests    2.4M ● recording  policy not recorded  login redirect loop
 ```
 
 ### `index <id> [--grep <regex>] [--limit <n>]`
 
-Prints one line per request: index, status, method, duration, size and URL.
-`--grep` filters by URL (case-insensitive regular expression).
+Prints what the capture recorded, then one line per request: index, status,
+method, duration, size and URL. `--grep` filters by URL (case-insensitive
+regular expression).
+
+The first line is the capture's policy, the settings the extension pinned
+when recording started ([docs/extension.md](extension.md#the-policy)): the
+preset, which response bodies were kept and the largest, what was chosen but
+not recorded and why, and whether cookies and auth headers were redacted. A
+request without a body, or a request that is not there, can then be told from
+one that was never recorded. The largest body is printed exactly, in the
+units Settings offers caps in: `2M` is 2,000,000 bytes, and `32MiB` is
+Chrome's own ceiling of 33,554,432 bytes, which a capture recorded with No
+limit prints as `≤32MiB (no limit)`. Any other size is printed in bytes. A capture without a policy prints
+`policy: not recorded`, with the `bodies` its start sent when it has one.
+What another client wrote into a policy is printed with control characters
+escaped.
 
 ```
 $ netcapture index 20260909-164200-checkout --grep /api/
+policy: Network only · bodies text ≤2M · cookies kept
 3 of 1204 requests
   212  200 GET        41ms   1.2K  https://shop.example.com/api/cart
   214  500 POST      138ms   4.1K  https://shop.example.com/api/checkout

@@ -6,7 +6,24 @@
 
 import assert from 'node:assert/strict';
 
-import { DEFAULTS, captureConfig, normalizeProject, pinSettings } from '../config.js';
+import { DEFAULTS, captureConfig, loadConfig, loadRecord, normalizeProject, pinSettings, recordOf, saveRecord } from '../config.js';
+import { CHROME_BODY_CEILING, PRESETS, presetRecord } from '../policy.js';
+
+// chrome.storage.local, as config.js uses it: get(defaults) fills in what is
+// missing, and set() merges.
+const storage = {};
+globalThis.chrome = {
+  storage: {
+    local: {
+      get: async (defaults) => ({ ...(defaults && typeof defaults === 'object' ? defaults : {}), ...structuredClone(storage) }),
+      set: async (values) => void Object.assign(storage, structuredClone(values)),
+    },
+  },
+};
+const resetStorage = (values = {}) => {
+  for (const key of Object.keys(storage)) delete storage[key];
+  Object.assign(storage, structuredClone(values));
+};
 
 /** safeName()'s rule: the name pattern, and not a name made only of dots. */
 const SAFE = /^(?!\.+$)[A-Za-z0-9._-]{1,120}$/;
@@ -123,6 +140,100 @@ check('a capture started by 1.0.0, with no pinned settings, resumes with current
 check('the pinned settings never carry the secret', () => {
   assert.ok(!('ingestSecret' in pinSettings({ ...DEFAULTS, ingestSecret: 's' })));
 });
+
+check('the pinned settings carry the recording record', () => {
+  const record = { ...presetRecord('network'), preset: 'custom', bodies: 'all', maxBodyBytes: null };
+  assert.deepEqual(pinSettings({ ...DEFAULTS, record }).record, record);
+});
+
+check('a capture started by 1.0.1, which pinned only bodies and maxBodyBytes, resumes with the record they make', () => {
+  const settings = { bodies: 'all', maxBodyBytes: 5_000_000, redactSecrets: false };
+  const now = { ...DEFAULTS, record: presetRecord('network'), bodies: 'text', maxBodyBytes: 2_000_000 };
+  const config = captureConfig(now, { resume: { project: 'blog', settings } });
+  assert.deepEqual(config.record, { ...PRESETS.network, preset: 'custom', bodies: 'all', maxBodyBytes: 5_000_000 });
+  assert.equal(config.bodies, 'all');
+  assert.equal(config.maxBodyBytes, 5_000_000);
+});
+
+check('recordOf takes the stored record, or builds one from the legacy keys', () => {
+  assert.deepEqual(recordOf({ record: { preset: 'network' }, bodies: 'all', maxBodyBytes: 5 }), presetRecord('network'));
+  assert.deepEqual(recordOf({ record: null, bodies: 'all', maxBodyBytes: 5_000_000 }), {
+    ...PRESETS.network,
+    preset: 'custom',
+    bodies: 'all',
+    maxBodyBytes: 5_000_000,
+  });
+  assert.deepEqual(recordOf({}), presetRecord('network'));
+});
+
+// --- the stored record --------------------------------------------------------
+{
+  // A browser that ran release 1.0, whose Settings saved text bodies up to
+  // 500,000 bytes.
+  resetStorage({ bodies: 'text', maxBodyBytes: 500_000, serverBase: 'https://netcapture.example.com' });
+  const migrated = await loadRecord();
+  const afterMigration = structuredClone(storage);
+  const again = await loadRecord();
+  check('a record missing from storage is built from the legacy keys, and saved', () => {
+    assert.deepEqual(migrated, { ...PRESETS.network, preset: 'custom', maxBodyBytes: 500_000 });
+    assert.deepEqual(afterMigration.record, migrated);
+    assert.equal(afterMigration.bodies, 'text');
+    assert.equal(afterMigration.maxBodyBytes, 500_000);
+    assert.deepEqual(again, migrated);
+  });
+}
+
+{
+  // A fresh install: nothing stored at all.
+  resetStorage();
+  const record = await loadRecord();
+  check('a fresh install records Network only', () => {
+    assert.deepEqual(record, presetRecord('network'));
+    assert.deepEqual(storage.record, presetRecord('network'));
+  });
+}
+
+{
+  resetStorage();
+  const saved = await saveRecord({ ...presetRecord('network'), preset: 'custom', bodies: 'all', maxBodyBytes: null });
+  const noLimit = structuredClone(storage);
+  await saveRecord({ ...presetRecord('network'), preset: 'custom', maxBodyBytes: 10_000_000 });
+  const tenMb = structuredClone(storage);
+  await saveRecord({ ...presetRecord('network'), preset: 'custom', maxBodyBytes: 1_000_000, bodies: 'none' });
+  const oneMb = structuredClone(storage);
+  check('saving a record mirrors it into the legacy keys, the cap at most 2,000,000 and never null', () => {
+    assert.deepEqual(saved, { ...PRESETS.network, preset: 'custom', bodies: 'all', maxBodyBytes: null });
+    assert.deepEqual([noLimit.bodies, noLimit.maxBodyBytes, noLimit.record.maxBodyBytes], ['all', 2_000_000, null]);
+    assert.deepEqual([tenMb.bodies, tenMb.maxBodyBytes, tenMb.record.maxBodyBytes], ['text', 2_000_000, 10_000_000]);
+    assert.deepEqual([oneMb.bodies, oneMb.maxBodyBytes, oneMb.record.maxBodyBytes], ['none', 1_000_000, 1_000_000]);
+  });
+}
+
+{
+  resetStorage();
+  const saved = await saveRecord({ preset: 'custom', bodies: 'images', maxBodyBytes: 0 });
+  check('a record is made valid before it is saved, and named after the preset it then matches', () => {
+    assert.deepEqual(saved, presetRecord('network'));
+    assert.deepEqual(storage.record, saved);
+  });
+}
+
+{
+  // The legacy keys say 2,000,000, as the mirror always does for No limit;
+  // the record is what counts.
+  resetStorage({ record: { ...presetRecord('network'), preset: 'custom', bodies: 'all', maxBodyBytes: null }, bodies: 'all', maxBodyBytes: 2_000_000 });
+  const noLimit = await loadConfig();
+  resetStorage({ record: { ...presetRecord('network'), preset: 'custom', maxBodyBytes: 10_000_000 }, bodies: 'text', maxBodyBytes: 2_000_000 });
+  const tenMb = await loadConfig();
+  resetStorage({ bodies: 'none', maxBodyBytes: 750_000 });
+  const legacy = await loadConfig();
+  check('a capture records with the body settings of the record, not of the legacy keys', () => {
+    assert.deepEqual([noLimit.bodies, noLimit.maxBodyBytes], ['all', CHROME_BODY_CEILING]);
+    assert.deepEqual([tenMb.bodies, tenMb.maxBodyBytes], ['text', 10_000_000]);
+    assert.deepEqual([legacy.bodies, legacy.maxBodyBytes], ['none', 750_000]);
+    assert.equal(legacy.record.preset, 'custom');
+  });
+}
 
 console.log('config');
 console.log(results.join('\n'));

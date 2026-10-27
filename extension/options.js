@@ -1,15 +1,52 @@
-import { DEFAULTS, normalizeProject, selectProject } from './config.js';
+import { DEFAULTS, loadRecord, normalizeProject, recordOf, saveRecord, selectProject } from './config.js';
+import { recordAfter, showRecord } from './record-controls.js';
 
 const lines = (value) => value.split('\n').map((s) => s.trim()).filter(Boolean);
 
+const recordControls = {
+  preset: document.getElementById('preset'),
+  bodies: document.getElementById('bodies'),
+  cap: document.getElementById('cap'),
+  summary: document.getElementById('recordSummary'),
+};
+/** What the Record controls show: the saved record, with the changes not saved yet. */
+let draft = null;
+/**
+ * Whether the Record controls were changed here since the record was read.
+ * The popup saves its own Record choice at once, so Save writes the record
+ * only then: a draft read when the page opened would otherwise undo a choice
+ * made in the popup since, when Save is clicked for another setting.
+ */
+let recordChanged = false;
+
+for (const control of [recordControls.preset, recordControls.bodies, recordControls.cap]) {
+  control.addEventListener('change', () => {
+    draft = recordAfter(recordControls, control, draft);
+    recordChanged = true;
+    showRecord(recordControls, draft);
+  });
+}
+
+// Until they are changed here, the Record controls follow the stored record,
+// as the popup changes it.
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== 'local' || !['record', 'bodies', 'maxBodyBytes'].some((key) => key in changes) || recordChanged) return;
+  const record = recordOf(await chrome.storage.local.get({ record: null, bodies: DEFAULTS.bodies, maxBodyBytes: DEFAULTS.maxBodyBytes }));
+  if (recordChanged) return;
+  draft = record;
+  showRecord(recordControls, record);
+});
+
 async function load() {
   const s = await chrome.storage.local.get(DEFAULTS);
+  const record = await loadRecord();
   document.getElementById('serverBase').value = s.serverBase;
   document.getElementById('ingestSecret').value = s.ingestSecret;
   document.getElementById('project').value = s.project;
   document.getElementById('uploadEnabled').checked = Boolean(s.uploadEnabled);
-  document.getElementById('bodies').value = s.bodies;
-  document.getElementById('maxBodyBytes').value = s.maxBodyBytes;
+  draft = record;
+  recordChanged = false;
+  showRecord(recordControls, record);
   document.getElementById('scope').value = s.scope;
   document.getElementById('includeUrls').value = (s.includeUrls || []).join('\n');
   document.getElementById('excludeUrls').value = (s.excludeUrls || []).join('\n');
@@ -41,13 +78,12 @@ document.getElementById('save').addEventListener('click', async () => {
     serverBase: document.getElementById('serverBase').value.trim().replace(/\/+$/, ''),
     ingestSecret: document.getElementById('ingestSecret').value.trim(),
     uploadEnabled: document.getElementById('uploadEnabled').checked,
-    bodies: document.getElementById('bodies').value,
-    maxBodyBytes: Number(document.getElementById('maxBodyBytes').value) || DEFAULTS.maxBodyBytes,
     scope: document.getElementById('scope').value,
     includeUrls: lines(document.getElementById('includeUrls').value),
     excludeUrls: lines(document.getElementById('excludeUrls').value),
     redactSecrets: document.getElementById('redactSecrets').checked,
   });
+  if (recordChanged) await saveRecord(draft);
   // selectProject is the single writer for `project` and its place in the
   // remembered list, so it is used here rather than a second copy of the rules.
   await selectProject(normalizeProject(document.getElementById('project').value));

@@ -51,9 +51,11 @@ before.
 1. Click the netcapture toolbar button.
 2. Choose a **project**.
 3. Optionally enter a **label** describing the capture.
-4. Click **Start recording**. Chrome shows a "started debugging this browser"
+4. Optionally choose what to **Record** (see [Settings](#settings)). The
+   choice is saved at once, and is also the one in Settings.
+5. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-5. Click **Stop recording** when done. Stop answers once the tabs are
+6. Click **Stop recording** when done. Stop answers once the tabs are
    detached; what has not been uploaded yet goes up afterwards, and the
    capture is finished on the server once it is all there. A new capture can
    be started meanwhile.
@@ -106,17 +108,74 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the two settings below; changing either makes the choice Custom, and picking Network only sets both back. Presets that also record what happens on the page come in later versions. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
-| Largest body to keep | 2,000,000 bytes | Larger bodies are omitted and the entry is marked. |
+| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
 
 Changes apply to the next capture. A running capture keeps the settings it
-started with, including after a service worker restart. The exception is the
+started with, including after a service worker restart; the popup shows them,
+disabled, while it records. The exception is the
 ingest secret, which a restarted worker reads again, so that a replaced secret
 takes effect.
+
+Settings saved by release 1.0, which knew only the two body settings, are read
+once as the record they make: Network only when they are its values, Custom
+otherwise. The two settings of 1.0 are kept as well, and follow every change,
+for going back to 1.0: the largest body there is the one chosen, but at most
+2,000,000 bytes, which servers of 1.0 accept in one upload, and never no
+limit, which 1.0 would read as 0 and keep no body at all.
+
+## The policy
+
+When recording starts, the extension pins what the capture records, its
+**policy**, and keeps it with the capture: the settings above, resolved, and
+what the server offered. A capture resumed after a service worker restart
+keeps it, and Settings changed meanwhile do not change it. A reader of the
+capture can tell from it what was not recorded, as opposed to what did not
+happen: `netcapture index` prints it as one line, and `netcapture list` its
+preset.
+
+It is sent with the capture's `start` to a server that offers the
+[`policy` feature](protocol.md#policy), which keeps it with the capture's
+metadata. A server without the feature, such as one of release 1.0, is not
+sent it. It is also in `log._capture.policy` of a HAR saved with
+**Save .har**. The extension asks the server what it offers while it attaches
+the tabs, and pins the policy once the server has answered, or failed to.
+Nothing of the capture, its start included, is uploaded before the server
+has answered (see [Reliability](#reliability)).
+
+```json
+{
+  "v": 1,
+  "preset": "network",
+  "bodies": "text", "maxBodyBytes": 2000000, "bodyCeiling": 2000000,
+  "actions": false, "outlines": false, "snapshots": false, "screenshots": false,
+  "console": "off", "storage": "off", "reloadAtStart": false,
+  "redactSecrets": false,
+  "scope": "all-tabs", "include": [], "exclude": ["/analytics/"],
+  "server": {"policy": true, "events": false, "blobs": false, "maxChunkBytes": 20000000},
+  "extension": "1.0.1", "chrome": 141
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `v` | The shape of the policy, `1` |
+| `preset` | `network` (Network only), `light`, `standard`, `full` (Full site), or `custom` for switches that match no preset |
+| `bodies` | Which response bodies were kept: `text`, `all` or `none` |
+| `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
+| `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
+| `actions`, `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity, which later versions record. This version records none of it: each is `false`, or `"off"` |
+| `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was |
+| `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
+| `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
+| `clipped` | How many patterns of each list were left out to keep the policy within the 4,096 bytes a server keeps: present only when some were |
+| `server` | What the server offered when recording started: its `policy`, `events` and `blobs` features and its request limit. `"unknown"` when it did not answer, `null` with uploads off |
+| `extension`, `chrome` | The versions that recorded |
 
 ## What is recorded
 
@@ -146,9 +205,9 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
-| `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
+| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. A text body has no `_encoding` |
-| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large` |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
 
 ## What is never recorded
 
@@ -194,9 +253,14 @@ Whatever the settings say:
   responds with `413`. A batch is measured as the server measures a chunk, in
   bytes of its uncompressed JSON, page details included. An entry too large to upload even on its own is cut
   down to the size the server reports it accepts, rather than holding up the
-  entries recorded after it: it is sent without its bodies (`_bodySkipped:
-  "too-large"`) and, for a WebSocket, without the frames that do not fit
-  (`_webSocketMessagesDropped`).
+  entries recorded after it: it is sent without its bodies and, for a
+  WebSocket, without the frames that do not fit
+  (`_webSocketMessagesDropped`). Its size is measured before it is sent,
+  against the limit the handshake or a `413` since gave, so that no upload
+  has to be refused first, and its bodies are marked `_bodySkipped:
+  "too-large-for-server"`. An entry refused all the same, by a server whose
+  limit went down or by a proxy in front of it with a smaller one, is cut
+  after the `413` as before, its bodies marked `"too-large"`.
 - **Timeouts.** A request the server does not answer is given up: the
   handshake and the project list after 10 seconds, an upload after 30 seconds
   plus the time its body takes to send at 256 kbit/s. Uploads given up on are
@@ -205,10 +269,15 @@ Whatever the settings say:
   until the server acknowledges that. A request still being sent cannot be
   told from one the server does not answer, so each chunk given up on halves
   the speed reckoned with for that server, down to 32 kbit/s: on a slower
-  connection a large chunk is uploaded on a later attempt. The handshake is
-  not repeated while recording: a capture whose handshake went unanswered at
-  Start keeps the default chunk size limit and has no link to the server's web
-  UI. The project list is fetched again the next time the popup opens. Stop
+  connection a large chunk is uploaded on a later attempt. Nothing of a
+  capture, its start included, is sent before the server has answered the
+  handshake, which is asked again before each upload until it does: the start
+  carries the capture's policy only to a server that keeps it, and chunks are
+  sized to what the server accepts. A server that answers without saying, as
+  one that does not implement the handshake does with a `404`, has answered,
+  and offers nothing; a network error, a timeout, a `5xx` or a `429` is no
+  answer. A capture whose handshake went unanswered at Start has no link to
+  the server's web UI. The project list is fetched again the next time the popup opens. Stop
   detaches the tabs without waiting for the server, even while Start is still
   waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
@@ -303,6 +372,8 @@ Whatever the settings say:
 | `store.js` | IndexedDB queue of entries awaiting upload, kept per capture |
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |
+| `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
+| `record-controls.js` | The Record, Bodies and Cap controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
 | `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |

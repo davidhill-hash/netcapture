@@ -193,6 +193,7 @@ together. What each combination does with what was added after release 1.0:
 | Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use and `policy` in metadata. The index and search write their totals after their rows, which a JSON parser does not notice. |
 | Later extension or CLI | 1.0, or another server without `features` | No `policy` is sent. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
+| Later extension | Any, while `GET /api/ingest` goes unanswered (a network error, a timeout, a `5xx` or a `429`) | Nothing of a capture is sent, its `start` included: it is held in the browser, and the question asked again before each upload. An answer without capabilities, such as a `404`, counts as an answer that offers nothing. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Conformance suite of 1.0 | Later | Passes. |
 | Later conformance suite | A server that passed the suite of 1.0 | Passes, except for checks the 1.0 suite did not make, each group under its own heading. A failure under `v1 clarifications` is a security bug to fix. A failure under `unrecognised fields` breaks clients that send fields added to version 1 later. Sections for features and views the server does not list are skipped. |

@@ -56,6 +56,15 @@
     </div>
 
     <h2>Recording</h2>
+    <label>Record
+      <div class="hint">
+        What new captures record, also chosen in the toolbar popup. Network only
+        keeps requests and responses with text bodies up to 2 MB. Custom is any
+        other choice of the two settings below.
+      </div>
+      <select id="preset"></select>
+      <div class="hint" id="recordSummary"></div>
+    </label>
     <label>Response bodies
       <select id="bodies">
         <option value="text">Text only: JSON, HTML, JavaScript, XML (recommended)</option>
@@ -63,8 +72,14 @@
         <option value="none">None: headers and timings only</option>
       </select>
     </label>
-    <label>Largest body to keep (bytes)
-      <input type="number" id="maxBodyBytes" min="0" step="100000" />
+    <label>Largest body to keep
+      <div class="hint">
+        A larger body is left out, and its entry says so. No limit keeps what
+        Chrome keeps, up to 32 MiB; a body larger than the server accepts in one
+        upload, 4 MB on Vercel, is left out before it is uploaded, and its entry
+        says so.
+      </div>
+      <select id="cap"></select>
     </label>
     <label>Tabs
       <select id="scope">

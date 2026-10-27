@@ -338,10 +338,17 @@ await h.scenario('entry-facts', async (t) => {
     printed.length === entries.length && mismatched.length === 0,
     `${printed.length} rows for ${entries.length} entries; mismatched: ${mismatched.map((r) => `${r.n} ${r.method} ${r.url}`).join('; ') || 'none'}`,
   );
-  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), ['cli']);
+  const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), h.RELEASE_CLI_PATHS);
   const oldCli = join(release, 'cli', 'netcapture.mjs');
   const oldIndex = await h.cli(['index', captureId], { url: ref.url, script: oldCli });
-  t.check(`release ${h.PREVIOUS_RELEASE}'s cli index prints the same`, oldIndex === indexOut, oldIndex === indexOut ? `${printed.length} rows` : `\n${oldIndex}\n---\n${indexOut}`);
+  // This CLI prints the capture's policy first, which release 1.0.0's does not know.
+  const [policyLine, ...requestLines] = indexOut.split('\n');
+  const sameRows = oldIndex === requestLines.join('\n');
+  t.check(
+    `release ${h.PREVIOUS_RELEASE}'s cli index prints the same, but for the policy line`,
+    policyLine.startsWith('policy: ') && sameRows,
+    sameRows ? `${printed.length} rows; ${policyLine}` : `\n${oldIndex}\n---\n${indexOut}`,
+  );
   const oldHar = await h.cliGetHar(captureId, { url: ref.url, script: oldCli, project: PROJECT });
   t.check(
     `release ${h.PREVIOUS_RELEASE}'s cli get downloads the same entries, facts and all`,

@@ -43,6 +43,22 @@ project uses [Semantic Versioning](https://semver.org/).
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
   such a server.
+- The popup chooses what to **Record**: Network only, or Custom, with
+  **Streams** for the body settings, Bodies (Text, All or None) and Cap
+  (1 MB, 2 MB, 10 MB, 32 MB or No limit). Each change is saved at once, and
+  while recording the controls show what the capture started with. Settings
+  has the same choice. The presets that also record page activity come with
+  it in later versions.
+- The extension pins a policy when recording starts: what the capture
+  records, resolved from Settings, and what the server offered. It is sent
+  with the capture's `start` to a server that offers the `policy` feature,
+  kept in `log._capture.policy` of **Save .har**, and kept by a capture
+  resumed after a service worker restart whatever Settings say by then.
+  docs/extension.md describes its members.
+- `netcapture index` prints a capture's policy before its requests, as
+  `policy: Network only · bodies text ≤2M · cookies kept`, or
+  `policy: not recorded (bodies text)` for a capture without one, and
+  `netcapture list` prints each capture's preset.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   the stored sizes of their entries and pages, from one listing, and
   `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A
@@ -69,6 +85,28 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- An entry larger than the server accepts in one upload, as a body kept
+  under a cap of 10 MB, 32 MB or No limit can be, is measured before it is
+  sent, against the limit the handshake or a `413` since gave, and sent
+  without its bodies, marked `_bodySkipped: "too-large-for-server"`, rather
+  than refused first. On Vercel, the platform's own `413` for such an entry
+  named no limit and halved the batch size for the rest of the capture.
+- Settings keep what captures record as one record, which settings of
+  release 1.0 are read into once, and which writes the two settings of 1.0
+  back with every change, for a rollback: the largest body at most
+  2,000,000 bytes, and never no limit. Largest body to keep is a choice of
+  1 MB, 2 MB, 10 MB, 32 MB or No limit, where a blank or 0 used to become
+  2,000,000 bytes without a word, and no limit could not be had.
+- The extension asks the server what it accepts and offers while it attaches
+  the tabs at Start, rather than after, and uploads nothing of a capture,
+  its `start` included, before the server has answered. A capture whose
+  server did not answer asks again before each upload, while recording too,
+  where 1.0.1 asked again only after Stop, and keeps what it recorded in the
+  browser meanwhile: until the server answers, the extension cannot tell
+  whether it keeps a policy, or what size of chunk it accepts. A server that
+  answers without saying, as one that does not implement the question does
+  with a `404`, has answered and offers nothing; a network error, a timeout,
+  a `5xx` or a `429` is no answer.
 - Stop answers once the tabs are detached and what was recorded is queued.
   The upload of what is left, and the capture's `finish`, run afterwards,
   under the keepalive, and a new capture can start meanwhile. Stop ran the

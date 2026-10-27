@@ -11,6 +11,8 @@
 // flush alarm, and Push now (see drain()).
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, mergeProjects, pinSettings, selectProject } from './config.js';
+import { resolvePolicy } from './policy.js';
+import { byteSize } from './batch.js';
 import { Capture, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { Uploader } from './upload.js';
@@ -72,6 +74,12 @@ const EMPTY_STATE = {
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
   settings: null,
+  /**
+   * What the capture records, pinned once the Start's handshake has
+   * answered (see pinPolicy()), for the popup to show. The capture's record
+   * keeps the copy a resume reads.
+   */
+  policy: null,
   /** The tab active when the capture started, the only one recorded when Tabs is set to it. */
   activeTabId: null,
   /** Stop's first phase is under way. See stop(). */
@@ -571,6 +579,10 @@ async function start({ label, project = null, windowId = null, resume = null, st
     config,
     uploader,
     handshaken: false,
+    /** The handshake under way, which uploads wait for. See handshake(). */
+    handshaking: null,
+    /** The policy being pinned, which the capture's start waits for. See pinPolicy(). */
+    pinning: null,
     /**
      * Largest batch this server will accept, in bytes.
      *
@@ -713,6 +725,23 @@ async function start({ label, project = null, windowId = null, resume = null, st
     { now: true },
   );
 
+  // Ask what the server accepts and offers, and pin the policy once it has
+  // answered, or failed to. Asked now, while the tabs are attached, rather
+  // than before: nothing recorded yet depends on the answer, and a server
+  // slow to answer would hold up recording for as long. Uploads wait for it
+  // (see uploadQueued()), so the first chunk is not held to the conservative
+  // default limit, and the start carries the policy to a server that keeps
+  // it. A resumed capture keeps the policy it pinned, and one begun by an
+  // earlier version, which pinned none, is given none: part of it may have
+  // been recorded with settings that version did not keep (but see
+  // sendStart()).
+  ctx.pinning = handshake(ctx)
+    .then(() => (resume ? pinnedPolicy(captureId) : pinPolicy(captureId, ctx)))
+    .catch((err) => console.warn('[har] policy', String(err)))
+    .finally(() => {
+      ctx.pinning = null;
+    });
+
   // After `live` is set, so a drain run ending meanwhile leaves it open.
   await syncKeepalive();
   // A tab whose page does not answer is attached when it does, and is not
@@ -721,13 +750,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
   await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything()));
   await scheduleTicks();
 
+  // Start answers with the policy pinned, for the popup to show.
+  await unlessStopped(stopSignal, () => ctx.pinning ?? Promise.resolve());
   if (uploader.enabled) {
-    // Ask what this server accepts before the first chunk goes out, so a
-    // self-hosted server is not held to the conservative default limit.
-    await unlessStopped(stopSignal, async () => {
-      ctx.handshaken = Boolean(await uploader.handshake());
-    });
-    ctx.maxBatchBytes = Math.min(config.flushBytes, uploader.maxChunkBytes);
     if (uploader.protocolMismatch) await writeState({ lastError: uploader.protocolMismatch });
     if (uploader.browseUrl) await writeState({ browseUrl: uploader.browseUrl });
   }
@@ -853,15 +878,24 @@ function uploadable(record) {
  * from the server. The live capture's is made by start(). A stopped one's is
  * made from its record, the first time it is needed by this worker: its own
  * settings and project, and the secret as Settings holds it now, so that a
- * secret corrected since is used. The handshake is tried again until it gets
- * through.
+ * secret corrected since is used. Its uploads ask for the handshake until
+ * one gets through (see handshake()).
  */
 async function contextFor(record) {
   if (live?.captureId === record.captureId) return live.ctx;
   const config = captureConfig(await loadConfig(), { resume: record });
   let ctx = contexts.get(record.captureId);
   if (!ctx) {
-    ctx = { captureId: record.captureId, config, uploader: new Uploader(config), handshaken: false, maxBatchBytes: config.flushBytes, pendingBytes: 0 };
+    ctx = {
+      captureId: record.captureId,
+      config,
+      uploader: new Uploader(config),
+      handshaken: false,
+      handshaking: null,
+      pinning: null,
+      maxBatchBytes: config.flushBytes,
+      pendingBytes: 0,
+    };
     contexts.set(record.captureId, ctx);
   } else if (ctx.uploader.secret !== config.ingestSecret) {
     const learnt = ctx.uploader;
@@ -876,11 +910,74 @@ async function contextFor(record) {
     });
   }
   ctx.config = config;
-  if (ctx.uploader.enabled && !ctx.handshaken) {
-    ctx.handshaken = Boolean(await ctx.uploader.handshake());
-    ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
-  }
   return ctx;
+}
+
+/**
+ * Ask the capture's server what it accepts and offers, unless it has
+ * answered already, and resolve once it has, or failed to: a handshake
+ * under way is waited for rather than asked again. The batch size comes down
+ * to the server's limit. A server that answers without capabilities, as one
+ * that does not implement the handshake, has answered (see
+ * Uploader.handshake()).
+ *
+ * Until one answers, a capture's uploads send nothing and ask again each
+ * time (see uploadQueued()), the live capture's included: without an answer
+ * its start cannot tell whether the server keeps a policy, and its chunks
+ * whether they fit.
+ */
+function handshake(ctx) {
+  if (!ctx.uploader.enabled || ctx.handshaken) return Promise.resolve();
+  ctx.handshaking ??= ctx.uploader
+    .handshake()
+    .then((caps) => {
+      ctx.handshaken = Boolean(caps);
+      ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
+    })
+    .finally(() => {
+      ctx.handshaking = null;
+    });
+  return ctx.handshaking;
+}
+
+/** Chrome's major version, for the policy. */
+function chromeVersion() {
+  return Number(/Chrome\/(\d+)/.exec(globalThis.navigator?.userAgent ?? '')?.[1]) || null;
+}
+
+/**
+ * Pin a capture's policy, unless its record holds one: resolve the record of
+ * its pinned settings against what its server offered (see resolvePolicy()
+ * in policy.js), and keep it in the capture's record, in its start if that
+ * is still to be sent, and in the state the popup shows. Pinned once, and
+ * never changed: a resume reads it back. Resolves to the capture's record.
+ *
+ * Called when the Start's handshake has answered, or failed, in which case
+ * the server's offer is pinned as unknown; and before a start is sent
+ * without one (see sendStart()).
+ */
+async function pinPolicy(captureId, ctx) {
+  const record = await store.getCapture(captureId);
+  if (!record || record.policy) return pinnedPolicy(captureId, record);
+  const { uploader } = ctx;
+  const policy = resolvePolicy({
+    record: ctx.config.record,
+    settings: ctx.config,
+    server: !uploader.enabled ? null : ctx.handshaken ? { features: uploader.features, maxChunkBytes: uploader.maxChunkBytes } : 'unknown',
+    extension: chrome.runtime.getManifest().version,
+    chrome: chromeVersion(),
+  });
+  const pinned = await store.updateCapture(captureId, (r) =>
+    r.policy ? r : { ...r, policy, unsentStart: r.unsentStart ? { ...r.unsentStart, policy } : r.unsentStart },
+  );
+  return pinnedPolicy(captureId, pinned);
+}
+
+/** Show the policy a capture's record holds, if any, in the state; resolves to the record. */
+async function pinnedPolicy(captureId, record = undefined) {
+  const current = record === undefined ? await store.getCapture(captureId) : record;
+  if (current?.policy) await writeState({ policy: current.policy }, { captureId });
+  return current;
 }
 
 /**
@@ -964,6 +1061,22 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
   if (!record || !uploadable(record)) return null;
   const ctx = await contextFor(record);
   if (!ctx.uploader.enabled) return { error: new Error('no ingest secret is set: open Settings to set one') };
+  await handshake(ctx);
+  // Nothing goes before the server has said what it accepts and offers: a
+  // start sent meanwhile would go without its policy to a server that keeps
+  // one, and once acknowledged would never be sent again, and a start sent
+  // again after a worker restart would replace the one that carried it.
+  // Held locally, and asked again with the next upload.
+  if (!ctx.handshaken) {
+    const err = new Error(`the server did not say what it accepts (${ctx.uploader.handshakeError ?? 'no answer'}); nothing is sent until it does`);
+    await reflect(record, { lastError: err.message });
+    return { error: err };
+  }
+  // Pinned once the Start's handshake has answered: the start carries it.
+  if (ctx.pinning) {
+    await ctx.pinning;
+    record = (await store.getCapture(captureId)) ?? record;
+  }
 
   let batch = null;
   let sent = null; // the seq the batch went out under
@@ -982,6 +1095,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       if (!batch.entries.length && !batch.pages.length) {
         return record.stopped ? await finishCapture(record, ctx) : null;
       }
+      if (await fitBeforeSend(captureId, ctx, batch)) continue;
 
       sent = { seq: batch.seq };
       await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages);
@@ -1038,6 +1152,36 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
 }
 
 /**
+ * Cut down, before it is sent, a batch's only entry when it is larger than
+ * the server accepts in one request, as the handshake, or a 413 since, said;
+ * resolves to true when it did, and the batch is to be pinned again.
+ *
+ * A body up to the cap can be larger than that: No limit keeps what Chrome
+ * keeps, up to 32 MiB, and a server on Vercel takes 4,000,000 bytes. Sent as
+ * it is, the entry was refused with a 413 first, and the refusal of a
+ * platform in front of the server, which names no limit, halved the batch
+ * size for the rest of the capture as well. The entry goes alone (see
+ * store.pinBatch()), so nothing else in the batch is the cause. It is cut
+ * as after a 413 (see fitEntry()), with its bodies marked
+ * 'too-large-for-server', and stored in its place. A batch that could never
+ * fit was never stored by the server, so the batch pinned again under the
+ * same seq, led by the cut copy with what fits after it, replaces nothing.
+ * One that cannot be cut further is sent as it is.
+ */
+async function fitBeforeSend(captureId, ctx, batch) {
+  if (batch.entries.length !== 1) return false;
+  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq, batch.pages);
+  const [entry] = batch.entries;
+  const size = byteSize(entry);
+  if (size <= room) return false;
+  const cut = fitEntry(entry, room, 'too-large-for-server');
+  if (byteSize(cut) >= size) return false;
+  await store.replaceEntry(captureId, batch.keys[0], cut);
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
  * Send the capture's `start` if the server has not acknowledged one.
  *
  * It is sent once when the capture starts, and a failure there, such as the
@@ -1050,6 +1194,11 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
  */
 async function sendStart(record, ctx) {
   if (!record.unsentStart) return record;
+  // A start never goes without its policy. One can still be unpinned when a
+  // worker restart came before the Start's handshake answered, or when 1.0.1
+  // began the capture: either pinned its settings when it started, which the
+  // policy is made from, and nothing went to the server meanwhile.
+  if (!record.policy) record = (await pinPolicy(record.captureId, ctx)) ?? record;
   try {
     await ctx.uploader.start(record.unsentStart);
     return (await store.updateCapture(record.captureId, { unsentStart: null })) ?? record;
@@ -1272,6 +1421,8 @@ async function buildLocalHar(captureId) {
         project: about.project,
         label: about.label,
         startedAt: about.startedAt,
+        // What it was recorded with, as a server keeps it (see pinPolicy()).
+        ...(about.policy ? { policy: about.policy } : {}),
       },
     },
   };

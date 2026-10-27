@@ -126,14 +126,18 @@ export class Extension {
    * Stop the extension's service worker as Chrome's idle eviction does, and
    * wait for a new instance.
    *
-   * Target.closeTarget on the worker (puppeteer's WebWorker.close()) is what
-   * "Stop" in chrome://serviceworker-internals does. puppeteer's own session
-   * keeps the worker from ever going idle, so real eviction does not happen
-   * under the harness. While recording, the offscreen document reconnects
-   * about a second later and that starts the worker again (wokenBy
-   * 'offscreen'); otherwise, after `naturalMs`, it is woken with a status
-   * message (wokenBy 'message'), or with wake: false this throws. A global set
-   * beforehand must be gone in the new instance.
+   * Target.closeTarget on the worker is what "Stop" in
+   * chrome://serviceworker-internals does. puppeteer's own session keeps the
+   * worker from ever going idle, so real eviction does not happen under the
+   * harness. That session is detached before the worker is closed, not after
+   * as puppeteer's WebWorker.close() does: Chrome keeps the target of a
+   * worker that stops with a session attached, and gives it to the worker
+   * when it starts again, so the old target is never destroyed. While
+   * recording, the offscreen document reconnects about a second later and
+   * that starts the worker again (wokenBy 'offscreen'); otherwise, after
+   * `naturalMs`, it is woken with a status message (wokenBy 'message'), or
+   * with wake: false this throws. A global set beforehand must be gone in the
+   * new instance.
    */
   async restartWorker({ naturalMs = 5000, wake = true, timeout = 15_000 } = {}) {
     const { target, handle, generation } = await this.currentWorker();
@@ -143,7 +147,9 @@ export class Extension {
     const started = Date.now();
     this.worker = null;
     const gone = this.targetGone(target);
-    await handle.close();
+    const connection = handle.client.connection();
+    await handle.client.detach();
+    await connection.send('Target.closeTarget', { targetId: target._targetId });
     await gone;
     const isNew = (t) => this.isWorker(t) && t !== target;
     let wokenBy = 'offscreen';
@@ -382,6 +388,19 @@ export class Extension {
         attach: visible('#attach') ? { text: $('#attach').textContent, detail: $('#attach').title } : null,
         error: visible('#error') ? $('#error').textContent : null,
         setup: visible('#setup') ? $('#setupText').textContent : null,
+        // The Record controls; null in a release without them, such as 1.0.0.
+        record: $('#preset')
+          ? {
+              preset: $('#preset').value,
+              presets: [...$('#preset').options].map((o) => o.value),
+              bodies: $('#bodies').value,
+              cap: $('#cap').value,
+              caps: [...$('#cap').options].map((o) => [o.value, o.textContent]),
+              summary: $('#recordSummary').textContent,
+              disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled,
+              streamsOpen: $('#streams').open,
+            }
+          : null,
         waiting: visible('#waiting')
           ? [...document.querySelectorAll('#waiting .item')].map((el) => ({
               captureId: el.dataset.capture,
@@ -440,6 +459,37 @@ export class Extension {
       await page.keyboard.press('Enter');
     }
     await waitFor(async () => (await this.getSettings(['project'])).project === project, { timeout: 5000, what: `the project setting ${project}` });
+  }
+
+  /**
+   * Choose what the next capture records in the popup, as a person does:
+   * the Record choice (`preset`, such as 'network' or 'custom'), then
+   * Bodies ('text', 'all' or 'none'), then Cap (bytes, or null for No
+   * limit), each one given. Each change is saved as it is made; resolves to
+   * the record stored once the last one is. Picking Custom saves nothing,
+   * since the switches are what make a record Custom: it opens Streams.
+   */
+  async chooseRecording({ preset, bodies, cap } = {}, { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
+    await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
+    const steps = [
+      ['#preset', preset, (r) => r.preset === preset],
+      ['#bodies', bodies, (r) => r.bodies === bodies],
+      ['#cap', cap === undefined ? undefined : cap === null ? 'none' : String(cap), (r) => r.maxBodyBytes === cap],
+    ];
+    for (const [selector, value, saved] of steps) {
+      if (value === undefined) continue;
+      await page.select(selector, value);
+      if (value === 'custom') {
+        await waitFor(() => page.$eval('#streams', (el) => el.open), { timeout: 5000, what: 'Streams opened by Custom' });
+        continue;
+      }
+      await waitFor(async () => {
+        const { record } = await this.getSettings(['record']);
+        return record && saved(record);
+      }, { timeout: 5000, what: `${selector} ${value} saved` });
+    }
+    return (await this.getSettings(['record'])).record;
   }
 
   /**

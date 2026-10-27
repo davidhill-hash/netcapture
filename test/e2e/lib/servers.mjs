@@ -220,6 +220,8 @@ export async function startIngestProxy({ target, hold = () => 0, refuse = () => 
           pages: Array.isArray(payload.pages) ? payload.pages.length : null,
           urls: Array.isArray(payload.entries) ? payload.entries.map((e) => e?.request?.url) : null,
           redacted: payload.redacted,
+          // The payload's top-level fields, to tell what a client sent from what a server kept.
+          fields: Object.keys(payload),
         });
       } catch (err) {
         row.parseError = String(err);

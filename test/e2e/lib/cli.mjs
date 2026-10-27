@@ -44,16 +44,34 @@ export async function cliGetHar(id, { url, project = null, script = CLI, secret 
   return JSON.parse(await readFile(out, 'utf8'));
 }
 
-/** `netcapture list` output as rows: [{ id, project, requests, recording, label }]. */
+/**
+ * What `netcapture list` prints for a capture's policy: its preset, or that
+ * it has none. Release 1.0.0's CLI prints none of these.
+ */
+const PRESETS = ['Network only', 'Light', 'Standard', 'Full site', 'Custom', 'policy not recorded', 'policy without preset'];
+
+/**
+ * `netcapture list` output as rows: [{ id, project, requests, recording,
+ * preset, label }], `preset` null from a CLI that does not print one.
+ */
 export function parseList(stdout) {
   const lines = stdout.split('\n');
   const rows = [];
+  const preset = `(?:\\s{2}(${PRESETS.join('|')})(?=\\s{2}|$))?`;
+  const pattern = new RegExp(`^\\s+(\\S*\\s\\S*)?\\s+(\\S+) requests\\s+(\\S+)(\\s+● recording)?${preset}(?:\\s{2}(.*))?$`);
   for (let i = 0; i < lines.length; i++) {
     const head = lines[i].match(/^(\S+)\s+\[([^\]]+)\]$/);
     if (!head) continue;
     const detail = lines[i + 1] || '';
-    const m = detail.match(/^\s+(\S*\s\S*)?\s+(\S+) requests\s+(\S+)(\s+● recording)?(?:\s{2}(.*))?$/);
-    rows.push({ id: head[1], project: head[2], requests: m ? Number(m[2]) : null, recording: Boolean(m?.[4]), label: m?.[5] ?? '' });
+    const m = detail.match(pattern);
+    rows.push({
+      id: head[1],
+      project: head[2],
+      requests: m ? Number(m[2]) : null,
+      recording: Boolean(m?.[4]),
+      preset: m?.[5] ?? null,
+      label: m?.[6] ?? '',
+    });
   }
   return rows;
 }

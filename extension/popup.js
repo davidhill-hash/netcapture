@@ -1,4 +1,6 @@
 import { BAKED_SERVER_BASE } from './baked.js';
+import { loadRecord, saveRecord } from './config.js';
+import { recordAfter, showRecord } from './record-controls.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -50,6 +52,37 @@ function paintProjects(projects, selected, recording) {
     select.appendChild(add);
     select.value = selected;
   }
+}
+
+const recordControls = { preset: $('#preset'), bodies: $('#bodies'), cap: $('#cap'), summary: $('#recordSummary') };
+/** The record the Record controls show, which a change to them starts from. */
+let shownRecord = null;
+
+/**
+ * Show what the next capture records, from Settings, or while recording what
+ * the capture pinned, which cannot change: its policy, or until that is
+ * pinned the record it started with.
+ */
+function paintRecord(state, stored) {
+  const recording = Boolean(state.recording);
+  const record = recording ? (state.policy ?? state.settings?.record ?? stored) : stored;
+  // Not while one of them has the focus: a repaint would close an open choice.
+  if (!recording && Object.values(recordControls).includes(document.activeElement) && shownRecord) return;
+  shownRecord = record;
+  showRecord(recordControls, record, { disabled: recording });
+}
+
+// Each change is saved at once: the popup closes when it loses the focus.
+for (const control of [recordControls.preset, recordControls.bodies, recordControls.cap]) {
+  control.addEventListener('change', async () => {
+    // Custom, picked as such, is chosen with the streams: picking it opens
+    // them, and the record stays what its switches are until one changes.
+    const custom = control === recordControls.preset && control.value === 'custom';
+    const next = recordAfter(recordControls, control, shownRecord);
+    shownRecord = await saveRecord(next);
+    showRecord(recordControls, shownRecord);
+    if (custom) $('#streams').open = true;
+  });
 }
 
 function paint(state) {
@@ -203,7 +236,7 @@ function paintSetup(settings) {
 }
 
 async function refresh() {
-  const [state, settings] = await Promise.all([
+  const [state, settings, record] = await Promise.all([
     send({ type: 'status' }),
     chrome.storage.local.get({
       project: 'default',
@@ -213,8 +246,10 @@ async function refresh() {
       serverBase: BAKED_SERVER_BASE,
       ingestSecret: '',
     }),
+    loadRecord(),
   ]);
   paintSetup(settings);
+  paintRecord(state || {}, record);
   const merged = state || {};
   if (!merged.recording) merged.project = settings.project;
   const known = settings.projects?.length ? settings.projects : [settings.project || 'default'];
