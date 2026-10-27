@@ -524,13 +524,15 @@ try {
     assert.ok(other.includes("fetch('/api/items.json?token=tl-other&n=' + n)") && other.includes('setTimeout(tick, 1000);'), other);
   });
 
-  await check('/admin/posts renders as many rows as asked for, and /app builds as many cards, under a search field', async () => {
+  await check('/admin/posts renders as many rows as asked for, /app builds as many cards, under a search field, and /app/views renders hash routes in a shadow root', async () => {
     const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
     assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);
     assert.ok(posts.includes('data-testid="delete-6"') && !posts.includes('data-testid="delete-7"'));
     const app = await (await fetch(local('/app?token=ap&rows=9', 'app'))).text();
     assert.ok(app.includes('<title>App ap</title>') && app.includes('i < 9;') && app.includes("customElements.define('app-button'") && app.includes('<input type="search" id="filter"'), app);
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
+    const views = await (await fetch(local('/app/views?token=av', 'app'))).text();
+    assert.ok(views.includes('<title>Orders av</title>') && views.includes("addEventListener('hashchange', render)") && views.includes('id="modal" class="hidden"') && views.includes("attachShadow({ mode: 'open' })"), views);
   });
 
   await check('/outline/cases holds what an outline is checked against, /outline/shop a walk in two views with a card frame, /outline/echo a sign-in rendered later that echoes what is typed, and /outline/storm a page that never settles', async () => {

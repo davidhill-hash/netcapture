@@ -17,7 +17,10 @@
 // cache, and stops. The capture is read back with
 // `netcapture events`, `outline` (by default, by event, --at an event and
 // --frames all), and `timeline`; and the card number and the password are
-// nowhere it is stored.
+// nowhere it is stored. Then a second capture on the fixture's other site,
+// app.example.test, a client-rendered app of hash routes whose views are
+// rendered in a shadow root: its load, a modal shown by removing a class
+// after a click in that root, and the Settings route.
 
 import * as h from '../lib/index.mjs';
 
@@ -272,5 +275,63 @@ await h.scenario('standard-outlines', async (t) => {
     timeline.stdout,
   );
   t.check('nothing the page wrote reached the terminal as a control character', ![lastOut, atClose, frames, timeline].some((o) => /[\u0000-\u0008\u000b-\u001f\u007f]/.test(o.stdout)), 'checked');
+
+  // --- the client-rendered site ---------------------------------------------------
+  // The same preset on the fixture's other site: views of hash routes, each
+  // rendered into a shadow root, and a modal shown by removing a class.
+  t.section('the client-rendered site');
+  const app = await h.openPage(browser, site.url(`/app/views?token=${token}`, 'app'));
+  await ready(app);
+  const appTab = await ext.tabIdOf(app);
+  const appStarted = await ext.startCapture({ label: 'standard app', project: PROJECT });
+  const appCapture = appStarted.state.captureId;
+  await ext.waitForAttached([appTab]);
+  const appOutline = (match, what) => ext.waitForEvent((e) => e.kind === 'outline' && e.tab === appTab && !e.skipped && match(e), { server: ref, project: PROJECT, what, timeout: 20_000 });
+  const appLoad = await appOutline((e) => e.reason === 'load', 'the load outline of the app');
+  await beat();
+  await app.click('app-view >>> #new');
+  await counted(app, 'opened');
+  const appOpened = await appOutline((e) => e.reason === 'action' && e.t > appLoad.t, 'the outline after New order');
+  await beat();
+  await app.click('#cancel');
+  await counted(app, 'closed');
+  await appOutline((e) => e.reason === 'action' && e.t > appOpened.t, 'the outline after Cancel');
+  await beat();
+  await app.click('#to-settings');
+  await counted(app, 'rendered', 2);
+  const appRouted = await appOutline((e) => e.reason === 'route', 'the outline of the Settings view');
+  await ext.stopCapture();
+  const appApi = async (view) => (await fetch(`${ref.url}/api/captures/${encodeURIComponent(appCapture)}?project=${PROJECT}&${view}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json();
+  const appRows = (await appApi('view=events')).events;
+  const appById = new Map(appRows.map((r) => [r.id, r]));
+  const appWhole = async (event) => {
+    const got = (await appApi(`view=event&n=${appById.get(event.id).n}`)).event;
+    return got?.detail?.same ? (await appApi(`view=event&n=${appById.get(got.detail.same).n}`)).event : got;
+  };
+  const [loadView, openedView, routedView] = await Promise.all([appLoad, appOpened, appRouted].map(appWhole));
+  const has = (event, match) => (event?.detail?.nodes ?? []).some((node) => Object.entries(match).every(([k, v]) => node[k] === v));
+  t.check(
+    "the app is recorded on its own site, and outlined at its load through its view's shadow root, the hidden modal left out",
+    h.canonical(appStarted.state.policy?.pages) === h.canonical(['app.example.test']) &&
+      has(loadView, { role: 'heading', name: 'Orders' }) && has(loadView, { role: 'list', name: 'Orders' }) && has(loadView, { role: 'button', name: 'New order' }) && !has(loadView, { role: 'dialog', name: 'New order' }),
+    JSON.stringify({ pages: appStarted.state.policy?.pages, nodes: loadView?.detail?.nodes }),
+  );
+  const newClick = appRows.find((r) => r.kind === 'click' && r.tab === appTab && r.name === 'New order');
+  t.check(
+    'a modal shown by removing a class is in the outline after the click in the shadow root that showed it, which it names',
+    appOpened.of === newClick?.id && has(openedView, { role: 'dialog', name: 'New order' }) && has(openedView, { text: 'Choose what to order' }) && has(openedView, { role: 'button', name: 'Cancel' }),
+    JSON.stringify({ of: appOpened.of, click: newClick?.id, nodes: openedView?.detail?.nodes }),
+  );
+  t.check(
+    "a hash route is outlined once its view has rendered, at the view's URL and title, with what the view shows",
+    appRouted.url?.endsWith('#/settings') && appRouted.title === `Settings ${token}` && has(routedView, { role: 'heading', name: 'Settings' }) && has(routedView, { role: 'textbox', name: 'Display name', value: 'Jane' }) && !has(routedView, { role: 'heading', name: 'Orders' }),
+    JSON.stringify({ url: appRouted.url, title: appRouted.title, nodes: routedView?.detail?.nodes }),
+  );
+  const appOut = await h.cli(['outline', appCapture, `e${appById.get(appRouted.id).n}`, '--project', PROJECT], { url: ref.url, allowFail: true });
+  t.check(
+    'netcapture outline prints the view',
+    appOut.code === 0 && appOut.stdout.includes('route') && appOut.stdout.includes('- heading "Settings"') && appOut.stdout.includes('textbox "Display name" [field=displayName] = "Jane"'),
+    appOut.stdout,
+  );
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });

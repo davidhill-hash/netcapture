@@ -4272,9 +4272,12 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', title: 'Example', viewport: { w: 800, h: 600, dpr: 1, x: 0, y: 0 }, total: 3, nodes: [{ d: 0, role: 'main' }] } });
   await eventSeen(captureId, (e) => e.kind === 'outline', 'the outline');
   const refused = await send({ type: 'mark', text: 'x' });
+  // While recording, as Stop unregisters it.
+  const script = registered.get('netcapture-page');
   await stopAndDrain();
   const kinds = sentEvents(captureId).map((e) => e.kind);
   check('Outlines alone arm agents that record no action, and register them for every frame', () => {
+    assert.deepEqual([script?.js, script?.allFrames, script?.matchOriginAsFallback], [AGENT_FILES, true, true]);
     assert.ok(registered.size === 0 && injections.length > injected);
     assert.deepEqual(top.policy, { actions: false, outlines: true, maskCredentials: true });
     assert.equal(capture.policy.actions, false);

@@ -1478,6 +1478,48 @@ const pages = {
     ),
 
   /**
+   * A client-rendered app of hash routes (test/e2e/scenarios/standard-outlines.mjs,
+   * served from app.example.test): each view is rendered into an open shadow
+   * root of <app-view>, Orders with a list and a New order button, and
+   * Settings with a field; New order shows a modal by removing a class,
+   * adding no element, and Cancel hides it again. The routes are #/orders
+   * and #/settings. Ready when its body's data-ready is yes; data-rendered,
+   * data-opened and data-closed count what was done.
+   */
+  appViews: ({ token }) =>
+    html(
+      `Orders ${token}`,
+      `<header><nav aria-label="App"><a href="#/orders" id="to-orders">Orders</a> <a href="#/settings" id="to-settings">Settings</a></nav></header>
+       <main><app-view id="view"></app-view></main>
+       <div role="dialog" aria-label="New order" id="modal" class="hidden"><p>Choose what to order</p><button type="button" id="cancel">Cancel</button></div>`,
+      `const style = document.createElement('style');
+       style.textContent = '.hidden { display: none; }';
+       document.head.appendChild(style);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       const modal = document.getElementById('modal');
+       customElements.define('app-view', class extends HTMLElement {
+         constructor() { super(); this.view = this.attachShadow({ mode: 'open' }); }
+         render(route) {
+           this.view.innerHTML = route === 'settings'
+             ? '<h2>Settings</h2><label>Display name <input name="displayName" value="Jane"></label>'
+             : '<h2>Orders</h2><ul aria-label="Orders"><li>Order 1, two mugs</li><li>Order 2, a tea pot</li></ul><button type="button" id="new">New order</button>';
+           this.view.getElementById('new')?.addEventListener('click', () => { modal.classList.remove('hidden'); count('opened'); });
+         }
+       });
+       document.getElementById('cancel').addEventListener('click', () => { modal.classList.add('hidden'); count('closed'); });
+       const view = document.getElementById('view');
+       const render = () => {
+         const route = location.hash === '#/settings' ? 'settings' : 'orders';
+         view.render(route);
+         document.title = (route === 'settings' ? 'Settings ' : 'Orders ') + '${token}';
+         count('rendered');
+       };
+       addEventListener('hashchange', render);
+       render();
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * What an outline is checked against, element by element
    * (test/e2e/scenarios/outline.mjs): landmarks and headings, a named form
    * with every kind of field, credentials among them, filled in by script,
@@ -1972,6 +2014,7 @@ function routes(site) {
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
+  r.set('/app/views', (req, res, url) => sendHtml(res, pages.appViews({ token: params(url).text('token', 'app') })));
   // Outlines (see pages.outlineCases, pages.outlineShop, pages.outlineEcho and pages.outlineStorm).
   r.set('/outline/cases', (req, res, url) => sendHtml(res, pages.outlineCases({ token: params(url).text('token', 'outline') })));
   const shop = (req, res, url) => {
