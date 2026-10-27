@@ -405,6 +405,26 @@ check('a capture of release 1.0.0, which filed a document under the page before 
   assert.equal(canonicalJson(report([captureOf(b.log, { cut: 3 })]).screens), canonicalJson(r.screens));
 });
 
+check('a form sent with _method is sent as its override though the entry has no _methodOverride, as release 1.0.0 and other tools write it', () => {
+  // The admin walk without page activity, its save's entry as 1.0.0 wrote it: the override only in its multipart body.
+  const plain = adminWalk({ id: 'plain', events: false });
+  const old = adminWalk({ id: 'old', events: false });
+  for (const e of old.entries) delete e._methodOverride;
+  const sent = (log) => report([captureOf(log)]).coverage.neverSubmitted.map((x) => [x.kind, x.method, x.path]);
+  assert.deepEqual(sent(old), sent(plain));
+  assert.ok(!sent(old).some(([kind, method]) => kind === 'form' && method === 'PATCH'), JSON.stringify(sent(old)));
+  // And a urlencoded body's _method, or an X-HTTP-Method-Override header.
+  const b = logOf('urlencoded');
+  const p = b.page(`${BLOG}/admin/posts/2/edit`);
+  b.doc(p, `${BLOG}/admin/posts/2/edit`, '<title>Edit</title><form method="post" action="/admin/posts/2"><input type="hidden" name="_method" value="patch"><input name="post[title]"></form><form method="post" action="/admin/posts/2/tags"><input type="hidden" name="_method" value="put"><input name="tags"></form>', { begin: true });
+  b.call(p, 'POST', `${BLOG}/admin/posts/2`, { body: '_method=patch&post%5Btitle%5D=x', type: 'document', status: 302 });
+  b.call(p, 'POST', `${BLOG}/admin/posts/2/tags`, { body: 'tags=a' }).request.headers.push({ name: 'X-HTTP-Method-Override', value: 'PUT' });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.neverSubmitted, []);
+  assert.deepEqual(r.coverage.partly, []);
+  assert.deepEqual(r.inventory.endpoints.filter((e) => e.via).map((e) => [e.method, e.path, e.via]), [['PATCH', '/admin/posts/{postId}', 'POST'], ['PUT', '/admin/posts/{postId}/tags', 'POST']]);
+});
+
 check('a query parameter routes a screen when it is on most visits and its values show different titles; one that does not, and a route rule', () => {
   const b = logOf('routes');
   // page= shows a title of its own; lang= is one value; q= a search, whatever the page.

@@ -162,7 +162,10 @@ or route rule](#rules), else the entry's `_operation`
 ([docs/extension.md](extension.md)), as `graphql:SearchProducts` or
 `jsonrpc:cart.update`. A POST that asks for another method with a
 `_method` field or an `X-HTTP-Method-Override` header is listed under that
-method, sent as POST, when it is a method's name. Statuses are counted
+method, sent as POST, when it is a method's name: as the entry's
+`_methodOverride` names it, or, in a capture of release 1.0.0 or a HAR of
+another tool, which has no such field, as its header or its urlencoded or
+multipart body says. Statuses are counted
 after a revalidated `304` with a body is read as the `200` it stands for
 ([Reading entries](cli.md#reading-entries)); `0` is a request that
 failed.

@@ -322,6 +322,29 @@ function observeFields(into, fields) {
   }
 }
 
+/**
+ * The method a request asks its server to apply instead of its own, as an
+ * extension of release 1.1 records it in _methodOverride: an
+ * X-HTTP-Method-Override header's, or a urlencoded or multipart form's
+ * `_method` field's, upper-cased; '' for none. For an entry without the
+ * field, as release 1.0.0 and other tools write them.
+ */
+export function methodOverrideOf(request) {
+  const headers = Array.isArray(request?.headers) ? request.headers : [];
+  let value = headers.find((h) => isObject(h) && String(h.name).toLowerCase() === 'x-http-method-override')?.value;
+  const post = isObject(request?.postData) ? request.postData : null;
+  if (value === undefined && post && typeof post.text === 'string' && post.text) {
+    const type = baseMime(post.mimeType);
+    const params = Array.isArray(post.params) && post.params.length ? post.params : null;
+    if (params) value = params.find((p) => isObject(p) && p.name === '_method' && p.fileName === undefined)?.value;
+    else if (type === 'application/x-www-form-urlencoded' && post._encoding !== 'base64') value = new URLSearchParams(post.text.slice(0, 65536)).get('_method') ?? undefined;
+    // A form with a binary file is base64: its fields' names and values are read from its bytes.
+    else if (type === 'multipart/form-data') value = multipartParts(post._encoding === 'base64' ? Buffer.from(post.text, 'base64').toString('latin1') : post.text, post.mimeType).find((part) => part.name === '_method' && part.fileName === null)?.text;
+  }
+  const method = typeof value === 'string' ? value.trim() : '';
+  return /^[A-Za-z]{1,16}$/.test(method) ? method.toUpperCase() : '';
+}
+
 /** Split a multipart body's text into its parts: [{ name, fileName, type, text }]. */
 function multipartParts(text, mime) {
   const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(mime ?? ''));
@@ -409,7 +432,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     // A request whose method is none is passed over; an override that is none is not taken.
     const sent = String(request.method || 'GET').toUpperCase();
     if (!METHOD.test(sent)) return null;
-    const override = typeof entry._methodOverride === 'string' ? entry._methodOverride.toUpperCase() : '';
+    const override = typeof entry._methodOverride === 'string' ? entry._methodOverride.toUpperCase() : methodOverrideOf(request);
     const method = METHOD.test(override) && override !== sent ? override : sent;
     const via = method === sent ? null : sent;
     const skeleton = skeletonOf(request.url, { rules, method });
