@@ -250,6 +250,21 @@ function responseSources(entry, request, facts) {
   return out;
 }
 
+/**
+ * A response's values for data flows without those its own request sent: a
+ * response that echoes an id or an email it was sent is not where the
+ * value came from.
+ */
+function echoesLeftOut(sources, sent) {
+  if (!sent.length) return sources;
+  const own = new Set();
+  for (const [, value] of sent) {
+    const v = flowValue(value);
+    if (v !== null) own.add(v);
+  }
+  return own.size ? sources.filter(([value]) => !own.has(flowValue(value))) : sources;
+}
+
 /** Split a multipart body's text into its parts: [{ name, fileName, type, text }]. */
 function multipartParts(text, mime) {
   const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(mime ?? ''));
@@ -367,7 +382,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const content = isObject(response.content) ? response.content : {};
     const status = Number.isInteger(response.status) ? response.status : 0;
     const facts = responseFacts(r.kind, content, typeof content.text === 'string' ? content.text : '');
-    batch.push({ e: null, start: r.start, end: r.end, targets: [], sources: responseSources(r.entry, r.entry.request, facts), source: `${r.key}\t${status}` });
+    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postJson);
+    batch.push({ e: null, start: r.start, end: r.end, targets: [], sources: echoesLeftOut(responseSources(r.entry, r.entry.request, facts), sent), source: `${r.key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
 
@@ -397,7 +413,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     bump(e.type, String(entry._resourceType ?? '').toLowerCase() || 'other');
     const content = isObject(response.content) ? response.content : {};
     const text = typeof content.text === 'string' ? content.text : '';
-    const mime = baseMime(content.mimeType) || 'none';
+    // Chrome's type of a response with no content is x-unknown.
+    const mime = (baseMime(content.mimeType) || 'none').replace(/^x-unknown$/, 'none');
     bump(e.mime, mime);
     bump(e.req, postText ? bodyKind(post.mimeType, postText, post._encoding) : 'none');
     pending.push([key, 'e', entry._tabId ?? null, entry.pageref ?? null, start]);
@@ -415,7 +432,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     }
     if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, post, postJson, facts, status);
     // Values for data flows, compared once a batch is complete, in time order.
-    batch.push({ e: kind === 'api' ? e : null, start, end, targets: kind === 'api' ? requestTargets(request, raw0, post, postText, postJson) : [], sources: kind === 'static' ? [] : responseSources(entry, request, facts), source: `${key}\t${status}` });
+    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postJson) : [];
+    batch.push({ e: kind === 'api' ? e : null, start, end, targets: kind === 'api' ? targets : [], sources: kind === 'static' ? [] : echoesLeftOut(responseSources(entry, request, facts), targets), source: `${key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
 

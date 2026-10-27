@@ -362,7 +362,7 @@ function describe(node) {
   const format = sharedFormat(node);
   if (format) words.push(format);
   const values = enumOf(node);
-  if (values) words.push(`(${values.length} values)`);
+  if (values) words.push(values.length === 1 ? '(1 value)' : `(${values.length} values)`);
   return words.join(' ');
 }
 
@@ -395,7 +395,8 @@ function walk(node, path, of, out) {
   if (node.x) {
     for (const value of Object.keys(node.x.of).sort()) {
       const variant = node.x.of[value];
-      for (const key of Object.keys(variant.p ?? {}).sort()) walk(variant.p[key], `${path} (${node.x.key}=${value})${member(key)}`, variant.po ?? 0, out);
+      const tag = /^[\w.:-]+$/.test(value) ? value : JSON.stringify(value);
+      for (const key of Object.keys(variant.p ?? {}).sort()) walk(variant.p[key], `${path} (${node.x.key}=${tag})${member(key)}`, variant.po ?? 0, out);
     }
   }
   if (node.i) {
