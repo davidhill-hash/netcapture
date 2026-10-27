@@ -206,14 +206,20 @@ async function walk(path) {
 
 // --- the four routes --------------------------------------------------------
 
+/**
+ * On every response of the API, errors and the download included
+ * (docs/protocol.md, Headers): the protocol's version, never cached, and
+ * nosniff, so that a browser reads a body only as the type it says.
+ */
+const API_HEADERS = {
+  'cache-control': 'no-store',
+  'x-netcapture-protocol': String(PROTOCOL_VERSION),
+  'x-content-type-options': 'nosniff',
+};
+
 const json = (res, status, body, extra = {}) => {
   const text = JSON.stringify(body);
-  res.writeHead(status, {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-    'x-netcapture-protocol': String(PROTOCOL_VERSION),
-    ...extra,
-  });
+  res.writeHead(status, { 'content-type': 'application/json', ...API_HEADERS, ...extra });
   res.end(text);
 };
 
@@ -449,12 +455,7 @@ function countParam(raw) {
  * answer that only looks complete.
  */
 async function stream(res, parts, extra = {}) {
-  res.writeHead(200, {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-    'x-netcapture-protocol': String(PROTOCOL_VERSION),
-    ...extra,
-  });
+  res.writeHead(200, { 'content-type': 'application/json', ...API_HEADERS, ...extra });
   try {
     for await (const part of parts) {
       if (res.destroyed) return;
@@ -915,7 +916,7 @@ const server = createServer((req, res) => {
     const one = url.pathname.match(/^\/api\/captures\/([^/]+)$/);
     if (one) return captureRoute(req, res, url, decodeURIComponent(one[1]));
     if (url.pathname === '/captures') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
       return res.end(BROWSE_PAGE);
     }
     if (url.pathname === '/') {

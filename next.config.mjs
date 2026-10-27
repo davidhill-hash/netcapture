@@ -1,3 +1,5 @@
+import { SECURITY_HEADERS, STATIC_CSP } from './lib/security-headers.mjs';
+
 /** @type {import('next').NextConfig} */
 export default {
   poweredByHeader: false,
@@ -11,5 +13,18 @@ export default {
   outputFileTracingIncludes: {
     '/netcapture-extension.zip': ['./extension/**/*'],
     '/': ['./extension/**/*'],
+  },
+
+  // Every route: nosniff, no Referer, and the policy of a response that is
+  // not a page, which lets nothing run, load or frame it. proxy.ts replaces
+  // that policy on a page with one that runs the scripts carrying the
+  // page's nonce (lib/security-headers.mjs).
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: Object.entries({ ...SECURITY_HEADERS, 'Content-Security-Policy': STATIC_CSP }).map(([key, value]) => ({ key, value })),
+      },
+    ];
   },
 };

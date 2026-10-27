@@ -121,6 +121,19 @@ Shared constants are in `lib/protocol.ts`, authentication in `lib/auth.ts`, and
 the optional protocol features the server implements and advertises
 (`NETCAPTURE_FEATURES`) in `lib/features.ts`.
 
+**Security headers.** Every response carries `X-Content-Type-Options:
+nosniff`, `Referrer-Policy: no-referrer` and a Content-Security-Policy
+(`lib/security-headers.mjs`). `next.config.mjs` gives every route the
+policy of a response that is not a page, which lets nothing run, load or
+frame it. `proxy.ts`, in front of the pages only, replaces it on a page with
+one whose scripts must carry a nonce drawn for that response, which Next.js
+puts on every script it renders, so that no other inline script runs; the
+page loads and connects only to this server, and nothing frames it
+(`frame-ancestors 'none'`). Every page is rendered for its request
+(`dynamic = 'force-dynamic'` in `app/layout.tsx`), a 404 included, so that
+its scripts carry the nonce. The proxy is never in front of the API:
+Next.js buffers the body of a request a proxy sees, and only up to 10 MB.
+
 **Reading.** The index, entry and search views read a capture's chunks in
 order with a bounded number of concurrent reads (`readInOrder` in
 `lib/storage/shared.ts`), and `view=events` reads its events the same way.

@@ -109,6 +109,11 @@ carries:
 JSON responses use `Content-Type: application/json`. Clients send
 `x-netcapture-protocol: 1` on uploads; servers are not required to check it.
 
+A server should also send `X-Content-Type-Options: nosniff` on these
+responses, as both servers in this repository do. A body can hold what a
+recorded page wrote, its HTML included, and a browser must read it only as
+the type the response says it is. Clients do not depend on the header.
+
 Cross-origin access (CORS) is outside the scope of the protocol. None of the
 standard clients require it.
 

@@ -207,4 +207,9 @@ The web UI is optional. If you provide one, follow the requirements in the
 contains no data, obtain the secret from the user, keep it in `sessionStorage`,
 and send it only in the `x-netcapture-secret` header. Download captures with
 `fetch` and a Blob URL rather than a link, because a link cannot carry the
-header. Insert API values into the page as text, not HTML.
+header. Insert API values into the page as text, not HTML: they come from
+the pages that were recorded. Serve the page with a Content-Security-Policy
+that runs only your own scripts and keeps other sites from framing it
+(`frame-ancestors 'none'`), and with `X-Content-Type-Options: nosniff` and
+`Referrer-Policy: no-referrer`, as the application does
+([architecture](architecture.md#server)).

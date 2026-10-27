@@ -669,6 +669,20 @@ project uses [Semantic Versioning](https://semver.org/).
   Stop disabled. A refresh that began before an answer no longer paints
   over it with the state from before.
 
+### Security
+
+- Every response of the application carries a Content-Security-Policy,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. A
+  page runs only the scripts Next.js renders with its response's nonce, so
+  that no other inline script runs, loads and connects only to its own
+  server, and cannot be framed by another site (`frame-ancestors 'none'`),
+  embed a plugin, set a base URL or send a form elsewhere; any other
+  response, the API's and the extension's download among them, runs, loads
+  and frames nothing. The API's own headers carry `nosniff` on both
+  servers, which docs/protocol.md now asks a server for. The web UI could
+  be framed by any site, and set no policy of its own, before it shows what
+  recorded pages wrote in the Timeline (see Added).
+
 ## [1.0.1] - UNRELEASED-DATE
 
 ### Fixed

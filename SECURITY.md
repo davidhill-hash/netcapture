@@ -19,7 +19,14 @@ usually act as the recorded user until those sessions expire.
   or browser history.
 - **Web UI.** The web UI is a static page that contains no data. It
   keeps the secret in `sessionStorage` for the lifetime of the tab and sends it
-  only in a request header.
+  only in a request header. What it shows of a capture came from the pages
+  that were recorded, and is inserted as text, never as markup. Every
+  response of the application carries a Content-Security-Policy,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`: a
+  page runs only the scripts rendered with its response's nonce, loads and
+  connects only to its own server, and cannot be framed by another site,
+  and any other response, the API's included, runs, loads and frames
+  nothing.
 - **Storage.** Captures are written to Vercel Blob with private access and
   cannot be fetched by URL. With filesystem storage, restrict access to `NETCAPTURE_DIR` to the server's user.
 - **No default server.** The extension and CLI send data only to a server that
