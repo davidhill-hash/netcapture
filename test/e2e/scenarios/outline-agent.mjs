@@ -12,9 +12,13 @@
 // click, which it holds for the port, and Stop comes first: the next
 // capture records none of it. Stop comes while Snapshot now's outline
 // waits for an idle callback whose id is that of a timer of the agent's
-// world, which still fires. What the agent's world holds
-// (`__netcapture.state()`) is read with chrome.scripting, in that world,
-// where the port is made one that does not answer.
+// world, which still fires. A page left under Outlines alone, which
+// listens for no action, is shown again from the back/forward cache under
+// Light, and its clicks are recorded; one left under Light, which takes no
+// outlines, is shown again under Standard, and is outlined as a load. What
+// the agent's world holds (`__netcapture.state()`) is read with
+// chrome.scripting, in that world, where the port is made one that does
+// not answer.
 
 import * as h from '../lib/index.mjs';
 
@@ -173,4 +177,60 @@ await h.scenario('outline-agent', async (t) => {
     shopTab,
   );
   t.check('Stop drops the outline waiting for an idle callback without cancelling a timer of the same number', fired === true, String(fired));
+  await shop.close();
+
+  // --- a page shown again from the back/forward cache in a later capture ----------
+  t.section('a page shown again from the back/forward cache in a later capture');
+  const act = await h.openPage(browser, site.url(`/activity?token=${token}`));
+  await ready(act);
+  const actTab = await ext.tabIdOf(act);
+  /** Leave the page for the next, which Chrome may keep in its back/forward cache, under the capture recording, then stop it. */
+  const leaveAndStop = async () => {
+    await Promise.all([act.waitForNavigation(), act.click('#next')]);
+    await ready(act);
+    await ext.stopCapture();
+  };
+  /** Back to the page, in the capture recording: the navigate of the way back. */
+  const back = async (what) => {
+    await act.goBack();
+    return eventOf((e) => e.kind === 'navigate' && e.tab === actTab && e.how !== 'existing', what);
+  };
+  // Left under Outlines alone, which listens for no action, and shown again under Light.
+  await ext.chooseRecording({ preset: 'custom', actions: false, outlines: true });
+  await ext.startCapture({ label: 'outlines alone', project: PROJECT });
+  await ext.waitForAttached([actTab]);
+  await eventOf((e) => e.kind === 'outline' && e.tab === actTab && e.reason === 'load', 'the load outline under Outlines alone');
+  await leaveAndStop();
+  await ext.chooseRecording({ preset: 'light' });
+  await ext.startCapture({ label: 'light', project: PROJECT });
+  await ext.waitForAttached([actTab]);
+  const toLight = await back('the way back under Light');
+  if (toLight?.how === 'back-forward') {
+    await act.click('#hash');
+    const click = await eventOf((e) => e.kind === 'click' && e.tab === actTab && e.t > toLight.t, 'the click on the page shown again');
+    t.check(
+      'a page left under Outlines alone and shown again under Light from the back/forward cache has its clicks recorded',
+      click?.name === 'fragment',
+      JSON.stringify(click),
+    );
+  } else {
+    t.note(`Chrome did not restore the page from its back/forward cache (navigate how ${toLight?.how}): nothing to check of Light after Outlines alone`);
+  }
+  // Left under Light, which takes no outlines, and shown again under Standard.
+  await leaveAndStop();
+  await ext.chooseRecording({ preset: 'standard' });
+  await ext.startCapture({ label: 'standard', project: PROJECT });
+  await ext.waitForAttached([actTab]);
+  const toStandard = await back('the way back under Standard');
+  if (toStandard?.how === 'back-forward') {
+    const load = await eventOf((e) => e.kind === 'outline' && e.tab === actTab && e.reason === 'load' && e.t > toStandard.t, 'the outline of the page shown again');
+    t.check(
+      'a page left under Light and shown again under Standard from the back/forward cache is outlined as a load, naming the way back',
+      load?.of === toStandard.id,
+      JSON.stringify(load && { reason: load.reason, of: load.of, url: load.url }),
+    );
+  } else {
+    t.note(`Chrome did not restore the page from its back/forward cache (navigate how ${toStandard?.how}): nothing to check of Standard after Light`);
+  }
+  await ext.stopCapture();
 });

@@ -225,6 +225,8 @@
   let answering = null;
   let heldOutline = null;
   let loadOutlined = false;
+  /** A page shown again from the back/forward cache: its load outline waits for the port's arm, which says whether the capture takes one. */
+  let loadOnArm = false;
   /** The outline a pending subframe's first action asks for, taken once it is armed. */
   let deferredOutline = null;
   const stats = {};
@@ -314,13 +316,7 @@
     if (state === 'pending') unlisten();
     if (state === 'dormant' || state === 'pending') listen();
     state = 'armed';
-    if (!config.actions) {
-      buffer = [];
-      bufferChars = 0;
-      batch = [];
-      pointer = null;
-      deferredOutline = null;
-    }
+    if (!config.actions) forgetActions();
     // A top frame's outline once its document has loaded, and taken in.
     if (config.outlines && isTop && !loadOutlined) {
       loadOutlined = true;
@@ -341,6 +337,15 @@
     batch = batch.filter((held) => refilter(held) !== false);
     if (pointer) pointer.target = again(pointer.el, pointer.target);
     connect();
+  }
+
+  /** With Actions off: no action is held, nor the outline of one. */
+  function forgetActions() {
+    buffer = [];
+    bufferChars = 0;
+    batch = [];
+    pointer = null;
+    deferredOutline = null;
   }
 
   function configure(answer) {
@@ -732,9 +737,11 @@
         // Gone already.
       }
     }
+    // Shown again, as a load is: outlined as it is now, once the port's arm
+    // says how, as the capture recording now may not be the one it was
+    // armed by (see onPortMessage()).
+    loadOnArm = isTop;
     reconnectNow();
-    // Shown again, as a load is: outlined as it is now.
-    if (isTop) outlineAfter('load');
   }
 
   function onFocusIn(event) {
@@ -1647,14 +1654,29 @@
     if (from !== port) return;
     if (!alive()) return dispose();
     switch (msg?.t) {
-      case 'arm':
+      case 'arm': {
+        // A page shown again from the back/forward cache is armed by the
+        // capture recording then, which may record other streams than the
+        // one that armed it, whose Stop never reached it: it listens for
+        // what this one records.
+        const was = config;
         configure(msg);
+        if (was && (was.actions !== config.actions || was.outlines !== config.outlines)) {
+          unlisten();
+          listen();
+          if (!config.actions) forgetActions();
+        }
         portReady = true;
         attempt = 0;
         flushLive();
         flushBuffer();
         if (heldOutline) sendOutline(heldOutline);
+        if (loadOnArm) {
+          loadOnArm = false;
+          outlineAfter('load');
+        }
         return;
+      }
       case 'disarm':
         disarm();
         return;
@@ -1784,6 +1806,7 @@
    */
   function stopOutlines() {
     heldOutline = null;
+    loadOnArm = false;
     endSettle();
     clearTimeout(outlineTimer);
     outlineTimer = null;
