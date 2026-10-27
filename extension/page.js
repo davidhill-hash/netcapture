@@ -34,6 +34,22 @@ import { documentTitle, maskTitle } from './title.js';
 export const EVENT_ROW_MAX_BYTES = 2048;
 /** The most an event takes, its detail included (docs/protocol.md). */
 export const EVENT_MAX_BYTES = 16_384;
+/** The most an outline takes, its detail included (docs/protocol.md): the larger limit of its kind. */
+export const OUTLINE_MAX_BYTES = 262_144;
+/**
+ * Outlines: at most `perCapture` a capture, then each is recorded as
+ * skipped; at most `nodes` nodes each; the latest outline of at most
+ * `frames` frames kept, for one the same as the one before; the latest
+ * `refs` actions of a tab kept, for an outline to name the one it followed;
+ * a manual outline (Snapshot now) taken within `manualMs` of the click.
+ */
+export const OUTLINE_LIMITS = Object.freeze({ perCapture: 1000, nodes: 2000, frames: 200, refs: 200, manualMs: 10_000 });
+/**
+ * The kinds of the Actions stream: what a capture records only with
+ * Actions on. The others, session and gap, which describe the recording,
+ * and outline, are recorded whenever a page stream is.
+ */
+export const ACTION_KINDS = Object.freeze(new Set(['navigate', 'tab', 'dialog', 'click', 'input', 'submit', 'key', 'scroll', 'file', 'drag', 'mark', 'link']));
 /** The most a target descriptor takes, as page/describe.js keeps it. */
 export const DESCRIPTOR_MAX_BYTES = 1536;
 /**
@@ -384,6 +400,79 @@ const AGENT_KINDS = Object.freeze({
   },
 });
 
+// --- outline nodes ------------------------------------------------------------
+
+/** Why an outline was taken, and what stopped its walk early. */
+const OUTLINE_REASONS = new Set(['load', 'route', 'action', 'input', 'manual', 'stop']);
+const TRUNCATED = new Set(['elements', 'nodes', 'bytes', 'time']);
+/** The shortest typed value looked for inside an outline's text; a shorter one only as a whole. */
+const LIVE_TEXT_CHARS = 6;
+/** The members of an outline node, each read as page/outline.js writes it, and how long its strings may be. */
+const NODE_STRINGS = Object.freeze([['name', 160], ['field', 160], ['text', 120], ['message', 160]]);
+
+/**
+ * `text` with every value typed into a credential field that it holds
+ * replaced with [masked:<reason>], as the network's text is (`live` from
+ * PageRecorder.liveText()), or as it is when it holds none.
+ */
+function maskLive(text, live) {
+  if (!live || typeof text !== 'string' || !text) return text;
+  let out = text;
+  for (const [value, reason] of live.within) if (out.includes(value)) out = out.split(value).join(`[masked:${reason}]`);
+  return out;
+}
+
+/**
+ * An outline node as page/outline.js makes it, read member by member: what
+ * is not a member of a node is left out, strings are clipped and URLs
+ * masked again with `maskUrl`, and with Mask credentials on (`live` from
+ * liveText(), or `recorder` for its card rule) a value that is a
+ * credential, by the card rule or as typed into a credential field, is
+ * {masked: reason}, and text that holds one has it replaced. Null for one
+ * that is not a node.
+ */
+function outlineNode(raw, maskUrl, live, recorder) {
+  if (!isObject(raw)) return null;
+  const d = whole(raw.d, 0, 256);
+  if (d === undefined) return null;
+  const node = { d };
+  if (raw.ignored === true) return { d, ignored: true };
+  const role = text(raw.role, 40);
+  if (role && /^[a-z-]{2,40}$/.test(role)) node.role = role;
+  for (const [key, max] of NODE_STRINGS) {
+    const value = text(raw[key], max);
+    if (value !== undefined) node[key] = live ? maskLive(value, live) : value;
+  }
+  const type = text(raw.type, 40);
+  if (type && /^[a-z-]{1,40}$/.test(type)) node.type = type;
+  if ('value' in raw) {
+    const value = typedValue(raw.value);
+    if (value !== undefined) node.value = typeof value === 'string' ? clip(value, 200) : value;
+    if (typeof node.value === 'string' && recorder.mask) {
+      const checked = recorder.checkValue({ value: node.value }, { field: node.field });
+      if (isObject(checked.value)) node.value = checked.value;
+      else if (live) node.value = maskLive(node.value, live);
+    }
+  }
+  if (Array.isArray(raw.state)) {
+    const states = STATES.filter((state) => raw.state.includes(state));
+    if (states.length) node.state = states;
+  }
+  const level = whole(raw.level, 1, 9);
+  if (level !== undefined && node.role === 'heading') node.level = level;
+  for (const [key, max] of [['href', 200], ['action', 200], ['frame', 300]]) {
+    const value = maskedUrl(raw[key], max, maskUrl);
+    if (value !== undefined) node[key] = value;
+  }
+  if (METHODS.has(raw.method)) node.method = raw.method;
+  const more = whole(raw.more, 1, 1e9);
+  if (more !== undefined) node.more = more;
+  if (Array.isArray(raw.rect) && raw.rect.length === 4 && raw.rect.every((n) => typeof n === 'number' && Number.isFinite(n))) node.rect = raw.rect.map(Math.round);
+  if (raw.implicit === true) node.implicit = true;
+  // A node says what it is, or what it holds, or how many like it were left out.
+  return node.role || node.text || node.more ? node : null;
+}
+
 /**
  * The debugger events PageRecorder reads; it ignores every other. A caller
  * that hands it the debugger's events can leave out the rest, the network's
@@ -421,6 +510,9 @@ export class PageRecorder {
    * @param {(tabId: number) => void} [opts.onLeave]  a tab's top-level document is no longer one recorded
    * @param {(tabId: number) => void} [opts.onEnter]  a tab's top-level document moved within itself from a URL not recorded to one that is
    * @param {boolean} [opts.agents]  a page stream the agent records is on (see agentMayArm())
+   * @param {boolean} [opts.actions]  the Actions stream is on: its kinds (ACTION_KINDS) are recorded
+   * @param {boolean} [opts.outlines]  the Outlines stream is on: the agents' outlines are recorded (see agentOutline())
+   * @param {(tabId: number) => void} [opts.onRoute]  a tab's top-level document recorded moved within itself, for its agent's outline
    * @param {{rate: number, burst: number, gapMs: number}} [opts.limits]  see AGENT_LIMITS
    * @param {object|null} [opts.links]  value links (a ValueLinker of links.js), handed each value committed
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
@@ -447,6 +539,9 @@ export class PageRecorder {
     onLeave = () => {},
     onEnter = () => {},
     agents = false,
+    actions = true,
+    outlines = false,
+    onRoute = () => {},
     limits = AGENT_LIMITS,
     links = null,
     tabInfo = async () => null,
@@ -457,9 +552,15 @@ export class PageRecorder {
     waits = TITLE_WAITS,
     tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, links, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, onRoute, links, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
     this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
     this.agents = Boolean(agents);
+    this.actions = Boolean(actions);
+    this.outlines = Boolean(outlines);
+    /** Outlines recorded, for their cap; the latest of each frame, for one the same; the event ids of the agents' actions, for those an outline follows. */
+    this.outlineCount = 0;
+    this.lastOutlines = new Map();
+    this.actionIds = new Map();
     this.limits = limits;
     /** Per tab: the token bucket of its agents' actions, and the gap of what it let through no more. */
     this.buckets = new Map();
@@ -511,12 +612,17 @@ export class PageRecorder {
 
   // --- the envelope -----------------------------------------------------------
 
-  /** Record an event: give it an id, leave out what is empty, fit its row. */
+  /**
+   * Record an event: give it an id, leave out what is empty, fit its row.
+   * One of the Actions stream's kinds is not recorded with Actions off.
+   */
   emit(fields) {
-    if (this.closed) return null;
+    if (this.closed || (!this.actions && ACTION_KINDS.has(fields.kind))) return null;
     const event = compact({ id: `${this.boot}.${++this.counter}`, ...fields });
     fitRow(event);
     this.stats.events += 1;
+    // The navigation a tab's load and route outlines follow.
+    if (event.kind === 'navigate' && event.tab != null) this.tab(event.tab).navigated = event.id;
     this.onEvent(event);
     return event;
   }
@@ -620,9 +726,10 @@ export class PageRecorder {
     return title === null ? undefined : clip(maskTitle(title, this.maskUrl), TITLE_MAX_CHARS);
   }
 
-  /** Hold a navigation until its title can be read, at most `ms`. */
+  /** Hold a navigation until its title can be read, at most `ms`. `item.released` settles once it is recorded. */
   hold(tabId, item, ms) {
     const tab = this.tab(tabId);
+    item.released = new Promise((resolve) => (item.onReleased = resolve));
     item.timer = setTimeout(() => this.release(tabId, item), ms);
     tab.pending.push(item);
   }
@@ -644,7 +751,7 @@ export class PageRecorder {
         await this.agentsSynced();
         const read = title ? await this.titleOf(tabId, item.url) : undefined;
         this.emit({ ...item.fields, url: this.url(item.fields.url), title: read });
-      })(),
+      })().finally(() => item.onReleased?.()),
     );
   }
 
@@ -902,6 +1009,8 @@ export class PageRecorder {
     // The document is the same, so a navigation still waiting for its title
     // reads it at this URL now.
     if (tab.document === document) for (const item of tab.pending) item.url = raw;
+    // Its top frame's agent takes the outline of the new view.
+    if (tab.document === document) this.onRoute(tabId);
     const fields = {
       kind: 'navigate',
       t: now,
@@ -1182,7 +1291,7 @@ export class PageRecorder {
     this.known.delete(tabId);
     this.tabs.delete(tabId);
     const ofTab = (key) => key.startsWith(`${tabId}:`);
-    for (const map of [this.dialogs, this.requested, this.started, this.prerenders]) {
+    for (const map of [this.dialogs, this.requested, this.started, this.prerenders, this.lastOutlines, this.actionIds]) {
       for (const key of [...map.keys()]) if (ofTab(key)) map.delete(key);
     }
   }
@@ -1310,7 +1419,7 @@ export class PageRecorder {
    * null.
    */
   agentAction(source, item) {
-    if (this.closed || !source || !isObject(item) || !this.recorded.has(source.tabId)) return null;
+    if (this.closed || !this.actions || !source || !isObject(item) || !this.recorded.has(source.tabId)) return null;
     const tab = this.tabs.get(source.tabId);
     const top = source.frameId === 0;
     // Where the action happened, as the agent read it then: a route can have
@@ -1350,7 +1459,15 @@ export class PageRecorder {
       ...shown,
       detail,
     });
-    if (event) this.linkAction(event, item);
+    if (event) {
+      this.linkAction(event, item);
+      // What the agent calls the action, for an outline it takes after it to name it (see agentOutline()).
+      if (typeof item.a === 'string' && FIELD_ID.test(item.a)) {
+        const key = `${source.tabId}:${item.a}`;
+        this.actionIds.set(key, event.id);
+        if (this.actionIds.size > OUTLINE_LIMITS.refs * 8) this.actionIds.delete(this.actionIds.keys().next().value);
+      }
+    }
     return event;
   }
 
@@ -1599,6 +1716,141 @@ export class PageRecorder {
       kinds: kinds.length ? kinds : null,
       tab: tabId,
     });
+  }
+
+  // --- outlines ---------------------------------------------------------------------------
+  //
+  // With Outlines on, an armed agent takes an outline of its frame
+  // (page/outline.js) once the page has settled after a trigger, and sends
+  // it as { at, url, reason, of, title, viewport, nodes, total, truncated }:
+  // `reason` the trigger, `of` the agent's own name for the action it
+  // followed, if one did. Each is read here as an action is, member by
+  // member, its strings masked again with the values typed into credential
+  // fields (the live-value rule), and recorded as an `outline` event: its
+  // nodes in its detail, `of` the event it followed, or as `{same}` when it
+  // is the same as its frame's outline before.
+
+  /**
+   * Record an outline an armed agent sent, from a tab and frame it may arm
+   * in, as agentAction() checks an action. A load's and a route's outline
+   * waits for its navigation, which it names, to be recorded first.
+   * Resolves to the event, or null.
+   */
+  agentOutline(source, item) {
+    if (this.closed || !this.outlines || !source || !isObject(item) || !this.recorded.has(source.tabId)) return Promise.resolve(null);
+    const tab = this.tabs.get(source.tabId);
+    const top = source.frameId === 0;
+    const at = agentUrl(item.url) ?? (top ? tab?.url || source.url : source.url);
+    const pageUrl = tab?.url || (top ? at : source.topUrl);
+    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at, frameOrigin: source.origin, parentOrigin: source.parent })) return Promise.resolve(null);
+    const reason = OUTLINE_REASONS.has(item.reason) ? item.reason : null;
+    if (!reason || !Array.isArray(item.nodes)) return Promise.resolve(null);
+    const t = this.agentTime(item.at);
+    let of;
+    if ((reason === 'action' || reason === 'input') && typeof item.of === 'string' && FIELD_ID.test(item.of)) of = this.actionIds.get(`${source.tabId}:${item.of}`);
+    if (reason === 'manual' && tab?.manual && this.now() - tab.manual.at <= OUTLINE_LIMITS.manualMs) of = tab.manual.of ?? undefined;
+    const waits = top && tab && (reason === 'load' || reason === 'route') ? tab.pending.map((p) => p.released).filter(Boolean) : [];
+    return this.watch(
+      (async () => {
+        await Promise.all(waits);
+        if (this.closed) return null;
+        if (top && (reason === 'load' || reason === 'route')) of = this.tabs.get(source.tabId)?.navigated;
+        return this.emitOutline(source, { t, at, top, reason, of, item });
+      })(),
+    );
+  }
+
+  /** The outline event of agentOutline(), once what it names is known. */
+  emitOutline(source, { t, at, top, reason, of, item }) {
+    const base = {
+      kind: 'outline',
+      t,
+      tab: source.tabId,
+      frame: this.frameOf(source),
+      top,
+      url: this.url(at),
+      page: this.page(source.tabId),
+      reason,
+      of,
+    };
+    if (this.outlineCount >= OUTLINE_LIMITS.perCapture) return this.emit({ ...base, skipped: 'cap' });
+    const live = this.mask ? this.liveText() : null;
+    const nodes = [];
+    for (const raw of item.nodes.slice(0, OUTLINE_LIMITS.nodes)) {
+      const node = outlineNode(raw, (url) => this.maskUrl(url), live, this);
+      if (node) nodes.push(node);
+    }
+    const viewport = {};
+    if (isObject(item.viewport)) {
+      for (const key of ['w', 'h', 'x', 'y']) {
+        const n = whole(item.viewport[key], -1e7, 1e7);
+        if (n !== undefined) viewport[key] = n;
+      }
+      const dpr = item.viewport.dpr;
+      if (typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 && dpr <= 16) viewport.dpr = Math.round(dpr * 100) / 100;
+    }
+    const title = typeof item.title === 'string' && item.title ? clip(live ? maskLive(maskTitle(item.title, this.maskUrl), live) : maskTitle(item.title, this.maskUrl), TITLE_MAX_CHARS) : undefined;
+    let truncated = TRUNCATED.has(item.truncated) ? item.truncated : undefined;
+    const event = {
+      ...base,
+      title,
+      nodes: nodes.length,
+      total: whole(item.total, 0, 1e9),
+      truncated,
+      detail: { format: 'outline/1', viewport, nodes },
+    };
+    // Within the size of its kind: the last nodes go first.
+    let size = bytesOf(event);
+    if (size > OUTLINE_MAX_BYTES) {
+      let over = size - OUTLINE_MAX_BYTES;
+      while (over > 0 && nodes.length) over -= bytesOf(nodes.pop()) + 1;
+      truncated = 'bytes';
+      Object.assign(event, { nodes: nodes.length, truncated });
+    }
+    // The same as its frame's outline before: named, rather than sent again.
+    const frameKey = `${source.tabId}:${top ? 0 : source.frameId}`;
+    const key = JSON.stringify([event.url, title, viewport, nodes]);
+    const before = this.lastOutlines.get(frameKey);
+    if (before?.key === key) {
+      const same = this.emit({ ...event, detail: { same: before.id } });
+      if (same) this.outlineCount += 1;
+      return same;
+    }
+    const recorded = this.emit(event);
+    if (!recorded) return null;
+    this.outlineCount += 1;
+    this.lastOutlines.delete(frameKey);
+    this.lastOutlines.set(frameKey, { id: recorded.id, key });
+    if (this.lastOutlines.size > OUTLINE_LIMITS.frames) this.lastOutlines.delete(this.lastOutlines.keys().next().value);
+    return recorded;
+  }
+
+  /**
+   * The values typed into credential fields (secrets()), for an outline's
+   * strings: { exact, within }, `exact` a map of each value, trimmed too, to
+   * its reason, `within` those of at least LIVE_TEXT_CHARS characters, the
+   * longest first, looked for inside text. Null when there are none.
+   */
+  liveText() {
+    const values = this.secretValues();
+    if (!values.size) return null;
+    const within = [...values].filter(([value]) => value.length >= LIVE_TEXT_CHARS).sort((a, b) => b[0].length - a[0].length);
+    return { exact: values, within };
+  }
+
+  /**
+   * Snapshot now, from the popup, over tab `tabId`: a mark, with Actions
+   * on, which the outlines its agents take now name. Resolves to the tab
+   * whose agents are to take them, or null when the capture does not record
+   * it, or its page is not on the page sites.
+   */
+  async snapshotNow({ tabId = null, text = '' } = {}) {
+    const mark = await this.mark({ tabId, text });
+    if (tabId == null || !this.recorded.has(tabId)) return null;
+    const tab = this.tabs.get(tabId);
+    if (!tab || !this.recordable(tab.url)) return null;
+    tab.manual = { of: mark?.tab === tabId ? mark.id : null, at: this.now() };
+    return tabId;
   }
 
   // --- the recording ----------------------------------------------------------------------
