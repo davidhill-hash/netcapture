@@ -148,8 +148,11 @@ A path's segments become parameters in three steps:
    value is a parameter. Integers (more than 15 digits: `int64`, a string),
    UUIDs of any version, ULIDs, 24-digit hex ObjectIds, hex of 16 or more
    mixing digits and letters, ISO dates and date-times, prefixed ids such as
-   `INV-00123` and `cus_9s8d7f6g`, and tokens of 20 or more characters mixing
-   letters and digits. A hashed file name, as `app.3f9a1c2e.js`, is an asset,
+   `INV-00123` and `cus_9s8d7f6g`, tokens of 20 or more characters mixing
+   letters and digits, and what [Digests](#digests) masks as a token
+   whatever its name (a JWT, base64 with its `=` padding or `+` and `/`), so
+   that a magic link's token is never part of an endpoint, a screen or a
+   path in OpenAPI. A hashed file name, as `app.3f9a1c2e.js`, is an asset,
    and stays literal.
 2. **Siblings**, when the project is merged: three or more literal segments
    in the same place of paths that otherwise agree, of one method and origin,

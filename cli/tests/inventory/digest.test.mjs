@@ -276,6 +276,23 @@ check('a path segment the value shape calls a token is kept masked, whatever its
   assert.ok(!/Kq7RzT2mWx9PbN4vLc8Y|kq7rzt2mwx9pbn4vlc8y31/.test(text), text);
 });
 
+check('a JWT or padded base64 in a path is a token: neither key, screen nor example holds it', () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const padded = 'q8Zk3Lm0PpRr7Tt2Vv9XxYy%2BZz1Aa4Bb%3D%3D';
+  const d = createDigester({ rules: NONE });
+  d.addPage({ id: 'p1', startedDateTime: new Date(T).toISOString(), title: `https://x.example.com/reset/${padded}` });
+  d.addEntry(make(0, 'POST', `https://x.example.com/api/auth/magic/${jwt}`));
+  d.addEntry(make(10, 'GET', `https://x.example.com/api/reset/${padded}`));
+  d.addEntry(make(20, 'GET', `https://x.example.com/magic/${jwt}`, { type: 'Document', mime: 'text/html', text: '<title>Signing in</title>', pageref: 'p1' }));
+  const digest = plain(d.finish().digest);
+  assert.ok(Object.hasOwn(digest.endpoints, 'POST https://x.example.com/api/auth/magic/{:token}'), Object.keys(digest.endpoints).join(' '));
+  assert.ok(Object.hasOwn(digest.endpoints, 'GET https://x.example.com/api/reset/{:token}'));
+  assert.ok(Object.hasOwn(digest.endpoints, 'GET https://x.example.com/magic/{:token}'));
+  assert.deepEqual(digest.pages, { p1: 'https://x.example.com/reset/{:token}' }, 'by its title, a URL');
+  const text = JSON.stringify(digest);
+  for (const token of [jwt, padded, decodeURIComponent(padded), jwt.split('.')[2]]) assert.ok(!text.includes(token), token);
+});
+
 check('a method that is no HTTP method is passed over, and an override that is none is not taken', () => {
   const digest = digestEntries([
     make(0, 'GET X', 'https://x.example.com/api/a'),

@@ -1,10 +1,11 @@
 // Path templating (cli/inventory/templates.mjs) and the rules file
 // (cli/inventory/rules.mjs): segments a value's shape makes sure of (UUIDs of
 // any version, v7 included, ULIDs, ObjectIds, hex, dates, prefixed ids,
-// integers, int64), hashed asset names, hash routes, three or more literal
-// siblings whose responses agree, never a reserved word, the concrete path
-// winning over a template, an id and a slug merged into one parameter,
-// parameter names, and the rules: path, literal, split, route and ignore.
+// integers, int64, tokens, JWTs and padded base64), hashed asset names,
+// hash routes, three or more literal siblings whose responses agree, never
+// a reserved word, the concrete path winning over a template, an id and a
+// slug merged into one parameter, parameter names, and the rules: path,
+// literal, split, route and ignore.
 //
 //   node cli/tests/inventory/templates.test.mjs
 
@@ -49,6 +50,18 @@ check('a value shape makes a segment a parameter', () => {
   }
   assert.equal(segmentShape('app.3f9a1c2e.js'), 'asset');
   assert.equal(segmentShape('3f9a1c2e5b7d.css'), 'asset');
+});
+
+check('a JWT and padded or URL-unsafe base64 are tokens, as the masker reads them, never literal segments', () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const padded = 'q8Zk3Lm0PpRr7Tt2Vv9XxYy%2BZz1Aa4Bb%3D%3D';
+  assert.equal(segmentShape(jwt), 'token');
+  assert.equal(segmentShape(padded), 'token');
+  assert.equal(segmentShape('dGhpcyBpcyBhIHJlc2V0IGxpbms='), 'token');
+  assert.deepEqual(skeletonOf(`https://shop.example.com/api/auth/magic/${jwt}`), { origin: 'https://shop.example.com', path: '/api/auth/magic/{:token}' });
+  assert.deepEqual(skeletonOf(`https://shop.example.com/api/reset/${padded}`), { origin: 'https://shop.example.com', path: '/api/reset/{:token}' });
+  assert.equal(screenSkeleton(`https://shop.example.com/app#/reset/${padded}`), 'https://shop.example.com/app#/reset/{:token}');
+  for (const segment of ['my-very-long-post-title-here', '2024-spring-update-for-all', 'index.php', 'release-notes.v2.html']) assert.equal(segmentShape(segment), null, segment);
 });
 
 check('a skeleton keeps the origin, replaces what it is sure of, and leaves the rest literal', () => {

@@ -7,8 +7,10 @@
 //      is surely a value (an integer, a UUID of any version, a ULID, an
 //      ObjectId, hex of 16 or more mixing digits and letters, an ISO date or
 //      date-time, a prefixed id such as INV-00123 or cus_..., a token of 20
-//      or more mixing letters and digits) is replaced by a placeholder, as
-//      `{:integer}`. URLs percent-encode braces in a path, so a placeholder
+//      or more mixing letters and digits, and what the masker takes for a
+//      token whatever its name: a JWT, base64 with its padding or + and /)
+//      is replaced by a placeholder, as `{:integer}`, so that a magic link's
+//      token is never part of a key. URLs percent-encode braces in a path, so a placeholder
 //      cannot be a segment a request had. An integer of more than 15 digits
 //      is `int64`, a string. A hashed asset's name, as app.3f9a1c2e.js, is
 //      an `asset`, never a parameter of an API.
@@ -30,6 +32,7 @@
 // Id for an identifier (`{orderId}`), and otherwise `{slug}`, `{date}` or
 // `{token}`; a name used twice in a path is numbered (`{id}`, `{id2}`).
 
+import { looksLikeToken } from './mask.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 
 const INTEGER = /^\d+$/;
@@ -83,6 +86,7 @@ export function segmentShape(raw) {
     const digits = (segment.match(/\d/g) ?? []).length;
     if ((lower && upper && digits) || ((lower || upper) && digits >= 4 && !/[-_]/.test(segment))) return 'token';
   }
+  if (looksLikeToken(segment)) return 'token';
   return null;
 }
 

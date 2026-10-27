@@ -36,7 +36,7 @@ function namesToken(name, parent) {
 }
 
 /** Whether a string looks like a token whatever its name: a JWT, long hex, or base64 that mixes letters and digits. */
-function looksLikeToken(text) {
+export function looksLikeToken(text) {
   if (UUID.test(text)) return false;
   if (JWT.test(text) || HEX.test(text)) return true;
   if (!BASE64.test(text)) return false;
