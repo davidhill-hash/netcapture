@@ -41,15 +41,28 @@ export const POLICY_VERSION = 1;
 const PAGE_SWITCHES = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage', 'reloadAtStart']);
 
 /**
- * The page switches this version records: actions, of which it records what
- * the debugger reports (navigations, tabs, dialogs; see page.js). The record
- * and the policy hold the others, so that a record saved by a later version
- * keeps them, and a policy says they were off, but nothing in this version
- * records outlines, snapshots, screenshots, the console or storage, or
- * reloads tabs at Start. A switch that is on and not built here is pinned
- * off (see resolvePolicy()).
+ * The page switches this version records: actions (what the debugger
+ * reports, navigations, tabs and dialogs, and what the page agent sees a
+ * person do; see page.js) and outlines (page/outline.js). The record and the
+ * policy hold the others, so that a record saved by a later version keeps
+ * them, and a policy says they were off, but nothing in this version
+ * records snapshots, screenshots, the console or storage, or reloads tabs at
+ * Start. A switch that is on and not built here is pinned off (see
+ * resolvePolicy()).
  */
-export const BUILT = Object.freeze(['actions']);
+export const BUILT = Object.freeze(['actions', 'outlines']);
+
+/** The page streams, whose events a capture records with the events feature. */
+const PAGE_STREAMS = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage']);
+
+/**
+ * Whether a capture pinned with `policy` records page activity, as events:
+ * a page stream is on in it. Null and a policy of release 1.0, which had
+ * none, record none.
+ */
+export function recordsPageActivity(policy) {
+  return isObject(policy) && PAGE_STREAMS.some((name) => policy[name] === true || (typeof policy[name] === 'string' && policy[name] !== 'off'));
+}
 
 /** Values each switch takes. */
 export const BODIES = Object.freeze(['text', 'all', 'none']);
@@ -399,9 +412,7 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
     if (why) off[name] = why;
     resolved[name] = why ? (typeof value === 'boolean' ? false : 'off') : value;
   }
-  const anyPageStream = ['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage'].some(
-    (name) => resolved[name] !== false && resolved[name] !== 'off',
-  );
+  const anyPageStream = PAGE_STREAMS.some((name) => resolved[name] !== false && resolved[name] !== 'off');
   // On unless turned off, as Settings read it: a missing key is on.
   const masked = settings.maskCredentials !== false;
   const policy = {

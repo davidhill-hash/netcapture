@@ -49,13 +49,17 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    ([docs/events.md](events.md)). It reads titles through `chrome.tabs`,
    asks `capture.js` for the request a navigation loaded and the page it
    opened, and masks URLs as `capture.js` does. The page agent
-   (`page/agent.js` and `page/describe.js`), a content script registered
-   while such a capture records, runs in an isolated world in every frame of
-   the pages on the capture's sites, and sends the clicks, submits, keys,
-   scrolls, typed values, files and drags a person makes to the service
-   worker over a port, a credential's value masked; `page.js` checks them
-   and makes their events
-   ([The page agent](extension.md#the-page-agent)). The agent also sends
+   (`page/agent.js`, `page/describe.js` and `page/outline.js`), a content
+   script registered while such a capture records, runs in an isolated
+   world in every frame of the pages on the capture's sites, and sends the
+   clicks, submits, keys, scrolls, typed values, files and drags a person
+   makes to the service worker over a port, a credential's value masked;
+   `page.js` checks them and makes their events
+   ([The page agent](extension.md#the-page-agent)). With **Outlines** on,
+   the agent also outlines its frame (`page/outline.js`) once the page has
+   settled after a load, an action or a route change, and at Stop, and
+   `page.js` checks and records each as an `outline` event, or as the same
+   as the one before. The agent also sends
    the values of the fields being edited, which `page.js` keeps in memory
    only and `capture.js` masks every request with, whatever name a request
    sends them under. The debugger can report a request before the port

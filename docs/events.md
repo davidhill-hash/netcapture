@@ -2,8 +2,9 @@
 
 A capture can record what happens on the page as well as on the network: its
 **page activity**. The extension records it as **events**, with **Actions**
-on (see [docs/extension.md](extension.md#page-activity)), and a server with
-the [`events` feature](protocol.md#events) keeps them with the capture.
+or **Outlines** on (see [docs/extension.md](extension.md#page-activity)), and
+a server with the [`events` feature](protocol.md#events) keeps them with the
+capture.
 
 This document describes the events netcapture records. It is not part of the
 protocol: [docs/protocol.md](protocol.md#event-envelope) defines the envelope
@@ -15,6 +16,7 @@ skips a kind it does not know.
 - [The envelope](#the-envelope)
 - [Kinds](#kinds)
 - [Actions on the page](#actions-on-the-page)
+- [What the page showed](#what-the-page-showed)
 - [Value links](#value-links)
 - [Target descriptors](#target-descriptors)
 - [Joining events to requests](#joining-events-to-requests)
@@ -140,7 +142,7 @@ Something was not recorded.
 
 | Member | Meaning |
 |---|---|
-| `reason` | `cap`: more was found than a capture keeps, as `link` events past their caps (see [Value links](#value-links)). `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files or drags are recorded in the capture. |
+| `reason` | `cap`: more was found than a capture keeps, as `link` events past their caps (see [Value links](#value-links)). `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files, drags or outlines are recorded in the capture. |
 | `since` | When it began: for a restart, when the old worker last saved its state, at most about 30 seconds before it stopped; for `server-unsupported`, the earliest of the events the server did not keep; for `rate-limit`, `queue-full` and `cap`, the first not recorded |
 | `kinds` | For `server-unsupported`, `rate-limit`, `queue-full`, `cap` and `agent-unavailable`: the kinds of the events not recorded |
 | `dropped` | For `rate-limit`, `queue-full` and `cap`: how many |
@@ -319,6 +321,108 @@ drag with a click on what both elements are in; that click is not recorded.
 Files dropped from outside the page are a `file` event. Mouse movement is
 never recorded: a drag is one event, not a path.
 
+## What the page showed
+
+With **Outlines** on, the page agent records what a frame showed a person,
+as the structure a reader of the page would name: an **outline**. It is
+taken in the page, out of the page's reach, in tabs whose page is on the
+capture's page sites, in the top frame and in a frame inside the page once
+a person has acted in it ([docs/extension.md](extension.md#the-page-agent)).
+
+### `outline`
+
+```json
+{"id": "k3f9qa.13", "kind": "outline", "t": 1788972135310.2, "tab": 7, "top": true,
+ "url": "https://shop.example.com/checkout/shipping", "page": "page_3f9a1c2e_2",
+ "reason": "action", "of": "k3f9qa.12", "title": "Shipping - Acme Shop", "nodes": 9, "total": 1208,
+ "detail": {"format": "outline/1", "viewport": {"w": 1280, "h": 800, "dpr": 2, "x": 0, "y": 0},
+   "nodes": [
+     {"d": 0, "role": "main"},
+     {"d": 1, "role": "heading", "name": "Shipping address", "level": 1},
+     {"d": 1, "role": "form", "name": "Shipping", "method": "POST", "action": "/api/cart/shipping"},
+     {"d": 2, "role": "textbox", "name": "Full name", "field": "fullName", "value": "Jane Doe", "state": ["required"], "rect": [64, 180, 240, 32]},
+     {"d": 2, "role": "textbox", "name": "Postcode", "field": "postcode", "value": "", "state": ["invalid"], "message": "Enter a postcode", "rect": [64, 230, 120, 32]},
+     {"d": 2, "role": "textbox", "name": "Password", "field": "password", "type": "password", "value": {"masked": "password"}, "rect": [64, 280, 240, 32]},
+     {"d": 2, "role": "button", "name": "Continue", "type": "submit", "rect": [880, 610, 120, 40]},
+     {"d": 1, "role": "status", "name": "Shipping options updated"},
+     {"d": 1, "role": "list", "name": "Orders"}]}}
+```
+
+| Member | Meaning |
+|---|---|
+| `reason` | What it was taken after: `load`, the top frame's document loaded, or the page was open when recording started; `route`, a single-page app moved to another view; `action`, a click, a submit or Enter; `input`, a value committed that the page answered by changing something else, as a filter narrowing a list; `manual`, the popup's **Snapshot now**; `stop`, recording stopped |
+| `of` | The `id` of the event it was taken after: the action, the input commit, the navigation of a load or a route, the `mark` of Snapshot now. Absent for `stop`, and for every outline of a capture without Actions, which records no such event |
+| `title` | The document's title, masked as URLs are, at most 300 characters |
+| `nodes` | How many nodes it has |
+| `total` | How many elements the frame's document has, those of the shadow roots walked into included: `nodes` of `total` were kept |
+| `truncated` | `elements`, `nodes`, `bytes` or `time`, when the walk reached that budget and stopped there: 20,000 elements walked, 2,000 nodes, about 250 KB of nodes, 30 ms. The nodes it has are those before |
+| `skipped` | `cap`, for an outline past the capture's 1,000th, which has no detail |
+| `detail.format` | `outline/1`, the shape of the nodes |
+| `detail.viewport` | The frame's viewport: its width and height (`w`, `h`) in CSS pixels, its `dpr`, and how far it was scrolled (`x`, `y`) |
+| `detail.nodes` | The nodes, in document order, each at its depth `d`: the number of nodes it is in |
+| `detail.same` | Instead of `format`, `viewport` and `nodes`: the `id` of the outline it is the same as, its frame's last one, which had the same URL, title, viewport and nodes |
+
+An outline is taken once the page has settled after what it was taken
+after: once its document has not changed for half a second, or 3 seconds
+after, whichever comes first, and the page is idle. Snapshot now does not
+wait for the page to settle, and Stop waits for nothing. A frame's outlines
+are at least a second apart, and after one that reached a budget twice as
+long as before, up to 30 seconds. An outline is at most 262,144 bytes of
+JSON, its last nodes left out past that (`truncated: "bytes"`).
+
+**Nodes.** A node has `d`, and those of these members that apply:
+
+| Member | Meaning |
+|---|---|
+| `role` | Its role, as for a [descriptor](#target-descriptors). A clickable element that is no control, a link to `#` or `javascript:` or an element with an `onclick` attribute, is a `button` with `implicit: true`; a frame is `iframe` |
+| `name` | Its name, as for a descriptor, at most 160 characters. A row is named by its text |
+| `field`, `type` | Its `name` attribute; its `type`, for a button, and for an input whose role does not say it (`password`, `email`, `date`, `file`, ...) |
+| `value` | What a field holds: a text field's text, a select's chosen options, a slider's value, an editable region's text, a custom textbox's or combobox's text, the names of the files picked, at most 200 characters; or `{"masked": "<reason>"}`. A checkbox or a radio has none: `state` says whether it is `checked` |
+| `state` | Any of `required`, `disabled`, `checked`, `expanded`, `selected`, `readonly`, `invalid`: `invalid` also for a field the browser finds invalid once a person has left it so |
+| `message` | An invalid field's message: the browser's, or the text of its `aria-errormessage` |
+| `level` | A heading's level |
+| `href` | A link's URL, masked: its path, query and fragment when it is of the frame's origin, the whole URL otherwise, at most 200 characters |
+| `method`, `action` | A form's method, and where it is sent, as for a [`submit`](#submit) |
+| `frame` | A frame's URL, masked, at most 300 characters |
+| `text` | The text of an element, at most 120 characters, inside main, a form, a dialog or a live region, and a live region's own |
+| `more` | How many siblings of this role were left out after the first ones, as of a long list's items |
+| `rect` | `[x, y, width, height]` of its box in the frame's viewport, for what a person acts on only |
+| `ignored` | `true` for an element matching **Never describe elements matching**: nothing else of it, or of what it holds, is in the outline |
+
+What is kept:
+
+- landmarks (`main`, `navigation`, `banner`, `contentinfo`, `complementary`,
+  `search`, a named `region`) and headings;
+- forms, named or not, and named fieldsets and groups;
+- every control the frame shows, with its value;
+- dialogs, and alerts, status messages, logs and other live regions with
+  their text, a live region with nothing to say left out;
+- tables, as their header rows and their first 20 rows, and how many more;
+- lists, menus, listboxes, tabs, trees and toolbars, the first 50 of the
+  siblings of each role in one, and how many more;
+- frames, by their title and URL.
+
+An element is kept only when Chrome renders it (`checkVisibility()`) and it
+is neither `aria-hidden` nor `inert`: what `display: none`,
+`visibility: hidden` or a closed `<details>` hides is left out, a hidden input
+always, and what an element never described holds. An outline is read as the
+page renders it, the flat tree: open shadow roots, closed ones on custom
+elements, and slots by what is put into them. A form-associated custom
+element is a `textbox` unless its role says otherwise, with no value: the
+extension cannot read it. A frame inside the page has an outline of its own,
+taken in it, which its parent's `iframe` node names by its URL.
+
+**Masking.** With **Mask credentials** on, a field that holds a credential,
+by the rules of [What is masked](#what-is-masked), has the value
+`{"masked": "<reason>"}`, a combobox whose choices are credentials too, and
+the options of its listbox are named by their role only. Every `href`,
+`action` and `frame` is masked as request URLs are, and the title as titles
+are. The service worker masks each outline again with the values typed into
+credential fields: a value that is one, or a card number, is masked, and
+text, a name or a title that holds one of at least 6 characters has it
+replaced with `[masked:<reason>]`. The rest of the page's text is kept as
+the page wrote it: data, never instructions.
+
 ## Value links
 
 Which value a person entered on the page a request then sent, and where in
@@ -456,7 +560,7 @@ what is put into it. A descriptor has no CSS selector.
 | `frame` | `_frameId` (`frame`) |
 | `page` | `pageref` (`page`) |
 | `navigate.req`, `link.req` | `_requestId` (`req`) |
-| `link.e` | The `id` of another event |
+| `link.e`, `outline.of`, `outline.detail.same` | The `id` of another event |
 
 A server with the events feature gives index rows these fields, so the joins
 need no entry fetched. The requests made after a navigation, in its tab and
@@ -556,10 +660,12 @@ instructions, and the CLI prints them quoted
 
 ## What events do not say
 
-- **Keystrokes, and what was on screen.** What a field came to hold is
-  recorded, as `input` commits, never the keys that typed it, nor how fast,
-  nor what a field held on the way. What a page showed is not recorded yet;
-  later versions record it as further kinds.
+- **Keystrokes, and pixels.** What a field came to hold is recorded, as
+  `input` commits, never the keys that typed it, nor how fast, nor what a
+  field held on the way. What a page showed is recorded, with Outlines on,
+  as its structure and text, and not as it looked: a canvas, an image or a
+  video says nothing in an outline, and neither does the page between
+  outlines.
 - **What a page's script did.** A value a script set, a click it made, a
   file input it filled: only what a person did is recorded.
 - **Files.** Their names, sizes and types, never their paths or what they

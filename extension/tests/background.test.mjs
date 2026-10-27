@@ -221,8 +221,8 @@ globalThis.chrome = {
     },
   },
 };
-chrome.tabs.sendMessage = async (tabId, msg) => {
-  tabMessages.push({ tabId, msg: structuredClone(msg) });
+chrome.tabs.sendMessage = async (tabId, msg, options) => {
+  tabMessages.push({ tabId, msg: structuredClone(msg), ...(options ? { options: structuredClone(options) } : {}) });
 };
 
 /**
@@ -3597,7 +3597,7 @@ const agentPortFrom = async (sender) => {
   await until(() => port.sent.length > 0 || port.disconnected, 'the answer to the port hello');
   return port;
 };
-const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/agent.js'];
+const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/outline.js', 'page/agent.js'];
 const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20, 60, 24] };
 
 {
@@ -3664,7 +3664,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const offSite = await helloFrom(contentScript({ tabId: 9, url: 'https://shop.example.org/', tabUrl: 'https://shop.example.org/' }));
   const prerendering = await helloFrom(contentScript(), { prerendering: true });
   check('an agent arms in a tab the capture records, on the sites, in its top frame and in frames of other sites, with what never to describe', () => {
-    assert.deepEqual(top, { arm: true, boot: top.boot, policy: { actions: true, maskCredentials: true }, ignore: ['.account', '#billing'] });
+    assert.deepEqual(top, { arm: true, boot: top.boot, policy: { actions: true, outlines: false, maskCredentials: true }, ignore: ['.account', '#billing'] });
     assert.match(top.boot, /^[0-9a-z]{6}$/);
     assert.equal(frame.arm, true);
     assert.equal(blank.arm, true);
@@ -3726,7 +3726,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const click = await eventSeen(captureId, (e) => e.kind === 'click', 'the click');
   const refusedPort = await agentPortFrom(contentScript({ tabId: 77 }));
   check('a port says hello again and is armed; what it sends is recorded as events', () => {
-    assert.deepEqual(port.sent[0], { t: 'arm', arm: true, boot: top.boot, policy: { actions: true, maskCredentials: true }, ignore: ['.account', '#billing'] });
+    assert.deepEqual(port.sent[0], { t: 'arm', arm: true, boot: top.boot, policy: { actions: true, outlines: false, maskCredentials: true }, ignore: ['.account', '#billing'] });
     assert.deepEqual(
       [click.tab, click.top, click.url, click.t, click.button, click.count, click.role, click.name, click.detail?.target],
       [7, true, 'https://example.com/', t, 0, 1, 'button', 'Save', SAVE_BUTTON],
@@ -4176,6 +4176,101 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   });
   check('by the URL it says it is at, only when that is of the origin of the one Chrome names it by', () => assert.equal(elsewhere.arm, false));
   delete storage.excludeUrls;
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // Standard: Actions and Outlines. Agents are armed to take outlines, which
+  // their ports send, and a route has the top frame's agent told; Snapshot
+  // now marks the moment and asks the tab's agents; Stop waits longer for
+  // their last outlines.
+  server.features = ['policy', 'events'];
+  storage.record = { ...ACTIONS, preset: 'standard', outlines: true };
+  const wasActive = tabs.map((tab) => tab.active);
+  tabs.forEach((tab) => (tab.active = tab.id === 7));
+  const capture = await send({ type: 'start', label: 'outlines', project: 'blog' });
+  const { captureId } = capture;
+  const top = await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  const t = Date.now() - 30;
+  port.post({ t: 'acts', items: [{ kind: 'click', at: t - 10, button: 0, count: 1, a: 'ab12cd:1', target: SAVE_BUTTON }] });
+  port.post({ t: 'outline', item: { at: t, url: 'https://example.com/', reason: 'action', of: 'ab12cd:1', title: 'Example', viewport: { w: 800, h: 600, dpr: 1, x: 0, y: 0 }, total: 12, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'button', name: 'Save' }] } });
+  const outline = await eventSeen(captureId, (e) => e.kind === 'outline', 'the outline');
+  const click = (await queuedEvents(captureId)).concat(sentEvents(captureId)).find((e) => e.kind === 'click');
+  const before = tabMessages.length;
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'OUT', url: 'https://example.com/' }, type: 'Navigation' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.navigatedWithinDocument', { frameId: 'F7', url: 'https://example.com/#/cart', navigationType: 'fragment' });
+  await until(() => tabMessages.slice(before).some((m) => m.msg.t === 'route'), 'the route told to the top frame');
+  const route = tabMessages.slice(before).find((m) => m.msg.t === 'route');
+  const asked = tabMessages.length;
+  const snapped = await send({ type: 'snapshot', text: 'cart' });
+  const snapshotAsk = tabMessages.slice(asked).find((m) => m.msg.t === 'outline');
+  const mark = await eventSeen(captureId, (e) => e.kind === 'mark' && e.text === 'cart', 'the mark of Snapshot now');
+  // Stop: the agent answers final with its last outline after a second, which Stop waits for.
+  let finalAt = null;
+  const answer = port.postMessage;
+  port.postMessage = (msg) => {
+    answer(msg);
+    if (msg?.t !== 'final') return;
+    finalAt = Date.now();
+    setTimeout(() => {
+      port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/#/cart', reason: 'stop', title: 'Example', viewport: { w: 800, h: 600, dpr: 1, x: 0, y: 0 }, total: 12, nodes: [{ d: 0, role: 'main' }] } });
+      port.post({ t: 'flushed' });
+    }, 1000);
+  };
+  await stopAndDrain();
+  const events = sentEvents(captureId);
+  check('with Outlines on, agents are armed to take them, as the policy pins them', () => {
+    assert.deepEqual(top.policy, { actions: true, outlines: true, maskCredentials: true });
+    assert.deepEqual([capture.policy.preset, capture.policy.outlines, 'off' in capture.policy], ['standard', true, false]);
+  });
+  check("an outline a port sends is recorded, naming the action it followed", () => {
+    assert.deepEqual([outline.reason, outline.of, outline.nodes, outline.detail.nodes.length], ['action', click.id, 2, 2]);
+  });
+  check("a route of a tab's page is told to its top frame's agent only", () => assert.deepEqual([route.tabId, route.options], [7, { frameId: 0 }]));
+  check("Snapshot now marks the moment, with its note, and asks every frame of the tab's agents for their outlines", () => {
+    assert.equal(snapped.error, undefined);
+    assert.deepEqual([snapshotAsk.tabId, snapshotAsk.options], [7, undefined]);
+    assert.equal(mark.tab, 7);
+  });
+  check("Stop waits for the agents' last outlines, which are recorded", () => {
+    assert.ok(finalAt !== null);
+    assert.ok(events.some((e) => e.kind === 'outline' && e.reason === 'stop'), JSON.stringify(events.map((e) => [e.kind, e.reason])));
+  });
+  tabs.forEach((tab, i) => (tab.active = wasActive[i]));
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // Outlines without Actions: the agent is registered and armed to take
+  // outlines only, and nothing of the Actions stream is recorded.
+  server.features = ['policy', 'events'];
+  storage.record = { ...ACTIONS, actions: false, outlines: true };
+  const injected = injections.length;
+  const capture = await send({ type: 'start', label: 'outlines-alone', project: 'blog' });
+  const { captureId } = capture;
+  await until(() => injections.length > injected, 'the agent injected');
+  const top = await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), button: 0, count: 1, a: 'ab12cd:1', target: SAVE_BUTTON }] });
+  port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', title: 'Example', viewport: { w: 800, h: 600, dpr: 1, x: 0, y: 0 }, total: 3, nodes: [{ d: 0, role: 'main' }] } });
+  await eventSeen(captureId, (e) => e.kind === 'outline', 'the outline');
+  const refused = await send({ type: 'mark', text: 'x' });
+  await stopAndDrain();
+  const kinds = sentEvents(captureId).map((e) => e.kind);
+  check('Outlines alone arm agents that record no action, and register them for every frame', () => {
+    assert.ok(registered.size === 0 && injections.length > injected);
+    assert.deepEqual(top.policy, { actions: false, outlines: true, maskCredentials: true });
+    assert.equal(capture.policy.actions, false);
+  });
+  check('a capture of Outlines alone records the session and its outlines, no navigation, action or mark, and counts them at its finish', () => {
+    assert.ok(kinds.includes('session') && kinds.includes('outline'), kinds.join(','));
+    assert.ok(!kinds.some((k) => ['navigate', 'tab', 'click', 'mark'].includes(k)), kinds.join(','));
+    assert.equal(refused.error, undefined);
+    assert.equal(finishOf(captureId)?.events, kinds.length);
+  });
   storage.record = null;
   server.features = null;
 }

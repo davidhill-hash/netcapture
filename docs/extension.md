@@ -185,8 +185,9 @@ has answered (see [Reliability](#reliability)).
 | `bodies` | Which response bodies were kept: `text`, `all` or `none` |
 | `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
-| `actions` | Whether page activity was recorded (**Actions**; see [Page activity](#page-activity)) |
-| `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
+| `actions` | Whether what happened on the page was recorded (**Actions**; see [Page activity](#page-activity)) |
+| `outlines` | Whether outlines of what the page showed were recorded (**Outlines**; see [Page activity](#page-activity)) |
+| `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
 | `pages` | The sites page activity was recorded on (see [Page sites](#page-sites)), or `"all"`. Present only when page activity was |
 | `pageIgnore` | How many selectors of **Never describe elements matching** were applied, at most 100, not the selectors. Present only when page activity was recorded |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
@@ -305,7 +306,8 @@ With **Actions** on, a capture also records what happens on the page, as
 **events**: from the debugger connection the extension holds for the network,
 without any script in the page, and from the [page agent](#the-page-agent), a
 script the extension runs in the pages it records, which the pages cannot
-see. [docs/events.md](events.md) describes each kind.
+see. With **Outlines** on, the page agent also records what the page showed,
+as outlines. [docs/events.md](events.md) describes each kind.
 
 - **Navigations**: the page each tab showed when recording started, every
   document loaded, route changes of single-page apps, pages restored from the
@@ -330,6 +332,14 @@ see. [docs/events.md](events.md) describes each kind.
 - **Marks**: while recording, the popup shows **Mark** and a box for a note.
   A mark records that moment, so that it can be found in the capture, and
   the tab the popup was opened over when the capture records that tab.
+- **Outlines**, with **Outlines** on: what a frame showed a person, as the
+  structure a reader of the page would name, its landmarks and headings,
+  its forms, the controls it shows with what each holds, its dialogs and
+  live regions with their text, and the first rows of its tables and items
+  of its lists, taken once the page has settled after it loaded, after a
+  click, a submit or Enter, a route change, a value committed that the page
+  answered, and at Stop. A frame inside the page is outlined once a person
+  has acted in it ([docs/events.md](events.md#outline)).
 - **The recording itself**: a `session` event when it starts and whenever it
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.
@@ -389,22 +399,22 @@ its operator turns the feature off, is sent no more, with a gap to say so.
 
 ### The page agent
 
-The agent is a content script: the files `mask.js`, `page/describe.js` and
-`page/agent.js`, which Chrome runs in an isolated world of the extension's
-own, in every frame, so that the page's scripts cannot see it, call it or
-change what it reads, and it cannot change the page.
+The agent is a content script: the files `mask.js`, `page/describe.js`,
+`page/outline.js` and `page/agent.js`, which Chrome runs in an isolated world
+of the extension's own, in every frame, so that the page's scripts cannot see
+it, call it or change what it reads, and it cannot change the page.
 
-- **Registered while recording.** With Actions on, Start registers it for
-  every frame of every page, cross-origin, `about:blank` and `srcdoc` frames
-  included, but the netcapture server's, and injects it into the tabs it
-  attaches, which loaded their pages before. Stop unregisters it. Chrome
-  lets any content script of an extension read the extension's local
-  storage, where the ingest secret is, unless told otherwise, so every
-  start of the service worker closes it to them first
+- **Registered while recording.** With Actions or Outlines on, Start
+  registers it for every frame of every page, cross-origin, `about:blank`
+  and `srcdoc` frames included, but the netcapture server's, and injects it
+  into the tabs it attaches, which loaded their pages before. Stop
+  unregisters it. Chrome lets any content script of an extension read the
+  extension's local storage, where the ingest secret is, unless told
+  otherwise, so every start of the service worker closes it to them first
   (`chrome.storage.local.setAccessLevel`); on a Chrome that cannot, the
   agent is not run, and a `gap` with the reason `agent-unavailable` says
-  that clicks, submits, keys, scrolls, inputs, files and drags are not
-  recorded.
+  that clicks, submits, keys, scrolls, inputs, files and drags, and
+  outlines, are not recorded.
 - **Dormant until armed.** Loaded, a page's top frame listens only for the
   extension, and asks to be armed. A frame inside a page, in every tab and on
   every site while a capture records, since it cannot tell where it is, also
@@ -513,9 +523,28 @@ change what it reads, and it cannot change the page.
   seconds, so that it keeps what it held. An extension reload or update
   cuts every agent off from the extension: each takes itself apart at its
   next event, and the resumed capture injects new ones.
+- **Outlines.** With Outlines on, an armed agent takes outlines of its frame
+  (`page/outline.js`): a top frame once its document has loaded, or at once
+  when it was open when recording started, and after a route change, which
+  the service worker hears from the debugger and tells it of; every armed
+  frame after a click with the main button, a submit, Enter, after a value
+  committed when the page changes something else in the document within 1.5
+  seconds, as a filter that narrows a list does, and at Stop. After a trigger it waits for the page to settle,
+  watching the document's changes (a `MutationObserver`, only then): half a
+  second without one, or 3 seconds at most, as a page that animates never
+  settles; a trigger meanwhile takes the place of the one before. It then
+  waits for the page to be idle (`requestIdleCallback`, a second at most),
+  and takes at most one a second, twice as long after an outline that
+  reached a budget, up to 30 seconds. An outline names the action it
+  followed by the name the agent gave the action when it sent it, which the
+  service worker turns into the action's event id. The service worker
+  records an outline the same as its frame's last as `{same}`, and at most
+  1,000 a capture. With Outlines and without Actions, the agent records no
+  action, and takes only the load, route and Stop outlines.
 - **Stop** asks the armed agents for the actions they still hold, the field
-  being edited committed, waits at most half a second for them, records
-  them, and disarms every agent.
+  being edited committed, and with Outlines on for an outline of each frame
+  as it is then, waits at most half a second for them, 1.5 seconds with
+  Outlines on, records them, and disarms every agent.
 
 The agent never records a key that types a character, mouse movement, hover,
 selection or the clipboard, nor the path or the contents of a file. A
@@ -923,7 +952,7 @@ masked.
 | Permission | Use |
 |---|---|
 | `debugger` | Attach to tabs and read network events through the DevTools protocol |
-| `scripting` | Run the [page agent](#the-page-agent) in the pages recorded, with Actions on. It adds no warning to installing the extension beyond the host access below |
+| `scripting` | Run the [page agent](#the-page-agent) in the pages recorded, with Actions or Outlines on. It adds no warning to installing the extension beyond the host access below |
 | `tabs` | Discover tabs to attach to |
 | `storage` | Settings and capture state |
 | `alarms` | Periodic upload of pending entries |
@@ -1026,6 +1055,14 @@ masked.
   the page also had from elsewhere is linked all the same. Value links do
   not cross a service worker restart: a value committed before it is not
   linked to a request after it.
+- An outline enters a closed shadow root only on a custom element, where
+  pages put them, as a descriptor does: one attached to a built-in element,
+  such as a `<div>`, is left out. Waiting for a page to settle, the agent
+  watches the document, not its shadow roots: a page that changes only
+  inside a shadow root settles at once, and its outline is taken half a
+  second after what it followed. A form-associated custom element's value,
+  which the page's script keeps, cannot be read, and a canvas, an image or a
+  video says nothing in an outline.
 - A field is masked as a credential only when something says it is one: its
   type, its `autocomplete`, the words of its name, id or label, split boxes,
   or a card number typed into it. A page that gives a PIN field the name
@@ -1044,12 +1081,12 @@ masked.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with and for value links |
+| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`, `outline`); keeps the live values of the fields being edited, in memory only, for the capture to mask with and for value links |
 | `title.js` | A document's title as a tab shows it: whether it has one of its own, or is its URL as Chrome shows URLs, and the title masked as a URL is. Pure, shared by `capture.js` and `page.js` |
 | `links.js` | Value links: reads what each request and frame sends, compares it with what was committed, and makes `link` events. Pure, in memory only |
 | `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
 | `page/outline.js` | Outlines: a frame's visible structure, its landmarks, headings, forms, controls with their values masked, dialogs, live regions and the first rows and items of its tables and lists, within budgets of elements, nodes, bytes and time. A classic script in the agent's isolated world, which defines `globalThis.netcaptureOutline` |
-| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
+| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, when to take an outline, and the port to the service worker. A classic script run after `mask.js`, `page/describe.js` and `page/outline.js` |
 | `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |

@@ -55,6 +55,20 @@
 // names its field by the id its live values carry (`f`), so that the worker
 // can compare what was typed, a credential's too, with what requests send
 // (value links, links.js); the id names nothing in the page.
+//
+// With Outlines on, it also takes outlines of its frame (page/outline.js):
+// in a top frame once its document has loaded (`load`), after a route
+// change the worker reports (`route`), after a click, a submit or Enter
+// (`action`), after a commit that the page answers by changing something
+// else (`input`), when the popup's Snapshot now asks (`manual`), and at Stop
+// (`stop`); a frame inside the page only once a person has acted in it,
+// since it is armed only then. After a trigger it waits for the page to
+// settle, 500 ms without a change to the document or 3 s at most, and then
+// for the page to be idle, and takes at most one a second, longer after an
+// outline that reached a budget. Each action it sends has a name of its own
+// (`a`), which an outline that follows it gives as `of`. With Outlines alone,
+// without Actions, it records no action: only the load, route, manual and
+// stop outlines.
 
 (function (root) {
   'use strict';
@@ -83,6 +97,7 @@
 
   const describe = root.netcaptureDescribe;
   const mask = root.netcaptureMask;
+  const outliner = root.netcaptureOutline ?? null;
   if (!describe) return;
 
   const PORT_NAME = 'netcapture-page';
@@ -119,6 +134,16 @@
   /** Outside a form, the fields a password manager fills are read from at most this many of the page's inputs, and at most FILLED_MAX of them. */
   const INPUTS_SCAN = 2000;
   const FILLED_MAX = 50;
+  /** After a trigger, an outline waits for this long without a change to the document, and at most SETTLE_MS. */
+  const QUIET_MS = 500;
+  const SETTLE_MS = 3000;
+  /** A frame's outlines are at least OUTLINE_MS apart, twice as long after one that reached a budget, up to OUTLINE_MAX_MS. */
+  const OUTLINE_MS = 1000;
+  const OUTLINE_MAX_MS = 30_000;
+  /** How long an outline waits for the page to be idle. */
+  const OUTLINE_IDLE_MS = 1000;
+  /** How long after a commit a change elsewhere in the document is the page's answer to it. */
+  const INPUT_MS = 1500;
   /** This agent's own name for the fields it reports, so that two documents of a frame never share one. */
   const INSTANCE = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
   const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
@@ -180,6 +205,26 @@
   let droppedOn = null;
   /** The split boxes found for a field at its focus, for its inputs. */
   let boxesOf = new WeakMap();
+  /** The actions sent, counted, for each to have a name of its own (`a`). */
+  let actionCount = 0;
+  /**
+   * Outlines: the settle under way after a trigger ({ reason, of, observer,
+   * quiet, deadline }), the one waiting for its time and the page to be
+   * idle, when the last was taken and how long until the next may be, the
+   * commit whose answer is watched for, one held for the port, and whether
+   * this document's load has been outlined.
+   */
+  let settling = null;
+  let wanted = null;
+  let outlineTimer = null;
+  let idleHandle = null;
+  let lastOutline = -Infinity;
+  let outlineGap = OUTLINE_MS;
+  let answering = null;
+  let heldOutline = null;
+  let loadOutlined = false;
+  /** The outline a pending subframe's first action asks for, taken once it is armed. */
+  let deferredOutline = null;
   const stats = {};
 
   function alive() {
@@ -263,8 +308,27 @@
   function arm(answer) {
     if (state === 'disposed') return;
     configure(answer);
-    if (state === 'dormant') listen();
+    // A pending subframe listened for every action before it knew what it records.
+    if (state === 'pending') unlisten();
+    if (state === 'dormant' || state === 'pending') listen();
     state = 'armed';
+    if (!config.actions) {
+      buffer = [];
+      bufferChars = 0;
+      batch = [];
+      pointer = null;
+      deferredOutline = null;
+    }
+    // A top frame's outline once its document has loaded, and taken in.
+    if (config.outlines && isTop && !loadOutlined) {
+      loadOutlined = true;
+      if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', () => outlineAfter('load'), { once: true });
+      else outlineAfter('load');
+    }
+    // A subframe is outlined once a person has acted in it: after that first action.
+    const deferred = deferredOutline;
+    deferredOutline = null;
+    if (deferred) outlineAfter(deferred.reason, deferred.of);
     // The password fields there are, before a show-password toggle can make them text.
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', () => describe.notePasswords(root.document), { once: true });
     else describe.notePasswords(root.document);
@@ -281,6 +345,9 @@
     config = {
       boot: typeof answer.boot === 'string' ? answer.boot : null,
       mask: answer.policy?.maskCredentials !== false,
+      // What it records: actions, outlines, or both.
+      actions: answer.policy?.actions !== false,
+      outlines: answer.policy?.outlines === true && outliner !== null,
       ignore: describe.ignoreSelectors(answer.ignore),
       // The worker found this frame inside an element never described, in a frame above it.
       frameIgnored: answer.frameIgnored === true,
@@ -313,6 +380,7 @@
     dragging = null;
     if (droppedOn) clearTimeout(droppedOn.timer);
     droppedOn = null;
+    stopOutlines();
     portReady = false;
     if (port) {
       const gone = port;
@@ -353,6 +421,15 @@
         return;
       case 'final':
         flushAll();
+        finalOutline();
+        return;
+      case 'route':
+        // The worker saw the top frame's document move to another view.
+        if (isTop) outlineAfter('route');
+        return;
+      case 'outline':
+        // Snapshot now.
+        outlineAfter('manual');
         return;
       default:
     }
@@ -471,19 +548,20 @@
     const fromPointer = Boolean(p) || event.detail > 0;
     // A password manager may have filled in the form's credentials.
     if (!menu) readFilled(el);
-    send(
-      {
-        kind: 'click',
-        at: p?.at ?? timeOf(event),
-        button: event.button,
-        count: menu ? undefined : event.detail,
-        x: fromPointer ? (p?.x ?? event.clientX) : undefined,
-        y: fromPointer ? (p?.y ?? event.clientY) : undefined,
-        target,
-      },
-      [el],
-    );
-    if (!menu && event.button === 0) choose(p ? p.choice : optionAt(el), p?.at ?? timeOf(event));
+    const item = {
+      kind: 'click',
+      at: p?.at ?? timeOf(event),
+      button: event.button,
+      count: menu ? undefined : event.detail,
+      x: fromPointer ? (p?.x ?? event.clientX) : undefined,
+      y: fromPointer ? (p?.y ?? event.clientY) : undefined,
+      target,
+    };
+    send(item, [el]);
+    if (!menu && event.button === 0) {
+      choose(p ? p.choice : optionAt(el), p?.at ?? timeOf(event));
+      outlineAfter('action', item.a);
+    }
   }
 
   function onSubmit(event) {
@@ -515,18 +593,17 @@
     } catch {
       override = undefined;
     }
-    send(
-      {
-        kind: 'submit',
-        at: timeOf(event),
-        method,
-        action,
-        override,
-        target: describeEl(form),
-        submitter: submitter ? describeEl(submitter) : undefined,
-      },
-      [form, submitter],
-    );
+    const item = {
+      kind: 'submit',
+      at: timeOf(event),
+      method,
+      action,
+      override,
+      target: describeEl(form),
+      submitter: submitter ? describeEl(submitter) : undefined,
+    };
+    send(item, [form, submitter]);
+    outlineAfter('action', item.a);
   }
 
   function onKeyDown(event) {
@@ -551,9 +628,13 @@
     if (event.altKey) mods.push('alt');
     if (event.shiftKey) mods.push('shift');
     if (event.metaKey) mods.push('meta');
-    send({ kind: 'key', at: timeOf(event), key: event.key, mods, target: describeEl(el) }, [el]);
+    const item = { kind: 'key', at: timeOf(event), key: event.key, mods, target: describeEl(el) };
+    send(item, [el]);
     // Enter on a combobox or listbox chooses the option it points at.
-    if (enter) choose(optionAt(activeOption(el)), timeOf(event));
+    if (enter) {
+      choose(optionAt(activeOption(el)), timeOf(event));
+      outlineAfter('action', item.a);
+    }
   }
 
   /** A scroller's position: the page's for the document, the element's own otherwise. */
@@ -622,6 +703,8 @@
   function onHidden(event) {
     if (event.type === 'visibilitychange' && root.document.visibilityState !== 'hidden') return;
     flushAll();
+    // A document going away is outlined no more: the next one takes its load.
+    if (event.type === 'pagehide') stopOutlines();
   }
 
   function onPageShow(event) {
@@ -896,6 +979,7 @@
     live(field, { commit: true });
     flushLive();
     send(item, [el]);
+    watchAnswer(field, item.a);
   }
 
   /** Commit the field being edited, as it is. */
@@ -1145,6 +1229,7 @@
       flushLive();
     }
     send(item, [chooser, option]);
+    watchAnswer({ el: chooser }, item.a);
   }
 
   // --- files and drags --------------------------------------------------------------------
@@ -1378,8 +1463,12 @@
     visibilitychange: measured('visibilitychange', onHidden),
   };
   const LISTEN = { capture: true, passive: true };
+  /** What a document's coming and going needs, which outlines alone listen for too. */
+  const LIFECYCLE = new Set(['pageshow', 'pagehide', 'visibilitychange']);
+  /** The listeners for what is recorded: all of them with Actions on, as before arming says, and only the lifecycle's without. */
+  const listening = () => Object.entries(handlers).filter(([type]) => config === null || config.actions || LIFECYCLE.has(type));
   function listen() {
-    for (const [type, handler] of Object.entries(handlers)) root.addEventListener(type, handler, LISTEN);
+    for (const [type, handler] of listening()) root.addEventListener(type, handler, LISTEN);
   }
   function unlisten() {
     for (const [type, handler] of Object.entries(handlers)) root.removeEventListener(type, handler, LISTEN);
@@ -1398,9 +1487,12 @@
    */
   function send(item, els = [], { batched = false } = {}) {
     if (state !== 'armed' && state !== 'pending') return;
+    if (config && !config.actions && item.kind !== 'gap') return;
     // The document's URL when it happened, which the worker checks it by:
     // a route can change before it is sent, as while the worker restarts.
     item.url ??= root.location.href;
+    // Its name, which an outline that follows it gives.
+    item.a ??= `${INSTANCE}:${++actionCount}`;
     const held = { item, els };
     if (batched) {
       batch.push(held);
@@ -1536,12 +1628,14 @@
         attempt = 0;
         flushLive();
         flushBuffer();
+        if (heldOutline) sendOutline(heldOutline);
         return;
       case 'disarm':
         disarm();
         return;
       case 'final':
         flushAll();
+        finalOutline();
         try {
           from.postMessage({ t: 'flushed' });
         } catch {
@@ -1579,6 +1673,175 @@
     reconnectTimer = setTimeout(connect, wait);
   }
 
+  // --- outlines ----------------------------------------------------------------------------
+  //
+  // A trigger starts a settle: a MutationObserver on the document, which is
+  // settled once it has seen no change for QUIET_MS, or SETTLE_MS after the
+  // trigger whatever it sees, as a page that animates never is. A trigger
+  // during a settle takes its place, and the settle's end. The outline then
+  // waits for its frame's last to be OUTLINE_MS old (twice as long, up to
+  // OUTLINE_MAX_MS, after each that reached a budget), and for the page to be
+  // idle, OUTLINE_IDLE_MS at most; one wanted meanwhile takes its place. Snapshot
+  // now does not wait for a settle, and Stop waits for nothing.
+
+  /** An outline after `reason`, of the action named `of`, once the page has settled. */
+  function outlineAfter(reason, of = undefined) {
+    if (state === 'pending' && reason === 'action') deferredOutline = { reason, of };
+    if (state !== 'armed' || !config?.outlines || inIgnoredFrame()) return;
+    if (reason === 'manual') {
+      endSettle();
+      clearTimeout(outlineTimer);
+      outlineTimer = null;
+      return outlineSoon({ reason, of }, 0);
+    }
+    if (settling) {
+      settling.reason = reason;
+      settling.of = of;
+      return;
+    }
+    settling = { reason, of, observer: null, quiet: null, deadline: null };
+    try {
+      settling.observer = new MutationObserver(() => {
+        if (!settling) return;
+        clearTimeout(settling.quiet);
+        settling.quiet = setTimeout(settled, QUIET_MS);
+      });
+      settling.observer.observe(root.document, { subtree: true, childList: true, attributes: true, characterData: true });
+    } catch {
+      // A document that cannot be observed settles by time.
+    }
+    settling.quiet = setTimeout(settled, QUIET_MS);
+    settling.deadline = setTimeout(settled, SETTLE_MS);
+  }
+
+  function endSettle() {
+    if (!settling) return;
+    settling.observer?.disconnect();
+    clearTimeout(settling.quiet);
+    clearTimeout(settling.deadline);
+    settling = null;
+  }
+
+  /** The settle is over: the outline it waited for, once its time has come. */
+  function settled() {
+    const done = settling;
+    if (!done) return;
+    endSettle();
+    outlineSoon({ reason: done.reason, of: done.of }, Math.max(0, lastOutline + outlineGap - performance.now()));
+  }
+
+  /** Take `want` once `wait` has passed and the page is idle: it replaces one waiting meanwhile. */
+  function outlineSoon(want, wait) {
+    wanted = want;
+    if (outlineTimer || idleHandle !== null) return;
+    outlineTimer = setTimeout(() => {
+      outlineTimer = null;
+      const run = () => {
+        idleHandle = null;
+        const next = wanted;
+        wanted = null;
+        if (next && state === 'armed') takeOutline(next.reason, next.of);
+      };
+      idleHandle = root.requestIdleCallback ? root.requestIdleCallback(run, { timeout: OUTLINE_IDLE_MS }) : setTimeout(run, 0);
+    }, wait);
+  }
+
+  /** Nothing more is outlined: what was under way, and waiting, is dropped. */
+  function stopOutlines() {
+    endSettle();
+    clearTimeout(outlineTimer);
+    outlineTimer = null;
+    if (idleHandle !== null) {
+      if (root.cancelIdleCallback) root.cancelIdleCallback(idleHandle);
+      clearTimeout(idleHandle);
+    }
+    idleHandle = null;
+    wanted = null;
+    deferredOutline = null;
+    stopAnswer();
+  }
+
+  /**
+   * After a commit of `field`, named `of`: a change the page makes elsewhere
+   * in the document within INPUT_MS, as a filter that narrows a list, is its
+   * answer, which is outlined.
+   */
+  function watchAnswer(field, of) {
+    if (state !== 'armed' || !config?.outlines || !field?.el) return;
+    stopAnswer();
+    const within = (node) => (field.boxes ?? [field.el]).some((el) => el === node || Node.prototype.contains.call(el, node));
+    try {
+      const observer = new MutationObserver((records) => {
+        if (!records.some((record) => !within(record.target))) return;
+        stopAnswer();
+        outlineAfter('input', of);
+      });
+      observer.observe(root.document, { subtree: true, childList: true, attributes: true, characterData: true });
+      answering = { observer, timer: setTimeout(stopAnswer, INPUT_MS) };
+    } catch {
+      answering = null;
+    }
+  }
+
+  function stopAnswer() {
+    if (!answering) return;
+    answering.observer.disconnect();
+    clearTimeout(answering.timer);
+    answering = null;
+  }
+
+  /**
+   * Take an outline of this frame now and send it: { at, url, reason, of,
+   * title, viewport, nodes, total, truncated }. One that reached a budget
+   * doubles the time before the next.
+   */
+  function takeOutline(reason, of) {
+    if (!outliner || !config?.outlines || inIgnoredFrame()) return;
+    let taken;
+    try {
+      taken = outliner.outline({ ignore: config.ignore, maskUrl: maskUrl(), mask: masks() });
+    } catch {
+      return;
+    }
+    sample('outline', taken.ms);
+    lastOutline = performance.now();
+    outlineGap = taken.truncated ? Math.min(OUTLINE_MAX_MS, outlineGap * 2) : outlineGap;
+    sendOutline({
+      at: Date.now(),
+      url: root.location.href,
+      reason,
+      of,
+      title: taken.title,
+      viewport: taken.viewport,
+      nodes: taken.nodes,
+      total: taken.total,
+      truncated: taken.truncated,
+    });
+  }
+
+  /** An outline to the worker, or held, the latest only, until the port is back. */
+  function sendOutline(item) {
+    if (port && portReady) {
+      heldOutline = null;
+      try {
+        port.postMessage({ t: 'outline', item });
+        return;
+      } catch {
+        port = null;
+        portReady = false;
+      }
+    }
+    heldOutline = item;
+    if (state === 'armed' && !port && !reconnectTimer) reconnectNow();
+  }
+
+  /** Stop: the frame as it is now, taken at once, after what the agent held. */
+  function finalOutline() {
+    if (state !== 'armed' || !config?.outlines) return;
+    stopOutlines();
+    takeOutline('stop');
+  }
+
   // --- the namespace ---------------------------------------------------------------------
 
   /**
@@ -1606,7 +1869,18 @@
       else if (state === 'dormant' && (isTop || said)) sayHello();
     },
     dispose,
-    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, live: liveQueue.size, top: isTop, frameIgnored: inIgnoredFrame() }),
+    state: () => ({
+      state,
+      port: Boolean(port),
+      ready: portReady,
+      held: buffer.length,
+      live: liveQueue.size,
+      top: isTop,
+      frameIgnored: inIgnoredFrame(),
+      outlines: Boolean(config?.outlines),
+      settling: Boolean(settling),
+      gap: outlineGap,
+    }),
     stats: statsOf,
     /**
      * For the worker, before it arms a frame below this one: this frame's

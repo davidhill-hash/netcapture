@@ -31,6 +31,7 @@ import {
   presetLabel,
   presetRecord,
   recordFromLegacy,
+  recordsPageActivity,
   pagesLabel,
   recordSummary,
   resolvePolicy,
@@ -430,16 +431,16 @@ check("a server's features of other vendors are not the policy's business", () =
   assert.deepEqual(server, { policy: false, events: true, blobs: false, maxChunkBytes: 1 });
 });
 
-check('this version records actions, and no other page stream', () => assert.deepEqual(BUILT, ['actions']));
+check('this version records actions and outlines, and no other page stream', () => assert.deepEqual(BUILT, ['actions', 'outlines']));
 
 check('a page stream this version cannot record is pinned off, and says why', () => {
   const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: 'unknown' });
   assert.equal(policy.actions, true);
-  for (const stream of ['outlines', 'snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
+  assert.equal(policy.outlines, true);
+  for (const stream of ['snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
   assert.equal(policy.console, 'off');
   assert.equal(policy.storage, 'off');
   assert.deepEqual(policy.off, {
-    outlines: 'extension',
     snapshots: 'extension',
     screenshots: 'extension',
     console: 'extension',
@@ -621,7 +622,22 @@ check('the policy line tells every cap apart: 32 MB from No limit, and 1 MB from
 
 check('the policy line names what was pinned off, and why', () => {
   const policy = resolvePolicy({ record: presetRecord('standard'), settings: SETTINGS });
-  assert.equal(policyLine({ policy }), 'Standard · pages all sites · bodies text ≤2M · actions · outlines off (extension) · credentials masked · cookies kept');
+  assert.equal(policyLine({ policy }), 'Standard · pages all sites · bodies text ≤2M · actions · outlines · credentials masked · cookies kept');
+  const full = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS });
+  assert.equal(
+    policyLine({ policy: full }),
+    'Full site · pages all sites · bodies all ≤32MiB (no limit) · actions · outlines · snapshots off (extension) · screenshots off (extension) · console off (extension) · storage off (extension) · reloadAtStart off (extension) · credentials masked · cookies kept',
+  );
+});
+
+check('a capture records page activity when a page stream is on in its policy, and not without one', () => {
+  assert.equal(recordsPageActivity(resolvePolicy({ record: presetRecord('light'), settings: SETTINGS })), true);
+  assert.equal(recordsPageActivity(resolvePolicy({ record: withSwitches(presetRecord('network'), { outlines: true }), settings: SETTINGS })), true);
+  assert.equal(recordsPageActivity(resolvePolicy({ record: presetRecord('network'), settings: SETTINGS })), false);
+  assert.equal(recordsPageActivity({ console: 'browser' }), true);
+  assert.equal(recordsPageActivity({ console: 'off', storage: 'off', actions: false }), false);
+  assert.equal(recordsPageActivity(null), false);
+  assert.equal(recordsPageActivity('custom'), false);
 });
 
 check('the policy line names the page sites: all, those chosen, or none', () => {
