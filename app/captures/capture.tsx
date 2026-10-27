@@ -1,0 +1,393 @@
+'use client';
+
+// One capture: a header card with what it was recorded with (the policy
+// line, as `netcapture index` prints it), then its Timeline and its
+// Requests. The Timeline is the CLI's (cli/timeline.mjs), and needs a
+// server with the events views; without them, the Requests are all there
+// is, as before. A capture opens on its Timeline when it recorded page
+// activity, on its Requests otherwise (timeline-view.ts, openingTab()).
+//
+// Both tabs read one timeline, built from the capture's event rows and index
+// rows, so a live channel's handshake and segments are one request in each.
+// Refresh reads the index again and the events after the last it has.
+// Every string from the capture is rendered as React text.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import type { EventRow } from '../../cli/lib/events.mjs';
+import { printable } from '../../cli/lib/events.mjs';
+import { policyLine } from '../../cli/lib/policy.mjs';
+import { buildTimeline, type Timeline, type TimelineRequest } from '../../cli/timeline.mjs';
+import { ApiError, aborted, apiJson } from './api';
+import { EntryPanel } from './entry';
+import { TimelineTab } from './timeline';
+import { lastEvent, mergeEvents, openingTab, requestMatches, requestRows, type CaptureTab } from './timeline-view';
+import {
+  DANGER,
+  ErrorLine,
+  fmtBytes,
+  fmtWhen,
+  INPUT,
+  MONO,
+  MUTED,
+  NOTE,
+  QUIET_BUTTON,
+  SCROLLER,
+  Status,
+  TABLE,
+  TD,
+  TH,
+  type CaptureMeta,
+} from './ui';
+
+/** One line of `view=index`: everything about a request but its bodies, and the joins of the events feature. */
+interface IndexRow {
+  n: number;
+  [member: string]: unknown;
+}
+interface IndexResponse {
+  capture: CaptureMeta;
+  count: number;
+  entries: IndexRow[];
+}
+interface EventsResponse {
+  capture: string;
+  count: number;
+  events: EventRow[];
+}
+
+/** What a read of the capture gave: its index, and its event rows on a server with the events views (`events` null without). */
+interface Read {
+  index: IndexResponse;
+  events: EventRow[] | null;
+  eventCount: number;
+}
+
+/** Whether this server lists the events views, by its handshake, which needs no secret. A server that cannot say has none. */
+async function hasEventViews(signal?: AbortSignal): Promise<boolean> {
+  const res = await fetch('/api/ingest', { signal });
+  if (!res.ok) return false;
+  const caps: unknown = await res.json().catch(() => null);
+  const views = caps && typeof caps === 'object' ? (caps as { views?: unknown }).views : undefined;
+  return Array.isArray(views) && views.includes('events');
+}
+
+export function Capture({
+  secret,
+  project,
+  id,
+  tab,
+  onTab,
+  onRefused,
+}: {
+  secret: string;
+  project: string;
+  id: string;
+  /** The tab chosen, or null for the one the capture opens on. */
+  tab: CaptureTab | null;
+  onTab: (tab: CaptureTab) => void;
+  onRefused: () => void;
+}) {
+  const [read, setRead] = useState<Read | null>(null);
+  const [events, setEvents] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const base = `/api/captures/${encodeURIComponent(id)}?project=${encodeURIComponent(project)}`;
+  // Only the latest read may write state: a slow one must not undo a Refresh.
+  const run = useRef(0);
+
+  const failed = useCallback(
+    (err: unknown) => {
+      if (aborted(err)) return;
+      if (err instanceof ApiError && err.status === 401) return onRefused();
+      setError(err instanceof Error ? err.message : 'Could not read the capture.');
+    },
+    [onRefused],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const mine = ++run.current;
+    (async () => {
+      const views = await hasEventViews(controller.signal).catch((err: unknown) => {
+        if (aborted(err)) throw err;
+        return false;
+      });
+      const [index, rows] = await Promise.all([
+        apiJson<IndexResponse>(secret, `${base}&view=index`, { signal: controller.signal }),
+        views ? apiJson<EventsResponse>(secret, `${base}&view=events`, { signal: controller.signal }) : Promise.resolve(null),
+      ]);
+      if (mine !== run.current) return;
+      setEvents(views);
+      setRead({ index, events: rows ? rows.events : null, eventCount: rows?.count ?? 0 });
+    })().catch(failed);
+    return () => controller.abort();
+  }, [secret, base, failed]);
+
+  const refresh = useCallback(async () => {
+    if (!read) return;
+    const mine = ++run.current;
+    setRefreshing(true);
+    setError(null);
+    try {
+      const after = read.events ? lastEvent(read.events) : null;
+      const [index, rows] = await Promise.all([
+        apiJson<IndexResponse>(secret, `${base}&view=index`),
+        read.events ? apiJson<EventsResponse>(secret, `${base}&view=events${after === null ? '' : `&after=${after}`}`) : Promise.resolve(null),
+      ]);
+      if (mine !== run.current) return;
+      setRead((old) =>
+        old && {
+          index,
+          events: rows && old.events ? mergeEvents(old.events, rows.events) : old.events,
+          eventCount: rows?.count ?? old.eventCount,
+        },
+      );
+    } catch (err) {
+      if (mine === run.current) failed(err);
+    } finally {
+      if (mine === run.current) setRefreshing(false);
+    }
+  }, [read, secret, base, failed]);
+
+  const timeline = useMemo(() => (read ? buildTimeline(read.events ?? [], read.index.entries) : null), [read]);
+
+  if (!read || !timeline) return error ? <ErrorLine text={error} /> : <p style={NOTE}>Loading…</p>;
+
+  const meta = read.index.capture;
+  const shown: CaptureTab = events ? (tab ?? openingTab(meta, true)) : 'requests';
+  return (
+    <div>
+      <div
+        style={{
+          border: '1px solid #8884',
+          borderRadius: 8,
+          padding: '10px 12px',
+          marginBottom: 12,
+          fontSize: 13,
+        }}
+      >
+        <div style={{ fontWeight: 600, fontSize: 15 }}>{meta.label || meta.id}</div>
+        <div style={{ ...MUTED, ...MONO, fontSize: 12, wordBreak: 'break-all' }}>
+          {meta.id} · {meta.project}
+        </div>
+        <div style={{ ...MUTED, marginTop: 6 }}>
+          started {fmtWhen(meta.startedAt)} · ended {fmtWhen(meta.endedAt)} · <Status status={meta.status} /> ·{' '}
+          {read.index.count} requests
+          {events ? ` · ${read.eventCount} events` : ''}
+          {meta.redacted ? ' · redacted' : ''}
+        </div>
+        <div style={{ ...MUTED, ...MONO, fontSize: 12, marginTop: 4, wordBreak: 'break-word' }} data-policy>
+          policy: {policyLine(meta)}
+        </div>
+        {meta.userAgent ? (
+          <div style={{ ...MUTED, marginTop: 4, wordBreak: 'break-word' }}>{printable(meta.userAgent, 300)}</div>
+        ) : null}
+      </div>
+
+      {events ? (
+        <div role="tablist" aria-label="Capture views" style={{ display: 'flex', gap: 6, margin: '0 0 12px' }}>
+          {(['timeline', 'requests'] as const).map((name) => (
+            <button
+              key={name}
+              type="button"
+              role="tab"
+              aria-selected={shown === name}
+              onClick={() => onTab(name)}
+              style={{
+                ...QUIET_BUTTON,
+                fontSize: 13,
+                padding: '6px 14px',
+                fontWeight: shown === name ? 600 : 400,
+                background: shown === name ? '#8882' : 'transparent',
+              }}
+            >
+              {name === 'timeline' ? 'Timeline' : 'Requests'}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {error ? <ErrorLine text={error} /> : null}
+
+      {shown === 'timeline' ? (
+        <TimelineTab
+          secret={secret}
+          base={base}
+          project={project}
+          id={id}
+          meta={meta}
+          timeline={timeline}
+          eventCount={read.eventCount}
+          requestCount={read.index.count}
+          refreshing={refreshing}
+          onRefresh={() => void refresh()}
+          onRefused={onRefused}
+        />
+      ) : (
+        <RequestsTab
+          secret={secret}
+          base={base}
+          id={id}
+          timeline={timeline}
+          rows={read.index.entries}
+          count={read.index.count}
+          refreshing={refreshing}
+          onRefresh={events !== null ? () => void refresh() : null}
+          onRefused={onRefused}
+        />
+      )}
+    </div>
+  );
+}
+
+// --- the Requests tab -------------------------------------------------------
+
+/** Rows drawn at once. A capture can hold far more requests than the DOM can. */
+const MAX_ROWS = 2000;
+
+/** A cell of what the capture holds: printable, so that a control or reordering character is written out; a dash for none. */
+const text = (value: unknown, max = 200): string => (value === undefined || value === null || value === '' ? '—' : printable(String(value), max));
+
+function RequestsTab({
+  secret,
+  base,
+  id,
+  timeline,
+  rows,
+  count,
+  refreshing,
+  onRefresh,
+  onRefused,
+}: {
+  secret: string;
+  base: string;
+  id: string;
+  timeline: Timeline;
+  rows: IndexRow[];
+  count: number;
+  refreshing: boolean;
+  onRefresh: (() => void) | null;
+  onRefused: () => void;
+}) {
+  const [filter, setFilter] = useState('');
+  const [chosen, setChosen] = useState<TimelineRequest | null>(null);
+  const all = requestRows(timeline);
+  const matching = filter.trim() ? all.filter((request) => requestMatches(request, filter)) : all;
+  const shown = matching.slice(0, MAX_ROWS);
+  /** A request's size: a channel's, every entry's together. */
+  const sizeOf = (request: TimelineRequest): number | undefined => {
+    let total: number | undefined;
+    for (const n of request.rows) {
+      const size = rows[n]?.size;
+      if (typeof size === 'number' && Number.isFinite(size)) total = (total ?? 0) + size;
+    }
+    return total;
+  };
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input
+          type="search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          aria-label="Filter requests by url, method, status or operation"
+          placeholder="filter by url, method, status or op"
+          style={{ ...INPUT, flex: '1 1 240px', maxWidth: 360, fontSize: 13 }}
+        />
+        <span style={{ ...MUTED, fontSize: 13 }}>
+          showing {shown.length} of {all.length} requests{all.length !== count ? ` (${count} entries)` : ''}
+        </span>
+        {onRefresh ? (
+          <button type="button" onClick={onRefresh} disabled={refreshing} style={QUIET_BUTTON}>
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+        ) : null}
+      </div>
+
+      {matching.length > MAX_ROWS ? (
+        <p style={NOTE}>
+          Showing the first {MAX_ROWS} of {matching.length} matching requests. Narrow the filter to see the rest.
+        </p>
+      ) : null}
+
+      <div style={SCROLLER}>
+        <table style={TABLE} data-requests>
+          <thead>
+            <tr>
+              <th style={TH}>#</th>
+              <th style={TH}>Method</th>
+              <th style={TH}>Status</th>
+              <th style={TH}>Type</th>
+              <th style={TH}>Op</th>
+              <th style={TH}>Time (ms)</th>
+              <th style={TH}>Size</th>
+              <th style={TH}>URL</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((request) => {
+              const { row } = request;
+              const status = typeof row.status === 'number' ? row.status : 0;
+              const bad = row.error != null || status >= 400;
+              const open = () => setChosen(request);
+              return (
+                <tr
+                  key={request.r}
+                  onClick={open}
+                  // A row is the only way to open an entry, so it must be
+                  // reachable from the keyboard.
+                  tabIndex={0}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      open();
+                    }
+                  }}
+                  style={{ cursor: 'pointer', background: chosen?.r === request.r ? '#8882' : undefined }}
+                  data-r={request.r}
+                >
+                  <td style={{ ...TD, ...MUTED }}>{request.r}</td>
+                  <td style={TD}>{text(row.method, 16)}</td>
+                  <td style={{ ...TD, color: bad ? DANGER : undefined }}>{row.error ? 'error' : text(row.status, 16)}</td>
+                  <td style={{ ...TD, ...MUTED }}>
+                    {text(row.type, 40)}
+                    {request.rows.length > 1 ? ` · ${request.rows.length} entries` : ''}
+                  </td>
+                  <td style={TD}>{row.op ? text(row.op, 80) : ''}</td>
+                  <td style={TD}>{request.channel ? Math.round(request.ms) : text(row.ms, 16)}</td>
+                  <td style={TD}>{fmtBytes(sizeOf(request))}</td>
+                  <td style={{ ...TD, width: '100%' }} title={text(row.url, 2000)}>
+                    <div
+                      style={{
+                        maxWidth: 'min(52vw, 560px)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {text(row.url, 2000)}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {chosen ? (
+        <EntryPanel
+          key={chosen.r}
+          secret={secret}
+          base={base}
+          id={id}
+          request={chosen}
+          onClose={() => setChosen(null)}
+          onRefused={onRefused}
+        />
+      ) : null}
+    </div>
+  );
+}

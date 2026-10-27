@@ -1,6 +1,7 @@
 'use client';
 
-// The capture browser: projects, then captures, then one capture's requests.
+// The capture browser: projects, then captures, then one capture, in its
+// Timeline and its Requests (capture.tsx).
 //
 // Data comes from the same JSON API the CLI uses. The secret travels only as a
 // request header, never in a URL, and is held in sessionStorage so it does not
@@ -10,28 +11,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, aborted, apiFetch, apiJson } from './api';
+import { Capture } from './capture';
+import type { CaptureTab } from './timeline-view';
+import {
+  BUTTON,
+  DANGER,
+  ErrorLine,
+  fmtBytes,
+  fmtWhen,
+  HUGE,
+  INPUT,
+  LINK_BUTTON,
+  MUTED,
+  NOTE,
+  QUIET_BUTTON,
+  SCROLLER,
+  SHELL,
+  Status,
+  TABLE,
+  TD,
+  TH,
+  type CaptureMeta,
+} from './ui';
 
 // --- the shapes the API answers with ---------------------------------------
-//
-// Declared here rather than imported: lib/storage is `server-only`, and
-// importing it into a client bundle fails the build even though types erase.
-
-type CaptureStatus = 'recording' | 'finished';
-
-interface CaptureMeta {
-  id: string;
-  project: string;
-  label: string;
-  startedAt: string;
-  endedAt?: string | null;
-  userAgent?: string;
-  scope?: string;
-  bodies?: string;
-  redacted?: boolean;
-  entries?: number;
-  chunks?: number;
-  status: CaptureStatus;
-}
 
 /** A row of GET /api/captures: meta plus the size and the two read URLs. */
 interface CaptureRow extends CaptureMeta {
@@ -47,38 +50,11 @@ interface ProjectSummary {
   newest: string | null;
 }
 
-/** One line of `view=index`: everything but the bodies. */
-interface IndexRow {
-  n: number;
-  at?: string;
-  ms?: number;
-  method?: string;
-  url?: string;
-  status?: number;
-  type?: string;
-  mime?: string;
-  size?: number;
-  hasBody?: boolean;
-  posted?: boolean;
-  tab?: number;
-  error?: string;
-}
-
 interface ProjectsResponse {
   projects: ProjectSummary[];
 }
 interface CapturesResponse {
   captures: CaptureRow[];
-}
-interface IndexResponse {
-  capture: CaptureMeta;
-  count: number;
-  entries: IndexRow[];
-}
-interface EntryResponse {
-  capture: string;
-  n: number;
-  entry: unknown;
 }
 
 // --- the secret -------------------------------------------------------------
@@ -109,100 +85,6 @@ function clearStored(): void {
   }
 }
 
-// --- formatting -------------------------------------------------------------
-
-const UNITS = ['KB', 'MB', 'GB'];
-
-function fmtBytes(n: number | undefined): string {
-  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
-  if (n < 1000) return `${n} B`;
-  let value = n / 1000;
-  let unit = 0;
-  while (value >= 1000 && unit < UNITS.length - 1) {
-    value /= 1000;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${UNITS[unit] ?? 'GB'}`;
-}
-
-function fmtWhen(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString();
-}
-
-/** Above this size, a download is annotated: the blob is held in tab memory. */
-const HUGE = 100_000_000;
-
-// --- styles -----------------------------------------------------------------
-
-const SHELL: React.CSSProperties = { colorScheme: 'light dark', font: 'inherit' };
-const MUTED: React.CSSProperties = { color: 'var(--muted)' };
-const NOTE: React.CSSProperties = { ...MUTED, fontSize: 13, margin: '10px 0' };
-const MONO: React.CSSProperties = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' };
-const DANGER = '#c0392b';
-
-const SCROLLER: React.CSSProperties = { overflowX: 'auto', margin: '4px 0 0' };
-const TABLE: React.CSSProperties = {
-  borderCollapse: 'collapse',
-  width: '100%',
-  fontSize: 13,
-  ...MONO,
-};
-const TH: React.CSSProperties = {
-  textAlign: 'left',
-  padding: '6px 14px 6px 0',
-  borderBottom: '1px solid #8886',
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  color: 'var(--muted)',
-};
-const TD: React.CSSProperties = {
-  textAlign: 'left',
-  padding: '7px 14px 7px 0',
-  borderBottom: '1px solid #8884',
-  verticalAlign: 'top',
-  whiteSpace: 'nowrap',
-};
-
-const BUTTON: React.CSSProperties = {
-  padding: '9px 16px',
-  borderRadius: 8,
-  border: '1px solid var(--accent)',
-  background: 'var(--accent)',
-  color: 'var(--accent-fg)',
-  font: 'inherit',
-  fontWeight: 600,
-  cursor: 'pointer',
-};
-const QUIET_BUTTON: React.CSSProperties = {
-  padding: '4px 10px',
-  borderRadius: 6,
-  border: '1px solid #8886',
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-  fontSize: 12,
-  cursor: 'pointer',
-};
-const LINK_BUTTON: React.CSSProperties = {
-  border: 0,
-  background: 'none',
-  padding: 0,
-  color: 'inherit',
-  font: 'inherit',
-  textDecoration: 'underline',
-  cursor: 'pointer',
-};
-const INPUT: React.CSSProperties = {
-  padding: '9px 11px',
-  border: '1px solid var(--line)',
-  borderRadius: 8,
-  background: 'var(--bg)',
-  color: 'var(--fg)',
-  font: 'inherit',
-};
-
 // --- navigation state -------------------------------------------------------
 //
 // Held in React state, not the URL: a capture id in the URL would leave a
@@ -213,7 +95,8 @@ type View =
   | { kind: 'projects' }
   /** `project: null` is the every-project listing. */
   | { kind: 'captures'; project: string | null }
-  | { kind: 'requests'; project: string; id: string; label: string; from: string | null };
+  /** `tab: null` is the tab the capture opens on (timeline-view.ts, openingTab()). */
+  | { kind: 'capture'; project: string; id: string; label: string; from: string | null; tab: CaptureTab | null };
 
 export function Browser() {
   const [ready, setReady] = useState(false);
@@ -286,22 +169,25 @@ export function Browser() {
           onBack={() => setView({ kind: 'projects' })}
           onOpen={(row) =>
             setView({
-              kind: 'requests',
+              kind: 'capture',
               project: row.project,
               id: row.id,
               label: row.label || row.id,
               from: view.project,
+              tab: null,
             })
           }
         />
       ) : null}
 
-      {view.kind === 'requests' ? (
-        <Requests
-          key={`requests:${view.project}/${view.id}`}
+      {view.kind === 'capture' ? (
+        <Capture
+          key={`capture:${view.project}/${view.id}`}
           secret={secret}
           project={view.project}
           id={view.id}
+          tab={view.tab}
+          onTab={(tab) => setView({ ...view, tab })}
           onRefused={onRefused}
         />
       ) : null}
@@ -331,7 +217,7 @@ function Breadcrumb({ view, onGo }: { view: View; onGo: (view: View) => void }) 
     crumbs.push(sep(1), <strong key="c">{view.project ?? 'All projects'}</strong>);
   }
 
-  if (view.kind === 'requests') {
+  if (view.kind === 'capture') {
     crumbs.push(
       sep(1),
       <button
@@ -654,7 +540,7 @@ function Captures({
                     <td style={{ ...TD, whiteSpace: 'normal' }}>
                       <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
                         <button type="button" onClick={() => onOpen(row)} style={QUIET_BUTTON}>
-                          Requests
+                          Open
                         </button>
                         <button
                           type="button"
@@ -716,303 +602,5 @@ function Captures({
         </>
       ) : null}
     </div>
-  );
-}
-
-function Status({ status }: { status: CaptureStatus }) {
-  if (status !== 'recording') return <span style={MUTED}>finished</span>;
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <span
-        style={{
-          width: 8,
-          height: 8,
-          borderRadius: '50%',
-          background: '#2ecc71',
-          display: 'inline-block',
-        }}
-      />
-      recording
-    </span>
-  );
-}
-
-// --- one capture's requests -------------------------------------------------
-
-/** Rows drawn at once. A capture can hold far more requests than the DOM can. */
-const MAX_ROWS = 2000;
-/** Characters of a request or response body shown before truncation. */
-const BODY_LIMIT = 20_000;
-
-function Requests({
-  secret,
-  project,
-  id,
-  onRefused,
-}: {
-  secret: string;
-  project: string;
-  id: string;
-  onRefused: () => void;
-}) {
-  const [data, setData] = useState<IndexResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
-  const [chosen, setChosen] = useState<number | null>(null);
-  const [entry, setEntry] = useState<unknown>(null);
-  const [entryBusy, setEntryBusy] = useState(false);
-  const [entryError, setEntryError] = useState<string | null>(null);
-
-  const query = `project=${encodeURIComponent(project)}`;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    apiJson<IndexResponse>(secret, `/api/captures/${encodeURIComponent(id)}?${query}&view=index`, {
-      signal: controller.signal,
-    })
-      .then(setData)
-      .catch((err: unknown) => {
-        if (aborted(err)) return;
-        if (err instanceof ApiError && err.status === 401) return onRefused();
-        setError(err instanceof Error ? err.message : 'Could not read the capture.');
-      });
-    return () => controller.abort();
-  }, [secret, id, query, onRefused]);
-
-  // As in the capture list: only the most recent request may write state.
-  const run = useRef(0);
-  // The entry panel opens below a table of up to MAX_ROWS rows, so it is
-  // scrolled into view.
-  const panel = useRef<HTMLDivElement>(null);
-
-  async function open(n: number) {
-    const mine = ++run.current;
-    setChosen(n);
-    requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
-    setEntry(null);
-    setEntryError(null);
-    setEntryBusy(true);
-    try {
-      const got = await apiJson<EntryResponse>(
-        secret,
-        `/api/captures/${encodeURIComponent(id)}?${query}&view=entry&n=${n}`,
-      );
-      if (mine !== run.current) return;
-      setEntry(got.entry);
-    } catch (err: unknown) {
-      if (mine !== run.current) return;
-      if (err instanceof ApiError && err.status === 401) return onRefused();
-      setEntryError(err instanceof Error ? err.message : 'Could not read that entry.');
-    } finally {
-      if (mine === run.current) setEntryBusy(false);
-    }
-  }
-
-  if (error) return <ErrorLine text={error} />;
-  if (!data) return <p style={NOTE}>Loading…</p>;
-
-  const meta = data.capture;
-  const needle = filter.trim().toLowerCase();
-  const matching = needle
-    ? data.entries.filter((row) =>
-        `${row.method ?? ''} ${row.status ?? ''} ${row.url ?? ''}`.toLowerCase().includes(needle),
-      )
-    : data.entries;
-  const shown = matching.slice(0, MAX_ROWS);
-  const trimmed = trimBodies(entry);
-
-  return (
-    <div>
-      <div
-        style={{
-          border: '1px solid #8884',
-          borderRadius: 8,
-          padding: '10px 12px',
-          marginBottom: 12,
-          fontSize: 13,
-        }}
-      >
-        <div style={{ fontWeight: 600, fontSize: 15 }}>{meta.label || meta.id}</div>
-        <div style={{ ...MUTED, ...MONO, fontSize: 12, wordBreak: 'break-all' }}>
-          {meta.id} · {meta.project}
-        </div>
-        <div style={{ ...MUTED, marginTop: 6 }}>
-          started {fmtWhen(meta.startedAt)} · ended {fmtWhen(meta.endedAt)} ·{' '}
-          <Status status={meta.status} /> · {data.count} requests
-          {meta.redacted ? ' · redacted' : ''}
-        </div>
-        {meta.userAgent ? (
-          <div style={{ ...MUTED, marginTop: 4, wordBreak: 'break-word' }}>{meta.userAgent}</div>
-        ) : null}
-      </div>
-
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input
-          type="search"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          aria-label="Filter requests by url, method or status"
-          placeholder="filter by url, method or status"
-          style={{ ...INPUT, flex: '1 1 240px', maxWidth: 360, fontSize: 13 }}
-        />
-        <span style={{ ...MUTED, fontSize: 13 }}>
-          showing {shown.length} of {data.count}
-        </span>
-      </div>
-
-      {matching.length > MAX_ROWS ? (
-        <p style={NOTE}>
-          Showing the first {MAX_ROWS} of {matching.length} matching requests. Narrow the filter to
-          see the rest.
-        </p>
-      ) : null}
-
-      <div style={SCROLLER}>
-        <table style={TABLE}>
-          <thead>
-            <tr>
-              <th style={TH}>#</th>
-              <th style={TH}>Method</th>
-              <th style={TH}>Status</th>
-              <th style={TH}>Type</th>
-              <th style={TH}>Time (ms)</th>
-              <th style={TH}>Size</th>
-              <th style={TH}>URL</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((row) => {
-              const bad = row.error != null || (row.status ?? 0) >= 400;
-              return (
-                <tr
-                  key={row.n}
-                  onClick={() => void open(row.n)}
-                  // A row is the only way to open an entry, so it must be
-                  // reachable from the keyboard.
-                  tabIndex={0}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      void open(row.n);
-                    }
-                  }}
-                  style={{
-                    cursor: 'pointer',
-                    background: chosen === row.n ? '#8882' : undefined,
-                  }}
-                >
-                  <td style={{ ...TD, ...MUTED }}>{row.n}</td>
-                  <td style={TD}>{row.method ?? '—'}</td>
-                  <td style={{ ...TD, color: bad ? DANGER : undefined }}>
-                    {row.error ? 'error' : (row.status ?? '—')}
-                  </td>
-                  <td style={{ ...TD, ...MUTED }}>{row.type ?? '—'}</td>
-                  <td style={TD}>{row.ms ?? '—'}</td>
-                  <td style={TD}>{fmtBytes(row.size)}</td>
-                  <td style={{ ...TD, width: '100%' }} title={row.url ?? ''}>
-                    <div
-                      style={{
-                        maxWidth: 'min(52vw, 560px)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {row.url ?? '—'}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {chosen !== null ? (
-        <div ref={panel} style={{ marginTop: 16 }}>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 14 }}>entry {chosen}</strong>
-            <button
-              type="button"
-              onClick={() => {
-                setChosen(null);
-                setEntry(null);
-                setEntryError(null);
-              }}
-              style={QUIET_BUTTON}
-            >
-              close
-            </button>
-          </div>
-          {entryBusy ? <p style={NOTE}>Loading…</p> : null}
-          {entryError ? <ErrorLine text={entryError} /> : null}
-          {!entryBusy && !entryError && entry != null ? (
-            <>
-              {trimmed.truncated ? (
-                <p style={NOTE}>
-                  Bodies longer than {BODY_LIMIT.toLocaleString()} characters are truncated in this
-                  view. The full entry is available in the HAR file or with{' '}
-                  <code>netcapture entry {id} {chosen}</code>.
-                </p>
-              ) : null}
-              <pre style={{ maxHeight: 480, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                {JSON.stringify(trimmed.value, null, 2)}
-              </pre>
-            </>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * Truncates the request and response bodies for display. Copies the objects
- * along the path it edits, so the entry itself is unchanged and re-rendering
- * does not truncate an already truncated value.
- */
-function trimBodies(entry: unknown): { value: unknown; truncated: boolean } {
-  if (!entry || typeof entry !== 'object') return { value: entry, truncated: false };
-  let truncated = false;
-  const cut = (text: unknown): unknown => {
-    if (typeof text !== 'string' || text.length <= BODY_LIMIT) return text;
-    truncated = true;
-    return `${text.slice(0, BODY_LIMIT)}… [${text.length - BODY_LIMIT} more characters]`;
-  };
-
-  const copy = { ...(entry as Record<string, unknown>) };
-
-  const request = copy.request;
-  if (request && typeof request === 'object') {
-    const req = { ...(request as Record<string, unknown>) };
-    const postData = req.postData;
-    if (postData && typeof postData === 'object') {
-      const post = { ...(postData as Record<string, unknown>) };
-      post.text = cut(post.text);
-      req.postData = post;
-    }
-    copy.request = req;
-  }
-
-  const response = copy.response;
-  if (response && typeof response === 'object') {
-    const res = { ...(response as Record<string, unknown>) };
-    const content = res.content;
-    if (content && typeof content === 'object') {
-      const body = { ...(content as Record<string, unknown>) };
-      body.text = cut(body.text);
-      res.content = body;
-    }
-    copy.response = res;
-  }
-
-  return { value: copy, truncated };
-}
-
-function ErrorLine({ text }: { text: string }) {
-  return (
-    <p role="alert" style={{ color: DANGER, fontSize: 13, margin: '10px 0' }}>
-      {text}
-    </p>
   );
 }
