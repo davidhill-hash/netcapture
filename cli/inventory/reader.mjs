@@ -207,10 +207,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     const sources = createSources();
     let staleSeen = false;
     const fetchChunk = (seq) => getJson(withProject(row.id, project, `&view=chunk&seq=${seq}`));
-    if (from < list.length && from > 0) {
-      // Flows need the responses of the 30 minutes before the first seq read.
-      const since = (records.at(-1).digest.span?.[1] ?? 0) - FLOW_WINDOW_MS;
-      const again = records.filter((r) => (r.digest.span?.[1] ?? 0) >= since);
+    // Flows need the responses of the 30 minutes before the first seq read:
+    // those of the seqs that ended in them, from the last that has any (a
+    // seq of events only has none).
+    const ends = records.map((r) => r.digest.span?.[1]).filter((t) => typeof t === 'number');
+    if (from < list.length && ends.length) {
+      const since = ends.reduce((a, b) => Math.max(a, b)) - FLOW_WINDOW_MS;
+      const again = records.filter((r) => typeof r.digest.span?.[1] === 'number' && r.digest.span[1] >= since);
       for (const r of again) {
         const chunk = await fetchChunk(r.seq);
         read.chunks += 1;

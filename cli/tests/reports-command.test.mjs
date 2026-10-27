@@ -165,6 +165,11 @@ const entryAt = (ms, method, url, { type = 'XHR', status = 200, mime = 'applicat
   request: { method, url, headers: [] },
   response: { status, headers: [], content: { mimeType: mime, ...(text === undefined ? {} : { text }), ...(encoding ? { encoding } : {}) } },
 });
+/** Send one operation of capture `id` to the server at `base`. */
+async function ingest(base, id, body) {
+  const res = await fetch(`${base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' }, body: JSON.stringify({ project: PROJECT, captureId: id, ...body }) });
+  assert.equal(res.status, 200, `${body.op}: ${await res.text()}`);
+}
 /** Entries as a HAR, as upload() takes one. */
 const harOf = (entries, events = []) => ({ log: { _capture: { label: 'made', startedAt: new Date(T0).toISOString(), endedAt: new Date(T0 + 1000).toISOString(), policy: null }, entries, pages: [], _events: events } });
 const proxies = [];
@@ -346,6 +351,29 @@ try {
     assert.ok(leads.length > 20, `${leads.length} bodies`);
     assert.ok(Math.max(...leads) <= 8, `chunks read ahead of a body: ${leads.join(' ')}`);
     assert.equal(chunks, 52);
+  });
+
+  // A capture still recording whose last seq holds events only, as one does while a page is used without traffic.
+  const QUIET = '20261027-120000-quiet';
+  const HOUR = 3_600_000;
+  await ingest(extra.base, QUIET, { op: 'start', label: 'quiet', startedAt: new Date(T0).toISOString(), scope: 'all-tabs', bodies: 'text', redacted: false });
+  await ingest(extra.base, QUIET, { op: 'chunk', seq: 1, pages: [], entries: [entryAt(0, 'GET', `${SHOP}/api/orders`, { text: '{"items":[{"id":1001}]}' })] });
+  await ingest(extra.base, QUIET, { op: 'chunk', seq: 2, pages: [], entries: [entryAt(2 * HOUR, 'GET', `${SHOP}/api/cart`, { text: '{"id":5001}' })] });
+  await ingest(extra.base, QUIET, { op: 'chunk', seq: 3, pages: [], entries: [], events: [{ kind: 'click', t: T0 + 2 * HOUR + 1000, tab: 1, page: 'p1' }] });
+  const quiet = await startProxy(extra.base);
+  proxies.push(quiet);
+  const quietCache = freshCache();
+  const quietOne = await run(['endpoints', '--capture', QUIET], { base: quiet.base, cache: quietCache });
+  await ingest(extra.base, QUIET, { op: 'chunk', seq: 4, pages: [], entries: [entryAt(2 * HOUR + 60_000, 'GET', `${SHOP}/api/orders/5001`, { text: '{"id":5001}' })] });
+  quiet.log.length = 0;
+  const quietTwo = await run(['endpoints', '--capture', QUIET, '--format', 'json'], { base: quiet.base, cache: quietCache });
+  const quietReads = quiet.log.filter((u) => u.includes('view=chunk&')).map((u) => Number(new URL(u, 'http://x').searchParams.get('seq')));
+  check('a seq of events only does not make every seq before it read again: the window runs from the last response', () => {
+    assert.equal(quietOne.code, 0, quietOne.stderr);
+    assert.equal(quietTwo.code, 0, quietTwo.stderr);
+    assert.deepEqual(quietReads, [2, 4]);
+    const order = JSON.parse(quietTwo.stdout).endpoints.find((e) => e.path === '/api/orders/{orderId}');
+    assert.equal(order.parameters[0].flows[0].from.path, '/api/cart', 'the flow from the seq read again');
   });
 
   // --- endpoint ---------------------------------------------------------------
