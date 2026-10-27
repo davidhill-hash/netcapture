@@ -482,9 +482,10 @@ capture's id and the entry's place in it, so that the same capture exports
 to the same records; `created`, the time the package says it was made, is
 `SOURCE_DATE_EPOCH` when it is set, so that it exports to the same bytes.
 Each record is a gzip member of its own, compressed at gzip's lowest level
-when its type is compressed already (images but SVG, audio, video, fonts,
-archives). A body that a later record repeats is written again: no
-`revisit` records.
+when its type is compressed already (images but SVG, BMP and icons, audio,
+video, WOFF fonts, archives and PDF), and at its default level otherwise.
+A body that a later record repeats is written again: no `revisit`
+records.
 
 ### Headers and bodies
 

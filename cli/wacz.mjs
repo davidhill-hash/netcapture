@@ -525,8 +525,8 @@ function utf8Type(type) {
   return /;\s*charset\s*=/i.test(text) ? text.replace(/;\s*charset\s*=\s*(?:"[^"]*"|[^;]*)/i, '; charset=utf-8') : `${text}; charset=utf-8`;
 }
 
-/** Bytes compressed already, written at gzip's lowest level. */
-const COMPRESSED = /^(?:image\/(?!svg|bmp|x-icon|vnd\.microsoft\.icon)|audio\/|video\/|font\/woff|application\/(?:zip|gzip|x-gzip|x-7z|x-rar|x-bzip2|zstd|pdf|wasm|octet-stream|font-woff))/;
+/** Types whose bytes are compressed already, written at gzip's lowest level: images but SVG, BMP and icons, audio, video, WOFF fonts, archives and PDF. */
+const COMPRESSED = /^(?:image\/(?!svg|bmp|x-icon|vnd\.microsoft\.icon)|audio\/|video\/|font\/woff|application\/(?:zip|gzip|x-gzip|x-7z-compressed|x-rar-compressed|x-bzip2|zstd|pdf|font-woff))/;
 
 /** The id of the record `type` of entry `n` of capture `captureId`: a UUID of version 8, the same for the same three. */
 function recordId(captureId, n, type) {
