@@ -47,7 +47,7 @@ import { gzip as gzipCallback } from 'node:zlib';
 
 import { isSegment, normaliseEntries, normaliseEntry } from './lib/normalise.mjs';
 // A classic script that defines globalThis.netcaptureMask: the network
-// masker, applied again to request bodies (see SECRETS).
+// masker, applied again to requests and events with --secrets strip.
 import '../extension/mask.js';
 
 const MASK = globalThis.netcaptureMask;
@@ -648,13 +648,84 @@ function bodyOf(postData) {
   return { bytes: Buffer.from(postData.text, 'utf8'), text: postData.text, truncated };
 }
 
-/** `postData` with the network masker applied again, as --secrets strip does: a copy, or `postData` when nothing changed. */
-function remasked(postData) {
-  if (!isObject(postData) || typeof postData.text !== 'string' || !postData.text) return postData;
-  const copy = { ...postData, ...(Array.isArray(postData.params) ? { params: postData.params.map((p) => ({ ...p })) } : {}) };
-  const holder = { request: { postData: copy, headers: [] } };
+/** The objects of a list copied, as the masker changes them in place. */
+const copies = (list) => (Array.isArray(list) ? list.map((item) => (isObject(item) ? { ...item } : item)) : list);
+
+/**
+ * `entry` with the network masker applied again, as --secrets strip does:
+ * to its request, its URL, headers and body, and to the URLs of its
+ * response's headers, a redirect's Location among them. A copy of what
+ * changed, or `entry` when nothing did.
+ */
+function remasked(entry) {
+  const request = { ...entry.request, headers: copies(entry.request.headers), queryString: copies(entry.request.queryString) };
+  const post = request.postData;
+  if (isObject(post)) request.postData = { ...post, params: copies(post.params) };
+  const response = isObject(entry.response) ? { ...entry.response, headers: copies(entry.response.headers) } : entry.response;
+  const holder = { request, response };
   MASK.maskEntry(holder, { frames: false });
-  return holder._masked ? copy : postData;
+  return holder._masked ? { ...entry, request, response } : entry;
+}
+
+/** What --secrets strip writes for a value a person typed or chose, in a capture not masked as it was recorded. */
+const LEFT_OUT = Object.freeze({ masked: 'export' });
+/** A value an event or an outline node holds, unless it is masked already or empty. */
+const holdsValue = (value) => value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && !value.length) && !(isObject(value) && typeof value.masked === 'string');
+
+/**
+ * An event of a capture whose policy does not say it was masked as it was
+ * recorded, as --secrets strip writes it: its URLs masked as requests'
+ * are, and what a person typed or chose left out, as {"masked": "export"}:
+ * an input's value, a prompt's answer, what an outline's fields hold. The
+ * page agent told a credential field by its page, which an event no longer
+ * has, so every such value is left out, not only a credential's. What the
+ * page wrote, its titles' text, messages and names, is kept, as it is
+ * with masking on. A copy, or `event` when nothing changed.
+ */
+function typedLeftOut(event) {
+  const copy = structuredClone(event);
+  let changed = false;
+  const url = (holder, key) => {
+    if (!isObject(holder) || typeof holder[key] !== 'string') return;
+    const masked = MASK.maskUrl(holder[key]);
+    if (masked !== holder[key]) {
+      holder[key] = masked;
+      changed = true;
+    }
+  };
+  const drop = (holder, ...keys) => {
+    for (const key of keys) {
+      if (!isObject(holder) || !(key in holder)) continue;
+      delete holder[key];
+      changed = true;
+    }
+  };
+  const leaveOut = (holder) => {
+    if (!isObject(holder) || !holdsValue(holder.value)) return;
+    holder.value = { ...LEFT_OUT };
+    drop(holder, 'truncated');
+    changed = true;
+  };
+  for (const key of ['url', 'title', 'action']) url(copy, key);
+  const detail = isObject(copy.detail) ? copy.detail : {};
+  for (const described of [detail.target, detail.submitter, detail.from, detail.to]) url(described?.form, 'action');
+  if (copy.kind === 'input') {
+    leaveOut(copy);
+    drop(copy, 'selected', 'more', 'optionValue');
+    drop(detail, 'selected');
+    if (isObject(detail.option) && Object.keys(detail.option).some((key) => key !== 'role')) {
+      detail.option = { role: 'option' };
+      changed = true;
+    }
+  }
+  if (copy.kind === 'dialog') leaveOut(copy);
+  if (copy.kind === 'outline' && Array.isArray(detail.nodes)) {
+    for (const node of detail.nodes) {
+      leaveOut(node);
+      for (const key of ['href', 'action', 'frame']) url(node, key);
+    }
+  }
+  return changed ? copy : event;
 }
 
 // ---------------------------------------------------------------------------
@@ -678,6 +749,9 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
   if (!['strip', 'keep'].includes(secrets)) throw new Error('secrets is strip or keep');
   if (!['network', 'all'].includes(events)) throw new Error('events is network or all');
   const strip = secrets === 'strip';
+  // Only a policy says what was masked as the capture was recorded: one of
+  // 1.0, or of a server that keeps none, may hold what was typed in clear.
+  const maskedAtSource = isObject(capture?.policy) && capture.policy.maskCredentials === true;
   const captureId = String(capture?.id ?? 'capture');
   const zip = createZip(sink, { date: created, zip64Limit });
   const warc = zip.begin(`archive/${WARC_NAME}`, { zip64: true });
@@ -698,6 +772,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     remasked: 0,
     truncated: 0,
     events: 0,
+    eventsMasked: 0,
     eventsLeftOut: 0,
     eventKindsLeftOut: {},
   };
@@ -752,12 +827,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
   function requestBlock(entry) {
     const request = entry.request;
     const url = String(request.url);
-    let postData = request.postData;
-    if (strip) {
-      const masked = remasked(postData);
-      if (masked !== postData) counts.remasked += 1;
-      postData = masked;
-    }
+    const postData = request.postData;
     const body = bodyOf(postData);
     const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)([^#]*)/i.exec(url);
     let target = m?.[2] || '/';
@@ -879,7 +949,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     skipped.push({
       n,
       method: typeof request.method === 'string' ? request.method : '',
-      url: typeof request.url === 'string' ? request.url : '',
+      url: typeof request.url === 'string' ? (strip ? MASK.maskUrl(request.url) : request.url) : '',
       status: Number.isSafeInteger(status) ? status : 0,
       type: typeof entry?._resourceType === 'string' ? entry._resourceType : '',
       reason,
@@ -923,20 +993,27 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       counts.entries += 1;
       if (!isObject(raw) || !isObject(raw.request) || typeof raw.request.url !== 'string') return skip(raw, n, { reason: 'invalid', detail: 'not an entry' });
       if (isSegment(raw)) return hold(raw, n);
-      const entry = normaliseEntry(raw);
+      let entry = normaliseEntry(raw);
+      if (strip) {
+        const masked = remasked(entry);
+        if (masked !== entry) counts.remasked += 1;
+        entry = masked;
+      }
       const verdict = verdictOf(entry);
       if (verdict) return skip(entry, n, verdict);
       await writePair(entry, n);
     },
 
-    async event(event) {
-      if (!isObject(event)) return;
-      const kind = typeof event.kind === 'string' ? event.kind : '';
+    async event(raw) {
+      if (!isObject(raw)) return;
+      const kind = typeof raw.kind === 'string' ? raw.kind : '';
       if (events === 'network' && !kept.has(kind)) {
         counts.eventsLeftOut += 1;
         counts.eventKindsLeftOut[kind] = (counts.eventKindsLeftOut[kind] ?? 0) + 1;
         return;
       }
+      const event = strip && !maskedAtSource ? typedLeftOut(raw) : raw;
+      if (event !== raw) counts.eventsMasked += 1;
       const line = `${JSON.stringify(event)}\n`;
       eventsBuffer.push(line);
       eventsBytes += line.length;
@@ -981,7 +1058,8 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
         const docs = (documents.get(id) ?? []).sort((a, b) => a.start - b.start || a.n - b.n);
         const doc = docs.find((d) => d.start === page.start) ?? docs[0];
         if (!doc?.ok) continue;
-        listed.push({ id, url: doc.url, ts: doc.date, title: page.title || doc.url, n: doc.n });
+        // A title is masked as a URL is, as the extension masks one: a page without one is titled with its URL.
+        listed.push({ id, url: doc.url, ts: doc.date, title: (strip && page.title ? MASK.maskUrl(page.title) : page.title) || doc.url, n: doc.n });
       }
       listed.sort((a, b) => a.ts.localeCompare(b.ts) || a.n - b.n);
       const pagesText = [JSON.stringify({ format: 'json-pages-1.0', id: 'pages', title: 'All Pages', hasText: false }), ...listed.map(({ id, url, ts, title }) => JSON.stringify({ id, url, ts, title }))].join('\n');
@@ -1001,6 +1079,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
         skippedBy: skipped.reduce((by, s) => ({ ...by, [s.reason]: (by[s.reason] ?? 0) + 1 }), {}),
         channels: { websocket: skipped.filter((s) => s.reason === 'websocket').length, eventsource: skipped.filter((s) => s.reason === 'eventsource').length },
         events: counts.events,
+        eventsMasked: counts.eventsMasked,
         eventsLeftOut: counts.eventsLeftOut,
         eventKindsLeftOut: counts.eventKindsLeftOut,
         secrets,

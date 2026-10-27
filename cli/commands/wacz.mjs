@@ -97,7 +97,8 @@ export function summaryLines(summary, { out, secrets, events }) {
   const left = summary.eventsLeftOut ? `; ${counted(summary.eventsLeftOut, 'storage, log or other event')} left out` : '';
   lines.push(`  events     ${summary.events ? `${count(summary.events)} → netcapture/events.jsonl` : 'none written'}${left}`);
   const what = [
-    secrets === 'strip' ? 'secret headers removed and request bodies masked' : 'secret headers and request bodies kept as recorded (--secrets keep)',
+    secrets === 'strip' ? 'secret headers removed and requests masked again' : 'secret headers, requests and events kept as recorded (--secrets keep)',
+    ...(summary.eventsMasked ? [`what was typed left out of ${counted(summary.eventsMasked, 'event')}, recorded with Mask credentials off`] : []),
     events === 'network' ? 'storage and log events left out (--events all to include)' : 'storage and log events included (--events all)',
   ].join('; ');
   const risk = secrets === 'strip' && events === 'network' ? 'response bodies and URLs may still contain tokens' : 'this WACZ is a credential: keep it as you keep the capture';

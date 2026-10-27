@@ -625,10 +625,24 @@ what a capture holds of a person's sessions.
 - With `--secrets strip`, the default, the `Cookie`, `Set-Cookie`,
   `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and
   `X-CSRF-Token` headers are left out of every record, and the network
-  masker is applied to request bodies again
-  ([Credential masking](extension.md#credential-masking)), so that a capture
-  recorded with Mask credentials off still leaves its typed credentials
-  out. Response bodies and URLs are written as recorded, and may hold
+  masker is applied again to every request, its URL, headers and body, to
+  the URLs in a response's headers, as a redirect's `Location`, to the URLs
+  `skipped.jsonl` lists and to the pages' titles
+  ([Credential masking](extension.md#credential-masking)). In a capture
+  recorded with Mask credentials off, that masks what the masker knows by
+  its name, and card numbers by their digits, but not a credential sent
+  under another name, which only what was typed, as the extension saw it,
+  gives away.
+- Of a capture whose policy does not say it was masked as it was recorded
+  (`maskCredentials: true`), as one recorded with Mask credentials off or by
+  release 1.0, `--secrets strip` also leaves what a person typed or chose
+  out of its events: an `input`'s value, its choices and option, a prompt's
+  answer and what an outline's fields hold are `{"masked": "export"}`, and
+  the URLs of every event are masked as requests' are. The export cannot
+  tell a credential's field from another, as the page agent tells it by the
+  page, so it leaves every value out. What the page wrote, as titles,
+  messages and names, is kept, as it is with masking on.
+- Response bodies are written as recorded, and they and URLs may hold
   tokens, as a session id in a URL or a token in a JSON answer.
 - With `--events network`, the default, `events.jsonl` holds the page
   activity netcapture records (`session`, `navigate`, `tab`, `dialog`,
@@ -636,7 +650,7 @@ what a capture holds of a person's sessions.
   `screenshot`), and leaves out storage, IndexedDB and log events, whose
   values routinely hold bearer and refresh tokens, and the events of other
   recorders, of which nothing is known.
-- `--secrets keep` writes those headers and the request bodies as
+- `--secrets keep` writes those headers, the requests and the events as
   recorded, and `--events all` every event. A WACZ written with either says
   in its `description` that it is a credential, and the CLI says so.
 - A header whose name holds `x-netcapture-secret` is never written, whatever

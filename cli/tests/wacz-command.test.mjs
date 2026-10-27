@@ -204,7 +204,7 @@ try {
       '  responses  33 with bodies · 1 redirect',
       '  skipped    12 (binary (Text only) 3 · beacon 3 · event stream 3 · WebSocket 3) → netcapture/skipped.jsonl',
       '  events     none written',
-      '  secrets    secret headers removed and request bodies masked; storage and log events left out (--events all to include);',
+      '  secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);',
       '             response bodies and URLs may still contain tokens',
       'replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)',
     ]);
@@ -393,7 +393,7 @@ try {
   check('--secrets keep and --events all are said to make the WACZ a credential', () => {
     assert.equal(keep.code, 0, keep.stderr);
     const out = lines(keep.stdout.toString());
-    assert.ok(out.includes('  secrets    secret headers and request bodies kept as recorded (--secrets keep); storage and log events included (--events all);'), keep.stdout.toString());
+    assert.ok(out.includes('  secrets    secret headers, requests and events kept as recorded (--secrets keep); storage and log events included (--events all);'), keep.stdout.toString());
     assert.ok(out.includes('             this WACZ is a credential: keep it as you keep the capture'));
     assert.match(readWacz(readFileSync(join(dir, 'keep.wacz'))).datapackage.description, /credential/);
   });

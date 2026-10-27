@@ -7,8 +7,9 @@
 // gave; the pages and their header line; why each entry left out was left
 // out; a revalidated 304 written as the 200 it stands for; a live
 // channel's segments joined and listed once; secret headers removed and
-// request bodies masked again by default, and kept with keep, but never
-// netcapture's own secret; the --events filter; text bodies as UTF-8;
+// requests masked again by default, and what was typed left out of the
+// events of a capture recorded with masking off, and kept with keep, but
+// never netcapture's own secret; the --events filter; text bodies as UTF-8;
 // the datapackage's digests; a compressed index; the same bytes for the
 // same capture.
 //
@@ -28,6 +29,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
 
+import { summaryLines } from '../commands/wacz.mjs';
 import { PAGE_KINDS, createWaczWriter, createZip, crc32, fileSink, lookupKey, streamSink, surt } from '../wacz.mjs';
 import { digestsHold, parseCdx, parseHttp, plainOf, readWacz, readZip, recordAt } from './wacz-read.mjs';
 
@@ -604,6 +606,76 @@ try {
     const request = httpOf(K, `${ORIGIN}/admin`, 'request');
     assert.deepEqual(request.http.headers.map(([n]) => n), ['Host', 'Cookie', 'Authorization']);
     assert.match(K.datapackage.description, /credential/);
+  });
+  // Recorded with Mask credentials off: what was typed is in its URLs, headers and events as it was typed.
+  const offPolicy = { v: 1, actions: true, outlines: true, maskCredentials: false };
+  const signIn = `${ORIGIN}/session?user=ada&password=hunter2-get`;
+  const offEntries = [
+    entry(0, `${ORIGIN}/login`, { type: 'Document', mime: 'text/html', text: '<title>Sign in</title>', headers: [ct('text/html')] }),
+    entry(10, signIn, { type: 'Document', status: 302, mime: '', headers: [{ name: 'Location', value: '/login?retry=1&password=hunter2-get' }], requestHeaders: [{ name: 'Referer', value: `${ORIGIN}/login` }] }),
+    entry(20, `${ORIGIN}/api/me`, { text: '{}', headers: [ct('application/json')], requestHeaders: [{ name: 'Referer', value: signIn }] }),
+    entry(30, `${ORIGIN}/api/verify`, { method: 'POST', postData: { mimeType: 'application/json', text: '{"otp":"914302"}' }, requestHeaders: [ct('application/json'), { name: 'X-OTP', value: '914302' }], text: '{}', headers: [ct('application/json')] }),
+    entry(40, `${ORIGIN}/welcome?password=hunter2-get`, { status: 0, _error: 'net::ERR_ABORTED' }),
+    entry(50, `${ORIGIN}/account?pin=7311-title`, { type: 'Document', mime: 'text/html', text: '<p>no title</p>', headers: [ct('text/html')] }),
+  ];
+  for (const e of offEntries.slice(5)) e.pageref = 'page_2';
+  const envelope = { tab: 1, top: true, url: `${ORIGIN}/login`, page: 'page_1' };
+  const offEvents = [
+    { id: 'o.1', kind: 'session', t: T0, boot: 'o', detail: { policy: offPolicy } },
+    { id: 'o.2', kind: 'navigate', t: T0 + 11, ...envelope, url: signIn, how: 'load', title: 'Sign in' },
+    { id: 'o.3', kind: 'input', t: T0 + 5, ...envelope, state: 'commit', value: 'hunter2-typed', role: 'textbox', name: 'Password', field: 'pw', detail: { target: { role: 'textbox', name: 'Password', tag: 'input', type: 'password', field: 'pw', form: { method: 'GET', action: signIn } } } },
+    { id: 'o.4', kind: 'input', t: T0 + 6, ...envelope, state: 'commit', value: 'Answer-hunter2-option', via: 'option', optionValue: 'hunter2-option-value', role: 'combobox', name: 'Secret answer', detail: { target: { role: 'combobox', name: 'Secret answer' }, option: { role: 'option', name: 'Answer-hunter2-option' } } },
+    { id: 'o.5', kind: 'input', t: T0 + 7, ...envelope, state: 'commit', value: 'hunter2-choice', selected: ['hunter2-choice'], role: 'combobox', name: 'Question', detail: { target: { role: 'combobox', name: 'Question', tag: 'select' }, selected: ['hunter2-choice'] } },
+    { id: 'o.6', kind: 'dialog', t: T0 + 8, ...envelope, dialog: 'prompt', message: 'Your PIN', result: true, value: 'hunter2-prompt' },
+    { id: 'o.7', kind: 'submit', t: T0 + 9, ...envelope, method: 'GET', action: '/session?user=ada&password=hunter2-get', detail: { target: { role: 'form', form: { method: 'GET', action: signIn } }, submitter: { role: 'button', name: 'Sign in', form: { action: signIn } } } },
+    { id: 'o.8', kind: 'outline', t: T0 + 9, ...envelope, title: 'Sign in', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'form', action: '/session?password=hunter2-get' }, { d: 1, role: 'textbox', name: 'Password', field: 'pw', type: 'password', value: 'hunter2-typed' }, { d: 1, role: 'textbox', name: 'Empty', value: '' }, { d: 1, role: 'link', name: 'Again', href: '/session?password=hunter2-get' }, { d: 1, role: 'iframe', frame: `${ORIGIN}/frame?password=hunter2-get` }] } },
+  ];
+  const offLog = logOf(offEntries, {
+    pages: [
+      { id: 'page_1', startedDateTime: offEntries[0].startedDateTime, title: 'Sign in' },
+      { id: 'page_2', startedDateTime: offEntries[5].startedDateTime, title: `${ORIGIN}/account?pin=7311-title` },
+    ],
+    events: offEvents,
+    capture: { id: '20261027-090000-off', project: 'blog', policy: offPolicy },
+  });
+  const offStrip = await exportLog('mask-off', offLog);
+  const offKeep = await exportLog('mask-off-secrets-keep', offLog, { secrets: 'keep' });
+  const offOn = await exportLog('mask-on-events', { ...offLog, _capture: { ...offLog._capture, policy: { ...offPolicy, maskCredentials: true, maskRules: 1 } } });
+  const typed = ['hunter2-get', 'hunter2-typed', 'hunter2-option', 'hunter2-choice', 'hunter2-prompt', '914302', '7311-title'];
+  check('--secrets strip, of a capture recorded with Mask credentials off: what was typed is in no file, its URLs, headers and events\' values masked', () => {
+    const w = readWacz(offStrip.bytes);
+    assert.deepEqual(secretsIn(w, ...typed), []);
+    const events = eventsOf(offStrip.bytes);
+    const left = { masked: 'export' };
+    assert.deepEqual(events.find((e) => e.id === 'o.3').value, left);
+    assert.deepEqual(events.find((e) => e.id === 'o.4').detail.option, { role: 'option' });
+    assert.ok(!('optionValue' in events.find((e) => e.id === 'o.4')));
+    assert.ok(!('selected' in events.find((e) => e.id === 'o.5')) && !('selected' in events.find((e) => e.id === 'o.5').detail));
+    assert.deepEqual(events.find((e) => e.id === 'o.6').value, left);
+    assert.equal(events.find((e) => e.id === 'o.6').message, 'Your PIN', 'what the page wrote is kept');
+    const nodes = events.find((e) => e.id === 'o.8').detail.nodes;
+    assert.deepEqual(nodes[1].value, left);
+    assert.equal(nodes[2].value, '', 'an empty field holds nothing typed');
+    assert.equal(nodes[3].href, '/session?password=%5Bmasked%3Apassword%5D');
+    assert.equal(events.find((e) => e.id === 'o.2').url, `${ORIGIN}/session?user=ada&password=%5Bmasked%3Apassword%5D`);
+    assert.deepEqual(events.find((e) => e.id === 'o.1'), offEvents[0]);
+    const redirect = httpOf(w, `${ORIGIN}/session?user=ada&password=%5Bmasked%3Apassword%5D`);
+    assert.deepEqual(redirect.http.headers.find(([n]) => n === 'Location'), ['Location', '/login?retry=1&password=%5Bmasked%3Apassword%5D']);
+    const verify = httpOf(w, `${ORIGIN}/api/verify`, 'request');
+    assert.deepEqual(verify.http.headers.find(([n]) => n === 'X-OTP'), ['X-OTP', '[masked:one-time-code]']);
+    assert.equal(skippedOf(offStrip.bytes)[0].url, `${ORIGIN}/welcome?password=%5Bmasked%3Apassword%5D`);
+    assert.deepEqual(w.pages.slice(1).map((p) => p.title), ['Sign in', `${ORIGIN}/account?pin=%5Bmasked%3Apin%5D`]);
+    assert.equal(offStrip.summary.eventsMasked, 7);
+    assert.ok(summaryLines(offStrip.summary, { out: 'off.wacz', secrets: 'strip', events: 'network' }).some((line) => line.includes('what was typed left out of 7 events, recorded with Mask credentials off')));
+  });
+  check('--secrets keep writes such a capture as it was recorded, and says it is a credential', () => {
+    const w = readWacz(offKeep.bytes);
+    assert.deepEqual(secretsIn(w, ...typed), typed);
+    assert.deepEqual(eventsOf(offKeep.bytes), offEvents);
+    assert.match(w.datapackage.description, /credential/);
+  });
+  check('of a capture recorded with Mask credentials on, the events are written as recorded', () => {
+    assert.deepEqual(eventsOf(offOn.bytes), offEvents);
   });
   check('pages: a page whose document is a redirect is not listed', () => {
     assert.deepEqual(S.pages.slice(1).map((p) => p.id), ['page_1']);

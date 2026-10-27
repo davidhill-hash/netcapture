@@ -176,9 +176,10 @@ setting says:
   user's do. `netcapture cache --clear all` removes the cache.
 - Treat a WACZ file as you would the capture it was exported from. By
   default `netcapture export --format wacz` leaves out cookies, the
-  authorization headers and the other secret headers, masks request bodies
-  again, and leaves out storage and log events, but writes response bodies
-  and URLs as recorded, which may hold tokens
+  authorization headers and the other secret headers, masks requests again,
+  leaves what was typed out of the events of a capture recorded with
+  masking off, and leaves out storage and log events, but writes response
+  bodies as recorded, which, as URLs, may hold tokens
   ([docs/export.md](docs/export.md#secrets)); one written with `--secrets
   keep` or `--events all` holds credentials, and says so. Open it in
   ReplayWeb.page, whose website reads a file in the browser and sends it

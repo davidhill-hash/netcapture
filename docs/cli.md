@@ -10,8 +10,7 @@ commands in `cli/commands/`, which share the modules in `cli/lib/`, the
 reports are computed by those of `cli/inventory/`, `cli/wacz.mjs` writes a
 WACZ, and it imports the extension's `extension/policy.js`, which defines
 the recording policy it prints, and `extension/mask.js`, whose rules the
-reports mask what they keep by and the WACZ export masks request bodies
-by.
+reports mask what they keep by and the WACZ export masks requests by.
 
 - [Install](#install)
 - [Configure](#configure)
@@ -672,7 +671,7 @@ the other report flags, and caches nothing.
 | Flag | |
 |---|---|
 | `--out <file>\|-` | The file, `<id>.wacz` in the directory the CLI runs in by default (a HAR's name for `--file`), written as `<file>.partial-<pid>` and renamed once it is complete; a directory is refused before anything is read. `-` writes it to standard output, unless that is a terminal, and what the CLI says to standard error |
-| `--secrets strip\|keep` | `strip`, the default, leaves out the `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and `X-CSRF-Token` headers, and masks request bodies again; `keep` writes them as recorded |
+| `--secrets strip\|keep` | `strip`, the default, leaves out the `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and `X-CSRF-Token` headers, masks requests again, and of a capture recorded with Mask credentials off leaves what was typed out of its events; `keep` writes them as recorded |
 | `--events network\|all` | `network`, the default, writes the page activity netcapture records and leaves out storage, IndexedDB and log events and other recorders'; `all` writes every event |
 
 ```
@@ -683,7 +682,7 @@ wrote 20260912-101500-blog-admin.wacz (31.4M)
   responses  2,212 with bodies (52 revalidated 304s written as 200) · 31 redirects · 3 with no body by their status
   skipped    1,966 (failed 41 · preflight 88 · too large 2 · binary (Text only) 1,792 · beacon 23 · WebSocket 6 · not http(s) 14) → netcapture/skipped.jsonl
   events     2,104 → netcapture/events.jsonl
-  secrets    secret headers removed and request bodies masked; storage and log events left out (--events all to include);
+  secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);
              response bodies and URLs may still contain tokens
 replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)
 ```
