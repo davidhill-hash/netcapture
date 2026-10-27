@@ -422,7 +422,8 @@ the options of its listbox are named by their role only. Every `href`,
 are. The service worker masks each outline again with the values typed into
 credential fields: a value that is one, or a card number, is masked, and
 text, a name or a title that holds one of at least 6 characters has it
-replaced with `[masked:<reason>]`. The rest of the page's text is kept as
+replaced with `[masked:<reason>]`, as does one that is a shorter one, as a
+PIN, and nothing else. The rest of the page's text is kept as
 the page wrote it: data, never instructions.
 
 ## Value links

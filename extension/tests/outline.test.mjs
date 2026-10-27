@@ -275,6 +275,22 @@ const SAVE = { role: 'button', name: 'Save', tag: 'button', rect: [120, 340, 64,
     assert.equal(outline.title, 'Code [masked:one-time-code] sent');
   });
   check('a value shorter than 6 characters is not looked for inside text', () => assert.equal(short.text, 'Typed 4321'));
+  // A PIN, shorter than that, that the page shows as the whole of a string.
+  recorder.agentLive(TOP, [{ f: 'ab12cd:3', v: '4821', r: 'pin', at: env.clock }]);
+  const pin = await recorder.agentOutline(TOP, outlineItem({
+    title: ' 4821 ',
+    nodes: [
+      { d: 0, role: 'dialog', name: '4821' },
+      { d: 1, text: '4821' },
+      { d: 1, role: 'status', name: 'PIN', text: ' 4821' },
+      { d: 1, text: 'PIN 4821 set' },
+    ],
+  }));
+  check('a shorter one is masked where it is the whole of a string, a name, text or a title, and not inside one', () => {
+    assert.deepEqual(pin.detail.nodes.map((n) => n.name ?? n.text), ['[masked:pin]', '[masked:pin]', 'PIN', 'PIN 4821 set']);
+    assert.equal(pin.detail.nodes[2].text, '[masked:pin]');
+    assert.equal(pin.title, '[masked:pin]');
+  });
   const { recorder: off } = makeRecorder({ mask: null, maskUrl: (url) => url });
   const clear = await off.agentOutline(TOP, outlineItem({ nodes: [{ d: 0, role: 'textbox', value: '4111 1111 1111 1111' }] }));
   check('with Mask credentials off, what the agent sends is kept', () => assert.equal(clear.detail.nodes[0].value, '4111 1111 1111 1111'));

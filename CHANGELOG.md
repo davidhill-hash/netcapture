@@ -321,7 +321,8 @@ project uses [Semantic Versioning](https://semver.org/).
   outline then waits twice as long, up to 30 seconds. One the same as its
   frame's last is recorded as `detail: {same: "<id>"}`. The service worker
   checks each member, masks its values and text again with the values typed
-  into credential fields, records at most 1,000 a capture and then each as
+  into credential fields (inside text one of at least 6 characters, and a
+  shorter one as the whole of a string), records at most 1,000 a capture and then each as
   `skipped: "cap"`, and keeps each within 262,144 bytes. With Outlines on
   and Actions off, nothing of the Actions stream is recorded, and only the
   load, route, Snapshot now and Stop outlines are taken. The page agent has

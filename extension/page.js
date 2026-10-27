@@ -413,10 +413,15 @@ const NODE_STRINGS = Object.freeze([['name', 160], ['field', 160], ['text', 120]
 /**
  * `text` with every value typed into a credential field that it holds
  * replaced with [masked:<reason>], as the network's text is (`live` from
- * PageRecorder.liveText()), or as it is when it holds none.
+ * PageRecorder.liveText()), or as it is when it holds none: a value of at
+ * least LIVE_TEXT_CHARS characters wherever it is in the text, and a
+ * shorter one, as a PIN, when it is the whole text, as a dialog that shows
+ * the PIN typed holds it.
  */
 function maskLive(text, live) {
   if (!live || typeof text !== 'string' || !text) return text;
+  const whole = live.exact.get(text.trim());
+  if (whole !== undefined) return `[masked:${whole}]`;
   let out = text;
   for (const [value, reason] of live.within) if (out.includes(value)) out = out.split(value).join(`[masked:${reason}]`);
   return out;
@@ -1828,8 +1833,9 @@ export class PageRecorder {
   /**
    * The values typed into credential fields (secrets()), for an outline's
    * strings: { exact, within }, `exact` a map of each value, trimmed too, to
-   * its reason, `within` those of at least LIVE_TEXT_CHARS characters, the
-   * longest first, looked for inside text. Null when there are none.
+   * its reason, looked for as the whole of a string, `within` those of at
+   * least LIVE_TEXT_CHARS characters, the longest first, looked for inside
+   * text. Null when there are none.
    */
   liveText() {
     const values = this.secretValues();
