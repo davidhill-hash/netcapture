@@ -26,20 +26,27 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
 removes everything it creates.
 
+The sections for optional views and features run only when your server lists
+them in its handshake. To check one before you list it, name it with
+`--assume`: `--assume policy` for the feature, `--assume chunks` for the chunk
+views. When every check passes, the last line names what the run exercised.
+
 ## Suggested order
 
 | Step | Endpoint | Conformance sections that should pass |
 |---|---|---|
 | 1 | Authentication, error format and response headers | `access`, `errors` |
 | 2 | `GET /api/ingest` | `handshake` |
-| 3 | `POST /api/ingest`: body decoding, size limit, name validation, `start`, `chunk`, `finish` | `ingest` |
+| 3 | `POST /api/ingest`: body decoding, size limit, name validation, `start`, `chunk`, `finish`, ignoring fields it does not recognise | `ingest`, `unrecognised fields` |
 | 4 | `GET /api/captures`, including `limit` and `before` | `listing` |
-| 5 | `GET /api/captures?view=projects` | `projects` |
+| 5 | `GET /api/captures?view=projects` (optional, but the extension's project picker uses it) | `projects` |
 | 6 | `GET /api/captures/{id}`: `index`, `entry`, `search` | `views` |
 | 7 | `GET /api/captures/{id}`: HAR download | `download` |
 | 8 | `DELETE /api/captures` | `cleanup` |
 | 9 | Names made only of dots, refused on every route | `v1 clarifications` |
 | 10 | Web UI (optional) | `web ui` |
+| 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
+| 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 
 The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see
@@ -52,6 +59,20 @@ lead to one under a name unique to the run), and never deletes with a
 dot-only capture id.
 
 ## Requirements that are easy to miss
+
+**Ignore fields you do not recognise.** Do not validate an upload against a
+closed schema, and do not refuse a `start` or `chunk` for a member the
+protocol reference does not list: clients send fields added to version 1 after
+your server was written, and must be able to upload to it. Store a chunk's
+`entries` and `pages`, not the whole request body.
+
+**List a feature only once all of it works.** A client that finds a feature
+in `features` relies on all of it. A server without it is still a conforming
+server.
+
+**Drop a policy you cannot keep; never refuse the start.** A `policy` that is
+not an object, or is over 4,096 bytes of compact JSON, is left out of the
+metadata, and the `start` succeeds.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -100,8 +121,25 @@ In many languages a missing value converts to `0`.
 
 **Keep bodies out of the index.** Index rows contain only the summary fields.
 
+**Answer the chunk views from storage as it is.** `view=chunks` needs only a
+listing of the chunks and their pages, with their sizes; `view=chunk` returns
+the stored text of one chunk and its pages without parsing it. In a relational
+database, `bytes` and `pages` are the lengths of the stored `entries` and
+`pages` text, `pages` 0 when there are none. Both are listed because a reader
+rereads a chunk when either changes: a resent chunk can change its pages
+alone. Advertise `chunks` and `chunk` in
+`views` only once both work: a client that finds them there uses them instead
+of the HAR download.
+
 **Stream large responses.** Concatenate stored chunk text to produce the HAR
-file, and process chunks one at a time for the index and search views.
+file, and process chunks one at a time for the index and search views, writing
+each chunk's rows into the response before reading the next. A buffered index
+of 10,000 rows is over 4.5 MB, which some hosting platforms refuse to send.
+Totals such as `count` can follow the rows, since clients do not depend on the
+order of members. If a read fails after the response has begun, close the
+connection rather than end the response, so that the client sees the error.
+Tell a chunk that is not stored from one that could not be read: never pass
+over the second as if it were empty.
 
 **Send the protocol header on errors** as well as on successful responses.
 
@@ -139,7 +177,8 @@ CREATE TABLE chunks (
 
 Store `entries` as text rather than as parsed JSON so that the HAR download can
 concatenate it without re-serialising. Derive the project list from `captures`;
-do not maintain a separate projects table.
+do not maintain a separate projects table. A `start`'s `policy` is part of
+`meta`.
 
 ## Web UI
 

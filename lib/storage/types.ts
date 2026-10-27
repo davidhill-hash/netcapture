@@ -17,6 +17,11 @@ export interface CaptureMeta {
   scope?: string;
   bodies?: string;
   redacted?: boolean;
+  /**
+   * The recording settings the client pinned at Start (the `policy` feature),
+   * stored as sent. Opaque to the server.
+   */
+  policy?: Record<string, unknown>;
   entries?: number;
   chunks?: number;
   status: 'recording' | 'finished';
@@ -35,6 +40,24 @@ export interface HarEntry {
   _tabId?: number;
   _error?: string;
   [key: string]: unknown;
+}
+
+/** One stored chunk as view=chunks lists it. */
+export interface ChunkInfo {
+  seq: number;
+  /** The size of the stored chunk object, its entries, in bytes. */
+  bytes: number;
+  /** The size of the seq's stored pages object, in bytes; 0 when it has none. */
+  pages: number;
+}
+
+/**
+ * One chunk as stored, for view=chunk to splice into its response without
+ * parsing: the text of its entries, and of its pages, null when it has none.
+ */
+export interface StoredChunk {
+  entries: string;
+  pages: string | null;
 }
 
 export interface ProjectSummary {
@@ -75,7 +98,10 @@ export interface CaptureStore {
   /** Projects are derived from the stored objects; there is no registry. */
   listProjects(): Promise<ProjectSummary[]>;
   readMeta(project: string, id: string): Promise<CaptureMeta | null>;
-  /** The capture's page records, deduplicated across chunks. */
+  /**
+   * The capture's page records, deduplicated across chunks. Throws when a
+   * pages object cannot be read.
+   */
   readPages(project: string, id: string): Promise<unknown[]>;
 
   /**
@@ -84,9 +110,31 @@ export interface CaptureStore {
    * only ever travels back into readChunk or readChunkText.
    */
   chunkKeys(project: string, id: string): Promise<string[]>;
+  /**
+   * A chunk's entries. [] when nothing is stored at the key any more, as when
+   * the capture was deleted while it was being read. Any other failure
+   * throws: the streamed views break off their response on it, where an
+   * empty chunk would end one that only looks complete, with every later
+   * entry renumbered.
+   */
   readChunk(key: string): Promise<HarEntry[]>;
-  /** The raw text of a chunk, for the streaming download that never parses. */
-  readChunkText(key: string): Promise<string>;
+  /**
+   * The raw text of a chunk, for the streaming download that never parses.
+   * Null when nothing is stored at the key; throws as readChunk does.
+   */
+  readChunkText(key: string): Promise<string | null>;
+
+  /**
+   * A capture's chunks in seq order, with the stored sizes of their entries
+   * and pages, from one listing of the capture: nothing is read. Empty for a
+   * capture with no chunks.
+   */
+  listChunks(project: string, id: string): Promise<ChunkInfo[]>;
+  /**
+   * One chunk by its seq, as stored. Null when no chunk is stored at that
+   * seq. Throws on a storage failure, which is not the same as no chunk.
+   */
+  readStoredChunk(project: string, id: string, seq: number): Promise<StoredChunk | null>;
 
   /** Removes a capture and everything under it. Returns the objects removed. */
   deleteCapture(project: string, id: string): Promise<number>;

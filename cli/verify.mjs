@@ -3,25 +3,34 @@
 //
 //   netcapture verify                      # the configured server
 //   netcapture verify http://localhost:8787
+//   netcapture verify http://localhost:8787 --assume policy
 //
 // This file has no dependencies and runs on its own, so a server can be checked
 // without the rest of the repository:
 //
-//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787
+//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787 [--assume policy,chunks]
 //
 // Every assertion here is something docs/protocol.md requires and the recorder
 // depends on, so a server that passes can be used by the extension.
 //
 // The run behaves like the recorder: handshake, start, two gzipped chunks, a
 // repeated chunk to show retries do not duplicate entries, finish. It then
-// reads the capture back through all four views, checks that projects stay
+// reads the capture back through every view, checks that projects stay
 // separate, and deletes what it created. The captures it makes are named
 // `zzzz-verify…` and are removed before it returns, so it is safe to run
 // against production. It exits non-zero if any check fails.
 //
+// A section for an optional view or feature runs only when the handshake
+// advertises it, and is otherwise reported as skipped: a server need not
+// offer it, and clients check the handshake before they use it. --assume
+// runs such a section all the same, so that a server can be checked before
+// it advertises what it is building. The summary names what was exercised.
+//
 // The checks under "v1 clarifications" test requirements the protocol made
 // explicit after servers were found not to meet them. They are safe to run
-// against a server that still does not: see that section.
+// against a server that still does not: see that section. The checks under
+// "unrecognised fields" test a rule of version 1 that earlier versions of
+// this suite did not: that a server ignores fields it does not recognise.
 
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +47,14 @@ const OTHER_ID = 'zzzz-verify-other-delete-me';
 const DEFAULT_ID = 'zzzz-verify-default-delete-me';
 /** Never started: finishing it has to be a 404. */
 const GHOST_ID = 'zzzz-verify-never-started';
+/** Started with a policy, for the policy feature. */
+const POLICY_ID = 'zzzz-verify-policy-delete-me';
+/** Started with policies a server drops. */
+const POLICY_DROPPED_ID = 'zzzz-verify-policy-dropped-delete-me';
+/** Started and sent a chunk with fields no version of the protocol defines. */
+const FIELDS_ID = 'zzzz-verify-fields-delete-me';
+/** In those fields, so that one that reaches the index shows. */
+const FIELD_MARKER = 'zzzz-verify-unrecognised-field';
 /** Never stored anywhere: read with a project of "..", which has to be refused. */
 const PROBE_ID = 'zzzz-verify-probe';
 /** Never stored anywhere either, as an id or a project, and unique to the run, so that no server holds it. */
@@ -70,6 +87,67 @@ const entry = (n, url, status, body) => ({
   _tabId: 7,
 });
 
+/**
+ * A value as JSON with every object's members in sorted order, so that two
+ * values compare equal whatever order a server stored their members in.
+ */
+const canonical = (value) =>
+  JSON.stringify(value, (_key, v) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+  );
+const sameJson = (a, b) => canonical(a) === canonical(b);
+
+/**
+ * The optional sections --assume can run, by the name it takes: a feature,
+ * or `chunks` for the chunk views.
+ */
+const ASSUMABLE = ['policy', 'chunks'];
+
+/**
+ * The names an --assume value lists, comma separated. Throws for a name
+ * this suite has no section for, so that a typo is not a section silently
+ * not run.
+ */
+export function parseAssume(text) {
+  const names = String(text ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const unknown = names.filter((name) => !ASSUMABLE.includes(name));
+  if (unknown.length) {
+    throw new Error(`--assume takes ${ASSUMABLE.join(' or ')}; this suite has no checks for ${unknown.join(', ')}`);
+  }
+  return [...new Set(names)];
+}
+
+/**
+ * The value of --assume in `args`, a command line's arguments, or '' when the
+ * flag is absent. Throws when the flag has no value, being the last argument
+ * or followed by another flag: a run without the section it was meant to run
+ * would otherwise pass. Both entry points, this file and `netcapture verify`,
+ * read the flag with it.
+ */
+export function assumeArg(args) {
+  const at = args.indexOf('--assume');
+  if (at === -1) return '';
+  const value = args[at + 1];
+  if (value === undefined || value.startsWith('--')) throw new Error(`--assume needs a value: ${ASSUMABLE.join(', ')}`);
+  return value;
+}
+
+/**
+ * The last line of a run that passed: the server, and what the run
+ * exercised beyond what every server implements (`exercised` as verify()
+ * returns it).
+ */
+export function conformanceLine(target, exercised) {
+  const unit = ({ names, assumed }) => `${names.join(', ')}${assumed ? ' (assumed)' : ''}`;
+  const parts = [`features: ${exercised.features.length ? exercised.features.map(unit).join(', ') : 'none'}`];
+  if (exercised.views.length) parts.push(`views: ${exercised.views.map(unit).join(', ')}`);
+  if (exercised.ui) parts.push('ui');
+  return `${target.replace(/\/+$/, '')} conforms to netcapture protocol ${PROTOCOL_VERSION} (${parts.join('; ')})`;
+}
+
 const page = (onLoad) => ({
   id: 'page_1',
   startedDateTime: new Date().toISOString(),
@@ -81,10 +159,12 @@ const page = (onLoad) => ({
 /**
  * Run the whole suite against one server.
  *
- * Returns { checks, failures } instead of exiting, so a caller can run it
- * against several servers, or from a test, without owning the process.
+ * Returns { checks, failures, capabilities, exercised } instead of exiting, so
+ * a caller can run it against several servers, or from a test, without owning
+ * the process. `assume` lists optional sections to run even when the server
+ * does not advertise them (see parseAssume).
  */
-export async function verify({ base, secret, log = console.log }) {
+export async function verify({ base, secret, log = console.log, assume = [] }) {
   const BASE = base.replace(/\/+$/, '');
   const failures = [];
   let checks = 0;
@@ -118,6 +198,39 @@ export async function verify({ base, secret, log = console.log }) {
   };
 
   const CAP = `/api/captures/${ID}?project=${PROJECT}`;
+
+  // The entries of the main capture's first two chunks, as sent, for the
+  // sections that read them back as stored.
+  const SEQ1 = [
+    entry(0, 'https://app.example.test/orders', 200, '{"orders":[]}'),
+    entry(1, 'https://api.example.test/v1/checkout', 201, '{"paid":true,"order":"412"}'),
+  ];
+  const SEQ2 = [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')];
+
+  /** What the run exercised beyond what every server implements, for the summary. */
+  const exercised = { features: [], views: [], ui: false };
+
+  /**
+   * Whether a section for an optional view or feature runs: when the
+   * handshake advertises it, or --assume names it. A section that does not
+   * run says so, and one that runs only because of --assume says that.
+   * `counts` is where the summary records it: { features: [...] } or
+   * { views: [...] }.
+   */
+  const runs = (title, advertised, name, counts) => {
+    if (!advertised && !assume.includes(name)) {
+      log(`\nskip  ${title}: not advertised`);
+      return false;
+    }
+    section(title);
+    if (!advertised) log(`       not advertised; run because of --assume ${name}`);
+    for (const [kind, names] of Object.entries(counts)) exercised[kind].push({ names, assumed: !advertised });
+    return true;
+  };
+  const views = () => (Array.isArray(caps?.views) ? caps.views : []);
+  const features = () => (Array.isArray(caps?.features) ? caps.features : []);
+  /** Captures the optional sections started, for the cleanup to delete and check. */
+  const made = new Set();
 
   // A non-conforming server can make a section throw (for example by omitting
   // a field the next check reads). Each section is guarded so that the run
@@ -162,7 +275,15 @@ export async function verify({ base, secret, log = console.log }) {
       caps?.ui === undefined || (typeof caps.ui === 'string' && /^\/[^/]/.test(caps.ui)),
       JSON.stringify(caps?.ui),
     );
-    if (caps) log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'}`);
+    // Absent means no optional features, as on every server of 1.0.
+    ok(
+      'features, when present, is an array of strings',
+      caps?.features === undefined || (Array.isArray(caps.features) && caps.features.every((f) => typeof f === 'string')),
+      JSON.stringify(caps?.features),
+    );
+    if (caps) {
+      log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'} · features: ${features().length ? features().join(', ') : 'none'}`);
+    }
   });
 
   // --- 2. access control ----------------------------------------------------
@@ -224,10 +345,7 @@ export async function verify({ base, secret, log = console.log }) {
       captureId: ID,
       project: PROJECT,
       seq: 1,
-      entries: [
-        entry(0, 'https://app.example.test/orders', 200, '{"orders":[]}'),
-        entry(1, 'https://api.example.test/v1/checkout', 201, '{"paid":true,"order":"412"}'),
-      ],
+      entries: SEQ1,
       pages: [page(900)],
     });
     ok('chunk 1 returns 200', c1 === 200, c1);
@@ -238,7 +356,7 @@ export async function verify({ base, secret, log = console.log }) {
       captureId: ID,
       project: PROJECT,
       seq: 2,
-      entries: [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')],
+      entries: SEQ2,
       pages: [page(1200)],
     });
     ok('chunk 2 returns 200', c2 === 200, c2);
@@ -250,7 +368,7 @@ export async function verify({ base, secret, log = console.log }) {
       captureId: ID,
       project: PROJECT,
       seq: 2,
-      entries: [entry(2, 'https://cdn.example.test/app.js', 200, 'console.log(1)')],
+      entries: SEQ2,
       pages: [],
     });
     ok('a repeated chunk returns 200', c2again === 200, c2again);
@@ -444,6 +562,95 @@ export async function verify({ base, secret, log = console.log }) {
     }
   });
 
+  // --- chunk views (optional) -----------------------------------------------
+  //
+  // view=chunks lists a capture's chunks with the stored sizes of their
+  // entries and pages, and view=chunk returns one chunk as stored. A reader
+  // uses them to fetch only the chunks it has not seen, or whose sizes have
+  // changed. The main capture holds seq 1 (two entries, one page), seq 2
+  // (one entry, sent twice, the second time without pages) and seq 3 (none,
+  // sent uncompressed).
+  await guarded(async () => {
+    if (!runs('chunk views', views().includes('chunks'), 'chunks', { views: ['chunks', 'chunk'] })) return;
+    if (views().includes('chunks')) ok('views includes chunk with chunks', views().includes('chunk'), JSON.stringify(caps?.views));
+
+    const [listRes, listed] = await api(`${CAP}&view=chunks`);
+    ok('view=chunks carries x-netcapture-protocol and is application/json', hasProtocolHeader(listRes) && isJson(listRes), listRes.headers.get('content-type'));
+    const rows = Array.isArray(listed?.chunks) ? listed.chunks : [];
+    const seqs = rows.map((c) => c.seq);
+    ok(
+      'chunks lists seqs in order with byte sizes',
+      listed?.capture === ID &&
+        rows.length > 0 &&
+        seqs.every((seq, i) => Number.isInteger(seq) && seq >= 1 && (i === 0 || seq > seqs[i - 1])) &&
+        seqs.includes(1) &&
+        seqs.includes(2) &&
+        rows.every((c) => Number.isInteger(c.bytes) && c.bytes > 0),
+      JSON.stringify(listed).slice(0, 200),
+    );
+    const rowOf = (list, seq) => (Array.isArray(list?.chunks) ? list.chunks : []).find((c) => c.seq === seq);
+    ok(
+      "chunks gives the size of each seq's pages, 0 for one without pages",
+      rows.every((c) => Number.isInteger(c.pages) && c.pages >= 0) && rowOf(listed, 1)?.pages > 0 && rowOf(listed, 3)?.pages === 0,
+      JSON.stringify(rows).slice(0, 200),
+    );
+
+    const [oneRes, one] = await api(`${CAP}&view=chunk&seq=1`);
+    ok('view=chunk carries x-netcapture-protocol and is application/json', hasProtocolHeader(oneRes) && isJson(oneRes), oneRes.headers.get('content-type'));
+    ok(
+      'chunk returns the stored entries',
+      one?.capture === ID && one?.seq === 1 && sameJson(one?.entries, SEQ1) && Array.isArray(one?.pages) && one.pages[0]?.pageTimings?.onLoad === 900,
+      JSON.stringify(one).slice(0, 200),
+    );
+
+    const all = [];
+    for (const seq of seqs) {
+      const [res, chunk] = await api(`${CAP}&view=chunk&seq=${seq}`);
+      if (res.status !== 200 || !Array.isArray(chunk?.entries)) throw new Error(`view=chunk&seq=${seq}: ${res.status}`);
+      all.push(...chunk.entries);
+    }
+    const [, index] = await api(`${CAP}&view=index`);
+    ok(
+      'concatenated chunks equal view=index in count and order',
+      all.length === index.count && all.every((e, i) => e.request?.url === index.entries[i]?.url && e.startedDateTime === index.entries[i]?.at),
+      `${all.length} entries in chunks, ${index.count} in the index`,
+    );
+
+    // A client resends a chunk whose acknowledgement was lost, with the same
+    // entries and the pages recorded since: only the seq's pages change, and
+    // its row has to show it, or a reader keeps the pages it read before.
+    const before = rowOf(listed, 1);
+    await post({ op: 'chunk', captureId: ID, project: PROJECT, seq: 1, entries: SEQ1, pages: [page(900), { ...page(1500), id: 'page_2' }] });
+    const [, relisted] = await api(`${CAP}&view=chunks`);
+    const after = rowOf(relisted, 1);
+    const [, resent] = await api(`${CAP}&view=chunk&seq=1`);
+    ok(
+      'a seq resent with the same entries and new pages changes its row',
+      Boolean(before && after) &&
+        ['bytes', 'pages', 'events'].some((field) => after[field] !== before[field]) &&
+        sameJson(resent?.entries, SEQ1) &&
+        resent?.pages?.length === 2,
+      JSON.stringify({ before, after, pages: resent?.pages?.length }),
+    );
+
+    const [missing] = await api(`${CAP}&view=chunk&seq=99`);
+    ok('a missing seq is 404', missing.status === 404, missing.status);
+    const accepted = [];
+    for (const bad of [null, '0', '-1', '1.5', 'abc']) {
+      const [res] = await api(`${CAP}&view=chunk${bad === null ? '' : `&seq=${bad}`}`);
+      if (res.status !== 400) accepted.push(`seq=${bad}: ${res.status}`);
+    }
+    ok('a malformed seq is 400', accepted.length === 0, accepted.join(', '));
+
+    const [elsewhere] = await api(`/api/captures/${ID}?project=${OTHER_PROJECT}&view=chunk&seq=1`);
+    const [elsewhereList] = await api(`/api/captures/${ID}?project=${OTHER_PROJECT}&view=chunks`);
+    ok(
+      'a chunk does not resolve in another project',
+      elsewhere.status === 404 && elsewhereList.status === 404,
+      `${elsewhere.status}, ${elsewhereList.status}`,
+    );
+  });
+
   // --- 5. projects stay separate -------------------------------------------
   await guarded(async () => {
     section('projects');
@@ -464,18 +671,116 @@ export async function verify({ base, secret, log = console.log }) {
     });
     await post({ op: 'finish', captureId: OTHER_ID, project: OTHER_PROJECT, entries: 1, chunks: 1 });
 
-    const [, listed] = await api('/api/captures?view=projects');
-    const names = (listed.projects || []).map((p) => p.project);
-    ok('view=projects lists both projects', names.includes(PROJECT) && names.includes(OTHER_PROJECT), names.join(','));
-    const row = (listed.projects || []).find((p) => p.project === OTHER_PROJECT);
-    ok('a project row reports its capture count', row?.captures === 1, JSON.stringify(row));
-    ok('a project row reports bytes and newest', row?.bytes > 0 && row?.newest === OTHER_ID, JSON.stringify(row));
+    // view=projects is optional, and tested when it is advertised.
+    if (views().includes('projects')) {
+      const [, listed] = await api('/api/captures?view=projects');
+      const names = (listed.projects || []).map((p) => p.project);
+      ok('view=projects lists both projects', names.includes(PROJECT) && names.includes(OTHER_PROJECT), names.join(','));
+      const row = (listed.projects || []).find((p) => p.project === OTHER_PROJECT);
+      ok('a project row reports its capture count', row?.captures === 1, JSON.stringify(row));
+      ok('a project row reports bytes and newest', row?.bytes > 0 && row?.newest === OTHER_ID, JSON.stringify(row));
+    } else {
+      log('  skip  view=projects: not advertised');
+    }
 
     const [, scoped] = await api(`/api/captures?project=${OTHER_PROJECT}`);
     ok('a listing filtered by project contains only that project', scoped.captures.length === 1 && scoped.captures[0].id === OTHER_ID, scoped.captures.length);
 
     const [crossed] = await api(`/api/captures/${ID}?project=${OTHER_PROJECT}&view=index`);
     ok('a capture id does not resolve in another project', crossed.status === 404, crossed.status);
+  });
+
+  // --- the policy feature (optional) ---------------------------------------
+  //
+  // A start may carry `policy`, the recording settings a client pinned for
+  // the capture. A server with the feature stores it with the metadata and
+  // returns it wherever the metadata goes, and drops, without refusing the
+  // start, a policy that is not a plain object or is over 4 KB.
+  await guarded(async () => {
+    if (!runs('policy', features().includes('policy'), 'policy', { features: ['policy'] })) return;
+    const POLICY = {
+      v: 1,
+      preset: 'network',
+      bodies: 'text',
+      maxBodyBytes: 2000000,
+      pages: ['blog.example.test'],
+      server: { maxChunkBytes: Number(caps?.maxChunkBytes) || 0, features: ['policy'] },
+      note: 'caf\u00e9 "quoted"',
+      unset: null,
+      zzzzVerifyFuture: { nested: [1, { deeper: true }] },
+    };
+    made.add(POLICY_ID);
+    const [s1, started] = await post({ op: 'start', captureId: POLICY_ID, project: PROJECT, label: 'verify', policy: POLICY });
+    ok('start stores the policy object', s1 === 200 && sameJson(started.capture?.policy, POLICY), JSON.stringify(started).slice(0, 200));
+
+    const [, listed] = await api(`/api/captures?project=${PROJECT}&limit=200`);
+    const row = listed.captures?.find((c) => c.id === POLICY_ID);
+    const [, index] = await api(`/api/captures/${POLICY_ID}?project=${PROJECT}&view=index`);
+    ok(
+      'the policy is returned in list rows and index metadata',
+      sameJson(row?.policy, POLICY) && sameJson(index?.capture?.policy, POLICY),
+      JSON.stringify({ row: row?.policy, index: index?.capture?.policy }).slice(0, 200),
+    );
+
+    const [f, finished] = await post({ op: 'finish', captureId: POLICY_ID, project: PROJECT, entries: 0, chunks: 0 });
+    const [, after] = await api(`/api/captures/${POLICY_ID}?project=${PROJECT}&view=index`);
+    ok(
+      'finish keeps the policy',
+      f === 200 && finished.capture?.status === 'finished' && sameJson(finished.capture?.policy, POLICY) && sameJson(after?.capture?.policy, POLICY),
+      JSON.stringify(finished).slice(0, 200),
+    );
+    const [, har] = await api(`/api/captures/${POLICY_ID}?project=${PROJECT}`);
+    ok('the download carries the policy in log._capture', sameJson(har?.log?._capture?.policy, POLICY), JSON.stringify(har?.log?._capture).slice(0, 200));
+
+    made.add(POLICY_DROPPED_ID);
+    // 8 KB, well clear of the limit however a server measures it.
+    const [big, bigBody] = await post({ op: 'start', captureId: POLICY_DROPPED_ID, project: PROJECT, label: 'verify', policy: { v: 1, pad: 'x'.repeat(8192) } });
+    ok('a policy over 4 KB is dropped, not rejected', big === 200 && bigBody.capture?.policy === undefined, `${big} ${JSON.stringify(bigBody).slice(0, 120)}`);
+    const kept = [];
+    for (const policy of ['full', 42, true, null, [{ v: 1 }]]) {
+      const [status, body] = await post({ op: 'start', captureId: POLICY_DROPPED_ID, project: PROJECT, label: 'verify', policy });
+      if (status !== 200 || body.capture?.policy !== undefined) kept.push(`${JSON.stringify(policy)}: ${status} ${JSON.stringify(body.capture?.policy)}`);
+    }
+    ok('a policy that is not an object is dropped, not rejected', kept.length === 0, kept.join('; '));
+  });
+
+  // --- unrecognised fields --------------------------------------------------
+  //
+  // Version 1 has always required servers to ignore fields they do not
+  // recognise: it is how the protocol grows without a new version, since a
+  // client sends a field added later to every server. A server that refuses
+  // one is not unsafe, but it breaks clients that send fields added to
+  // version 1 after it was written. Earlier versions of this suite did not
+  // test it, so its checks are reported under their own heading.
+  await guarded(async () => {
+    section('unrecognised fields');
+    const unrecognised = { zzzzVerifyUnrecognised: { marker: FIELD_MARKER, list: [1, 'two', { three: 3 }], none: null } };
+    const [s1, s1Body] = await post({ op: 'start', captureId: FIELDS_ID, project: PROJECT, label: 'verify', ...unrecognised });
+    ok('a start with an unrecognised field returns 200', s1 === 200 && s1Body.capture?.id === FIELDS_ID, `${s1} ${JSON.stringify(s1Body).slice(0, 160)}`);
+    // So that the checks below do not depend on the one above.
+    if (s1 !== 200) await post({ op: 'start', captureId: FIELDS_ID, project: PROJECT, label: 'verify' });
+
+    const url = 'https://app.example.test/fields';
+    const [c1, c1Body] = await post({
+      op: 'chunk',
+      captureId: FIELDS_ID,
+      project: PROJECT,
+      seq: 1,
+      entries: [entry(0, url, 200, '{}')],
+      pages: [],
+      zzzzVerifyUnrecognised: [{ marker: FIELD_MARKER, request: { url: `${url}/${FIELD_MARKER}` } }],
+    });
+    ok('a chunk with an unrecognised field returns 200', c1 === 200, `${c1} ${JSON.stringify(c1Body).slice(0, 160)}`);
+    if (c1 !== 200) {
+      await post({ op: 'chunk', captureId: FIELDS_ID, project: PROJECT, seq: 1, entries: [entry(0, url, 200, '{}')], pages: [] });
+    }
+
+    const [, index] = await api(`/api/captures/${FIELDS_ID}?project=${PROJECT}&view=index`);
+    ok(
+      'an unrecognised chunk field does not change the index',
+      index?.count === 1 && index.entries?.length === 1 && index.entries[0].url === url && !JSON.stringify(index.entries).includes(FIELD_MARKER),
+      JSON.stringify(index?.entries ?? index).slice(0, 200),
+    );
   });
 
   // --- 6. v1 clarifications -------------------------------------------------
@@ -531,6 +836,7 @@ export async function verify({ base, secret, log = console.log }) {
   await guarded(async () => {
     if (typeof caps?.ui !== 'string') return;
     section('web ui');
+    exercised.ui = true;
     const res = await fetch(`${BASE}${caps.ui}`);
     const html = await res.text();
     ok('the page returns 200 without a secret', res.status === 200, res.status);
@@ -550,8 +856,14 @@ export async function verify({ base, secret, log = console.log }) {
       [PROJECT, ID, 4],
       [OTHER_PROJECT, OTHER_ID, 2],
       ['default', DEFAULT_ID, 1],
+      [PROJECT, FIELDS_ID, 2],
+      [PROJECT, POLICY_ID, 1],
+      [PROJECT, POLICY_DROPPED_ID, 1],
     ]) {
       const res = await del(project, id);
+      // A capture of a section that did not run is deleted all the same, in
+      // case an earlier run left it, and not checked.
+      if ([POLICY_ID, POLICY_DROPPED_ID].includes(id) && !made.has(id)) continue;
       const body = await res.json().catch(() => ({}));
       ok(`delete removes ${id}`, body.ok && body.removed >= expect, JSON.stringify(body));
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
@@ -566,30 +878,41 @@ export async function verify({ base, secret, log = console.log }) {
     ok('delete without id returns 400', noId.status === 400, noId.status);
     const [gone] = await api(`${CAP}&view=index`);
     ok('a deleted capture returns 404', gone.status === 404, gone.status);
-    const [, after] = await api('/api/captures?view=projects');
-    const left = (after.projects || []).map((p) => p.project).filter((p) => p.startsWith('zzzz-verify'));
-    ok('a project without captures is not listed', left.length === 0, left.join(','));
+    if (views().includes('projects')) {
+      const [, after] = await api('/api/captures?view=projects');
+      const left = (after.projects || []).map((p) => p.project).filter((p) => p.startsWith('zzzz-verify'));
+      ok('a project without captures is not listed', left.length === 0, left.join(','));
+    }
   });
 
-  return { checks, failures, capabilities: caps };
+  return { checks, failures, capabilities: caps, exercised };
 }
 
 // Direct run (`node verify.mjs <url>`) rather than through the CLI. False when
 // the CLI imports this file, so that path is unchanged.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const target = process.argv[2];
+  const usage = 'usage: NETCAPTURE_SECRET=<secret> node verify.mjs <server url> [--assume <section>[,...]]';
+  const args = process.argv.slice(2);
+  let assume;
+  try {
+    assume = parseAssume(assumeArg(args));
+  } catch (err) {
+    console.error(`${usage}\n${err.message}`);
+    process.exit(2);
+  }
+  const target = args.find((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--assume');
   const secret = process.env.NETCAPTURE_SECRET;
   if (!target || !secret) {
-    console.error('usage: NETCAPTURE_SECRET=<secret> node verify.mjs <server url>');
+    console.error(usage);
     process.exit(2);
   }
   console.log(`verifying ${target.replace(/\/+$/, '')}`);
-  const { checks, failures } = await verify({ base: target, secret });
+  const { checks, failures, exercised } = await verify({ base: target, secret, assume });
   if (failures.length) {
     console.log(`\n${failures.length} of ${checks} checks failed:`);
     for (const name of failures) console.log(`  · ${name}`);
     console.log('\nSee docs/protocol.md for the requirement behind each check.');
     process.exit(1);
   }
-  console.log(`\nAll ${checks} checks passed. ${target.replace(/\/+$/, '')} conforms to netcapture protocol ${PROTOCOL_VERSION}.`);
+  console.log(`\nAll ${checks} checks passed. ${conformanceLine(target, exercised)}.`);
 }

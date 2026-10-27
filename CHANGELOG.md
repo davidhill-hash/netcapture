@@ -30,6 +30,42 @@ project uses [Semantic Versioning](https://semver.org/).
 - `postData._encoding: "base64"` marks a binary request body, as
   `content.encoding` marks a binary response body, and such an entry's
   `bodySize` counts the body's bytes.
+- Optional protocol features, listed in the handshake's `features`, and the
+  first of them, `policy`: a `start` may carry the recording settings its
+  client pinned, which a server with the feature keeps with the capture's
+  metadata and returns in list rows, the index and the HAR download. A policy
+  that is not an object, or is over 4 KB, is dropped, and the start still
+  succeeds. Both servers implement it, and `NETCAPTURE_FEATURES` chooses what
+  a server offers: by default every feature it implements, or `none`. The
+  conformance suite checks `features` in the handshake and, when a server
+  lists it, the feature under `policy`.
+- `netcapture import` of a HAR downloaded from a netcapture server keeps the
+  policy of the capture it came from, on a server that offers the feature.
+  Clients, the extension's upload client included, send a policy only to
+  such a server.
+- Chunk views, on both servers: `view=chunks` lists a capture's chunks with
+  the stored sizes of their entries and pages, from one listing, and
+  `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A
+  reader can fetch only the chunks it has not read, or whose sizes have
+  changed, instead of the whole HAR. Both are listed in the handshake's
+  `views`, and the conformance suite checks them under `chunk views` when a
+  server lists them.
+- The conformance suite checks that a server accepts a `start` and a `chunk`
+  with a field it does not recognise, and that the field does not reach the
+  index, under the heading `unrecognised fields`. Version 1 has always
+  required servers to ignore such fields, which is how it grows, but earlier
+  versions of the suite did not test it.
+- docs/protocol.md has a compatibility table: what extensions, CLIs, servers
+  and conformance suites of 1.0 and of later releases do together.
+  `npm run test:compat` also runs this checkout's conformance suite against
+  release 1.0.0's reference server, where only the `v1 clarifications` fail,
+  and the capture its 1.0.0 CLI reads now carries a policy.
+- `netcapture verify --assume <section>` runs a section for an optional
+  feature or view that the server does not list yet (`policy`, `chunks`), and
+  a run that passes names the features and views it exercised, as in
+  `(features: policy; views: chunks, chunk; ui)`. An unknown section, or
+  `--assume` without one, is a usage error, so that a run never passes
+  without a section it was asked for.
 
 ### Changed
 
@@ -74,6 +110,14 @@ project uses [Semantic Versioning](https://semver.org/).
   (`minimum_chrome_version`), which it already needed: it records
   out-of-process frames and workers through the debugger's flat sessions, new
   in Chrome 125. An older Chrome now refuses to load it.
+- The conformance suite checks `view=projects` only when a server lists it in
+  `views`, as it is optional, and reports it as skipped otherwise.
+- `view=index` and `view=search` are streamed, on both servers: each chunk's
+  rows are written into the response as it is read, rather than the whole
+  result being built first. A capture of more than 12,000 entries reads
+  without the server holding its index, and within Vercel's 4.5 MB limit on
+  responses that are not streamed. Their totals (`count`, `scanned`, `hits`)
+  now follow the rows in the JSON.
 
 ### Fixed
 
@@ -92,6 +136,18 @@ project uses [Semantic Versioning](https://semver.org/).
 - A page's `onContentLoad` and `onLoad` are its own. An out-of-process
   frame fires DOMContentLoaded and load of its own, and those replaced the
   page's, so a page with a cross-site iframe could report the frame's times.
+- A chunk that cannot be read breaks off the HAR download, `view=index` and
+  `view=search`, on both servers, and `view=entry` past it is an error. Such
+  a chunk was read as empty, as was a pages file, so a storage failure such
+  as a Vercel Blob 503 gave a response that looked complete: the download
+  lacked the chunk's entries, and the index had a lower count, with every
+  later row's `n` naming another entry. A chunk deleted while it is read, as
+  when its capture is deleted, is still left out.
+- The HAR download reads a capture's chunks only as fast as the client takes
+  them, on both servers. The application read every chunk at once, and the
+  reference server wrote each one without waiting for the client to take
+  the last, so both held what a slow client had not taken yet, all of the
+  capture for a slow one.
 
 ## [1.0.1] - UNRELEASED-DATE
 

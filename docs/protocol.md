@@ -12,6 +12,7 @@ requirement in this document. Where the two differ, the suite is authoritative.
 - [Authentication](#authentication)
 - [Errors](#errors)
 - [Versioning](#versioning)
+- [Features](#features)
 - [`GET /api/ingest`: capabilities](#get-apiingest-capabilities)
 - [`POST /api/ingest`: upload](#post-apiingest-upload)
 - [`GET /api/captures`: list captures](#get-apicaptures-list-captures)
@@ -29,7 +30,7 @@ requirement in this document. Where the two differ, the suite is authoritative.
 | `POST` | `/api/ingest` | Upload: `start`, `chunk`, `finish`. |
 | `GET` | `/api/captures` | List captures, or projects with `view=projects`. |
 | `DELETE` | `/api/captures` | Delete one capture. |
-| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, or `search` it. |
+| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, its `chunks` or one `chunk`, or `search` it. |
 
 A **capture** is one recording session, identified by a capture id and belonging
 to one **project**. A capture is uploaded incrementally: one `start`, a sequence
@@ -111,6 +112,12 @@ JSON responses use `Content-Type: application/json`. Clients send
 Cross-origin access (CORS) is outside the scope of the protocol. None of the
 standard clients require it.
 
+### JSON
+
+The members of a JSON object have no order. Clients must not depend on one:
+a streamed view writes its totals, such as `count`, after its rows, because
+they are known only once every row has been written.
+
 ## Authentication
 
 All endpoints except `GET /api/ingest` require the shared secret in a request
@@ -153,7 +160,7 @@ out-of-range `view=entry` includes `count`.
 |---|---|
 | `400` | Malformed name, `seq`, `op`, cursor or body; a required parameter is missing |
 | `401` | Missing or incorrect secret |
-| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range |
+| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range; no chunk at that `seq` |
 | `405` | Method not supported by the route |
 | `413` | Chunk larger than `maxChunkBytes` after decompression |
 | `5xx` | Storage or server failure. Clients retry later. |
@@ -165,10 +172,76 @@ tolerate, such as renaming an operation or changing how chunks are addressed.
 Adding fields, views or operations does not change the version. Clients and
 servers must ignore fields they do not recognise.
 
+That last rule is how version 1 grows: a client sends a field added later to
+servers written before it, and a server that refused the request would break
+that client. The conformance suite checks it for `start` and `chunk` under the
+heading `unrecognised fields`. Its earlier versions did not, so a server that
+passed them can fail these checks; the requirement itself is not new.
+
 A **clarification** makes a requirement explicit that this document left
 implicit, after servers were found not to meet it. It does not change the
 version either: it concerns only requests that no conforming client sends. The
 conformance suite checks clarifications under the heading `v1 clarifications`.
+
+### Compatibility
+
+Clients and servers of every release that implements version 1 work
+together. What each combination does with what was added after release 1.0:
+
+| Client | Server | Behaviour |
+|---|---|---|
+| Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use and `policy` in metadata. The index and search write their totals after their rows, which a JSON parser does not notice. |
+| Later extension or CLI | 1.0, or another server without `features` | No `policy` is sent. Captures are uploaded and read as with 1.0. |
+| Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
+| Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
+| Conformance suite of 1.0 | Later | Passes. |
+| Later conformance suite | A server that passed the suite of 1.0 | Passes, except for checks the 1.0 suite did not make, each group under its own heading. A failure under `v1 clarifications` is a security bug to fix. A failure under `unrecognised fields` breaks clients that send fields added to version 1 later. Sections for features and views the server does not list are skipped. |
+
+The repository tests these combinations against release 1.0.0
+(`npm run test:compat`, and the compatibility runs of the browser tests).
+
+## Features
+
+A **feature** is an optional bundle of behaviour that this document defines.
+A server implements a feature whole or not at all, and lists the features it
+offers in the capabilities' `features`. A client uses a feature only when the
+server lists it.
+
+- `features` is a list of strings. When it is absent, as from servers of 1.0,
+  the server offers no features.
+- Names without a dot are reserved for this document. Another implementation
+  names a feature of its own `vendor.name`, such as `acme.audit`.
+- Features are independent: none requires another.
+- A server that implements a feature but does not list it, for example
+  because its operator turned it off, behaves as a server without it.
+- The conformance suite checks each feature in a section of its own, run only
+  when the server lists the feature, or when `--assume` names it.
+
+| Feature | What it adds |
+|---|---|
+| `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
+
+### `policy`
+
+The recording settings a client pinned when it started the capture, kept with
+the capture so that a reader can tell what was recorded, and what was not.
+
+- A `start` may carry `policy`, a JSON object. The server stores it in the
+  capture's metadata as `policy`, as it was sent. It is therefore returned
+  wherever the metadata is: in the `start` and `finish` replies, in list rows,
+  as part of `capture` in `view=index`, and in the HAR download's
+  `log._capture`.
+- `finish` keeps it. A later `start` replaces the metadata, and the policy
+  with it: one without a `policy` leaves the capture without one.
+- A `policy` that is not an object (an array, a string, a number, `true`,
+  `null`), or whose compact JSON, with no whitespace between tokens, is longer
+  than 4,096 bytes in UTF-8, is dropped: the `start` succeeds, and the
+  metadata has no `policy`. A server never refuses a `start` because of its
+  policy.
+- The policy is opaque to the server, which neither reads nor checks its
+  members. The client that sends it defines them.
+- Clients send `policy` only to a server that lists the feature. A server
+  without it ignores the field, as it does any field it does not recognise.
 
 ## `GET /api/ingest`: capabilities
 
@@ -183,7 +256,8 @@ secret from an address that is not a netcapture server.
   "storage": "filesystem (/data)",
   "maxChunkBytes": 20000000,
   "encodings": ["gzip", "identity"],
-  "views": ["index", "entry", "search", "projects"],
+  "views": ["index", "entry", "search", "projects", "chunks", "chunk"],
+  "features": ["policy"],
   "ui": "/captures"
 }
 ```
@@ -194,7 +268,8 @@ secret from an address that is not a netcapture server.
 | `server`, `storage` | Free-form descriptions for display |
 | `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
 | `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
-| `views` | Supported views: `index`, `entry` and `search` of a capture, `projects` of the listing |
+| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional. A client checks this list before it uses an optional view. |
+| `features` | Optional. The [features](#features) the server offers. Absent means none. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
 
 `maxChunkBytes` must not exceed what the hosting platform or reverse proxy in
@@ -236,8 +311,10 @@ A body that is not valid JSON, or an unknown `op`, is `400`.
 }
 ```
 
-Only `captureId` is required. The server stores the fields as the capture's
-metadata, with `captureId` stored as `id` and `status` set to `"recording"`.
+Only `captureId` is required. The server stores the fields listed here as the
+capture's metadata, with `captureId` stored as `id` and `status` set to
+`"recording"`, and ignores any other. A server with the
+[`policy`](#policy) feature also stores `policy`.
 
 ```
 200 { "ok": true, "capture": { ...metadata... } }
@@ -374,9 +451,32 @@ All forms accept `project` (default `default`). An unknown capture is `404`.
 | `view=index` | `{ "capture": {metadata}, "count": n, "entries": [row, ...] }` |
 | `view=entry&n={n}` | `{ "capture": "{id}", "n": n, "entry": {HAR entry} }` |
 | `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }` |
+| `view=chunks` | `{ "capture": "{id}", "chunks": [{ "seq", "bytes", "pages", "events" }, ...] }` (optional) |
+| `view=chunk&seq={seq}` | `{ "capture": "{id}", "seq": seq, "entries": [...], "pages": [...] }` (optional) |
 
 `capture` is the metadata object in `view=index` and the id string in the other
 views.
+
+A `view` that a server does not support is ignored, and the server returns the
+HAR download, as servers of 1.0 do for every view added since. A client must
+therefore find a view in the capabilities' `views` before it requests it.
+
+### Streaming
+
+A capture can hold tens of thousands of entries, so servers should produce
+the HAR download, `view=index` and `view=search` incrementally: write each
+row or entry into the response as its chunk is read, rather than build the
+whole response in memory first. Hosting platforms limit responses that are
+not streamed (Vercel refuses a buffered response over 4.5 MB, which an index
+reaches at about 10,000 rows), and a buffered response holds the whole result
+in the server's memory.
+
+A server that fails after it has sent the status line must break off the
+response, for example by closing the connection, rather than end it, so that
+the client sees an error and not a response that only looks complete. A chunk
+that cannot be read is such a failure. It must not be passed over as if it
+were empty: the response would lack its entries, and every later `n` would
+name another entry.
 
 ### Index rows
 
@@ -423,6 +523,64 @@ Case-insensitive substring match.
 `entries` and `hits` are limited by `limit`. `scanned` is always the total
 number of entries in the capture. No match is `200` with `"hits": 0`.
 
+### `view=chunks` and `view=chunk`
+
+Optional; a server that offers them lists both in `views`. They return a
+capture as it is stored, chunk by chunk, so that a reader that has already
+read some of its chunks can fetch only those that are new or changed, rather
+than the whole HAR.
+
+`view=chunks` lists the capture's chunks in `seq` order:
+
+```json
+{
+  "capture": "20260909-164200-checkout",
+  "chunks": [
+    { "seq": 1, "bytes": 48213, "pages": 1204, "events": 0 },
+    { "seq": 2, "bytes": 51022, "pages": 0, "events": 0 }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `seq` | The chunk's `seq`, as uploaded |
+| `bytes` | The size of the chunk's entries, as stored |
+| `pages` | The size of the pages stored with that `seq`, or `0` when it has none |
+| `events` | Reserved for page activity in a later version of this document. `0`. |
+
+`bytes` and `pages` are the sizes of what `view=chunk` returns for that `seq`,
+in whatever form the server stores it. A reader that keeps the chunks it has
+read compares them, and `events`, with the row it read a chunk at, and reads
+the chunk again when they differ: a `seq` uploaded again with the same
+entries and more pages, as when a client resends a chunk whose
+acknowledgement was lost, changes `pages` alone. They are sizes, not
+versions, so an upload that replaced a `seq`'s entries or pages with
+different ones of exactly the same size would leave its row as it was. The
+extension never sends one: when it sends a `seq` again, its entries and pages
+are the ones it sent before, or differ in number, or are cut down to fit.
+
+A capture with no chunks lists none. Producing the list must not require
+reading the chunks or their pages: one listing of what is stored for the
+capture is enough.
+
+`view=chunk&seq={seq}` returns one chunk:
+
+```json
+{ "capture": "20260909-164200-checkout", "seq": 2, "entries": [ ... ], "pages": [ ... ] }
+```
+
+- `entries` are the chunk's entries as stored: as they were uploaded with that
+  `seq`, by the last upload of it.
+- `pages` are the pages stored with that `seq`, which are the last non-empty
+  `pages` uploaded with it, as stored, including the internal fields `_tabId`
+  and `_startTs` that the HAR download removes; or `[]` when it had none.
+- `seq` is required, and must be an integer of 1 or more; anything else is
+  `400`. A `seq` with no chunk stored is `404`.
+
+The entries of every chunk, in `seq` order, are the entries of `view=index`
+and of the HAR download, in the same order: entry `n` is the `n`th of them.
+
 ### HAR download
 
 ```
@@ -450,9 +608,9 @@ Content-Disposition: attachment; filename="{id}.har"
 - `creator.name` and `creator.version` identify the server and are free-form.
   `creator._protocol` is the protocol version.
 
-Servers should stream the file rather than assemble it in memory. Because each
-stored chunk is already a JSON array, the file can be produced by concatenating
-chunk contents without parsing them.
+Servers should stream the file rather than assemble it in memory (see
+[Streaming](#streaming)). Because each stored chunk is already a JSON array,
+the file can be produced by concatenating chunk contents without parsing them.
 
 ## Web UI (optional)
 

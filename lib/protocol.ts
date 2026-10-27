@@ -37,6 +37,13 @@ export const DEFAULT_MAX_CHUNK_BYTES = 20_000_000;
  */
 export const VERCEL_MAX_CHUNK_BYTES = 4_000_000;
 
+/**
+ * The largest `policy` a start may carry, in bytes of its compact JSON in
+ * UTF-8. A larger one is dropped, not refused (docs/protocol.md, Feature
+ * `policy`).
+ */
+export const MAX_POLICY_BYTES = 4096;
+
 export interface Capabilities {
   protocol: number;
   server: string;
@@ -45,10 +52,18 @@ export interface Capabilities {
   /** Content encodings the ingest route accepts on a POST body. */
   encodings: string[];
   /**
-   * Every view this server supports, across routes: `index`, `entry` and
-   * `search` belong to GET /api/captures/<id>, `projects` to GET /api/captures.
+   * Every view this server supports, across routes: `index`, `entry`,
+   * `search`, `chunks` and `chunk` belong to GET /api/captures/<id>,
+   * `projects` to GET /api/captures. Clients check it before using a view:
+   * a server of 1.0 answers a view it does not know with the HAR download.
    */
   views: string[];
+  /**
+   * The optional features this server implements and advertises, each a
+   * bundle of behaviour defined in docs/protocol.md. Clients use a feature
+   * only when it is listed here. Absent means none.
+   */
+  features: string[];
   /**
    * Path, relative to the base, of an HTML page for browsing captures. Optional:
    * a server without one leaves it out.

@@ -60,7 +60,7 @@ Commands:
                                             Upload an existing HAR file
   rm <id>                                   Delete a capture
   status                                    Show configuration and connectivity
-  verify [<url>]                            Run the protocol conformance suite
+  verify [<url>] [--assume <section>[,...]] Run the protocol conformance suite
 
 Options:
   --url <address>      Server address (overrides NETCAPTURE_URL)
@@ -214,17 +214,27 @@ async function list() {
 }
 
 async function runVerify(url) {
-  const { verify } = await import('./verify.mjs');
+  const { assumeArg, conformanceLine, parseAssume, verify } = await import('./verify.mjs');
   const target = (url || BASE).replace(/\/+$/, '');
+  let assume;
+  try {
+    // An optional section to run even though the server does not advertise
+    // it, for a server whose feature is still being built. A flag without a
+    // value is refused, as verify.mjs refuses it, rather than taken for none.
+    assume = parseAssume(assumeArg(argv));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   console.log(`verifying ${target}`);
-  const { checks, failures } = await verify({ base: target, secret: SECRET });
+  const { checks, failures, exercised } = await verify({ base: target, secret: SECRET, assume });
   if (failures.length) {
     console.log(`\n${failures.length} of ${checks} checks failed:`);
     for (const name of failures) console.log(`  · ${name}`);
     console.log('\nSee docs/protocol.md for the requirement behind each check.');
     process.exit(1);
   }
-  console.log(`\nAll ${checks} checks passed. ${target} conforms to netcapture protocol ${PROTOCOL_VERSION}.`);
+  console.log(`\nAll ${checks} checks passed. ${conformanceLine(target, exercised)}.`);
 }
 
 async function projects() {
@@ -309,12 +319,14 @@ async function importFile(file) {
   const id = `${stamp}-imported-${slug || 'har'}`;
 
   // Handshake before sending anything, as the recorder does, to learn the
-  // server's chunk limit. Best effort: a server that does not answer keeps the
-  // conservative default below.
+  // server's chunk limit and features. Best effort: a server that does not
+  // answer keeps the conservative default below, and is sent no feature.
   let target = 1_500_000;
+  let features = [];
   try {
     const caps = await (await fetch(`${BASE}/api/ingest`)).json();
     if (Number(caps.maxChunkBytes) > 0) target = Math.min(target, Number(caps.maxChunkBytes));
+    if (Array.isArray(caps.features)) features = caps.features;
     if (Number(caps.protocol) && Number(caps.protocol) !== PROTOCOL_VERSION) {
       console.error(`warning: server protocol is ${caps.protocol}, this CLI implements ${PROTOCOL_VERSION}`);
     }
@@ -344,6 +356,12 @@ async function importFile(file) {
     return true;
   };
 
+  // A HAR that a netcapture server wrote carries its capture's metadata, and
+  // with it the policy it was recorded under, which the new capture keeps on
+  // a server that lists the policy feature.
+  const policy = har.log._capture?.policy;
+  const keepPolicy = features.includes('policy') && policy !== null && typeof policy === 'object' && !Array.isArray(policy);
+
   await post({
     op: 'start',
     captureId: id,
@@ -355,6 +373,7 @@ async function importFile(file) {
       : 'imported',
     scope: 'imported',
     bodies: 'as-recorded',
+    ...(keepPolicy ? { policy } : {}),
   });
 
   // Same chunking rule as the extension: whole entries, about 1.5 MB of JSON at

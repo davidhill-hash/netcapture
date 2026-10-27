@@ -19,8 +19,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # Before the tests: the policy test starts the built application with
+      # each NETCAPTURE_FEATURES setting, and skips it when there is none.
       - run: npm run build
+      - run: npm test
 
       - name: Conformance, reference server
         run: |
@@ -38,12 +40,16 @@ jobs:
           node reference-server/tests/write-race.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/too-large.test.mjs http://127.0.0.1:3000
           node reference-server/tests/dot-names.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/streaming.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/read-failure.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/chunk-views.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/policy.test.mjs http://127.0.0.1:3000
 
   browser:
     runs-on: ubuntu-latest
     # The browser tests' own limit below, with room for the set-up before
     # them and the upload of their logs after.
-    timeout-minutes: 64
+    timeout-minutes: 68
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,8 +60,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # So that self-record, entry-facts and compat-old-extension run
-      # against the application too.
+      # So that self-record, entry-facts, chunk-views and compat-old-extension
+      # run against the application too.
       - run: npm run build
       - id: chrome
         uses: browser-actions/setup-chrome@v2
@@ -74,13 +80,17 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - name: Browser tests
-        # run.mjs stops a run still going after E2E_TIMEOUT_MIN minutes, and
-        # kills it 20 s later. The slowest run takes about a minute, so 3
-        # leaves it room. Even if all 15 runs hang, that is 15 x 3 min 25 s,
-        # under 52 minutes, so run.mjs prints its summary within the step's limit.
-        # A step past its limit fails, and the logs are uploaded; a job past
-        # its limit is cancelled.
-        timeout-minutes: 54
+        # run.mjs stops a run still going after E2E_TIMEOUT_MIN minutes, kills
+        # it 20 s later, and waits at most 5 s more for its output. The
+        # slowest run takes about a minute, so 3 leaves it room. Even if all
+        # 16 runs hang (the fixture site's test, 13 scenarios and 2
+        # compatibility runs), that is 16 x 3 min 25 s, 54 min 40 s, under
+        # the step's 58 minutes, so run.mjs prints its summary within the
+        # step's limit. A run added to test/e2e/scenarios adds 3 min 25 s to
+        # that sum: raise this limit and the job's with it. A step past its
+        # limit fails, and the logs are uploaded; a job past its limit is
+        # cancelled.
+        timeout-minutes: 58
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           E2E_OUT: ${{ runner.temp }}/browser-tests
@@ -109,7 +119,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Release 1.0.0's conformance suite and CLI against this checkout's servers
+      - name: Release 1.0.0's conformance suite and CLI against this checkout's servers, and this suite against 1.0.0's
         # A few seconds when they pass. A step past its limit fails, and the
         # logs are uploaded; a job past its limit is cancelled.
         timeout-minutes: 8

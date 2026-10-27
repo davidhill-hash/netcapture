@@ -14,6 +14,7 @@ import {
   RESPONSE_HEADERS,
   VERCEL_MAX_CHUNK_BYTES,
 } from '../../../lib/protocol';
+import { acceptPolicy, advertisedFeatures } from '../../../lib/features';
 import { authorized, DEFAULT_PROJECT, safeName, store } from '../../../lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -40,7 +41,8 @@ export async function GET(): Promise<Response> {
     storage: store.name,
     maxChunkBytes: MAX_CHUNK_BYTES,
     encodings: ['gzip', 'identity'],
-    views: ['index', 'entry', 'search', 'projects'],
+    views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
+    features: advertisedFeatures(),
     ui: '/captures',
   };
   return Response.json(body, { headers: RESPONSE_HEADERS });
@@ -113,6 +115,9 @@ export async function POST(req: Request): Promise<Response> {
   try {
     switch (payload.op) {
       case 'start': {
+        // Stored only while the feature is advertised; otherwise ignored, as
+        // any field the server does not recognise is.
+        const policy = advertisedFeatures().includes('policy') ? acceptPolicy(payload.policy) : undefined;
         const meta = await store.startCapture({
           id,
           project,
@@ -122,6 +127,7 @@ export async function POST(req: Request): Promise<Response> {
           scope: String(payload.scope ?? ''),
           bodies: String(payload.bodies ?? ''),
           redacted: Boolean(payload.redacted),
+          ...(policy ? { policy } : {}),
         });
         return Response.json({ ok: true, capture: meta }, { headers: RESPONSE_HEADERS });
       }

@@ -2,12 +2,22 @@
 // paging, HAR assembly and ordered concurrent reads.
 
 import { PROTOCOL_VERSION } from '../protocol';
-import type { CaptureMeta } from './types';
+import type { CaptureMeta, ChunkInfo } from './types';
 
 export const ROOT = 'captures';
 export const DEFAULT_PROJECT = 'default';
 
 export const pad = (n: number) => String(n).padStart(6, '0');
+
+/**
+ * The seq of a stored chunk, from its key or path (`.../chunks/000004.json`),
+ * or null for an object that is not one.
+ */
+export function seqOf(path: string): number | null {
+  const match = /(?:^|\/)(\d+)\.json$/.exec(path);
+  const seq = match ? Number(match[1]) : NaN;
+  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+}
 
 const NAME = /^[A-Za-z0-9._-]{1,120}$/;
 /** ".", ".." or a longer run of dots. */
@@ -95,6 +105,27 @@ export function pageOf(metaPaths: string[], limit: number, before?: string | nul
   return (before ? sorted.filter((p) => idOf(p) < before) : sorted).slice(0, limit);
 }
 
+/**
+ * The rows of view=chunks, from one listing of a capture's objects (keys as
+ * captureKey() builds them, with their sizes): each seq that has a chunk, in
+ * seq order, with the size of its chunk and of its pages, 0 when it has none.
+ * Both sizes are listed because view=chunk returns both: a seq re-sent with
+ * the same entries and more pages changes only its pages object.
+ */
+export function chunkRows(objects: { pathname: string; size: number }[]): ChunkInfo[] {
+  const chunks: ChunkInfo[] = [];
+  const pages = new Map<number, number>();
+  for (const { pathname, size } of objects) {
+    // captures/<project>/<id>/<chunks|pages>/<seq>.json
+    const parts = pathname.split('/');
+    const seq = parts.length === 5 ? seqOf(pathname) : null;
+    if (seq === null) continue;
+    if (parts[3] === 'chunks') chunks.push({ seq, bytes: size, pages: 0 });
+    else if (parts[3] === 'pages') pages.set(seq, size);
+  }
+  return chunks.map((chunk) => ({ ...chunk, pages: pages.get(chunk.seq) ?? 0 })).sort((a, b) => a.seq - b.seq);
+}
+
 export function harHeader(meta: CaptureMeta | null, pages: unknown[]) {
   return {
     version: '1.2',
@@ -142,22 +173,47 @@ export function summariseProjects(
 }
 
 /**
+ * The JSON array a stored object holds, given its text, or [] for `null`, which
+ * a store's read returns when there is no such object. Anything else throws,
+ * text that is not JSON or not an array included: a chunk or pages object is
+ * always written as an array, so a reader that took one it could not read for
+ * an empty one would answer with a capture that only looks complete, every
+ * later entry renumbered.
+ */
+export function storedArray(text: string | null, key: string): unknown[] {
+  if (text === null) return [];
+  const value: unknown = JSON.parse(text);
+  if (!Array.isArray(value)) throw new Error(`${key} does not hold a JSON array`);
+  return value;
+}
+
+/**
  * Reads chunks concurrently while yielding them in order. A long capture is
  * thousands of small objects and each read is a round trip, so reading them one
  * at a time is slow. A fixed window of reads stays in flight, which bounds the
  * memory a streaming caller holds to that window.
+ *
+ * A read that fails is thrown when its turn comes, and ends the generator.
  */
 export async function* readInOrder<T>(
   keys: string[],
   read: (key: string) => Promise<T>,
   concurrency = 6,
 ): AsyncGenerator<T> {
+  const start = (key: string) => {
+    const pending = read(key);
+    // A read can fail while it waits its turn, which may be long when the
+    // client reads slowly. The await below reports it; until then it must
+    // not count as an unhandled rejection, which ends the process.
+    pending.catch(() => {});
+    return pending;
+  };
   const window: Promise<T>[] = [];
   let next = 0;
-  while (next < keys.length && window.length < concurrency) window.push(read(keys[next++]!));
+  while (next < keys.length && window.length < concurrency) window.push(start(keys[next++]!));
   while (window.length) {
     const value = await window.shift()!;
-    if (next < keys.length) window.push(read(keys[next++]!));
+    if (next < keys.length) window.push(start(keys[next++]!));
     yield value;
   }
 }

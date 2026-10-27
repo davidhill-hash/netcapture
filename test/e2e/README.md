@@ -32,6 +32,7 @@ test/
 | `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, which cannot be uploaded, and a capture still recording |
 | `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
 | `entry-facts` | The facts an entry carries about its request (`_requestId`, `_loaderId`, `_target`, `_prerender`, `_operation`, `_methodOverride`, `postData._encoding`) on pages built to produce each, as the server's HAR has them; the HAR is valid, `index` is unaffected and release 1.0.0's CLI reads the capture the same; the application keeps them too. A frame and a worker still name themselves after a worker restart |
+| `chunk-views` | A capture uploaded in several chunks reads back chunk by chunk, through `view=chunks` and `view=chunk`, as the HAR download and the streamed index give it: every entry once, in order, and the same pages. Against the reference server, and the application when it is built |
 | `self-record` | The server a capture uploads to is never recorded: tabs showing its web UI are never attached, a recorded tab that goes there is let go, its frames in recorded pages leave nothing, and the secret is nowhere in the HAR. Against the reference server, and the application when it is built |
 
 ## Compatibility
@@ -42,7 +43,8 @@ exported from the `v1.0.0` tag:
 | File | Run by | What it checks |
 |---|---|---|
 | `old-verify.mjs` | `npm run test:compat` | Release 1.0.0's conformance suite passes against the reference server and the application |
-| `old-cli.mjs` | `npm run test:compat` | Release 1.0.0's CLI lists, indexes, reads, searches, downloads and imports captures on both, the capture uploaded by this checkout's upload client |
+| `old-cli.mjs` | `npm run test:compat` | Release 1.0.0's CLI lists, indexes, reads, searches, downloads and imports captures on both, the capture uploaded by this checkout's upload client with a policy, which the download carries |
+| `new-verify-old-server.mjs` | `npm run test:compat` | This checkout's conformance suite against release 1.0.0's reference server: only the `v1 clarifications` fail, the sections for the policy feature and the chunk views are skipped, and a capture the server held is left as it was |
 | `old-reference-server.mjs` | `npm run test:browser` | This checkout's extension records to release 1.0.0's reference server |
 | `old-extension.mjs` | `npm run test:browser` | Release 1.0.0's extension records to this checkout's reference server, and to the application when it is built |
 

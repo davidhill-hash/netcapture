@@ -12,6 +12,9 @@
 //   PORT                        listen port, default 8787 (--port takes
 //                               precedence)
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
+//   NETCAPTURE_FEATURES         the optional features to advertise, comma
+//                               separated, or "none"; default every feature
+//                               this server implements (policy)
 //
 // A capture holds live session cookies, so it is a credential; running this
 // server keeps captures on the machine that recorded them. The implementation
@@ -27,6 +30,44 @@ import { pipeline } from 'node:stream/promises';
 
 const PROTOCOL_VERSION = 1;
 const MAX_CHUNK_BYTES = Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) || 64_000_000;
+/** The largest start `policy` stored, in bytes of its compact JSON in UTF-8. */
+const MAX_POLICY_BYTES = 4096;
+
+// --- optional features (docs/protocol.md, Features) ---------------------------
+//
+// A feature is a bundle of behaviour a client uses only when the handshake
+// lists it. NETCAPTURE_FEATURES chooses which of its features this server
+// lists: unset or blank, all of them; "none", none; otherwise the names
+// given, and a name it does not implement is reported when it starts. A
+// feature not listed is not used either: a start's policy is then ignored,
+// as a server without the feature ignores it.
+
+const IMPLEMENTED_FEATURES = ['policy'];
+
+function resolveFeatures(raw) {
+  const names = String(raw ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (!names.length) return { features: [...IMPLEMENTED_FEATURES], ignored: [] };
+  if (names.length === 1 && names[0].toLowerCase() === 'none') return { features: [], ignored: [] };
+  return {
+    features: IMPLEMENTED_FEATURES.filter((name) => names.includes(name)),
+    ignored: [...new Set(names.filter((name) => !IMPLEMENTED_FEATURES.includes(name)))],
+  };
+}
+
+const { features: FEATURES, ignored: IGNORED_FEATURES } = resolveFeatures(process.env.NETCAPTURE_FEATURES);
+
+/**
+ * A start's `policy` as it is stored: a plain object whose compact JSON is at
+ * most MAX_POLICY_BYTES bytes in UTF-8, or undefined for anything else, which
+ * is dropped without an error.
+ */
+function acceptPolicy(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return Buffer.byteLength(JSON.stringify(value), 'utf8') <= MAX_POLICY_BYTES ? value : undefined;
+}
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -214,7 +255,8 @@ async function ingest(req, res, url) {
       storage: `filesystem (${ROOT})`,
       maxChunkBytes: MAX_CHUNK_BYTES,
       encodings: ['gzip', 'identity'],
-      views: ['index', 'entry', 'search', 'projects'],
+      views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
+      features: FEATURES,
       ui: '/captures',
     });
   }
@@ -242,6 +284,9 @@ async function ingest(req, res, url) {
   if (!capture) return json(res, 400, { error: 'bad captureId' });
 
   if (payload.op === 'start') {
+    // The listed fields are stored, and no others: an unrecognised field is
+    // ignored. The policy is one only while the feature is advertised.
+    const policy = FEATURES.includes('policy') ? acceptPolicy(payload.policy) : undefined;
     const meta = {
       id,
       project,
@@ -251,6 +296,7 @@ async function ingest(req, res, url) {
       scope: String(payload.scope ?? ''),
       bodies: String(payload.bodies ?? ''),
       redacted: Boolean(payload.redacted),
+      ...(policy ? { policy } : {}),
       status: 'recording',
     };
     await writeJson(join(capture, 'meta.json'), meta);
@@ -289,10 +335,93 @@ async function chunksOf(capture) {
   return (await walk(join(capture, 'chunks'))).map((f) => f.path);
 }
 
-async function entriesOf(capture) {
-  const out = [];
-  for (const path of await chunksOf(capture)) out.push(...((await readJson(path)) ?? []));
-  return out;
+/** A file's text, or null when there is no such file. Any other failure throws. */
+async function readText(path) {
+  if (!inside(path)) return null;
+  try {
+    return await readFile(path, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** The seq of a chunk file, from its name (000004.json), or null for any other file. */
+function seqOf(path) {
+  const match = /(\d+)\.json$/.exec(path);
+  const seq = match ? Number(match[1]) : NaN;
+  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+}
+
+/**
+ * The seq a view=chunk request names: an integer of 1 or more, written as
+ * one (no sign, exponent, leading zero or space), or null for anything else.
+ */
+function seqParam(raw) {
+  return /^[1-9][0-9]*$/.test(raw ?? '') && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
+
+/** Stored chunk or pages text, checked to be a JSON array before it is spliced into a response. */
+function arrayText(text, what) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`stored ${what} is not a JSON array`);
+  return trimmed;
+}
+
+/**
+ * The JSON array a chunk or pages file holds, or [] when there is no such
+ * file. A file that cannot be read, or holds anything else, throws. A view
+ * that took it for an empty chunk would answer with a capture that only
+ * looks complete, every later entry renumbered.
+ */
+async function readArray(path) {
+  const text = await readText(path);
+  if (text === null) return [];
+  const value = JSON.parse(text);
+  if (!Array.isArray(value)) throw new Error(`${path} does not hold a JSON array`);
+  return value;
+}
+
+/** A capture's chunks in seq order, each an array of entries, one held at a time. */
+async function* chunkEntriesOf(capture) {
+  for (const path of await chunksOf(capture)) yield await readArray(path);
+}
+
+/**
+ * A JSON response written as `parts` produces it, rather than built in memory
+ * first, so that a view of a large capture neither holds the whole result nor
+ * waits for it before sending the first byte. A write the client is not
+ * reading yet is waited for. A failure part way through destroys the
+ * response instead of ending it, so that a client sees an error, never an
+ * answer that only looks complete.
+ */
+async function stream(res, parts, extra = {}) {
+  res.writeHead(200, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    'x-netcapture-protocol': String(PROTOCOL_VERSION),
+    ...extra,
+  });
+  try {
+    for await (const part of parts) {
+      if (res.destroyed) return;
+      if (!res.write(part)) {
+        await new Promise((done) => {
+          const go = () => {
+            res.off('drain', go);
+            res.off('close', go);
+            done();
+          };
+          res.on('drain', go);
+          res.on('close', go);
+        });
+      }
+    }
+    res.end();
+  } catch (err) {
+    console.error('[error] while streaming', err);
+    res.destroy(err);
+  }
 }
 
 const summarise = (entry, n) => ({
@@ -323,19 +452,76 @@ async function captureRoute(req, res, url, rawId) {
   if (!meta) return json(res, 404, { error: 'no such capture' });
   const view = url.searchParams.get('view');
 
+  // The index and search are streamed: rows go out as each chunk is read, and
+  // the totals, known only at the end, follow them. JSON does not order an
+  // object's members, and clients must not depend on their order.
   if (view === 'index') {
-    const rows = (await entriesOf(capture)).map(summarise);
-    return json(res, 200, { capture: meta, count: rows.length, entries: rows });
+    return stream(res, (async function* () {
+      yield `{"capture":${JSON.stringify(meta)},"entries":[`;
+      let n = 0;
+      for await (const entries of chunkEntriesOf(capture)) {
+        let rows = '';
+        for (const entry of entries) rows += (n ? ',' : '') + JSON.stringify(summarise(entry, n++));
+        if (rows) yield rows;
+      }
+      yield `],"count":${n}}`;
+    })());
+  }
+
+  // The chunk views read the stored form: view=chunks lists the chunk files
+  // with their sizes and the sizes of their pages files, from one listing of
+  // the capture, and view=chunk splices one chunk's entries and pages files
+  // into its response as they are, without parsing them. A reader fetches
+  // only the chunks it has not seen, or whose sizes have changed since. Both
+  // sizes are listed because view=chunk returns both: a seq re-sent with the
+  // same entries and more pages changes only its pages file.
+  if (view === 'chunks') {
+    const chunks = [];
+    const pages = new Map();
+    for (const file of await walk(capture)) {
+      // captures/<project>/<id>/<chunks|pages>/<seq>.json
+      const [, , , kind, name, ...deeper] = file.rel.split('/');
+      const seq = name && !deeper.length ? seqOf(name) : null;
+      if (seq === null) continue;
+      // events: the size of the seq's events file, which a server without the
+      // events feature never has.
+      if (kind === 'chunks') chunks.push({ seq, bytes: file.size, pages: 0, events: 0 });
+      else if (kind === 'pages') pages.set(seq, file.size);
+    }
+    for (const chunk of chunks) chunk.pages = pages.get(chunk.seq) ?? 0;
+    chunks.sort((a, b) => a.seq - b.seq);
+    return json(res, 200, { capture: id, chunks });
+  }
+
+  if (view === 'chunk') {
+    const seq = seqParam(url.searchParams.get('seq'));
+    if (seq === null) return json(res, 400, { error: 'seq must be an integer of 1 or more' });
+    const entries = await readText(join(capture, 'chunks', `${pad(seq)}.json`));
+    if (entries === null) return json(res, 404, { error: 'no such chunk' });
+    const pages = await readText(join(capture, 'pages', `${pad(seq)}.json`));
+    const parts = [
+      `{"capture":${JSON.stringify(id)},"seq":${seq},"entries":`,
+      arrayText(entries, 'chunk'),
+      ',"pages":',
+      pages === null ? '[]' : arrayText(pages, 'pages'),
+      '}',
+    ];
+    return stream(res, parts);
   }
 
   if (view === 'entry') {
-    // Number(null) is 0, so a missing n would otherwise mean entry 0.
+    // Number(null) is 0, so a missing n would otherwise mean entry 0. A chunk
+    // that cannot be read is a 500, never skipped, which would answer with
+    // another entry than the n asked for.
     const raw = url.searchParams.get('n');
     const n = Number(raw);
     if (!raw || !Number.isInteger(n) || n < 0) return json(res, 400, { error: 'n required' });
-    const all = await entriesOf(capture);
-    if (n >= all.length) return json(res, 404, { error: 'out of range', count: all.length });
-    return json(res, 200, { capture: id, n, entry: all[n] });
+    let i = 0;
+    for await (const entries of chunkEntriesOf(capture)) {
+      if (n < i + entries.length) return json(res, 200, { capture: id, n, entry: entries[n - i] });
+      i += entries.length;
+    }
+    return json(res, 404, { error: 'out of range', count: i });
   }
 
   if (view === 'search') {
@@ -344,24 +530,34 @@ async function captureRoute(req, res, url, rawId) {
     const where = url.searchParams.get('in') ?? 'all';
     const limit = Math.min(500, Number(url.searchParams.get('limit')) || 50);
     const needle = q.toLowerCase();
-    const all = await entriesOf(capture);
-    const hits = [];
-    all.forEach((entry, n) => {
-      const url_ = entry.request?.url ?? '';
-      const post = entry.request?.postData?.text ?? '';
-      const body = entry.response?.content?.text ?? '';
-      const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
-      if (hits.length < limit && hay.toLowerCase().includes(needle)) hits.push(summarise(entry, n));
-    });
-    return json(res, 200, { capture: id, q, in: where, scanned: all.length, hits: hits.length, entries: hits });
+    return stream(res, (async function* () {
+      yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
+      let n = 0;
+      let hits = 0;
+      for await (const entries of chunkEntriesOf(capture)) {
+        let rows = '';
+        for (const entry of entries) {
+          const url_ = entry.request?.url ?? '';
+          const post = entry.request?.postData?.text ?? '';
+          const body = entry.response?.content?.text ?? '';
+          const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
+          if (hits < limit && hay.toLowerCase().includes(needle)) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
+          n += 1;
+        }
+        if (rows) yield rows;
+      }
+      yield `],"scanned":${n},"hits":${hits}}`;
+    })());
   }
 
   // The HAR itself, spliced chunk by chunk so a capture larger than this
   // process's memory still downloads. Every chunk is already a JSON array, so
-  // the text is spliced without parsing and re-serialising it.
+  // the text is spliced without parsing and re-serialising it. A chunk that
+  // cannot be read, or is not an array, breaks the download off (see
+  // stream()); one deleted since it was listed is left out.
   const pagesFiles = await walk(join(capture, 'pages'));
   const byId = new Map();
-  for (const file of pagesFiles) for (const page of (await readJson(file.path)) ?? []) byId.set(page.id, page);
+  for (const file of pagesFiles) for (const page of await readArray(file.path)) byId.set(page.id, page);
   const pages = [...byId.values()].map(({ _tabId, _startTs, ...page }) => page);
 
   const head = JSON.stringify({
@@ -372,23 +568,24 @@ async function captureRoute(req, res, url, rawId) {
     _capture: meta,
   });
 
-  res.writeHead(200, {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-    'content-disposition': `attachment; filename="${id}.har"`,
-    'x-netcapture-protocol': String(PROTOCOL_VERSION),
-  });
-  res.write(`{"log":${head.slice(0, -1)},"entries":[`);
-  let first = true;
-  for (const path of await chunksOf(capture)) {
-    const text = (await readFile(path, 'utf8').catch(() => '')).trim();
-    if (!text.startsWith('[')) continue;
-    const inner = text.slice(1, -1).trim();
-    if (!inner) continue;
-    res.write(first ? inner : `,${inner}`);
-    first = false;
-  }
-  res.end(']}}');
+  const paths = await chunksOf(capture);
+  return stream(
+    res,
+    (async function* () {
+      yield `{"log":${head.slice(0, -1)},"entries":[`;
+      let first = true;
+      for (const path of paths) {
+        const text = await readText(path);
+        if (text === null) continue;
+        const inner = arrayText(text, 'chunk').slice(1, -1).trim();
+        if (!inner) continue;
+        yield first ? inner : `,${inner}`;
+        first = false;
+      }
+      yield ']}}';
+    })(),
+    { 'content-disposition': `attachment; filename="${id}.har"` },
+  );
 }
 
 async function listRoute(req, res, url) {
@@ -605,14 +802,22 @@ const server = createServer((req, res) => {
   };
   route().catch((err) => {
     console.error('[error]', url.pathname, err);
+    // Once a response has begun, ending it would pass for a complete one.
     if (!res.headersSent) json(res, 500, { error: 'server error' });
-    else res.end();
+    else res.destroy();
   });
 });
 
 await mkdir(CAPTURES, { recursive: true });
+if (IGNORED_FEATURES.length) {
+  console.warn(
+    `NETCAPTURE_FEATURES names ${IGNORED_FEATURES.join(', ')}, which this server does not implement; ` +
+      `it advertises ${FEATURES.length ? FEATURES.join(', ') : 'no features'}`,
+  );
+}
 server.listen(PORT, () => {
   console.log(`netcapture reference server on http://localhost:${PORT}`);
   console.log(`storing captures in ${ROOT}`);
+  console.log(`features: ${FEATURES.length ? FEATURES.join(', ') : 'none'}`);
   console.log(`conformance check: node cli/verify.mjs http://localhost:${PORT}`);
 });

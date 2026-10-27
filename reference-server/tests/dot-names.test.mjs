@@ -136,7 +136,7 @@ function refusals(name) {
     rows.push([`POST ${op} with captureId ${JSON.stringify(name)}`, () => ingest({ op, ...capture, ...extra, captureId: name })]);
     rows.push([`POST ${op} with project ${JSON.stringify(name)}`, () => ingest({ op, ...capture, ...extra, project: name })]);
   }
-  for (const view of ['', '&view=index', '&view=entry&n=0', '&view=search&q=x']) {
+  for (const view of ['', '&view=index', '&view=entry&n=0', '&view=search&q=x', '&view=chunks', '&view=chunk&seq=1']) {
     rows.push([
       `GET a capture${view ? ` (${view.slice(1)})` : ''} with project ${JSON.stringify(name)}`,
       () => send('GET', `/api/captures/${ID}?project=${q(name)}${view}`),
