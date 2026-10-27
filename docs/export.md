@@ -139,6 +139,11 @@ Preflights, URLs that are not http(s) or ws(s), and requests whose method
 is not an HTTP method's name (a letter, then up to 19 letters, digits, `_`
 or `-`), as an imported HAR can hold, are passed over.
 `endpoints` lists API calls; `--types all` adds documents and static files.
+A URL requested as more than one of these, as a page loaded as a document
+and fetched for its JSON, is one endpoint, an API call's when one of its
+requests was one, else a document's: its calls, statuses and types count
+every request, and its parameters, bodies and responses are its API
+calls'.
 
 An endpoint is a method, an origin, a path template and, when the requests
 to one URL perform different operations, what tells them apart: a [split

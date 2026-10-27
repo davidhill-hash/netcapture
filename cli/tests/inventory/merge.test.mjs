@@ -2,9 +2,10 @@
 // (cli/inventory/text.mjs), from the digests of the recorded shop walks:
 // endpoints templated across captures, their parameters, data flows from
 // templated sources, screens, statuses and evidence; channels; the origin
-// that serves no pages; --types all and --origin; the notes of a template
-// that changed; the same document whatever order the captures come in; and
-// what a page wrote printed escaped.
+// that serves no pages; a URL a document in one capture and an API call in
+// another; --types all and --origin; the notes of a template that
+// changed; the same document whatever order the captures come in; and what
+// a page wrote printed escaped.
 //
 //   node cli/tests/inventory/merge.test.mjs
 
@@ -142,6 +143,22 @@ check('origins: which serve pages, and --types all lists documents and static fi
   assert.equal(matchesOrigin('http://cdn.example.test:8792', 'cdn.example.test'), true);
   assert.equal(matchesOrigin('http://cdn.example.test:8792', 'http://cdn.example.test:8792/'), true);
   assert.equal(matchesOrigin('http://cdn.example.test:8792', 'blog.example.test'), false);
+});
+
+check('a URL loaded as a document in one capture and fetched in another is one API endpoint, on an origin that serves pages', () => {
+  const T = Date.UTC(2026, 9, 27, 12);
+  const captureWith = (id, type, mime, text) => {
+    const d = createDigester({ rules: NONE });
+    d.addEntry({ startedDateTime: new Date(T).toISOString(), time: 10, _resourceType: type, request: { method: 'GET', url: 'https://x.example.com/orders/42', headers: [] }, response: { status: 200, headers: [], content: { mimeType: mime, text } } });
+    return { id, startedAt: null, endedAt: null, status: 'finished', digests: [JSON.parse(JSON.stringify(d.finish().digest))] };
+  };
+  // Captures merge in the order of their ids: the page's first, then the fetch's first.
+  for (const [pageId, fetchId] of [['a', 'b'], ['b', 'a']]) {
+    const captures = [captureWith(pageId, 'Document', 'text/html', '<title>Order 42 – Shop</title>'), captureWith(fetchId, 'Fetch', 'application/json', '{"id":42}')];
+    const { endpoints, origins } = buildInventory({ project: 'acme-shop', captures, rules: NONE }).inventory;
+    assert.deepEqual(endpoints.map((e) => [e.kind, e.path, e.calls, e.types, e.responses.map((r) => r.mime)]), [['api', '/orders/{orderId}', 2, { document: 1, fetch: 1 }, ['application/json']]]);
+    assert.deepEqual(origins, [{ origin: 'https://x.example.com', servesPages: true, api: 1, other: 0 }]);
+  }
 });
 
 check('the same document, byte for byte, whatever order the captures come in', () => {

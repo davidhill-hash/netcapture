@@ -3,14 +3,14 @@
 // point: what an entry is (an API call, a document, a static file, a live
 // channel, a preflight passed over), endpoints keyed by method, skeleton and
 // operation, 304s read as 200s, bodies not seen, a method override, split
-// and route rules, every line of an NDJSON body; data flows from a list's
-// ids, a created id, a CSRF <meta> tag and a hidden field, within 30
-// minutes only and never the name of the operation; screens by navigate
-// events, a single-page app's route and a hash route included, and by a
-// page's document without events; the state and the flow sources carried
-// from one seq to the next, or primed by reading the seqs before again;
-// channels by discriminator; and nothing of a password, a CSRF token or a
-// value kept but masked.
+// and route rules, every line of an NDJSON body, a URL both a document and
+// an API call; data flows from a list's ids, a created id, a CSRF <meta>
+// tag and a hidden field, within 30 minutes only and never the name of the
+// operation; screens by navigate events, a single-page app's route and a
+// hash route included, and by a page's document without events; the state
+// and the flow sources carried from one seq to the next, or primed by
+// reading the seqs before again; channels by discriminator; and nothing of
+// a password, a CSRF token or a value kept but masked.
 //
 //   node cli/tests/inventory/digest.test.mjs
 
@@ -358,6 +358,18 @@ check('an NDJSON body is read a line at a time: each line has its part in the sh
   assert.deepEqual(digest.endpoints['GET https://x.example.com/api/items/{:integer}'].flows['path:2'], { 'GET https://x.example.com/api/feed\t200\t$.id': 1 }, 'the second line\'s id');
   const bulk = digest.endpoints['POST https://x.example.com/api/bulk'].body;
   assert.deepEqual([bulk.n, Object.keys(bulk.p).sort()], [2, ['index', 'title']]);
+});
+
+check('a URL loaded as a document and fetched as an API call is one API endpoint, whichever came first', () => {
+  const page = (ms) => make(ms, 'GET', 'https://x.example.com/orders/42', { type: 'Document', mime: 'text/html', text: '<title>Order 42 – Shop</title>' });
+  const fetched = (ms) => make(ms, 'GET', 'https://x.example.com/orders/42?format=json', { text: '{"id":42}' });
+  for (const entries of [[page(0), fetched(10)], [fetched(0), page(10)]]) {
+    const e = digestEntries(entries).endpoints['GET https://x.example.com/orders/{:integer}'];
+    assert.deepEqual([e.kind, e.calls, e.type], ['api', 2, { document: 1, fetch: 1 }]);
+    assert.deepEqual(Object.keys(e.responses), ['200 application/json'], 'the API call\'s response');
+    assert.deepEqual(Object.keys(e.query), ['format']);
+    assert.deepEqual(e.titles, { Shop: 1 }, 'and the document\'s title');
+  }
 });
 
 check('a flow needs its source to have ended before, and within 30 minutes', () => {

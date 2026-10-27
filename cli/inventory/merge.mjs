@@ -5,7 +5,7 @@
 // Pure: digests in, a plain JSON document out, deterministic for the same
 // digests and rules.
 
-import { ALGORITHM } from './digest.mjs';
+import { ALGORITHM, apiMembers, strongerKind } from './digest.mjs';
 import { leafLines, mergeNodes, newNode, observeText, schemaOf } from './shapes.mjs';
 import { buildTemplates, segmentShape, shapeOf } from './templates.mjs';
 
@@ -32,8 +32,12 @@ function splitKey(key) {
   return { method, origin: m ? m[1] : url, path: m?.[2] ?? '/', op: opAt === -1 ? null : rest.slice(opAt + 1) };
 }
 
-/** Merge `b`, an endpoint fact of a digest, into `a`, one of the inventory. */
+/**
+ * Merge `b`, an endpoint fact of a digest, into `a`, one of the inventory:
+ * of the kind that says the most of both, with what each kind gave.
+ */
 function mergeEndpoint(a, b) {
+  a.kind = strongerKind(a.kind, b.kind);
   a.calls += b.calls;
   addCounts(a.status, b.status);
   addCounts(a.type, b.type);
@@ -45,6 +49,7 @@ function mergeEndpoint(a, b) {
   a.last = a.last === null ? b.last : b.last === null ? a.last : Math.max(a.last, b.last);
   if (b.titles) addCounts((a.titles ??= dict()), b.titles);
   if (b.kind !== 'api') return;
+  if (!a.responses) Object.assign(a, apiMembers());
   for (const field of ['query', 'form']) for (const [name, node] of Object.entries(b[field] ?? {})) setOwn(a[field], name, own(a[field], name) ? mergeNodes(a[field][name], node) : node);
   for (const [i, node] of Object.entries(b.path ?? {})) setOwn(a.path, i, own(a.path, i) ? mergeNodes(a.path[i], node) : node);
   for (const [name, part] of Object.entries(b.parts ?? {})) {
@@ -73,7 +78,7 @@ function mergeEndpoint(a, b) {
 /** A fresh endpoint of the inventory, as `fact`'s kind has it. */
 function blankEndpoint(fact) {
   const e = { method: fact.method, origin: fact.origin, op: fact.op, via: fact.via, kind: fact.kind, calls: 0, status: dict(), type: dict(), mime: dict(), req: dict(), screens: dict(), background: 0, first: null, last: null, captures: new Set(), evidence: [], skeletons: dict() };
-  if (fact.kind === 'api') Object.assign(e, { query: dict(), form: dict(), parts: dict(), body: null, headers: dict(), cookies: dict(), auth: dict(), responses: dict(), flows: dict(), carried: dict(), path: dict() });
+  if (fact.kind === 'api') Object.assign(e, apiMembers());
   return e;
 }
 
@@ -261,7 +266,8 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
   }
 
   const wanted = (e) => (types === 'all' || e.kind === 'api') && (!origin || matchesOrigin(e.origin, origin));
-  const pageOrigins = new Set([...final.values()].filter((e) => e.kind === 'document').map((e) => e.origin));
+  // An endpoint that was loaded as a document has titles, whatever else it was.
+  const pageOrigins = new Set([...final.values()].filter((e) => e.titles).map((e) => e.origin));
   const counts = { values: 0, siblings: 0, rules: 0 };
   const out = [];
   for (const e of [...final.values()].sort(byEndpoint)) {

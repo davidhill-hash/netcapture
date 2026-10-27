@@ -15,6 +15,12 @@
 // channels, by origin and skeleton path, count their messages by direction
 // and discriminator, with their shapes and two masked samples.
 //
+// A URL can be requested as more than one kind of entry, as a page loaded
+// as a document and fetched for its JSON: its endpoint is the kind that
+// says the most of it (strongerKind()), and holds what each kind of call
+// gives, the API calls' parameters and responses and the documents'
+// titles.
+//
 // Data flows compare values in memory only (createSources()): a value a
 // request sends (a path segment, a query or form field, a JSON leaf, a
 // header or a cookie) of at least 6 characters, or an integer of at least
@@ -81,6 +87,9 @@ const COMMON_VALUES = new Set(['undefined', 'success', 'default', 'pending', 'ac
 /** What tells a live channel's messages apart. */
 const MESSAGE_TAGS = ['event', 'type', 'op', 'channel', 'action'];
 
+/** The kinds of an endpoint, the one that says the least of it first. */
+const KINDS = ['static', 'document', 'api'];
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const dict = () => Object.create(null);
 const setOwn = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
@@ -127,6 +136,14 @@ export function bodyKind(mime, text, encoding) {
   if (typeof text === 'string' && text && encoding !== 'base64' && /^\s*[{[]/.test(text)) return 'json';
   if (!type || type === 'x-unknown') return typeof text === 'string' && text ? 'text' : 'none';
   return 'binary';
+}
+
+/** The kind of an endpoint requested as both `a` and `b`: an API call's over a document's over a static file's. */
+export const strongerKind = (a, b) => (KINDS.indexOf(b) > KINDS.indexOf(a) ? b : a);
+
+/** What an endpoint holds of its API calls, fresh. */
+export function apiMembers() {
+  return { query: dict(), form: dict(), parts: dict(), body: null, headers: dict(), cookies: dict(), auth: dict(), responses: dict(), flows: dict(), carried: dict(), path: dict() };
 }
 
 /** What an entry is to the reports: an API call, a document, a static file, a live channel, or skipped (a preflight, data:). */
@@ -324,14 +341,16 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     digest.span = s ? [Math.min(s[0], start), Math.max(s[1], end ?? start)] : [start, end ?? start];
   };
 
+  /** The endpoint of `key`, as a call of `fields.kind` needs it: its API members for an API call, titles for a document. */
   function endpointOf(key, fields) {
     let e = own(digest.endpoints, key);
     if (!e) {
       e = { ...fields, calls: 0, status: dict(), type: dict(), mime: dict(), req: dict(), screens: dict(), pagerefs: dict(), background: 0, evidence: [], first: null, last: null };
-      if (fields.kind === 'api') Object.assign(e, { query: dict(), form: dict(), parts: dict(), body: null, headers: dict(), cookies: dict(), auth: dict(), responses: dict(), flows: dict(), carried: dict(), path: dict() });
-      if (fields.kind === 'document') e.titles = dict();
       setOwn(digest.endpoints, key, e);
     }
+    e.kind = strongerKind(e.kind, fields.kind);
+    if (fields.kind === 'api' && !e.responses) Object.assign(e, apiMembers());
+    if (fields.kind === 'document' && !e.titles) e.titles = dict();
     return e;
   }
 
