@@ -290,6 +290,34 @@ try {
     assert.ok(!welcome.includes('pw-site-check') && welcome.includes('src="/image.png"') && welcome.includes("fetch('/api/items.json?token=welcome')"), welcome);
   });
 
+  await check('/activity has its title, a link, a form and buttons; its POST redirects to /activity-next; all may be cached', async () => {
+    const res = await fetch(local('/activity?token=ac'));
+    const page = await res.text();
+    assert.equal(res.headers.get('cache-control'), 'private, max-age=0');
+    assert.ok(page.includes('<title>Activity ac</title>') && page.includes('href="/activity-next?token=ac"'), page);
+    assert.ok(page.includes('action="/activity-post?token=ac"') && page.includes("history.pushState({}, '', '/activity/route?token=ac')"), page);
+    for (const id of ['push', 'hash', 'alert', 'confirm', 'prompt', 'password', 'open']) assert.ok(page.includes(`id="${id}"`), id);
+    const posted = await fetch(local('/activity-post?token=ac'), { method: 'POST', body: 'q=ac', redirect: 'manual' });
+    assert.equal(posted.status, 302);
+    assert.equal(posted.headers.get('location'), '/activity-next?token=ac&posted=1');
+    assert.ok((await (await fetch(local('/activity-next?token=ac'))).text()).includes('<title>Next ac</title>'));
+    assert.ok((await (await fetch(local('/activity-popup?token=ac'))).text()).includes('<title>Popup ac</title>'));
+    assert.ok((await (await fetch(local('/activity/route?token=ac'))).text()).includes('<title>Activity ac</title>'));
+  });
+
+  await check('/activity-ahead links to /activity-next and asks Chrome to prerender it', async () => {
+    const page = await (await fetch(local('/activity-ahead?token=ac'))).text();
+    assert.ok(page.includes('<title>Ahead ac</title>') && page.includes('href="/activity-next?token=ac&amp;ahead=1"'), page);
+    const rules = JSON.parse(/<script type="speculationrules">([^<]*)<\/script>/.exec(page)[1]);
+    assert.deepEqual(rules, { prerender: [{ source: 'list', urls: ['/activity-next?token=ac&ahead=1'] }] });
+  });
+
+  await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
+    const page = await (await fetch(local('/activity-leave?token=ac'))).text();
+    assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);
+    assert.ok(page.includes("addEventListener('beforeunload'") && page.includes('event.preventDefault()'), page);
+  });
+
   await check('/status/<code> and an unknown path', async () => {
     assert.equal((await fetch(local('/status/503'))).status, 503);
     assert.equal((await fetch(local('/nope'))).status, 404);

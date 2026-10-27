@@ -43,10 +43,10 @@ export function sendCommand(target, method, params) {
  * answer changes nothing, since the promise has already failed. The error
  * has `timedOut` set.
  *
- * No caller waits for it yet. Its one use, letting go of a frame or worker
- * of the netcapture server (see background.js), does not await the answer,
- * so the limit there only lets the command be forgotten. It is for the
- * commands that later work will wait for.
+ * The page recorder waits for it when it asks a tab which frame is its top
+ * one (see page.js), as for a tab open before Start. Letting go of a frame or
+ * worker of the netcapture server (see background.js) does not await the
+ * answer, so the limit there only lets the command be forgotten.
  */
 export function sendCommandWithin(target, method, params, ms = COMMAND_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {

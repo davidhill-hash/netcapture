@@ -1,13 +1,15 @@
 # Extension
 
 The netcapture extension records network traffic in Chrome through the DevTools
-protocol and uploads it to a netcapture server.
+protocol, and with **Actions** on what happens on the page, and uploads it to a
+netcapture server.
 
 - [Install](#install)
 - [Record a capture](#record-a-capture)
 - [Projects](#projects)
 - [Settings](#settings)
 - [What is recorded](#what-is-recorded)
+- [Page activity](#page-activity)
 - [Credential masking](#credential-masking)
 - [Reliability](#reliability)
 - [Permissions](#permissions)
@@ -41,8 +43,9 @@ stay in the browser. They can still be exported with **Save .har**.
 
 To update the extension, download it again, replace the folder and click the
 reload icon in `chrome://extensions`. Settings are kept, and so are entries
-still waiting to upload. Release 1.0.1 and earlier cannot read the queue
-later versions keep them in, so going back to one, for example to the
+still waiting to upload. A version cannot read the queue of a later one,
+which keeps it in a newer version of its database (this one, the third, adds
+page activity), so going back to an earlier version, for example to the
 extension a server of release 1.0.1 hands out, needs the extension removed
 first, which deletes whatever is still waiting: upload it, or **Save .har**,
 before.
@@ -56,7 +59,9 @@ before.
    choice is saved at once, and is also the one in Settings.
 5. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-6. Click **Stop recording** when done. Stop answers once the tabs are
+6. With **Actions** on, click **Mark** at a moment worth finding again, with
+   a note if you like (see [Page activity](#page-activity)).
+7. Click **Stop recording** when done. Stop answers once the tabs are
    detached; what has not been uploaded yet goes up afterwards, and the
    capture is finished on the server once it is all there. A new capture can
    be started meanwhile.
@@ -111,9 +116,10 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
-| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the two settings below; changing either makes the choice Custom, and picking Network only sets both back. Presets that also record what happens on the page come in later versions. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the three settings below; changing one makes the choice Custom, and picking Network only sets them back. Presets that also record what happens on the page, such as Light (Network only with Actions), come in later versions; until then Actions is a choice of Custom. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
+| Actions | off | Record page activity as Chrome's debugger reports it: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs, and marks (see [Page activity](#page-activity)). |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
@@ -173,8 +179,9 @@ has answered (see [Reliability](#reliability)).
 | `bodies` | Which response bodies were kept: `text`, `all` or `none` |
 | `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
-| `actions`, `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity, which later versions record. This version records none of it: each is `false`, or `"off"` |
-| `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was |
+| `actions` | Whether page activity was recorded (**Actions**; see [Page activity](#page-activity)) |
+| `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
+| `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was. This version records it on every site, `"all"`; choosing the sites at Start comes later |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
 | `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
 | `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
@@ -243,6 +250,56 @@ Whatever the settings say:
   the project list go to the server's origin, from the extension's service
   worker, which is never attached.
 
+## Page activity
+
+With **Actions** on, a capture also records what happens on the page, as
+**events**: from the debugger connection the extension holds for the network,
+so no script runs in the page for them. [docs/events.md](events.md) describes
+each kind.
+
+- **Navigations**: the page each tab showed when recording started, every
+  document loaded, route changes of single-page apps, pages restored from the
+  back/forward cache. Each has the page's title, Chrome's navigation type,
+  what the page did to ask for it (a link, a form, a script), and the request
+  that loaded its document.
+- **Tabs** opened, brought to the front and closed, of the tabs recorded and
+  the tabs they open.
+- **Dialogs** (`alert()`, `confirm()`, `prompt()`, leaving a page), with how
+  they were answered. A prompt's answer is masked when the prompt asks for a
+  credential.
+- **Marks**: while recording, the popup shows **Mark** and a box for a note.
+  A mark records that moment, so that it can be found in the capture, and
+  the tab the popup was opened over when the capture records that tab.
+- **The recording itself**: a `session` event when it starts and whenever it
+  resumes, carrying the [policy](#the-policy), and a `gap` event for what was
+  not recorded, as while the service worker restarted.
+
+Clicks and typing are not recorded yet, and page activity is recorded on every
+site a recorded tab shows; later versions add both. The popup counts the
+events recorded.
+
+**Where they go.** Events are queued with the requests and uploaded with them
+to a server that offers the [`events` feature](protocol.md#events), which
+keeps them with the capture: `netcapture events` reads them. A server without
+it, such as one of release 1.0, is sent no events: they stay in this browser
+and the popup says so, before Start too, from what the server last said it
+offers. Once the capture's requests are all uploaded, its events are listed
+among the captures waiting, with **Save .har**, which saves them as the HAR's
+`log._events`, and **Discard**, and the next capture's Start discards them, as
+it does a capture recorded with uploading off. Such a HAR holds the page
+activity and only the requests still waiting to upload: the others are on
+the server, which `netcapture get` downloads. Should a server that offers
+the feature take a chunk without counting its events, as one rolled back to
+an earlier version does, the extension keeps those events, records a gap,
+sends that server no more events for the capture, and says so in the popup.
+A reply that cannot be read, as when the connection drops while it arrives,
+says neither: the chunk is sent again, as one with no answer is. Whether the
+server keeps events is what its latest answer to the handshake says, also
+when that differs from what it offered at Start: a server that did not
+answer at Start, or lists the feature only later, is taken at its word, and
+one that stops listing it after it kept some of the capture's events, as when
+its operator turns the feature off, is sent no more, with a gap to say so.
+
 ## Credential masking
 
 With **Mask credentials** on, as it is unless turned off, the secrets a person
@@ -265,6 +322,10 @@ them in headers.
   titles of the capture's pages, which are their URLs. A login form sent with
   GET puts the password in the next page's URL, and so in the `Referer` and
   initiator of everything that page loads;
+- the URLs in [page activity](#page-activity), and a navigation's title by
+  the same rules, as if it were a URL: the credentials of a query string in
+  it, and nothing else of its text; and a prompt's answer when the prompt
+  asks for a credential;
 - request headers: the password of `Basic` credentials in `Authorization` and
   `Proxy-Authorization`, which are encoded again as
   `user:[masked:password]`, and the value of a header that is not a standard
@@ -357,8 +418,9 @@ masked.
 
 ## Reliability
 
-- **Store before send.** Each completed entry is written to IndexedDB and is
-  deleted only after the server acknowledges the chunk that contains it. A
+- **Store before send.** Each completed entry, and each event, is written to
+  IndexedDB and is deleted only after the server acknowledges the chunk that
+  contains it. A
   failed upload is retried with the same sequence number and the same
   entries, which are fixed before the chunk is first sent, also across a
   service worker restart, and the server replaces the chunk, so retries do not
@@ -367,16 +429,22 @@ masked.
   a smaller batch, or the entry cut down to fit and what fits after it (see
   below).
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
-  recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
-  upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`. A batch is measured as the server measures a chunk, in
-  bytes of its uncompressed JSON, page details included. An entry too large to upload even on its own is cut
-  down to the size the server reports it accepts, rather than holding up the
-  entries recorded after it: it is sent without its bodies and, for a
-  WebSocket, without the frames that do not fit
+  recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
+  with page activity going to the server, also every 200 events, or 10 seconds
+  after the first event waiting). A chunk carries at most 500 events, which
+  take at most half of it while requests wait. The extension reads the
+  server's chunk size limit before the first upload and halves its batch size
+  when the server, or a proxy in front of it, responds with `413`. A batch is
+  measured as the server measures a chunk, in bytes of its uncompressed JSON,
+  page details included. An entry goes with the page details and events
+  waiting only when it fits beside them, and otherwise alone, so that they
+  never cost it its body: they go in the next chunk. An entry too large to
+  upload even on its own is cut down to the size the server reports it
+  accepts, rather than holding up the entries recorded after it: it is sent
+  without its bodies and, for a WebSocket, without the frames that do not fit
   (`_webSocketMessagesDropped`). Its size is measured before it is sent,
-  against the limit the handshake or a `413` since gave, so that no upload
-  has to be refused first, and its bodies are marked `_bodySkipped:
+  against the limit the handshake or a `413` since gave, so that no upload has
+  to be refused first, and its bodies are marked `_bodySkipped:
   "too-large-for-server"`. An entry refused all the same, by a server whose
   limit went down or by a proxy in front of it with a smaller one, is cut
   after the `413` as before, its bodies marked `"too-large"`.
@@ -477,7 +545,16 @@ masked.
   rules ask for, as "disabled by DevTools", and loads such a page only when it
   is navigated to, as an ordinary navigation (seen in Chrome 155). Recording
   therefore changes how such a page loads: a capture shows its requests at
-  that navigation rather than ahead of it.
+  that navigation rather than ahead of it. The `navigate` event a prerendered
+  page would get when shown follows Chrome's protocol as documented, and has
+  not been seen in a recording.
+- A tab a page opens with `window.open()` is created with no URL, and its
+  first page can load before it is attached: its `tab` event then has no URL
+  (its closing has the URL it showed), and that first navigation is not
+  recorded.
+- A navigation's title is the tab's title once the page's head has been read,
+  or 3 seconds after the navigation, and a route change's a second after it;
+  a page that sets its title later is recorded with the earlier one.
 - Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
@@ -486,14 +563,15 @@ masked.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
+| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark` |
 | `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, and the tests load it through `node:vm`. Being a classic script, it can also be given to a content script or loaded by the CLI as it is; neither does so yet |
-| `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time (no caller waits for its answer yet) |
+| `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
-| `store.js` | IndexedDB queue of entries awaiting upload, kept per capture |
+| `store.js` | IndexedDB queue of entries, pages and events awaiting upload, kept per capture |
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
-| `record-controls.js` | The Record, Bodies and Cap controls the popup and Settings share |
+| `record-controls.js` | The Record, Bodies, Cap and Actions controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
 | `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |

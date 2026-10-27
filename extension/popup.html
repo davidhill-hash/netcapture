@@ -45,6 +45,9 @@
       details { margin-top: 8px; }
       details > summary { cursor: pointer; color: #6e6e73; font-size: 12px; }
       details .field { margin-top: 6px; }
+      .field label.inline { display: flex; gap: 6px; align-items: center; margin: 0; color: inherit; font-size: 13px; text-transform: none; letter-spacing: 0; }
+      #markRow input { flex: 2; }
+      #markRow button { flex: 1; }
       .hidden { display: none; }
     </style>
   </head>
@@ -82,9 +85,14 @@
         <label for="cap">Cap</label>
         <select id="cap"></select>
       </div>
+      <div class="field">
+        <label class="inline"><input type="checkbox" id="actions" /> Actions</label>
+        <div class="summary">Navigations, tabs, dialogs and marks</div>
+      </div>
     </details>
 
     <div class="muted privacy"><a href="#" id="privacy"></a></div>
+    <div class="muted hidden" id="pageNote"></div>
 
     <div class="setup hidden" id="setup">
       <div id="setupText"></div>
@@ -107,6 +115,10 @@
     <div class="row">
       <button class="primary" id="toggle">Start recording</button>
     </div>
+    <div class="row hidden" id="markRow">
+      <input type="text" id="markText" placeholder="note (optional)" maxlength="500" />
+      <button id="mark">Mark</button>
+    </div>
     <div class="row">
       <button id="download">Save .har</button>
       <button id="flush">Push now</button>
@@ -118,6 +130,7 @@
       <dt>uploaded</dt><dd id="uploaded">0</dd>
       <dt>waiting</dt><dd id="pending">0</dd>
       <dt>transferred</dt><dd id="bytes">0</dd>
+      <dt class="events hidden">events</dt><dd class="events hidden" id="events">0</dd>
     </dl>
 
     <div class="waiting hidden" id="waiting"></div>

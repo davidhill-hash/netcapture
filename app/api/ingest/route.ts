@@ -156,8 +156,8 @@ export async function POST(req: Request): Promise<Response> {
       }
 
       case 'finish': {
-        // The events feature: the number of events the client sent, when it
-        // gives one. Anything else leaves the stored count as it was.
+        // The events feature: the number of events the client recorded, when
+        // it gives one. Anything else leaves the stored count as it was.
         const events = eventsAdvertised() ? acceptEventCount(payload.events) : undefined;
         const meta = await store.finishCapture(project, id, {
           endedAt: String(payload.endedAt ?? new Date().toISOString()),

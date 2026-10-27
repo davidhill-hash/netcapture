@@ -191,9 +191,9 @@ together. What each combination does with what was added after release 1.0:
 | Client | Server | Behaviour |
 |---|---|---|
 | Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use, `policy` and `events` in metadata, the `events` count in a chunk's reply, the fields index rows gain with `events`, and a download's `log._events`. The index and search write their totals after their rows, which a JSON parser does not notice. |
-| Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent. Captures are uploaded and read as with 1.0. |
+| Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent: the extension keeps the events it records in the browser, for **Save .har**. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
-| Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture. |
+| Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture; the extension keeps them in the browser. |
 | Later extension | Any, while `GET /api/ingest` goes unanswered (a network error, a timeout, a `5xx` or a `429`) | Nothing of a capture is sent, its `start` included: it is held in the browser, and the question asked again before each upload. An answer without capabilities, such as a `404`, counts as an answer that offers nothing. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Conformance suite of 1.0 | Later | Passes. |
@@ -307,8 +307,10 @@ Servers do not check these limits.
    name a page, a frame and a request by these, so without them a reader
    could not tell which requests an event belongs with.
 6. **Appends `log._events` to the [HAR download](#har-download).**
-7. **Keeps a `finish`'s `events`,** the number of events the client sent,
-   in the metadata.
+7. **Keeps a `finish`'s `events`,** the number of events the client
+   recorded for the capture, in the metadata. It counts those that did not
+   reach the server too, so a reader that finds fewer stored knows that
+   some are missing.
 8. **Gives each `seq`'s events in the [chunk views](#viewchunks-and-viewchunk)**,
    when it offers them.
 
@@ -449,9 +451,9 @@ Merges `endedAt`, `entries` and `chunks` into the metadata and sets `status` to
 `"finished"`. If the capture has no metadata, the response is `404`.
 
 A server with the [`events`](#events) feature also merges `events`, the
-number of events the client sent, when it is an integer of 0 or more. Any
-other value, or none, leaves the stored count as it was, and is never a
-reason to refuse the `finish`.
+number of events the client recorded for the capture, when it is an integer
+of 0 or more. Any other value, or none, leaves the stored count as it was,
+and is never a reason to refuse the `finish`.
 
 ```
 200 { "ok": true, "capture": { ...metadata... } }

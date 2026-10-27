@@ -160,7 +160,15 @@ export class Uploader {
     return `${this.base}/api/ingest`;
   }
 
-  async post(payload) {
+  /**
+   * POST `payload` and resolve to the server's reply. A reply that cannot be
+   * read, or is not JSON, reads as {}: a server of 1.0 says nothing in it
+   * that a client needs. With `replyNeeded`, as for a chunk that carries
+   * events, whose reply counts them, it fails instead, as a request without
+   * an answer does: an unread reply says nothing of whether the server kept
+   * them, and the chunk is sent again.
+   */
+  async post(payload, { replyNeeded = false } = {}) {
     if (!this.enabled) throw new Error('uploads are off');
     const body = await gzip(JSON.stringify(payload));
     // A chunk can be megabytes even compressed, so its time grows with its
@@ -221,7 +229,12 @@ export class Uploader {
       }
       throw new Error(`ingest ${res.status}: ${detail.slice(0, 200)}`);
     }
-    return res.json().catch(() => ({}));
+    if (!replyNeeded) return res.json().catch(() => ({}));
+    try {
+      return await res.json();
+    } catch (err) {
+      throw new Error(`the server's reply could not be read (${String(err?.message || err)}); the chunk is sent again`);
+    }
   }
 
   /**
@@ -235,21 +248,28 @@ export class Uploader {
     return this.post({ op: 'start', project: this.project, ...rest, ...kept });
   }
 
-  chunk(captureId, seq, entries, pages) {
-    return this.post(this.chunkPayload(captureId, seq, entries, pages));
+  /**
+   * Send a chunk. `events`, when given, goes in its `events` field: the
+   * caller gives them only to a server that lists the events feature, and
+   * reads the reply's count of them (see uploadQueued() in background.js),
+   * so a reply that cannot be read fails the chunk (see post()).
+   */
+  chunk(captureId, seq, entries, pages, events = undefined) {
+    return this.post(this.chunkPayload(captureId, seq, entries, pages, events), { replyNeeded: events !== undefined });
   }
 
-  chunkPayload(captureId, seq, entries, pages) {
-    return { op: 'chunk', captureId, project: this.project, seq, entries, pages };
+  chunkPayload(captureId, seq, entries, pages, events = undefined) {
+    return { op: 'chunk', captureId, project: this.project, seq, entries, pages, ...(events ? { events } : {}) };
   }
 
   /**
    * What a chunk carries besides its entries, in bytes as the server counts
    * them: the UTF-8 length of the JSON, before compression. A chunk of one
-   * entry is exactly this plus the entry.
+   * entry is exactly this plus the entry. With `events`, its events field
+   * counts too: [] for one that will carry events, measured empty.
    */
-  chunkOverhead(captureId, seq, pages = []) {
-    return byteSize(this.chunkPayload(captureId, seq, [], pages));
+  chunkOverhead(captureId, seq, pages = [], events = undefined) {
+    return byteSize(this.chunkPayload(captureId, seq, [], pages, events));
   }
 
   finish(captureId, summary) {

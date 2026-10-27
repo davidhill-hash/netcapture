@@ -94,9 +94,9 @@ async function fresh(seed = null) {
     assert.deepEqual(second.pages.map((p) => p.id), ['page_x_1']);
   });
   check('and is counted on its own', () =>
-    assert.deepEqual(countsBefore, [{ entries: 3, pages: 0 }, { entries: 3, pages: 1 }]));
+    assert.deepEqual(countsBefore, [{ entries: 3, pages: 0, events: 0 }, { entries: 3, pages: 1, events: 0 }]));
   check('discarding one capture leaves the other untouched', () => {
-    assert.deepEqual(countsAfter, [{ entries: 0, pages: 0 }, { entries: 3, pages: 1 }]);
+    assert.deepEqual(countsAfter, [{ entries: 0, pages: 0, events: 0 }, { entries: 3, pages: 1, events: 0 }]);
     assert.deepEqual(records, ['second']);
     assert.equal(saved.entries.length, 3);
     assert.deepEqual(saved.pages.map((p) => p.id), ['page_x_1']);
@@ -105,8 +105,8 @@ async function fresh(seed = null) {
   const none = await store.readAll(null).catch((err) => err);
   const noneCounted = await store.counts(null).catch((err) => err);
   check('no capture holds nothing, rather than failing on a key IndexedDB refuses', () => {
-    assert.deepEqual(none, { entries: [], pages: [] });
-    assert.deepEqual(noneCounted, { entries: 0, pages: 0 });
+    assert.deepEqual(none, { entries: [], pages: [], events: [] });
+    assert.deepEqual(noneCounted, { entries: 0, pages: 0, events: 0 });
   });
 }
 
@@ -131,7 +131,7 @@ async function fresh(seed = null) {
     assert.equal(first.seq, 1);
     assert.deepEqual([again.seq, urls(again), again.pages.map((p) => p.id)], [1, ['1', '2', '3'], ['page_x_1']]);
     assert.deepEqual([smaller.seq, urls(smaller)], [1, ['1', '2', '3']]);
-    assert.deepEqual(pinned, { seq: 1, entryKeys: [1, 2, 3], pageKeys: [1] });
+    assert.deepEqual(pinned, { seq: 1, entryKeys: [1, 2, 3], pageKeys: [1], eventKeys: [] });
   });
   check('until the server acknowledges it, and the next seq takes what came after', () => {
     assert.deepEqual([next.seq, urls(next), next.pages.map((p) => p.id)], [2, ['4', '5'], ['page_x_2']]);
@@ -143,6 +143,140 @@ async function fresh(seed = null) {
   const cut = await store.pinBatch('p', { maxEntries: 1, maxBytes: 1_000_000 });
   check('a batch refused as too large is unpinned, and a smaller one pinned under the same seq', () =>
     assert.deepEqual([cut.seq, urls(cut)], [2, ['4']]));
+}
+
+// --- events -------------------------------------------------------------------
+const event = (n, kind = 'navigate') => ({ id: `k3f9qa.${n}`, kind, t: 1_789_208_120_000 + n, tab: 3 });
+const ids = (list) => list.map((e) => e.id.split('.').pop());
+{
+  const { store } = await fresh();
+  for (const id of ['ev', 'other']) {
+    await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
+  }
+  await store.appendEntry('ev', entry(1));
+  for (const n of [1, 2, 3]) await store.appendEvent('ev', event(n));
+  await store.appendEvent('other', event(9));
+  const counted = await store.counts('ev');
+  const all = await store.readAll('ev');
+
+  // A server without the events feature: the batch holds none of them.
+  const held = await store.pinBatch('ev', { maxEntries: 150, maxBytes: 1_000_000 });
+  await store.unpin('ev');
+  // One with it: they go with the entry, under the same seq.
+  const sent = await store.pinBatch('ev', { maxEntries: 150, maxBytes: 1_000_000, events: true });
+  const pin = (await store.getCapture('ev')).pin;
+  const again = await store.pinBatch('ev', { maxEntries: 150, maxBytes: 1_000_000 });
+  const committed = await store.commitBatch('ev', sent);
+  const left = await store.counts('ev');
+
+  check("a capture's events are queued, counted and saved with it, apart from another capture's", () => {
+    assert.deepEqual(counted, { entries: 1, pages: 0, events: 3 });
+    assert.deepEqual(ids(all.events), ['1', '2', '3']);
+  });
+  check('a batch takes no event unless asked to, so events are held for a server that does not keep them', () => {
+    assert.deepEqual([held.entries.length, held.events, held.eventKeys], [1, [], []]);
+  });
+  check('asked to, it takes them, oldest first, and pins them with the seq', () => {
+    assert.deepEqual(ids(sent.events), ['1', '2', '3']);
+    assert.deepEqual(pin, { seq: 1, entryKeys: [1], pageKeys: [], eventKeys: [1, 2, 3] });
+  });
+  check('a pinned batch that carried events carries them again on every attempt, asked to or not', () =>
+    assert.deepEqual([again.seq, ids(again.events)], [1, ['1', '2', '3']]));
+  check('acknowledged, its events are deleted and counted as uploaded', () => {
+    assert.deepEqual(left, { entries: 0, pages: 0, events: 0 });
+    assert.equal(committed.uploadedEvents, 3);
+    assert.equal(committed.seq, 1);
+  });
+  await store.discardCapture('other');
+  const discarded = await store.counts('other');
+  check('discarding a capture deletes its events', () => assert.deepEqual(discarded, { entries: 0, pages: 0, events: 0 }));
+}
+
+{
+  // A server that took the chunk but did not count its events: the entries
+  // and pages are acknowledged, the events kept here.
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'kept', project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEntry('kept', entry(1));
+  await store.appendPage('kept', page(1));
+  for (const n of [1, 2]) await store.appendEvent('kept', event(n));
+  const batch = await store.pinBatch('kept', { maxEntries: 150, maxBytes: 1_000_000, events: true });
+  const record = await store.commitBatch('kept', batch, { keepEvents: true });
+  const left = await store.counts('kept');
+  const saved = await store.readAll('kept');
+  check('a batch whose events the server did not count keeps them, and marks the capture', () => {
+    assert.deepEqual(left, { entries: 0, pages: 0, events: 2 });
+    assert.deepEqual(ids(saved.events), ['1', '2']);
+    assert.equal(record.eventsRefused, true);
+    assert.equal(record.uploadedEvents, 0);
+    assert.equal(record.uploaded, 1);
+    assert.equal(record.pin, null);
+  });
+}
+
+{
+  // Events alone: a seq of events only.
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'only', project: 'blog', settings: {}, uploadEnabled: true }));
+  for (const n of [1, 2, 3, 4]) await store.appendEvent('only', event(n));
+  const first = await store.pinBatch('only', { maxEntries: 150, maxBytes: 1_000_000, events: true, maxEvents: 3 });
+  check('a batch may carry events only, at most maxEvents of them', () => {
+    assert.deepEqual([first.seq, first.entries, first.pages, ids(first.events)], [1, [], [], ['1', '2', '3']]);
+  });
+}
+
+{
+  // A pin from before events were queued, as the previous version wrote it.
+  const { store } = await fresh();
+  await store.putCapture({ ...store.newCapture({ captureId: 'old-pin', project: 'blog', settings: {}, uploadEnabled: true }), pin: { seq: 1, entryKeys: [1], pageKeys: [] } });
+  await store.appendEntry('old-pin', entry(1));
+  await store.appendEvent('old-pin', event(1));
+  const batch = await store.pinBatch('old-pin', { maxEntries: 150, maxBytes: 1_000_000, events: true });
+  check('a pin without event keys is read as one without events', () => {
+    assert.deepEqual([batch.seq, batch.keys, batch.eventKeys, batch.events], [1, [1], [], []]);
+  });
+}
+
+{
+  // What the version before this one left: version 2 of the database.
+  // A record as version 2 wrote it: no event fields.
+  const record = {
+    captureId: '20261016-090000-v2',
+    project: 'blog',
+    label: '',
+    startedAt: 1_760_605_200_000,
+    endedAt: null,
+    settings: {},
+    uploadEnabled: true,
+    unsentStart: null,
+    stopped: false,
+    entries: 9,
+    seq: 3,
+    uploaded: 8,
+    pin: { seq: 4, entryKeys: [5], pageKeys: [] },
+    failures: 0,
+    retryAt: null,
+    lastError: null,
+  };
+  const { store } = await fresh({
+    version: 2,
+    stores: {
+      entries: { autoIncrement: true, rows: [[5, { captureId: record.captureId, entry: entry(5) }]], indexes: { captureId: 'captureId' } },
+      pages: { autoIncrement: true, rows: [[2, { captureId: record.captureId, page: page(2) }]], indexes: { captureId: 'captureId' } },
+      meta: { rows: [['state', { recording: false, captureId: record.captureId }]] },
+      captures: { keyPath: 'captureId', rows: [[record.captureId, record]] },
+    },
+  });
+  await store.appendEvent(record.captureId, event(1));
+  const counted = await store.counts(record.captureId);
+  const batch = await store.pinBatch(record.captureId, { maxEntries: 150, maxBytes: 1_000_000, events: true });
+  const kept = await store.getCapture(record.captureId);
+  check('version 2 is upgraded in place: its queue, records and pins are kept, and an events store is added', () => {
+    assert.deepEqual(counted, { entries: 1, pages: 1, events: 1 });
+    assert.deepEqual(kept.pin, record.pin);
+    // The batch pinned before the upgrade goes out as it was, without the event.
+    assert.deepEqual([batch.seq, batch.keys, batch.events], [4, [5], []]);
+  });
 }
 
 // --- what 1.0.0 and 1.0.1 left ------------------------------------------------
@@ -183,7 +317,7 @@ const SETTINGS = { serverBase: 'https://netcapture.example.test', uploadEnabled:
   const stateAfter = await store.getMeta('state');
 
   check("1.0.1's queue is the stopped capture's, in its order", () => {
-    assert.deepEqual(queued, { entries: 3, pages: 1 });
+    assert.deepEqual(queued, { entries: 3, pages: 1, events: 0 });
     assert.deepEqual(batch.entries.map((e) => e.request.url.split('/').pop()), ['7', '8', '9']);
     assert.deepEqual(batch.pages.map((p) => p.id), ['page_x_3']);
     assert.deepEqual(batch.keys, [1, 2, 3]);
@@ -203,7 +337,7 @@ const SETTINGS = { serverBase: 'https://netcapture.example.test', uploadEnabled:
     assert.equal(metaSeq, null);
   });
   check('the state is kept as it was', () => assert.deepEqual(stateAfter, state));
-  check('in one transaction, so a crash leaves version 1 or version 2 whole', () =>
+  check('in one transaction, so a crash leaves version 1 or the current version whole', () =>
     assert.equal(idb.commits.findIndex((ops) => ops.some(([name]) => name === 'captures')), 0));
   check('and the next chunk it sends is seq 3', () => assert.equal(batch.seq, 3));
 }
@@ -240,7 +374,7 @@ const SETTINGS = { serverBase: 'https://netcapture.example.test', uploadEnabled:
   check('a capture 1.0.1 was recording gets a record, not stopped', () => {
     assert.equal(record.stopped, false);
     assert.equal(record.seq, 0);
-    assert.deepEqual(queued, { entries: 2, pages: 0 });
+    assert.deepEqual(queued, { entries: 2, pages: 0, events: 0 });
   });
 }
 

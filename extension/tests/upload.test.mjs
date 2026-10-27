@@ -1,6 +1,6 @@
 // The upload client's part of the protocol's features (extension/upload.js):
-// what it learns from the handshake, and that a start carries `policy` only
-// to a server that lists the policy feature.
+// what it learns from the handshake, that a start carries `policy` only to a
+// server that lists the policy feature, and a chunk's `events` field.
 //
 //   node extension/tests/upload.test.mjs
 //
@@ -24,7 +24,9 @@ globalThis.fetch = async (_url, init = {}) => {
     if (!server.caps) throw new TypeError('fetch failed');
     return server.caps instanceof Response ? server.caps : Response.json(server.caps);
   }
-  server.posts.push(JSON.parse(gunzipSync(Buffer.from(init.body)).toString()));
+  const body = JSON.parse(gunzipSync(Buffer.from(init.body)).toString());
+  server.posts.push(body);
+  if (server.reply) return server.reply(body);
   return Response.json({ ok: true });
 };
 
@@ -122,6 +124,67 @@ for (const [label, answer, expected] of [
       assert.deepEqual(uploader.features, ['policy']);
       assert.equal(uploader.maxChunkBytes, 4_000_000);
       assert.ok(uploader.handshakeError, 'no reason');
+    });
+  }
+}
+
+{
+  // Events go in a chunk's events field when given, and only then.
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, maxChunkBytes: 20_000_000, features: ['events'] };
+  await uploader.handshake();
+  server.posts.length = 0;
+  const events = [{ id: 'k3f9qa.1', kind: 'mark', t: 1_789_208_121_004.3, tab: 3, text: 'é' }];
+  await uploader.chunk(capture.captureId, 1, [], [], events);
+  await uploader.chunk(capture.captureId, 2, [], []);
+  check('a chunk carries the events it is given, and none otherwise', () => {
+    assert.deepEqual(server.posts[0].events, events);
+    assert.equal('events' in server.posts[1], false);
+  });
+  check("a chunk's overhead counts an events field when it will carry one", () => {
+    const bare = uploader.chunkOverhead(capture.captureId, 3);
+    assert.equal(uploader.chunkOverhead(capture.captureId, 3, [], []) - bare, ',"events":[]'.length);
+    const full = uploader.chunkOverhead(capture.captureId, 3, [], events);
+    assert.equal(full, Buffer.byteLength(JSON.stringify(uploader.chunkPayload(capture.captureId, 3, [], [], events))));
+  });
+}
+
+{
+  // A server that stores a chunk and answers 200, whose reply is then cut
+  // off as it is read, or is not JSON.
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, maxChunkBytes: 20_000_000, features: ['events'] };
+  await uploader.handshake();
+  const events = [{ id: 'k3f9qa.1', kind: 'mark', t: 1_789_208_121_004.3, tab: 3 }];
+  const cutOff = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"ok":true,"seq":1,"entr'));
+          controller.error(new Error('connection reset'));
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  const outcome = async (promise) => promise.then((reply) => ({ reply }), (err) => ({ err }));
+  const results_ = {};
+  for (const [label, answer] of [['cut off', cutOff], ['not JSON', () => new Response('<p>ok</p>', { status: 200 })]]) {
+    server.reply = answer;
+    results_[label] = {
+      withEvents: await outcome(uploader.chunk(capture.captureId, 1, [], [], events)),
+      without: await outcome(uploader.chunk(capture.captureId, 1, [], [])),
+      start: await outcome(uploader.start(capture)),
+    };
+  }
+  server.reply = null;
+  for (const [label, got] of Object.entries(results_)) {
+    check(`a chunk with events whose reply is ${label} fails, to be sent again`, () => {
+      assert.ok(got.withEvents.err, JSON.stringify(got.withEvents.reply));
+      assert.match(got.withEvents.err.message, /reply could not be read/);
+    });
+    check(`a chunk without events, and a start, whose reply is ${label} succeed, as with a server of 1.0`, () => {
+      assert.deepEqual(got.without.reply, {});
+      assert.deepEqual(got.start.reply, {});
     });
   }
 }

@@ -9,12 +9,18 @@
 // could not upload waits for its own upload, to the server and project it was
 // recorded for, while the next capture records: the drain sends it, from the
 // flush alarm, and Push now (see drain()).
+//
+// With Actions on, the same debugger events also make page activity: page.js
+// turns navigations, dialogs and tabs into events, which are queued beside
+// the entries and go with the chunks to a server that keeps them (the events
+// feature), and stay in this browser, for Save .har, otherwise.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { resolvePolicy } from './policy.js';
-import { byteSize } from './batch.js';
+import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
+import { PAGE_EVENTS, PageRecorder, newBoot } from './page.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -38,6 +44,24 @@ export const DRAIN = { runMs: 4 * 60_000 };
  */
 const RETRY_MIN_MS = 30_000;
 const RETRY_MAX_MS = 15 * 60_000;
+/**
+ * This worker's boot. Event ids are `<boot>.<n>` (see page.js), so a worker
+ * restarted mid-capture never reuses one.
+ */
+const BOOT = newBoot();
+/**
+ * How many events waiting call for an upload, and how long the first of
+ * them waits at most, in milliseconds. Exported for the tests.
+ */
+export const EVENTS_FLUSH = { count: 200, ms: 10_000 };
+/**
+ * The chrome.storage.session key naming the capture being recorded. Session
+ * storage outlives a restart of the service worker, and Chrome clears it
+ * when the extension is reloaded or updated, or the browser restarts: a
+ * resumed capture that finds its id there was interrupted by a worker
+ * restart, and one that does not by a reload (see the gap in start()).
+ */
+const LIVE_KEY = 'netcaptureRecording';
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
@@ -70,6 +94,8 @@ const EMPTY_STATE = {
   uploaded: 0,
   pending: 0,
   seq: 0,
+  /** Page activity recorded, as events (see page.js). */
+  events: 0,
   uploadEnabled: false,
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
@@ -96,6 +122,11 @@ const EMPTY_STATE = {
   retryAt: null,
   attachErrors: [],
   browseUrl: null,
+  /**
+   * When this worker last wrote the state, at least every 30 seconds while
+   * recording: a resumed capture's gap runs from it (see start()).
+   */
+  aliveAt: null,
 };
 
 let stateCache = null;
@@ -148,8 +179,9 @@ async function persistState() {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
+  if (!stateCache) return stateCache;
+  stateCache = { ...stateCache, aliveAt: Date.now() };
   const state = stateCache;
-  if (!state) return state;
   await store.setMeta('state', state);
   await chrome.storage.local.set({ recorderState: state });
   await paintBadge(state);
@@ -254,7 +286,12 @@ async function enableDomains(target) {
   }).catch(() => {});
 }
 
-async function attachTab(tabId, url) {
+/**
+ * Attach a tab and record it. `existing` is for a tab open when the capture
+ * started, whose page is then recorded as navigate how existing, with Actions
+ * on.
+ */
+async function attachTab(tabId, url, { existing = false } = {}) {
   const ctx = live;
   // Not while stopping: stop() has detached, or is about to, and nothing
   // detaches a tab attached after that, so it would stay under the debugger.
@@ -293,6 +330,8 @@ async function attachTab(tabId, url) {
     await enableDomains({ tabId });
     if (await undoneByStop()) return;
     ctx.attached.add(tabId);
+    ctx.page?.track(tabId);
+    if (existing) await ctx.page?.existing(tabId);
     // Refused on an earlier page, recorded now: the reason no longer applies.
     const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
     if (listed !== -1) {
@@ -331,6 +370,8 @@ async function attachTab(tabId, url) {
  */
 async function letGo(ctx, tabId) {
   ctx.attached.delete(tabId);
+  // Nor is its page activity, its tab events included, until it is attached again.
+  ctx.page?.untrack(tabId);
   await detachTab(tabId);
 }
 
@@ -358,7 +399,7 @@ async function detachAll(attached = live?.attached ?? new Set()) {
   return stuck;
 }
 
-async function attachEverything() {
+async function attachEverything({ existing = false } = {}) {
   const tabs = await chrome.tabs.query({});
   const wanted =
     live.config.scope === 'active-tab' && live.activeTabId != null
@@ -367,7 +408,7 @@ async function attachEverything() {
   // All at once. Chrome answers no command on a tab whose page shows a
   // dialog (alert(), confirm(), a leave-page prompt) or is stuck in a script,
   // until it is free, and one at a time such a tab held up every tab after it.
-  await Promise.allSettled(wanted.filter((tab) => tab.id != null).map((tab) => attachTab(tab.id, tab.url)));
+  await Promise.allSettled(wanted.filter((tab) => tab.id != null).map((tab) => attachTab(tab.id, tab.url, { existing })));
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -408,6 +449,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     .catch((err) => console.warn('[har] event failed', method, String(err)));
   live.inflight.add(done);
   done.finally(() => live?.inflight.delete(done));
+  // After the capture, which has opened the page a navigation loads by now,
+  // for its navigate event to name.
+  if (live.page && PAGE_EVENTS.has(method)) {
+    const paged = live.page.handleEvent(source, method, params).catch((err) => console.warn('[har] page event failed', method, String(err)));
+    live.inflight.add(paged);
+    paged.finally(() => live?.inflight.delete(paged));
+  }
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -420,8 +468,10 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   ctx.capture?.forgetTab(tabId);
   if (reason === 'canceled_by_user') {
     // The user cancelled the "started debugging this browser" banner. DevTools
-    // does not cause this: it attaches alongside the extension.
+    // does not cause this: it attaches alongside the extension. The tab is
+    // recorded no more, its page activity included.
     ctx.refused.add(tabId);
+    ctx.page?.untrack(tabId);
     return;
   }
   // Chrome detaches a tab that gains something this extension may not debug,
@@ -446,10 +496,20 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
+  if (live?.page && !live.stopping) {
+    const url = tab.pendingUrl || tab.url || '';
+    const recorded = live.config.scope === 'all-tabs' && !UNATTACHABLE.test(url) && !live.capture.onServer(url);
+    live.page.tabOpened(tab, { recorded }).catch((err) => console.warn('[har] tab event', String(err)));
+  }
   if (live && live.config.scope === 'all-tabs' && tab.id != null) attachTab(tab.id, tab.pendingUrl || tab.url);
 });
 
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (live?.page && !live.stopping) live.page.tabActivated(tabId).catch((err) => console.warn('[har] tab event', String(err)));
+});
+
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (live?.page && info.url) live.page.tabUpdated(tabId, info.url);
   if (!live || info.status !== 'loading') return;
   // With Tabs set to the active tab, that tab only. Chrome detaches it on a
   // chrome:// page or when it gains another extension's frame, and the
@@ -460,6 +520,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (!live) return;
+  if (live.page && !live.stopping) live.page.tabClosed(tabId).catch((err) => console.warn('[har] tab event', String(err)));
   live.attached.delete(tabId);
   live.refused.delete(tabId);
   live.capture?.forgetTab(tabId);
@@ -555,14 +616,34 @@ async function start({ label, project = null, windowId = null, resume = null, st
   if (!resume) {
     await selectProject(config.project);
     // What earlier captures left queued stays theirs and goes on uploading to
-    // them (see drain()). Only a capture recorded with uploads off, kept in
-    // this browser for Save .har, goes when the next one starts, as in 1.0.
+    // them (see drain()). Only what they keep in this browser for Save .har
+    // goes when the next one starts, as in 1.0: a capture recorded with
+    // uploads off, and the page activity of one finished on a server that
+    // does not keep it.
     for (const record of await store.listCaptures()) {
-      if (!record.uploadEnabled) await discardQueue(record.captureId);
+      if (!record.uploadEnabled || record.finished) await discardQueue(record.captureId);
     }
   }
 
   const captureId = resume ? resume.captureId : newCaptureId(label);
+  const prior = resume ? await store.getCapture(captureId) : null;
+  // A resumed capture whose policy is not pinned yet, because its worker
+  // stopped before the Start's handshake answered, has it pinned now, from
+  // the settings it started with, as its start would have it pinned before
+  // it goes (see sendStart()). One whose start went without a policy, as one
+  // begun by release 1.0, is given none.
+  const pinsPolicy = !resume || (!prior?.policy && Boolean(prior?.unsentStart));
+  // Page activity, as the policy pins it, or will: a resumed capture records
+  // what its policy says, and one given no policy records none.
+  const actions = (
+    prior?.policy ?? (pinsPolicy ? resolvePolicy({ record: config.record, settings: config }) : null)
+  )?.actions === true;
+  // Whether this browser session saw the capture start, which only a worker
+  // restart leaves true (see LIVE_KEY).
+  const sameSession = resume
+    ? (await chrome.storage.session?.get(LIVE_KEY).catch(() => null))?.[LIVE_KEY] === captureId
+    : false;
+  await chrome.storage.session?.set({ [LIVE_KEY]: captureId }).catch(() => {});
   const uploader = new Uploader(config);
   // The active tab of the window whose popup asked for Start, or of the last
   // focused window when the request names none.
@@ -594,6 +675,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
     maxBatchBytes: config.flushBytes,
     /** Estimated bytes queued since the last upload, which call for the next one. */
     pendingBytes: 0,
+    /** Events queued since the last upload, and the timer that uploads them. See queueEvent(). */
+    pendingEvents: 0,
+    eventTimer: null,
+    /** The record's eventsRefused, for sendsEvents(). */
+    eventsRefused: Boolean(prior?.eventsRefused),
   };
   contexts.set(captureId, ctx);
 
@@ -619,6 +705,14 @@ async function start({ label, project = null, windowId = null, resume = null, st
     writes: Promise.resolve(),
     stopping: false,
     capture: null,
+    /** Page activity, with Actions on (see page.js). */
+    page: null,
+    /** Whether this resumes a capture after a restart. */
+    resumed: Boolean(resume),
+    /** Events a resumed capture recorded before, for the count the popup shows. */
+    eventsBefore: resume?.events || 0,
+    /** Whether its session event has been recorded. See sendSession(). */
+    sessionSent: false,
   };
   live = run;
 
@@ -657,6 +751,24 @@ async function start({ label, project = null, windowId = null, resume = null, st
   if (resume) {
     run.capture.stats.entries = resume.entries || 0;
     run.capture.stats.bytes = resume.bytes || 0;
+  }
+
+  if (actions) {
+    const exclude = compileMatchers(config.excludeUrls);
+    run.page = new PageRecorder({
+      boot: BOOT,
+      maskUrl: (url) => run.capture.maskUrl(url),
+      mask: run.capture.mask,
+      pageRef: (tabId) => run.capture.pageRef(tabId),
+      documentRequest: (source, loaderId) => run.capture.documentRequest(source, loaderId),
+      onServer: (url) => run.capture.onServer(url),
+      // The exclude filter leaves out documents too, the include filter only requests.
+      excluded: (url) => exclude.some((match) => match(url)),
+      tabInfo: (tabId) => chrome.tabs.get(tabId),
+      // Every command the recorder sends while recording has a time limit.
+      send: sendCommandWithin,
+      onEvent: (event) => queueEvent(run, event),
+    });
   }
 
   // What a resume needs to carry on as this capture started. Rewriting it on a
@@ -732,23 +844,36 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // slow to answer would hold up recording for as long. Uploads wait for it
   // (see uploadQueued()), so the first chunk is not held to the conservative
   // default limit, and the start carries the policy to a server that keeps
-  // it. A resumed capture keeps the policy it pinned, and one begun by an
-  // earlier version, which pinned none, is given none: part of it may have
-  // been recorded with settings that version did not keep (but see
-  // sendStart()).
+  // it. A resumed capture keeps the policy it pinned, or has it pinned now
+  // when its start has not gone yet (see pinsPolicy above), and one whose
+  // start went without one, begun by an earlier version, is given none: part
+  // of it may have been recorded with settings that version did not keep.
   ctx.pinning = handshake(ctx)
-    .then(() => (resume ? pinnedPolicy(captureId) : pinPolicy(captureId, ctx)))
+    .then(() => (pinsPolicy ? pinPolicy(captureId, ctx) : pinnedPolicy(captureId)))
+    // Recording starts, or resumes, with the policy pinned (see sendSession()).
+    .then((record) => sendSession(run, record?.policy ?? null, { t: startedAt }))
     .catch((err) => console.warn('[har] policy', String(err)))
     .finally(() => {
       ctx.pinning = null;
     });
+
+  // A resumed capture records that it resumed, with the policy it pinned, at
+  // once when it has one, and what it may have missed meanwhile: since the
+  // old worker last wrote the state, events that were never recorded, and
+  // value links that do not cross the restart.
+  if (resume && run.page) {
+    if (!pinsPolicy) sendSession(run, prior?.policy ?? null);
+    run.page.gap({ reason: sameSession ? 'worker-restart' : 'extension-reloaded', since: resume.aliveAt ?? null });
+  }
 
   // After `live` is set, so a drain run ending meanwhile leaves it open.
   await syncKeepalive();
   // A tab whose page does not answer is attached when it does, and is not
   // waited for: Start, and the Stop or Push now queued behind it, would
   // otherwise wait until its dialog was closed. Stop detaches it meanwhile.
-  await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything()));
+  // The tabs open when a new capture starts have their pages recorded as
+  // they are (navigate how existing); a resumed capture recorded them before.
+  await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything({ existing: !resume })));
   await scheduleTicks();
 
   // Start answers with the policy pinned, for the popup to show.
@@ -765,6 +890,45 @@ async function start({ label, project = null, windowId = null, resume = null, st
   if (uploader.enabled && !resume) await unlessStopped(stopSignal, () => flush(captureId));
 
   return status();
+}
+
+/**
+ * Record a capture's session event, once: when it starts, once its policy is
+ * pinned, which the event carries, and when it resumes. A capture stopped
+ * before its server answered records it at Stop, with whatever policy is
+ * pinned by then.
+ */
+function sendSession(run, policy, { t } = {}) {
+  if (!run.page || run.sessionSent) return;
+  run.sessionSent = true;
+  run.page.session({ t, resumed: run.resumed, extension: chrome.runtime.getManifest().version, chrome: chromeVersion(), policy });
+}
+
+/**
+ * Queue an event the page recorder made, after the writes before it, and
+ * call for an upload once EVENTS_FLUSH.count are waiting, or
+ * EVENTS_FLUSH.ms after the first of them, when the capture's uploads send
+ * its events (see sendsEvents()). Events that stay here call for none: the
+ * chunk such a call sends carries only the few entries queued by then, and
+ * the entries' own triggers and the alarm decide.
+ */
+function queueEvent(run, event) {
+  const { captureId, ctx } = run;
+  run.writes = run.writes.then(async () => {
+    await store.appendEvent(captureId, event);
+    await writeState({ events: run.eventsBefore + run.page.stats.events }, { captureId });
+    if (!sendsEvents(ctx)) return;
+    // Counted once stored, so that the upload it calls for finds it queued.
+    ctx.pendingEvents += 1;
+    if (ctx.pendingEvents >= EVENTS_FLUSH.count) {
+      flushSoon(captureId);
+    } else if (!ctx.eventTimer) {
+      ctx.eventTimer = setTimeout(() => {
+        ctx.eventTimer = null;
+        if (live === run && !run.stopping) flushSoon(captureId);
+      }, EVENTS_FLUSH.ms);
+    }
+  });
 }
 
 /**
@@ -806,7 +970,15 @@ async function stop() {
   const stuck = await detachAll();
   await settled;
   await ctx.capture.drain({ endedAt });
+  if (ctx.page) {
+    // Recorded before its server answered: the session event goes now.
+    sendSession(ctx, (await store.getCapture(ctx.captureId))?.policy ?? null);
+    // Navigations still waiting for their titles, and dialogs still open.
+    await ctx.page.drain();
+  }
+  clearTimeout(ctx.ctx.eventTimer);
   await ctx.writes.catch(() => {});
+  await chrome.storage.session?.remove(LIVE_KEY).catch(() => {});
 
   const { captureId } = ctx;
   const record = await store.updateCapture(captureId, { stopped: true, endedAt, entries: ctx.capture.stats.entries });
@@ -843,6 +1015,7 @@ async function stop() {
  */
 async function finishInterruptedStop(state) {
   await detachAll(new Set());
+  await chrome.storage.session?.remove(LIVE_KEY).catch(() => {});
   const record = await store.updateCapture(state.captureId, { stopped: true, endedAt: state.endedAt ?? Date.now() });
   await writeState(
     { recording: false, stopping: false, draining: uploadable(record), pending: (await store.counts(state.captureId)).entries },
@@ -871,8 +1044,77 @@ const flushQueued = new Set();
  * store.js): its entries stay for Save .har, or Discard.
  */
 function uploadable(record) {
-  return Boolean(record?.uploadEnabled && record.settings);
+  return Boolean(record?.uploadEnabled && record.settings && !record.finished);
 }
+
+/**
+ * Why a capture's page activity stays in this browser rather than going to
+ * its server: 'server' when the server does not keep events (it does not
+ * list the events feature), 'refused' when it took a chunk without counting
+ * its events (see uploadQueued()), or null. Only for a capture that records
+ * page activity, and uploads.
+ *
+ * Whether the server keeps events is what uploads go by: what its handshake
+ * says now, in this worker, else what the last one an upload went by said,
+ * which the capture's record keeps once its context is gone, as after its
+ * finish or a worker restart (see noteServerEvents()), else what the server
+ * offered when the capture started. Not known, as when no handshake has
+ * answered yet, it is not said to be held: nothing is sent meanwhile.
+ */
+function eventsHeld(record) {
+  if (record?.policy?.actions !== true || !record.uploadEnabled) return null;
+  if (record.eventsRefused) return 'refused';
+  return serverKeepsEvents(record) === false ? 'server' : null;
+}
+
+/** Whether a capture's server keeps events, as eventsHeld() reads it: true, false, or null when not known. */
+function serverKeepsEvents(record) {
+  const ctx = contexts.get(record.captureId);
+  if (ctx?.handshaken) return ctx.uploader.features.includes('events');
+  if (typeof record.serverEvents === 'boolean') return record.serverEvents;
+  return offeredAtStart(record);
+}
+
+/** Whether a capture's server offered events when it started, as its policy pinned: null when it did not answer. */
+function offeredAtStart(record) {
+  const offered = record.policy?.server;
+  return offered && typeof offered === 'object' ? Boolean(offered.events) : null;
+}
+
+/**
+ * Keep on a capture's record whether its server keeps events, as the
+ * handshake its uploads go by says: what the popup shows once the capture's
+ * context is gone (see eventsHeld()). Only for a capture that records page
+ * activity. Resolves to the record.
+ *
+ * A server that kept the capture's events and no longer lists the feature,
+ * as one whose operator turned it off, is sent no more of them: they stay
+ * here, and a gap says so, as for a server that took a chunk without
+ * counting its events (see refusedEvents()).
+ */
+async function noteServerEvents(record, ctx) {
+  if (record.policy?.actions !== true) return record;
+  const keeps = ctx.uploader.features.includes('events');
+  if (record.serverEvents === keeps) return record;
+  const kept = typeof record.serverEvents === 'boolean' ? record.serverEvents : offeredAtStart(record);
+  const updated = (await store.updateCapture(record.captureId, { serverEvents: keeps })) ?? record;
+  if (kept === true && !keeps && !record.eventsRefused) {
+    await refusedEvents(record.captureId, await store.oldestEvents(record.captureId, MAX_BATCH_EVENTS));
+  }
+  return updated;
+}
+
+/**
+ * Whether a capture's uploads send its events, as far as its upload context
+ * knows: its server's handshake lists the events feature, and the capture
+ * has not had a chunk taken without its events counted (see uploadQueued()).
+ */
+function sendsEvents(ctx) {
+  return Boolean(ctx.handshaken && ctx.uploader.features.includes('events') && !ctx.eventsRefused);
+}
+
+/** The events a batch carries, for its chunk's events field, or undefined when it carries none. */
+const eventsOf = (batch) => (batch.eventKeys?.length ? batch.events : undefined);
 
 /**
  * What uploading a capture needs: its uploader, and the batch size learnt
@@ -896,6 +1138,9 @@ async function contextFor(record) {
       pinning: null,
       maxBatchBytes: config.flushBytes,
       pendingBytes: 0,
+      pendingEvents: 0,
+      eventTimer: null,
+      eventsRefused: Boolean(record.eventsRefused),
     };
     contexts.set(record.captureId, ctx);
   } else if (ctx.uploader.secret !== config.ingestSecret) {
@@ -934,11 +1179,35 @@ function handshake(ctx) {
     .then((caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
+      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features);
     })
     .finally(() => {
       ctx.handshaking = null;
     });
   return ctx.handshaking;
+}
+
+/** How long the features a server last listed are taken to hold, for the popup's notes. */
+const FEATURES_KEPT_MS = 10 * 60_000;
+
+/**
+ * Keep what a server said it offers, for the popup, which says before Start
+ * when page activity would stay in this browser (see paintPageNote() in
+ * popup.js). Best-effort.
+ */
+function rememberFeatures(serverBase, features) {
+  return chrome.storage.local.set({ serverFeatures: { serverBase, features, at: Date.now() } }).catch(() => {});
+}
+
+/**
+ * Ask the configured server what it offers, unless it was asked in the last
+ * FEATURES_KEPT_MS. The popup asks for this as it opens.
+ */
+async function learnFeatures(config) {
+  const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
+  if (serverFeatures?.serverBase === config.serverBase && Date.now() - serverFeatures.at < FEATURES_KEPT_MS) return;
+  const uploader = new Uploader(config);
+  if (await uploader.handshake()) await rememberFeatures(config.serverBase, uploader.features);
 }
 
 /** Chrome's major version, for the policy. */
@@ -1085,36 +1354,54 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
     await ctx.pinning;
     record = (await store.getCapture(captureId)) ?? record;
   }
+  // Whether the events go, as this handshake says, kept for the popup.
+  record = await noteServerEvents(record, ctx);
 
   let batch = null;
   let sent = null; // the seq the batch went out under
   try {
     record = await sendStart(record, ctx);
     for (;;) {
+      // Events go only to a server that keeps them: one that lists the
+      // events feature, and has not since taken a chunk without counting
+      // its events. Otherwise they stay queued here, for Save .har.
+      ctx.eventsRefused = Boolean(record.eventsRefused);
+      const withEvents = sendsEvents(ctx);
+      if (!withEvents) ctx.pendingEvents = 0;
       // The batch pinned for the next seq, or a new one pinned now (see
       // store.pinBatch()). maxBatchBytes is the whole chunk, as the server
       // counts it, so the batch has what the envelope leaves.
       batch = await store.pinBatch(captureId, {
         maxEntries: ctx.config.flushEntries,
-        maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, record.seq + 1),
+        maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, record.seq + 1, [], withEvents ? [] : undefined),
+        events: withEvents,
       });
       // Discarded meanwhile.
       if (!batch) return null;
-      if (!batch.entries.length && !batch.pages.length) {
+      if (!batch.entries.length && !batch.pages.length && !batch.events.length) {
         return record.stopped ? await finishCapture(record, ctx) : null;
       }
       if (await fitBeforeSend(captureId, ctx, batch)) continue;
 
       sent = { seq: batch.seq };
-      await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages);
+      const reply = await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages, eventsOf(batch));
+      // A server with the events feature counts the events it stored. One
+      // that does not, as one rolled back to a version without it, did not
+      // keep them: they stay here, and none is sent to it again.
+      const refused = batch.events.length > 0 && reply?.events !== batch.events.length;
       // The local copy is dropped only after the server acknowledged the chunk,
       // and in the same transaction that records its seq as used.
-      record = await store.commitBatch(captureId, batch);
+      record = await store.commitBatch(captureId, batch, { keepEvents: refused });
       ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
+      ctx.pendingEvents = Math.max(0, ctx.pendingEvents - batch.events.length);
       // Discarded meanwhile.
       if (!record) return null;
+      ctx.eventsRefused = Boolean(record.eventsRefused);
+      // A batch pinned with events goes with them to a server that withdrew
+      // the feature since, whose gap noteServerEvents() recorded already.
+      if (refused && record.serverEvents !== false) await refusedEvents(captureId, batch.events);
       await reflect(record, { lastError: null, retryAt: null });
-      if (!final && batch.entries.length < ctx.config.flushEntries) return null;
+      if (!final && batch.entries.length < ctx.config.flushEntries && batch.events.length < MAX_BATCH_EVENTS) return null;
       if (Date.now() > deadline) return null;
     }
   } catch (err) {
@@ -1124,24 +1411,29 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       const halved = () =>
         Math.max(64_000, Math.min(ctx.uploader.maxChunkBytes, Math.floor(ctx.maxBatchBytes / 2)));
       if (batch?.entries.length === 1) {
-        // A batch of one is refused for its entry's own size, and pinBatch
-        // always takes the oldest entry, so a smaller batch cannot help: the
-        // entry would be refused forever and hold up the queue. A copy cut
-        // down to fit is stored in its place instead, and the batch size is
-        // not halved, since it was not the cause. A server's 413 says what it
-        // accepts, so the copy keeps everything up to that, less the rest of
-        // the chunk; pages recorded before the retry can still tip it over,
-        // and the next 413 then cuts it again. A proxy's 413 says nothing, so
-        // the copy is cut to half the batch size, halving on each further 413.
-        let room;
+        // A batch of one entry is refused for that entry's size, or for the
+        // pages and events beside it, and pinBatch always takes the oldest
+        // entry, so a smaller batch alone cannot help: the entry would be
+        // refused forever and hold up the queue. It is cut down only when it
+        // does not fit on its own, and a copy cut down to fit is stored in
+        // its place; what is beside it can always go in the next chunk (see
+        // selectBatch()). A server's 413 says what it accepts, so the entry
+        // is cut only when it is larger than that, alone in a chunk, and the
+        // copy keeps everything up to it. The batch size is not halved, since
+        // it was not the cause. A proxy's 413 says nothing: the batch size is
+        // halved, which sends the entry alone, and only an entry refused alone
+        // is cut to half the batch size, halving on each further 413.
+        let room = null;
         if (err.maxChunkBytes) {
           ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, err.maxChunkBytes);
-          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, sent.seq, batch.pages);
+          room = err.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, sent.seq);
         } else {
           ctx.maxBatchBytes = halved();
-          room = ctx.maxBatchBytes;
+          if (!batch.pages.length && !batch.events.length) room = ctx.maxBatchBytes;
         }
-        await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
+        if (room != null && byteSize(batch.entries[0]) > room) {
+          await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
+        }
       } else {
         // Halve the limit, so that the retry picks a smaller batch.
         ctx.maxBatchBytes = halved();
@@ -1168,25 +1460,57 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
  * keeps, up to 32 MiB, and a server on Vercel takes 4,000,000 bytes. Sent as
  * it is, the entry was refused with a 413 first, and the refusal of a
  * platform in front of the server, which names no limit, halved the batch
- * size for the rest of the capture as well. The entry goes alone (see
- * store.pinBatch()), so nothing else in the batch is the cause. It is cut
- * as after a 413 (see fitEntry()), with its bodies marked
+ * size for the rest of the capture as well. An entry larger than the batch
+ * size goes alone (see selectBatch()), so nothing else in the batch is the
+ * cause. It is cut as after a 413 (see fitEntry()), with its bodies marked
  * 'too-large-for-server', and stored in its place. A batch that could never
  * fit was never stored by the server, so the batch pinned again under the
  * same seq, led by the cut copy with what fits after it, replaces nothing.
  * One that cannot be cut further is sent as it is.
+ *
+ * An entry that fits on its own is never cut for what is beside it. A batch
+ * pinned before the limit came down can be over it with its pages and
+ * events alone to blame: it is pinned again, within the limit, which leaves
+ * them for the next chunk.
  */
 async function fitBeforeSend(captureId, ctx, batch) {
   if (batch.entries.length !== 1) return false;
-  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq, batch.pages);
+  const limit = ctx.uploader.maxChunkBytes;
   const [entry] = batch.entries;
   const size = byteSize(entry);
-  if (size <= room) return false;
+  if (size <= limit - ctx.uploader.chunkOverhead(captureId, batch.seq, batch.pages, eventsOf(batch))) return false;
+  const room = limit - ctx.uploader.chunkOverhead(captureId, batch.seq);
+  if (size <= room) {
+    ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, limit);
+    await store.unpin(captureId);
+    return true;
+  }
   const cut = fitEntry(entry, room, 'too-large-for-server');
   if (byteSize(cut) >= size) return false;
   await store.replaceEntry(captureId, batch.keys[0], cut);
   await store.unpin(captureId);
   return true;
+}
+
+/** Gap events a server's refusal made, numbered apart from the page recorder's. */
+let serverGaps = 0;
+
+/**
+ * Record that a server took a chunk without keeping its events: a gap
+ * event, reason server-unsupported, with the kinds the chunk carried and the
+ * time of its earliest event. It stays here with them. Through the page
+ * recorder while the capture records; queued directly once it has stopped.
+ */
+async function refusedEvents(captureId, events) {
+  const times = events.map((e) => e?.t).filter((t) => typeof t === 'number');
+  const kinds = [...new Set(events.map((e) => e?.kind).filter((kind) => typeof kind === 'string'))];
+  const fields = {
+    reason: 'server-unsupported',
+    ...(times.length ? { since: Math.min(...times) } : {}),
+    ...(kinds.length ? { kinds } : {}),
+  };
+  if (live?.captureId === captureId && live.page && !live.page.closed) return live.page.gap(fields);
+  await store.appendEvent(captureId, { id: `${BOOT}.s${++serverGaps}`, kind: 'gap', t: Date.now(), ...fields });
 }
 
 /**
@@ -1228,17 +1552,31 @@ async function sendStart(record, ctx) {
  */
 async function finishCapture(record, ctx) {
   let refused = null;
+  // A server with the events feature keeps the number of events the capture
+  // recorded, for one that records page activity: those the server
+  // acknowledged and those kept here, which it did not keep, so that a
+  // reader comparing the number with the events stored sees what is missing,
+  // as with `netcapture import`.
+  const held = (await store.counts(record.captureId)).events;
+  const counted = record.policy?.actions === true && ctx.uploader.features.includes('events');
   try {
     await ctx.uploader.finish(record.captureId, {
       endedAt: new Date(record.endedAt ?? Date.now()).toISOString(),
       entries: record.uploaded,
       chunks: record.seq,
+      ...(counted ? { events: (record.uploadedEvents ?? 0) + held } : {}),
     });
   } catch (err) {
     if (!/^ingest 404\b/.test(String(err.message)) || record.unsentStart) throw err;
     refused = `finish: ${String(err.message || err)}`;
   }
-  await store.discardCapture(record.captureId);
+  // Page activity the server does not keep stays here, for Save .har, until
+  // it is discarded or the next capture starts. Nothing is left to upload.
+  if (held) {
+    await store.updateCapture(record.captureId, { finished: true, pin: null, failures: 0, retryAt: null, lastError: null });
+  } else {
+    await store.discardCapture(record.captureId);
+  }
   contexts.delete(record.captureId);
   await reflect({ ...record }, { pending: 0, draining: false, lastError: refused, retryAt: null });
   return { finished: true };
@@ -1380,7 +1718,12 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== FLUSH_ALARM) return;
-  if (live && !live.stopping) flushSoon(live.captureId);
+  if (live && !live.stopping) {
+    flushSoon(live.captureId);
+    // The state is written at least this often while recording, so that its
+    // aliveAt says when a worker restart began, near enough.
+    writeState({}).catch(() => {});
+  }
   drainSoon();
 });
 
@@ -1405,16 +1748,20 @@ async function status() {
       label: record.label,
       entries: queued.entries,
       pages: queued.pages,
+      events: queued.events,
       uploadable: uploadable(record),
+      // Uploaded and finished, its page activity kept here (see finishCapture()).
+      finished: Boolean(record.finished),
+      eventsHeld: eventsHeld(record),
       lastError: record.lastError,
       retryAt: record.retryAt,
     });
   }
   // Whether the shown capture's upload is still under way after Stop: what
   // its record says, rather than what the state last mirrored.
-  const shown = state.recording ? null : await store.getCapture(state.captureId);
-  const draining = Boolean(shown?.stopped && uploadable(shown));
-  return { ...state, draining, pending: (await store.counts(state.captureId)).entries, waiting };
+  const shown = await store.getCapture(state.captureId);
+  const draining = Boolean(!state.recording && shown?.stopped && uploadable(shown));
+  return { ...state, draining, eventsHeld: eventsHeld(shown), pending: (await store.counts(state.captureId)).entries, waiting };
 }
 
 // ---------------------------------------------------------------------------
@@ -1426,7 +1773,7 @@ async function buildLocalHar(captureId) {
   const record = await store.getCapture(captureId);
   // Filed under the capture's own project, whatever was picked since.
   const about = record ?? (state.captureId === captureId ? state : {});
-  const { entries, pages } = await store.readAll(captureId);
+  const { entries, pages, events } = await store.readAll(captureId);
   const byId = new Map();
   for (const page of pages) byId.set(page.id, page);
   return {
@@ -1444,6 +1791,9 @@ async function buildLocalHar(captureId) {
         // What it was recorded with, as a server keeps it (see pinPolicy()).
         ...(about.policy ? { policy: about.policy } : {}),
       },
+      // Page activity kept here, in the order recorded, as a server's
+      // download carries the events it keeps.
+      ...(events.length ? { _events: events } : {}),
     },
   };
 }
@@ -1508,7 +1858,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       case 'projects': {
         const config = await loadConfig();
-        const known = await mergeProjects(await new Uploader(config).projects());
+        const [names] = await Promise.all([new Uploader(config).projects(), learnFeatures(config).catch(() => {})]);
+        const known = await mergeProjects(names);
         return { project: config.project, projects: known.length ? known : [config.project] };
       }
       case 'stop':
@@ -1522,6 +1873,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await lifecycle;
         await Promise.all([live && !live.stopping ? flush(live.captureId, { final: true }) : null, drain({ force: true })]);
         return status();
+      case 'mark': {
+        // The popup's Mark: a note in the page activity, in the tab it was
+        // clicked over, the active tab of the popup's window.
+        const run = live;
+        if (!run?.page || run.stopping) return { ...(await status()), error: 'this capture does not record page activity' };
+        const inWindow = Number.isInteger(msg.windowId) ? { windowId: msg.windowId } : { currentWindow: true };
+        const [tab] = await chrome.tabs.query({ active: true, ...inWindow });
+        await run.page.mark({ tabId: tab?.id ?? null, text: typeof msg.text === 'string' ? msg.text : '' });
+        await run.writes;
+        return status();
+      }
       case 'download':
         return downloadLocal(msg.captureId ?? (await readState()).captureId);
       case 'discard':

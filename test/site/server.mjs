@@ -530,6 +530,58 @@ const pages = {
   formSink: ({ method, bytes }) => html('sink', `<p>${method} ${bytes} bytes</p>`),
 
   /**
+   * What the page-activity scenarios do on a page: a link, a form that POSTs
+   * and is redirected, route changes (pushState and a fragment), dialogs and
+   * a popup, each from a button. Its title is "Activity <token>", which a
+   * navigate event carries, so the page signals that it is ready on its body
+   * (data-ready) rather than in its title. What each dialog was answered
+   * with lands on the body too. It loads nothing else.
+   */
+  activity: ({ token }) =>
+    html(
+      `Activity ${token}`,
+      `<h1>Activity</h1>
+       <p><a id="next" href="/activity-next?token=${token}">next page</a></p>
+       <form id="form" method="POST" action="/activity-post?token=${token}"><input name="q" value="${token}"><button id="send">Send</button></form>
+       <p>
+         <button id="push" onclick="history.pushState({}, '', '/activity/route?token=${token}'); document.title = 'Route ${token}'">route</button>
+         <button id="hash" onclick="location.hash = 'section-2'">fragment</button>
+         <button id="alert" onclick="alert('Saved ${token}')">alert</button>
+         <button id="confirm" onclick="document.body.dataset.confirm = String(confirm('Delete ${token}?'))">confirm</button>
+         <button id="prompt" onclick="document.body.dataset.prompt = String(prompt('New title for ${token}', ''))">prompt</button>
+         <button id="password" onclick="document.body.dataset.password = String(prompt('Enter your password for ${token}', '') !== null)">password</button>
+         <button id="open" onclick="window.open('/activity-popup?token=${token}')">popup</button>
+       </p>`,
+      'document.body.dataset.ready = "yes";',
+    ),
+  activityNext: ({ token }) =>
+    html(`Next ${token}`, `<p>next</p><p><a id="back" href="javascript:history.back()">back</a></p>`, 'document.body.dataset.ready = "yes";'),
+  activityPopup: ({ token }) => html(`Popup ${token}`, '<p>popup</p>', 'document.body.dataset.ready = "yes";'),
+  /**
+   * A page that asks before it is left, as an editor with unsaved changes
+   * does: its link #away goes to /activity-next?token=<token>&left=1, and
+   * Chrome shows the prompt to leave once the page has been clicked.
+   */
+  activityLeave: ({ token }) =>
+    html(
+      `Leave ${token}`,
+      `<p><a id="away" href="/activity-next?token=${token}&amp;left=1">away</a></p>`,
+      `addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = ''; });
+       document.body.dataset.ready = "yes";`,
+    ),
+  /**
+   * A page whose speculation rules ask Chrome to prerender the page its link
+   * #ahead goes to, /activity-next?token=<token>&ahead=1.
+   */
+  activityAhead: ({ token }) =>
+    html(
+      `Ahead ${token}`,
+      `<p><a id="ahead" href="/activity-next?token=${token}&amp;ahead=1">ahead</a></p>
+       <script type="speculationrules">{"prerender":[{"source":"list","urls":["/activity-next?token=${token}&ahead=1"]}]}</script>`,
+      'document.body.dataset.ready = "yes";',
+    ),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -725,6 +777,21 @@ function routes(site) {
     sendHtml(res, pages.signedIn());
   });
   r.set('/welcome', (req, res) => sendHtml(res, pages.welcome()));
+  // The page-activity pages. Served without no-store, unlike the others, so
+  // that Chrome may keep them in its back/forward cache.
+  const cacheable = { 'cache-control': 'private, max-age=0' };
+  r.set('/activity', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activity({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity/route', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activity({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity-next', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityNext({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity-popup', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityPopup({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity-ahead', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityAhead({ token: params(url).text('token', 'act') }), cacheable));
+  r.set('/activity-leave', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityLeave({ token: params(url).text('token', 'act') }), cacheable));
+  /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
+  r.set('/activity-post', async (req, res, url) => {
+    await readBody(req);
+    res.writeHead(302, { location: `/activity-next?token=${encodeURIComponent(params(url).text('token', 'act'))}&posted=1`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
   r.set('/form-sink', async (req, res) => {
     const bytes = (await readBody(req)).length;
     sendHtml(res, pages.formSink({ method: req.method, bytes }));

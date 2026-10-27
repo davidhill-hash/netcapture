@@ -337,8 +337,8 @@ async function ingest(req, res, url) {
       endedAt: String(payload.endedAt ?? new Date().toISOString()),
       entries: Number(payload.entries) || 0,
       chunks: Number(payload.chunks) || 0,
-      // The events feature: the number of events the client sent, when it
-      // gives one. Anything else leaves the stored count as it was.
+      // The events feature: the number of events the client recorded, when
+      // it gives one. Anything else leaves the stored count as it was.
       ...(EVENTS && Number.isSafeInteger(payload.events) && payload.events >= 0 ? { events: payload.events } : {}),
       status: 'finished',
     };

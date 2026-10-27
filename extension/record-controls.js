@@ -1,6 +1,6 @@
-// The Record, Bodies and Cap controls, which the popup and Settings share:
-// showing a record, or a capture's pinned policy, in them, and the record a
-// change to them makes. The rules are policy.js's.
+// The Record, Bodies, Cap and Actions controls, which the popup and Settings
+// share: showing a record, or a capture's pinned policy, in them, and the
+// record a change to them makes. The rules are policy.js's.
 
 import { BODY_CAPS, OFFERED_PRESETS, PRESET_LABELS, capLabel, presetRecord, recordSummary, withSwitches } from './policy.js';
 
@@ -30,7 +30,8 @@ function setOptions(select, options, value) {
 
 /**
  * Show `record`, a record or a capture's pinned policy, in `controls`:
- * { preset, bodies, cap } <select>s and an optional `summary` element.
+ * { preset, bodies, cap } <select>s, the `actions` checkbox and an optional
+ * `summary` element.
  *
  * Record offers the presets this version offers and Custom, and Cap the caps
  * of policy.js. Each also offers the value shown when it is not one of those,
@@ -55,22 +56,32 @@ export function showRecord(controls, record, { disabled = false } = {}) {
     capValue(record.maxBodyBytes),
   );
   controls.bodies.value = record.bodies;
+  controls.actions.checked = record.actions === true;
   if (controls.summary) controls.summary.textContent = recordSummary(record);
-  for (const control of [controls.preset, controls.bodies, controls.cap]) control.disabled = disabled;
+  for (const control of switchesOf(controls)) control.disabled = disabled;
+}
+
+/** The controls that change a record, which a change event is listened for on. */
+export function switchesOf(controls) {
+  return [controls.preset, controls.bodies, controls.cap, controls.actions];
 }
 
 /**
  * The record `controls` make after a change to `changed`, one of them, when
  * they showed `record`. Picking a preset sets every switch to its values;
- * changing Bodies or Cap gives Custom, unless the change matches a preset
- * again. Picking Custom changes nothing: Custom is a combination that
- * matches no preset, made by changing a switch, so the record keeps the name
- * its switches have.
+ * changing Bodies, Cap or Actions gives Custom, unless the change matches a
+ * preset offered again. Picking Custom changes nothing: Custom is a
+ * combination that matches no preset, made by changing a switch, so the
+ * record keeps the name its switches have.
  */
 export function recordAfter(controls, changed, record) {
   if (changed === controls.preset) {
     const name = controls.preset.value;
     return name === 'custom' ? withSwitches(record, {}) : presetRecord(name);
   }
-  return withSwitches(record, { bodies: controls.bodies.value, maxBodyBytes: capOf(controls.cap.value) });
+  return withSwitches(record, {
+    bodies: controls.bodies.value,
+    maxBodyBytes: capOf(controls.cap.value),
+    actions: controls.actions.checked,
+  });
 }

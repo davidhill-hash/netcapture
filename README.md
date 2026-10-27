@@ -26,6 +26,11 @@ It consists of three parts:
 - Passwords, one-time codes, card numbers and PINs typed into pages are masked
   in request URLs, headers and bodies before anything is stored. This is on by
   default and can be turned off.
+- With **Actions** on, a capture also records page activity from the same
+  debugger connection: navigations with their titles and causes, tabs,
+  dialogs, and marks added from the popup, which name the tab, page and
+  document request they belong with ([docs/events.md](docs/events.md)). Off
+  by default.
 - Captures upload in compressed chunks while recording. Entries are kept in the
   browser until the server acknowledges them, so a network failure does not
   lose data.
@@ -111,6 +116,7 @@ netcapture get 20260909-164200-checkout --out checkout.har
 | [Self-hosting](docs/self-hosting.md) | Deployment options, configuration, reverse proxies, upgrades, backups |
 | [Extension](docs/extension.md) | Installation, settings, projects, what is recorded, limitations |
 | [CLI](docs/cli.md) | Installation, configuration and command reference |
+| [Events](docs/events.md) | The page activity a capture records with Actions on: every kind of event, and how events join to requests |
 | [Protocol](docs/protocol.md) | HTTP API reference: endpoints, authentication, errors |
 | [Architecture](docs/architecture.md) | How the parts fit together; adding a storage backend |
 | [Implementing a server](docs/implementing-a-server.md) | Notes for writing a compatible server in another stack |
