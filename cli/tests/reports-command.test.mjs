@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { serverKey } from '../inventory/cache.mjs';
+import { openCache, serverKey } from '../inventory/cache.mjs';
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
 
 const results = [];
@@ -415,11 +415,11 @@ try {
   // --- the cache: recording, collapse, rm, clear --------------------------------
   const cacheDir = join(cache, 'netcapture', serverKey(base), PROJECT);
   check('a finished capture is collapsed into capture.json, private to its user', () => {
-    const file = join(cacheDir, NET_ID, 'capture.json');
+    const file = join(cacheDir, 'captures', NET_ID, 'capture.json');
     assert.ok(existsSync(file));
-    assert.ok(!existsSync(join(cacheDir, NET_ID, 'chunks')));
+    assert.ok(!existsSync(join(cacheDir, 'captures', NET_ID, 'chunks')));
     assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(statSync(join(cacheDir, NET_ID)).mode & 0o777, 0o700);
+    assert.equal(statSync(join(cacheDir, 'captures', NET_ID)).mode & 0o777, 0o700);
     const text = readFileSync(file, 'utf8');
     assert.ok(!text.includes('walk-password-1') && !text.includes('csrf-walk-7f3a9c2e'), 'nothing of a credential is cached');
   });
@@ -444,15 +444,39 @@ try {
     const a = JSON.parse(recordingDone.stdout).endpoints;
     const b = JSON.parse(whole.stdout).endpoints.map((e) => ({ ...e, evidence: e.evidence.map((x) => ({ ...x, capture: REC })) }));
     assert.deepEqual(a, b);
-    const at0 = join(recCache, 'netcapture', serverKey(blobby.base), PROJECT, REC);
+    const at0 = join(recCache, 'netcapture', serverKey(blobby.base), PROJECT, 'captures', REC);
     assert.ok(existsSync(join(at0, 'capture.json')) && !existsSync(join(at0, 'chunks')));
+  });
+
+  // A capture may be called project.json, as the cache's own file of a project is.
+  const collisions = [];
+  for (const order of ['capture first', 'project first']) {
+    const store = openCache({ root: join(dir, `collide-${collisions.length}`), base });
+    try {
+      if (order === 'project first') await store.writeProject(PROJECT, { templates: { a: '/a' } });
+      await store.writeCapture(PROJECT, 'project.json', { key: { status: 'finished' }, chunks: [] });
+      await store.writeChunk(PROJECT, 'chunks', { seq: 1, key: {}, digest: {} });
+      if (order === 'capture first') await store.writeProject(PROJECT, { templates: { a: '/a' } });
+      collisions.push({ order, project: await store.readProject(PROJECT), capture: await store.readCapture(PROJECT, 'project.json'), chunks: await store.readChunks(PROJECT, 'chunks'), stats: await store.stats() });
+    } catch (err) {
+      collisions.push({ order, error: err.message });
+    }
+  }
+  check('a capture called project.json or chunks is a capture: the cache keeps captures apart from its own files', () => {
+    for (const c of collisions) {
+      assert.equal(c.error, undefined, `${c.order}: ${c.error}`);
+      assert.deepEqual(c.project, { templates: { a: '/a' } }, c.order);
+      assert.deepEqual(c.capture, { key: { status: 'finished' }, chunks: [] }, c.order);
+      assert.deepEqual(c.chunks, [{ seq: 1, key: {}, digest: {} }], c.order);
+      assert.deepEqual(c.stats.map((x) => [x.project, x.captures]), [[PROJECT, 2]], c.order);
+    }
   });
 
   const removed = await at(['rm', NET_ID, '--project', PROJECT]);
   check('rm removes what the cache holds of the capture', () => {
     assert.equal(removed.code, 0, removed.stderr);
-    assert.ok(!existsSync(join(cacheDir, NET_ID)));
-    assert.ok(existsSync(join(cacheDir, LIGHT_ID)));
+    assert.ok(!existsSync(join(cacheDir, 'captures', NET_ID)));
+    assert.ok(existsSync(join(cacheDir, 'captures', LIGHT_ID)));
   });
   const shown = await at(['cache']);
   const status = await at(['status']);

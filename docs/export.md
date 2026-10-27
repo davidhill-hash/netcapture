@@ -63,8 +63,8 @@ server's `Retry-After`, or after a backoff, up to 5 times.
 ## The cache
 
 ```
-$XDG_CACHE_HOME/netcapture/<server>/<project>/<capture>/chunks/000004.json
-$XDG_CACHE_HOME/netcapture/<server>/<project>/<capture>/capture.json
+$XDG_CACHE_HOME/netcapture/<server>/<project>/captures/<capture>/chunks/000004.json
+$XDG_CACHE_HOME/netcapture/<server>/<project>/captures/<capture>/capture.json
 $XDG_CACHE_HOME/netcapture/<server>/<project>/project.json
 ```
 
