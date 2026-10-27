@@ -607,6 +607,48 @@ changed. Chrome gives a page that is not cross-origin isolated
 0, and the means are of such readings. The test fails if a listener's 95th
 percentile is over 8 ms or a call over 100 ms.
 
+#### What an outline costs
+
+An outline is taken on the page's main thread too, in one synchronous walk,
+when the page is idle: its time is what the page cannot use meanwhile. The
+walk is bounded by its budgets: 20,000 elements, 2,000 nodes, about 250 KB
+of nodes and 30 ms, checked every 32 elements. Past the first 50 siblings
+of one role, as a list's items, and past a table's first 20 rows, the rest
+are counted, not walked, so a long list or table costs little more than a
+short one. The `outline-cost` browser test
+([test/e2e/README.md](../test/e2e/README.md)) times `outline()` in the
+agent's world, 30 calls after a first on each page, as is and with the
+page's main thread slowed four times, and the outlines the agent takes while
+recording after a click, as it measures them itself. On an Apple A18 Pro
+with Chrome 155 on macOS, over two runs on 2026-10-26, the ranges of the two:
+
+| Page | Elements | Outline | Alone: mean, 95th percentile, largest | Slowed 4x: mean, largest | While recording: mean, largest |
+|---|---|---|---|---|---|
+| A table of 3,000 rows that changes every animation frame (`/outline/storm`) | 21,017 | 46 nodes, 152 elements walked | 1.4 to 1.6 ms, 2.4 to 3.9 ms, 3.9 ms | 4.1 to 4.9 ms, 9.5 ms | 1.4 to 2.1 ms, 2.6 ms |
+| A server-rendered admin table of 500 posts (`/admin/posts`) | 10,026 | 112 nodes, 421 walked | 2.3 ms, 3.5 to 4.8 ms, 6.4 ms | 4.5 to 7.1 ms, 13.8 ms | 2.1 to 3.3 ms, 3.9 ms |
+| A client-rendered app of 2,000 cards with shadow DOM (`/app`) | 22,010 | 153 nodes, 705 walked | 2.6 to 3.1 ms, 4.9 to 5.1 ms, 7.3 ms | 4.0 to 9.3 ms, 15.8 ms | 6.3 to 7.2 ms, 12.2 ms |
+| The same app with 20,000 cards | 220,010 | 153 nodes, 705 walked | 11.8 to 12.7 ms, 17.4 to 20.9 ms, 30.8 ms | 31.6 to 31.7 ms, 38.8 ms, cut at 30 ms | 12.4 to 20.8 ms, 25.2 ms |
+| The storm's rows as elements with no role, with text and a button each | 21,011 | 2,000 nodes, cut at that budget | 17.0 to 18.4 ms, 30.7 to 31.0 ms, 33.0 ms | 26.1 to 31.1 ms, 33.5 ms | 15.0 to 16.3 ms, 18.8 ms |
+| The storm's rows as bare nested elements | 36,011 | 16,000 to 19,000 walked, cut at 30 ms | 30.1 to 30.2 ms, 30.4 ms, 30.5 ms | 30.6 to 31.0 ms, 33.2 ms | 30.1 to 30.3 ms, 30.4 ms |
+
+A page with structure is outlined in a few milliseconds whatever its size,
+but for the 20,000 cards, where counting the items past the first 50 takes
+most of the time; one with none, as a page of nested `<div>`s, takes its
+whole 30 ms, and at four times slower so do the largest. No walk took more
+than 39 ms. The first outline after the page changed can take longer than
+the next ones, as reading what is shown makes Chrome apply the change to its
+styles first, which the recorded outline of the 20,000 cards shows. The
+storm never settles: its outline was taken 3.0 seconds after the click, the
+others 1.5 to 1.6 seconds after, half a second without a change and then up
+to a second for the page to be idle, which the storm's animation, in the
+same renderer, kept it from being. A frame whose outlines were cut short
+waited twice as long for its next each time: its third outline came 4
+seconds after its second. The test fails if a walk takes more than 45 ms, or
+the agent takes one more than once a second in a frame. That is on fast
+hardware: the outline walk is still to be measured on a mid-range Windows
+machine, which has to be done before a release offers the Standard preset,
+as this version does, and has not been yet; the slowed run is an estimate.
+
 ### Value links
 
 With Actions on, the service worker compares what a person committed with

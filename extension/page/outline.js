@@ -18,6 +18,10 @@
 // there. It is bounded: at most LIMITS.elements elements walked,
 // LIMITS.nodes nodes kept, LIMITS.bytes of nodes and LIMITS.ms of the main
 // thread, after which it stops and says which it reached (`truncated`).
+// Past the first LIMITS.siblings siblings of one role, and past a table's
+// first LIMITS.rows rows, the rest are counted and not walked, so that a
+// long list costs little more than a short one
+// (docs/extension.md#what-an-outline-costs).
 // What it gives for the same page is the same, so that the agent can tell
 // an outline from the one before.
 //
@@ -81,6 +85,8 @@
   const NAMED_BY_CONTENT = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'heading', 'row']);
   /** Roles whose text is what a person typed or chose. */
   const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+  /** Elements whose role, without a role attribute, is their element's alone. */
+  const RUN_TAGS = new Set(['li', 'tr', 'option', 'dt', 'dd', 'article']);
   /** The input types whose role says what they are, which a node does not repeat. */
   const PLAIN_TYPES = new Set(['text', 'checkbox', 'radio', 'range', 'search', 'number', 'button']);
   /** Elements whose text names something else, and is no text of its own. */
@@ -279,6 +285,7 @@
     const nodes = [];
     let bytes = 0;
     let walked = 0;
+    let skipped = 0;
     let shadowed = 0;
     let truncated;
 
@@ -414,7 +421,7 @@
     // the rows of the table they are in; `masked` inside a listbox whose
     // choices are credentials.
     const stack = [];
-    const push = (children, d, ctx, after = null) => stack.push({ children, i: 0, d, ctx, after, roles: null, more: null });
+    const push = (children, d, ctx, after = null) => stack.push({ children, i: 0, d, ctx, after, roles: null, more: null, run: null });
     const top = doc.body ?? doc.documentElement;
     if (top) push(top === doc.body ? [doc.body] : D.flatChildren(top), 0, { text: false, taken: false, table: null, masked: false });
 
@@ -430,6 +437,45 @@
       }
       const el = frame.children[frame.i++];
       if (!el || el.nodeType !== ELEMENT) continue;
+      const { ctx, d } = frame;
+      // One more of a run already past its limit, by its element and role
+      // attribute: counted at once, as the next card of a list is.
+      const said = attr(el, 'role');
+      if (frame.run && frame.run.tag === el.localName && frame.run.said === said) {
+        frame.run.add();
+        if (++skipped % 1024 === 0 && clock() - started > limits.ms) {
+          truncated = 'time';
+          break;
+        }
+        continue;
+      }
+      const [role, implicit] = roleFor(el);
+      // Past the first siblings of one role, and the first rows of a table,
+      // the rest are counted, not walked: a list of 20,000 items costs no
+      // more than one of 50 but for the count.
+      const header = role === 'row' && ctx.table ? el.parentElement?.localName === 'thead' || el.firstElementChild?.localName === 'th' : false;
+      const counted = role === 'row' && ctx.table ? !header && ctx.table.rows >= limits.rows : keptRole(role) && (frame.roles?.get(role) ?? 0) >= limits.siblings;
+      if (counted) {
+        const table = role === 'row' ? ctx.table : null;
+        const add = table
+          ? () => (table.more += 1)
+          : () => {
+              frame.more ??= new Map();
+              frame.more.set(role, (frame.more.get(role) ?? 0) + 1);
+            };
+        add();
+        // The next ones like it are counted without a look at their role:
+        // those whose role is all in their role attribute, or in their
+        // element, as an <li>'s or a <tr>'s, and not in what else they say,
+        // as an <a>'s, an <input>'s or a custom element's.
+        const plainRole = (said !== null || RUN_TAGS.has(el.localName)) && !el.localName.includes('-') && el.localName !== 'a' && el.localName !== 'input' && !has(el, 'onclick');
+        if (plainRole) frame.run = { tag: el.localName, said, add };
+        if (++skipped % 1024 === 0 && clock() - started > limits.ms) {
+          truncated = 'time';
+          break;
+        }
+        continue;
+      }
       walked += 1;
       if (el.getRootNode() !== doc) shadowed += 1;
       if (walked > limits.elements) {
@@ -442,36 +488,18 @@
       }
       const tag = el.localName;
       if (SKIP.has(tag) || hiddenByAttribute(el)) continue;
-      const { ctx, d } = frame;
       if (ignored(el)) {
         if (shown(el)[1] && !keep({ d, ignored: true })) break;
         continue;
       }
       const [self, inside] = shown(el);
       if (!inside) continue;
-      const [role, implicit] = roleFor(el);
-      // Siblings of one role, kept up to the limit and counted past it.
-      if (keptRole(role) && role !== 'row' && self) {
+      // The siblings of one role kept so far, and a table's rows: only those shown count.
+      if (self && keptRole(role) && role !== 'row') {
         frame.roles ??= new Map();
-        const n = (frame.roles.get(role) ?? 0) + 1;
-        frame.roles.set(role, n);
-        if (n > limits.siblings) {
-          frame.more ??= new Map();
-          frame.more.set(role, (frame.more.get(role) ?? 0) + 1);
-          continue;
-        }
+        frame.roles.set(role, (frame.roles.get(role) ?? 0) + 1);
       }
-      // A table's rows: its header rows, and its first `rows` others.
-      if (role === 'row' && ctx.table) {
-        const header = el.parentElement?.localName === 'thead' || [...el.children].every((cell) => cell.localName === 'th');
-        if (!header) {
-          if (ctx.table.rows >= limits.rows) {
-            ctx.table.more += 1;
-            continue;
-          }
-          ctx.table.rows += 1;
-        }
-      }
+      if (self && role === 'row' && ctx.table && !header) ctx.table.rows += 1;
       const children = tag === 'iframe' || tag === 'frame' || tag === 'select' || tag === 'textarea' || tag === 'input' ? [] : D.flatChildren(el);
       let node = null;
       let next = ctx;

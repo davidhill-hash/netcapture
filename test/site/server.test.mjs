@@ -533,7 +533,7 @@ try {
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
   });
 
-  await check('/outline/cases holds what an outline is checked against, and /outline/shop a walk in two views with a card frame', async () => {
+  await check('/outline/cases holds what an outline is checked against, /outline/shop a walk in two views with a card frame, and /outline/storm a page that never settles', async () => {
     const cases = await (await fetch(local('/outline/cases?token=oc'))).text();
     for (const part of [
       '<title>Checkout oc</title>',
@@ -554,6 +554,14 @@ try {
     assert.ok(shop.includes('<title>Shop os</title>') && shop.includes(`${site.origin('pay')}/outline/card?token=os`) && shop.includes("history.pushState({}, '', '/outline/shop/checkout?token=os')"), shop);
     const card = await (await fetch(local('/outline/card?token=os', 'pay'))).text();
     assert.ok(card.includes('autocomplete="cc-number"') && card.includes('id="check"'), card);
+    const storm = await (await fetch(local('/outline/storm?token=st&rows=12'))).text();
+    assert.ok(storm.includes('i < 12;') && storm.includes('requestAnimationFrame(storm)') && storm.includes('<tbody id="rows">'), storm);
+    const divs = await (await fetch(local('/outline/storm?token=st&rows=12&layout=divs'))).text();
+    assert.ok(divs.includes('<div id="rows">') && divs.includes('<button type="button">Reset</button>'), divs);
+    const bare = await (await fetch(local('/outline/storm?token=st&layout=bare'))).text();
+    assert.ok(bare.includes('i < 3000;') && !bare.includes('Reset</button>'), bare);
+    assert.equal((await fetch(local('/outline/storm?rows=0'))).status, 400);
+    assert.equal((await fetch(local('/outline/storm?layout=flat'))).status, 400);
   });
 
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {

@@ -1611,6 +1611,48 @@ const pages = {
     ),
 
   /**
+   * A large page that never settles, for what an outline costs
+   * (test/e2e/scenarios/outline-cost.mjs): `rows` rows, of about 7 elements
+   * each, and a requestAnimationFrame callback that changes a row's class
+   * and a value's text every frame. `layout` says what the rows are: `table`,
+   * rows of a table, of which an outline keeps 20; `divs`, rows of elements
+   * with no role, each with text and a button, which an outline keeps until
+   * its budget of nodes; `bare`, nested elements with no role and no text,
+   * which it walks until its budget of elements.
+   */
+  outlineStorm: ({ token, rows, layout }) => {
+    const row = {
+      table: "'<tr><td><span class=\"s\">Sensor ' + i + '</span></td><td><b class=\"v\">0</b></td><td><button type=\"button\">Reset</button></td></tr>'",
+      divs: "'<div class=\"r\"><div><span class=\"s\">Sensor ' + i + '</span></div><div><b class=\"v\">0</b></div><div><button type=\"button\">Reset</button></div></div>'",
+      bare: "'<div class=\"r\"><div><div><div><div><span class=\"v\"></span></div></div></div></div></div>'",
+    }[layout];
+    const holder =
+      layout === 'table'
+        ? '<table aria-label="Readings"><thead><tr><th>Sensor</th><th>Value</th><th></th></tr></thead><tbody id="rows"></tbody></table>'
+        : '<div id="rows"></div>';
+    return html(
+      `Storm ${token}`,
+      `<main><h1>Storm</h1><button type="button" id="poke">Poke</button>${holder}</main>`,
+      `const body = document.getElementById('rows');
+       const parts = [];
+       for (let i = 0; i < ${rows}; i++) parts.push(${row});
+       body.innerHTML = parts.join('');
+       let tick = 0;
+       const storm = () => {
+         tick += 1;
+         const row = body.children[tick % body.children.length];
+         row.className = 'hot-' + (tick % 7);
+         row.querySelector('.v').textContent = String(tick % 10);
+         document.body.dataset.ticks = String(tick);
+         requestAnimationFrame(storm);
+       };
+       requestAnimationFrame(storm);
+       document.getElementById('poke').addEventListener('click', () => (document.body.dataset.poked = String(Number(document.body.dataset.poked || 0) + 1)));
+       document.body.dataset.ready = 'yes';`,
+    );
+  },
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -1892,7 +1934,7 @@ function routes(site) {
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
-  // Outlines (see pages.outlineCases and pages.outlineShop).
+  // Outlines (see pages.outlineCases, pages.outlineShop and pages.outlineStorm).
   r.set('/outline/cases', (req, res, url) => sendHtml(res, pages.outlineCases({ token: params(url).text('token', 'outline') })));
   const shop = (req, res, url) => {
     const token = params(url).text('token', 'outline');
@@ -1901,6 +1943,12 @@ function routes(site) {
   r.set('/outline/shop', shop);
   r.set('/outline/shop/checkout', shop);
   r.set('/outline/card', (req, res, url) => sendHtml(res, pages.outlineCard({ token: params(url).text('token', 'outline') })));
+  r.set('/outline/storm', (req, res, url) => {
+    const p = params(url);
+    const layout = p.text('layout', 'table');
+    if (!['table', 'divs', 'bare'].includes(layout)) throw new BadRequest('bad layout');
+    sendHtml(res, pages.outlineStorm({ token: p.text('token', 'storm'), rows: p.int('rows', 3000, { min: 1, max: 30000 }), layout }));
+  });
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

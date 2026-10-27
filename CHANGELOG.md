@@ -324,7 +324,9 @@ project uses [Semantic Versioning](https://semver.org/).
   within 262,144 bytes. With Outlines on and Actions off, nothing of the
   Actions stream is recorded, and only the load, route, Snapshot now and
   Stop outlines are taken. The page agent has a new file, `page/outline.js`,
-  and Stop waits up to 1.5 seconds for the last outlines.
+  and Stop waits up to 1.5 seconds for the last outlines. The `outline-cost`
+  browser test measures the walk on the fixture site's largest pages, and
+  docs/extension.md gives what it costs.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.

@@ -387,7 +387,7 @@ JSON, its last nodes left out past that (`truncated: "bytes"`).
 | `method`, `action` | A form's method, and where it is sent, as for a [`submit`](#submit) |
 | `frame` | A frame's URL, masked, at most 300 characters |
 | `text` | The text of an element, at most 120 characters, inside main, a form, a dialog or a live region, and a live region's own |
-| `more` | How many siblings of this role were left out after the first ones, as of a long list's items |
+| `more` | How many siblings of this role were left out after the first ones, as of a long list's items, counted whether shown or not |
 | `rect` | `[x, y, width, height]` of its box in the frame's viewport, for what a person acts on only |
 | `ignored` | `true` for an element matching **Never describe elements matching**: nothing else of it, or of what it holds, is in the outline |
 
