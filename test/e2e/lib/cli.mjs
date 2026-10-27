@@ -16,9 +16,11 @@ const execFileP = promisify(execFile);
  * checkout's .env.local or .env when they are not in the environment. Here
  * both are always set, and --url given, in an environment that holds nothing
  * else but PATH and HOME, so no .env file is ever read and nothing from the
- * caller's shell leaks in. `script` runs another copy of the CLI, such as
- * release 1.0.0's. Rejects with stderr on a non-zero exit, unless allowFail,
- * which resolves to { code, stdout, stderr } instead.
+ * caller's shell leaks in. XDG_CACHE_HOME is a directory of the run, so the
+ * reports' cache (docs/export.md) is never the user's. `script` runs another
+ * copy of the CLI, such as release 1.0.0's. Rejects with stderr on a
+ * non-zero exit, unless allowFail, which resolves to { code, stdout, stderr }
+ * instead.
  */
 export async function cli(args, { url, secret = SECRET, script = CLI, cwd = null, allowFail = false, timeout = 60_000 } = {}) {
   if (!url) throw new Error('cli: url is required');
@@ -26,7 +28,7 @@ export async function cli(args, { url, secret = SECRET, script = CLI, cwd = null
   try {
     const { stdout, stderr } = await execFileP(process.execPath, [script, ...args, '--url', url], {
       cwd: cwd ?? (await runDir()),
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_URL: url, NETCAPTURE_SECRET: secret },
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CACHE_HOME: join(await runDir(), 'cli-cache'), NETCAPTURE_URL: url, NETCAPTURE_SECRET: secret },
       timeout,
       maxBuffer: 512 * 1024 * 1024,
     });
