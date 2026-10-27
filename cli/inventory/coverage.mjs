@@ -86,7 +86,18 @@ export function buildCoverage({ screens, inventory, captures }) {
     at.count += count;
     have.on.set(where, at);
   };
-  const partly = [];
+  const partly = new Map();
+  /** A form sent without some of its fields: once by where it goes and the document it is on, its routes' screens with it. */
+  const partlySent = (t, form, missing, s) => {
+    const key = `${t.method} ${t.origin}${t.path}\t${form.name ?? ''}\t${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}`;
+    let have = partly.get(key);
+    if (!have) {
+      have = { method: t.method, origin: t.origin, path: t.path, name: form.name, fields: [], on: new Map() };
+      partly.set(key, have);
+    }
+    for (const f of missing) if (!have.fields.includes(f)) have.fields.push(f);
+    have.on.set(screenName(s), { origin: s.origin, path: s.path, routing: s.routing });
+  };
   const neverClicked = new Map();
   const downloads = new Map();
   // By what a page wrote: a scheme named constructor: is a count like any other.
@@ -169,7 +180,7 @@ export function buildCoverage({ screens, inventory, captures }) {
         if (t.method === 'GET') for (const q of visited.get(`${t.origin}${t.path}`) ?? []) for (const n of q ?? []) names.add(n);
         if (!readable) continue;
         const missing = fieldNames.filter((name) => !names.has(name));
-        if (missing.length) partly.push({ method: t.method, origin: t.origin, path: t.path, name: form.name, fields: missing, on });
+        if (missing.length) partlySent(t, form, missing, s);
       }
     }
 
@@ -215,7 +226,9 @@ export function buildCoverage({ screens, inventory, captures }) {
     neverSubmitted: [...neverSubmitted.values()]
       .map((item) => ({ ...item, on: [...item.on.values()].sort((a, b) => b.count - a.count || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
       .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.method, b.method) || cmp(a.kind, b.kind) || cmp(a.text, b.text) || cmp(a.form ?? '', b.form ?? '')),
-    partly: partly.sort((a, b) => cmp(where(a), where(b)) || cmp(a.path, b.path) || cmp(a.name ?? '', b.name ?? '')),
+    partly: [...partly.values()]
+      .map((item) => ({ ...item, on: [...item.on.values()].sort((a, b) => cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
+      .sort((a, b) => cmp(where({ on: a.on[0] }), where({ on: b.on[0] })) || cmp(a.path, b.path) || cmp(a.name ?? '', b.name ?? '')),
     neverClicked: [...neverClicked.values()]
       .map((item) => ({ ...item, from: Object.fromEntries(Object.entries(item.from).sort((a, b) => cmp(a[0], b[0]))), on: [...item.on.values()].sort((a, b) => cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
       .sort((a, b) => cmp(where({ on: a.on[0] }), where({ on: b.on[0] })) || cmp(a.name, b.name) || cmp(a.role ?? '', b.role ?? '')),

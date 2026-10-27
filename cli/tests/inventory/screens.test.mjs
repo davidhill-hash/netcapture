@@ -459,6 +459,21 @@ check('a button never clicked on a document and on its routes is listed once, wi
   ]);
 });
 
+check('a form partly sent, on a document and on its route, as their outlines show it, is listed once with its screens', () => {
+  const b = logOf('route-forms');
+  const p = b.page(`${BLOG}/admin`);
+  b.doc(p, `${BLOG}/admin`, '<title>Admin</title><form method="post" action="/admin/pin" aria-label="Pin"><input name="title"><input type="checkbox" name="pinned"><button>Pin</button></form>', { begin: true });
+  const nodes = [{ d: 0, role: 'form', name: 'Pin', method: 'POST', action: '/admin/pin' }, { d: 1, role: 'textbox', name: 'Title', field: 'title' }, { d: 1, role: 'checkbox', name: 'Pinned', field: 'pinned' }, { d: 1, role: 'button', name: 'Pin', type: 'submit' }];
+  b.event('navigate', { url: `${BLOG}/admin`, page: p, how: 'load' });
+  b.event('outline', { url: `${BLOG}/admin`, page: p, reason: 'load', detail: { format: 'outline/1', nodes } });
+  b.event('navigate', { url: `${BLOG}/admin#/stats`, page: p, how: 'same-document' });
+  b.event('outline', { url: `${BLOG}/admin#/stats`, page: p, reason: 'route', detail: { format: 'outline/1', nodes } });
+  b.call(p, 'POST', `${BLOG}/admin/pin`, { body: 'title=x' });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.partly.map((x) => [x.name, x.path, x.fields, x.on.map((o) => o.path)]), [['Pin', '/admin/pin', ['pinned'], ['/admin', '/admin#/stats']]]);
+  assert.deepEqual(coverageLines('blog', r.coverage).filter((l) => l.startsWith('partly') || l.startsWith(' '.repeat(17))), ['partly           form "Pin" on /admin and 1 more screen: field "pinned" never sent']);
+});
+
 check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
   const b = logOf('tokens');
   const jwt = `eyJhbGciOiJIUzI1NiJ9.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'.repeat(8)}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;
