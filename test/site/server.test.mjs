@@ -533,7 +533,7 @@ try {
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
   });
 
-  await check('/outline/cases holds what an outline is checked against, /outline/shop a walk in two views with a card frame, and /outline/storm a page that never settles', async () => {
+  await check('/outline/cases holds what an outline is checked against, /outline/shop a walk in two views with a card frame, /outline/echo a sign-in rendered later that echoes what is typed, and /outline/storm a page that never settles', async () => {
     const cases = await (await fetch(local('/outline/cases?token=oc'))).text();
     for (const part of [
       '<title>Checkout oc</title>',
@@ -555,6 +555,8 @@ try {
     assert.equal(cases.match(/<li>Item \d+<\/li>/g)?.length, 60);
     const shop = await (await fetch(local('/outline/shop/checkout?token=os'))).text();
     assert.ok(shop.includes('<title>Shop os</title>') && shop.includes(`${site.origin('pay')}/outline/card?token=os`) && shop.includes("history.pushState({}, '', '/outline/shop/checkout?token=os')"), shop);
+    const echo = await (await fetch(local('/outline/echo/next?token=oe'))).text();
+    assert.ok(echo.includes('<title>Echo oe</title>') && echo.includes('<input type="password" id="f1" name="f1">') && echo.includes("'/outline/echo/next?token=oe'"), echo);
     const card = await (await fetch(local('/outline/card?token=os', 'pay'))).text();
     assert.ok(card.includes('autocomplete="cc-number"') && card.includes('id="check"'), card);
     const storm = await (await fetch(local('/outline/storm?token=st&rows=12'))).text();

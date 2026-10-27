@@ -553,7 +553,10 @@ it, call it or change what it reads, and it cannot change the page.
   most 1,000 a capture, counted on after a worker restart, and then says one
   of a frame was skipped at most once a minute. With Outlines and without
   Actions, the agent records no action, and takes only the load, route,
-  Snapshot now and Stop outlines.
+  Snapshot now and Stop outlines; it still notes the password fields a
+  person focuses and hands the worker the values typed into credential
+  fields, in memory only, which mask the outlines and requests that hold
+  them, and nothing else of what is typed.
 - **Stop** asks the armed agents for the actions they still hold, the field
   being edited committed, and with Outlines on for an outline of each frame
   as it is then, waits at most half a second for them, 1.5 seconds with
@@ -761,9 +764,9 @@ them in headers.
   ASCII as it is. Other binary bodies are left as they are;
 - the text frames a page sends over a WebSocket, each whole, before it is
   clipped;
-- with [Actions](#page-activity) on, the values typed into credential fields
-  on the page, whatever name a request sends them under: see **Typed
-  values** below.
+- with [Actions or Outlines](#page-activity) on, the values typed into
+  credential fields on the page, whatever name a request sends them under:
+  see **Typed values** below.
 
 The URLs of tabs that could not be attached or detached, which the popup
 lists and the extension keeps with its state, are masked too.
@@ -832,8 +835,11 @@ person types into, as [docs/events.md](events.md#what-is-masked) lists them,
 and masks a credential's value on screen, in its `input` events, before it
 leaves the page. It also tells the service worker, in memory only, the
 value each credential field holds while it is edited, and the one it
-committed (see [The page agent](#the-page-agent)). The service worker masks
-every request with them, as their field's reason, whatever their name:
+committed (see [The page agent](#the-page-agent)). With Outlines on and
+Actions off, it masks nothing in events, as it records none, and still tells
+the service worker those values, for outlines and requests alike. The
+service worker masks every request with them, as their field's reason,
+whatever their name:
 
 - a value of a parsed body, query, form field, multipart field, XML element
   or attribute, GraphQL argument or sent frame, or a whole request header
@@ -919,7 +925,7 @@ text, or an API key, keeps it; the frames a WebSocket receives; cookies and the
 tokens above; URL paths and fragments; a binary body, a body in UTF-16 and
 a compressed one, but for the bytes of a typed value; a secret sent under a
 name that says nothing of it, unless it was typed into a credential field
-with Actions on;
+with Actions or Outlines on;
 a typed value shorter than 4 characters sent under such a name; part of a
 typed value, such as the first digits of a code sent while it was typed;
 and the value of a field nothing marks as a credential. Masking is data minimisation, not a security boundary:

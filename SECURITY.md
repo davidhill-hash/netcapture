@@ -74,7 +74,10 @@ usually act as the recorded user until those sessions expire.
   records what a frame shows, as outlines: the text of its main content,
   forms, dialogs and status messages, the names of its controls, and what
   each holds, a credential's value as `{"masked": "<reason>"}`, which the
-  worker masks again with the values typed into credential fields. **Never
+  worker masks again with the values typed into credential fields. With
+  Outlines on and Actions off, it records no action, and of what is typed
+  hands the worker only the values of credential fields, for that masking
+  and the requests'. **Never
   describe elements matching** keeps chosen parts of a page out of its
   descriptions and its outlines. Chrome lets an extension's content scripts
   read its local storage, where the ingest secret is, unless told otherwise,

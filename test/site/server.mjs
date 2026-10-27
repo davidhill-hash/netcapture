@@ -1611,6 +1611,34 @@ const pages = {
        });
        document.body.dataset.ready = 'yes';`,
     ),
+  /**
+   * A sign-in a single-page app renders once asked, after the page agent was
+   * armed (test/e2e/scenarios/outline-agent.mjs): Sign in renders a password
+   * field named by nothing that says it is one, a Show toggle that makes it a
+   * text field, and Check, which says what was typed in a status, as a page
+   * that echoes a code does; Route moves to another view with pushState.
+   * Ready when its body's data-ready is yes; data-rendered, data-checked and
+   * data-routed say what was done.
+   */
+  outlineEcho: ({ token }) =>
+    html(
+      `Echo ${token}`,
+      `<main><h1>Account</h1><div id="view"></div><button type="button" id="render">Sign in</button> <button type="button" id="route">Route</button></main>`,
+      `const $ = (id) => document.getElementById(id);
+       $('render').addEventListener('click', () => {
+         $('view').innerHTML = '<form aria-label="Entry"><label>Entry <input type="password" id="f1" name="f1"></label> ' +
+           '<button type="button" id="toggle">Show</button> <button type="button" id="check">Check</button></form><p id="said" role="status"></p>';
+         $('toggle').addEventListener('click', () => ($('f1').type = $('f1').type === 'password' ? 'text' : 'password'));
+         $('check').addEventListener('click', () => { $('said').textContent = 'You entered ' + $('f1').value; document.body.dataset.checked = 'yes'; });
+         document.body.dataset.rendered = 'yes';
+       });
+       $('route').addEventListener('click', () => {
+         history.pushState({}, '', '/outline/echo/next?token=${token}');
+         document.title = 'Echo next ${token}';
+         document.body.dataset.routed = 'yes';
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
   /** The card form of the Standard walk, in a frame of another origin. */
   outlineCard: ({ token }) =>
     html(
@@ -1944,7 +1972,7 @@ function routes(site) {
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
-  // Outlines (see pages.outlineCases, pages.outlineShop and pages.outlineStorm).
+  // Outlines (see pages.outlineCases, pages.outlineShop, pages.outlineEcho and pages.outlineStorm).
   r.set('/outline/cases', (req, res, url) => sendHtml(res, pages.outlineCases({ token: params(url).text('token', 'outline') })));
   const shop = (req, res, url) => {
     const token = params(url).text('token', 'outline');
@@ -1953,6 +1981,9 @@ function routes(site) {
   r.set('/outline/shop', shop);
   r.set('/outline/shop/checkout', shop);
   r.set('/outline/card', (req, res, url) => sendHtml(res, pages.outlineCard({ token: params(url).text('token', 'outline') })));
+  const echo = (req, res, url) => sendHtml(res, pages.outlineEcho({ token: params(url).text('token', 'outline') }));
+  r.set('/outline/echo', echo);
+  r.set('/outline/echo/next', echo);
   r.set('/outline/storm', (req, res, url) => {
     const p = params(url);
     const layout = p.text('layout', 'table');

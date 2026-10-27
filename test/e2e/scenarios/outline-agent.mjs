@@ -15,10 +15,14 @@
 // world, which still fires. A page left under Outlines alone, which
 // listens for no action, is shown again from the back/forward cache under
 // Light, and its clicks are recorded; one left under Light, which takes no
-// outlines, is shown again under Standard, and is outlined as a load. What
-// the agent's world holds (`__netcapture.state()`) is read with
-// chrome.scripting, in that world, where the port is made one that does
-// not answer.
+// outlines, is shown again under Standard, and is outlined as a load. With
+// Outlines alone, on a sign-in a page renders once asked, a password is
+// typed, shown as text by a toggle and echoed by the page: the agent takes
+// only the load, route, Snapshot now and Stop outlines, listens for no
+// action, and the outlines hold the password masked, as the field's value
+// and in the page's echo of it. What the agent's world holds
+// (`__netcapture.state()`) is read with chrome.scripting, in that world,
+// where the port is made one that does not answer.
 
 import * as h from '../lib/index.mjs';
 
@@ -233,4 +237,71 @@ await h.scenario('outline-agent', async (t) => {
     t.note(`Chrome did not restore the page from its back/forward cache (navigate how ${toStandard?.how}): nothing to check of Standard after Light`);
   }
   await ext.stopCapture();
+  await act.close();
+
+  // --- Outlines without Actions --------------------------------------------------
+  t.section('Outlines without Actions');
+  const PASSWORD = `Tr0ub4dor-${token}`;
+  const echo = await h.openPage(browser, site.url(`/outline/echo?token=${token}`));
+  await ready(echo);
+  const echoTab = await ext.tabIdOf(echo);
+  await ext.chooseRecording({ preset: 'custom', actions: false, outlines: true });
+  const alone = await ext.startCapture({ label: 'outlines alone', project: PROJECT });
+  await ext.waitForAttached([echoTab]);
+  await eventOf((e) => e.kind === 'outline' && e.tab === echoTab && e.reason === 'load', 'the load outline under Outlines alone');
+  await ext.evaluate(
+    async (id) => chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__netcapture?.stats?.({ reset: true }) }),
+    echoTab,
+  );
+  // A sign-in rendered after the agent was armed, a password typed, shown as
+  // text, and echoed by the page; a route; Snapshot now.
+  await echo.click('#render');
+  await echo.waitForFunction(() => document.body.dataset.rendered === 'yes', { polling: 50, timeout: 15_000 });
+  await echo.click('#f1');
+  await echo.keyboard.type(PASSWORD);
+  await echo.click('#toggle');
+  await echo.click('#check');
+  await echo.waitForFunction(() => document.body.dataset.checked === 'yes', { polling: 50, timeout: 15_000 });
+  await echo.click('#route');
+  await echo.waitForFunction(() => document.body.dataset.routed === 'yes', { polling: 50, timeout: 15_000 });
+  await eventOf((e) => e.kind === 'outline' && e.tab === echoTab && e.reason === 'route', 'the route outline under Outlines alone');
+  // Its pace: at most one outline a second.
+  await h.observationWindow(1200);
+  await ext.snapshotNow('', { page: echo });
+  const manualRow = await eventOf((e) => e.kind === 'outline' && e.tab === echoTab && e.reason === 'manual', 'the outline Snapshot now took');
+  const listened = (await agentOf(echoTab))?.stats ?? {};
+  await ext.stopCapture();
+  const api = async (view) =>
+    (await fetch(`${ref.url}/api/captures/${encodeURIComponent(alone.state.captureId)}?project=${PROJECT}&${view}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json();
+  const rows = (await api('view=events')).events ?? [];
+  const outlinesAlone = rows.filter((r) => r.kind === 'outline' && r.tab === echoTab);
+  const wholeOf = async (row) => (row ? (await api(`view=event&n=${row.n}`)).event : null);
+  const manual = await wholeOf(rows.find((r) => r.id === manualRow?.id));
+  const stop = await wholeOf(outlinesAlone.find((r) => r.reason === 'stop'));
+  const shown = (event) => (event?.detail?.same ? rows.find((r) => r.id === event.detail.same) : event);
+  const nodesOf = async (event) => (shown(event) === event ? event?.detail?.nodes ?? [] : (await wholeOf(shown(event)))?.detail?.nodes ?? []);
+  const manualNodes = await nodesOf(manual);
+  t.check(
+    'it takes the load, route, Snapshot now and Stop outlines, and none after a click or a commit',
+    ['load', 'route', 'manual', 'stop'].every((reason) => outlinesAlone.some((r) => r.reason === reason)) && !outlinesAlone.some((r) => r.reason === 'action' || r.reason === 'input'),
+    JSON.stringify(outlinesAlone.map((r) => r.reason)),
+  );
+  t.check(
+    'it listens for no click, key, submit or scroll, and the capture records no action',
+    !['click', 'keydown', 'submit', 'scrollend', 'pointerdown'].some((name) => listened[name]?.n) &&
+      !rows.some((r) => ['click', 'input', 'key', 'submit', 'scroll', 'navigate', 'mark'].includes(r.kind)),
+    JSON.stringify({ listened: Object.keys(listened), kinds: [...new Set(rows.map((r) => r.kind))] }),
+  );
+  t.check(
+    'a password typed into a field a show toggle has made text since is masked in the outline, and so is the echo of it the page shows',
+    manualNodes.some((n) => n.name === 'Entry' && n.value?.masked === 'password') && manualNodes.some((n) => n.role === 'status' && n.name === 'You entered [masked:password]'),
+    JSON.stringify(manualNodes.filter((n) => n.name === 'Entry' || n.role === 'status')),
+  );
+  const stored = await ext.storedText();
+  const everyOutline = JSON.stringify(await Promise.all(outlinesAlone.map(wholeOf)));
+  t.check(
+    'the password is in no outline, nor anywhere the extension keeps',
+    stop && !everyOutline.includes(PASSWORD) && !stored.includes(PASSWORD),
+    JSON.stringify({ inOutlines: everyOutline.includes(PASSWORD), stored: stored.includes(PASSWORD) }),
+  );
 });

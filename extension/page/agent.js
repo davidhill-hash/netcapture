@@ -69,7 +69,8 @@
 // reached a budget. Each action it sends has a name of its own (`a`),
 // which an outline that follows it gives as `of`. With Outlines alone,
 // without Actions, it records no action: only the load, route, manual and
-// stop outlines.
+// stop outlines, and the live values of credential fields, which mask
+// them.
 
 (function (root) {
   'use strict';
@@ -747,8 +748,12 @@
   function onFocusIn(event) {
     const el = describe.targetOf(event);
     watchRoots(el);
+    noteField(el);
+  }
+
+  /** A field taking the focus: the password fields there, the split boxes it is one of, and what it is called, found once per focus. */
+  function noteField(el) {
     describe.notePasswords(el);
-    // The split boxes the field is one of, and what it is called, found once per focus.
     const field = describe.fieldOf(el);
     if (field?.kind === 'text') {
       const boxes = describe.compositeOf(field.el);
@@ -762,6 +767,25 @@
   /** A wheel turned over a scroller: its shadow roots listened on before its first scrollend, with nothing clicked in them first. */
   function onWheel(event) {
     watchRoots(describe.targetOf(event, { point: [event.clientX, event.clientY] }));
+  }
+
+  // --- Outlines without Actions ------------------------------------------------------------
+  //
+  // The agent records no action then, but what is typed into a credential
+  // field still masks the outlines, and the requests, that hold it: at each
+  // focus the password fields there are noted, before a show-password
+  // toggle can make one text, and at each input a credential's value goes
+  // to the worker as a live value, in memory only. Nothing else of a field
+  // is read or sent, and no shadow root is listened on.
+
+  function onCredentialFocus(event) {
+    noteField(describe.targetOf(event));
+  }
+
+  function onCredentialInput(event) {
+    if (!masks()) return;
+    const field = fieldFrom(describe.targetOf(event));
+    if (field?.kind === 'text' && isCredential(field)) live(field);
   }
 
   // --- fields ------------------------------------------------------------------------------
@@ -1497,13 +1521,26 @@
   const LISTEN = { capture: true, passive: true };
   /** What a document's coming and going needs, which outlines alone listen for too. */
   const LIFECYCLE = new Set(['pageshow', 'pagehide', 'visibilitychange']);
-  /** The listeners for what is recorded: all of them with Actions on, as before arming says, and only the lifecycle's without. */
-  const listening = () => Object.entries(handlers).filter(([type]) => config === null || config.actions || LIFECYCLE.has(type));
+  /** With Outlines and without Actions, besides those: what masks an outline (see onCredentialInput()). */
+  const credentialHandlers = {
+    focusin: measured('focusin', onCredentialFocus),
+    input: measured('input', onCredentialInput),
+    paste: handlers.paste,
+  };
+  /**
+   * The listeners for what is recorded: all of them with Actions on, as
+   * before arming says, and without, the lifecycle's and those that mask an
+   * outline.
+   */
+  const listening = () =>
+    config === null || config.actions
+      ? Object.entries(handlers)
+      : [...Object.entries(handlers).filter(([type]) => LIFECYCLE.has(type)), ...Object.entries(credentialHandlers)];
   function listen() {
     for (const [type, handler] of listening()) root.addEventListener(type, handler, LISTEN);
   }
   function unlisten() {
-    for (const [type, handler] of Object.entries(handlers)) root.removeEventListener(type, handler, LISTEN);
+    for (const [type, handler] of [...Object.entries(handlers), ...Object.entries(credentialHandlers)]) root.removeEventListener(type, handler, LISTEN);
     unwatchRoots();
   }
 

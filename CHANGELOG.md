@@ -207,8 +207,8 @@ project uses [Semantic Versioning](https://semver.org/).
   person stops for a second before its last digit. The service worker masks a commit it
   is sent unmasked when its value is or holds a card number, but under an
   identifier's name, or a value typed into a credential field.
-- The live-value rule, with Mask credentials and Actions on: the values
-  typed into credential fields, which the page agent hands the service
+- The live-value rule, with Mask credentials and Actions or Outlines on: the
+  values typed into credential fields, which the page agent hands the service
   worker in memory only while they are edited (at each input, before the
   page's own listeners, from the input whose value makes a field one, as
   a card number's last digit in boxes that say nothing does, before each
@@ -328,10 +328,12 @@ project uses [Semantic Versioning](https://semver.org/).
   each within 262,144 bytes, and within what a server or a proxy in front
   of it takes in a chunk, its last nodes left out. With Outlines on and
   Actions off, nothing of the Actions stream is recorded, and only the load,
-  route, Snapshot now and Stop outlines are taken. The page agent has a new
-  file, `page/outline.js`, and Stop waits up to 1.5 seconds for the last
-  outlines. The `outline-cost` browser test measures the walk on the fixture
-  site's largest pages, and docs/extension.md gives what it costs.
+  route, Snapshot now and Stop outlines are taken; the page agent still
+  hands the service worker the values typed into credential fields, which
+  mask outlines and requests. The page agent has a new file,
+  `page/outline.js`, and Stop waits up to 1.5 seconds for the last outlines.
+  The `outline-cost` browser test measures the walk on the fixture site's
+  largest pages, and docs/extension.md gives what it costs.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
