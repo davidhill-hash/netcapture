@@ -20,14 +20,32 @@ const MIMES = { json: 'application/json', form: 'application/x-www-form-urlencod
 const API_KEY_HEADER = /^(?:x-)?(?:api-?key|auth-?token|access-?token)$/i;
 const SESSION_COOKIE = /sess|sid$|^sid|auth|token|jwt/i;
 
-/** `value` without any `examples` member, at any depth, unless `keep`. */
-function withoutExamples(value, keep) {
-  if (keep || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((v) => withoutExamples(v, keep));
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** An object with no prototype, for members named by data: properties, media types. */
+const dict = () => Object.create(null);
+/** obj[key] = value, as an own member even for __proto__. */
+const setOwn = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
+
+/**
+ * A schema of the inventory (shapes.mjs schemaOf()) as the document holds
+ * it: its nodes' `examples` left out unless `examples`, and the members it
+ * describes (`properties`) kept whatever they are called, `examples` and
+ * `__proto__` among them.
+ */
+function schemaFor(schema, examples) {
+  if (!isObject(schema)) return schema;
   const out = {};
-  for (const key of Object.keys(value)) {
-    if (key === 'examples') continue;
-    Object.defineProperty(out, key, { value: withoutExamples(value[key], keep), enumerable: true, writable: true, configurable: true });
+  for (const key of Object.keys(schema)) {
+    if (key === 'examples' && !examples) continue;
+    const value = schema[key];
+    let kept = value;
+    if (key === 'properties' && isObject(value)) {
+      kept = dict();
+      for (const name of Object.keys(value)) setOwn(kept, name, schemaFor(value[name], examples));
+    } else if ((key === 'items' || key === 'additionalProperties') && isObject(value)) kept = schemaFor(value, examples);
+    else if (key === 'oneOf' && Array.isArray(value)) kept = value.map((v) => schemaFor(v, examples));
+    setOwn(out, key, kept);
   }
   return out;
 }
@@ -85,19 +103,19 @@ function presenceOf(e) {
 function requestBodyOf(e, examples) {
   const kinds = Object.entries(e.requestBody?.kinds ?? {}).filter(([k]) => k !== 'none');
   if (!kinds.length) return null;
-  const content = {};
+  const content = dict();
   for (const [kind] of kinds.sort((a, b) => b[1] - a[1])) {
     const mime = MIMES[kind] ?? 'application/octet-stream';
-    if (kind === 'json' && e.requestBody.schema) content[mime] = { schema: withoutExamples(e.requestBody.schema, examples) };
+    if (kind === 'json' && e.requestBody.schema) setOwn(content, mime, { schema: schemaFor(e.requestBody.schema, examples) });
     else if (kind === 'form' || kind === 'multipart') {
-      const properties = {};
+      const properties = dict();
       const required = [];
       for (const f of e.requestBody.fields.filter((x) => (kind === 'form' ? x.in === 'form' : x.in === 'part'))) {
-        properties[f.name] = f.file ? { type: 'string', format: 'binary', ...(f.contentTypes?.length === 1 ? { contentMediaType: f.contentTypes[0] } : {}) } : paramSchema(f, examples);
+        setOwn(properties, f.name, f.file ? { type: 'string', format: 'binary', ...(f.contentTypes?.length === 1 ? { contentMediaType: f.contentTypes[0] } : {}) } : paramSchema(f, examples));
         if (f.seen >= f.of) required.push(f.name);
       }
-      content[mime] = { schema: { type: 'object', properties, ...(required.length ? { required: required.sort() } : {}) } };
-    } else content[mime] = { schema: { type: 'string' } };
+      setOwn(content, mime, { schema: { type: 'object', properties, ...(required.length ? { required: required.sort() } : {}) } });
+    } else setOwn(content, mime, { schema: { type: 'string' } });
   }
   const withBody = kinds.reduce((n, [, c]) => n + c, 0);
   return { required: withBody >= e.calls, content };
@@ -113,8 +131,8 @@ function responsesOf(e, examples) {
     item.count += r.count;
     if (r.location) item.headers = { Location: { description: 'Where the redirect went', schema: { type: 'string' } } };
     if (r.mime !== 'none') {
-      item.content ??= {};
-      item.content[r.mime] = { schema: r.schema ? withoutExamples(r.schema, examples) : r.mime.includes('json') ? {} : { type: 'string' } };
+      item.content ??= dict();
+      setOwn(item.content, r.mime, { schema: r.schema ? schemaFor(r.schema, examples) : r.mime.includes('json') ? {} : { type: 'string' } });
     }
   }
   for (const item of Object.values(out)) {
@@ -181,8 +199,13 @@ function mergedOperation(list, examples) {
   // The bodies as one of the operations'.
   const bodies = ops.map(({ op }) => op.requestBody).filter(Boolean);
   if (bodies.length > 1) {
-    const content = {};
-    for (const body of bodies) for (const [mime, { schema }] of Object.entries(body.content)) (content[mime] ??= { schema: { oneOf: [] } }).schema.oneOf.push(schema);
+    const content = dict();
+    for (const body of bodies) {
+      for (const [mime, { schema }] of Object.entries(body.content)) {
+        if (!own(content, mime)) setOwn(content, mime, { schema: { oneOf: [] } });
+        content[mime].schema.oneOf.push(schema);
+      }
+    }
     merged.requestBody = { required: bodies.every((b) => b.required), content };
   }
   const responses = {};
@@ -191,9 +214,10 @@ function mergedOperation(list, examples) {
       const have = (responses[status] ??= { description: r.description });
       if (r.headers) have.headers = r.headers;
       for (const [mime, { schema }] of Object.entries(r.content ?? {})) {
-        have.content ??= {};
-        if (!have.content[mime]) have.content[mime] = { schema };
-        else have.content[mime].schema = { oneOf: [...(have.content[mime].schema.oneOf ?? [have.content[mime].schema]), schema] };
+        have.content ??= dict();
+        const there = own(have.content, mime);
+        if (!there) setOwn(have.content, mime, { schema });
+        else there.schema = { oneOf: [...(there.schema.oneOf ?? [there.schema]), schema] };
       }
     }
   }

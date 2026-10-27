@@ -1,6 +1,8 @@
 // One origin of an inventory as an OpenAPI 3.1.0 document
 // (cli/inventory/openapi.mjs), from captures written to make a point: a
-// capture whose start is not a time gives the document no version from it.
+// capture whose start is not a time gives the document no version from it,
+// and a body member called examples, or a form field or response type
+// called __proto__, is described as any other.
 //
 //   node cli/tests/inventory/openapi.test.mjs
 
@@ -57,6 +59,33 @@ check('a capture whose start is not a time gives no version, and the newest that
     { id: 'c', startedAt: '2026-10-27T23:30:00.000Z', entries },
   ]);
   assert.equal(openApiDocument(mixed, ORIGIN).info.version, '2026-10-27');
+});
+
+check('a body member called examples is a member, and a field or type called __proto__ is one, whatever --examples says', () => {
+  const inventory = inventoryOf([
+    {
+      id: 'a',
+      entries: [
+        call(0, 'GET', `${ORIGIN}/api/report`, { text: '{"examples":[1,2],"a":1}' }),
+        call(10, 'POST', `${ORIGIN}/api/form`, { post: ['application/x-www-form-urlencoded', '__proto__=1&constructor=2&name=x'], text: '{}' }),
+        call(20, 'GET', `${ORIGIN}/api/odd`, { mime: '__proto__', text: 'x' }),
+      ],
+    },
+  ]);
+  for (const examples of [false, true]) {
+    const doc = JSON.parse(JSON.stringify(openApiDocument(inventory, ORIGIN, { examples })));
+    const report = doc.paths['/api/report'].get.responses['200'].content['application/json'].schema;
+    assert.deepEqual(Object.keys(report.properties), ['a', 'examples'], `examples: ${examples}`);
+    assert.deepEqual(report.required, ['a', 'examples']);
+    assert.deepEqual(report.properties.examples.items.type, 'integer');
+    assert.equal(Object.hasOwn(report, 'examples'), false, 'no example of the body itself');
+    if (examples) assert.deepEqual(report.properties.a.examples, [1]);
+    else assert.equal(Object.hasOwn(report.properties.a, 'examples'), false);
+    const form = doc.paths['/api/form'].post.requestBody.content['application/x-www-form-urlencoded'].schema;
+    assert.deepEqual(Object.keys(form.properties).sort(), ['__proto__', 'constructor', 'name']);
+    assert.deepEqual(form.required, ['__proto__', 'constructor', 'name']);
+    assert.deepEqual(Object.keys(doc.paths['/api/odd'].get.responses['200'].content), ['__proto__']);
+  }
 });
 
 console.log('openapi');
