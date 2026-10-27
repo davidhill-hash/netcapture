@@ -146,6 +146,13 @@ await h.scenario('outline', async (t) => {
     find({ role: 'button', name: 'Continue', type: 'submit' }) && find({ role: 'button', name: 'Undo', implicit: true }) && find({ role: 'button', name: 'Clear all', implicit: true }),
     JSON.stringify(nodes.filter((n) => n.implicit || n.name === 'Continue')),
   );
+  const notes = find({ role: 'region', name: 'Notes' });
+  t.check(
+    'an element with onclick around headings, text and controls is no button: what it holds is kept as it is',
+    notes && !nodes.some((n) => n.implicit && /Notes/.test(n.name ?? '')) && under(notes).some((n) => n.text === 'Text inside a clickable wrapper') &&
+      under(notes).some((n) => n.role === 'heading' && n.name === 'Notes') && under(notes).some((n) => n.role === 'button' && n.name === 'Inner'),
+    JSON.stringify(nodes.filter((n) => n.implicit || /Notes|wrapper|Inner/.test(`${n.name} ${n.text}`))),
+  );
   t.check(
     "a link with its path, a one-time code in its query masked",
     find({ role: 'link', name: 'Admin' })?.href === '/admin?otp=%5Bmasked%3Aone-time-code%5D' && find({ role: 'link', name: 'Home' })?.href === `/outline/cases?token=${token}&page=home`,

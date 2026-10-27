@@ -1485,7 +1485,8 @@ const pages = {
    * list of 60 items, a dialog and a status, open
    * and closed shadow roots and a slot, a form-associated custom element, two
    * custom listboxes, one whose choices are credentials, an editable region,
-   * a frame, links that run a script, an element Settings never describe
+   * a frame, links that run a script, an element with onclick around a
+   * section of its own, an element Settings never describe
    * (.account), and what is hidden every way. Ready when its body's
    * data-ready is yes.
    */
@@ -1524,6 +1525,7 @@ const pages = {
            <button type="submit">Continue</button>
          </form>
          <a href="#" id="undo">Undo</a> <span onclick="void 0">Clear all</span>
+         <div onclick="void 0"><section aria-label="Notes"><h2>Notes</h2><p>Text inside a clickable wrapper</p><button type="button">Inner</button></section></div>
          <table aria-label="Orders"><thead><tr><th>Order</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table>
          <table aria-label="Invoices"><tr><th>Invoice</th><th>Total</th></tr>${invoices}</table>
          <ul aria-label="Items">${items}</ul>

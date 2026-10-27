@@ -159,10 +159,38 @@
   }
 
   /**
+   * What an element holds that an outline keeps for itself: controls,
+   * headings, landmarks, forms, lists, tables, dialogs, frames, and
+   * anything with a role or a handler of its own.
+   */
+  const STRUCTURE = [
+    'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary', 'details', '[role]', '[onclick]', '[tabindex]',
+    '[contenteditable]', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'main', 'nav', 'header', 'footer', 'aside', 'section', 'form', 'fieldset',
+    'table', 'ul', 'ol', 'dl', 'dialog', 'iframe', 'frame',
+  ].join(',');
+  const querySelector = Element.prototype.querySelector;
+
+  /**
+   * Whether an element with an onclick attribute is a clickable element of
+   * its own, an implicit button: one that holds no structure, as a <span>
+   * or a card of text and images. One around headings, controls or
+   * landmarks, as a <body onclick> or an app's root that closes its menus
+   * is, is no button, and what it holds is outlined as it is.
+   */
+  function clickable(el) {
+    try {
+      return querySelector.call(el, STRUCTURE) === null;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * The role `el` is outlined with, and whether it is implicit, a clickable
    * element that is no control: an <a> to `#` or `javascript:`, or an
-   * element with an onclick attribute and no role of a control. A form is
-   * always one, named or not: its method and action are what it sends.
+   * element with an onclick attribute, no role of a control and no
+   * structure inside (see clickable()). A form is always one, named or
+   * not: its method and action are what it sends.
    */
   function roleFor(el) {
     if (scriptLink(el)) return ['button', true];
@@ -173,7 +201,7 @@
     if (formAssociated(el)) return [role ?? 'textbox', false];
     const live = String(attr(el, 'aria-live') ?? '').toLowerCase();
     if (live === 'polite' || live === 'assertive') return ['status', false];
-    if (has(el, 'onclick') && !role) return ['button', true];
+    if (has(el, 'onclick') && !role && clickable(el)) return ['button', true];
     return [role, false];
   }
 

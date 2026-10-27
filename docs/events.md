@@ -376,7 +376,7 @@ JSON, its last nodes left out past that (`truncated: "bytes"`).
 
 | Member | Meaning |
 |---|---|
-| `role` | Its role, as for a [descriptor](#target-descriptors). A clickable element that is no control, a link to `#` or `javascript:` or an element with an `onclick` attribute, is a `button` with `implicit: true`; a frame is `iframe` |
+| `role` | Its role, as for a [descriptor](#target-descriptors). A clickable element that is no control, a link to `#` or `javascript:` or an element with an `onclick` attribute, is a `button` with `implicit: true`, but for one with an `onclick` attribute around headings, controls, landmarks, lists or tables, as a page's body or root can be, whose nodes are kept as they are; a frame is `iframe` |
 | `name` | Its name, as for a descriptor, at most 160 characters. A row is named by its text |
 | `field`, `type` | Its `name` attribute; its `type`, for a button, and for an input whose role does not say it (`password`, `email`, `date`, `file`, ...) |
 | `value` | What a field holds: a text field's text, a select's chosen options, a slider's value, an editable region's text, a custom textbox's or combobox's text, the names of the files picked, at most 200 characters; or `{"masked": "<reason>"}`. A checkbox or a radio has none: `state` says whether it is `checked` |
