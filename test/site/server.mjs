@@ -1782,18 +1782,20 @@ const pages = {
 
   /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
-   * frame, done once the frame has loaded. window.callApis(secret) sends the
+   * frame, done once the frame has loaded; with `?frame=root`, the server's
+   * `/` instead, the reference server's plain-text page, which, unlike its
+   * web UI, it lets other sites frame. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
    * server does: to /api/secret-echo on this site, and to the server's API,
    * which the browser refuses unless the server allows it (CORS). It resolves
    * to { site, server }, a status or the error. The secret is never in the
    * page: the test hands it to callApis.
    */
-  serverFrame: ({ port }) => {
+  serverFrame: ({ port, path = '/captures' }) => {
     const server = `http://127.0.0.1:${port}`;
     return html(
       'loading',
-      `<p>server frame</p><iframe id="server" src="${server}/captures" width="900" height="500" onload="this.dataset.loaded = '1'"></iframe>`,
+      `<p>server frame</p><iframe id="server" src="${server}${path}" width="900" height="500" onload="this.dataset.loaded = '1'"></iframe>`,
       `window.callApis = async (secret) => {
          const out = {};
          const site = await fetch('/api/secret-echo', { headers: { 'x-netcapture-secret': secret, 'x-netcapture-secret-previous': secret } });
@@ -1973,7 +1975,12 @@ function routes(site) {
     sendHtml(res, pages.extFrame({ ext, token: params(url).text('token') }));
   });
   r.set('/add-frame', (req, res, url) => sendHtml(res, pages.addFrame({ token: params(url).text('token') })));
-  r.set('/server-frame', (req, res, url) => sendHtml(res, pages.serverFrame({ port: params(url).int('port', 0, { min: 1, max: 65535 }) })));
+  r.set('/server-frame', (req, res, url) => {
+    const p = params(url);
+    const frame = p.text('frame', 'ui');
+    if (!['ui', 'root'].includes(frame)) throw new BadRequest('bad frame');
+    sendHtml(res, pages.serverFrame({ port: p.int('port', 0, { min: 1, max: 65535 }), path: frame === 'ui' ? '/captures' : '/' }));
+  });
   r.set('/entry-facts', (req, res, url, { host }) =>
     sendHtml(res, pages.entryFacts({ token: params(url).text('token', 'facts'), framePort: site.hosts[host].port })),
   );

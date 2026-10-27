@@ -221,7 +221,10 @@ try {
   await check('/server-frame embeds a server on 127.0.0.1; /api/secret-echo keeps the secret to headers', async () => {
     const page = await (await fetch(local('/server-frame?port=8787'))).text();
     assert.ok(page.includes('src="http://127.0.0.1:8787/captures"'), 'the frame');
+    const root = await (await fetch(local('/server-frame?port=8787&frame=root'))).text();
+    assert.ok(root.includes('src="http://127.0.0.1:8787/"'), "the frame of the server's root");
     assert.equal((await fetch(local('/server-frame'))).status, 400, 'a port is required');
+    assert.equal((await fetch(local('/server-frame?port=8787&frame=api'))).status, 400, 'a frame it does not know');
     const headers = { 'x-netcapture-secret': 'secret-1', 'x-netcapture-secret-previous': 'secret-0' };
     const res = await fetch(local('/api/secret-echo'), { headers });
     assert.equal(res.headers.get('x-netcapture-secret'), 'secret-1');
