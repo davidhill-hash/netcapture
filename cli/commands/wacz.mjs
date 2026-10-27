@@ -51,21 +51,21 @@ async function rowOf(client, project, id) {
 }
 
 /**
- * The `_capture` of the HAR at `file`, which a netcapture HAR gives before
- * its entries: read up to its first entry, or null. A HAR is anyone's: its
- * id and project are kept only when they are names as the protocol allows
- * them, else the id is the file's name.
+ * The `_capture` of the HAR at `file`, wherever it is in `log`: a server's
+ * download gives it before the entries, the extension's Save .har after
+ * them, so the file is read through, its entries read past, until it is
+ * found. A HAR is anyone's: its id and project are kept only when they are
+ * names as the protocol allows them, else the id is the file's name.
  */
 async function captureOfFile(file) {
   let found = null;
   let any = false;
-  for await (const item of harItems(createReadStream(file))) {
+  for await (const item of harItems(createReadStream(file), { items: false })) {
     any = true;
     if (item.kind === 'member' && item.name === '_capture') {
       found = item.value;
       break;
     }
-    if (item.kind === 'entry') break;
   }
   // JSON that is an object, but with nothing in a `log`, is not a HAR either.
   if (!any) throw new Error('not a HAR: it has no log');

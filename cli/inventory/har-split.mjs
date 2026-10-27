@@ -26,9 +26,13 @@ const ITEMS = Object.freeze({ entries: 'entry', pages: 'page', _events: 'event' 
  * `entry`, `page` or `event`, `n` its place in its array from 0, or
  * { kind: 'member', name, value } for another member of `log`. A member
  * whose text is over `memberMax` characters is { kind: 'member', name,
- * value: undefined, skipped: true }. What is not a HAR throws.
+ * value: undefined, skipped: true }. With `items: false`, an element of
+ * those arrays is read past, neither kept nor parsed, as { kind, n,
+ * skipped: true }: a reader of the other members only, as of a
+ * `_capture` that follows the entries, goes through a HAR so at less
+ * cost. What is not a HAR throws.
  */
-export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
+export function createHarSplitter({ memberMax = 4_000_000, items = true } = {}) {
   // The containers open outside an item: { array, role, expectKey }. `role`
   // is 'root', 'log', or an item kind for the arrays that are split.
   const stack = [];
@@ -53,6 +57,7 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
     const { kind, name, at, parts, size } = item;
     item = null;
     if (kind === 'member' && size + last.length > memberMax) return out.push({ kind, name, value: undefined, skipped: true });
+    if (kind !== 'member' && !items) return out.push({ kind, n: counts[kind]++, skipped: true });
     let value;
     try {
       value = JSON.parse(parts.length ? parts.join('') + last : last);
@@ -66,8 +71,8 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
   function keep(text) {
     if (!text) return;
     item.size += text.length;
-    // A member over its limit is counted, and not kept.
-    if (item.kind !== 'member' || item.size <= memberMax) item.parts.push(text);
+    // A member over its limit is counted, and not kept, nor an element read past.
+    if (item.kind === 'member' ? item.size <= memberMax : items) item.parts.push(text);
   }
 
   function write(text) {

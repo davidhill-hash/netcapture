@@ -2,7 +2,8 @@
 // walks the browser tests record (cli/tests/fixtures/), uploaded to a
 // reference server in several seqs with their events, exported through the
 // chunk views, through the HAR download of a server without them, and from
-// a local --file, the same archive, index, pages and lists each way; through
+// a local --file, the same archive, index, pages and lists each way, its
+// _capture read after the entries as Save .har gives it too; through
 // a server that gives bodies as blob references in its chunk views, each
 // read again with view=entry and taken only when it is the chunk's request;
 // to standard output, with the summary on standard error; the same bytes
@@ -188,6 +189,16 @@ try {
     assert.equal(lines(fromFile.stdout.toString())[0], `reading ${join(FIXTURES, 'acme-shop-network.har')}`);
     sameTraffic(netWacz, fileWacz);
     assert.equal(fileWacz.datapackage.netcapture.captureId, NET_ID);
+  });
+  // The extension's Save .har gives its members in this order: _capture after the entries.
+  const { pages: savedPages, entries: savedEntries, _capture: savedCapture, ...savedRest } = NETWORK.log;
+  await writeFile(join(dir, 'saved.har'), JSON.stringify({ log: { ...savedRest, pages: savedPages, entries: savedEntries, _capture: savedCapture } }));
+  const fromSaved = await run(['export', '--format', 'wacz', '--file', join(dir, 'saved.har'), '--out', join(dir, 'saved.wacz')], { secret: null });
+  check('--file reads the _capture of a HAR wherever it is, after its entries as Save .har writes it', () => {
+    assert.equal(fromSaved.code, 0, fromSaved.stderr);
+    const w = readWacz(readFileSync(join(dir, 'saved.wacz')));
+    assert.deepEqual([w.datapackage.title, w.datapackage.netcapture.captureId, w.datapackage.netcapture.project, w.datapackage.netcapture.policy?.preset], ['shop network', NET_ID, PROJECT, 'network']);
+    sameTraffic(fileWacz, w);
   });
   const light = await run(['export', LIGHT_ID, '--format', 'wacz', '--out', join(dir, 'light.wacz')], { base });
   const lightWacz = readWacz(await readFile(join(dir, 'light.wacz')));

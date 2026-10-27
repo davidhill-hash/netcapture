@@ -455,8 +455,10 @@ that memory holds one body at a time, and the index's lines. A body a
 chunk view gives as a blob reference is read again with `view=entry`,
 whatever its type, and taken only when it is the chunk's request; one
 that is not is left out as not read. A capture's id, which record ids
-derive from, is its listing's, or the `_capture.id` of a HAR, when it is a
-name as the protocol allows one, else the HAR file's name.
+derive from, is its listing's, or the `_capture.id` of a HAR, wherever
+`_capture` is in its `log` (a server's download gives it before the
+entries, the extension's **Save .har** after them), when it is a name as
+the protocol allows one, else the HAR file's name.
 
 ### Records
 
@@ -581,7 +583,9 @@ open before recording began, whose document was not recorded.
 `netcapture/skipped.jsonl` has a line per entry left out, the entries of a
 live channel as one, each with the same members: `n` (`netcapture entry
 <id> <n>` reads it), `method`, `url`, `status`, `type`, `reason` and
-`detail`.
+`detail`. For a HAR given with `--file`, `n` is the entry's place in the
+file, which in one written by **Save .har**, whose entries are sorted by
+when they started, is not always its place on the server.
 
 | `reason` | Entries |
 |---|---|
