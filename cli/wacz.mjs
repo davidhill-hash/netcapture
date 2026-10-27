@@ -499,7 +499,6 @@ export function lookupKey({ method, url, contentType = '', body = '' }) {
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const METHOD = /^[A-Za-z][A-Za-z0-9_-]{0,19}$/;
-const CRLF = Buffer.from('\r\n');
 const RECORD_END = Buffer.from('\r\n\r\n');
 
 /** The UTF-8 bytes of what is not printable ASCII, percent-encoded. */
@@ -529,7 +528,7 @@ function utf8Type(type) {
 /** Bytes compressed already, written at gzip's lowest level. */
 const COMPRESSED = /^(?:image\/(?!svg|bmp|x-icon|vnd\.microsoft\.icon)|audio\/|video\/|font\/woff|application\/(?:zip|gzip|x-gzip|x-7z|x-rar|x-bzip2|zstd|pdf|wasm|octet-stream|font-woff))/;
 
-/** `n` as the deterministic id of the record `type` of entry `n` of capture `id`, a UUID of version 8. */
+/** The id of the record `type` of entry `n` of capture `captureId`: a UUID of version 8, the same for the same three. */
 function recordId(captureId, n, type) {
   const hex = createHash('sha256').update(`netcapture\n${captureId}\n${n}\n${type}`).digest('hex');
   const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
@@ -561,7 +560,7 @@ function protocolOf(httpVersion) {
 
 /**
  * Why `entry` (as normaliseEntry() gives it) is left out, as { reason,
- * detail }, or null when it is written, then as { status, bodiless }.
+ * detail } (see SKIP_LABELS), or null when it is written.
  */
 export function verdictOf(entry) {
   const request = entry.request;
