@@ -760,7 +760,10 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
   const skipped = [];
   const channels = [];
   const pages = new Map();
-  const documents = new Map();
+  const documents = [];
+  // Whether an entry has the facts of release 1.0.1 on, which starts a
+  // page with its document's request and files the document under it.
+  let loaderIds = false;
   const kept = new Set(PAGE_KINDS);
   const counts = {
     entries: 0,
@@ -932,13 +935,19 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     if (recorded >= 300 && recorded < 400) counts.redirects += 1;
     if (recorded === 206) counts.ranges += 1;
     if (req.truncated) counts.truncated += 1;
-    // A document under a page, which may be the one that loaded it (see
-    // finish()); an entry of no type, as another tool's HAR has, is one
+    // A document, which may be the one that loaded its page, or another's
+    // (see finish()); an entry of no type, as another tool's HAR has, is one
     // when it is HTML.
-    if (pageId && (resourceType === 'document' || (!entry._resourceType && /html/.test(headerType)))) {
-      const list = documents.get(pageId) ?? [];
-      list.push({ n, start: Date.parse(entry.startedDateTime), url: uri, date, ok: method === 'GET' && status === 200 && !bodiless });
-      documents.set(pageId, list);
+    if (resourceType === 'document' || (!entry._resourceType && /html/.test(headerType))) {
+      let location = null;
+      if (recorded >= 300 && recorded < 400) {
+        try {
+          location = targetOf(new URL(String(headerOf(response.headers, 'location') ?? response.redirectURL ?? ''), String(request.url)).href);
+        } catch {
+          /* no Location to follow */
+        }
+      }
+      documents.push({ n, page: pageId || null, tab: entry._tabId ?? null, start: Date.parse(entry.startedDateTime), url: uri, date, location, ok: method === 'GET' && status === 200 && !bodiless });
     }
   }
 
@@ -968,6 +977,62 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     channels.push(light);
   }
 
+  /**
+   * Each page's own document, by the evidence the capture gives, as a Map
+   * of page id to document; a page whose document is not written, or not
+   * a GET's 200, has none, and is not listed, never at another of its
+   * documents, as a frame's.
+   *
+   * - The document that started when the page did, filed under it: the
+   *   extension starts a page with its document's request, as DevTools
+   *   does, and when that is a redirect, as in a DevTools HAR, the
+   *   documents of the page its Location leads to, hop by hop.
+   * - In a capture without release 1.0.1's facts (no entry with a
+   *   `_loaderId`), as one of 1.0.0, which started a page when its
+   *   document was committed, titled it with the frame's URL and filed the
+   *   document under the page before it, or under none: the document at
+   *   the URL the page is titled with, in its tab, under the page itself,
+   *   else the latest that started before it, that no other page has.
+   */
+  function pageDocuments() {
+    const chosen = new Map();
+    const taken = new Set();
+    const ordered = [...pages.values()].sort((a, b) => a.start - b.start);
+    const under = new Map();
+    for (const doc of documents.sort((a, b) => a.start - b.start || a.n - b.n)) {
+      if (!doc.page) continue;
+      const list = under.get(doc.page) ?? [];
+      list.push(doc);
+      under.set(doc.page, list);
+    }
+    for (const page of ordered) {
+      const docs = under.get(page.id) ?? [];
+      let doc = docs.find((d) => d.start === page.start);
+      const seen = new Set();
+      while (doc && !doc.ok && doc.location && !seen.has(doc.n)) {
+        seen.add(doc.n);
+        const from = doc;
+        doc = docs.find((d) => d.start >= from.start && d.n !== from.n && d.url === from.location);
+      }
+      if (!doc?.ok) continue;
+      chosen.set(page.id, doc);
+      taken.add(doc.n);
+    }
+    if (loaderIds) return chosen;
+    for (const page of ordered) {
+      if (chosen.has(page.id) || page.baseline || !page.title) continue;
+      const title = strip ? MASK.maskUrl(page.title) : page.title;
+      if (!URL.canParse(title)) continue;
+      const url = targetOf(title);
+      const fits = documents.filter((d) => d.ok && !taken.has(d.n) && d.url === url && (page.tab === null || d.tab === null || d.tab === page.tab));
+      const doc = fits.find((d) => d.page === page.id) ?? fits.findLast((d) => d.start <= page.start);
+      if (!doc) continue;
+      chosen.set(page.id, doc);
+      taken.add(doc.n);
+    }
+    return chosen;
+  }
+
   async function writeEvents(final = false) {
     if (!eventsBuffer.length || (!final && eventsBytes < 1_000_000)) return;
     if (!eventsFile) {
@@ -986,12 +1051,13 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     page(page) {
       if (!isObject(page) || typeof page.id !== 'string') return;
       // A page sent again, as with its document's title once it was read, is the version that counts (docs/protocol.md).
-      pages.set(page.id, { id: page.id, title: typeof page.title === 'string' ? page.title : null, start: Date.parse(page.startedDateTime) });
+      pages.set(page.id, { id: page.id, title: typeof page.title === 'string' ? page.title : null, start: Date.parse(page.startedDateTime), tab: page._tabId ?? null, baseline: page._baseline === true });
     },
 
     async entry(raw, n) {
       counts.entries += 1;
       if (!isObject(raw) || !isObject(raw.request) || typeof raw.request.url !== 'string') return skip(raw, n, { reason: 'invalid', detail: 'not an entry' });
+      if (typeof raw._loaderId === 'string') loaderIds = true;
       if (isSegment(raw)) return hold(raw, n);
       let entry = normaliseEntry(raw);
       if (strip) {
@@ -1054,10 +1120,8 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
 
       // The pages: each top-level document loaded with GET whose 200 is written.
       const listed = [];
-      for (const [id, page] of pages) {
-        const docs = (documents.get(id) ?? []).sort((a, b) => a.start - b.start || a.n - b.n);
-        const doc = docs.find((d) => d.start === page.start) ?? docs[0];
-        if (!doc?.ok) continue;
+      for (const [id, doc] of pageDocuments()) {
+        const page = pages.get(id);
         // A title is masked as a URL is, as the extension masks one: a page without one is titled with its URL.
         listed.push({ id, url: doc.url, ts: doc.date, title: (strip && page.title ? MASK.maskUrl(page.title) : page.title) || doc.url, n: doc.n });
       }

@@ -689,6 +689,63 @@ try {
   check('pages: a page whose document is a redirect is not listed', () => {
     assert.deepEqual(S.pages.slice(1).map((p) => p.id), ['page_1']);
   });
+  // Which document is a page's: the one that started with it, never another of its documents.
+  const html = (ms, url, extra = {}) => entry(ms, url, { type: 'Document', mime: 'text/html', text: '<p>a page</p>', headers: [ct('text/html')], ...extra });
+  const facts = (id, frame = 'F-top') => ({ _requestId: id, _loaderId: id, _frameId: frame, _tabId: 7 });
+  const pageAt = (id, ms, title, extra = {}) => ({ id, startedDateTime: new Date(T0 + ms).toISOString(), title, _tabId: 7, ...extra });
+  const tooLarge = html(200, `${ORIGIN}/reports/q3`, { pageref: 'page_2', ...facts('L2') });
+  tooLarge.response.content = { size: 3_000_000, mimeType: 'text/html', _bodySkipped: 'too-large' };
+  const framed = await exportLog('pages-frames', logOf(
+    [
+      html(100, 'https://ads.example.net/frame?slot=1', { pageref: 'page_1', ...facts('L1', 'F-ad') }),
+      tooLarge,
+      html(300, 'https://www.youtube-nocookie.example/embed/abc', { pageref: 'page_2', ...facts('L3', 'F-embed') }),
+      html(400, `${ORIGIN}/posts`, { pageref: 'page_3', ...facts('L4') }),
+      html(500, 'https://ads.example.net/frame?slot=2', { pageref: 'page_3', ...facts('L5', 'F-ad2') }),
+    ],
+    { pages: [pageAt('page_1', 0, 'Blog admin', { _baseline: true }), pageAt('page_2', 200, 'Quarterly report'), pageAt('page_3', 400, 'Posts')] },
+  ));
+  check('pages: a page whose own document is not written is not listed at a frame\'s, a tab open at Start\'s or one too large', () => {
+    const w = readWacz(framed.bytes);
+    assert.deepEqual(w.pages.slice(1).map((p) => [p.id, p.url]), [['page_3', `${ORIGIN}/posts`]]);
+    assert.equal(w.datapackage.mainPageUrl, `${ORIGIN}/posts`);
+  });
+  // Release 1.0.0 started a page when Chrome committed its document, titled it with the frame's URL, and filed
+  // the document under the page before it, the first under none: each page holds the next one's document.
+  const old = await exportLog('pages-1.0.0', logOf(
+    [
+      html(0, `${ORIGIN}/a`, { pageref: undefined, _frameId: 'F-top', _tabId: 7 }),
+      html(100, `${ORIGIN}/b`, { pageref: 'page_1', _frameId: 'F-top', _tabId: 7 }),
+      html(200, `${ORIGIN}/c#top`, { pageref: 'page_2', _frameId: 'F-top', _tabId: 7 }),
+      html(210, 'https://ads.example.net/frame?slot=3', { pageref: 'page_2', _frameId: 'F-ad', _tabId: 7 }),
+    ],
+    { pages: [pageAt('page_1', 30, `${ORIGIN}/a`), pageAt('page_2', 130, `${ORIGIN}/b`), pageAt('page_3', 230, `${ORIGIN}/c#top`)] },
+  ));
+  check('pages: a capture of release 1.0.0 lists each page at its own document, found by the URL it is titled with', () => {
+    const w = readWacz(old.bytes);
+    assert.deepEqual(w.pages.slice(1).map((p) => [p.id, p.url, p.ts]), [
+      ['page_1', `${ORIGIN}/a`, new Date(T0).toISOString()],
+      ['page_2', `${ORIGIN}/b`, new Date(T0 + 100).toISOString()],
+      ['page_3', `${ORIGIN}/c`, new Date(T0 + 200).toISOString()],
+    ]);
+    assert.equal(w.datapackage.mainPageUrl, `${ORIGIN}/a`);
+  });
+  // A DevTools HAR files a navigation's redirect under its page, at the page's start.
+  const devtools = await exportLog('pages-devtools', logOf(
+    [
+      entry(0, 'http://blog.example.com/', { type: 'Document', status: 301, mime: '', headers: [{ name: 'Location', value: 'https://blog.example.com/' }] }),
+      html(40, 'https://blog.example.com/'),
+      html(60, 'https://blog.example.com/embed/frame'),
+      entry(100, `${ORIGIN}/sign-in`, { type: 'Document', status: 302, mime: '', headers: [{ name: 'Location', value: '/sign-in/' }], pageref: 'page_2' }),
+      entry(110, `${ORIGIN}/sign-in/`, { type: 'Document', status: 302, mime: '', headers: [{ name: 'Location', value: '/gone' }], pageref: 'page_2' }),
+      html(120, `${ORIGIN}/sign-in/frame`, { pageref: 'page_2' }),
+    ],
+    { pages: [{ id: 'page_1', startedDateTime: new Date(T0).toISOString(), title: 'http://blog.example.com/' }, { id: 'page_2', startedDateTime: new Date(T0 + 100).toISOString(), title: `${ORIGIN}/sign-in` }] },
+  ));
+  check('pages: a page that began with a redirect is listed at the document it led to, and not at another when it led to none', () => {
+    const w = readWacz(devtools.bytes);
+    assert.deepEqual(w.pages.slice(1).map((p) => [p.id, p.url]), [['page_1', 'https://blog.example.com/']]);
+  });
   // A page sent again in a later seq, as the extension sends it once its document's title is read.
   const retitled = await exportLog('retitled', { ...madeLog, pages: [{ ...madeLog.pages[0], title: made[0].request.url }, ...madeLog.pages, { ...madeLog.pages[0], title: 'Admin, read later' }] });
   check('pages: of a page given more than once, the last version counts, as a server keeps it', () => {

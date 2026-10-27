@@ -581,8 +581,17 @@ tool drops the first page, then lists each page of the capture whose
 document was loaded with GET and is written as a `200`: `{ id, url, ts,
 title }`, `id` its HAR page, `ts` its response record's `WARC-Date`, and
 `title` the page's, or its URL. A page's document is the document request
-filed under it that started when the page did, else its first. Not listed:
-a single-page app's routes, which load no document; a page loaded by POST,
+filed under it that started when the page did, as the extension and
+DevTools start a page, and when that is a redirect, the document its
+`Location` leads to, hop by hop. In a capture whose entries have no
+`_loaderId`, as one of release 1.0.0, which started a page when
+its document was committed, titled it with its URL and filed the document
+under the page before it, a page with no such document is listed at the
+document of the URL it is titled with, in its tab, under the page itself
+or the latest begun before it. A page is never listed at another of its
+documents, such as a frame's: not listed are a page whose document was
+not written, as one too large or not kept, which `skipped.jsonl` lists; a
+single-page app's routes, which load no document; a page loaded by POST,
 as a form's answer, which a replay tool cannot open on its own; and a tab
 open before recording began, whose document was not recorded.
 

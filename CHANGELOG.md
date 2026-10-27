@@ -486,7 +486,8 @@ project uses [Semantic Versioning](https://semver.org/).
   it itself, with no dependency: its own ZIP writer, WARC/1.1 records of
   each response and its request with their SHA-256 digests, a CDXJ index
   that keys a POST or a PUT by its body as ReplayWeb.page looks it up, the
-  pages loaded with GET, the capture's metadata, policy and events, and a
+  pages loaded with GET, each at its own document, a capture of release
+  1.0.0's too, the capture's metadata, policy and events, and a
   datapackage with every file's digest. A revalidated `304` with its body is
   written as the `200` it stands for, and a live channel's segments as one;
   a text body is written as UTF-8, a binary one as its bytes. What a replay
