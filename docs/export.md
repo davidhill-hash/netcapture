@@ -105,8 +105,9 @@ the network masker would mask it by its name or as a card number
 ([docs/extension.md](extension.md#credential-masking)), when it is under a
 name that says csrf, xsrf, nonce, token, secret, session, signature, auth
 or an API key, and when it is a JWT, or hex of 32 characters or more, or
-base64 of 24 or more that mixes letters and digits; a UUID is an id, and
-kept. Cookie and `Authorization` values are never kept, only the cookies'
+base64 of 24 or more that mixes letters and digits, or a path segment of
+the shape of a token ([Path templates](#path-templates)), as an invite or
+a reset link carries; a UUID is an id, and kept. Cookie and `Authorization` values are never kept, only the cookies'
 names and the authorization scheme (`Bearer`, `Basic`, ...). Data flows
 record the endpoint and the place a value came from, never the value.
 

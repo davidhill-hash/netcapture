@@ -262,6 +262,20 @@ check('a revalidated 304 counts as its 200, a body not stored as not seen, a met
   assert.deepEqual(Object.keys(patch.form).sort(), ['_method', 'title']);
 });
 
+check('a path segment the value shape calls a token is kept masked, whatever its length', () => {
+  const digest = digestEntries([
+    make(0, 'GET', 'https://x.example.com/api/invites/Kq7RzT2mWx9PbN4vLc8Y/accept'),
+    make(10, 'GET', 'https://x.example.com/api/invites/kq7rzt2mwx9pbn4vlc8y31/accept'),
+    make(20, 'GET', 'https://x.example.com/api/orders/1001'),
+  ]);
+  const invites = digest.endpoints['GET https://x.example.com/api/invites/{:token}/accept'];
+  assert.deepEqual(invites.path['2'].ex, ['[masked:token]']);
+  assert.deepEqual(invites.path['2'].v, []);
+  assert.deepEqual(digest.endpoints['GET https://x.example.com/api/orders/{:integer}'].path['2'].ex, [1001], 'an id is kept');
+  const text = JSON.stringify(digest);
+  assert.ok(!/Kq7RzT2mWx9PbN4vLc8Y|kq7rzt2mwx9pbn4vlc8y31/.test(text), text);
+});
+
 check('a method that is no HTTP method is passed over, and an override that is none is not taken', () => {
   const digest = digestEntries([
     make(0, 'GET X', 'https://x.example.com/api/a'),

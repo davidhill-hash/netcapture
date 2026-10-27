@@ -7,7 +7,7 @@
 
 import { ALGORITHM } from './digest.mjs';
 import { leafLines, mergeNodes, newNode, observeText, schemaOf } from './shapes.mjs';
-import { buildTemplates, shapeOf } from './templates.mjs';
+import { buildTemplates, segmentShape, shapeOf } from './templates.mjs';
 
 export const FORMAT = 'netcapture-inventory/1';
 
@@ -252,7 +252,8 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
         } catch {
           /* kept as written */
         }
-        const node = observeText(newNode(), value, param.name);
+        // A token is masked whatever the parameter is called.
+        const node = observeText(newNode(), value, segmentShape(value) === 'token' ? 'token' : param.name);
         const at = String(param.index);
         setOwn(f.path, at, own(f.path, at) ? mergeNodes(f.path[at], node) : node);
       }

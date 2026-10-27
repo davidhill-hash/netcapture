@@ -36,7 +36,7 @@ import { htmlFacts } from './html.mjs';
 import { maskedValue } from './mask.mjs';
 import { newNode, observe, observeText, parseBody } from './shapes.mjs';
 import { ruleMatchesPath } from './rules.mjs';
-import { screenSkeleton, skeletonOf } from './templates.mjs';
+import { screenSkeleton, shapeOf, skeletonOf } from './templates.mjs';
 
 /** The version of what a digest holds: a cached digest of another is read again. */
 export const ALGORITHM = 1;
@@ -452,12 +452,16 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   }
 
   function apiFacts(e, entry, request, response, content, text, mime, url, postText, post, postJson, facts, status) {
-    // The path's segments, as values of its parameters.
+    // The path's segments, as values of its parameters. A segment the value
+    // shape calls a token is one whatever its length, as invite and reset
+    // links carry, and is masked as a value named token is.
+    const skeleton = e.skeleton.split('/');
     url.pathname.split('/').slice(1).forEach((segment, i) => {
-      if (!e.skeleton.split('/')[i + 1]?.startsWith('{:')) return;
+      const shape = shapeOf(skeleton[i + 1] ?? '');
+      if (!shape) return;
       let node = own(e.path, String(i));
       if (!node) node = setOwn(e.path, String(i), newNode())[String(i)];
-      observeText(node, decode(segment), String(i), '');
+      observeText(node, decode(segment), shape === 'token' ? 'token' : String(i), '');
     });
     const seen = new Set();
     for (const [name, value] of url.searchParams) {
