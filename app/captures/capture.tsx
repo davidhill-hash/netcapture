@@ -263,6 +263,7 @@ export function Capture({
           secret={secret}
           base={base}
           id={id}
+          joins={Boolean(events)}
           timeline={timeline}
           rows={read.index.entries}
           count={read.index.count}
@@ -287,6 +288,7 @@ function RequestsTab({
   secret,
   base,
   id,
+  joins,
   timeline,
   rows,
   count,
@@ -297,6 +299,13 @@ function RequestsTab({
   secret: string;
   base: string;
   id: string;
+  /**
+   * Whether the server lists the events views, whose feature adds the
+   * joins to index rows: the operation of the Op column, and the request id
+   * a live channel's entries are listed as one row by. Without them every
+   * entry is a row, and there is no Op column.
+   */
+  joins: boolean;
   timeline: Timeline;
   rows: IndexRow[];
   count: number;
@@ -330,8 +339,8 @@ function RequestsTab({
           type="search"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          aria-label="Filter requests by url, method, status or operation"
-          placeholder="filter by url, method, status or op"
+          aria-label={joins ? 'Filter requests by url, method, status or operation' : 'Filter requests by url, method or status'}
+          placeholder={joins ? 'filter by url, method, status or op' : 'filter by url, method or status'}
           style={{ ...INPUT, flex: '1 1 240px', maxWidth: 360, fontSize: 13 }}
         />
         <span style={{ ...MUTED, fontSize: 13 }}>
@@ -356,7 +365,7 @@ function RequestsTab({
               <th style={TH}>Method</th>
               <th style={TH}>Status</th>
               <th style={TH}>Type</th>
-              <th style={TH}>Op</th>
+              {joins ? <th style={TH}>Op</th> : null}
               <th style={TH}>Time (ms)</th>
               <th style={TH}>Size</th>
               <th style={TH}>URL</th>
@@ -391,7 +400,7 @@ function RequestsTab({
                     {text(row.type, 40)}
                     {request.rows.length > 1 ? ` · ${request.rows.length} entries` : ''}
                   </td>
-                  <td style={TD}>{row.op ? text(row.op, 80) : ''}</td>
+                  {joins ? <td style={TD}>{row.op ? text(row.op, 80) : ''}</td> : null}
                   <td style={TD}>{request.channel ? Math.round(request.ms) : text(row.ms, 16)}</td>
                   <td style={TD}>{fmtBytes(sizeOf(request))}</td>
                   <td style={{ ...TD, width: '100%' }} title={text(row.url, 2000)}>

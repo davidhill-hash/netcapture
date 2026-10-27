@@ -412,10 +412,11 @@ project uses [Semantic Versioning](https://semver.org/).
   masked, the requests that started after it with their labels, the
   requests its value was sent in, and the outline taken after it, or the
   page at its time, as `netcapture outline` prints it; clicking a request
-  opens its entry. Requests gains an **Op** column, the operation a GraphQL
+  opens its entry. On a server with the `events` feature, whose index rows
+  carry the joins, Requests gains an **Op** column, the operation a GraphQL
   or JSON-RPC request performed, and lists a live channel's handshake and
   segments as one row, which opens as one entry, joined as `netcapture
-  entry` joins it. An entry shows at most a channel's first 20 entries, its
+  entry` joins it; on one without, it lists them as before. An entry shows at most a channel's first 20 entries, its
   first 200 frames of each kind, 2,000 characters of a frame and 20,000 of
   a body, and says what it left out, which `netcapture entry` prints. The
   capture's header prints its policy line, as `index` does. What a

@@ -630,8 +630,10 @@ index and its events are typically a few hundred kilobytes, with no bodies.
 `index`, `search` and `get` give entries as the server stores them, as the
 extension recorded them: a live channel's handshake entry and each of its
 segments as entries of their own, and a revalidated response as the `304`.
-The web UI's Requests tab lists a live channel as one row, and opens it
-joined, as `entry` prints it. Two kinds of entry are recorded as facts that a
+On a server with the `events` feature, whose index rows carry each
+entry's request id, the web UI's Requests tab lists a live channel as one
+row, and opens it joined, as `entry` prints it; on one without, it lists
+each entry as a row, as `index` does. Two kinds of entry are recorded as facts that a
 reader means otherwise, and `cli/lib/normalise.mjs`, the CLI's shared
 reader, reads them as such: `entry` prints a live channel through it,
 whole, and a script can read a downloaded HAR with it (below).

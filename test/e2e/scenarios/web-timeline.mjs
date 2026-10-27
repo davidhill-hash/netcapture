@@ -42,7 +42,8 @@
 // events cannot be read shows its Requests, and its Timeline says why; an
 // outline that cannot be read says so in the panel; a capture first read
 // with nothing to say it recorded page activity opens on Requests, and
-// stays there through the Refresh that says it did.
+// stays there through the Refresh that says it did; and a server without
+// the events views has only Requests, with no Op column.
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -567,6 +568,31 @@ await h.scenario('web-timeline', async (t) => {
   await (await findText(early.page, '[role=tab]', 'Timeline')).click();
   t.check('its Timeline then shows them', await comes(early.page, (count) => document.querySelectorAll('[data-timeline] > [role=listitem]').length === count, lines.length), `${(await linesOf(early.page)).length} lines of ${lines.length}`);
   await early.page.close();
+
+  // A server that lists no events views, as one without the feature: the
+  // index carries no operation, so Requests has no Op column for it.
+  t.section('no events views');
+  const bare = await openUi(LABEL, {
+    answer: async (req) => {
+      if (new URL(req.url()).pathname !== '/api/ingest' || req.method() !== 'GET') return null;
+      const caps = await (await fetch(req.url())).json();
+      caps.views = (caps.views ?? []).filter((view) => view !== 'events' && view !== 'event');
+      caps.features = (caps.features ?? []).filter((feature) => feature !== 'events');
+      return { status: 200, contentType: 'application/json', body: JSON.stringify(caps) };
+    },
+  });
+  await bare.page.waitForSelector('[data-requests] tbody tr', { timeout: 15_000 });
+  const bareState = await bare.page.evaluate(() => ({
+    tabs: document.querySelectorAll('[role=tab]').length,
+    heads: [...document.querySelectorAll('[data-requests] thead th')].map((th) => th.textContent),
+    cells: [...document.querySelectorAll('[data-requests] tbody tr')].map((tr) => tr.cells.length),
+  }));
+  t.check(
+    'a server without the events views has only Requests, with no Op column',
+    bareState.tabs === 0 && !bareState.heads.includes('Op') && bareState.cells.every((n) => n === bareState.heads.length),
+    JSON.stringify(bareState),
+  );
+  await bare.page.close();
 
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });
