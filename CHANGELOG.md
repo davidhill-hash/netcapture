@@ -399,10 +399,11 @@ project uses [Semantic Versioning](https://semver.org/).
   navigation, a tab or a mark, as a capture still recording does before its
   metadata says so), and on **Requests** otherwise, as before; a server
   without the `events` views has only Requests. The Timeline lists the lines
-  `netcapture timeline --limit 0` prints, from the same module, with its
-  summary: navigations divide it, marks are highlighted and gaps are
-  warnings, and it is filtered by kind of event, by API, all or no
-  requests, and by text. **Refresh** reads the requests again and the
+  `netcapture timeline` prints, from the same module, with its summary, up
+  to 2,000 of them, its page ended as `--limit` ends one, with the command
+  that reads on from there: navigations divide it, marks are highlighted
+  and gaps are warnings, and it is filtered by kind of event, by API, all
+  or no requests, and by text. **Refresh** reads the requests again and the
   events after the last it has. Clicking an event opens its panel: its
   members and its target's descriptor as tables, its value or that it was
   masked, the requests that started after it with their labels, the

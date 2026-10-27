@@ -65,14 +65,26 @@ export interface ViewOptions {
   limit: number;
 }
 
+/** The Timeline's lines, how many there were to choose from, whether some were left out, and where to read on (selectLines()). */
+export interface ViewLines {
+  lines: TimelineLine[];
+  total: number;
+  cut: boolean;
+  /** The time --from takes to read on, or the reference --around takes; both null when nothing was left out. */
+  next: number | null;
+  around: string | null;
+}
+
 /**
  * The Timeline's lines: those of timelineLines(), as `netcapture timeline
- * --requests <requests> --limit 0` prints them, then only the blocks of the
- * events of `kinds`, each whole, then those `text` finds as --grep finds
- * its expression, and at most `limit` of them. `total` is how many there
- * were before the limit, `cut` whether it left any out.
+ * --requests <requests>` prints them, then only the blocks of the events of
+ * `kinds`, each whole, then those `text` finds as --grep finds its
+ * expression, and a page of about `limit` of them, ended where `--limit`
+ * ends one, so that `next` or `around` reads on from where it ended.
+ * `total` is how many there were to choose from, `cut` whether the page
+ * left any out.
  */
-export function viewLines(timeline: Timeline, { requests, kinds, text, limit }: ViewOptions): { lines: TimelineLine[]; total: number; cut: boolean } {
+export function viewLines(timeline: Timeline, { requests, kinds, text, limit }: ViewOptions): ViewLines {
   let pool = timelineLines(timeline, { requests });
   if (kinds) {
     const keep = new Set<number>();
@@ -81,8 +93,24 @@ export function viewLines(timeline: Timeline, { requests, kinds, text, limit }: 
     }
     pool = pool.filter((line) => keep.has(line.block));
   }
-  const chosen = selectLines(pool, { grep: text.trim() ? literally(text.trim()) : null, limit: 0 });
-  return { lines: chosen.lines.slice(0, limit), total: chosen.lines.length, cut: chosen.lines.length > limit };
+  const chosen = selectLines(pool, { grep: text.trim() ? literally(text.trim()) : null, limit });
+  return { lines: chosen.lines, total: chosen.total, cut: chosen.lines.length < chosen.total, next: chosen.next, around: chosen.around };
+}
+
+/** An argument as a shell takes it: as it is when it is plain, in single quotes otherwise. */
+const shellWord = (word: string): string => (/^[A-Za-z0-9._:@%+=/,-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
+
+/**
+ * The command that reads on from where the Timeline's lines were cut, as
+ * `netcapture timeline` says to: the capture and its project, `--from` the
+ * time `next` or `--around` the reference `around` (viewLines()), and the
+ * requests shown when they are not the API's. Null when nothing was cut.
+ * The other filters are the web UI's own, and are not passed on.
+ */
+export function readOnCommand({ id, project, requests, next, around }: { id: string; project: string; requests: RequestsShown; next: number | null; around: string | null }): string | null {
+  const place = next !== null ? ['--from', clock(next)] : around !== null ? ['--around', around] : null;
+  if (!place) return null;
+  return ['netcapture', 'timeline', id, '--project', project, ...place, ...(requests !== 'api' ? ['--requests', requests] : [])].map(shellWord).join(' ');
 }
 
 export type LineLook = 'divider' | 'mark' | 'gap' | 'event' | 'request' | 'background' | 'frame';

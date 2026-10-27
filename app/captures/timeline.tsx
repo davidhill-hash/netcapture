@@ -31,6 +31,7 @@ import {
   listedUnder,
   lookOf,
   outlineFor,
+  readOnCommand,
   requestText,
   sentIn,
   sentText,
@@ -128,6 +129,7 @@ export function TimelineTab({
     typed.trim() ? `matching ${quote(typed.trim())}` : null,
     requests !== 'api' ? `requests ${requests}` : null,
   ].filter((q): q is string => q !== null);
+  const readOn = readOnCommand({ id, project, requests, next: shown.next, around: shown.around });
   const summary = summaryLines({
     capture: id,
     project,
@@ -136,6 +138,8 @@ export function TimelineTab({
     requests: requestCount,
     shown: shown.lines.length,
     total: shown.total,
+    next: shown.next,
+    around: shown.around,
     qualifiers,
     recorded: activityRecorded(meta, timeline.events),
   });
@@ -192,8 +196,13 @@ export function TimelineTab({
       </div>
       {shown.cut ? (
         <p style={NOTE}>
-          Showing the first {MAX_LINES} of {shown.total} lines. Narrow the filters, or read the rest with{' '}
-          <code>netcapture timeline {id} --around</code>.
+          Showing the first {shown.lines.length} of {shown.total} lines. Narrow the filters
+          {readOn ? (
+            <>
+              , or read on from there with <code>{readOn}</code>
+            </>
+          ) : null}
+          .
         </p>
       ) : null}
 
