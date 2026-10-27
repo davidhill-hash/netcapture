@@ -26,7 +26,7 @@ import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
-import { PAGE_EVENTS, PageRecorder, newBoot } from './page.js';
+import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -2147,6 +2147,23 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         if (room != null && byteSize(batch.entries[0]) > room) {
           await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
         }
+      } else if (batch && !batch.entries.length && batch.events.length === 1) {
+        // An event refused alone, as an outline of up to 262,144 bytes can be
+        // by a server or a proxy that takes less: cut down as an entry is, to
+        // what the 413 says, or to half the batch size, halving on each
+        // further 413, and only when no page beside it could be the cause.
+        let room = null;
+        const overhead = ctx.uploader.chunkOverhead(captureId, sent.seq, [], []);
+        if (err.maxChunkBytes) {
+          ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, err.maxChunkBytes);
+          room = err.maxChunkBytes - overhead;
+        } else {
+          ctx.maxBatchBytes = halved();
+          if (!batch.pages.length) room = ctx.maxBatchBytes - overhead;
+        }
+        if (room != null && byteSize(batch.events[0]) > room) {
+          await store.replaceEvent(captureId, batch.eventKeys[0], fitEvent(batch.events[0], room));
+        }
       } else {
         // Halve the limit, so that the retry picks a smaller batch.
         ctx.maxBatchBytes = halved();
@@ -2187,6 +2204,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
  * them for the next chunk.
  */
 async function fitBeforeSend(captureId, ctx, batch) {
+  if (!batch.entries.length && batch.events.length) return fitEventBeforeSend(captureId, ctx, batch);
   if (batch.entries.length !== 1) return false;
   const limit = ctx.uploader.maxChunkBytes;
   const [entry] = batch.entries;
@@ -2201,6 +2219,27 @@ async function fitBeforeSend(captureId, ctx, batch) {
   const cut = fitEntry(entry, room, 'too-large-for-server');
   if (byteSize(cut) >= size) return false;
   await store.replaceEntry(captureId, batch.keys[0], cut);
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
+ * As fitBeforeSend(), for a batch of events with no entry, whose oldest
+ * event goes even when it is larger than the batch size (see
+ * selectBatch()): one larger than the server accepts in a chunk on its own,
+ * as an outline of up to 262,144 bytes can be, is cut down to fit (see
+ * fitEvent() in page.js) and stored in its place, rather than refused on
+ * every attempt, which would hold up the queue and the finish behind it.
+ * Resolves to true when it was, and the batch is to be pinned again.
+ */
+async function fitEventBeforeSend(captureId, ctx, batch) {
+  const [event] = batch.events;
+  const size = byteSize(event);
+  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq, [], []);
+  if (size <= room) return false;
+  const cut = fitEvent(event, room);
+  if (byteSize(cut) >= size) return false;
+  await store.replaceEvent(captureId, batch.eventKeys[0], cut);
   await store.unpin(captureId);
   return true;
 }

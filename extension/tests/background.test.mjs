@@ -4289,6 +4289,44 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   server.features = null;
 }
 
+for (const [what, limits] of [
+  ['a server whose limit, said at the handshake, is below one outline', { maxChunkBytes: 200_000 }],
+  ['a proxy in front of it that refuses one, saying nothing of its limit', { proxyMaxBytes: 150_000 }],
+]) {
+  // An outline, up to 262,144 bytes, larger than a chunk may be: cut down
+  // to fit, its last nodes left out, rather than sent again forever.
+  server.features = ['policy', 'events'];
+  storage.record = { ...ACTIONS, actions: false, outlines: true };
+  Object.assign(server, limits);
+  const capture = await send({ type: 'start', label: 'outline-too-large', project: 'blog' });
+  const { captureId } = capture;
+  const port = await agentPortFrom(contentScript());
+  // Text that does not compress, so that the proxy counts it as large too.
+  const nodes = Array.from({ length: 2000 }, (_, i) => ({ d: 1, role: 'listitem', text: randomBytes(90).toString('base64') }));
+  port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'manual', title: 'Example', viewport: { w: 800, h: 600, dpr: 1, x: 0, y: 0 }, total: 9000, nodes } });
+  await eventSeen(captureId, (e) => e.kind === 'outline', 'the outline');
+  await send({ type: 'stop' });
+  let ended = true;
+  try {
+    await drained(captureId, 8000);
+  } catch {
+    ended = false;
+    // Not to leave it sending for the checks after this one.
+    await send({ type: 'discard', captureId });
+  }
+  server.maxChunkBytes = 20_000_000;
+  server.proxyMaxBytes = Infinity;
+  const outline = sentEvents(captureId).find((e) => e.kind === 'outline');
+  check(`against ${what}, an outline larger than a chunk may be is cut down to fit, and the capture finishes`, () => {
+    assert.ok(ended, 'the drain never ended');
+    assert.ok(finishOf(captureId), 'no finish');
+    assert.ok(outline?.nodes > 0 && outline.nodes < 2000 && outline.nodes === outline.detail.nodes.length, String(outline?.nodes));
+    assert.equal(outline.truncated, 'bytes');
+  });
+  storage.record = null;
+  server.features = null;
+}
+
 {
   // The cap of outlines a capture records holds across a worker restart:
   // the resumed worker counts on from the outlines recorded before it.

@@ -403,6 +403,35 @@ const AGENT_KINDS = Object.freeze({
 
 // --- outline nodes ------------------------------------------------------------
 
+/**
+ * An outline `event` cut down, in place, to `maxBytes` as `size()` measures
+ * it: its last nodes left out until it fits, or none is left, and marked
+ * `truncated: 'bytes'`.
+ */
+function cutNodes(event, maxBytes, size = () => bytesOf(event)) {
+  const nodes = event.detail.nodes;
+  event.truncated = 'bytes';
+  for (let over = size() - maxBytes; over > 0 && nodes.length; over = size() - maxBytes) {
+    while (over > 0 && nodes.length) over -= bytesOf(nodes.pop()) + 1;
+    event.nodes = nodes.length;
+  }
+}
+
+/**
+ * An event cut down to at most `maxBytes` of JSON in UTF-8, as a chunk of
+ * a server that takes no larger one has room for: an outline's last nodes
+ * left out, as when it is recorded, and, when that is not enough or it is
+ * another kind, its detail. The input is not modified; one that fits is
+ * returned as it is. See fitBeforeSend() in background.js.
+ */
+export function fitEvent(event, maxBytes) {
+  if (bytesOf(event) <= maxBytes) return event;
+  const out = structuredClone(event);
+  if (out.kind === 'outline' && Array.isArray(out.detail?.nodes)) cutNodes(out, maxBytes);
+  if (bytesOf(out) > maxBytes) delete out.detail;
+  return out;
+}
+
 /** Why an outline was taken, and what stopped its walk early. */
 const OUTLINE_REASONS = new Set(['load', 'route', 'action', 'input', 'manual', 'stop']);
 const TRUNCATED = new Set(['elements', 'nodes', 'bytes', 'time']);
@@ -1824,12 +1853,8 @@ export class PageRecorder {
     // mark that it was cut included: the last nodes go first, until it fits.
     const size = () => bytesOf({ id: `${this.boot}.${this.counter + 1}`, ...event });
     if (size() > OUTLINE_MAX_BYTES) {
-      truncated = 'bytes';
-      event.truncated = truncated;
-      for (let over = size() - OUTLINE_MAX_BYTES; over > 0 && nodes.length; over = size() - OUTLINE_MAX_BYTES) {
-        while (over > 0 && nodes.length) over -= bytesOf(nodes.pop()) + 1;
-        event.nodes = nodes.length;
-      }
+      cutNodes(event, OUTLINE_MAX_BYTES, size);
+      truncated = event.truncated;
     }
     // The same as its frame's outline before: named, rather than sent again.
     const key = JSON.stringify([event.url, title, viewport, nodes]);

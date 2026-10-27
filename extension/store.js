@@ -417,6 +417,14 @@ export async function replaceEntry(captureId, key, entry) {
   await done;
 }
 
+/** Overwrite a pending event under its own key, as replaceEntry() an entry. */
+export async function replaceEvent(captureId, key, event) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['events'], 'readwrite');
+  t.objectStore('events').put({ captureId, event }, key);
+  await done;
+}
+
 /**
  * Delete an acknowledged batch, from pinBatch(), and record its seq as the
  * capture's last chunk sent, with the entries and events it carried counted

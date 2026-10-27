@@ -966,7 +966,11 @@ masked.
   to be refused first, and its bodies are marked `_bodySkipped:
   "too-large-for-server"`. An entry refused all the same, by a server whose
   limit went down or by a proxy in front of it with a smaller one, is cut
-  after the `413` as before, its bodies marked `"too-large"`.
+  after the `413` as before, its bodies marked `"too-large"`. An outline, up
+  to 262,144 bytes, larger than a chunk may be on its own is cut down the
+  same way, before it is sent or after a `413`, its last nodes left out and
+  marked `truncated: "bytes"`; page details go beside an event only when
+  they fit.
 - **Timeouts.** A request the server does not answer is given up: the
   handshake and the project list after 10 seconds, an upload after 30 seconds
   plus the time its body takes to send at 256 kbit/s. Uploads given up on are
