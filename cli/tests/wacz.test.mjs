@@ -548,6 +548,11 @@ try {
   check('pages: a page whose document is a redirect is not listed', () => {
     assert.deepEqual(S.pages.slice(1).map((p) => p.id), ['page_1']);
   });
+  // A page sent again in a later seq, as the extension sends it once its document's title is read.
+  const retitled = await exportLog('retitled', { ...madeLog, pages: [{ ...madeLog.pages[0], title: made[0].request.url }, ...madeLog.pages, { ...madeLog.pages[0], title: 'Admin, read later' }] });
+  check('pages: of a page given more than once, the last version counts, as a server keeps it', () => {
+    assert.deepEqual(readWacz(retitled.bytes).pages.slice(1).map((p) => [p.id, p.title]), [['page_1', 'Admin, read later']]);
+  });
 
   // --- a large index ----------------------------------------------------------------
   const many = Array.from({ length: 2100 }, (_, i) => entry(i, `https://shop.example.com/item/${String(i).padStart(5, '0')}?q=${i % 7}`, { text: `{"i":${i}}`, headers: [ct('application/json')] }));

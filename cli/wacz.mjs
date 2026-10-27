@@ -652,7 +652,7 @@ function remasked(postData) {
  * `software` names the writer; `created` is when the WACZ is made.
  *
  * Give it the capture's items in turn, then finish():
- *   page(page)            a HAR page
+ *   page(page)            a HAR page; the last given of an id counts
  *   entry(entry, n)       an entry, `n` its place in the capture (view=index's)
  *   event(event)          an event
  * finish() resolves to the summary: { pages, responses, skipped, events, ... }.
@@ -898,7 +898,8 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
 
   return {
     page(page) {
-      if (!isObject(page) || typeof page.id !== 'string' || pages.has(page.id)) return;
+      if (!isObject(page) || typeof page.id !== 'string') return;
+      // A page sent again, as with its document's title once it was read, is the version that counts (docs/protocol.md).
       pages.set(page.id, { id: page.id, title: typeof page.title === 'string' ? page.title : null, start: Date.parse(page.startedDateTime) });
     },
 
