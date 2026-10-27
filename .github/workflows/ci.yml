@@ -72,7 +72,8 @@ jobs:
           cache: npm
       - run: npm ci
       # So that self-record, entry-facts, chunk-views and compat-old-extension
-      # run against the application too.
+      # run against the application too, and web-timeline, which reads its
+      # web UI, runs at all.
       - run: npm run build
       - id: chrome
         uses: browser-actions/setup-chrome@v2
@@ -95,10 +96,10 @@ jobs:
         # it 20 s later, and waits at most 5 s more for its output. The
         # slowest run takes about a minute, so 3 leaves it room. E2E_SHARD
         # gives each shard the fixture site's test and every third one of the
-        # 29 runs after it (27 scenarios and 2 compatibility runs), so the
-        # first two shards have 11 runs and the third 10. Even if all 11
-        # hang, that is 11 x 3 min 25 s, 37 min 35 s, under the step's 50
-        # minutes, so run.mjs prints its summary within the step's limit.
+        # 30 runs after it (28 scenarios and 2 compatibility runs), so each
+        # shard has 10 runs. Even if all 10 hang, that is 10 x 3 min 25 s,
+        # 34 min 10 s, under the step's 50 minutes, so run.mjs prints its
+        # summary within the step's limit.
         # Every third run added to test/e2e/scenarios adds 3 min 25 s to that
         # sum: raise this limit and the job's with it, or add a shard. A step
         # past its limit fails, and the logs are uploaded; a job past its

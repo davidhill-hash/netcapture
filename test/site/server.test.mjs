@@ -474,6 +474,29 @@ try {
     }
   });
 
+  await check('/hostile writes HTML, a script and terminal escapes where a recording reads them: its title, a heading, a button, a field, a typed value and a frame', async () => {
+    const page = await (await fetch(local('/hostile?token=hx'))).text();
+    for (const part of [
+      "<title>&lt;/title&gt;&lt;img src=x onerror=&quot;window.__pwned='title'&quot;&gt; &#27;[2J&#27;[31mHostile hx &#x202E;evil</title>",
+      "<h1>&lt;img src=x onerror=&quot;window.__pwned='h1'&quot;&gt; &#27;[31mHeading &#x202E;txet</h1>",
+      `<button id="go" type="button" aria-label="&lt;script&gt;window.__pwned='button'&lt;/script&gt; &#27;[31mGo &#x202E;now">Go</button>`,
+      '<label for="note">&lt;i&gt;Note&lt;/i&gt;</label>',
+      `<input id="note" name="note&quot;&gt;&lt;svg onload=x&gt;" autocomplete="off">`,
+      '<button id="live" type="button">Live</button>',
+      "postJson('/graphql?token=hx', { operationName: 'SearchPosts', query: 'query SearchPosts { posts { id } }' })",
+      "fetch('/api/items.json?token=hx&q=' + encodeURIComponent('<script>alert(1)</' + 'script>'))",
+      "fetch('/api/sink?kind=hostile-note', { method: 'PUT'",
+      "new WebSocket('ws://' + location.host + '/ws?token=hx-live')",
+      `ws.send('<img src=x onerror="window.__pwned=\\'frame\\'"> \\u001b[31m');`,
+      'window.closeLive = () => ws.close(1000, \'done\');',
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    // One script, which no string it holds ends early.
+    assert.equal(page.split('</script>').length, 2, 'one </script>');
+    assert.equal((await fetch(local(`/hostile?token=${encodeURIComponent('<b>')}`))).status, 400);
+  });
+
   await check('/timeline links to its edit page, which loads its assets, polls, autosaves, searches and is saved with a redirect to the post, which opens a socket as it loads and changes its route', async () => {
     const list = await (await fetch(local('/timeline?token=tl'))).text();
     assert.ok(list.includes('<a id="edit" href="/timeline/edit?token=tl">Edit</a>'), list);

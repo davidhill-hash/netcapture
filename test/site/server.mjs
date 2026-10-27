@@ -1422,6 +1422,54 @@ const pages = {
     ),
 
   /**
+   * A page that writes what a web UI must show as text and never run: HTML
+   * and a script in its title, its heading, a button's name, a form's name,
+   * a field's label and name, a request's query and a WebSocket frame, with
+   * terminal escapes (ESC [2J, ESC [31m) and the character that reverses a
+   * line (U+202E) beside them, as character references in the markup. Go
+   * asks GraphQL for SearchPosts and fetches items with a script in its
+   * query; the note is saved (PUT JSON) 400 ms after it was last typed into,
+   * so that what a person types there, HTML too, is a value a request
+   * carries; Live opens a socket and sends a frame, and window.closeLive()
+   * closes it. Ready when its body's data-ready is yes; it counts what came
+   * back on its body (data-*). test/e2e/scenarios/web-timeline.mjs reads a
+   * recording of it back in the web UI.
+   */
+  hostile: ({ token }) =>
+    html(
+      `&lt;/title&gt;&lt;img src=x onerror=&quot;window.__pwned='title'&quot;&gt; &#27;[2J&#27;[31mHostile ${token} &#x202E;evil`,
+      `<main>
+         <h1>&lt;img src=x onerror=&quot;window.__pwned='h1'&quot;&gt; &#27;[31mHeading &#x202E;txet</h1>
+         <p><button id="go" type="button" aria-label="&lt;script&gt;window.__pwned='button'&lt;/script&gt; &#27;[31mGo &#x202E;now">Go</button></p>
+         <form id="f" aria-label="&lt;b&gt;Notes&lt;/b&gt;">
+           <p><label for="note">&lt;i&gt;Note&lt;/i&gt;</label> <input id="note" name="note&quot;&gt;&lt;svg onload=x&gt;" autocomplete="off"></p>
+         </form>
+         <p><button id="live" type="button">Live</button></p>
+       </main>`,
+      `const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       $('f').addEventListener('submit', (e) => e.preventDefault());
+       $('go').addEventListener('click', () => {
+         postJson('/graphql?token=${token}', { operationName: 'SearchPosts', query: 'query SearchPosts { posts { id } }' }).then(() => count('searched'));
+         fetch('/api/items.json?token=${token}&q=' + encodeURIComponent('<script>alert(1)</' + 'script>')).then((r) => r.text()).then(() => count('fetched'));
+       });
+       let saving = null;
+       $('note').addEventListener('input', () => {
+         clearTimeout(saving);
+         saving = setTimeout(() => fetch('/api/sink?kind=hostile-note', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: $('note').value }) }).then((r) => r.text()).then(() => count('saved')), 400);
+       });
+       let ws = null;
+       $('live').addEventListener('click', () => {
+         ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-live');
+         ws.onopen = () => ws.send('<img src=x onerror="window.__pwned=\\'frame\\'"> \\u001b[31m');
+         ws.onmessage = () => count('said');
+         ws.onclose = () => count('closed');
+       });
+       window.closeLive = () => ws.close(1000, 'done');
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A server-rendered admin page, for what the agent's listeners cost: a
    * search form and a table of `rows` posts, each with a checkbox, a link,
    * an author, a status and Edit and Delete buttons in nested markup.
@@ -2002,6 +2050,8 @@ function routes(site) {
   r.set('/timeline/edit', (req, res, url) => sendHtml(res, pages.timelineEdit({ token: params(url).text('token', 'timeline') })));
   r.set('/timeline/post', (req, res, url) => sendHtml(res, pages.timelinePost({ token: params(url).text('token', 'timeline') })));
   r.set('/timeline/other', (req, res, url) => sendHtml(res, pages.timelineOther({ token: params(url).text('token', 'timeline') })));
+  // What a web UI must show as text (see pages.hostile).
+  r.set('/hostile', (req, res, url) => sendHtml(res, pages.hostile({ token: params(url).text('token', 'hostile') })));
   r.set('/timeline/app.css', (req, res) => send(res, 200, 'text/css', 'main { font-family: sans-serif; }\n'));
   r.set('/timeline/app.js', (req, res) => send(res, 200, 'application/javascript', "document.body.dataset.app = 'loaded';\n"));
   /** The edit page's form: a POST answered with a redirect to the post, as a form that saves does. */
