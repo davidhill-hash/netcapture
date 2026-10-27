@@ -110,16 +110,18 @@ async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infin
 
 /**
  * A proxy in front of `target` that can say the server has no chunk views,
- * and give the bodies of its chunk views as blob references, as a server
- * with the blobs feature does. `log` is every request it was sent.
+ * give the bodies of its chunk views as blob references, as a server with
+ * the blobs feature does, and give `har` as every HAR download. `log` is
+ * every request it was sent.
  */
-async function startProxy(target, { noChunkViews = false, blobs = false } = {}) {
+async function startProxy(target, { noChunkViews = false, blobs = false, har = null } = {}) {
   const log = [];
   const server = createServer(async (req, res) => {
     log.push(req.url);
     const upstream = await fetch(`${target}${req.url}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     const url = new URL(req.url, 'http://x');
     let body = Buffer.from(await upstream.arrayBuffer());
+    if (har !== null && /^\/api\/captures\/[^/]+$/.test(url.pathname) && !url.searchParams.has('view') && upstream.ok) body = Buffer.from(har);
     if (url.pathname === '/api/ingest' && noChunkViews) {
       const caps = JSON.parse(body);
       caps.views = caps.views.filter((v) => v !== 'chunks' && v !== 'chunk');
@@ -454,6 +456,13 @@ try {
   const noSecret = await run(['endpoints'], { base, cache: freshCache(), secret: null });
   const badFormat = await at(['channels', '--format', 'yaml']);
   const missingFile = await run(['endpoints', '--file', join(dir, 'none.har')], { cache: freshCache(), secret: null });
+  // A HAR whose second entry is not JSON, and holds a terminal's escapes.
+  const brokenHar = '{"log":{"version":"1.2","entries":[{"a":1},{"x": \u001b]0;pwned\u0007\u202e}]}}';
+  await writeFile(join(dir, 'broken.har'), brokenHar);
+  const brokenFile = await run(['endpoints', '--file', join(dir, 'broken.har')], { cache: freshCache(), secret: null });
+  const brokenProxy = await startProxy(base, { noChunkViews: true, har: brokenHar });
+  proxies.push(brokenProxy);
+  const brokenDownload = await run(['endpoints', '--capture', LIGHT_ID], { base: brokenProxy.base, cache: freshCache() });
   check('the project is the server\'s one, or --project names it; what is missing is said', () => {
     assert.equal(onePrj.code, 0, onePrj.stderr);
     assert.equal(lines(onePrj)[0], 'acme-shop · 1 capture (Oct 27) · 52 requests · 10 API endpoints on 2 origins');
@@ -464,6 +473,12 @@ try {
     assert.match(noSecret.stderr, /^NETCAPTURE_SECRET is not set/);
     assert.equal(badFormat.stderr, '--format takes text or json\n');
     assert.equal(missingFile.stderr, `${join(dir, 'none.har')}: no such file\n`);
+  });
+  check('a HAR that is not one, from a file or a server, is said to be by where, its text never written to the terminal', () => {
+    assert.equal(brokenFile.code, 1);
+    assert.equal(brokenFile.stderr, `${join(dir, 'broken.har')}: not a HAR: entry 1, at character 43, is not JSON\n`);
+    assert.equal(brokenDownload.code, 1);
+    assert.equal(brokenDownload.stderr, `the HAR download of ${LIGHT_ID}: not a HAR: entry 1, at character 43, is not JSON\n`);
   });
 } finally {
   for (const proxy of proxies) await proxy.stop();

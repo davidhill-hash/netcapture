@@ -26,7 +26,8 @@
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
 
-import { fail, withProject } from '../lib/client.mjs';
+import { CliError, fail, withProject } from '../lib/client.mjs';
+import { plain, printable } from '../lib/events.mjs';
 import { ALGORITHM, FLOW_WINDOW_MS, createDigester, createSources, primeSources } from './digest.mjs';
 import { harItems } from './har-split.mjs';
 
@@ -219,7 +220,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
         }
       })(),
     );
-    const record = await digestHar(stream, rules);
+    let record;
+    try {
+      record = await digestHar(stream, rules);
+    } catch (err) {
+      if (err instanceof CliError) throw err;
+      fail(`the HAR download of ${plain(row.id, 120)}: ${printable(err.message, 300)}`);
+    }
     read.chunks += 1;
     read.bytes += counted.bytes;
     return [{ seq: 0, key: { har: true }, digest: record.digest, state: record.state }];

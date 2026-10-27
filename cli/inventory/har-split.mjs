@@ -10,6 +10,12 @@
 // inside a string, and after a backslash. Text is cut anywhere, in the
 // middle of a string, an escape or a number included. Pure, with no I/O;
 // harItems() reads a stream of bytes through it.
+//
+// What is not a HAR is said by where it is, never by quoting it: JSON.parse's
+// message quotes the text it could not read, and a HAR is a page's and a
+// server's bytes, which a terminal would run as escapes.
+
+import { quote } from '../lib/events.mjs';
 
 const WHITESPACE = new Set([32, 9, 10, 13]);
 const ITEMS = Object.freeze({ entries: 'entry', pages: 'page', _events: 'event' });
@@ -32,7 +38,9 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
   let lastKey = null;
   let rootSeen = false;
   let closed = false;
-  // The item being read: { kind, name, depth, primitive, parts, size }.
+  // How many characters were written before the text being read.
+  let before = 0;
+  // The item being read: { kind, name, at, depth, primitive, parts, size }.
   let item = null;
   const counts = { entry: 0, page: 0, event: 0 };
 
@@ -42,14 +50,14 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
 
   /** The item the text so far completes, parsed, onto `out`. */
   function finish(out, last) {
-    const { kind, name, parts, size } = item;
+    const { kind, name, at, parts, size } = item;
     item = null;
     if (kind === 'member' && size + last.length > memberMax) return out.push({ kind, name, value: undefined, skipped: true });
     let value;
     try {
       value = JSON.parse(parts.length ? parts.join('') + last : last);
-    } catch (err) {
-      notHar(`a ${kind === 'member' ? `member ${JSON.stringify(name)}` : kind} that is not JSON (${err.message})`);
+    } catch {
+      notHar(`${kind === 'member' ? `its member ${quote(name, 80)}` : `${kind} ${counts[kind]}`}, at character ${at}, is not JSON`);
     }
     if (kind === 'member') out.push({ kind, name, value });
     else out.push({ kind, n: counts[kind]++, value });
@@ -75,7 +83,11 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
           inString = false;
           if (key !== null) {
             key += text.slice(keyFrom, i + 1);
-            lastKey = JSON.parse(key);
+            try {
+              lastKey = JSON.parse(key);
+            } catch {
+              notHar(`a key ending at character ${before + i} is not JSON`);
+            }
             key = null;
             keyFrom = -1;
           }
@@ -111,7 +123,7 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
           if (!stack.length) closed = true;
           continue;
         }
-        if (c !== 34) notHar(`a key expected, not ${JSON.stringify(text[i])}`);
+        if (c !== 34) notHar(`a key expected at character ${before + i}, not ${quote(text[i], 8)}`);
         top.expectKey = false;
         inString = true;
         key = '';
@@ -139,7 +151,7 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
       const splits = top.role === 'log' && c === 91 && Object.hasOwn(ITEMS, lastKey);
       const kind = top.role === 'log' && !splits ? 'member' : top.array && top.role ? top.role : null;
       if (kind) {
-        item = { kind, name: kind === 'member' ? lastKey : null, depth: open ? 1 : 0, primitive: !open, parts: [], size: 0 };
+        item = { kind, name: kind === 'member' ? lastKey : null, at: before + i, depth: open ? 1 : 0, primitive: !open, parts: [], size: 0 };
         from = i;
         if (c === 34) inString = true;
         continue;
@@ -154,6 +166,7 @@ export function createHarSplitter({ memberMax = 4_000_000 } = {}) {
     }
     if (item && from !== -1) keep(text.slice(from));
     if (key !== null && keyFrom !== -1) key += text.slice(keyFrom);
+    before += text.length;
     return out;
   }
 

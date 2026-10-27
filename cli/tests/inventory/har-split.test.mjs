@@ -2,8 +2,9 @@
 // piece at a time, cut anywhere, gives each of its entries, pages and
 // events, parsed, and its other log members, as JSON.parse() would; strings
 // that hold brackets, braces and escaped quotes do not confuse it; a HAR
-// that ends early, or is not one, is an error; a member too large to keep
-// is passed over.
+// that ends early, or is not one, is an error, which says where and never
+// quotes what it could not read; a member too large to keep is passed
+// over.
 //
 //   node cli/tests/inventory/har-split.test.mjs
 
@@ -94,6 +95,35 @@ check('what is not a HAR is an error', () => {
   assert.throws(() => split('[1,2]', 1), /not a HAR/);
   assert.throws(() => split('{"log":{"entries":[{"a":}]}}', 3), /not a HAR/);
   assert.throws(() => split('{"log":{"entries":[{"a":1}]}} trailing', 3), /not a HAR/);
+});
+
+check('an error says where what is not JSON is, and never quotes a control character or a bidi override', () => {
+  // Raw, as a page or a server can send them; and as JSON escapes, which a member's name decodes.
+  const evil = '\u001b]0;pwned\u0007‮';
+  const escaped = '\\u001b]0;pwned\\u0007\\u202e';
+  const message = (text) => {
+    try {
+      split(text, 7);
+    } catch (err) {
+      return err.message;
+    }
+    throw new Error('no error');
+  };
+  const messages = [
+    message(`{"log":{"entries":[{"a":1},{"x": ${evil}}]}}`),
+    message(`{"log":{"version": ${evil}}}`),
+    message(`{"log":{"v${escaped}": ${evil}}}`),
+    message(`{"log":{"a${evil}":1}}`),
+    message(`{"log":{${evil}}}`),
+  ];
+  assert.deepEqual(messages, [
+    'not a HAR: entry 1, at character 27, is not JSON',
+    'not a HAR: its member "version", at character 19, is not JSON',
+    'not a HAR: its member "v\\u001b]0;pwned\\u0007\\u202e", at character 39, is not JSON',
+    'not a HAR: a key ending at character 21 is not JSON',
+    'not a HAR: a key expected at character 8, not "\\u001b"',
+  ]);
+  for (const text of messages) assert.ok(!/[\u0000-\u001f\u007f-\u009f‮]/.test(text), text);
 });
 
 const fixture = fileURLToPath(new URL('../fixtures/acme-shop-light.har', import.meta.url));
