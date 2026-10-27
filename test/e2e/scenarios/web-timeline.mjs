@@ -15,9 +15,11 @@
 // SearchPosts and a fetch), types HTML into the note, which the page saves,
 // opens a socket that sends a frame and is closed, and marks a moment with
 // HTML in the note. While it records, before the socket is closed and the
-// moment marked, the web UI is opened on the capture; a Refresh then brings
-// its Timeline to what `netcapture timeline --limit 0` prints of it, no
-// event twice, having asked only for the events after the last it had. A
+// moment marked, the web UI is opened on the capture, the socket open in
+// Requests; a Refresh then shows the socket with the segment its close
+// filed, and brings the Timeline to what `netcapture timeline --limit 0`
+// prints of it, no event twice, having asked only for the events after
+// the last it had. A
 // second capture records a page with Network only.
 //
 // Then, in a tab of the same browser, the web UI, unlocked: the first
@@ -160,6 +162,12 @@ await h.scenario('web-timeline', async (t) => {
   const live = await openUi(LABEL);
   await live.page.waitForSelector('[data-timeline] > [role=listitem]', { timeout: 15_000 });
   const liveBefore = await linesOf(live.page);
+  // Its socket opened in Requests, while only some of its entries are recorded.
+  const socketUrl = `/ws?token=${token}-live`;
+  await (await findText(live.page, '[role=tab]', 'Requests')).click();
+  await (await findText(live.page, '[data-requests] tbody tr', socketUrl, { exact: false })).click();
+  await live.page.waitForSelector('[data-panel=entry] pre', { timeout: 15_000 });
+  const liveHeadBefore = await live.page.$eval('[data-panel=entry] strong', (el) => el.textContent);
   await page.bringToFront();
   await page.evaluate(() => window.closeLive());
   await counted(page, 'closed');
@@ -174,6 +182,24 @@ await h.scenario('web-timeline', async (t) => {
   t.check('the walk was recorded', Boolean(load && click && typed), captureId);
 
   t.section('Refresh while recording');
+  // The socket's segment filed at its close, on the server.
+  const liveSocket = await h.waitFor(
+    async () => {
+      const rows = (await h.serverIndex({ url: app.url, captureId, project: PROJECT })).filter((row) => row.url?.includes(socketUrl));
+      return rows.length >= 2 ? rows : null;
+    },
+    { timeout: 20_000, what: "the socket's segments on the server" },
+  );
+  await refreshIn(live.page);
+  const liveHeadAfter = await live.page.$eval('[data-panel=entry] strong', (el) => el.textContent);
+  const liveRowAfter = await live.page.$eval(`[data-requests] tbody tr[data-r="${liveSocket[0].n}"]`, (tr) => tr.cells[3].textContent);
+  t.check(
+    'a channel open in Requests shows, after a Refresh, the entries the Refresh brought, as its row does',
+    liveHeadAfter === `channel r${liveSocket[0].n}: ${liveSocket.length} entries joined` && liveRowAfter === `WebSocket · ${liveSocket.length} entries`,
+    `before: ${liveHeadBefore}; after: ${liveHeadAfter}; its row: ${liveRowAfter}; ${liveSocket.length} entries on the server`,
+  );
+  await (await findText(live.page, '[role=tab]', 'Timeline')).click();
+  await live.page.waitForSelector('[data-timeline] > [role=listitem]', { timeout: 15_000 });
   // Against what the CLI prints of the capture now, again if more arrived between the two.
   let liveAfter = [];
   let cliNow = [];

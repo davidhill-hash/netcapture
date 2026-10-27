@@ -300,7 +300,11 @@ function RequestsTab({
   onRefused: () => void;
 }) {
   const [filter, setFilter] = useState('');
-  const [chosen, setChosen] = useState<TimelineRequest | null>(null);
+  // The request chosen, by its r, and looked up in the timeline of this
+  // render: after a Refresh it is the request as read now, a channel with
+  // the segments the Refresh brought.
+  const [chosenR, setChosenR] = useState<number | null>(null);
+  const chosen = chosenR === null ? null : (timeline.byRow.get(chosenR) ?? null);
   const all = requestRows(timeline);
   const matching = filter.trim() ? all.filter((request) => requestMatches(request, filter)) : all;
   const shown = matching.slice(0, MAX_ROWS);
@@ -358,7 +362,7 @@ function RequestsTab({
               const { row } = request;
               const status = typeof row.status === 'number' ? row.status : 0;
               const bad = row.error != null || status >= 400;
-              const open = () => setChosen(request);
+              const open = () => setChosenR(request.r);
               return (
                 <tr
                   key={request.r}
@@ -411,7 +415,7 @@ function RequestsTab({
           base={base}
           id={id}
           request={chosen}
-          onClose={() => setChosen(null)}
+          onClose={() => setChosenR(null)}
           onRefused={onRefused}
         />
       ) : null}

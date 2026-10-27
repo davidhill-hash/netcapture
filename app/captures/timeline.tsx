@@ -326,7 +326,10 @@ function EventPanel({
   const [event, setEvent] = useState<WholeEvent | null>(null);
   const [outline, setOutline] = useState<OutlineRead>(null);
   const [error, setError] = useState<string | null>(null);
-  const [entry, setEntry] = useState<TimelineRequest | null>(null);
+  // The request open in the panel, by its r, looked up in the timeline of this render, as Requests does.
+  const [entryR, setEntryR] = useState<number | null>(null);
+  const entry = entryR === null ? null : (timeline.byRow.get(entryR) ?? null);
+  const setEntry = (request: TimelineRequest | null) => setEntryR(request ? request.r : null);
   // What the reads go by, as values: a Refresh rebuilds the timeline, and a
   // read is made again only when what it reads has changed. The outline
   // nearest the event can, when a Refresh brings the one taken after it.
