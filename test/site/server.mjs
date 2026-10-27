@@ -34,6 +34,7 @@ import { createCipheriv, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { acceptWebSocket } from './websocket.mjs';
 
 export const HOSTS = ['blog', 'pay', 'cdn', 'app'];
@@ -107,8 +108,17 @@ export const BINARY_BODY = [0, 1, 2, 253, 254, 255, 128, 10];
 /** The bytes of the file /entry-facts uploads in a multipart form: a PNG signature, then bytes that are not UTF-8. */
 export const BINARY_FILE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 255, 254, 128];
 
+/** The text /archive/legacy.txt serves in windows-1252, which a browser decodes. */
+export const ARCHIVE_LEGACY_TEXT = 'caf\u00e9 cr\u00e8me br\u00fbl\u00e9e';
+/** The session cookie /archive/cookie sets, for a token. */
+export const archiveCookie = (token) => `${token}-cookie-5d2a9b`;
+/** The stylesheet /archive/style.css serves, for a token. */
+export const archiveStyle = (token) => `/* ${token} */ main { color: teal; }\n`;
+/** The script /archive/app.js serves gzip-compressed, for a token: long enough that compressing it pays. */
+export const archiveScript = (token) => `document.body.dataset.app = '${token}';\n/* ${'archive '.repeat(200)}*/\n`;
+
 /** A 1x1 transparent PNG. */
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
 /**
  * The types /typed serves a body as, by the name its `as` takes: types of
@@ -1503,6 +1513,57 @@ const pages = {
        $('missing').addEventListener('click', () => api('/shop/api/orders/999999').then(() => count('missed')));`,
       `<meta name="csrf-token" content="${shopCsrf(token)}">`,
     ),
+  /**
+   * The page a WACZ export is read back from (netcapture export --format
+   * wacz): its responses come from Chrome in each of the forms a WARC record
+   * must undo. Its stylesheet carries an ETag and no-cache, so that a second
+   * visit revalidates it (a 304 with the body Chrome kept); its script is
+   * served gzip-compressed and a text in windows-1252, which Chrome decodes;
+   * its image comes through a redirect, and an image is inlined as data:.
+   * As it loads it takes a session cookie, which its later requests send
+   * back, sends a JSON POST and a urlencoded PUT, which a replay tool looks
+   * up by their bodies, a POST to another origin with a header that needs a
+   * preflight, and a beacon, and aborts a request it made. A sign-in form
+   * POSTs a password and is answered with a page, a document loaded by
+   * POST, which links back for the second visit. Ready when the last request
+   * of its visit (/archive/done) is answered.
+   */
+  archive: ({ token, visit, app }) =>
+    html(
+      `Archive ${token}`,
+      `<link rel="stylesheet" href="/archive/style.css?token=${token}">
+       <main><h1>Archive</h1>
+         <p><img id="logo" src="/redirect?to=/archive/logo.png" alt="" width="1" height="1">
+            <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="" width="1" height="1"></p>
+         <form id="form" method="POST" action="/archive/sign-in?token=${token}" aria-label="Sign in">
+           <label>User <input id="user" name="user" autocomplete="off"></label>
+           <label>Password <input id="password" name="password" type="password" autocomplete="off"></label>
+           <button id="go">Sign in</button>
+         </form>
+       </main>
+       <script src="/archive/app.js?token=${token}"></script>`,
+      `const text = (r) => r.text();
+       (async () => {
+         await fetch('/archive/cookie?token=${token}').then(text);
+         document.body.dataset.legacy = await fetch('/archive/legacy.txt?token=${token}').then(text);
+         await fetch('/archive/api?token=${token}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: 'tea cups', n: ${visit}, tags: ['green', 'black'] }) }).then(text);
+         await fetch('/archive/api?token=${token}', { method: 'PUT', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'name=Ada%20Lovelace&visit=${visit}' }).then(text);
+         await fetch('${app}/archive/api?token=${token}', { method: 'POST', headers: { 'content-type': 'application/json', 'x-archive': '${token}' }, body: '{"cross":${visit}}' }).then(text);
+         navigator.sendBeacon('/archive/beacon?token=${token}', 'visit=${visit}');
+         const abort = new AbortController();
+         const slow = fetch('/slow?ms=10000&token=${token}-${visit}', { signal: abort.signal }).then(text, () => 'aborted');
+         setTimeout(() => abort.abort(), 100);
+         document.body.dataset.aborted = await slow;
+         const logo = document.getElementById('logo');
+         if (!logo.complete) await new Promise((resolve) => logo.addEventListener('load', resolve));
+         await fetch('/archive/done?token=${token}&visit=${visit}').then(text);
+         document.body.dataset.ready = 'yes';
+       })();`,
+    ),
+  /** The archive page's sign-in form, answered with a page of its own: a document loaded by POST. */
+  archiveSignedIn: ({ token }) =>
+    html('Signed in – Archive', `<main><h1>Signed in</h1><p><a id="back" href="/archive?token=${token}&visit=2">Archive</a></p></main>`, 'document.body.dataset.ready = "yes";'),
+
   /** An order's page in the shop: it reads the order, by the id in its path, sending the CSRF token back. */
   shopOrder: ({ token, id }) =>
     html(
@@ -2224,6 +2285,49 @@ function routes(site) {
     const email = String(url.searchParams.get('email') ?? '');
     shopJson(res, 200, { customer: { id: 7001, email, name: 'Ada' } });
   });
+  // --- the archive (netcapture export --format wacz; see pages.archive) -------------
+  const archiveToken = (url) => params(url).text('token', 'archive');
+  r.set('/archive', (req, res, url) => {
+    const p = params(url);
+    sendHtml(res, pages.archive({ token: archiveToken(url), visit: p.int('visit', 1, { min: 1, max: 9 }), app: site.origin('app') }));
+  });
+  /** Revalidated on each use (no-cache): a request with its ETag gets a 304. */
+  r.set('/archive/style.css', (req, res, url) => {
+    const etag = `"${archiveToken(url)}-style"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+      return res.end();
+    }
+    res.writeHead(200, { 'content-type': 'text/css', etag, 'cache-control': 'no-cache' });
+    res.end(archiveStyle(archiveToken(url)));
+  });
+  r.set('/archive/app.js', (req, res, url) => {
+    res.writeHead(200, { 'content-type': 'application/javascript', 'content-encoding': 'gzip', 'cache-control': 'no-store' });
+    res.end(gzipSync(archiveScript(archiveToken(url))));
+  });
+  r.set('/archive/legacy.txt', (req, res) => send(res, 200, 'text/plain; charset=windows-1252', Buffer.from(ARCHIVE_LEGACY_TEXT, 'latin1')));
+  r.set('/archive/logo.png', (req, res) => send(res, 200, 'image/png', PNG));
+  r.set('/archive/cookie', (req, res, url) => sendJson(res, { ok: true }, { 'set-cookie': `archive_session=${archiveCookie(archiveToken(url))}; Path=/; HttpOnly` }));
+  /** Any method, with the CORS a page of the blog host needs to POST JSON with an X-Archive header from another origin. */
+  r.set('/archive/api', async (req, res, url, { row }) => {
+    const cors = { 'access-control-allow-origin': site.origin('blog'), 'access-control-allow-headers': 'content-type, x-archive', 'access-control-allow-methods': 'POST, PUT' };
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { ...cors, 'cache-control': 'no-store' });
+      return res.end();
+    }
+    row.body = (await readBody(req)).toString('utf8');
+    sendJson(res, { ok: true, method: req.method }, cors);
+  });
+  r.set('/archive/beacon', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('utf8');
+    res.writeHead(204, { 'cache-control': 'no-store' });
+    res.end();
+  });
+  r.set('/archive/sign-in', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('utf8');
+    sendHtml(res, pages.archiveSignedIn({ token: archiveToken(url) }));
+  });
+  r.set('/archive/done', (req, res) => sendJson(res, { ok: true }));
   /** A beacon's collector, on the cdn host, which serves no pages: 204, whatever it is sent. */
   r.set('/v2/collect', async (req, res, url, { row }) => {
     row.body = (await readBody(req)).toString('utf8');

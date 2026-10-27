@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
+import { ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -601,6 +601,49 @@ try {
     await until(() => messages.length === 2, 'two pushed events');
     assert.deepEqual(messages.map((m) => JSON.parse(m).event), ['cart.updated', 'order.status']);
     ws.close();
+  });
+
+  await check('/archive: a stylesheet revalidated by its ETag, a gzip-compressed script, a text in windows-1252, an image behind a redirect, a session cookie, an API that takes any method and answers a preflight from the blog host, a beacon, a sign-in answered with a page, and the request that ends a visit', async () => {
+    const page = await (await fetch(local('/archive?token=ar&visit=2'))).text();
+    for (const part of [
+      '<title>Archive ar</title>',
+      '<link rel="stylesheet" href="/archive/style.css?token=ar">',
+      '<img id="logo" src="/redirect?to=/archive/logo.png"',
+      '<img src="data:image/gif;base64,',
+      '<form id="form" method="POST" action="/archive/sign-in?token=ar"',
+      '<script src="/archive/app.js?token=ar"></script>',
+      `fetch('${site.origin('app')}/archive/api?token=ar', { method: 'POST', headers: { 'content-type': 'application/json', 'x-archive': 'ar' }, body: '{"cross":2}' })`,
+      "navigator.sendBeacon('/archive/beacon?token=ar', 'visit=2');",
+      "await fetch('/archive/done?token=ar&visit=2')",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    const style = await fetch(local('/archive/style.css?token=ar'));
+    assert.equal(await style.text(), archiveStyle('ar'));
+    assert.equal(style.headers.get('cache-control'), 'no-cache');
+    const again = await fetch(local('/archive/style.css?token=ar'), { headers: { 'if-none-match': style.headers.get('etag') } });
+    assert.equal(again.status, 304);
+    // fetch() decodes gzip itself; the header says it was sent compressed.
+    const script = await fetch(local('/archive/app.js?token=ar'));
+    assert.equal(script.headers.get('content-encoding'), 'gzip');
+    assert.equal(await script.text(), archiveScript('ar'));
+    const legacy = await fetch(local('/archive/legacy.txt'));
+    assert.equal(legacy.headers.get('content-type'), 'text/plain; charset=windows-1252');
+    assert.deepEqual(Buffer.from(await legacy.arrayBuffer()), Buffer.from(ARCHIVE_LEGACY_TEXT, 'latin1'));
+    const hop = await fetch(local('/redirect?to=/archive/logo.png'), { redirect: 'manual' });
+    assert.equal(hop.headers.get('location'), '/archive/logo.png');
+    assert.deepEqual(Buffer.from(await (await fetch(local('/archive/logo.png'))).arrayBuffer()), PNG);
+    assert.equal((await fetch(local('/archive/cookie?token=ar'))).headers.get('set-cookie'), `archive_session=${archiveCookie('ar')}; Path=/; HttpOnly`);
+    const preflight = await fetch(local('/archive/api', 'app'), { method: 'OPTIONS', headers: { origin: site.origin('blog'), 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type, x-archive' } });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), site.origin('blog'));
+    assert.match(preflight.headers.get('access-control-allow-headers'), /x-archive/);
+    assert.deepEqual(await (await fetch(local('/archive/api', 'app'), { method: 'PUT', body: 'a=1' })).json(), { ok: true, method: 'PUT' });
+    assert.equal((await fetch(local('/archive/beacon'), { method: 'POST', body: 'visit=1' })).status, 204);
+    const signed = await fetch(local('/archive/sign-in?token=ar'), { method: 'POST', body: new URLSearchParams({ user: 'ada', password: 'x' }) });
+    assert.equal(signed.status, 200);
+    assert.ok((await signed.text()).includes('<a id="back" href="/archive?token=ar&visit=2">'));
+    assert.deepEqual(await (await fetch(local('/archive/done'))).json(), { ok: true });
   });
 
   await check('/admin/posts renders as many rows as asked for, /app builds as many cards, under a search field, and /app/views renders hash routes in a shadow root', async () => {
