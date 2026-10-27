@@ -10,7 +10,9 @@
 // fresh document, not as far as the first capture left them. An agent whose
 // port does not answer after a worker restart takes an outline after a
 // click, which it holds for the port, and Stop comes first: the next
-// capture records none of it. What the agent's world holds
+// capture records none of it. Stop comes while Snapshot now's outline
+// waits for an idle callback whose id is that of a timer of the agent's
+// world, which still fires. What the agent's world holds
 // (`__netcapture.state()`) is read with chrome.scripting, in that world,
 // where the port is made one that does not answer.
 
@@ -129,4 +131,46 @@ await h.scenario('outline-agent', async (t) => {
     JSON.stringify({ session: session?.t, outlines: outlinesAfter.map((e) => [e.reason, e.t]) }),
   );
   await ext.stopCapture();
+
+  // --- Stop while an outline waits for the page to be idle -----------------------
+  t.section('Stop while an outline waits for the page to be idle');
+  await ext.startCapture({ label: 'idle', project: PROJECT });
+  await ext.waitForAttached([shopTab]);
+  await eventOf((e) => e.kind === 'outline' && e.tab === shopTab && e.reason === 'load', 'the load outline of the shop');
+  // A timer of the agent's world, and an idle callback that never comes,
+  // given that timer's id: the two kinds of id are numbered apart, and can meet.
+  await ext.evaluate(
+    async (id) =>
+      chrome.scripting.executeScript({
+        target: { tabId: id },
+        func: () => {
+          globalThis.__e2eFired = false;
+          const timer = setTimeout(() => (globalThis.__e2eFired = true), 3000);
+          globalThis.__e2eIdle = globalThis.requestIdleCallback;
+          globalThis.requestIdleCallback = () => timer;
+        },
+      }),
+    shopTab,
+  );
+  // Its pace: a second after the load outline, Snapshot now's goes to wait for the page to be idle.
+  await h.observationWindow(1200);
+  await ext.snapshotNow('', { page: shop });
+  await h.observationWindow(300);
+  await ext.stopCapture();
+  // Past the timer's 3 seconds.
+  await h.observationWindow(3200);
+  const fired = await ext.evaluate(
+    async (id) =>
+      (
+        await chrome.scripting.executeScript({
+          target: { tabId: id },
+          func: () => {
+            globalThis.requestIdleCallback = globalThis.__e2eIdle;
+            return globalThis.__e2eFired;
+          },
+        })
+      )[0]?.result,
+    shopTab,
+  );
+  t.check('Stop drops the outline waiting for an idle callback without cancelling a timer of the same number', fired === true, String(fired));
 });

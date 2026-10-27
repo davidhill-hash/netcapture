@@ -218,6 +218,7 @@
   let settling = null;
   let wanted = null;
   let outlineTimer = null;
+  /** The wait for the page to be idle: { id, idle }, `idle` when the id is requestIdleCallback's, not setTimeout's. */
   let idleHandle = null;
   let lastOutline = -Infinity;
   let outlineGap = OUTLINE_MS;
@@ -1769,7 +1770,9 @@
         wanted = null;
         if (next && state === 'armed') takeOutline(next.reason, next.of);
       };
-      idleHandle = root.requestIdleCallback ? root.requestIdleCallback(run, { timeout: OUTLINE_IDLE_MS }) : setTimeout(run, 0);
+      // Each kind of id is cancelled by its own function: the two are numbered
+      // apart, and the other's could cancel a timer of the same number.
+      idleHandle = root.requestIdleCallback ? { id: root.requestIdleCallback(run, { timeout: OUTLINE_IDLE_MS }), idle: true } : { id: setTimeout(run, 0), idle: false };
     }, wait);
   }
 
@@ -1784,10 +1787,8 @@
     endSettle();
     clearTimeout(outlineTimer);
     outlineTimer = null;
-    if (idleHandle !== null) {
-      if (root.cancelIdleCallback) root.cancelIdleCallback(idleHandle);
-      clearTimeout(idleHandle);
-    }
+    if (idleHandle?.idle) root.cancelIdleCallback?.(idleHandle.id);
+    else if (idleHandle) clearTimeout(idleHandle.id);
     idleHandle = null;
     wanted = null;
     deferredOutline = null;
