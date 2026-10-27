@@ -226,7 +226,10 @@ chrome.tabs.sendMessage = async (tabId, msg) => {
  * postMessage() lands in `sent`, its disconnect() closes the port without
  * telling itself; post() is the agent sending, drop() the agent's end going,
  * which the worker hears. deliver() is a message the agent sent before the
- * worker let the port go, which the worker's listener handles after.
+ * worker let the port go, which the worker's listener handles after. The
+ * agent answers each sync the worker asks for, as an armed one does, unless
+ * `holdSyncs` is set: answerSyncs() then answers those asked, and those to
+ * come.
  */
 function fakePort(name, sender) {
   const messageListeners = [];
@@ -236,11 +239,20 @@ function fakePort(name, sender) {
     sender,
     sent: [],
     disconnected: false,
+    holdSyncs: false,
+    heldSyncs: [],
     onMessage: { addListener: (fn) => messageListeners.push(fn) },
     onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
     postMessage: (msg) => {
       if (port.disconnected) throw new Error('Attempting to use a disconnected port object');
       port.sent.push(structuredClone(msg));
+      if (msg?.t !== 'sync') return;
+      if (port.holdSyncs) port.heldSyncs.push(msg.n);
+      else setTimeout(() => port.post({ t: 'synced', n: msg.n }), 0);
+    },
+    answerSyncs: () => {
+      port.holdSyncs = false;
+      for (const n of port.heldSyncs.splice(0)) port.post({ t: 'synced', n });
     },
     disconnect: () => void (port.disconnected = true),
     post: (msg) => {
@@ -3710,6 +3722,85 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(refusedPort.disconnected, true);
   });
 
+  // What the agent reports of a field being edited: a one-time code, which
+  // the page then sends under a name that says nothing of it.
+  const CODE = '834291';
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:4', v: CODE, r: 'one-time-code', c: true, at: Date.now() }] });
+  refusedPort.post({ t: 'live', items: [{ f: 'q1w2e3:5', v: 'from-a-tab-not-recorded', r: 'password', at: Date.now() }] });
+  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', value: { masked: 'one-time-code' }, target: { role: 'textbox', name: 'Code', tag: 'input' } }] });
+  await eventSeen(captureId, (e) => e.kind === 'input', 'the commit');
+  bodies.verify1 = '{"ok":true}';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'verify1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: `https://example.com/api/verify?c=${CODE}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${CODE}","other":"from-a-tab-not-recorded"}`, hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'verify1', type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'verify1', timestamp: 1000.1, encodedDataLength: 11 });
+  let verify = null;
+  for (const deadline = Date.now() + 5000; !verify; await new Promise((resolve) => setTimeout(resolve, 2))) {
+    if (Date.now() > deadline) throw new Error('the verify request was not stored within 5 s');
+    const isVerify = (e) => e.request.url.startsWith('https://example.com/api/verify');
+    verify = (await store.readAll(captureId)).entries.find(isVerify) ?? chunks(captureId).flatMap((c) => c.entries ?? []).find(isVerify) ?? null;
+  }
+  check("a value an armed agent reports for a credential field is masked wherever the page sends it, before the entry is stored; a refused port's are not taken", () => {
+    assert.equal(verify.request.url, 'https://example.com/api/verify?c=%5Bmasked%3Aone-time-code%5D');
+    assert.equal(verify.request.postData.text, '{"code":"[masked:one-time-code]","other":"from-a-tab-not-recorded"}');
+  });
+  const allEvents = [...sentEvents(captureId), ...(await queuedEvents(captureId))];
+  check('a live value is never an event, and is in none', () => {
+    assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
+    assert.equal(JSON.stringify(allEvents).includes(CODE), false);
+  });
+
+  // A page that sends a one-time code the moment its last digit is typed:
+  // its agent sent the value first, but the debugger's reports of the frame
+  // and of the request that carry it reach the worker before the port
+  // delivers it. Both wait for the agent's answer to a sync, which the port
+  // delivers after the value; meanwhile nothing of them is stored.
+  const LATE = '831758';
+  const stored = async () => [...(await store.readAll(captureId)).entries, ...chunks(captureId).flatMap((c) => c.entries ?? [])];
+  const isLate = (e) => e.request.url === 'wss://example.com/live' || e.request.url === 'https://example.com/api/sink?late';
+  port.holdSyncs = true;
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketCreated', { requestId: 'late.ws', url: 'wss://example.com/live' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'late.ws', timestamp: 1500, wallTime: 1_756_000_500, request: { headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketFrameSent', { requestId: 'late.ws', timestamp: 1500.1, response: { opcode: 1, payloadData: `{"code":"${LATE}"}` } });
+  bodies.late1 = 'ok';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'late1',
+    wallTime: 1_756_000_500,
+    timestamp: 1500,
+    type: 'Fetch',
+    request: { url: 'https://example.com/api/sink?late', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${LATE}"}`, hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'late1', type: 'Fetch', response: { status: 200, mimeType: 'text/plain', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'late1', timestamp: 1500.2, encodedDataLength: 2 });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.webSocketClosed', { requestId: 'late.ws', timestamp: 1500.3 });
+  // Time for both to be stored, were they not waiting: the body takes 20 ms.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const storedWhileWaiting = (await stored()).filter(isLate);
+  const syncsAsked = port.heldSyncs.length;
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:6', v: LATE, r: 'one-time-code', at: Date.now() }] });
+  port.answerSyncs();
+  let late = [];
+  for (const deadline = Date.now() + 5000; late.length < 2; await new Promise((resolve) => setTimeout(resolve, 2))) {
+    if (Date.now() > deadline) throw new Error('the frame and the request were not stored within 5 s');
+    late = (await stored()).filter(isLate);
+  }
+  const lateSocket = late.find((e) => e._resourceType === 'WebSocket');
+  const lateRequest = late.find((e) => e._resourceType !== 'WebSocket');
+  check('a frame and a request that reach the worker before the value they carry wait for the agent to sync, and nothing of them is stored meanwhile', () => {
+    assert.deepEqual(storedWhileWaiting, []);
+    assert.ok(syncsAsked >= 1, String(syncsAsked));
+  });
+  check('then both are masked by that value, and it is nowhere in what was stored', () => {
+    assert.deepEqual(lateSocket._webSocketMessages.map((m) => m.data), ['{"code":"[masked:one-time-code]"}']);
+    assert.equal(lateRequest.request.postData.text, '{"code":"[masked:one-time-code]"}');
+    assert.equal(JSON.stringify(late).includes(LATE), false);
+  });
+
   // Chrome detaches tab 9, as when it gains another extension's frame, and
   // attaches it again a moment later. Its agent's port stays bound: what it
   // sends meanwhile is not recorded, and what it sends after is.
@@ -3888,6 +3979,139 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // What a page sends is masked once the agents have synced: every agent of
+  // the capture, whose values mask every tab, and those on their way to
+  // being armed, which hold what they record until they are.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  storage.pageIgnore = ['.private'];
+  const capture = await send({ type: 'start', label: 'agent-sync', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const stored = async () => [...(await store.readAll(captureId)).entries, ...chunks(captureId).flatMap((c) => c.entries ?? [])];
+  const storedAt = async (url) => {
+    for (const deadline = Date.now() + 5000; ; await new Promise((resolve) => setTimeout(resolve, 2))) {
+      const found = (await stored()).find((e) => e.request.url === url);
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error(`${url} was not stored within 5 s`);
+    }
+  };
+  /** What is stored of `url` in time for it to be, were it not waiting: its body takes 20 ms. */
+  const storedSoon = async (url) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return (await stored()).filter((e) => e.request.url === url);
+  };
+  /** A POST of `body` by tab 7's page, as the debugger reports it, start to end. */
+  const posted = (id, url, body) => {
+    bodies[id] = 'ok';
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_000,
+      timestamp: 2000,
+      type: 'Fetch',
+      request: { url, method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: body, hasPostData: true },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'text/plain', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 2000.1, encodedDataLength: 2 });
+  };
+  /** An agent's port that sends `items` as live values once it is armed, as an agent sends what it held. */
+  const holding = (sender, items) => {
+    const port = fakePort('netcapture-page', sender);
+    const postMessage = port.postMessage;
+    port.postMessage = (msg) => {
+      postMessage(msg);
+      if (msg?.t === 'arm') port.post({ t: 'live', items });
+    };
+    return port;
+  };
+  const MASKED = '{"code":"[masked:one-time-code]"}';
+
+  // A verification popup, tab 9: the code typed there, which the page of
+  // tab 7, its opener, sends.
+  const opener = await agentPortFrom(contentScript());
+  const popup = await agentPortFrom(contentScript({ tabId: 9, url: 'https://example.com/other' }));
+  const POPUP_CODE = '582913';
+  const CROSS = 'https://example.com/api/sink?cross';
+  popup.holdSyncs = true;
+  posted('cross1', CROSS, `{"code":"${POPUP_CODE}"}`);
+  const crossMeanwhile = await storedSoon(CROSS);
+  const popupAsked = popup.heldSyncs.length;
+  popup.post({ t: 'live', items: [{ f: 'q1w2e3:7', v: POPUP_CODE, r: 'one-time-code', at: Date.now() }] });
+  popup.answerSyncs();
+  const cross = await storedAt(CROSS);
+  check("what one tab's page sends waits for the agents of every tab, and is masked by a value typed in another", () => {
+    assert.deepEqual(crossMeanwhile, []);
+    assert.ok(popupAsked >= 1 && opener.sent.some((m) => m.t === 'sync'), String(popupAsked));
+    assert.equal(cross.request.postData.text, MASKED);
+  });
+
+  // A frame's first hello, answered once the tab's frames have said which
+  // of theirs are never described: a code pasted into it meanwhile, which
+  // the agent holds until its port is armed, and which the page sends.
+  let framesAnswer;
+  frameAnswers.reports = () =>
+    new Promise((resolve) => {
+      framesAnswer = () => resolve([{ frameId: 0, result: { path: [], ignored: [] } }]);
+    });
+  const card = contentScript({ frameId: 3, url: 'https://pay.example.test/card', tabUrl: 'https://example.com/' });
+  const helloAnswered = helloFrom(card, { path: [0] });
+  const FRAME_CODE = '604127';
+  const PENDING = 'https://example.com/api/sink?pending';
+  posted('pending1', PENDING, `{"code":"${FRAME_CODE}"}`);
+  const pendingMeanwhile = await storedSoon(PENDING);
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  framesAnswer();
+  const armed = await helloAnswered;
+  // Armed, it connects its port at once, says hello again, and sends what it held once that is armed too.
+  const cardPort = holding(card, [{ f: 'z9y8x7:2', v: FRAME_CODE, r: 'one-time-code', at: Date.now() }]);
+  listeners.connect(cardPort);
+  cardPort.post({ t: 'hello', url: card.url, top: false, path: [0], prerendering: false });
+  const pending = await storedAt(PENDING);
+  check('a request waits for an agent on its way to being armed, as a frame whose first hello is being answered, and is masked by what it held', () => {
+    assert.deepEqual(pendingMeanwhile, []);
+    assert.deepEqual([armed.arm, cardPort.sent[0]?.t], [true, 'arm']);
+    assert.ok(cardPort.sent.some((m) => m.t === 'sync'));
+    assert.equal(pending.request.postData.text, MASKED);
+  });
+
+  // The worker restarts, and tab 7 is slow to be attached again, as with a
+  // dialog open. The armed agents' ports went with the old worker; the new
+  // one asks them back at once. What tab 7's page sends meanwhile, which
+  // the debugger reports, since its session outlives the worker, waits for
+  // the agent to be armed again and hand over what it held.
+  const RESUME_CODE = '739204';
+  const RESUMED = 'https://example.com/api/sink?resumed';
+  const messaged = tabMessages.length;
+  const injected = injections.length;
+  slowEnable.add(7);
+  await import('../background.js?agent-sync');
+  for (const port of [opener, popup, cardPort]) port.drop();
+  await until(() => [...waiting].some((call) => call.tabId === 7), "the new worker's Network.enable on tab 7");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const recalled = tabMessages.slice(messaged).filter((m) => m.msg.t === 'recheck' && m.tabId === 7).length;
+  const injectedMeanwhile = injections.slice(injected).filter((i) => i.target.tabId === 7).length;
+  const back = holding(contentScript(), [{ f: 'q1w2e3:9', v: RESUME_CODE, r: 'one-time-code', at: Date.now() }]);
+  listeners.connect(back);
+  back.post({ t: 'hello', url: 'https://example.com/', top: true, path: [], prerendering: false });
+  posted('resume1', RESUMED, `{"code":"${RESUME_CODE}"}`);
+  const resumedMeanwhile = await storedSoon(RESUMED);
+  unblock(7);
+  const resumed = await storedAt(RESUMED);
+  await stopAndDrain();
+  check('after a worker restart, the agents of the tabs the capture takes over are asked to reconnect before those are attached again', () =>
+    assert.deepEqual([recalled > 0, injectedMeanwhile], [true, 0]));
+  check('and what a page sends before its agent is armed again waits for it, and is masked by what it held', () => {
+    assert.deepEqual(resumedMeanwhile, []);
+    assert.equal(back.sent[0]?.t, 'arm');
+    assert.equal(resumed.request.postData.text, MASKED);
+  });
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  delete storage.pageIgnore;
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // A single-page app that loads at a sign-in view the exclude filter leaves
   // out, and moves on to its dashboard within the same document: its top
   // frame's agent, turned away at the load, is asked to say hello again,
@@ -4004,7 +4228,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(registered.size, 0);
     assert.equal(injections.length, injected);
     assert.deepEqual(hello, { arm: false });
-    assert.deepEqual([gap.reason, gap.kinds], ['agent-unavailable', ['click', 'submit', 'key', 'scroll']]);
+    assert.deepEqual([gap.reason, gap.kinds], ['agent-unavailable', ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag']]);
   });
   delete accessLevels.refuse;
   storage.record = null;

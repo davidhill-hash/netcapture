@@ -122,7 +122,7 @@ codebases or clients apart on a shared server.
 | Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the three settings below; changing one makes the choice Custom, and picking Network only sets them back. Presets that also record what happens on the page, such as Light (Network only with Actions), come in later versions; until then Actions is a choice of Custom. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
-| Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys and scrolls, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is not recorded. |
+| Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
@@ -274,10 +274,11 @@ see. [docs/events.md](events.md) describes each kind.
   they were answered. A prompt's answer is masked when the prompt asks for a
   credential.
 - **Actions** a person takes: clicks, form submits, keys such as Enter, Tab,
-  Escape and shortcuts with Ctrl or Meta, and where scrollers came to rest,
-  each with a description of what it was on: its role and name, as a screen
-  reader would give them, its form, the landmarks and the table row it is in,
-  and where it is on the page.
+  Escape and shortcuts with Ctrl or Meta, where scrollers came to rest, what
+  they typed or chose in each field, the files they picked or dropped, and
+  what they dragged where, each with a description of what it was on: its
+  role and name, as a screen reader would give them, its form, the
+  landmarks and the table row it is in, and where it is on the page.
 - **Marks**: while recording, the popup shows **Mark** and a box for a note.
   A mark records that moment, so that it can be found in the capture, and
   the tab the popup was opened over when the capture records that tab.
@@ -285,8 +286,11 @@ see. [docs/events.md](events.md) describes each kind.
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.
 
-What is typed is not recorded yet; a later version adds it, masked. The popup
-counts the events recorded.
+What is typed is recorded as the value a field came to hold, never as
+keystrokes, and with [Mask credentials](#credential-masking) on, as it is by
+default, the value of a credential is masked: a password, a one-time code, a
+card number and its security code, a PIN, a security answer. The popup counts
+the events recorded.
 
 ### Page sites
 
@@ -351,7 +355,8 @@ change what it reads, and it cannot change the page.
   start of the service worker closes it to them first
   (`chrome.storage.local.setAccessLevel`); on a Chrome that cannot, the
   agent is not run, and a `gap` with the reason `agent-unavailable` says
-  that clicks, submits, keys and scrolls are not recorded.
+  that clicks, submits, keys, scrolls, inputs, files and drags are not
+  recorded.
 - **Dormant until armed.** Loaded, a page's top frame listens only for the
   extension, and asks to be armed. A frame inside a page, in every tab and on
   every site while a capture records, since it cannot tell where it is, also
@@ -380,15 +385,62 @@ change what it reads, and it cannot change the page.
   frame's agent, turned away at the load, is armed there.
 - **Listening.** Armed, it listens on the page's window, before the page's own
   listeners, and without ever stopping or changing an event. A form's
-  submit and a scroller's scrollend inside a shadow root stop at the root,
-  so it also listens on each shadow root, open or closed, that a person
-  clicks, focuses, presses a key or turns the mouse wheel in. An event a
-  page's script made rather than a person is not recorded, but for a
-  scroll, which Chrome reports alike whoever made it
+  submit, a scroller's scrollend and a field's change inside a shadow root
+  stop at the root, so it also listens on each shadow root, open or closed,
+  that a person clicks, focuses, presses a key or turns the mouse wheel in,
+  for the events of that root's own elements. An event a
+  page's script made rather than a person is not recorded, a value it set
+  among them, but for a scroll, which Chrome reports alike whoever made it
   ([Limitations](#limitations)).
+- **What is typed.** A field records an `input` start at its first input,
+  and commits the value it holds when it loses the focus, when its value
+  changes, when it has not been typed into for a second, and before any
+  other action in the page, which then comes after it, a key pressed in the
+  field too, but for one that moves within it (the arrows, Home, End, Page
+  Up and Down). Split boxes, as of a
+  one-time code or a card number, are one field, committed once, when the
+  focus leaves them. The agent classifies each field before its value
+  leaves the page: with Mask credentials on, a credential's value is sent
+  as `{"masked": "<reason>"}` ([docs/events.md](events.md#what-is-masked)
+  says which fields are credentials).
+- **Live values.** While a field is edited, the agent also sends the service
+  worker the value it holds: a credential's at each input, before the
+  page's own listeners can send it, as a one-time code that submits itself
+  on its last digit does, also from the input that makes a field one by
+  what it holds, as the last digit of a card number typed into boxes that
+  say nothing does; another's at most every 250 milliseconds, and before
+  each action. A paste into a credential field, or text dropped on
+  one, goes at once, as it is and without its spaces and dashes, since a
+  page may take it itself and spread it over split boxes by script; the
+  field and its form are read again once the page's listeners have run. On each
+  submit, and each click or Enter in a form, it sends the values of the
+  form's credential fields too, which a password manager may have filled in
+  with events of its own, and outside a form, on a click on a button or a
+  link, those of the page's password fields and of the fields whose
+  `autocomplete` says one-time code or card. The service worker keeps them
+  in memory only, never in an event, never stored, and lost with the
+  worker: it masks with them the requests that send them, whatever their
+  names (see [Credential masking](#credential-masking)). It keeps those of
+  every frame armed in a tab it records, also once the page has moved on
+  within its document to a view the exclude filter leaves out, as it may
+  the moment it sends a code: a value only adds masking. What the page
+  sends can reach the service worker first, since the debugger reports it
+  on a channel of its own: before it masks a request, a frame the page
+  sent, a WebSocket's URL, a navigation or a tab opened, it asks every
+  armed agent to sync, and each answers on its port after every value it
+  sent before, and a credential's still waiting, without reading any
+  other. It asks the agents of every tab, not only the one that sent it: a
+  value typed in one tab masks them all, and a page can hand a code typed
+  in a popup to its opener. It waits first for the agents on their way to
+  being armed, which hold what they record until they are: a frame's at
+  its first action, and after a worker restart those of the tabs the
+  resumed capture takes over. What it masks waits for that in memory, at
+  most a second for those on their way and a second for the answers, as
+  from an agent whose page keeps its thread busy.
 - **Sending.** Each action goes to the service worker over a port: clicks,
-  submits and keys at once, scrolls within 250 milliseconds, and scrolls first
-  when both wait, so that the order holds. A scroller that comes to rest again
+  submits, keys, commits, files and drags at once, scrolls and the start of
+  an input within 250 milliseconds, and those first when both wait, so that
+  the order holds. A scroller that comes to rest again
   within a second of its last scroll sent sends where it rests once the second
   is up, or sooner, before the next action. When the page goes away or out of
   sight, whatever waits is sent at once. The service worker checks every
@@ -402,23 +454,24 @@ change what it reads, and it cannot change the page.
   to 200 actions and sends them once it is back, reconnecting after half a
   second, then 1, 2 and every 5 seconds; what it could not hold is a gap.
 - **Worker restarts and extension reloads.** After a service worker restart
-  the agents carry on and reconnect, and the resumed capture registers the
-  script again and injects it into the tabs it takes over, where an agent
-  that is still alive keeps its place. An agent that says hello while its
-  tab is still being attached, at Start or after a restart, is answered
-  once the attach is done, waiting at most 5 seconds, so that it keeps what
-  it held. An extension reload or update cuts
-  every agent off from the extension: each takes itself apart at its next
-  event, and the resumed capture injects new ones.
-- **Stop** asks the armed agents for the actions they still hold, waits at
-  most half a second for them, records them, and disarms every agent.
+  the agents carry on and reconnect, asked to at once by the resumed
+  capture, which registers the script again and injects it into the tabs
+  it takes over, where an agent that is still alive keeps its place. An
+  agent that says hello while its tab is still being attached, at Start or
+  after a restart, is answered once the attach is done, waiting at most 5
+  seconds, so that it keeps what it held. An extension reload or update
+  cuts every agent off from the extension: each takes itself apart at its
+  next event, and the resumed capture injects new ones.
+- **Stop** asks the armed agents for the actions they still hold, the field
+  being edited committed, waits at most half a second for them, records
+  them, and disarms every agent.
 
-The agent never records what is typed into a field, a select or an editable
-region, a key that types a character, mouse movement, hover, selection or the
-clipboard. A descriptor never takes a field's value, a select's choice or
-an editable region's text, as a name, a label or the list item or row it is
-in, also when the element acted on is inside the region, as a link or a
-mention chip in an editor is.
+The agent never records a key that types a character, mouse movement, hover,
+selection or the clipboard, nor the path or the contents of a file. A
+descriptor never takes a field's value, a select's choice or an editable
+region's text, as a name, a label or the list item or row it is in, also
+when the element acted on is inside the region, as a link or a mention chip
+in an editor is: what a field holds is in its `input` events only.
 
 #### What the agent costs
 
@@ -429,29 +482,37 @@ the network or the service worker. The `agent-cost` browser test
 ([test/e2e/README.md](../test/e2e/README.md)) measures each listener, as the
 time it takes from the event to its return, on two pages of the fixture
 site: a server-rendered table of 500 posts (10,026 elements) and a
-client-rendered app of 2,000 cards with shadow DOM (22,009 elements), over
-150 clicks, 75 keys and about 180 scrolls on each. On an Apple A18 Pro with
-Chrome 155 on macOS, over two runs on 2026-10-25, the ranges of the two:
+client-rendered app of 2,000 cards with shadow DOM (22,010 elements), over
+150 clicks, 75 keys, about 180 scrolls and 50 characters typed into a search
+field on each. On an Apple A18 Pro with Chrome 155 on macOS, over two runs
+on 2026-10-25, the ranges of the two:
 
 | Listener | What it does | Table: mean, 95th percentile, largest | App: mean, 95th percentile, largest |
 |---|---|---|---|
-| `pointerdown` | Finds and describes the target | 0.23 to 0.26 ms, 0.4 ms, 3.0 ms | 0.15 ms, 0.3 ms, 1.1 ms |
-| `keydown` | Describes the focused element, for the keys it records | 0.12 to 0.13 ms, 0.3 ms, 0.9 ms | 0.05 ms, 0.1 ms, 0.6 ms |
-| `click` | Sends the click, with what `pointerdown` found | 0.06 ms, 0.1 ms, 0.2 ms | 0.06 ms, 0.2 ms, 0.3 ms |
-| `scrollend` | Describes the scroller, at most once a second | 0.02 ms, 0.1 ms, 0.3 ms | 0.02 to 0.03 ms, 0.1 ms, 1.3 ms |
-| `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.02 ms, 0.1 ms, 0.1 ms | 0.03 to 0.04 ms, 0.2 ms, 0.2 ms |
-| `focusin` | Finds the shadow roots of the element focused, to listen on them, and notes its password fields (200 calls on the table, 108 on the app) | 0.00 ms, 0.0 ms, 0.1 ms | 0.00 to 0.01 ms, 0.1 ms, 0.1 ms |
+| `pointerdown` | Finds and describes the target; commits the field being edited | 0.23 to 0.25 ms, 0.4 ms, 2.6 ms | 0.17 to 0.19 ms, 0.3 ms, 1.8 ms |
+| `keydown` | Describes the focused element, for the keys it records | 0.08 to 0.09 ms, 0.3 ms, 0.7 ms | 0.06 to 0.08 ms, 0.2 ms, 1.5 ms |
+| `click` | Sends the click, with what `pointerdown` found; reads the credentials a password manager may have filled in | 0.15 to 0.16 ms, 0.3 ms, 0.6 ms | 0.08 ms, 0.2 ms, 0.7 ms |
+| `scrollend` | Describes the scroller, at most once a second | 0.02 ms, 0.1 ms, 0.2 ms | 0.02 to 0.03 ms, 0.1 ms, 1.7 ms |
+| `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.02 to 0.03 ms, 0.1 ms, 0.1 ms | 0.04 ms, 0.1 ms, 0.4 ms |
+| `input` | Begins the field's input, and queues its live value, or sends it at once when the field, or what it holds, makes it a credential's | 0.03 to 0.04 ms, 0.2 ms, 0.5 ms | 0.03 ms, 0.2 to 0.3 ms, 0.4 to 0.5 ms |
+| `change` | Commits a field, describing it (2 to 4 calls a run) | 0.10 to 0.20 ms, 0.3 ms, 0.3 ms | 0.20 ms, 0.3 ms, 0.3 ms |
+| `focusin` | Finds the shadow roots of the element focused, to listen on them, notes its password fields, and finds the split boxes the field is one of | 0.01 ms, 0.1 ms, 0.3 ms | 0.01 ms, 0.1 ms, 0.2 ms |
+| `focusout`, `pointerup` | Commit a field left; find a pointer drag | 0.00 ms, 0.0 ms, 0.1 ms | 0.00 ms, 0.0 ms, 0.1 ms |
+
+Before the agent recorded inputs, a `click` on the table took 0.06 ms: since
+then a click on a button outside a form reads through the page's inputs, of
+which the table has 500, for the fields a password manager fills.
 
 With the page's main thread slowed four times, as Chrome's developer tools
-emulate a slower machine, `pointerdown` took 0.55 to 0.65 ms on average, at
-most 2.7 ms, `keydown` at most 3.6 ms, and no other call more than 3.0 ms (a
-`scrollend` on the app). That is an estimate for mid-range hardware, not a
-measurement of it: the listeners are still to be measured on a mid-range
-Windows machine, which has to be done before a release records Actions in
-the Light preset, and has not been yet.
+emulate a slower machine, `pointerdown` took 0.54 to 0.65 ms on average, at
+most 2.7 ms, `click` 0.21 to 0.74 ms, at most 1.5 ms, and no other call more
+than 4.7 ms (a `focusin` on the app). That is an estimate for mid-range
+hardware, not a measurement of it: the listeners are still to be measured on
+a mid-range Windows machine, which has to be done before a release records
+Actions in the Light preset, and has not been yet.
 
-A descriptor alone, timed over 600 elements at once, takes 63 to 64 µs on
-the table and 34 µs on the app; `pointerdown` takes longer because reading
+A descriptor alone, timed over 600 elements at once, takes 70 to 83 µs on
+the table and 35 µs on the app; `pointerdown` takes longer because reading
 an element's box makes Chrome apply the hover styles the pointer has just
 changed. Chrome gives a page that is not cross-origin isolated
 `performance.now()` in steps of 0.1 ms, so a single call under that reads as
@@ -498,8 +559,11 @@ them in headers.
   `text/plain` form writes each field, unless `&` and another `name=` come
   first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
   Other binary bodies are left as they are;
-- the text frames a page sends over a WebSocket, each as it arrives, before
-  it is truncated.
+- the text frames a page sends over a WebSocket, each whole, before it is
+  truncated;
+- with [Actions](#page-activity) on, the values typed into credential fields
+  on the page, whatever name a request sends them under: see **Typed
+  values** below.
 
 The URLs of tabs that could not be attached or detached, which the popup
 lists and the extension keeps with its state, are masked too.
@@ -537,6 +601,52 @@ When four groups and a fifth of three digits are no card number, the four
 are tried alone, so a card number followed by its security code is masked
 and the code is left.
 
+**Typed values.** With Actions on, the page agent classifies the fields a
+person types into, as [docs/events.md](events.md#what-is-masked) lists them,
+and masks a credential's value on screen, in its `input` events, before it
+leaves the page. It also tells the service worker, in memory only, the
+value each credential field holds while it is edited, and the one it
+committed (see [The page agent](#the-page-agent)). The service worker masks
+every request with them, as their field's reason, whatever their name:
+
+- a value of a parsed body, query, form field, multipart field, XML element
+  or attribute, GraphQL argument or sent frame, or a whole request header
+  value, equal to one, as it is, trimmed, URI-encoded, with `+` for its
+  spaces, or JSON-escaped: a password the page sends as `{"p": …}`, a
+  one-time code joined from six boxes and sent as `code`, or one in an
+  `X-Verify` header;
+- a query field of a response's `Location`, `Content-Location` or `Link`
+  URL, and of `response.redirectURL`, equal to one: a redirect that keeps
+  the query, as one that adds a trailing slash or `https` does, repeats what
+  the request sent;
+- a value of a JSON, urlencoded or XML response body (JSON by its type, or
+  by how it reads unless it is HTML; at most 1,000,000 characters) that is
+  one, whole, as an API that echoes what it was sent gives a password or a
+  code back. `content.size`, and the response's `bodySize` and
+  `Content-Length` where they gave the body's length as it was, are reduced
+  to match. Nothing else of a response body is masked;
+- in text that reads as no format, and in a body over 1,000,000 characters,
+  a value of at least 6 characters wherever it stands between characters
+  that are neither letters nor digits;
+- a binary body that holds one, as UTF-8, is left out whole: its
+  `postData.text` is empty and says `_masked: "whole"`, its size as sent.
+
+The page sends a value after its agent sent it, but the debugger can report
+the request, the frame or the navigation that carries it before the agent's
+port delivers it, and Chrome the tab it opens: each is masked once the
+agents have answered a sync (see **Live values** in
+[The page agent](#the-page-agent)), so a one-time code a page sends the
+moment its last digit is typed is masked as one sent later, as is one typed
+in another tab.
+
+It uses each field's latest value, for 60 seconds, and the value it last
+committed, for 30 minutes, never what the field held on the way, and never
+a value shorter than 4 characters: a three-digit security code is masked by
+its name only. A value that masked a document's URL, as a GET form's does,
+is masked for the rest of the capture, since what that page loads carries
+its URL as a Referer long after. Each split box of a card number counts on
+its own too, as a page may send the groups apart.
+
 **How.** Only the masked values are replaced. Every other byte stays as it
 was sent, so large integers, `1.50`, `%20` and `+` survive, and a body with
 nothing to mask is unchanged. The marker is `[masked:<reason>]`: a JSON
@@ -554,14 +664,19 @@ cannot be read from them.
 | `url:<field>`, `url:userinfo` | The request URL's query field, or its userinfo password |
 | `header:<name>` | A request header, such as `header:authorization`, `header:referer` or `header::path`. `{"at": "header:content-length", "reason": "length"}` says the `Content-Length` header was rewritten to the masked length |
 | `response.header:<name>`, `response.redirectURL` | A URL in a response header, and the redirect URL |
-| `body:<path>` | The request body: `body:$.user.password` in JSON, `body:password` for a form field, `body:/Login/@password` in XML, `body:$.query>password` for a GraphQL argument, `body:$.payload>$.pin` for JSON inside a string, `body` for a card number found in unstructured text |
+| `body:<path>` | The request body: `body:$.user.password` in JSON, `body:password` for a form field, `body:/Login/@password` in XML, `body:$.query>password` for a GraphQL argument, `body:$.payload>$.pin` for JSON inside a string, `body` for a card number or a typed value found in unstructured text, or a binary body left out whole |
+| `response.body:<path>` | A typed value given back whole in a response body, such as `response.body:$.received.code`. `{"at": "response.header:content-length", "reason": "length"}` says the response's `Content-Length` was reduced to match |
 | `initiator`, `target` | A URL of `_initiator` or `_target` |
 | `frame:<n>:<path>` | The frame at index `n` of `_webSocketMessages` |
 
-**What is not masked.** Response bodies, so a page that shows a secret back,
-or an API key, keeps it; the frames a WebSocket receives; cookies and the
-tokens above; URL paths and fragments; and a secret sent under a name that
-says nothing of it. Masking is data minimisation, not a security boundary:
+**What is not masked.** Response bodies, but for a typed value given back
+whole (see **Typed values**), so a page that shows a secret back in its
+text, or an API key, keeps it; the frames a WebSocket receives; cookies and the
+tokens above; URL paths and fragments; a secret sent under a name that says
+nothing of it, unless it was typed into a credential field with Actions on;
+a typed value shorter than 4 characters sent under such a name; part of a
+typed value, such as the first digits of a code sent while it was typed;
+and the value of a field nothing marks as a credential. Masking is data minimisation, not a security boundary:
 a capture is still a credential (see [SECURITY.md](../SECURITY.md)).
 
 **After an update.** Masking changes what a capture holds by default: a login
@@ -730,6 +845,16 @@ masked.
   be found, by the shadow root's host.
 - A scroll a page makes itself, as `scrollTo()` does, is recorded as one a
   person made: Chrome reports both alike.
+- A field is masked as a credential only when something says it is one: its
+  type, its `autocomplete`, the words of its name, id or label, split boxes,
+  or a card number typed into it. A page that gives a PIN field the name
+  `code` and no label records the PIN as typed. A value a page sends while
+  it is typed, such as the first digits of a code, is not masked in the
+  request: only a field's latest value and its committed one are used.
+- An HTML5 drag from one frame to another, or to another window, is not
+  recorded: each frame sees only half of it. A pointer drag in a page that
+  moves the dragged element under the pointer ends on that element, and is
+  not recorded either when that is where it began.
 - Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
@@ -738,10 +863,10 @@ masked.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`) |
-| `page/describe.js` | The page agent's target descriptors: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
-| `page/agent.js` | The page agent: arming, the listeners and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
-| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
+| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with |
+| `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
+| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
+| `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
 | `store.js` | IndexedDB queue of entries, pages and events awaiting upload, kept per capture |

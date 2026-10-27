@@ -88,6 +88,21 @@ const path = (value) => (/^[\x21-\x7e]+$/.test(value) && !/[()"\\]/.test(value) 
 
 const KEY_MODS = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Meta' };
 
+/** A size in bytes as `list` prints sizes: 12B, 47.1K, 3.2M. */
+function size(n) {
+  if (!num(n) || n < 0) return '';
+  if (n < 1) return '0B';
+  const units = ['B', 'K', 'M', 'G'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)}${units[i]}`;
+}
+
+/** A media type, as a file's: as it is when it reads as one, quoted otherwise. */
+const mime = (v) => (v.length <= 80 && /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(v) ? v : quote(v));
+
+/** A signed whole number, as a drag's distance: +12, -80. */
+const signed = (n) => (n < 0 ? `-${token(-n, 12)}` : `+${token(n, 12)}`);
+
 /** What a row says about itself, after its kind: per kind, and in general for kinds of later versions. */
 export function describe(row) {
   const parts = [];
@@ -159,6 +174,35 @@ export function describe(row) {
     case 'scroll': {
       parts.push(...target(row));
       if (num(row.x) && num(row.y)) parts.push(`to ${token(row.x, 12)},${token(row.y, 12)}${num(row.maxY) ? ` of ${token(row.maxY, 12)}` : ''}`);
+      break;
+    }
+    case 'input': {
+      parts.push(...target(row, { field: true }));
+      if (row.state === 'start') {
+        parts.push('(typing)');
+        break;
+      }
+      if ('value' in row) parts.push(`= ${value(row.value)}`);
+      const how = [];
+      if (['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(row.role)) how.push(row.checked ? 'checked' : 'unchecked');
+      if (row.via === 'option') how.push(str(row.optionValue) ? `option, value ${quote(row.optionValue)}` : 'option');
+      else if (str(row.via)) how.push(token(row.via));
+      if (Array.isArray(row.selected) && row.selected.length) how.push(`option ${row.selected.map((s) => quote(s)).join(', ')}`);
+      if (row.truncated) how.push('truncated');
+      if (how.length) parts.push(`(${how.join(', ')})`);
+      break;
+    }
+    case 'file': {
+      parts.push(...target(row, { field: true }));
+      const files = Array.isArray(row.files) ? row.files.filter((f) => f && typeof f === 'object') : [];
+      if (files.length) parts.push(files.map((f) => [quote(f.name ?? ''), size(f.size), str(f.type) ? mime(f.type) : ''].filter(Boolean).join(' ')).join(', '));
+      if (num(row.more) && row.more > 0) parts.push(`+${token(row.more, 12)} more`);
+      if (str(row.via)) parts.push(`(${token(row.via)})`);
+      break;
+    }
+    case 'drag': {
+      if (str(row.via)) parts.push(`(${token(row.via)})`);
+      if (num(row.dx) && num(row.dy)) parts.push(`by ${signed(row.dx)},${signed(row.dy)}`);
       break;
     }
     default: {

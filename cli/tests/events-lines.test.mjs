@@ -98,8 +98,42 @@ check('a scroll says where its scroller came to rest, and how far it goes', () =
   assert.equal(describe({ kind: 'scroll', role: 'list', name: 'Posts', x: 0, y: 80 }), 'list "Posts"  to 0,80');
 });
 
+check('an input says what was typed or chosen into what, or that typing began', () => {
+  assert.equal(describe({ kind: 'input', state: 'commit', role: 'textbox', name: 'Title', field: 'post[title]', value: 'Spring' }), 'textbox "Title"  [field=post[title]]  = "Spring"');
+  assert.equal(describe({ kind: 'input', state: 'start', role: 'textbox', name: 'Title', field: 'post[title]' }), 'textbox "Title"  [field=post[title]]  (typing)');
+  assert.equal(describe({ kind: 'input', state: 'commit', role: 'textbox', name: 'Password', field: 'p', value: { masked: 'password' } }), 'textbox "Password"  [field=p]  = <masked password>');
+  assert.equal(describe({ kind: 'input', state: 'commit', role: 'checkbox', name: 'Featured', value: 'on', checked: true }), 'checkbox "Featured"  = "on"  (checked)');
+  assert.equal(describe({ kind: 'input', state: 'commit', role: 'checkbox', name: 'Featured', value: 'on' }), 'checkbox "Featured"  = "on"  (unchecked)');
+  assert.equal(describe({ kind: 'input', state: 'commit', role: 'combobox', name: 'Status', value: 'published', selected: ['Published'] }), 'combobox "Status"  = "published"  (option "Published")');
+  assert.equal(
+    describe({ kind: 'input', state: 'commit', role: 'combobox', name: 'Category', value: 'Travel', via: 'option', optionValue: 'cat-travel' }),
+    'combobox "Category"  = "Travel"  (option, value "cat-travel")',
+  );
+  assert.equal(describe({ kind: 'input', state: 'commit', role: 'textbox', name: 'Body', value: 'Hello', via: 'editable', truncated: true }), 'textbox "Body"  = "Hello"  (editable, truncated)');
+});
+
+check('a file event names its files, their sizes and types, and how they came', () => {
+  const files = [
+    { name: 'cover.jpg', size: 48213, type: 'image/jpeg' },
+    { name: 'notes.txt', size: 12, type: 'text/plain' },
+    { name: 'big.bin', size: 3_400_000 },
+  ];
+  assert.equal(
+    describe({ kind: 'file', name: 'Cover image', field: 'post[cover]', via: 'picker', files }),
+    '"Cover image"  [field=post[cover]]  "cover.jpg" 47.1K image/jpeg, "notes.txt" 12B text/plain, "big.bin" 3.2M  (picker)',
+  );
+  assert.equal(describe({ kind: 'file', role: 'region', name: 'Drop', via: 'drop', files: files.slice(0, 1), more: 4 }), 'region "Drop"  "cover.jpg" 47.1K image/jpeg  +4 more  (drop)');
+  assert.equal(describe({ kind: 'file', via: 'drop', files: [{ name: 'a"b\u001b.txt', size: 'x', type: 'text/plain' }] }), '"a\\"b\\u001b.txt" text/plain  (drop)');
+});
+
+check('a drag says how and how far', () => {
+  assert.equal(describe({ kind: 'drag', via: 'html', dx: 12, dy: 241 }), '(html)  by +12,+241');
+  assert.equal(describe({ kind: 'drag', via: 'pointer', dx: -80, dy: 0 }), '(pointer)  by -80,+0');
+  assert.equal(describe({ kind: 'drag', via: 'pointer and more' }), '("pointer and more")');
+});
+
 check('a kind of a later version prints what such events usually carry', () => {
-  assert.equal(describe({ kind: 'input', role: 'textbox', name: 'Title', field: 'post[title]', value: 'Spring' }), 'textbox "Title"  [field=post[title]]  = "Spring"');
+  assert.equal(describe({ kind: 'acme.input', role: 'textbox', name: 'Title', field: 'post[title]', value: 'Spring' }), 'textbox "Title"  [field=post[title]]  = "Spring"');
   assert.equal(describe({ kind: 'acme.audit', url: 'https://blog.example.com/' }), '"https://blog.example.com/"');
   assert.equal(eventLine({ n: 0, t: T, kind: 'acme.audit' }), '    e0  10:15:21.402           acme.audit');
 });

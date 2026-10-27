@@ -1108,6 +1108,313 @@ const agentRecorder = (overrides = {}) => {
   });
 }
 
+{
+  // A code typed into a credential field, which only the live-value rule
+  // masks, can be in a URL the agent masked by the rules alone: the page a
+  // GET form led to, to which a form without an action is sent.
+  const live = MASK.liveValues([{ value: '493017', reason: 'one-time-code' }]);
+  const { recorder, events, env } = agentRecorder({ maskUrl: (url) => MASK.maskUrl(url, live) });
+  const form = { name: 'Again', method: 'GET', action: 'https://blog.example.com/welcome?c=493017' };
+  const button = { role: 'button', name: 'Again', tag: 'button', form };
+  recorder.agentAction(TOP, { kind: 'click', at: env.clock, button: 0, count: 1, target: button });
+  recorder.agentAction(TOP, { kind: 'submit', at: env.clock, method: 'GET', action: '/welcome?c=493017', target: { role: 'form', name: 'Again', tag: 'form', form }, submitter: button });
+  check("a form's action and a submit's are masked again as the capture masks URLs, a code typed elsewhere included", () => {
+    const [click, submit] = events;
+    const masked = 'https://blog.example.com/welcome?c=%5Bmasked%3Aone-time-code%5D';
+    assert.equal(click.detail.target.form.action, masked);
+    assert.equal(submit.action, '/welcome?c=%5Bmasked%3Aone-time-code%5D');
+    assert.deepEqual([submit.detail.target.form.action, submit.detail.submitter.form.action], [masked, masked]);
+    assert.equal(JSON.stringify(events).includes('493017'), false);
+  });
+}
+
+// --- inputs, files and drags -----------------------------------------------------------------
+//
+// What a person typed or chose, the files they picked or dropped, and what
+// they dragged where, as page/agent.js reports them: the agent masks a
+// credential's value itself, and the recorder checks every member again.
+
+const TITLE = { role: 'textbox', name: 'Title', nameFrom: 'label', tag: 'input', field: 'post[title]', rect: [10, 20, 300, 24] };
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const at = env.clock - 900;
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'start', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: at + 400, state: 'commit', value: 'Spring update (revised)', target: TITLE });
+  const [start, commit] = events;
+  check('an input starts with no value, and is committed with the value typed, its target in the row', () => {
+    assert.deepEqual(rowOf(start), { id: start.id, kind: 'input', t: at, tab: 7, frame: 'MAIN', top: true, url: TOP.url, page: 'page_a1b2c3d4_1', state: 'start', role: 'textbox', name: 'Title', field: 'post[title]' });
+    assert.deepEqual(start.detail, { target: TITLE });
+    assert.deepEqual([commit.state, commit.value, commit.t, 'truncated' in commit], ['commit', 'Spring update (revised)', at + 400, false]);
+  });
+
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'é'.repeat(1500), target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'cut by the agent', truncated: true, target: TITLE });
+  check('a value is at most 1,000 characters, and says truncated when it was clipped, here or by the agent; the row stays within its size', () => {
+    const [long, cut] = events.slice(-2);
+    assert.equal(long.truncated, true);
+    assert.ok(long.value.length <= 1000 && long.value.length >= 64);
+    assert.ok(bytes(rowOf(long)) <= EVENT_ROW_MAX_BYTES, String(bytes(rowOf(long))));
+    assert.deepEqual([cut.value, cut.truncated], ['cut by the agent', true]);
+  });
+
+  const PASSWORD = { role: 'textbox', name: 'Password', tag: 'input', type: 'password', field: 'password', autocomplete: 'current-password' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: { masked: 'password' }, selected: ['x'], optionValue: 'y', target: PASSWORD });
+  check("a credential's value is {masked: reason}, with no length and nothing of it beside", () => {
+    const e = events.at(-1);
+    assert.deepEqual(e.value, { masked: 'password' });
+    assert.deepEqual(['selected' in e, 'optionValue' in e, 'truncated' in e], [false, false, false]);
+  });
+
+  const CHECKBOX = { role: 'checkbox', name: 'Remember me', tag: 'input', type: 'checkbox', field: 'remember' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'on', checked: true, target: CHECKBOX });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'on', checked: false, target: CHECKBOX });
+  const STATUS = { role: 'combobox', name: 'Status', tag: 'select', field: 'post[status]' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'published', selected: ['Published', 42, 'x'.repeat(300), ...Array(20).fill('More')], target: STATUS });
+  check('a checkbox says checked, absent when not; a select its value and the names of the options chosen', () => {
+    const [on, off, select] = events.slice(-3);
+    assert.deepEqual([on.value, on.checked, off.value, 'checked' in off], ['on', true, 'on', false]);
+    assert.equal(select.value, 'published');
+    assert.equal(select.selected.length, 10);
+    assert.deepEqual(select.selected.slice(0, 2), ['Published', 'x'.repeat(80)]);
+  });
+
+  // Ten options of 80 characters of three bytes each are over 2 KB alone.
+  const TAGS = { role: 'listbox', name: '标签'.repeat(80), tag: 'select', field: 'post[tags][]' };
+  const tags = Array.from({ length: 10 }, (_, i) => `${i}${'标'.repeat(79)}`);
+  recorder.tab(7).url = `https://blog.example.com/admin/posts?q=${'x'.repeat(400)}`;
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'x'.repeat(200), selected: tags, target: TAGS });
+  recorder.tab(7).url = 'https://blog.example.com/admin/posts';
+  check("a select's chosen options that do not fit its row are left out of it, their names clipped first, with how many more, and the detail has them all", () => {
+    const e = events.at(-1);
+    assert.ok(bytes(rowOf(e)) <= EVENT_ROW_MAX_BYTES, String(bytes(rowOf(e))));
+    assert.ok(e.selected.length >= 1 && e.selected.every((name, i) => name === tags[i].slice(0, 24)));
+    assert.equal(e.selected.length + (e.more ?? 0), 10);
+    assert.deepEqual(e.detail.selected, tags);
+    assert.ok(bytes(e) <= EVENT_MAX_BYTES);
+  });
+
+  const COMBO = { role: 'combobox', name: 'Category', tag: 'div', testId: 'category' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: 'Travel', optionValue: 'cat-7', option: { role: 'option', name: 'Travel', testId: 'opt-7', tag: 'li', rect: [1, 2, 3, 4] }, target: COMBO });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'editable', value: 'Body text', target: { role: 'textbox', name: 'Body', tag: 'div' } });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: '834291', boxes: 6, target: { role: 'textbox', name: 'Digit 1', tag: 'input' } });
+  check("a custom listbox's choice is an input via option, with the option's name and value; an editable region's via editable; split boxes say how many", () => {
+    const [option, editable, boxes] = events.slice(-3);
+    assert.deepEqual([option.via, option.value, option.optionValue, option.role, option.name], ['option', 'Travel', 'cat-7', 'combobox', 'Category']);
+    assert.deepEqual(option.detail, { target: COMBO, option: { role: 'option', name: 'Travel', testId: 'opt-7' } });
+    assert.deepEqual([editable.via, editable.value], ['editable', 'Body text']);
+    assert.deepEqual([boxes.value, boxes.detail.boxes], ['834291', 6]);
+  });
+
+  // A choice whose value is masked, by the agent or here, names its option by its role only: an option is named by its text, which is the choice.
+  const WORDS = { role: 'combobox', name: 'Memorable word', tag: 'div' };
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: { masked: 'credential' }, option: { role: 'option', name: 'Fluffy', testId: 'opt-fluffy' }, target: WORDS });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', via: 'option', value: '4242 4242 4242 4242', optionValue: 'c1', option: { role: 'option', name: '4242 4242 4242 4242' }, target: COMBO });
+  check("a masked choice of a custom listbox names its option by its role only, also one masked here", () => {
+    const [agent, worker] = events.slice(-2);
+    assert.deepEqual([agent.value, agent.detail.option], [{ masked: 'credential' }, { role: 'option' }]);
+    assert.deepEqual([worker.value, worker.detail.option, 'optionValue' in worker], [{ masked: 'card' }, { role: 'option' }, false]);
+    assert.equal(JSON.stringify(events.slice(-2)).includes('Fluffy') || JSON.stringify(events.slice(-2)).includes('4242'), false);
+  });
+
+  const kept = events.length;
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'commit', value: 'IBAN DE89 3704', target: { ignored: true } });
+  recorder.agentAction(TOP, { kind: 'input', at, state: 'start', target: { ignored: true } });
+  recorder.agentAction(TOP, { kind: 'file', at, via: 'picker', files: [{ name: 'statement.pdf', size: 1 }], target: { ignored: true } });
+  check('nothing is recorded of what is typed or picked in an element never described, not even that it was', () => assert.equal(events.length, kept));
+
+  const count = events.length;
+  for (const item of [
+    { kind: 'input', at, state: 'typing', value: 'x', target: TITLE },
+    { kind: 'input', at, state: 'commit', target: TITLE },
+    { kind: 'input', at, state: 'commit', value: { masked: 'Not a reason' }, target: TITLE },
+    { kind: 'input', at, state: 'commit', value: 42, target: TITLE },
+    { kind: 'input', at, state: 'start' },
+  ]) {
+    recorder.agentAction(TOP, item);
+  }
+  check('an input of no state it has, a commit with no value, or one without a target, is not recorded', () => assert.equal(events.length, count));
+}
+
+{
+  // The recorder checks a value the agent did not mask against the card
+  // rule and the credentials typed elsewhere, as the network is masked.
+  const { recorder, events, env } = agentRecorder();
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Tr0ub4dor&3', r: 'password', c: true, at: env.clock }]);
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: ' Tr0ub4dor&3', target: TITLE });
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'just a title', target: TITLE });
+  // Under a name that says it is an identifier, a number that passes the card rule is not a card.
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242424242424242', target: { role: 'textbox', name: 'Order', tag: 'input', field: 'orderId' } });
+  const { recorder: off, events: offEvents } = agentRecorder({ mask: null, maskUrl: (u) => u });
+  off.agentLive(TOP, [{ f: 'k2m9ax:3', v: 'Tr0ub4dor&3', r: 'password', c: true, at: env.clock }]);
+  off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: '4242 4242 4242 4242', target: TITLE });
+  off.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: 'Tr0ub4dor&3', target: TITLE });
+  // A card number written in groups in what is recorded of a long text, which the card rule did not see in the whole of it.
+  const note = `Please charge 4242 4242 4242 4242 for the order. ${'x'.repeat(4800)}`;
+  recorder.agentAction(TOP, { kind: 'input', at: env.clock, state: 'commit', value: note.slice(0, 1000), truncated: true, target: { role: 'textbox', name: 'Note', tag: 'textarea', field: 'note' } });
+  check("with Mask credentials on, a value that is or holds a card number, or a credential typed into another field, is masked here too", () => {
+    assert.deepEqual(events.map((e) => e.value), [{ masked: 'card' }, { masked: 'password' }, 'just a title', '4242424242424242', { masked: 'card' }]);
+    assert.equal('truncated' in events.at(-1), false);
+  });
+  check('with it off, values are recorded as typed', () => assert.deepEqual(offEvents.map((e) => e.value), ['4242 4242 4242 4242', 'Tr0ub4dor&3']));
+}
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const COVER = { tag: 'input', type: 'file', name: 'Cover image', nameFrom: 'label', field: 'post[cover]' };
+  recorder.agentAction(TOP, {
+    kind: 'file',
+    at: env.clock,
+    via: 'picker',
+    files: [
+      { name: 'cover.jpg', size: 48213.4, type: 'image/jpeg', path: '/Users/ada/cover.jpg' },
+      { name: 'C:\\Users\\ada\\notes.txt', size: 12, type: 'text/plain' },
+      { name: '../../etc/passwd', size: 5_000_000_000, type: '' },
+      { size: 3 },
+      'nope',
+    ],
+    target: COVER,
+  });
+  const [picked] = events;
+  check('a file picked names each file by its name, size and type, never a path, and nothing of its contents', () => {
+    assert.deepEqual(rowOf(picked), {
+      id: picked.id,
+      kind: 'file',
+      t: env.clock,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: TOP.url,
+      page: 'page_a1b2c3d4_1',
+      via: 'picker',
+      files: [
+        { name: 'cover.jpg', size: 48213, type: 'image/jpeg' },
+        { name: 'notes.txt', size: 12, type: 'text/plain' },
+        { name: 'passwd', size: 5_000_000_000 },
+      ],
+      name: 'Cover image',
+      field: 'post[cover]',
+    });
+    assert.deepEqual(picked.detail, { target: COVER });
+  });
+  const many = Array.from({ length: 25 }, (_, i) => ({ name: `${'photo-'.repeat(30)}${i}.png`, size: 1000 + i, type: `image/x-${'v'.repeat(80)}` }));
+  recorder.agentAction(TOP, { kind: 'file', at: env.clock, via: 'drop', files: many, target: { role: 'region', name: 'Drop zone' } });
+  const dropped = events.at(-1);
+  check('at most 20 files; a row too large for them keeps those that fit, says how many more, and the detail has them all', () => {
+    assert.equal(dropped.via, 'drop');
+    assert.ok(bytes(rowOf(dropped)) <= EVENT_ROW_MAX_BYTES, String(bytes(rowOf(dropped))));
+    assert.ok(dropped.more > 0);
+    assert.equal(dropped.files.length + dropped.more, 20);
+    assert.equal(dropped.detail.files.length, 20);
+    assert.equal(dropped.detail.files[19].name, many[19].name);
+    assert.ok(bytes(dropped) <= EVENT_MAX_BYTES);
+  });
+  const count = events.length;
+  recorder.agentAction(TOP, { kind: 'file', at: env.clock, via: 'picker', files: [], target: COVER });
+  recorder.agentAction(TOP, { kind: 'file', at: env.clock, via: 'paste', files: many.slice(0, 1), target: COVER });
+  check('no file, or a way of giving one that is not picker or drop, is no event', () => assert.equal(events.length, count));
+}
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const card = { role: 'listitem', name: 'Draft A', testId: 'card-a', tag: 'li', rect: [1, 2, 3, 4], context: ['main'] };
+  const column = { role: 'list', name: 'Done', tag: 'ul', field: 'done' };
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock - 300, via: 'html', dx: 12.4, dy: 240.6, from: card, to: column });
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock, via: 'pointer', dx: -80, dy: 0, from: { ignored: true, name: 'secret' }, to: column });
+  const [html, pointer] = events;
+  check('a drag says how, how far, and what it took where, each described lightly', () => {
+    assert.deepEqual(rowOf(html), { id: html.id, kind: 'drag', t: env.clock - 300, tab: 7, frame: 'MAIN', top: true, url: TOP.url, page: 'page_a1b2c3d4_1', via: 'html', dx: 12, dy: 241 });
+    assert.deepEqual(html.detail, { from: { role: 'listitem', name: 'Draft A', testId: 'card-a' }, to: { role: 'list', name: 'Done', field: 'done' } });
+    assert.deepEqual([pointer.via, pointer.dx, pointer.detail.from], ['pointer', -80, { ignored: true }]);
+  });
+  const count = events.length;
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock, via: 'mouse', dx: 1, dy: 1, from: card, to: column });
+  recorder.agentAction(TOP, { kind: 'drag', at: env.clock, via: 'html', dx: 1, dy: 1, from: card });
+  check('a drag of no way it knows, or without both ends, is no event', () => assert.equal(events.length, count));
+}
+
+// --- live values ---------------------------------------------------------------------------
+//
+// What the agent reports of the fields being edited, kept in memory only:
+// the latest value of each, and the last one committed. Those of fields
+// whose value is a credential are what the capture masks with (see
+// capture.js): the latest for 60 seconds, the committed for 30 minutes.
+
+{
+  const { recorder, events, env } = agentRecorder();
+  const live = (items, source = TOP) => recorder.agentLive(source, items);
+  live([
+    { f: 'k2m9ax:1', v: 'Spring update', at: env.clock },
+    { f: 'k2m9ax:2', v: 'hunter2-typed', r: 'password', at: env.clock },
+    { f: 'k2m9ax:3', v: '834291', r: 'one-time-code', c: true, at: env.clock },
+    { f: 'k2m9ax:4', v: 'abc', r: 'pin', at: env.clock },
+  ]);
+  const first = recorder.secrets();
+  check('secrets are the values of credential fields, never the others, nor one too short to use', () =>
+    assert.deepEqual(first, [
+      { value: 'hunter2-typed', reason: 'password' },
+      { value: '834291', reason: 'one-time-code' },
+    ]));
+  check('and the same list while nothing changed, so the capture need not prepare it again', () => assert.equal(recorder.secrets(), first));
+  live([{ f: 'k2m9ax:2', v: 'hunter2-typed-more', r: 'password', at: env.clock }]);
+  check("only a field's latest value is used, never what it held while being typed", () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-typed-more']));
+  live([{ f: 'k2m9ax:2', v: 'hunter2-final', r: 'password', c: true, at: env.clock }]);
+  // Typed into again after its commit: a latest value that is not the committed one.
+  live([{ f: 'k2m9ax:2', v: 'hunter2-final-x', r: 'password', at: env.clock }]);
+  env.clock += 59_000;
+  check('a latest value newer than the commit is used for 60 seconds, beside the commit', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-final-x', 'hunter2-final']));
+  env.clock += 2_000;
+  check('after 60 seconds the latest value is forgotten, the committed one kept', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['834291', 'hunter2-final']));
+  env.clock += 30 * 60_000;
+  check('and after 30 minutes that too', () => assert.deepEqual(recorder.secrets(), []));
+  // A field that is not a credential at first is one later, as a card number typed in full.
+  live([{ f: 'k2m9ax:9', v: '4242', at: env.clock }]);
+  live([{ f: 'k2m9ax:9', v: '4242424242424242', r: 'card', at: env.clock }]);
+  live([{ f: 'k2m9ax:9', v: '4242424242424241', at: env.clock }]);
+  check("once a field's value was a credential, the field stays one", () => assert.deepEqual(recorder.secrets(), [{ value: '4242424242424241', reason: 'card' }]));
+  const bad = [
+    { f: 'not a field', v: 'x'.repeat(10), r: 'password' },
+    { f: 'k2m9ax:10', v: 42, r: 'password' },
+    { f: 'k2m9ax:11', v: 'y'.repeat(9000), r: 'password' },
+    { f: 'k2m9ax:12', v: 'zzzzzzzz', r: 'Password!' },
+    null,
+  ];
+  live(bad);
+  live([{ f: 'k2m9ax:13', v: 'from-another-tab', r: 'password' }], { tabId: 8, frameId: 0, url: 'https://blog.example.com/' });
+  live([{ f: 'k2m9ax:14', v: 'from-the-server', r: 'password' }], { ...TOP, frameId: 4, url: `${SERVER}/captures` });
+  check('what is not a value, from a tab not recorded or a frame never armed, is not kept; a reason that is none is no reason', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['4242424242424241']));
+  check('live values are never events', () => assert.deepEqual(events, []));
+  for (let i = 0; i < 600; i++) live([{ f: `k2m9ax:${100 + i}`, v: `value-${i}`, r: 'password', at: env.clock }]);
+  check('at most 500 fields are kept, the latest', () => {
+    const values = recorder.secrets().map((s) => s.value);
+    assert.equal(values.length, 500);
+    assert.equal(values.includes('value-599'), true);
+    assert.equal(values.includes('value-0'), false);
+  });
+  const { recorder: off } = agentRecorder({ mask: null, maskUrl: (u) => u });
+  off.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'hunter2-typed', r: 'password', at: env.clock }]);
+  check('with Mask credentials off there is nothing to mask with', () => assert.equal(off.secrets(), null));
+}
+
+{
+  // On the last digit of a one-time code the page sends it, then moves on
+  // within its document to a view the exclude filter leaves out (the
+  // stand-in excludes /analytics/), whose report comes before the agent's
+  // live value. The value only adds masking, and the request went before:
+  // it is kept, as are the values typed while the page stays on that view.
+  const { recorder } = agentRecorder();
+  await recorder.handleEvent(TAB, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://blog.example.com/analytics/done', navigationType: 'historyApi' });
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:1', v: '831758', r: 'one-time-code', at: 1 }]);
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:2', v: 'new-password-typed', r: 'password', at: 1 }]);
+  check('a live value is kept whatever view the tab shows when it arrives, one the exclude filter leaves out too', () =>
+    assert.deepEqual(recorder.secrets().map((s) => s.value), ['831758', 'new-password-typed']));
+}
+
 // --- session, gap and mark --------------------------------------------------------------
 {
   const { recorder, events, env } = makeRecorder();
@@ -1317,6 +1624,111 @@ const agentRecorder = (overrides = {}) => {
     assert.equal(capture.documentRequest(TAB, 'D2'), null);
     assert.equal(capture.documentRequest(TAB, undefined), null);
   });
+}
+
+{
+  // A GET form sends a one-time code in its URL. The page agent sent the
+  // value first, over its port, but the debugger reports the navigation
+  // before the port delivers it: the HAR page's title, the navigate's URL
+  // and the document's entry are masked once `synced` settles, which
+  // background.js settles once the tab's agents have handed over every value
+  // they sent before it was asked for. Nothing of the page is recorded
+  // meanwhile, and its timings wait for it.
+  const CODE = '831758';
+  const URL_MASKED = 'https://blog.example.com/welcome?c=%5Bmasked%3Aone-time-code%5D';
+  let secrets = [];
+  const syncs = [];
+  const synced = (tabId) => new Promise((resolve) => syncs.push({ tabId, resolve }));
+  const entries = [];
+  const pages = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: (p) => pages.push(p),
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: '<p>ok</p>', base64Encoded: false } : {}),
+    secrets: () => secrets,
+    synced,
+  });
+  const events = [];
+  const recorder = new PageRecorder({
+    boot: 'r4c3xa',
+    maskUrl: (url) => capture.maskUrl(url),
+    mask: MASK,
+    pageRef: (tabId) => capture.pageRef(tabId),
+    documentRequest: (source, loaderId) => capture.documentRequest(source, loaderId),
+    tabInfo: async () => ({ url: `https://blog.example.com/welcome?c=${CODE}`, title: 'Welcome' }),
+    onEvent: (e) => events.push(e),
+    synced,
+    waits: { load: 10_000, sameDocument: 10_000 },
+  });
+  const both = (method, params) => Promise.all([capture.handleEvent(TAB, method, params), recorder.handleEvent(TAB, method, params)]);
+  const url = `https://blog.example.com/welcome?c=${CODE}`;
+  await both('Page.frameRequestedNavigation', { frameId: 'F1', reason: 'formSubmissionGet', url });
+  await both('Network.requestWillBeSent', { requestId: 'W1', loaderId: 'W1', frameId: 'F1', wallTime: 1_789_208_130, timestamp: 200, type: 'Document', request: { url, method: 'GET', headers: {} } });
+  await both('Network.responseReceived', { requestId: 'W1', type: 'Document', response: { status: 200, mimeType: 'text/html', headers: {} } });
+  const committed = both('Page.frameNavigated', { frame: { id: 'F1', loaderId: 'W1', url }, type: 'Navigation' });
+  const finished = both('Network.loadingFinished', { requestId: 'W1', timestamp: 200.2 });
+  await both('Page.domContentEventFired', { timestamp: 200.3 });
+  await sleep(5);
+  const meanwhile = { pages: pages.length, entries: entries.length, events: events.length, pageRef: capture.pageRef(7) };
+  // What the port delivers: the value, then the agent's answer to each sync.
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  for (const sync of syncs.splice(0)) sync.resolve();
+  await Promise.all([committed, finished]);
+  for (let i = 0; i < 20 && syncs.length + events.length < 1; i++) await sleep(1);
+  for (const sync of syncs.splice(0)) sync.resolve();
+  await recorder.drain();
+  check('a navigation reported before the value its URL carries records nothing of its page until the agents have synced, but files requests under it', () => {
+    assert.deepEqual([meanwhile.pages, meanwhile.entries, meanwhile.events], [0, 0, 0]);
+    assert.ok(meanwhile.pageRef?.startsWith('page_'), String(meanwhile.pageRef));
+  });
+  check('then the page title, the navigate and the document entry have the code masked, and the page has its timings', () => {
+    assert.ok(pages.length >= 1 && pages.every((p) => p.title === URL_MASKED), JSON.stringify(pages.map((p) => p.title)));
+    assert.ok(pages.at(-1).pageTimings.onContentLoad >= 0);
+    assert.equal(events.find((e) => e.kind === 'navigate')?.url, URL_MASKED);
+    assert.equal(entries[0].request.url, URL_MASKED);
+    assert.equal(JSON.stringify({ pages, events, entries }).includes(CODE), false);
+  });
+}
+
+{
+  // A page opens a tab at a URL that carries a one-time code, on its last
+  // digit, as a verification step may. Chrome reports the tab on a channel
+  // of its own, which can come before the agent's port delivers the value:
+  // the tab event is recorded once `synced` settles, which background.js
+  // settles once the agents have handed over every value they sent before.
+  const CODE = '831758';
+  let secrets = [];
+  const syncs = [];
+  const capture = new Capture({ config: { ...DEFAULTS }, matches: () => true, onEntry: () => {}, onPage: () => {}, send: async () => ({}), secrets: () => secrets });
+  const events = [];
+  const recorder = new PageRecorder({
+    boot: 't4b5xa',
+    maskUrl: (url) => capture.maskUrl(url),
+    mask: MASK,
+    onEvent: (e) => events.push(e),
+    synced: () => new Promise((resolve) => syncs.push(resolve)),
+  });
+  recorder.track(7, 'https://blog.example.com/sign-in');
+  const opened = recorder.tabOpened({ id: 12, openerTabId: 7, pendingUrl: `https://blog.example.com/verify?c=${CODE}` }, { recorded: true });
+  await sleep(5);
+  const meanwhile = events.length;
+  const asked = syncs.length;
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  for (const resolve of syncs.splice(0)) resolve();
+  await opened;
+  check("a tab opened at a URL that carries a value is recorded once the agents have synced, its URL masked by that value", () => {
+    assert.deepEqual([meanwhile, asked], [0, 1]);
+    assert.deepEqual(
+      events.map((e) => [e.kind, e.what, e.tab, e.url]),
+      [['tab', 'opened', 12, 'https://blog.example.com/verify?c=%5Bmasked%3Aone-time-code%5D']],
+    );
+  });
+  const quiet = new PageRecorder({ boot: 't4b5xb', maskUrl: (url) => capture.maskUrl(url), mask: MASK, onEvent: (e) => events.push(e), synced: () => new Promise(() => {}) });
+  quiet.track(7, 'https://blog.example.com/');
+  await quiet.tabOpened({ id: 13, openerTabId: 7, pendingUrl: '' }, { recorded: true });
+  check('a tab opened with no URL yet waits for nothing', () => assert.deepEqual(events.at(-1).tab, 13));
 }
 
 console.log('page');

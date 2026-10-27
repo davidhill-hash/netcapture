@@ -89,11 +89,14 @@
           Records what happens on the page: navigations, with the page's
           title, tabs opened, brought to the front and closed, dialogs, and
           the marks added with the popup's Mark, as Chrome's debugger reports
-          them; and clicks, form submits, keys and scrolls, with what they
-          were on, from a script the extension runs in the page, out of the
-          page's reach. Only on the sites chosen when recording starts. What
-          is typed is not recorded. Sent to a server that keeps page
-          activity, and otherwise kept in this browser for “Save .har”.
+          them; and clicks, form submits, keys, scrolls, what is typed or
+          chosen, files picked or dropped and drags, with what they were on,
+          from a script the extension runs in the page, out of the page's
+          reach. Only on the sites chosen when recording starts. What is
+          typed is recorded as the value a field came to hold, never as
+          keystrokes, and with Mask credentials on a password's, a one-time
+          code's or a card number's is masked. Sent to a server that keeps
+          page activity, and otherwise kept in this browser for “Save .har”.
         </div>
       </span>
     </div>
@@ -121,17 +124,20 @@
           Replaces passwords, one-time codes, card numbers, card security
           codes and PINs in request URLs, headers and bodies, and in what
           pages send over WebSockets, with <code>[masked:…]</code> before
-          anything is stored. Response bodies, cookies and tokens are not
-          masked.
+          anything is stored. With Actions on, also what is typed into such
+          fields, on the page and wherever a request sends it, whatever its
+          name, or a response gives it back whole. Response bodies otherwise,
+          cookies and tokens are not masked.
         </div>
       </span>
     </div>
     <label>Never describe elements matching
       <div class="hint">
-        CSS selectors, one per line, at most 100. With Actions on, a click, key
-        or scroll on an element that matches one, or inside one, is recorded
-        as ignored, with nothing of what the element says or where it is on
-        the page.
+        CSS selectors, one per line, at most 100. With Actions on, a click,
+        key or scroll on an element that matches one, or inside one, is
+        recorded as ignored, with nothing of what the element says or where
+        it is on the page; what is typed, chosen or picked there is not
+        recorded at all.
       </div>
       <textarea id="pageIgnore" placeholder=".account-number&#10;[data-private]"></textarea>
       <div class="problem" id="pageIgnoreProblem" role="alert" hidden></div>

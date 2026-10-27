@@ -15,8 +15,10 @@
 // the entries and go with the chunks to a server that keeps them (the events
 // feature), and stay in this browser, for Save .har, otherwise. The page
 // agent, a content script registered while such a capture records (see
-// page/agent.js), adds what a person does on the page: clicks, submits, keys
-// and scrolls, on the page sites only.
+// page/agent.js), adds what a person does on the page: clicks, submits, keys,
+// scrolls, what is typed or chosen, files and drags, on the page sites only,
+// and the live values of the fields being edited, with which the capture
+// masks credentials wherever a request sends them.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { normalizePages, pageIgnoreList, resolvePolicy, siteOf } from './policy.js';
@@ -592,6 +594,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/agent.js']) });
 /** How long Stop waits for the armed agents to hand over what they hold, in milliseconds. */
 const AGENT_FINAL_MS = 500;
+/**
+ * How long what a page sent waits for the agents to answer a sync, in
+ * milliseconds, and before that for those on their way to being armed. An
+ * agent whose page keeps the thread busy answers late, but what it sent
+ * before is on its way meanwhile. See syncAgents().
+ */
+const AGENT_SYNC_MS = 1000;
 /** The most items of one agent message that are read. */
 const AGENT_ITEMS = 250;
 
@@ -630,7 +639,7 @@ async function registerAgent(run) {
     // A Chrome that cannot keep the secret from content scripts runs no
     // agent: nothing a person does is recorded, and a gap says so.
     run.agents = false;
-    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll'] });
+    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag'] });
     return;
   }
   const script = agentScript(run);
@@ -671,6 +680,25 @@ function injectAgent(run, tabId, url) {
     .then(() => {
       if (live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'recheck' });
     });
+}
+
+/**
+ * After a worker restart: the agents of the tabs the resumed capture
+ * records, whose ports went with the old worker, asked to reconnect now,
+ * rather than when they next try, so that what they hold reaches this
+ * worker before what their pages send meanwhile is masked (see
+ * askAgents()). Their hellos wait for the tabs to be adopted. Not waited
+ * for.
+ */
+function recallAgents(run) {
+  chrome.tabs
+    .query({})
+    .then((tabs) => {
+      if (live !== run || run.stopping) return;
+      const activeOnly = run.config.scope === 'active-tab' && run.activeTabId != null;
+      for (const tab of tabs) if (tab.id != null && (!activeOnly || tab.id === run.activeTabId)) toAgents(tab.id, { t: 'recheck' });
+    })
+    .catch(() => {});
 }
 
 /**
@@ -809,11 +837,72 @@ async function adoption(run, tabId) {
   if (attaching && !run.attached.has(tabId)) await waitAtMost(AGENT_ADOPT_MS, attaching);
 }
 
+/** The longest an agent is taken to be on its way to being armed (see arrive()): longer than its hello can wait. */
+const AGENT_ARRIVAL_MS = AGENT_ADOPT_MS + 2 * AGENT_FRAMES_MS;
+
+/**
+ * The agents on their way to being armed: a hello being answered, or
+ * answered and its port still to connect, and a port whose hello is being
+ * answered, as a frame's first, or an agent's after a worker restart. Each
+ * holds what it records meanwhile, live values too, and sends it once it is
+ * armed, before it can answer a sync: a sync waits for them (see
+ * askAgents()). Each settles once it is armed, or turned away, or its port
+ * goes, and at most AGENT_ARRIVAL_MS after it came.
+ */
+const arrivals = new Set();
+
+/**
+ * Whether an agent of tab `tabId` saying hello may be armed, for a sync to
+ * wait for it: not in a tab the capture no longer records, or once Stop has
+ * begun. A worker that has not resumed the capture yet cannot tell.
+ */
+function mayArrive(tabId) {
+  const run = live;
+  if (!run) return true;
+  if (!run.agents || run.stopping || run.agentsClosed || run.refused.has(tabId)) return false;
+  return run.attached.has(tabId) || run.attaching.has(tabId) || !run.tabsAdopted;
+}
+
+/**
+ * The agent `sender` names, on its way to being armed (see arrivals), as a
+ * `kind` of 'hello' or 'port': settle() once it is armed or let go, with
+ * what it waits for then, if anything. A port takes the place of its
+ * document's hello, which then settles with it. Null when it may not arm.
+ */
+function arrive(sender, kind) {
+  const tabId = sender?.tab?.id;
+  if (tabId == null || !mayArrive(tabId)) return null;
+  let resolve;
+  const arrival = { kind, key: sender.documentId ?? `${tabId}:${sender.frameId}`, settled: new Promise((r) => (resolve = r)), timer: null };
+  arrival.settle = (after) => {
+    if (!arrivals.delete(arrival)) return;
+    clearTimeout(arrival.timer);
+    resolve(after);
+  };
+  arrival.expire = (ms) => {
+    clearTimeout(arrival.timer);
+    arrival.timer = setTimeout(() => arrival.settle(), ms);
+  };
+  arrival.expire(AGENT_ARRIVAL_MS);
+  if (kind === 'port') for (const hello of arrivals) if (hello.kind === 'hello' && hello.key === arrival.key) hello.settle(arrival.settled);
+  arrivals.add(arrival);
+  return arrival;
+}
+
 /** An agent's hello, from runtime.sendMessage: armed, or not. A worker still resuming the capture answers once it has. */
 async function agentHello(sender, msg) {
-  if (!live) await lifecycle.catch(() => {});
-  await adoption(live, sender?.tab?.id);
-  return (await armAnswer(live, sender, msg)) ?? { arm: false };
+  const arrival = arrive(sender, 'hello');
+  let answer = null;
+  try {
+    if (!live) await lifecycle.catch(() => {});
+    await adoption(live, sender?.tab?.id);
+    answer = await armAnswer(live, sender, msg);
+  } finally {
+    // Armed, it connects its port at once, which takes its place.
+    if (answer) arrival?.expire(AGENT_SYNC_MS);
+    else arrival?.settle();
+  }
+  return answer ?? { arm: false };
 }
 
 /**
@@ -827,6 +916,8 @@ function agentPort(port) {
   let binding = null;
   let gone = false;
   let chain = Promise.resolve();
+  // Until it is armed or let go, a sync waits for it: it sends what it held once armed.
+  const arrival = arrive(sender, 'port');
   const handle = async (msg) => {
     if (!binding) {
       if (msg?.t !== 'hello') return;
@@ -837,7 +928,10 @@ function agentPort(port) {
       if (gone) return;
       const answer = await armAnswer(run, sender, msg);
       if (gone) return;
-      if (!answer) return refuseAgent(port);
+      if (!answer) {
+        arrival?.settle();
+        return refuseAgent(port);
+      }
       binding = {
         run,
         port,
@@ -848,27 +942,42 @@ function agentPort(port) {
         parent: parentOrigin(msg),
         topUrl: sender.tab.url,
         flushed: null,
+        /** The syncs asked of it and not answered yet, by number: what settles each. See syncAgents(). */
+        syncs: new Map(),
       };
       run.ports.add(binding);
       port.postMessage({ t: 'arm', ...answer });
+      // A sync asked from now on reaches it after the arm, on which it sends what it held.
+      arrival?.settle();
       return;
     }
     if (msg?.t === 'flushed') return binding.flushed?.();
+    // After every value it sent before it, which this port delivered first.
+    if (msg?.t === 'synced') return answerSync(binding, msg.n);
     const { run } = binding;
-    if (msg?.t !== 'acts' || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
+    if ((msg?.t !== 'acts' && msg?.t !== 'live') || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
     // From a tab the capture no longer records, whenever it arrives: dropped.
     if (!run.attached.has(binding.tabId) || run.refused.has(binding.tabId)) return;
+    // The values of fields being edited, in memory only, for masking.
+    if (msg.t === 'live') return run.page.agentLive(binding, msg.items.slice(0, AGENT_ITEMS));
     for (const item of msg.items.slice(0, AGENT_ITEMS)) run.page.agentAction(binding, item);
   };
   port.onMessage.addListener((msg) => {
-    chain = chain.then(() => handle(msg)).catch((err) => console.warn('[har] agent', String(err)));
+    chain = chain
+      .then(() => handle(msg))
+      .catch((err) => {
+        console.warn('[har] agent', String(err));
+        if (!binding) arrival?.settle();
+      });
   });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     gone = true;
+    arrival?.settle();
     if (!binding) return;
     binding.run.ports.delete(binding);
     binding.flushed?.();
+    releaseSyncs(binding);
     binding = null;
   });
 }
@@ -888,6 +997,7 @@ function disarmTab(run, tabId) {
   for (const binding of [...run.ports]) {
     if (binding.tabId !== tabId) continue;
     run.ports.delete(binding);
+    releaseSyncs(binding);
     refuseAgent(binding.port);
   }
   toAgents(tabId, { t: 'disarm' });
@@ -911,6 +1021,105 @@ async function finalAgents(run) {
   }
   await waitAtMost(AGENT_FINAL_MS, Promise.all(flushed));
   run.agentsClosed = true;
+  // What they send now is not taken, so nothing waits for it, nor for those on their way.
+  for (const binding of run.ports) releaseSyncs(binding);
+  for (const arrival of [...arrivals]) arrival.settle();
+}
+
+/** Numbers the syncs asked of the agents. */
+let syncCount = 0;
+
+/**
+ * Settled once every page agent of the capture has handed over the values
+ * it sent before this was asked for, or null when there is none to wait
+ * for. The capture masks a request, a frame a page sent and a WebSocket's
+ * URL once it is settled, and the page recorder a navigation's URL and a
+ * tab's (see Capture.agentsSynced()).
+ *
+ * An agent sends a credential's value before the page's own listeners run,
+ * and so before the page can send it, but over its port, while the debugger
+ * reports what the page sends on a channel of its own, which may arrive
+ * first. Each agent is asked to sync and answers on its port, which delivers
+ * what it sent in order: its answer comes after every value it sent before.
+ * Every agent of the capture is asked, not only those of the tab that sent
+ * it: what one tab's agent sent masks every tab, and a page can hand a code
+ * typed in one to another, as a verification popup does to its opener. The
+ * agents on their way to being armed are waited for first (see arrivals),
+ * as are, after a worker restart, those of the tabs the resume adopts: an
+ * agent holds what it records until it is armed, and sends it then.
+ *
+ * One round runs at a time, and those who ask meanwhile share the next,
+ * which starts when it ends. A round waits at most AGENT_SYNC_MS for the
+ * agents on their way, and AGENT_SYNC_MS for the answers; not at all once
+ * Stop has closed the agents, whose values are no longer taken.
+ */
+function syncAgents(run) {
+  if (live !== run || !run.agents || run.agentsClosed) return null;
+  if (!run.ports.size && !arrivals.size && !regathering(run)) return null;
+  const rounds = run.syncs;
+  // Asked for after the round running began: the next, which serves all who ask before it begins.
+  if (rounds.next) return rounds.next;
+  const begin = () => {
+    const round = askAgents(run).finally(() => {
+      if (rounds.running === round) rounds.running = null;
+    });
+    rounds.running = round;
+    return round;
+  };
+  if (!rounds.running) return begin();
+  rounds.next = rounds.running.then(() => {
+    rounds.next = null;
+    return begin();
+  });
+  return rounds.next;
+}
+
+/**
+ * Whether the capture resumed after a worker restart and is still adopting
+ * the tabs open: their agents' ports went with the old worker, and they are
+ * on their way back (see recallAgents()).
+ */
+function regathering(run) {
+  return run.resumed && !run.tabsAdopted;
+}
+
+/** One round of syncAgents(): the agents on their way armed first, then each armed agent asked, and its answer waited for. */
+async function askAgents(run) {
+  if (live !== run || run.agentsClosed) return;
+  await waitAtMost(
+    AGENT_SYNC_MS,
+    (async () => {
+      if (regathering(run)) await run.adopting;
+      await Promise.all([...arrivals].map((arrival) => arrival.settled));
+    })(),
+  );
+  if (live !== run || run.agentsClosed) return;
+  const asked = [];
+  const answers = [];
+  for (const binding of run.ports) {
+    const n = ++syncCount;
+    answers.push(new Promise((resolve) => binding.syncs.set(n, resolve)));
+    asked.push([binding, n]);
+    try {
+      binding.port.postMessage({ t: 'sync', n });
+    } catch {
+      answerSync(binding, n);
+    }
+  }
+  if (asked.length) await waitAtMost(AGENT_SYNC_MS, Promise.all(answers));
+  for (const [binding, n] of asked) answerSync(binding, n);
+}
+
+/** Sync `n` of an agent answered, or given up on. */
+function answerSync(binding, n) {
+  const resolve = binding.syncs.get(n);
+  binding.syncs.delete(n);
+  resolve?.();
+}
+
+/** Every sync an agent was asked and has not answered, given up on: its port went, or it is no longer heard. */
+function releaseSyncs(binding) {
+  for (const n of [...binding.syncs.keys()]) answerSync(binding, n);
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,9 +1295,10 @@ async function start({ label, project = null, windowId = null, resume = null, st
     reattach: new Map(),
     /** Attaches under way, by tab: what an agent's hello waits for (see adoption()). */
     attaching: new Map(),
-    /** Settled once Start, or a resume, has attached the tabs open, or given up on them; see adopted(). */
+    /** Settled once Start, or a resume, has attached the tabs open, or given up on them, and set then; see adopted(). */
     adopting: null,
     adopted: null,
+    tabsAdopted: false,
     /**
      * Tabs Chrome would not let this capture record, as the popup lists them.
      * A resume goes on with the list its predecessor left in the state, so
@@ -1110,6 +1320,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     ports: new Set(),
     /** Set by Stop once the agents have handed over what they held: nothing they send is recorded after. */
     agentsClosed: false,
+    /** The syncs with the agents: the round running and the next. See syncAgents(). */
+    syncs: { running: null, next: null },
     /** Whether this resumes a capture after a restart. */
     resumed: Boolean(resume),
     /** Events a resumed capture recorded before, for the count the popup shows. */
@@ -1118,7 +1330,10 @@ async function start({ label, project = null, windowId = null, resume = null, st
     sessionSent: false,
   };
   run.adopting = new Promise((resolve) => {
-    run.adopted = resolve;
+    run.adopted = () => {
+      run.tabsAdopted = true;
+      resolve();
+    };
   });
   live = run;
 
@@ -1132,6 +1347,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
     // meanwhile. Nothing waits for them but Stop, which waits at most
     // STOP_GRACE_MS (see sendCommand in cdp.js).
     send: sendCommand,
+    // What the page agent reported of the credential fields being edited,
+    // which are masked wherever a request sends them. None without Actions.
+    secrets: () => run.page?.secrets() ?? null,
+    // Settled once the agents have handed over the values they sent before
+    // it was asked for, which a request or a frame may carry.
+    synced: () => syncAgents(run),
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it
@@ -1186,9 +1407,14 @@ async function start({ label, project = null, windowId = null, resume = null, st
       tabInfo: (tabId) => chrome.tabs.get(tabId),
       // Every command the recorder sends while recording has a time limit.
       send: sendCommandWithin,
+      // A navigation's URL, and a tab's, is masked once the agents have
+      // handed over the values they sent before it, as a request's is.
+      synced: () => syncAgents(run),
       onEvent: (event) => queueEvent(run, event),
     });
   }
+  // The armed agents' ports went with the old worker: they are asked back now.
+  if (resume && run.agents) recallAgents(run);
 
   // What a resume needs to carry on as this capture started. Rewriting it on a
   // resume changes nothing, except for a capture begun by 1.0.0, which saved

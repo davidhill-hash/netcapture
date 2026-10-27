@@ -288,6 +288,7 @@ try {
     assert.equal(site.requests.findLast((r) => r.path === '/api/sink?kind=check&otp=1').body, json);
     const welcome = await (await fetch(local('/welcome?user=ada&password=pw-site-check'))).text();
     assert.ok(!welcome.includes('pw-site-check') && welcome.includes('src="/image.png"') && welcome.includes("fetch('/api/items.json?token=welcome')"), welcome);
+    assert.ok(welcome.includes('<form id="again" aria-label="Resend"><button id="again-button">'), welcome);
   });
 
   await check('/activity has its title, a link, a form and buttons; its POST redirects to /activity-next; all may be cached', async () => {
@@ -335,12 +336,81 @@ try {
     assert.ok(page.includes('<form id="plain" method="post" aria-label="No action">') && page.includes('formaction=""'), page);
   });
 
-  await check('/admin/posts renders as many rows as asked for, and /app builds as many cards', async () => {
+  await check('/inputs names its fields in every way, has split card boxes, a custom combobox, an editor, a file input, drag targets, a field filled by script, and a card frame of pay.example.test', async () => {
+    const page = await (await fetch(local('/inputs?token=in'))).text();
+    assert.ok(page.includes('<title>Inputs in</title>'), page);
+    for (const part of [
+      '<label for="title">Title</label> <input id="title"',
+      '<label>Summary <textarea',
+      'aria-label="Tags"',
+      'aria-labelledby="slug-label"',
+      'placeholder="Author"',
+      'title="Time zone"',
+      '<select id="status"',
+      'type="checkbox" id="featured"',
+      'type="radio" id="vis-private"',
+      '<form id="chat" aria-label="Chat"><input id="say" name="say"',
+      'type="range" id="volume" name="volume" aria-label="Volume"',
+      "attachShadow({ mode: 'open' })",
+      "attachShadow({ mode: 'closed' })",
+      'type="file" id="attach" name="attach"',
+      'type="file" id="cover"',
+      'id="body" contenteditable="true"',
+      'role="combobox" aria-label="Category" aria-controls="category-list"',
+      'role="option" id="opt-travel" data-value="cat-travel"',
+      'role="combobox" aria-label="Memorable word" aria-controls="word-list"',
+      'data-value="acct-1">Checking <span class="private">acct-in</span>',
+      '<div class="private"><ul id="payee-list" role="listbox" hidden>',
+      'aria-label="Message" style="min-height:24px;border:1px solid #888">Hi <span class="private">acct-in</span></div>',
+      '>tulip-in</li>',
+      '<p class="private"><input id="iban"',
+      '<textarea id="letter" name="letter" aria-label="Letter"',
+      '<input id="memo" name="memo" aria-label="Memo">',
+      'autocomplete="billing cc-number"',
+      'autocomplete="section-a cc-csc"',
+      'name="passwordConfirm"',
+      'name="orderId"',
+      'type="password" id="f7" name="k2" aria-label="Key"',
+      'name="userPin"',
+      '<label for="answer">Security answer</label>',
+      'id="g4" name="g4" maxlength="4"',
+      '<input id="h1" name="h1" maxlength="4" inputmode="numeric" size="4">',
+      'autocomplete="cc-csc"',
+      'type="password" id="af-pw" name="k"',
+      "'af-pw', 'filled-in'",
+      'window.fillAccount = fill;',
+      '<input type="password" id="loose-pw" aria-label="Passphrase"> <button type="button" id="loose-go">Go</button>',
+      "$(box).setAttribute('aria-activedescendant', next.id);",
+      "postJson('/api/echo?kind=login-echo', { p: $('f7').value })",
+      'id="card-a" draggable="true"',
+      'id="sorter"',
+      'id="dropzone"',
+      'type="file" id="upload" name="upload"',
+      "$('upload-own').addEventListener('drop'",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    assert.ok(page.includes(`src="http://pay.example.test:${site.hosts.pay.port}/inputs-pay?token=in"`), page);
+    const frame = await (await fetch(local('/inputs-pay?token=in', 'pay'))).text();
+    assert.ok(['autocomplete="cc-number"', 'autocomplete="cc-exp"', 'autocomplete="cc-csc"', 'id="frame-pay"'].every((part) => frame.includes(part)), frame);
+    const otp = await (await fetch(local('/inputs-otp?token=in'))).text();
+    assert.equal(otp.match(/maxlength="1" inputmode="numeric"/g)?.length, 6);
+    assert.ok(otp.includes('action="/verified"') && otp.includes("'x-verify': code"), otp);
+    const verified = await fetch(local('/verified?c=482913'), { redirect: 'manual' });
+    assert.deepEqual([verified.status, verified.headers.get('location')], [302, '/welcome?c=482913']);
+    const auto = await (await fetch(local('/otp-auto?token=in'))).text();
+    assert.equal(auto.match(/maxlength="1" inputmode="numeric"/g)?.length, 6);
+    assert.ok(auto.includes("'/ws?quiet=1&token=in-otp'") && auto.includes("'/api/sink?kind=otp-auto&how=' + how") && auto.includes("addEventListener('paste'"), auto);
+    const lookup = await (await fetch(local('/api/lookup?q=Spr'))).json();
+    assert.deepEqual(lookup, { names: ['spring update'] });
+  });
+
+  await check('/admin/posts renders as many rows as asked for, and /app builds as many cards, under a search field', async () => {
     const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
     assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);
     assert.ok(posts.includes('data-testid="delete-6"') && !posts.includes('data-testid="delete-7"'));
     const app = await (await fetch(local('/app?token=ap&rows=9', 'app'))).text();
-    assert.ok(app.includes('<title>App ap</title>') && app.includes('i < 9;') && app.includes("customElements.define('app-button'"), app);
+    assert.ok(app.includes('<title>App ap</title>') && app.includes('i < 9;') && app.includes("customElements.define('app-button'") && app.includes('<input type="search" id="filter"'), app);
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
   });
 

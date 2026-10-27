@@ -12,10 +12,13 @@
 // no CSS selector: a selector worth replaying is expensive to build, and is
 // built from the descriptor when an export needs one.
 //
-// It never reads what a person typed: the name of a text field comes from its
-// label, never its value, the text of an editable region is never read, and
-// a field's value is not part of a descriptor. Values, and their masking, are
-// the agent's (see fieldReason()). Shadow DOM is read as the page renders it,
+// A descriptor never holds what a person typed: the name of a text field
+// comes from its label, never its value, the text of an editable region is
+// never read for one, and a field's value is not part of it. Values are the
+// agent's, which records them, and what masks them is here: fieldReason()
+// classifies a field by what it is, valueReason() by the value typed into
+// it, and compositeOf() and compositeReason() take split boxes, as of a
+// one-time code, as one field. Shadow DOM is read as the page renders it,
 // the flat tree: open roots, closed ones through chrome.dom, and slots
 // through what is assigned to them.
 
@@ -759,6 +762,9 @@
     }
   }
 
+  /** Fields whose value has been a card number while the agent watched: they stay masked, as passwords do. */
+  const cards = new WeakSet();
+
   /** autocomplete tokens and the reason each masks. */
   const AUTOCOMPLETE = new Map([
     ['current-password', 'password'],
@@ -771,11 +777,37 @@
     ['cc-exp-year', 'card'],
   ]);
 
+  /** The autocomplete tokens of an element, lower-cased: `billing cc-number` is ['billing', 'cc-number']. */
+  const autocompleteOf = (el) => String(attr(el, 'autocomplete') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+
+  /**
+   * Why an element's value is a credential by what it is called, or null:
+   * its autocomplete tokens (`billing cc-number`, `section-a cc-csc`), or
+   * the words of its name, id or accessible name (aria-labelledby,
+   * aria-label, its label, its placeholder, its title), by the words that
+   * mask a request field of that name (mask.js): passwordConfirm, userPin.
+   */
+  function nameReason(el) {
+    for (const token of autocompleteOf(el)) {
+      const reason = AUTOCOMPLETE.get(token);
+      if (reason) return reason;
+    }
+    const words = root.netcaptureMask?.keyReason;
+    if (!words) return null;
+    const ids = attr(el, 'aria-labelledby');
+    for (const name of [attr(el, 'name'), attr(el, 'id'), ids ? labelledBy(el, ids) : '', attr(el, 'aria-label'), labelOf(el), attr(el, 'placeholder'), attr(el, 'title')]) {
+      if (!name) continue;
+      const reason = words(name);
+      if (reason) return reason;
+    }
+    return null;
+  }
+
   /**
    * Why a field's value is a credential, or null: it is, or has been, a
-   * password field; its autocomplete says so (`billing cc-number`); or its
-   * name, id, label or placeholder does, by the words that mask a request
-   * field of that name (mask.js). Only fields that hold what a person types.
+   * password field; or its autocomplete, name, id or accessible name says
+   * so (nameReason()). Only fields that hold what a person types. Split
+   * boxes are compositeReason()'s, a value typed valueReason()'s.
    */
   function fieldReason(el) {
     if (!el || el.nodeType !== ELEMENT || !typedInto(el)) return null;
@@ -784,18 +816,196 @@
       passwords.add(el);
       return 'password';
     }
-    for (const token of String(attr(el, 'autocomplete') ?? '').toLowerCase().split(/\s+/)) {
-      const reason = AUTOCOMPLETE.get(token);
+    if (cards.has(el)) return 'card';
+    return nameReason(el);
+  }
+
+  /**
+   * Why a value typed into a field is a credential, by the value: a card
+   * number, whole or, in text of at most 4 KB, written in groups (mask.js),
+   * unless the field's name or id says it holds an identifier (an order id,
+   * a phone number). Once it is, the field stays one.
+   */
+  function valueReason(el, value) {
+    const mask = root.netcaptureMask;
+    if (!mask || !el || el.nodeType !== ELEMENT || typeof value !== 'string' || value.length < 12) return null;
+    if (cards.has(el)) return 'card';
+    const names = [attr(el, 'name') ?? '', attr(el, 'id') ?? ''];
+    if (!names.every((name) => mask.cardsAllowed(name, ''))) return null;
+    if (!mask.cardIn(value)) return null;
+    cards.add(el);
+    return 'card';
+  }
+
+  /**
+   * Whether a value typed into a field could be a card number still being
+   * typed (mask.js cardStart()), as when a person stops before its last
+   * digits, unless the field's name or id says it holds an identifier. The
+   * field does not stay one: the value may yet be something else.
+   */
+  function cardStartIn(el, value) {
+    const mask = root.netcaptureMask;
+    if (!mask?.cardStart || !el || el.nodeType !== ELEMENT || typeof value !== 'string' || value.length < 12) return false;
+    if (![attr(el, 'name') ?? '', attr(el, 'id') ?? ''].every((name) => mask.cardsAllowed(name, ''))) return false;
+    return mask.cardStart(value);
+  }
+
+  /** Why a custom listbox's choices are credentials, by what it, or the combobox it belongs to, is called. */
+  function choiceReason(el) {
+    return el && el.nodeType === ELEMENT ? nameReason(el) : null;
+  }
+
+  // --- fields ---------------------------------------------------------------------------
+  //
+  // What a person types into or chooses, as the agent records it: a text
+  // field, a choice (a select, a checkbox, a radio, a slider, a date), a file
+  // input, an editable region, and split boxes taken as one field.
+
+  const TEXT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+  const CHOICE_TYPES = new Set(['checkbox', 'radio', 'range', 'color', 'date', 'datetime-local', 'month', 'week', 'time']);
+  const formElements = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get;
+
+  /** The element where the editable region `el` is in begins: the outermost editable element above it, in the flat tree. */
+  function editingHost(el) {
+    let host = el;
+    for (let node = flatParent(el), depth = 0; node && node.isContentEditable && depth < 200; node = flatParent(node), depth++) host = node;
+    return host;
+  }
+
+  /**
+   * The field a person edits at `node`, or null: { el, kind }, kind being
+   * `text` (a text field or a textarea), `choice`, `file` or `editable` (and
+   * `el` then the region's host). Read through the input's own type, which
+   * the DOM gives as it reads it.
+   */
+  function fieldOf(node) {
+    let el = node;
+    if (el && el.nodeType === TEXT) el = flatParent(el);
+    if (!el || el.nodeType !== ELEMENT) return null;
+    if (el.isContentEditable) return { el: editingHost(el), kind: 'editable' };
+    switch (el.localName) {
+      case 'textarea':
+        return { el, kind: 'text' };
+      case 'select':
+        return { el, kind: 'choice' };
+      case 'input': {
+        const type = el.type;
+        if (type === 'file') return { el, kind: 'file' };
+        if (TEXT_TYPES.has(type)) return { el, kind: 'text' };
+        if (CHOICE_TYPES.has(type)) return { el, kind: 'choice' };
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** The most controls compositeOf() looks through around a field. */
+  const CONTROLS_MAX = 2000;
+  /** The fewest boxes, and the most, that make a composite field. */
+  const BOXES_MIN = 3;
+  const BOXES_MAX = 32;
+
+  /**
+   * The controls a person sees, in document order, around `el`: its form's,
+   * or those of its document or shadow root when it has no form. Hidden
+   * inputs, fieldsets and outputs are not among them.
+   */
+  function controlsOf(el) {
+    const form = formOf(el);
+    let list;
+    if (form) list = formElements.call(form);
+    else {
+      const scope = getRootNode.call(el);
+      list = scope.querySelectorAll ? scope.querySelectorAll('input, select, textarea, button') : [];
+    }
+    const out = [];
+    for (const control of list) {
+      if (out.length >= CONTROLS_MAX) break;
+      const tag = control.localName;
+      if (tag === 'fieldset' || tag === 'output' || tag === 'object') continue;
+      if (tag === 'input' && control.type === 'hidden') continue;
+      out.push(control);
+    }
+    return out;
+  }
+
+  /** A box of split boxes: a text input of one character, or of 3 or 4 for a card number's groups. Its size, or 0. */
+  function boxSize(el) {
+    if (!el || el.localName !== 'input' || !['text', 'tel', 'number', 'password', 'search'].includes(el.type)) return 0;
+    const max = el.maxLength;
+    return max === 1 || max === 3 || max === 4 ? max : 0;
+  }
+
+  /**
+   * The split boxes `el` is one of, in order, or null: a run of at least
+   * BOXES_MIN adjacent text inputs of one character each, or of 3 or 4
+   * characters each (a card number's groups), in one form, with no other
+   * control between them. They are one field, whose value is theirs joined.
+   */
+  function compositeOf(el) {
+    const size = boxSize(el);
+    if (!size) return null;
+    const single = size === 1;
+    const form = formOf(el);
+    const controls = controlsOf(el);
+    const i = controls.indexOf(el);
+    if (i === -1) return null;
+    const fits = (other) => {
+      const n = boxSize(other);
+      return n !== 0 && (n === 1) === single && formOf(other) === form;
+    };
+    let a = i;
+    let b = i;
+    while (a > 0 && fits(controls[a - 1]) && b - a < BOXES_MAX - 1) a -= 1;
+    while (b < controls.length - 1 && fits(controls[b + 1]) && b - a < BOXES_MAX - 1) b += 1;
+    return b - a + 1 >= BOXES_MIN ? controls.slice(a, b + 1) : null;
+  }
+
+  /**
+   * Why split boxes hold a credential, or null: one-time-code when they are
+   * boxes of one digit (inputmode numeric) or any has the one-time-code
+   * autocomplete token; else what any box says of itself (fieldReason());
+   * else card when their joined value is a card number.
+   */
+  function compositeReason(boxes, joined = '') {
+    if (!Array.isArray(boxes) || !boxes.length) return null;
+    const numeric = (box) => String(attr(box, 'inputmode') ?? '').toLowerCase() === 'numeric';
+    if (boxSize(boxes[0]) === 1 && boxes.every(numeric)) return 'one-time-code';
+    if (boxes.some((box) => autocompleteOf(box).includes('one-time-code'))) return 'one-time-code';
+    for (const box of boxes) {
+      const reason = fieldReason(box);
       if (reason) return reason;
     }
-    const words = root.netcaptureMask?.keyReason;
-    if (!words) return null;
-    for (const name of [attr(el, 'name'), attr(el, 'id'), attr(el, 'aria-label'), labelOf(el), attr(el, 'placeholder')]) {
-      if (!name) continue;
-      const reason = words(name);
-      if (reason) return reason;
+    if (valueReason(boxes[0], joined)) {
+      for (const box of boxes) cards.add(box);
+      return 'card';
     }
     return null;
+  }
+
+  /** The listbox an option is in, and the combobox that controls it, if any: the element a choice of it is a choice of. */
+  function chooserOf(option) {
+    let listbox = null;
+    for (let node = flatParent(option), depth = 0; node && depth < 12; node = flatParent(node), depth++) {
+      if (roleOf(node) === 'listbox') {
+        listbox = node;
+        break;
+      }
+    }
+    if (!listbox) return null;
+    const id = attr(listbox, 'id');
+    if (id) {
+      const scope = getRootNode.call(listbox);
+      const quoted = root.CSS?.escape ? root.CSS.escape(id) : id.replace(/["\\]/g, '\\$&');
+      try {
+        const owner = scope.querySelector?.(`[aria-controls~="${quoted}"], [aria-owns~="${quoted}"]`);
+        if (owner) return owner;
+      } catch {
+        // An id no selector can name.
+      }
+    }
+    return listbox;
   }
 
   root.netcaptureDescribe = Object.freeze({
@@ -804,15 +1014,26 @@
     DESCRIPTOR_BYTES,
     describe,
     targetOf,
+    actOn: interactiveFrom,
     roleOf,
     nameOf,
     textOf,
     contextOf,
     ignoreSelectors,
     ignoredBy,
+    matchesAny,
     ignoredFrames,
     formAction,
+    formOf,
     fieldReason,
+    valueReason,
+    cardStartIn,
+    choiceReason,
     notePasswords,
+    fieldOf,
+    controlsOf,
+    compositeOf,
+    compositeReason,
+    chooserOf,
   });
 })(globalThis);

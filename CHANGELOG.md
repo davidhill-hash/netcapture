@@ -145,12 +145,98 @@ project uses [Semantic Versioning](https://semver.org/).
   and `queue-full`, with `dropped` and `tab`. Only actions a person made are
   recorded, not events a page's script dispatched, but for scrolls: one a
   page's script makes, as `scrollTo()` does, is recorded as a person's, since
-  Chrome reports both alike. What is typed is not recorded yet. The
-  extension needs the `scripting` permission for it, which adds no install
-  warning. Every start of the service worker closes the
-  extension's local storage, which holds the ingest secret, to content
-  scripts; on a Chrome that cannot, the agent does not run, with a `gap`
-  of reason `agent-unavailable`.
+  Chrome reports both alike. The extension needs the `scripting` permission
+  for it, which adds no install warning. Every start of the service worker
+  closes the extension's local storage, which holds the ingest secret, to
+  content scripts; on a Chrome that cannot, the agent does not run, with a
+  `gap` of reason `agent-unavailable`.
+- With Actions on, the page agent records what a person types, chooses,
+  picks, drops and drags, as `input`, `file` and `drag` events
+  (docs/events.md). What is typed is recorded as the value a field came to
+  hold, never as keystrokes: an `input` with `state: start` at the first
+  input into a field, and a `commit` with its `value` (at most 1,000
+  characters, `truncated` when clipped) when it loses the focus, when its
+  value changes, when it has not been typed into for a second, and before
+  any other action in the page, which comes after it, a key pressed in the
+  field included, but for one that moves within it. A checkbox or a radio
+  says whether it is `checked`, a select names the options chosen in
+  `selected`, an option of a custom listbox (`role="option"`, clicked or
+  chosen with Enter through `aria-activedescendant`) is a commit of its
+  combobox `via: option` with its name and `optionValue`, and an editable
+  region's text is a commit `via: editable`. Split boxes, three or more
+  adjacent inputs of one character, or of three or four for a card number's
+  groups, are one field, committed once with `detail.boxes`. A `file` event
+  names the files picked or dropped (`via: picker` or `drop`), at most 20,
+  by name, size and type, never their paths or contents. A `drag` is an
+  HTML5 drag from its start to its drop, or a pointer drag between two
+  elements at least 10 pixels and 150 ms apart that selected no text and
+  did not begin on a field, as a slider's thumb does (`via: html` or
+  `pointer`), with how far (`dx`, `dy`) and its two ends,
+  each by role, name, test id and field; the click Chrome sends after a
+  pointer drag is not recorded. What a page's script fills in is no input,
+  and nothing typed or picked in an element never described is recorded,
+  nor an option of a listbox inside one, nor what is typed inside one in an
+  editable region, whose text, as an option's name, leaves such elements
+  out.
+  `netcapture events` prints them (`= "Spring update"`, `= <masked
+  password>`, `(typing)`, `(checked)`, `(option "Published")`, file names
+  with their sizes, `(html)  by +12,+241`). The `agent-cost` browser test
+  measures the new listeners, and docs/extension.md gives what they cost.
+- With Mask credentials on, the page agent masks credentials on screen,
+  before their values leave the page: a commit's value is
+  `{"masked": "<reason>"}`, with no length. A field holds a credential when
+  it is or has been a password field (a show-password button does not
+  unmask it), when its `autocomplete` tokens say so (`billing cc-number`,
+  `section-a cc-csc`, `one-time-code`, `new-password`), when the words of
+  its name, id or accessible name do (`passwordConfirm`, `userPin`, a label
+  "Security answer"), when it is split boxes of one digit each with
+  `inputmode="numeric"`, or when a card number was typed into it; a choice
+  of a custom listbox when its combobox's name says so, whose option, named
+  by its text, is then described by its role and box only, in the commit
+  and in the click on it. A long text is classified by what is recorded of
+  it too, its first 1,000 characters, and a value that could be a card
+  number still being typed (12 to 18 digits with the prefix of a brand
+  whose numbers are longer) is masked as one, as in the commit made when a
+  person stops for a second before its last digit. The service worker masks a commit it
+  is sent unmasked when its value is or holds a card number, but under an
+  identifier's name, or a value typed into a credential field.
+- The live-value rule, with Mask credentials and Actions on: the values
+  typed into credential fields, which the page agent hands the service
+  worker in memory only while they are edited (at each input, before the
+  page's own listeners, from the input whose value makes a field one, as
+  a card number's last digit in boxes that say nothing does, before each
+  action, on a paste or a drop of text into one, and on each submit and
+  each click or Enter in a form, where it also reads the credential fields
+  a password manager filled in), are masked wherever a request sends
+  them, whatever their name: a value of a
+  parsed body, query, form, multipart, XML, GraphQL argument or sent frame,
+  or a whole request header value, equal to one in any of its encodings, a
+  query field of a response's Location, Content-Location or Link and of its
+  redirectURL, as a redirect that keeps the query repeats one, a value of a
+  JSON, urlencoded or XML response body that is one whole, as an API that
+  echoes what it was sent gives it back (`response.body:<path>` in
+  `_masked`, with the body's sizes reduced to match), and in text of no
+  format one of at least 6 characters between non-alphanumeric characters. A binary body holding one keeps no text, and says
+  `postData._masked: "whole"`. Each field's latest value is used for 60
+  seconds and its last commit for 30 minutes, never what it held while it
+  was typed, and never a value shorter than 4 characters. A value that
+  masked a document's URL, as a GET form's does, stays masked for the rest
+  of the capture, so that the Referers of what that page loads do not
+  carry it. Event URLs, a submit's `action` and a descriptor's
+  `form.action` get the rule too, as the action of a form without one on
+  that page, which is the page's URL. The debugger can report what a page
+  sends before the agent's port delivers the value it carries, so a
+  request, a frame the page sent, a WebSocket's URL, a HAR page's title, a
+  navigate and a tab opened are masked once the armed agents have answered
+  a sync, which each sends on its port after every value it sent before:
+  those of every tab, since a value typed in one masks them all and a
+  verification popup can hand its code to its opener, and first those on
+  their way to being armed, which hold what they record until they are,
+  as a frame's agent does at its first action and every agent after a
+  worker restart, when the resumed capture asks them back at once. Each
+  wait is at most a second: a one-time code a page sends the moment its
+  last digit is typed is masked whichever reaches the service worker
+  first.
 - **Never describe elements matching**, a Privacy setting: CSS selectors of
   elements the page agent describes only as `{"ignored": true}`, with
   nothing of what they say or where they are, and whose text is in no other
@@ -214,7 +300,7 @@ project uses [Semantic Versioning](https://semver.org/).
   Only the masked values are replaced: every other byte stays as sent, and
   `bodySize` and `Content-Length` give the masked length. Each entry lists
   what was masked in `_masked`. Cookies and machine-issued tokens are not
-  masked, nor are response bodies. The extension source has a new file,
+  masked, nor are response bodies by these rules. The extension source has a new file,
   `mask.js`. A capture's policy says whether credentials were masked
   (`maskCredentials`) and, when they were, by which version of the rules
   (`maskRules`), so that an entry without `_masked` reads as one in which

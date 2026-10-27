@@ -1316,6 +1316,264 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
 }
 
+// --- the live-value rule -------------------------------------------------------
+//
+// The values the page agent reported for fields whose value is a credential
+// (see page.js), which the capture asks for through `secrets`, are masked
+// wherever a request sends them. Those that masked a document's URL are kept
+// for the rest of the capture, since what that page loads carries its URL
+// as a Referer long after the field's value would be forgotten.
+
+{
+  const OTP = '834291';
+  const OTP_URL = '%5Bmasked%3Aone-time-code%5D';
+  let secrets = [{ value: OTP, reason: 'one-time-code' }];
+  const asked = [];
+  const make = (overrides = {}) => {
+    const entries = [];
+    const pages = [];
+    const capture = new Capture({
+      config: { ...DEFAULTS, ...overrides },
+      matches: () => true,
+      onEntry: (e) => entries.push(e),
+      onPage: (p) => pages.push(p),
+      send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+      secrets: () => {
+        asked.push(secrets);
+        return secrets;
+      },
+    });
+    return { capture, entries, pages };
+  };
+  const { capture, entries, pages } = make();
+  await exchange(capture, {
+    id: 'v.1',
+    url: 'https://blog.example.test/api/verify',
+    method: 'POST',
+    type: 'Fetch',
+    headers: { 'Content-Type': 'application/json', 'X-Verify': OTP },
+    wire: { ':method': 'POST', ':path': '/api/verify', 'content-type': 'application/json', 'x-verify': OTP, 'content-length': '18' },
+    postData: `{"code":"${OTP}"}`,
+  });
+  // A GET form whose field name says nothing of the code: the next page's URL holds it.
+  const done = `https://blog.example.test/done?c=${OTP}`;
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'd.1',
+    loaderId: 'd.1',
+    frameId: 'F1',
+    wallTime: 1_756_000_002,
+    timestamp: 2002,
+    type: 'Document',
+    initiator: { type: 'other' },
+    request: { url: done, method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'd.1', url: done } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'd.1', type: 'Document', response: { status: 200, statusText: 'OK', mimeType: 'text/html', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'd.1', timestamp: 2002.1, encodedDataLength: 5 });
+  const maskedNow = capture.maskUrl(done);
+  // The field's value is forgotten: what the page loads after still has its URL.
+  secrets = [];
+  await exchange(capture, { id: 'i.1', url: 'https://blog.example.test/image.png', type: 'Image', headers: { Referer: done }, wire: { ':method': 'GET', ':path': '/image.png', referer: done }, initiator: { type: 'parser', url: done } });
+  const maskedLater = capture.maskUrl(done);
+  const [verify, doc, img] = entries;
+  const header = (entry, name) => entry.request.headers.find((h) => h.name.toLowerCase() === name)?.value;
+  check('a value the page agent reported for a credential field is masked in a body and a header, whatever their names', () => {
+    assert.equal(verify.request.postData.text, '{"code":"[masked:one-time-code]"}');
+    assert.equal(header(verify, 'x-verify'), '[masked:one-time-code]');
+    assert.deepEqual(JSON.parse(JSON.stringify(verify._masked)).map((m) => m.at), ['header:x-verify', 'body:$.code', 'header:content-length']);
+  });
+  check("in a document's URL and its page's title", () => {
+    assert.equal(doc.request.url, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(pages.at(-1).title, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(maskedNow, `https://blog.example.test/done?c=${OTP_URL}`);
+  });
+  check("and, once it masked a document's URL, in what that page loads after the field is forgotten", () => {
+    assert.equal(header(img, 'referer'), `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(img._initiator.url, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(maskedLater, `https://blog.example.test/done?c=${OTP_URL}`);
+    assert.equal(JSON.stringify({ entries, pages }).includes(OTP), false);
+  });
+  check('the capture asks for the values when it masks', () => assert.ok(asked.length >= 3, String(asked.length)));
+
+  // A value that masked only a body is not kept.
+  secrets = [{ value: 'Tr0ub4dor&3', reason: 'password' }];
+  await exchange(capture, { id: 'p.1', url: 'https://blog.example.test/api/session', method: 'POST', headers: { 'Content-Type': 'application/json' }, wire: {}, postData: '{"p":"Tr0ub4dor&3"}' });
+  secrets = [];
+  await exchange(capture, { id: 'p.2', url: 'https://blog.example.test/api/session', method: 'POST', headers: { 'Content-Type': 'application/json' }, wire: {}, postData: '{"p":"Tr0ub4dor&3"}' });
+  check('a value that masked only a body is not kept once it is forgotten', () =>
+    assert.deepEqual(entries.slice(-2).map((e) => e.request.postData.text), ['{"p":"[masked:password]"}', '{"p":"Tr0ub4dor&3"}']));
+
+  // A frame the page sends, masked as it arrives, with no page agent to wait for.
+  secrets = [{ value: OTP, reason: 'one-time-code' }];
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'lws.1', url: 'wss://app.example.test/socket' });
+  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'lws.1', timestamp: 7000, wallTime: 1_756_000_600, request: { headers: {} } });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'lws.1', timestamp: 7001, response: { opcode: 1, payloadData: `{"verify":"${OTP}"}` } });
+  secrets = [];
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'lws.1', timestamp: 7002 });
+  check('with no page agent to wait for, a frame the page sends is masked by the values known when it arrives', () => {
+    const socket = entries.at(-1);
+    assert.equal(socket._webSocketMessages[0].data, '{"verify":"[masked:one-time-code]"}');
+    assert.deepEqual(JSON.parse(JSON.stringify(socket._masked)), [{ at: 'frame:0:$.verify', reason: 'one-time-code' }]);
+  });
+
+  // With Mask credentials off, nothing is masked, nor asked for.
+  secrets = [{ value: OTP, reason: 'one-time-code' }];
+  const before = asked.length;
+  const off = make({ maskCredentials: false });
+  await exchange(off.capture, { id: 'o.1', url: `https://blog.example.test/done?c=${OTP}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, wire: { 'x-verify': OTP }, postData: `{"code":"${OTP}"}` });
+  check('with Mask credentials off, the values are recorded as sent, and never asked for', () => {
+    const [entry] = off.entries;
+    assert.equal(entry.request.url, `https://blog.example.test/done?c=${OTP}`);
+    assert.equal(entry.request.postData.text, `{"code":"${OTP}"}`);
+    assert.equal(asked.length, before);
+  });
+}
+
+// --- whichever reaches the worker first ----------------------------------------
+//
+// The page agent sends a credential's value over its port before the page's
+// own listeners can send it, but the debugger reports what the page sends on
+// a channel of its own, which can reach the worker first. A frame the page
+// sent, a request and a WebSocket's URL are masked once `synced` has
+// settled, which background.js settles once the agents have handed over
+// every value they sent before it was asked for.
+
+{
+  const CODE = '831758';
+  const MASKED = '{"code":"[masked:one-time-code]"}';
+  let secrets = [];
+  // The syncs asked and not answered yet, and whether the agents answer at
+  // once, as they do but while their port holds back what they sent.
+  const syncs = [];
+  let answering = false;
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'ok', base64Encoded: false } : {}),
+    secrets: () => secrets,
+    synced: () => (answering ? Promise.resolve() : new Promise((resolve) => syncs.push(resolve))),
+  });
+  // What the agent's port delivers: the value, then its answer to the syncs asked, and to those to come.
+  const valueArrives = () => {
+    secrets = [{ value: CODE, reason: 'one-time-code' }];
+    answer();
+  };
+  const answer = () => {
+    answering = true;
+    for (const resolve of syncs.splice(0)) resolve();
+  };
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const socket = async (id, frames) => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: id, url: 'wss://app.example.test/socket' });
+    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: id, timestamp: 8000, wallTime: 1_756_000_800, request: { headers: {} } });
+    for (const [i, [type, payloadData]] of frames.entries()) {
+      const method = type === 'send' ? 'Network.webSocketFrameSent' : 'Network.webSocketFrameReceived';
+      await capture.handleEvent(TAB, method, { requestId: id, timestamp: 8001 + i, response: { opcode: 1, payloadData } });
+    }
+    return capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: id, timestamp: 8010 });
+  };
+  // Ends once the sync it waits for is answered.
+  const post = async (id) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      frameId: 'F1',
+      wallTime: 1_756_000_800,
+      timestamp: 8001,
+      type: 'Fetch',
+      initiator: { type: 'script' },
+      request: { url: 'https://app.example.test/api/sink', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${CODE}"}`, hasPostData: true },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, statusText: 'OK', mimeType: 'text/plain', headers: {} } });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 8001.5, encodedDataLength: 2 });
+  };
+  const long = JSON.stringify({ v: CODE, pad: 'x'.repeat(70_000) });
+
+  // The frame and the request first, then the value.
+  const closed = socket('race.1', [['send', `{"code":"${CODE}"}`], ['receive', 'ok'], ['send', long]]);
+  const finished = post('race.2');
+  await turn();
+  const held = entries.length;
+  const asked = syncs.length;
+  valueArrives();
+  await Promise.all([closed, finished]);
+  const [frames, request] = [entries.find((e) => e._resourceType === 'WebSocket'), entries.find((e) => e._resourceType === 'Fetch')];
+  check('a frame and a request that arrive before the value they carry wait for the agents, and leave nothing meanwhile', () => {
+    assert.equal(held, 0);
+    // Each frame sent, and the request.
+    assert.equal(asked, 3);
+  });
+  check('then the frame is masked by it, the long one whole before it is clipped, each in its place', () => {
+    const data = frames._webSocketMessages.map((m) => m.data);
+    assert.equal(data[0], MASKED);
+    assert.equal(data[1], 'ok');
+    assert.ok(data[2].startsWith(`{"v":"[masked:one-time-code]","pad":"xxx`), data[2].slice(0, 40));
+    assert.ok(data[2].endsWith('…[truncated]'));
+    assert.deepEqual(JSON.parse(JSON.stringify(frames._masked)), [
+      { at: 'frame:0:$.code', reason: 'one-time-code' },
+      { at: 'frame:2:$.v', reason: 'one-time-code' },
+    ]);
+  });
+  check('and the request, which ended before it came', () => {
+    assert.equal(request.request.postData.text, MASKED);
+    assert.equal(JSON.stringify(entries).includes(CODE), false);
+  });
+
+  // The value first, then the frame and the request.
+  entries.length = 0;
+  answering = false;
+  secrets = [{ value: CODE, reason: 'one-time-code' }];
+  const closedAfter = socket('race.3', [['send', `{"code":"${CODE}"}`]]);
+  const finishedAfter = post('race.4');
+  await turn();
+  answer();
+  await Promise.all([closedAfter, finishedAfter]);
+  check('a value that arrives first masks them as well', () => {
+    assert.equal(entries.find((e) => e._resourceType === 'WebSocket')._webSocketMessages[0].data, MASKED);
+    assert.equal(entries.find((e) => e._resourceType === 'Fetch').request.postData.text, MASKED);
+  });
+
+  // A socket opened with the code in its URL and refused at once: it sends
+  // no frame, and is closed before the value arrives.
+  entries.length = 0;
+  answering = false;
+  secrets = [];
+  const refused = (async () => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'race.5', url: `wss://app.example.test/verify?code=${CODE}` });
+    await capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: 'race.5', timestamp: 8020, errorMessage: 'Connection refused' });
+    return capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'race.5', timestamp: 8020.1 });
+  })();
+  await turn();
+  const heldRefused = entries.length;
+  const askedRefused = syncs.length;
+  valueArrives();
+  await refused;
+  const refusedEntry = entries.find((e) => e._resourceType === 'WebSocket');
+  check('a socket that sent no frame, closed before the value its URL carries arrives, waits for the agents too, and its URL is masked by it', () => {
+    assert.deepEqual([heldRefused, askedRefused], [0, 1]);
+    assert.equal(refusedEntry.request.url, 'wss://app.example.test/verify?code=%5Bmasked%3Aone-time-code%5D');
+    assert.equal(JSON.stringify(refusedEntry).includes(CODE), false);
+  });
+
+  // With no agent armed in the tab there is nothing to wait for.
+  entries.length = 0;
+  const now = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async () => ({}),
+    secrets: () => secrets,
+    synced: () => null,
+  });
+  await now.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'now.1', url: 'wss://app.example.test/socket' });
+  await now.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'now.1', timestamp: 9001, response: { opcode: 1, payloadData: `{"code":"${CODE}"}` } });
+  check('with no agent armed in the tab, a frame is masked as it arrives', () =>
+    assert.equal(now.sockets.get(now.key(TAB, 'now.1')).messages[0].data, MASKED));
+}
+
 // --- netcapture's own server ------------------------------------------------
 //
 // Nothing on the origin of the server the capture uploads to is recorded: not

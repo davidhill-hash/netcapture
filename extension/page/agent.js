@@ -2,7 +2,8 @@
 // A content script in the extension's isolated world, which page scripts
 // cannot see or reach, run in every frame (cross-origin, about:blank and
 // srcdoc frames too) after mask.js and page/describe.js. It records clicks,
-// form submits, keys and scrolls, each with a description of its target
+// form submits, keys, scrolls, what is typed or chosen, files picked or
+// dropped, and drags, each with a description of its target
 // (page/describe.js), and sends them to the service worker, which makes the
 // events (page.js). docs/extension.md describes it, docs/events.md the
 // events.
@@ -28,10 +29,29 @@
 // gone, takes itself apart in its next listener call; one injected again
 // into a frame that has a live agent leaves that one in place.
 //
-// It sends no value a person typed, and no keystroke that types one: keys
-// are the named ones (Enter, Tab, the arrows ...) and chords with Ctrl or
-// Meta, and in a field whose value is a credential only Enter and Tab.
-// Typed values are a later version's.
+// Typed values are recorded as values, never as keystrokes: an input event
+// starts when a field is first typed into, and commits its value when it
+// changes, loses the focus, has been left alone for a second, or before
+// any other action, a key recorded in it included, but for one that moves
+// within it (the arrows, Home, End, Page Up and Down). Keys are only the
+// named ones (Enter, Tab, the arrows ...) and chords with Ctrl or Meta, and
+// in a field whose value is a credential only Enter and Tab. With Mask
+// credentials on, the value of such a field (a password, a one-time code, a
+// card number ...; see fieldReason() and its kin in page/describe.js) is
+// {masked: reason} before it leaves the page. The service worker still gets
+// it, as a live value, in memory only, to mask the network data that
+// carries it (see page.js and mask.js): the agent reports the value of the
+// field being edited at each input for a credential, by what the field is
+// called, what it held, or, but in an editable region, what it holds,
+// before the page's own listeners can send it, and at most every 250 ms
+// otherwise, and before each action; on each submit, and each click and
+// Enter in a form, the values of the credential fields of that form, which
+// a password manager may have filled in with events of its own; and on a
+// paste or a drop of text into a credential field, what it brings, at once,
+// and the field and its form again once the page's own listeners have run,
+// which may have spread it over split boxes. The worker masks what a page
+// sent once the agent has answered a sync, after the values it sent before
+// and a credential's still waiting, as the port keeps its order.
 
 (function (root) {
   'use strict';
@@ -76,7 +96,31 @@
   const POINTER_MS = 5000;
   /** Samples kept per listener for stats(), the most recent. */
   const SAMPLES = 4096;
+  /** A field left alone this long, in milliseconds, has its value committed. */
+  const IDLE_MS = 1000;
+  /** How often the value of a field being edited goes to the worker, when it is not a credential's, which goes at each input. */
+  const LIVE_MS = 250;
+  /** The longest value sent as live; a longer one could not be matched whole. The longest recorded. */
+  const LIVE_CHARS = 8192;
+  const VALUE_CHARS = 1000;
+  /** The most fields whose live values wait for the port, and the most files a file event names. */
+  const LIVE_HELD = 50;
+  const FILES_MAX = 20;
+  /** How long the files dropped on a file input wait for its change, which records them, in milliseconds. */
+  const DROP_CHANGE_MS = 1000;
+  /** A pointer drag: at least this far, in CSS pixels, and this long, in milliseconds. */
+  const DRAG_PX = 10;
+  const DRAG_MS = 150;
+  /** How long after a pointer drag the click Chrome sends for it is not one. */
+  const DRAG_CLICK_MS = 500;
+  /** Outside a form, the fields a password manager fills are read from at most this many of the page's inputs, and at most FILLED_MAX of them. */
+  const INPUTS_SCAN = 2000;
+  const FILLED_MAX = 50;
+  /** This agent's own name for the fields it reports, so that two documents of a frame never share one. */
+  const INSTANCE = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
   const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+  /** The keys that move within a field, which do not end its edit: any other key recorded does. */
+  const MOVE_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
   const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'OS', 'Process', 'Dead', 'Unidentified']);
   const MAC = /Mac/i.test(root.navigator?.userAgentData?.platform ?? root.navigator?.platform ?? '');
   const isTop = (() => {
@@ -108,6 +152,31 @@
   let scrolls = new WeakMap();
   /** The scrolls deferred within their second (see onScrollEnd()), as their scrollers' entries. */
   let deferred = new Set();
+  /** The field being edited: { el, kind, boxes, started, timer, ignored }. See onInput(). */
+  let edit = null;
+  /**
+   * What each field's edit last committed, so that the paths that end one
+   * edit (its change, the focus leaving it, an action, its second alone)
+   * commit it once. A new edit begins afresh: the same value typed again is
+   * committed again, as a message sent twice is.
+   */
+  let committed = new WeakMap();
+  /** Each field's id among the fields this agent reports, `${INSTANCE}:${n}`. */
+  const fieldIds = new WeakMap();
+  const boxIds = new WeakMap();
+  let fieldCount = 0;
+  /** Live values waiting to go, by field id, and when they go. */
+  let liveQueue = new Map();
+  let liveTimer = null;
+  let liveDue = 0;
+  /** The HTML5 drag under way, begun in this document: { at, x, y, el, from }. */
+  let dragging = null;
+  /** When the last pointer drag ended, whose click is not one. */
+  let draggedAt = -Infinity;
+  /** Files dropped on a file input, waiting for its change: { el, at, list, timer }. See onDrop(). */
+  let droppedOn = null;
+  /** The split boxes found for a field at its focus, for its inputs. */
+  let boxesOf = new WeakMap();
   const stats = {};
 
   function alive() {
@@ -118,8 +187,21 @@
     }
   }
 
-  /** The time of an event on the wall clock the entries use: from the event's own timestamp, which does not drift. */
-  const timeOf = (event) => Date.now() - (performance.now() - event.timeStamp);
+  /**
+   * The time of an event on the wall clock the entries use: from the event's
+   * own timestamp, which does not drift. Read once per event, so that what
+   * one event records (a commit before a key, and the key) has one time:
+   * Date.now() moves in whole milliseconds, performance.now() in fractions.
+   */
+  const times = new WeakMap();
+  const timeOf = (event) => {
+    let at = times.get(event);
+    if (at === undefined) {
+      at = Date.now() - (performance.now() - event.timeStamp);
+      times.set(event, at);
+    }
+    return at;
+  };
 
   /** This frame's place among its ancestors' frames, from the top: [i, j, ...]. */
   function framePath() {
@@ -185,7 +267,9 @@
     else describe.notePasswords(root.document);
     // What a pending subframe recorded before it knew what to leave out,
     // and the pointerdown whose click is still to come.
-    for (const held of [...buffer, ...batch]) refilter(held);
+    buffer = buffer.filter((held) => refilter(held) !== false);
+    bufferChars = buffer.reduce((n, held) => n + JSON.stringify(held.item).length, 0);
+    batch = batch.filter((held) => refilter(held) !== false);
     if (pointer) pointer.target = again(pointer.el, pointer.target);
     connect();
   }
@@ -218,6 +302,14 @@
     for (const entry of deferred) clearTimeout(entry.timer);
     deferred = new Set();
     scrolls = new WeakMap();
+    if (edit) clearTimeout(edit.timer);
+    edit = null;
+    clearTimeout(liveTimer);
+    liveTimer = null;
+    liveQueue = new Map();
+    dragging = null;
+    if (droppedOn) clearTimeout(droppedOn.timer);
+    droppedOn = null;
     portReady = false;
     if (port) {
       const gone = port;
@@ -309,9 +401,30 @@
     return false;
   }
 
-  /** The descriptor of an element an action names, or only that it is ignored, in a frame under the ignore list. */
+  /**
+   * The descriptor of an element an action names, or only that it is
+   * ignored, in a frame under the ignore list. With Mask credentials on, an
+   * option of a custom listbox whose choices are credentials is described
+   * by its role and box only: it is named by its text, which is the choice.
+   */
   function describeEl(el) {
-    return inIgnoredFrame() ? { ignored: true } : describe.describe(el, describeOptions());
+    if (inIgnoredFrame()) return { ignored: true };
+    const d = describe.describe(el, describeOptions());
+    return d.role === 'option' && masks() && maskedOption(describe.actOn(el) ?? el) ? bare(d) : d;
+  }
+
+  /** Whether `option`'s chooser (see optionAt()) is one whose choices are credentials. */
+  function maskedOption(option) {
+    const chooser = describe.chooserOf(option) ?? option.parentElement;
+    return Boolean(chooser && describe.choiceReason(chooser));
+  }
+
+  /** A descriptor with nothing of what its element says: its role, element, states, box and shadow root. */
+  function bare(d) {
+    if (d.ignored) return d;
+    const out = {};
+    for (const key of ['role', 'tag', 'state', 'rect', 'shadow']) if (d[key] !== undefined) out[key] = d[key];
+    return out;
   }
 
   function onPointerDown(event) {
@@ -321,7 +434,8 @@
     watchRoots(el);
     // A click on a form's show-password toggle: its password fields first.
     describe.notePasswords(el?.closest?.('form') ?? el);
-    pointer = { at: timeOf(event), x: event.clientX, y: event.clientY, button: event.button, target: describeEl(el), el, when: performance.now() };
+    beforeAction(el, timeOf(event));
+    pointer = { at: timeOf(event), x: event.clientX, y: event.clientY, button: event.button, target: describeEl(el), el, when: performance.now(), choice: event.button === 0 ? optionAt(el) : null };
   }
 
   /** click, auxclick, dblclick and contextmenu: one click event each, the target as pointerdown found it. */
@@ -330,6 +444,11 @@
     // click's contextmenu says what its auxclick would.
     if (event.type === 'dblclick' || (event.type === 'auxclick' && event.button === 2)) return;
     const menu = event.type === 'contextmenu';
+    // The click Chrome sends after a pointer drag, to what both ends are in: the drag says it.
+    if (!menu && event.detail > 0 && performance.now() - draggedAt < DRAG_CLICK_MS) {
+      draggedAt = -Infinity;
+      return;
+    }
     const p = pointer && performance.now() - pointer.when < POINTER_MS && pointer.button === event.button && (menu || event.detail > 0) ? pointer : null;
     if (p) pointer = null;
     let target = p?.target;
@@ -347,6 +466,8 @@
     }
     lastClick = { el, label: el?.closest?.('label') ?? null, when: performance.now() };
     const fromPointer = Boolean(p) || event.detail > 0;
+    // A password manager may have filled in the form's credentials.
+    if (!menu) readFilled(el);
     send(
       {
         kind: 'click',
@@ -359,12 +480,15 @@
       },
       [el],
     );
+    if (!menu && event.button === 0) choose(p ? p.choice : optionAt(el), p?.at ?? timeOf(event));
   }
 
   function onSubmit(event) {
     const form = event.composedPath?.()[0] ?? event.target;
     if (!form || form.localName !== 'form') return;
     const submitter = event.submitter ?? null;
+    beforeAction(form, timeOf(event));
+    readFilled(form);
     const attr = (el, name) => (el ? Element.prototype.getAttribute.call(el, name) : null);
     let method = String(attr(submitter, 'formmethod') || attr(form, 'method') || 'get').toUpperCase();
     if (!['GET', 'POST', 'DIALOG'].includes(method)) method = 'GET';
@@ -413,13 +537,20 @@
     const el = describe.targetOf(event);
     watchRoots(el);
     describe.notePasswords(el);
-    if (describe.fieldReason(el) && event.key !== 'Enter' && event.key !== 'Tab') return;
+    const field = event.key === 'Enter' || event.key === 'Tab' ? null : fieldFrom(el);
+    if (field && reasonOf(field, () => valueOf(field))) return;
+    const enter = event.key === 'Enter' && !chord;
+    // The field being edited is committed before the key, unless the key moves within it.
+    beforeAction(el, timeOf(event), { ends: !MOVE_KEYS.has(event.key) });
+    if (enter) readFilled(el);
     const mods = [];
     if (event.ctrlKey) mods.push('ctrl');
     if (event.altKey) mods.push('alt');
     if (event.shiftKey) mods.push('shift');
     if (event.metaKey) mods.push('meta');
     send({ kind: 'key', at: timeOf(event), key: event.key, mods, target: describeEl(el) }, [el]);
+    // Enter on a combobox or listbox chooses the option it points at.
+    if (enter) choose(optionAt(activeOption(el)), timeOf(event));
   }
 
   /** A scroller's position: the page's for the document, the element's own otherwise. */
@@ -475,10 +606,13 @@
     if (state === 'armed' || state === 'pending') entry.emit(entry.at, entry.url);
   }
 
-  /** Every deferred scroll into the batch, and the batch to the worker: what the agent holds, sent. */
+  /** The edit under way committed, every deferred scroll into the batch, and the batch and the live values to the worker: what the agent holds, sent. */
   function flushAll() {
+    commitEdit(Date.now());
+    flushDrop();
     for (const entry of [...deferred]) sendDeferred(entry);
     flushBatch();
+    flushLive();
   }
 
   /** The page goes away, or out of sight, where a timer may never fire again: what is held goes now. */
@@ -496,6 +630,15 @@
     const el = describe.targetOf(event);
     watchRoots(el);
     describe.notePasswords(el);
+    // The split boxes the field is one of, and what it is called, found once per focus.
+    const field = describe.fieldOf(el);
+    if (field?.kind === 'text') {
+      const boxes = describe.compositeOf(field.el);
+      boxesOf.set(field.el, boxes);
+      namedReasons.delete(boxes ? boxes[0] : field.el);
+    } else if (field) {
+      namedReasons.delete(field.el);
+    }
   }
 
   /** A wheel turned over a scroller: its shadow roots listened on before its first scrollend, with nothing clicked in them first. */
@@ -503,16 +646,653 @@
     watchRoots(describe.targetOf(event, { point: [event.clientX, event.clientY] }));
   }
 
+  // --- fields ------------------------------------------------------------------------------
+  //
+  // A text field or an editable region is edited from its first input to
+  // its commit; a choice (a select, a checkbox, a radio, a slider, a date)
+  // commits at each change. Split boxes, as of a one-time code, are one
+  // field, the first box's, whose value is theirs joined: the focus moving
+  // from box to box commits nothing.
+
+  /** The field at `node`, split boxes taken as one: { el, kind, boxes }, or null. */
+  function fieldFrom(node) {
+    const field = describe.fieldOf(node);
+    if (!field || field.kind !== 'text') return field;
+    let boxes = boxesOf.get(field.el);
+    if (boxes === undefined) {
+      boxes = describe.compositeOf(field.el);
+      boxesOf.set(field.el, boxes);
+    }
+    return boxes ? { el: boxes[0], kind: 'text', boxes } : field;
+  }
+
+  const idIn = (ids, el) => {
+    let id = ids.get(el);
+    if (!id) {
+      id = `${INSTANCE}:${++fieldCount}`;
+      ids.set(el, id);
+    }
+    return id;
+  };
+  /** A field's id, and a box's own, for the group it holds. */
+  const fieldId = (el) => idIn(fieldIds, el);
+  const boxId = (el) => idIn(boxIds, el);
+
+  /** Elements that begin a line, whose text an editable region's reading puts on a line of its own. */
+  const BLOCK = /^(?:address|article|aside|blockquote|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)$/;
+
+  /**
+   * The text of an editable region, read without layout: its text, a line
+   * break for each <br> and between blocks, at most LIVE_CHARS and a bit.
+   * What is in an element never described is left out.
+   */
+  function editableText(host) {
+    let out = '';
+    let nodes = 0;
+    const ignore = config?.ignore ?? [];
+    // FILTER_REJECT (2) leaves out an element and all it holds.
+    const filter = ignore.length ? { acceptNode: (node) => (node.nodeType === 1 && describe.matchesAny(node, ignore) ? 2 : 1) } : null;
+    const walker = root.document.createTreeWalker(host, 5 /* SHOW_ELEMENT | SHOW_TEXT */, filter);
+    for (let node = walker.nextNode(); node && out.length <= LIVE_CHARS && nodes < 20_000; node = walker.nextNode(), nodes++) {
+      if (node.nodeType === 3) out += node.data.slice(0, LIVE_CHARS + 1 - out.length);
+      else if (node.localName === 'br' || (BLOCK.test(node.localName) && out && !out.endsWith('\n'))) out += '\n';
+    }
+    return out.trim();
+  }
+
+  /** What a field holds: its value, the boxes' joined, a region's text. */
+  function valueOf(field) {
+    if (field.boxes) return field.boxes.map((box) => String(box.value ?? '')).join('');
+    if (field.kind === 'editable') return editableText(field.el);
+    return String(field.el.value ?? '');
+  }
+
+  /** What each field is called makes it a credential or not, found once per focus: what it holds cannot change that. */
+  const namedReasons = new WeakMap();
+
+  /** Why a field is a credential by what it is and is called, or null. */
+  function namedReason(field) {
+    let named = namedReasons.get(field.el);
+    if (named === undefined) {
+      named = field.boxes ? describe.compositeReason(field.boxes, '') : describe.fieldReason(field.el);
+      namedReasons.set(field.el, named);
+    }
+    return named;
+  }
+
+  /**
+   * Why what a field holds is a credential, or null: by what it is called,
+   * else by `value`, what it holds, which may be given as a function, read
+   * only when the name says nothing.
+   */
+  function reasonOf(field, value) {
+    const named = namedReason(field);
+    if (named) return named;
+    const v = typeof value === 'function' ? value() : value;
+    return field.boxes ? describe.compositeReason(field.boxes, v) : describe.valueReason(field.el, v);
+  }
+
+  const masks = () => config?.mask !== false;
+
+  /** Fields found to hold a credential by their value, for how often their live values go. */
+  const valueReasons = new WeakMap();
+
+  /**
+   * Hand a field's value to the worker: live, or with `commit` as just
+   * committed. What it holds is read when it goes, so that a large region
+   * is not read at each keystroke.
+   */
+  function live(field, { commit = false } = {}) {
+    const f = fieldId(field.el);
+    const waiting = liveQueue.get(f);
+    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, isCredential(field));
+  }
+
+  /**
+   * Whether a field's value is a credential's, and so goes to the worker at
+   * once: by what the field is called, or a value it held before, or, for a
+   * text field or split boxes, by what it holds now, as the last digit of a
+   * card number typed into boxes that say nothing makes it one. The page's
+   * own listeners, which run next, may send it there and then, and a dialog
+   * they open keeps the page's thread, the agent's too, from sending it
+   * later. An editable region's text is read only when it goes: a long one
+   * read at each input would cost the page.
+   */
+  function isCredential(field) {
+    if (namedReason(field) || valueReasons.has(field.el)) return true;
+    if (field.kind === 'editable') return false;
+    const value = valueOf(field);
+    return value.length <= LIVE_CHARS && describe.valueReason(field.boxes?.[0] ?? field.el, value) !== null;
+  }
+
+  /**
+   * Queue what goes to the worker for field `f`, the latest only, and say
+   * when it goes: a credential's at once, since the page's own listeners,
+   * which run after the agent's, may send it there and then, as a one-time
+   * code that submits itself on its last digit does; another's within
+   * LIVE_MS. A credential's values are short.
+   */
+  function queueLive(f, entry, credential) {
+    if (liveQueue.size >= LIVE_HELD && !liveQueue.has(f)) liveQueue.delete(liveQueue.keys().next().value);
+    liveQueue.delete(f);
+    liveQueue.set(f, entry);
+    if (credential) return flushLive();
+    const now = performance.now();
+    if (liveTimer && liveDue <= now + LIVE_MS) return;
+    clearTimeout(liveTimer);
+    liveDue = now + LIVE_MS;
+    liveTimer = setTimeout(flushLive, LIVE_MS);
+  }
+
+  /** What a queued entry sends: { f, v, r, c, at } for its field, and each group of a card number's boxes too. */
+  function liveItems(f, entry) {
+    if (entry.item) return [entry.item];
+    const { field, commit, at } = entry;
+    const value = valueOf(field);
+    if (value.length > LIVE_CHARS) return [];
+    const reason = reasonOf(field, value);
+    if (reason) valueReasons.set(field.el, reason);
+    const flags = { ...(reason ? { r: reason } : {}), ...(commit ? { c: true } : {}), at };
+    const items = [{ f, v: value, ...flags }];
+    // A page may send each group of a card number's boxes on its own.
+    if (field.boxes && reason) {
+      for (const box of field.boxes) {
+        const v = String(box.value ?? '');
+        if (v.length >= 4) items.push({ f: boxId(box), v, ...flags });
+      }
+    }
+    return items;
+  }
+
+  /**
+   * The live values waiting, to the worker. Kept, the latest of each field,
+   * while there is no port. With `credentials`, as for a sync, only those
+   * that are a credential's (see isCredential()), and a paste's: the others,
+   * which mask nothing, keep their time, and an editable region is not read
+   * for it.
+   */
+  function flushLive({ credentials = false } = {}) {
+    if (!credentials) {
+      clearTimeout(liveTimer);
+      liveTimer = null;
+    }
+    if (!liveQueue.size || !port || !portReady) return;
+    const items = [];
+    for (const [f, entry] of liveQueue) {
+      if (credentials && !entry.item && !isCredential(entry.field)) continue;
+      items.push(...liveItems(f, entry));
+      liveQueue.delete(f);
+    }
+    if (!items.length) return;
+    try {
+      port.postMessage({ t: 'live', items });
+    } catch {
+      // Gone: they are memory-only in any case.
+    }
+  }
+
+  /** A value clipped to what an input event records of it, VALUE_CHARS, never inside a surrogate pair. */
+  const clipped = (value) => (value.length > VALUE_CHARS ? value.slice(0, VALUE_CHARS).replace(/[\ud800-\udbff]$/, '') : value);
+
+  /** A value as an input event carries it: { masked } with Mask credentials on for a credential, else clipped. */
+  function shownValue(value, reason, item) {
+    if (reason && masks()) {
+      item.value = { masked: reason };
+      return;
+    }
+    item.value = clipped(value);
+    if (value.length > VALUE_CHARS) item.truncated = true;
+  }
+
+  /** The names of a select's chosen options. */
+  function chosenNames(select) {
+    const out = [];
+    try {
+      for (const option of select.selectedOptions) {
+        if (out.length >= 10) break;
+        out.push(String(option.label ?? option.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
+      }
+    } catch {
+      // A select the page took apart meanwhile.
+    }
+    return out;
+  }
+
+  /**
+   * Commit a field's value: an input event, and the value, live, to the
+   * worker first. Nothing when its edit has committed it already, and only
+   * the live value for an edit made inside an element never described. A
+   * choice (`choice`) commits at each change, which only a change fires: a
+   * radio chosen again after another of its group is a choice again.
+   */
+  function commitField(field, at, via, { choice = false } = {}) {
+    const el = field.el;
+    const value = valueOf(field);
+    // What is recorded of a long value is its start, which is classified too:
+    // a card number written in groups there is one, however long the rest.
+    // A value that could be a card number still being typed, as when a
+    // person stops before its last digit, is masked as one.
+    const reason =
+      reasonOf(field, value) ?? (value.length > VALUE_CHARS ? reasonOf(field, clipped(value)) : null) ?? (describe.cardStartIn(el, value) ? 'card' : null);
+    const check = el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio');
+    if (!choice) {
+      if (committed.get(el) === value) return;
+      committed.set(el, value);
+    }
+    const item = { kind: 'input', at, state: 'commit', target: describeEl(el) };
+    // A field never described is not recorded; its value may still mask what sends it.
+    if (item.target.ignored || field.ignored) {
+      live(field, { commit: true });
+      return flushLive();
+    }
+    if (via) item.via = via;
+    shownValue(value, reason, item);
+    if (check) item.checked = el.checked;
+    if (el.localName === 'select' && !(reason && masks())) item.selected = chosenNames(el);
+    if (field.boxes) item.boxes = field.boxes.length;
+    live(field, { commit: true });
+    flushLive();
+    send(item, [el]);
+  }
+
+  /** Commit the field being edited, as it is. */
+  function commitEdit(at) {
+    const current = edit;
+    if (!current) return;
+    clearTimeout(current.timer);
+    edit = null;
+    if (!current.el.isConnected && !current.boxes) return;
+    commitField(current, at, current.kind === 'editable' ? 'editable' : undefined);
+  }
+
+  /** Whether `el` is in the field being edited: the field itself, one of its boxes, or inside its region. */
+  function inEdit(el) {
+    if (!edit || !el) return false;
+    if (edit.boxes) return edit.boxes.includes(el);
+    return el === edit.el || (edit.kind === 'editable' && Node.prototype.contains.call(edit.el, el));
+  }
+
+  /**
+   * Before an action of another kind: the field being edited committed
+   * first, unless the action is in that field and does not end its edit
+   * (`ends`, a key that does not move within it), the files of a drop still
+   * waiting for their input's change recorded, and the live values sent.
+   */
+  function beforeAction(el, at, { ends = false } = {}) {
+    if (edit && (ends || !inEdit(el))) commitEdit(at);
+    flushDrop();
+    flushLive();
+  }
+
+  function onInput(event) {
+    const field = fieldFrom(describe.targetOf(event));
+    if (!field || field.kind === 'file') return;
+    const at = timeOf(event);
+    if (field.kind === 'choice') {
+      // A slider or a colour as it moves: live; its change commits it.
+      live(field);
+      return;
+    }
+    if (edit && edit.el !== field.el) commitEdit(at);
+    // Typed inside an element never described in an editable region: the edit is never described either.
+    const inIgnored = field.kind === 'editable' && typedInIgnored(field.el);
+    if (!edit) {
+      edit = { ...field, started: at, timer: null, ignored: inIgnored };
+      committed.delete(field.el);
+      const target = describeEl(field.el);
+      if (!target.ignored && !inIgnored) send({ kind: 'input', at, state: 'start', via: field.kind === 'editable' ? 'editable' : undefined, target }, [field.el], { batched: true });
+    } else if (inIgnored) {
+      edit.ignored = true;
+    }
+    clearTimeout(edit.timer);
+    edit.timer = setTimeout(() => commitEdit(Date.now()), IDLE_MS);
+    live(field);
+  }
+
+  /** Whether the caret of the editable region `host` is in an element never described inside it, where what is typed went. */
+  function typedInIgnored(host) {
+    const ignore = config?.ignore ?? [];
+    if (!ignore.length) return false;
+    try {
+      const at = root.getSelection?.()?.focusNode;
+      const el = at && (at.nodeType === 1 ? at : at.parentElement);
+      if (!el || el === host || !Node.prototype.contains.call(host, el)) return false;
+      for (let node = el; node && node !== host; node = node.parentElement) if (describe.matchesAny(node, ignore)) return true;
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
+  function onChange(event) {
+    const target = describe.targetOf(event);
+    const field = fieldFrom(target);
+    if (!field || field.kind === 'editable') return;
+    if (field.kind === 'file') {
+      // The files a drop on it gave it, or those picked.
+      const dropped = droppedOn?.el === field.el ? droppedOn : null;
+      if (dropped) {
+        clearTimeout(dropped.timer);
+        droppedOn = null;
+      }
+      return onFiles(dropped ? dropped.at : timeOf(event), field.el, dropped ? 'drop' : 'picker', field.el.files);
+    }
+    if (field.kind === 'choice') {
+      beforeAction(field.el, timeOf(event));
+      return commitField(field, timeOf(event), undefined, { choice: true });
+    }
+    // A box of split boxes changes as the focus moves on to the next: the run commits when the focus leaves it.
+    if (field.boxes) return;
+    if (edit && edit.el === field.el) return commitEdit(timeOf(event));
+    commitField(field, timeOf(event));
+  }
+
+  function onFocusOut(event) {
+    if (!edit) return;
+    const el = describe.targetOf(event);
+    if (!inEdit(el)) return;
+    // The focus moving between the boxes, or within the region.
+    const next = event.relatedTarget;
+    if (next && inEdit(next)) return;
+    commitEdit(timeOf(event));
+  }
+
+  /**
+   * The credentials a password manager may have filled in, with events of
+   * its own that are never actions, read as live values before the action
+   * that sends them: those of the form of `el`, split boxes included, or
+   * outside a form, the page's fields that a password manager fills.
+   */
+  function readFilled(el) {
+    if (!masks() || !el) return;
+    let controls;
+    try {
+      const form = describe.formOf(el);
+      if (form) controls = describe.controlsOf(form);
+      else if (['button', 'link', 'menuitem'].includes(describe.roleOf(describe.actOn(el)))) controls = fillable();
+      else return;
+    } catch {
+      return;
+    }
+    const seen = new Set();
+    for (const control of controls) {
+      const field = fieldFrom(control);
+      if (!field || field.kind !== 'text' || seen.has(field.el)) continue;
+      seen.add(field.el);
+      const value = valueOf(field);
+      if (value && reasonOf(field, value)) live(field);
+    }
+    flushLive();
+  }
+
+  /**
+   * Text pasted into a field, or dropped on it: with Mask credentials on,
+   * into a credential field, split boxes included, what it brings goes to
+   * the worker as live values at once, as it is and without its spaces and
+   * dashes, before the page's own listeners run. A page may take a paste
+   * itself, spread it over split boxes by script, with no input event a
+   * person made, and send the code from that very listener. Once those
+   * listeners have run, the field, its boxes and its form's credential
+   * fields are read again (see readFilled()).
+   */
+  function onTransfer(el, text) {
+    if (!masks() || !el) return;
+    const field = fieldFrom(el);
+    if (!field || field.kind !== 'text') return;
+    const brought = typeof text === 'string' && text.length <= LIVE_CHARS ? text : '';
+    const reason = reasonOf(field, () => brought);
+    if (!reason) return;
+    const at = Date.now();
+    for (const v of new Set([brought, brought.replace(/[\s-]+/g, '')])) {
+      if (!v) continue;
+      // Each a field of its own, so that neither replaces the other's latest value.
+      const f = `${INSTANCE}:${++fieldCount}`;
+      queueLive(f, { item: { f, v, r: reason, at } }, false);
+    }
+    flushLive();
+    setTimeout(() => {
+      if (state !== 'armed' && state !== 'pending') return;
+      try {
+        const again = fieldFrom(el);
+        const value = again ? valueOf(again) : '';
+        if (value && reasonOf(again, value)) live(again);
+        readFilled(el);
+      } catch {
+        // A field the page took apart meanwhile.
+      }
+      flushLive();
+    }, 0);
+  }
+
+  function onPaste(event) {
+    let text = '';
+    try {
+      text = event.clipboardData?.getData('text/plain') ?? '';
+    } catch {
+      text = '';
+    }
+    onTransfer(describe.targetOf(event), text);
+  }
+
+  /** The page's inputs, a list Chrome keeps up to date, read through rather than searched: a search of the whole page at each click costs more. */
+  let pageInputs = null;
+
+  /** The fields of the page a password manager fills: passwords, and those whose autocomplete says one-time code or card. */
+  function fillable() {
+    pageInputs ??= root.document.getElementsByTagName('input');
+    const out = [];
+    for (let i = 0; i < pageInputs.length && i < INPUTS_SCAN && out.length < FILLED_MAX; i++) {
+      const input = pageInputs[i];
+      const type = input.type;
+      if (type === 'password') out.push(input);
+      else if (type !== 'checkbox' && type !== 'radio' && type !== 'hidden' && /one-time-code|cc-/i.test(input.getAttribute('autocomplete') ?? '')) out.push(input);
+    }
+    return out;
+  }
+
+  // --- choices of custom listboxes ------------------------------------------------------------
+
+  /** The option an element with aria-activedescendant points at, in its tree. */
+  function activeOption(el) {
+    const id = el?.getAttribute?.('aria-activedescendant');
+    if (!id) return null;
+    const option = Node.prototype.getRootNode.call(el).getElementById?.(id) ?? root.document.getElementById(id);
+    return option && describe.roleOf(option) === 'option' ? option : null;
+  }
+
+  /**
+   * The option of a custom listbox at `el`, as a click or Enter would choose
+   * it: { option, chooser, name, value, target, described }, the chooser
+   * being the combobox that controls its listbox, or the listbox. Found
+   * when the pointer goes down, before a page takes its list away. A native
+   * select's option is its change's.
+   */
+  function optionAt(el) {
+    const option = el ? describe.actOn(el) : null;
+    if (!option || option.localName === 'option' || describe.roleOf(option) !== 'option') return null;
+    const chooser = describe.chooserOf(option) ?? option.parentElement;
+    if (!chooser) return null;
+    // Its name without the text of what is never described, as its descriptor's.
+    const [name = ''] = describe.nameOf(option, 'option', config?.ignore ?? []);
+    const value = option.getAttribute('data-value') ?? option.getAttribute('value') ?? undefined;
+    return { option, chooser, name, value, target: describeEl(chooser), described: describeEl(option) };
+  }
+
+  /**
+   * A choice of an option of a custom listbox: an input of its chooser, via
+   * option, with the option's name and value. With Mask credentials on, one
+   * whose choices are credentials names its option by its role only (see
+   * describeEl()).
+   */
+  function choose(choice, at) {
+    if (!choice) return;
+    const { option, chooser, name, value } = choice;
+    // Neither the chooser nor the option may be one never described, as a listbox put inside one.
+    if (choice.target.ignored || choice.described.ignored) return;
+    const reason = describe.choiceReason(chooser);
+    const item = { kind: 'input', at, state: 'commit', via: 'option', target: choice.target, option: choice.described };
+    shownValue(name, reason, item);
+    if (!(reason && masks()) && value) item.optionValue = value.slice(0, VALUE_CHARS);
+    if (reason) {
+      const now = Date.now();
+      queueLive(fieldId(chooser), { item: { f: fieldId(chooser), v: name, r: reason, c: true, at: now } }, true);
+      if (value) queueLive(fieldId(option), { item: { f: fieldId(option), v: value, r: reason, c: true, at: now } }, true);
+      flushLive();
+    }
+    send(item, [chooser, option]);
+  }
+
+  // --- files and drags --------------------------------------------------------------------
+
+  /** Files picked or dropped at `at`: their names, sizes and types, never a path and nothing of what they hold. */
+  function onFiles(at, el, via, list) {
+    const files = [];
+    try {
+      for (const file of list ?? []) {
+        if (files.length >= FILES_MAX) break;
+        files.push({ name: String(file.name ?? ''), size: file.size, type: String(file.type ?? '') });
+      }
+    } catch {
+      return;
+    }
+    if (!files.length) return;
+    beforeAction(el, at);
+    const target = describeEl(el);
+    if (!target.ignored) send({ kind: 'file', at, via, files, target }, [el]);
+  }
+
+  /**
+   * Files dropped on a file input: the input takes them, and its change
+   * follows, which records them once, as dropped. A page that takes them
+   * itself, and stops the input from getting them, gives no change: they
+   * are recorded DROP_CHANGE_MS later, or before what the agent sends next.
+   */
+  function holdDrop(el, at, list) {
+    flushDrop();
+    let files = [];
+    try {
+      files = [...list].slice(0, FILES_MAX);
+    } catch {
+      return;
+    }
+    droppedOn = { el, at, list: files, timer: setTimeout(flushDrop, DROP_CHANGE_MS) };
+  }
+
+  /** The files a drop gave a file input, recorded now, when no change came for them. */
+  function flushDrop() {
+    const held = droppedOn;
+    if (!held) return;
+    clearTimeout(held.timer);
+    droppedOn = null;
+    onFiles(held.at, held.el, 'drop', held.list);
+  }
+
+  function onDragStart(event) {
+    const el = describe.targetOf(event, { point: [event.clientX, event.clientY] });
+    beforeAction(el, timeOf(event));
+    // A drag ends the pointer's press: no click, and no pointer drag.
+    pointer = null;
+    dragging = { at: timeOf(event), x: event.clientX, y: event.clientY, el, from: describeEl(el) };
+  }
+
+  function onDrop(event) {
+    const el = describe.targetOf(event, { point: [event.clientX, event.clientY] });
+    let files = null;
+    try {
+      files = event.dataTransfer?.files;
+    } catch {
+      files = null;
+    }
+    if (files?.length && !dragging) {
+      const on = describe.actOn(el) ?? el;
+      const field = describe.fieldOf(on);
+      if (field?.kind === 'file') return holdDrop(field.el, timeOf(event), files);
+      return onFiles(timeOf(event), on, 'drop', files);
+    }
+    // Text dropped on a field, as a paste.
+    if (!files?.length) {
+      let text = '';
+      try {
+        text = event.dataTransfer?.getData('text/plain') ?? '';
+      } catch {
+        text = '';
+      }
+      onTransfer(el, text);
+    }
+    const begun = dragging;
+    dragging = null;
+    if (!begun) return;
+    send({ kind: 'drag', at: begun.at, via: 'html', dx: event.clientX - begun.x, dy: event.clientY - begun.y, from: begun.from, to: describeEl(el) }, [begun.el, el]);
+  }
+
+  function onDragEnd() {
+    dragging = null;
+  }
+
+  /**
+   * A pointer drag: pointerdown and pointerup on different elements, at
+   * least DRAG_PX apart and DRAG_MS long, which is not a text selection.
+   * The click Chrome sends after it is not recorded. A press that began on
+   * a field is none: it moves a slider's thumb, or selects the text of a
+   * text field, which getSelection() does not see, and Chrome gives the
+   * pointerup to the field it began on, so the element under the pointer
+   * is no drop.
+   */
+  function onPointerUp(event) {
+    const p = pointer;
+    if (event.isPrimary === false || !p || p.button !== event.button || dragging) return;
+    if (describe.fieldOf(p.el)) return;
+    const dx = event.clientX - p.x;
+    const dy = event.clientY - p.y;
+    if (performance.now() - p.when < DRAG_MS || Math.hypot(dx, dy) < DRAG_PX) return;
+    let el = describe.targetOf(event, { point: [event.clientX, event.clientY] });
+    // A page that captured the pointer gets its pointerup: what is under it is where it went.
+    if (el === p.el) {
+      try {
+        el = root.document.elementFromPoint(event.clientX, event.clientY) ?? el;
+      } catch {
+        // As it was.
+      }
+    }
+    if (!el || describe.actOn(el) === describe.actOn(p.el)) return;
+    try {
+      if (root.getSelection?.()?.isCollapsed === false) return;
+    } catch {
+      // No selection to read.
+    }
+    pointer = null;
+    draggedAt = performance.now();
+    send({ kind: 'drag', at: p.at, via: 'pointer', dx, dy, from: p.target, to: describeEl(el) }, [p.el, el]);
+  }
+
   // --- shadow roots ------------------------------------------------------------------------
   //
-  // submit and scrollend are not composed: fired in a shadow root, their
-  // path ends at the root, and the window never sees them. So the roots a
-  // person reaches, as the composed pointerdown, keydown, focusin and wheel
-  // find them (closed ones through the element describe.targetOf() finds in
-  // them), are listened on too, each once.
+  // submit, scrollend and change are not composed: fired in a shadow root,
+  // their path ends at the root, and the window never sees them. So the
+  // roots a person reaches, as the composed pointerdown, keydown, focusin
+  // and wheel find them (closed ones through the element describe.targetOf()
+  // finds in them), are listened on too, each once. A root hears such an
+  // event only from its own tree: one of an element slotted into it passes
+  // through it on its way to the element's own root, or to the window,
+  // which hear it there.
 
-  const ROOT_EVENTS = ['submit', 'scrollend'];
+  const ROOT_EVENTS = ['submit', 'scrollend', 'change'];
   const rootOf = Node.prototype.getRootNode;
+  /** The listeners a root gets: its handler, for an event of the root's own tree only. */
+  const rootHandlers = Object.fromEntries(
+    ROOT_EVENTS.map((type) => [
+      type,
+      (event) => {
+        let node = null;
+        try {
+          node = event.composedPath?.()[0] ?? event.target;
+        } catch {
+          node = null;
+        }
+        if (node instanceof Node && rootOf.call(node) === event.currentTarget) handlers[type](event);
+      },
+    ]),
+  );
   let watched = new WeakSet();
   /** Weak references to the roots listened on, for unlisten(). */
   let watchedRoots = [];
@@ -525,7 +1305,7 @@
         if (scope.nodeType !== 11) return;
         if (!watched.has(scope)) {
           watched.add(scope);
-          for (const type of ROOT_EVENTS) scope.addEventListener(type, handlers[type], LISTEN);
+          for (const type of ROOT_EVENTS) scope.addEventListener(type, rootHandlers[type], LISTEN);
           watchedRoots.push(new WeakRef(scope));
           if (watchedRoots.length % 64 === 0) watchedRoots = watchedRoots.filter((ref) => ref.deref());
         }
@@ -539,7 +1319,7 @@
   function unwatchRoots() {
     for (const ref of watchedRoots) {
       const scope = ref.deref();
-      if (scope) for (const type of ROOT_EVENTS) scope.removeEventListener(type, handlers[type], LISTEN);
+      if (scope) for (const type of ROOT_EVENTS) scope.removeEventListener(type, rootHandlers[type], LISTEN);
     }
     watchedRoots = [];
     watched = new WeakSet();
@@ -556,13 +1336,17 @@
       } catch {
         // A page the agent did not foresee must never be broken by it.
       }
-      const ms = performance.now() - started;
-      const s = (stats[name] ??= { n: 0, ms: 0, max: 0, samples: new Float32Array(SAMPLES) });
-      s.samples[s.n % SAMPLES] = ms;
-      s.n += 1;
-      s.ms += ms;
-      if (ms > s.max) s.max = ms;
+      sample(name, performance.now() - started);
     };
+  }
+
+  /** A call of `name` that took `ms`, counted for stats(). */
+  function sample(name, ms) {
+    const s = (stats[name] ??= { n: 0, ms: 0, max: 0, samples: new Float32Array(SAMPLES) });
+    s.samples[s.n % SAMPLES] = ms;
+    s.n += 1;
+    s.ms += ms;
+    if (ms > s.max) s.max = ms;
   }
 
   const handlers = {
@@ -575,6 +1359,14 @@
     keydown: measured('keydown', onKeyDown),
     scrollend: measured('scrollend', onScrollEnd),
     focusin: measured('focusin', onFocusIn),
+    focusout: measured('focusout', onFocusOut),
+    input: measured('input', onInput),
+    change: measured('change', onChange),
+    pointerup: measured('pointerup', onPointerUp),
+    dragstart: measured('dragstart', onDragStart),
+    drop: measured('drop', onDrop),
+    paste: measured('paste', onPaste),
+    dragend: measured('dragend', onDragEnd),
     wheel: measured('wheel', onWheel),
     pageshow: measured('pageshow', onPageShow),
     pagehide: measured('pagehide', onHidden),
@@ -664,7 +1456,12 @@
   function refilter(held) {
     const [el, other] = held.els;
     if (held.item.target) held.item.target = again(el, held.item.target);
+    // What was typed or picked there, now known to be never described, is not sent at all.
+    if (held.item.target?.ignored && (held.item.kind === 'input' || held.item.kind === 'file')) return false;
     if (held.item.submitter) held.item.submitter = again(other, held.item.submitter);
+    if (held.item.option) held.item.option = again(other, held.item.option);
+    if (held.item.from) held.item.from = again(el, held.item.from);
+    if (held.item.to) held.item.to = again(other, held.item.to);
   }
 
   /**
@@ -723,6 +1520,7 @@
     connect();
   }
 
+  /** The worker's messages on the port: arm, disarm, final and sync. */
   function onPortMessage(from, msg) {
     if (from !== port) return;
     if (!alive()) return dispose();
@@ -731,6 +1529,7 @@
         configure(msg);
         portReady = true;
         attempt = 0;
+        flushLive();
         flushBuffer();
         return;
       case 'disarm':
@@ -744,6 +1543,21 @@
           // Gone meanwhile.
         }
         return;
+      case 'sync': {
+        // What a page sent waits for this in the worker: a credential's live
+        // value still waiting goes, then the answer, after every value sent
+        // before. It comes at every request and frame of the capture, so
+        // nothing else is read for it.
+        const started = performance.now();
+        flushLive({ credentials: true });
+        try {
+          from.postMessage({ t: 'synced', n: msg.n });
+        } catch {
+          // Gone meanwhile.
+        }
+        sample('sync', performance.now() - started);
+        return;
+      }
       default:
     }
   }
@@ -763,10 +1577,11 @@
   // --- the namespace ---------------------------------------------------------------------
 
   /**
-   * What the listeners cost, per listener: calls, mean, median, 95th
-   * percentile and largest, in milliseconds, as performance.now() measures
-   * them, which Chrome rounds to 0.1 ms in a page that is not
-   * cross-origin isolated. With `reset`, counted afresh from then on.
+   * What the listeners cost, per listener, and the answers to the worker's
+   * syncs (`sync`): calls, mean, median, 95th percentile and largest, in
+   * milliseconds, as performance.now() measures them, which Chrome rounds to
+   * 0.1 ms in a page that is not cross-origin isolated. With `reset`,
+   * counted afresh from then on.
    */
   function statsOf({ reset = false } = {}) {
     const out = {};
@@ -786,7 +1601,7 @@
       else if (state === 'dormant' && (isTop || said)) sayHello();
     },
     dispose,
-    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, top: isTop, frameIgnored: inIgnoredFrame() }),
+    state: () => ({ state, port: Boolean(port), ready: portReady, held: buffer.length, live: liveQueue.size, top: isTop, frameIgnored: inIgnoredFrame() }),
     stats: statsOf,
     /**
      * For the worker, before it arms a frame below this one: this frame's
