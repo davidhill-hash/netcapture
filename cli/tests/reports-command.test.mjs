@@ -1,0 +1,476 @@
+// The reports, run as the CLI runs them: `endpoints`, `endpoint`,
+// `channels`, `export --format openapi` and `cache`, on the shop walks the
+// browser tests record (cli/tests/fixtures/), uploaded to a reference server
+// in several seqs with their events. They read the same through the chunk
+// views, through the HAR download of a server without them, and from a
+// local --file without any server; through a server that gives bodies as
+// blob references in its chunk views, as one with the blobs feature does,
+// they read each body they need again with view=entry, by its n, and no
+// other; the cache keeps what was read, a run again reads only the
+// listing, a seq added to a capture still recording is read with the seqs
+// its flows need, a finished capture is collapsed, and `rm` and `cache
+// --clear` remove what is cached. --capture, --origin, --types, --rules,
+// --refresh, --format json, OpenAPI's rules, and clear refusals.
+//
+//   node cli/tests/reports-command.test.mjs
+//
+// The CLI runs with the server, the secret and XDG_CACHE_HOME in an
+// otherwise empty environment, so it reads no .env file and writes no
+// cache of the user's.
+
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { serverKey } from '../inventory/cache.mjs';
+import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the CLI before check()');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const SECRET = 'test-secret';
+const CLI = fileURLToPath(new URL('../netcapture.mjs', import.meta.url));
+const FIXTURES = fileURLToPath(new URL('fixtures/', import.meta.url));
+const PROJECT = 'acme-shop';
+const BLOG = 'http://blog.example.test:8790';
+const har = (name) => JSON.parse(readFileSync(join(FIXTURES, name), 'utf8'));
+const NETWORK = har('acme-shop-network.har');
+const LIGHT = har('acme-shop-light.har');
+const NET_ID = '20261027-141752-shop-network';
+const LIGHT_ID = '20261027-141755-shop-light';
+
+const dir = await mkdtemp(join(tmpdir(), 'netcapture-reports-'));
+let cacheSeq = 0;
+/** A fresh cache directory. */
+const freshCache = () => join(dir, `cache-${++cacheSeq}`);
+
+/** The CLI's exit code, stdout and stderr. */
+async function run(args, { base, cache, secret = SECRET, cwd = dir } = {}) {
+  const env = { PATH: process.env.PATH, XDG_CACHE_HOME: cache, ...(base ? { NETCAPTURE_URL: base } : {}), ...(secret ? { NETCAPTURE_SECRET: secret } : {}) };
+  try {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], { env, cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? String(err) };
+  }
+}
+const lines = (out) => out.stdout.trimEnd().split('\n');
+
+/**
+ * Upload a HAR's log as capture `id` in seqs of `size` entries, each with the
+ * pages first seen in it and the events up to its last entry, as the
+ * extension sends them. `finish` false leaves it recording; `seqs` limits
+ * the seqs sent.
+ */
+async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infinity, from = 1 } = {}) {
+  const post = async (body) => {
+    const res = await fetch(`${base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' }, body: JSON.stringify({ project: PROJECT, captureId: id, ...body }) });
+    assert.equal(res.status, 200, `${body.op}: ${await res.text()}`);
+  };
+  const c = log._capture;
+  if (from === 1) await post({ op: 'start', label: c.label, startedAt: c.startedAt, scope: 'all-tabs', bodies: 'text', redacted: false, policy: c.policy });
+  const entries = log.entries;
+  const events = log._events ?? [];
+  const placed = new Set();
+  let seq = 0;
+  for (let i = 0; i < entries.length; i += size) {
+    seq += 1;
+    const slice = entries.slice(i, i + size);
+    const last = Math.max(...slice.map((e) => Date.parse(e.startedDateTime)));
+    const final = i + size >= entries.length;
+    const own = events.filter((e) => !placed.has(e) && (final || e.t <= last));
+    for (const e of own) placed.add(e);
+    const pages = log.pages.filter((p) => slice.some((e) => e.pageref === p.id) && !entries.slice(0, i).some((e) => e.pageref === p.id));
+    if (seq < from) continue;
+    if (seq >= from + seqs) break;
+    await post({ op: 'chunk', seq, pages, entries: slice, ...(own.length ? { events: own } : {}) });
+  }
+  if (finish) await post({ op: 'finish', endedAt: c.endedAt ?? new Date().toISOString(), entries: entries.length, chunks: seq, events: events.length });
+  return seq;
+}
+
+/**
+ * A proxy in front of `target` that can say the server has no chunk views,
+ * and give the bodies of its chunk views as blob references, as a server
+ * with the blobs feature does. `log` is every request it was sent.
+ */
+async function startProxy(target, { noChunkViews = false, blobs = false } = {}) {
+  const log = [];
+  const server = createServer(async (req, res) => {
+    log.push(req.url);
+    const upstream = await fetch(`${target}${req.url}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
+    const url = new URL(req.url, 'http://x');
+    let body = Buffer.from(await upstream.arrayBuffer());
+    if (url.pathname === '/api/ingest' && noChunkViews) {
+      const caps = JSON.parse(body);
+      caps.views = caps.views.filter((v) => v !== 'chunks' && v !== 'chunk');
+      body = Buffer.from(JSON.stringify(caps));
+    }
+    if (blobs && url.searchParams.get('view') === 'chunk' && upstream.ok) {
+      const chunk = JSON.parse(body);
+      for (const entry of chunk.entries) {
+        for (const holder of [entry.response?.content, entry.request?.postData]) {
+          if (!holder || typeof holder.text !== 'string' || !holder.text) continue;
+          const bytes = Buffer.from(holder.text, holder.encoding === 'base64' ? 'base64' : 'utf8');
+          holder._blob = { digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, bytes: bytes.length };
+          delete holder.text;
+        }
+      }
+      body = Buffer.from(JSON.stringify(chunk));
+    }
+    res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
+    res.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { base: `http://127.0.0.1:${server.address().port}`, log, stop: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+/**
+ * What OpenAPI 3.1 requires of what export writes: a version, an info
+ * with a title and version, paths that begin with /, every path parameter
+ * declared, required, in each operation, unique operationIds, responses
+ * with descriptions, parameters in a place OpenAPI has, JSON Schema types,
+ * and security that names a scheme the components define. Returns the
+ * problems found.
+ */
+function openApiProblems(doc) {
+  const problems = [];
+  const TYPES = new Set(['object', 'array', 'string', 'integer', 'number', 'boolean', 'null']);
+  if (doc.openapi !== '3.1.0') problems.push(`openapi ${doc.openapi}`);
+  if (typeof doc.info?.title !== 'string' || typeof doc.info?.version !== 'string') problems.push('info');
+  const ids = new Set();
+  const walkSchema = (schema, at) => {
+    if (!schema || typeof schema !== 'object') return problems.push(`${at}: not a schema`);
+    for (const t of [schema.type].flat().filter((x) => x !== undefined)) if (!TYPES.has(t)) problems.push(`${at}: type ${t}`);
+    for (const [k, v] of Object.entries(schema.properties ?? {})) walkSchema(v, `${at}.${k}`);
+    if (schema.items) walkSchema(schema.items, `${at}[]`);
+    if (schema.additionalProperties && typeof schema.additionalProperties === 'object') walkSchema(schema.additionalProperties, `${at}{}`);
+    for (const v of schema.oneOf ?? []) walkSchema(v, `${at}|`);
+  };
+  for (const [path, item] of Object.entries(doc.paths ?? {})) {
+    if (!path.startsWith('/')) problems.push(`path ${path}`);
+    const names = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+    for (const [method, op] of Object.entries(item)) {
+      if (!['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'].includes(method)) problems.push(`${path}: method ${method}`);
+      if (ids.has(op.operationId)) problems.push(`operationId ${op.operationId} twice`);
+      ids.add(op.operationId);
+      const declared = (op.parameters ?? []).filter((p) => p.in === 'path');
+      for (const name of names) if (!declared.some((p) => p.name === name && p.required === true)) problems.push(`${method} ${path}: {${name}} not declared`);
+      for (const p of op.parameters ?? []) {
+        if (!['path', 'query', 'header', 'cookie'].includes(p.in)) problems.push(`${method} ${path}: in ${p.in}`);
+        walkSchema(p.schema, `${method} ${path} ${p.name}`);
+      }
+      if (!Object.keys(op.responses ?? {}).length) problems.push(`${method} ${path}: no responses`);
+      for (const [status, r] of Object.entries(op.responses ?? {})) {
+        if (typeof r.description !== 'string') problems.push(`${method} ${path} ${status}: no description`);
+        if (!/^(?:[1-5]\d\d|default)$/.test(status)) problems.push(`${method} ${path}: status ${status}`);
+        for (const [mime, media] of Object.entries(r.content ?? {})) walkSchema(media.schema, `${method} ${path} ${status} ${mime}`);
+      }
+      for (const [mime, media] of Object.entries(op.requestBody?.content ?? {})) walkSchema(media.schema, `${method} ${path} body ${mime}`);
+      for (const s of op.security ?? []) for (const name of Object.keys(s)) if (!doc.components?.securitySchemes?.[name]) problems.push(`${method} ${path}: security ${name}`);
+    }
+  }
+  return problems;
+}
+
+const reference = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-' });
+const other = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-other-' });
+const proxies = [];
+try {
+  await upload(reference.base, NET_ID, NETWORK);
+  await upload(reference.base, LIGHT_ID, LIGHT, { size: 7 });
+  const base = reference.base;
+  const cache = freshCache();
+  const at = (args, options = {}) => run(args, { base, cache, ...options });
+
+  // --- endpoints ----------------------------------------------------------------
+  const first = await at(['endpoints']);
+  const again = await at(['endpoints']);
+  const json = await at(['endpoints', '--format', 'json']);
+  const refreshed = await at(['endpoints', '--refresh', NET_ID]);
+  check('endpoints lists the project\'s API endpoints by origin, read through the chunk views', () => {
+    assert.equal(first.code, 0, first.stderr);
+    const out = lines(first);
+    assert.equal(out[0], 'acme-shop · 2 captures (Oct 27) · 104 requests · 10 API endpoints on 2 origins');
+    assert.match(out[1], /^cache: 0 captures cached, 2 read \(14 chunks, [\d.]+K\) · templates: 1 from values$/);
+    assert.equal(out[2], BLOG);
+    assert.ok(out.includes('  GET    /shop/api/orders/{orderId}       14×  200·12 404·2     json  2 captures  2 screens'), first.stdout);
+    assert.ok(out.includes('  PATCH  /shop/api/cart/customer           4×  200·2 422·2      json  2 captures  /shop'), first.stdout);
+    assert.ok(out.includes('http://cdn.example.test:8792  (serves no pages)'), first.stdout);
+    assert.ok(out.at(-1).startsWith('  POST   /v2/collect ?token'), first.stdout);
+  });
+  check('run again, it reads nothing but the listing, and prints the same', () => {
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(lines(again)[1], 'cache: 2 captures cached, 0 read · templates: 1 from values');
+    assert.deepEqual(lines(again).slice(2), lines(first).slice(2));
+  });
+  const inventory = JSON.parse(json.stdout);
+  check('--format json is netcapture-inventory/1, its keys sorted', () => {
+    assert.equal(json.code, 0, json.stderr);
+    assert.equal(inventory.format, 'netcapture-inventory/1');
+    assert.equal(inventory.project, PROJECT);
+    assert.deepEqual(inventory.captures.map((c) => [c.id, c.entries, c.status]), [[NET_ID, 52, 'finished'], [LIGHT_ID, 52, 'finished']]);
+    assert.deepEqual(Object.keys(inventory), [...Object.keys(inventory)].sort());
+    assert.equal(inventory.endpoints.length, 10);
+  });
+
+  // --- the same, read otherwise -------------------------------------------------
+  const noViews = await startProxy(base, { noChunkViews: true });
+  proxies.push(noViews);
+  const viaHar = await run(['endpoints', '--format', 'json'], { base: noViews.base, cache: freshCache() });
+  check('a server without the chunk views is read through its HAR download, the same', () => {
+    assert.equal(viaHar.code, 0, viaHar.stderr);
+    assert.deepEqual(JSON.parse(viaHar.stdout), inventory);
+    assert.ok(noViews.log.some((u) => /^\/api\/captures\/20261027-141752-shop-network\?project=acme-shop$/.test(u)), 'the download');
+    assert.ok(!noViews.log.some((u) => /view=chunks?\b/.test(u)), 'no chunk view');
+  });
+  await writeFile(join(dir, 'network.har'), JSON.stringify(NETWORK));
+  const fromFile = await run(['endpoints', '--file', join(dir, 'network.har'), '--format', 'json'], { cache: freshCache(), secret: null });
+  const fromServer = await at(['endpoints', '--capture', NET_ID, '--format', 'json']);
+  check('a local --file is read with no server and no secret, as the same capture on a server', () => {
+    assert.equal(fromFile.code, 0, fromFile.stderr);
+    const a = JSON.parse(fromFile.stdout);
+    const b = JSON.parse(fromServer.stdout);
+    assert.equal(a.project, PROJECT, 'the project its _capture names');
+    assert.deepEqual(a.endpoints, b.endpoints);
+    assert.deepEqual(a.channels, b.channels);
+  });
+
+  const blobby = await startProxy(base, { blobs: true });
+  proxies.push(blobby);
+  const viaBlobs = await run(['endpoints', '--format', 'json'], { base: blobby.base, cache: freshCache() });
+  check('bodies a chunk view gives as blob references are read again with view=entry, each by its n, and the report is the same', () => {
+    assert.equal(viaBlobs.code, 0, viaBlobs.stderr);
+    assert.deepEqual(JSON.parse(viaBlobs.stdout), inventory);
+    const asked = (id) => blobby.log.filter((u) => u.startsWith(`/api/captures/${id}?`) && u.includes('view=entry')).map((u) => Number(new URL(u, 'http://x').searchParams.get('n'))).sort((a, b) => a - b);
+    const wanted = ({ log }) =>
+      log.entries
+        .map((e, n) => [e, n])
+        .filter(([e]) => [e.response?.content, e.request?.postData].some((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain/.test(h.mimeType ?? '')))
+        .map(([, n]) => n);
+    assert.deepEqual(asked(NET_ID), wanted(NETWORK));
+    assert.deepEqual(asked(LIGHT_ID), wanted(LIGHT));
+    assert.ok(!asked(NET_ID).includes(NETWORK.log.entries.findIndex((e) => /shop\.css/.test(e.request.url))), 'a stylesheet is not read again');
+  });
+  const smallBodies = await run(['endpoints', '--format', 'json', '--max-body', '20'], { base: blobby.base, cache: freshCache() });
+  check('--max-body bounds the blob bodies read again', () => {
+    assert.equal(smallBodies.code, 0, smallBodies.stderr);
+    const order = JSON.parse(smallBodies.stdout).endpoints.find((e) => e.path === '/shop/api/orders/{orderId}');
+    assert.ok(order.responses.every((r) => r.schema === null && r.bodiesNotSeen === r.count), JSON.stringify(order.responses.map((r) => [r.status, r.bodiesNotSeen])));
+  });
+
+  // --- endpoint ---------------------------------------------------------------
+  const byTemplate = await at(['endpoint', 'GET /shop/api/orders/{orderId}']);
+  const byPath = await at(['endpoint', 'GET', `${BLOG}/shop/api/orders/2001?x=1`]);
+  const byOp = await at(['endpoint', 'POST /graphql SearchProducts', '--format', 'json']);
+  const none = await at(['endpoint', 'GET /nowhere']);
+  const elsewhere = await at(['endpoint', 'GET /shop/api/orders/{orderId}', '--origin', 'cdn.example.test']);
+  check('endpoint prints one endpoint, named by its template, a concrete path or URL, or its operation', () => {
+    assert.equal(byTemplate.code, 0, byTemplate.stderr);
+    const out = lines(byTemplate);
+    assert.equal(out[0], `GET ${BLOG}/shop/api/orders/{orderId} · 14 calls in 2 captures · from /shop (12), /shop/orders/{orderId} (2)`);
+    assert.equal(out[2], '  {orderId}  integer  14/14  e.g. 1001, 2001, 2002  ← GET /shop/api/orders 200 $.items[].id (8/14) · ← POST /shop/api/orders 201 $.order.id (4/14)');
+    assert.equal(out.at(-1), `evidence ${NET_ID} r6 r18 r20 · ${LIGHT_ID} r46`);
+    assert.equal(byPath.stdout, byTemplate.stdout);
+    const op = JSON.parse(byOp.stdout);
+    assert.equal(op.endpoint.operation, 'graphql:SearchProducts');
+    assert.deepEqual(op.endpoint.requestBody.leaves, ['$.operationName string 6/6', '$.query string 6/6', '$.variables.q string 6/6']);
+  });
+  check('endpoint refuses what it does not find', () => {
+    assert.equal(none.code, 1);
+    assert.match(none.stderr, /^no endpoint GET \/nowhere in acme-shop\. `netcapture endpoints` lists them\.\n$/);
+    assert.equal(elsewhere.code, 1);
+    assert.match(elsewhere.stderr, /^no endpoint GET \/shop\/api\/orders\/\{orderId\} in acme-shop/);
+  });
+
+  // --- channels ---------------------------------------------------------------
+  const channels = await at(['channels']);
+  check('channels lists the WebSocket and the event stream, by message', () => {
+    assert.equal(channels.code, 0, channels.stderr);
+    assert.deepEqual(lines(channels), [
+      'acme-shop · 2 channels in 2 captures',
+      `${BLOG}/sse (SSE)  6 opened in 2 captures  opened by /shop`,
+      '  recv  event=tick                  18×  $.i integer · $.token string',
+      'ws://blog.example.test:8790/ws  6 opened in 2 captures  opened by /shop',
+      '  recv  event=cart.updated           6×  $.cart.id integer · $.cart.total number · $.event string',
+      '  recv  event=order.status           6×  $.event string · $.order.id integer · $.status string',
+      '  send  type=subscribe               6×  $.channel string · $.type string',
+    ]);
+  });
+
+  // --- export --format openapi -------------------------------------------------
+  const out = join(dir, 'shop.openapi.json');
+  const exported = await at(['export', '--format', 'openapi', '--origin', 'blog.example.test', '--out', out]);
+  const doc = JSON.parse(await readFile(out, 'utf8'));
+  const withExamples = JSON.parse((await at(['export', '--format', 'openapi', '--origin', 'blog.example.test', '--out', '-', '--examples', 'masked'])).stdout);
+  const twoOrigins = await at(['export', '--format', 'openapi']);
+  const wacz = await at(['export', NET_ID, '--format', 'wacz']);
+  check('export --format openapi writes one origin\'s API as OpenAPI 3.1.0', () => {
+    assert.equal(exported.code, 0, exported.stderr);
+    assert.equal(exported.stdout, `wrote ${out} (OpenAPI 3.1.0 · 8 paths · 9 operations · examples: none)\n`);
+    assert.deepEqual(openApiProblems(doc), []);
+    assert.deepEqual(doc.servers, [{ url: BLOG }]);
+    assert.deepEqual(Object.keys(doc.paths), ['/api/lookup', '/graphql', '/shop/api/cart', '/shop/api/cart/customer', '/shop/api/customers/lookup', '/shop/api/orders', '/shop/api/orders/{orderId}', '/shop/sign-in']);
+    const get = doc.paths['/shop/api/orders/{orderId}'].get;
+    assert.deepEqual(get.parameters.find((p) => p.in === 'path'), { name: 'orderId', in: 'path', required: true, schema: { type: 'integer' } });
+    assert.deepEqual(Object.keys(get.responses), ['200', '404']);
+    assert.deepEqual(get.responses['200'].content['application/json'].schema.properties.order.required, ['coupon', 'id', 'lines', 'status']);
+    assert.ok(get['x-netcapture'].flows.some((f) => f.parameter === 'path:orderId' && f.from === `POST ${BLOG}/shop/api/orders` && f.status === 201 && f.at === '$.order.id' && f.count === 4 && f.of === 14), JSON.stringify(get['x-netcapture'].flows));
+    assert.equal(get['x-netcapture'].calls, 14);
+    const signIn = doc.paths['/shop/sign-in'].post;
+    assert.deepEqual(Object.keys(signIn.requestBody.content), ['application/x-www-form-urlencoded']);
+    assert.deepEqual(signIn.requestBody.content['application/x-www-form-urlencoded'].schema.required, ['_csrf', 'email', 'password']);
+    assert.deepEqual(signIn.responses['302'].headers.Location.schema, { type: 'string' });
+    const graphql = doc.paths['/graphql'].post;
+    assert.deepEqual(graphql['x-netcapture-operations'].map((o) => [o.name, o.calls]), [['graphql:SearchProducts', 6]]);
+    assert.ok(!JSON.stringify(doc).includes('"examples"'), 'no examples by default');
+  });
+  check('with --examples masked, the masked examples, and never a credential', () => {
+    assert.deepEqual(openApiProblems(withExamples), []);
+    const fields = withExamples.paths['/shop/sign-in'].post.requestBody.content['application/x-www-form-urlencoded'].schema.properties;
+    assert.deepEqual(fields.password.examples, ['[masked:password]']);
+    assert.deepEqual(fields._csrf.examples, ['[masked:token]']);
+    const text = JSON.stringify(withExamples);
+    assert.ok(!text.includes('walk-password-1') && !text.includes('csrf-walk-7f3a9c2e'));
+  });
+  check('export names the origins to choose from, and what it does not write', () => {
+    assert.equal(twoOrigins.code, 1);
+    assert.equal(twoOrigins.stderr, `an OpenAPI document describes one origin; pass --origin with one of: ${BLOG}, http://cdn.example.test:8792\n`);
+    assert.equal(wacz.code, 1);
+    assert.equal(wacz.stderr, 'export --format wacz is not in this version of netcapture; --format openapi is\n');
+  });
+
+  // --- options -----------------------------------------------------------------
+  const typesAll = await at(['endpoints', '--types', 'all']);
+  const onlyCdn = await at(['endpoints', '--origin', 'cdn.example.test']);
+  await writeFile(join(dir, 'rules.txt'), '# the shop\nignore origin cdn.example.test\npath /shop/api/orders/{order}\nsplit POST /graphql by body:$.variables.q\n');
+  const ruled = await at(['endpoints', '--rules', join(dir, 'rules.txt')]);
+  await writeFile(join(dir, 'bad-rules.txt'), 'path /a/{b}\nnonsense here\n');
+  const badRules = await at(['endpoints', '--rules', join(dir, 'bad-rules.txt')]);
+  const badTypes = await at(['endpoints', '--types', 'some']);
+  check('--types all lists documents and static files too; --origin one origin', () => {
+    assert.ok(lines(typesAll).includes('  GET    /shop/orders/{orderId}            2×  200              html  2 captures  /shop/orders/{orderId}'), typesAll.stdout);
+    assert.ok(lines(typesAll).includes('  GET    /shop/logo.png                    6×  200              image 2 captures  http://blog.example.test:8790/shop'), typesAll.stdout);
+    assert.deepEqual(lines(onlyCdn).slice(2), ['http://cdn.example.test:8792  (serves no pages)', lines(first).at(-1)]);
+  });
+  check('--rules: an origin ignored, a path named, a split by the body, and the digests read again for a split', () => {
+    assert.equal(ruled.code, 0, ruled.stderr);
+    const out = lines(ruled);
+    assert.match(out[1], /^cache: 0 captures cached, 2 read .* · templates: 1 from rules$/);
+    assert.ok(out.some((l) => l.startsWith('  GET    /shop/api/orders/{order} ')), ruled.stdout);
+    assert.ok(out.some((l) => /POST {3}\/graphql \?token {2}\$\.variables\.q=tea /.test(l)), ruled.stdout);
+    assert.ok(!out.some((l) => l.includes('cdn.example.test')));
+    assert.equal(badRules.code, 1);
+    assert.equal(badRules.stderr, `--rules ${join(dir, 'bad-rules.txt')}: rules, line 2: unknown rule "nonsense"\n`);
+    assert.equal(badTypes.stderr, '--types takes api or all\n');
+  });
+  check('--refresh reads a capture again whatever the cache holds', () => {
+    assert.match(lines(refreshed)[1], /^cache: 1 capture cached, 1 read \(6 chunks, /);
+  });
+
+  // --- the cache: recording, collapse, rm, clear --------------------------------
+  const cacheDir = join(cache, 'netcapture', serverKey(base), PROJECT);
+  check('a finished capture is collapsed into capture.json, private to its user', () => {
+    const file = join(cacheDir, NET_ID, 'capture.json');
+    assert.ok(existsSync(file));
+    assert.ok(!existsSync(join(cacheDir, NET_ID, 'chunks')));
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(join(cacheDir, NET_ID)).mode & 0o777, 0o700);
+    const text = readFileSync(file, 'utf8');
+    assert.ok(!text.includes('walk-password-1') && !text.includes('csrf-walk-7f3a9c2e'), 'nothing of a credential is cached');
+  });
+
+  const REC = '20261027-150000-recording';
+  await upload(reference.base, REC, NETWORK, { size: 13, finish: false, seqs: 2 });
+  const recCache = freshCache();
+  const recordingOne = await run(['endpoints', '--capture', REC, '--format', 'json'], { base: blobby.base, cache: recCache });
+  await upload(reference.base, REC, NETWORK, { size: 13, finish: false, from: 3, seqs: 1 });
+  blobby.log.length = 0;
+  const recordingTwo = await run(['endpoints', '--capture', REC], { base: blobby.base, cache: recCache });
+  const chunkReads = blobby.log.filter((u) => u.includes('view=chunk&')).map((u) => Number(new URL(u, 'http://x').searchParams.get('seq')));
+  await upload(reference.base, REC, NETWORK, { size: 13, finish: true, from: 4, seqs: 1 });
+  const recordingDone = await run(['endpoints', '--capture', REC, '--format', 'json'], { base: blobby.base, cache: recCache });
+  const whole = await at(['endpoints', '--capture', NET_ID, '--format', 'json']);
+  check('a capture still recording: a seq added is read, with the seqs of the 30 minutes before it again for their responses, which flows need', () => {
+    assert.equal(recordingOne.code, 0, recordingOne.stderr);
+    assert.match(lines(recordingTwo)[1], /^cache: 0 captures cached, 1 read \(3 chunks, /);
+    assert.deepEqual(chunkReads.sort(), [1, 2, 3]);
+  });
+  check('once finished, the capture reads as one uploaded whole, and its chunk digests are collapsed', () => {
+    const a = JSON.parse(recordingDone.stdout).endpoints;
+    const b = JSON.parse(whole.stdout).endpoints.map((e) => ({ ...e, evidence: e.evidence.map((x) => ({ ...x, capture: REC })) }));
+    assert.deepEqual(a, b);
+    const at0 = join(recCache, 'netcapture', serverKey(blobby.base), PROJECT, REC);
+    assert.ok(existsSync(join(at0, 'capture.json')) && !existsSync(join(at0, 'chunks')));
+  });
+
+  const removed = await at(['rm', NET_ID, '--project', PROJECT]);
+  check('rm removes what the cache holds of the capture', () => {
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.ok(!existsSync(join(cacheDir, NET_ID)));
+    assert.ok(existsSync(join(cacheDir, LIGHT_ID)));
+  });
+  const shown = await at(['cache']);
+  const status = await at(['status']);
+  const cleared = await at(['cache', '--clear', PROJECT]);
+  const after = await at(['cache']);
+  check('cache says what it holds for the server, status names it, and --clear removes a project\'s', () => {
+    assert.equal(shown.code, 0, shown.stderr);
+    const [head, row] = lines(shown);
+    assert.match(head, new RegExp(`^cache {5}${cache.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/netcapture/${serverKey(base)} · 1 capture · [\\d.]+K$`));
+    assert.match(row, /^ {2}acme-shop {12} {3}1 capture {2} *[\d.]+K$/);
+    assert.ok(lines(status).includes(head), status.stdout);
+    assert.match(cleared.stdout, /^removed cached digests for acme-shop \(1 capture, [\d.]+K\)\n$/);
+    assert.match(lines(after)[0], / · 0 captures · 0$/);
+    assert.equal(readdirSync(join(cache, 'netcapture', serverKey(base))).length, 0);
+  });
+
+  // --- refusals ----------------------------------------------------------------
+  await upload(other.base, NET_ID, NETWORK);
+  const onePrj = await run(['endpoints'], { base: other.base, cache: freshCache() });
+  const p2 = await fetch(`${other.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET }, body: JSON.stringify({ op: 'start', project: 'blog', captureId: '20261027-160000-blog', startedAt: new Date().toISOString() }) });
+  await p2.text();
+  const twoPrj = await run(['endpoints'], { base: other.base, cache: freshCache() });
+  const noCapture = await at(['endpoints', '--capture', 'nope']);
+  const noSecret = await run(['endpoints'], { base, cache: freshCache(), secret: null });
+  const badFormat = await at(['channels', '--format', 'yaml']);
+  const missingFile = await run(['endpoints', '--file', join(dir, 'none.har')], { cache: freshCache(), secret: null });
+  check('the project is the server\'s one, or --project names it; what is missing is said', () => {
+    assert.equal(onePrj.code, 0, onePrj.stderr);
+    assert.equal(lines(onePrj)[0], 'acme-shop · 1 capture (Oct 27) · 52 requests · 10 API endpoints on 2 origins');
+    assert.equal(twoPrj.code, 1);
+    assert.equal(twoPrj.stderr, 'pass --project <name>: the server has 2 projects (blog, acme-shop)\n');
+    assert.equal(noCapture.stderr, 'no capture called nope in acme-shop. `netcapture list --project acme-shop` shows what there is.\n');
+    assert.equal(noSecret.code, 1);
+    assert.match(noSecret.stderr, /^NETCAPTURE_SECRET is not set/);
+    assert.equal(badFormat.stderr, '--format takes text or json\n');
+    assert.equal(missingFile.stderr, `${join(dir, 'none.har')}: no such file\n`);
+  });
+} finally {
+  for (const proxy of proxies) await proxy.stop();
+  await reference.stop();
+  await other.stop();
+  await rm(dir, { recursive: true, force: true });
+}
+
+console.log('reports');
+console.log(results.join('\n'));

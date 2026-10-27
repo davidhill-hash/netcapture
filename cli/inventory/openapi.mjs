@@ -1,0 +1,248 @@
+// One origin of an inventory (merge.mjs) as an OpenAPI 3.1.0 document
+// (docs/export.md, OpenAPI). Pure.
+//
+// What it describes is what was recorded, not what the API allows: a
+// schema says what every response seen had, `required` what every call
+// sent or every body held, and an enum the few values seen. Each operation
+// carries `x-netcapture`: how often it was called and in how many captures,
+// the screens it was called from, its data flows, where an optional member
+// was present, and evidence. A GraphQL or JSON-RPC endpoint is one
+// operation, with each operation it was sent under in
+// `x-netcapture-operations` and its bodies as one of theirs. Form bodies are
+// application/x-www-form-urlencoded or multipart/form-data, a redirect's
+// Location a header of its response, and security schemes are inferred
+// from the names of headers and cookies, and an Authorization header's
+// scheme, never their values. Examples are left out unless asked for, and
+// are then the masked ones the inventory holds.
+
+const METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
+const MIMES = { json: 'application/json', form: 'application/x-www-form-urlencoded', multipart: 'multipart/form-data', xml: 'application/xml', text: 'text/plain', html: 'text/html', binary: 'application/octet-stream' };
+const API_KEY_HEADER = /^(?:x-)?(?:api-?key|auth-?token|access-?token)$/i;
+const SESSION_COOKIE = /sess|sid$|^sid|auth|token|jwt/i;
+
+/** `value` without any `examples` member, at any depth, unless `keep`. */
+function withoutExamples(value, keep) {
+  if (keep || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => withoutExamples(v, keep));
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (key === 'examples') continue;
+    Object.defineProperty(out, key, { value: withoutExamples(value[key], keep), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
+
+/** A parameter's schema from its types and format. */
+function paramSchema(p, examples) {
+  const types = p.types?.length ? p.types : ['string'];
+  const schema = types.length === 1 ? { type: types[0] } : { type: types };
+  if (p.format) schema.format = p.format;
+  if (p.enum) schema.enum = p.enum;
+  if (examples && p.examples?.length) schema.examples = p.examples;
+  return schema;
+}
+
+/** The words of a path for an operationId: /shop/api/orders/{orderId} gives ShopApiOrdersByOrderId. */
+function operationId(method, path, operation) {
+  const words = path
+    .split('/')
+    .filter(Boolean)
+    .map((s) => (/^\{.+\}$/.test(s) ? `By${s.slice(1, -1)}` : s))
+    .map((s) => s.replace(/[^A-Za-z0-9]+(.)?/g, (_, c) => (c ? c.toUpperCase() : '')))
+    .map((s) => s.charAt(0).toUpperCase() + s.slice(1));
+  return `${method.toLowerCase()}${words.join('') || 'Root'}`;
+}
+
+/** The flows of an endpoint, as x-netcapture lists them: the parameter, its source, how often. */
+function flowsOf(e) {
+  const out = [];
+  const add = (where, flows) => {
+    for (const f of flows ?? []) {
+      out.push({ parameter: where, from: `${f.from.method} ${f.from.origin}${f.from.path}${f.from.operation ? ` ${f.from.operation}` : ''}`, status: f.from.status, at: f.from.at, count: f.count, of: f.of });
+    }
+  };
+  for (const p of e.parameters ?? []) add(`${p.in}:${p.name}`, p.flows);
+  for (const f of e.requestBody?.fields ?? []) add(`${f.in}:${f.name}`, f.flows);
+  for (const f of e.requestBody?.flows ?? []) out.push({ parameter: `body:${f.at}`, from: `${f.from.method} ${f.from.origin}${f.from.path}${f.from.operation ? ` ${f.from.operation}` : ''}`, status: f.from.status, at: f.from.at, count: f.count, of: f.of });
+  return out;
+}
+
+/** Where each optional member of the bodies was present: { "200 $.order.coupon": "2/13" }. */
+function presenceOf(e) {
+  const out = {};
+  for (const r of e.responses ?? []) for (const line of r.leaves) {
+    const m = /^(\S+) .* (\d+)\/(\d+) \(optional\)$/.exec(line);
+    if (m) out[`${r.status} ${m[1]}`] = `${m[2]}/${m[3]}`;
+  }
+  for (const line of e.requestBody?.leaves ?? []) {
+    const m = /^(\S+) .* (\d+)\/(\d+) \(optional\)$/.exec(line);
+    if (m) out[`request ${m[1]}`] = `${m[2]}/${m[3]}`;
+  }
+  return out;
+}
+
+/** An endpoint's request body, or null without one. */
+function requestBodyOf(e, examples) {
+  const kinds = Object.entries(e.requestBody?.kinds ?? {}).filter(([k]) => k !== 'none');
+  if (!kinds.length) return null;
+  const content = {};
+  for (const [kind] of kinds.sort((a, b) => b[1] - a[1])) {
+    const mime = MIMES[kind] ?? 'application/octet-stream';
+    if (kind === 'json' && e.requestBody.schema) content[mime] = { schema: withoutExamples(e.requestBody.schema, examples) };
+    else if (kind === 'form' || kind === 'multipart') {
+      const properties = {};
+      const required = [];
+      for (const f of e.requestBody.fields.filter((x) => (kind === 'form' ? x.in === 'form' : x.in === 'part'))) {
+        properties[f.name] = f.file ? { type: 'string', format: 'binary', ...(f.contentTypes?.length === 1 ? { contentMediaType: f.contentTypes[0] } : {}) } : paramSchema(f, examples);
+        if (f.seen >= f.of) required.push(f.name);
+      }
+      content[mime] = { schema: { type: 'object', properties, ...(required.length ? { required: required.sort() } : {}) } };
+    } else content[mime] = { schema: { type: 'string' } };
+  }
+  const withBody = kinds.reduce((n, [, c]) => n + c, 0);
+  return { required: withBody >= e.calls, content };
+}
+
+/** An endpoint's responses, by status. */
+function responsesOf(e, examples) {
+  const out = {};
+  for (const r of e.responses ?? []) {
+    if (!r.status) continue;
+    const key = String(r.status);
+    const item = (out[key] ??= { description: '' , count: 0 });
+    item.count += r.count;
+    if (r.location) item.headers = { Location: { description: 'Where the redirect went', schema: { type: 'string' } } };
+    if (r.mime !== 'none') {
+      item.content ??= {};
+      item.content[r.mime] = { schema: r.schema ? withoutExamples(r.schema, examples) : r.mime.includes('json') ? {} : { type: 'string' } };
+    }
+  }
+  for (const item of Object.values(out)) {
+    item.description = `Seen ${item.count} ${item.count === 1 ? 'time' : 'times'}`;
+    delete item.count;
+  }
+  if (!Object.keys(out).length) out.default = { description: 'No response was recorded' };
+  return out;
+}
+
+/** The security schemes an endpoint's names suggest: { name: scheme }. */
+function securityOf(e) {
+  const schemes = {};
+  for (const scheme of Object.keys(e.auth ?? {})) {
+    const lower = scheme.toLowerCase();
+    if (lower === 'other') continue;
+    schemes[`${lower}Auth`] = { type: 'http', scheme: lower };
+  }
+  for (const p of e.parameters ?? []) {
+    if (p.in === 'header' && API_KEY_HEADER.test(p.name)) schemes[`${p.name.replace(/[^A-Za-z0-9]+/g, '')}Header`] = { type: 'apiKey', in: 'header', name: p.name };
+    if (p.in === 'cookie' && SESSION_COOKIE.test(p.name)) schemes[`${p.name.replace(/[^A-Za-z0-9]+/g, '')}Cookie`] = { type: 'apiKey', in: 'cookie', name: p.name };
+  }
+  return schemes;
+}
+
+/** One operation of an endpoint. */
+function operationOf(e, examples) {
+  const parameters = [];
+  for (const p of e.parameters ?? []) {
+    if (p.in === 'header' && /^(?:accept|content-type|authorization)$/i.test(p.name)) continue;
+    const schema = p.in === 'cookie' ? { type: 'string' } : paramSchema(p, examples);
+    parameters.push({ name: p.name, in: p.in, required: p.in === 'path' || p.seen >= p.of, schema });
+  }
+  const op = {
+    operationId: operationId(e.method, e.path, null),
+    summary: `${e.method} ${e.path}`,
+    parameters,
+    responses: responsesOf(e, examples),
+    'x-netcapture': {
+      calls: e.calls,
+      captures: e.captures,
+      screens: e.screens,
+      flows: flowsOf(e),
+      presence: presenceOf(e),
+      evidence: e.evidence,
+      ...(e.via ? { via: e.via } : {}),
+    },
+  };
+  const body = requestBodyOf(e, examples);
+  if (body) op.requestBody = body;
+  if (!parameters.length) delete op.parameters;
+  return op;
+}
+
+/** Endpoints of one method and path merged into one operation, each in x-netcapture-operations. */
+function mergedOperation(list, examples) {
+  if (list.length === 1 && !list[0].operation) return operationOf(list[0], examples);
+  const ops = list.map((e) => ({ e, op: operationOf(e, examples) }));
+  const [first] = ops;
+  const merged = { ...first.op };
+  merged.summary = `${first.e.method} ${first.e.path} (${list.map((e) => e.operation ?? 'none').join(', ')})`;
+  merged['x-netcapture'] = { ...first.op['x-netcapture'], calls: list.reduce((n, e) => n + e.calls, 0), captures: Math.max(...list.map((e) => e.captures)) };
+  merged['x-netcapture-operations'] = ops.map(({ e, op }) => ({ name: e.operation, calls: e.calls, ...(op.requestBody ? { requestBody: op.requestBody } : {}), responses: op.responses, 'x-netcapture': op['x-netcapture'] }));
+  // The bodies as one of the operations'.
+  const bodies = ops.map(({ op }) => op.requestBody).filter(Boolean);
+  if (bodies.length > 1) {
+    const content = {};
+    for (const body of bodies) for (const [mime, { schema }] of Object.entries(body.content)) (content[mime] ??= { schema: { oneOf: [] } }).schema.oneOf.push(schema);
+    merged.requestBody = { required: bodies.every((b) => b.required), content };
+  }
+  const responses = {};
+  for (const { op } of ops) {
+    for (const [status, r] of Object.entries(op.responses)) {
+      const have = (responses[status] ??= { description: r.description });
+      if (r.headers) have.headers = r.headers;
+      for (const [mime, { schema }] of Object.entries(r.content ?? {})) {
+        have.content ??= {};
+        if (!have.content[mime]) have.content[mime] = { schema };
+        else have.content[mime].schema = { oneOf: [...(have.content[mime].schema.oneOf ?? [have.content[mime].schema]), schema] };
+      }
+    }
+  }
+  merged.responses = responses;
+  return merged;
+}
+
+/** One origin of `inventory` as an OpenAPI 3.1.0 document. With `examples`, the masked examples it holds. */
+export function openApiDocument(inventory, origin, { examples = false } = {}) {
+  const endpoints = inventory.endpoints.filter((e) => e.origin === origin && e.kind === 'api' && METHODS.has(e.method.toLowerCase()));
+  const groups = new Map();
+  for (const e of endpoints) {
+    const key = `${e.path} ${e.method}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+  const paths = {};
+  const ids = new Map();
+  const schemes = {};
+  for (const [, list] of [...groups].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    list.sort((a, b) => b.calls - a.calls || ((a.operation ?? '') < (b.operation ?? '') ? -1 : 1));
+    const [first] = list;
+    const op = mergedOperation(list, examples);
+    // operationIds are unique within a document.
+    const used = ids.get(op.operationId) ?? 0;
+    ids.set(op.operationId, used + 1);
+    if (used) op.operationId = `${op.operationId}${used + 1}`;
+    const security = {};
+    for (const e of list) Object.assign(security, securityOf(e));
+    if (Object.keys(security).length) {
+      Object.assign(schemes, security);
+      op.security = Object.keys(security)
+        .sort()
+        .map((name) => ({ [name]: [] }));
+    }
+    (paths[first.path] ??= {})[first.method.toLowerCase()] = op;
+  }
+  const newest = inventory.captures.map((c) => c.startedAt).filter(Boolean).sort().at(-1);
+  const document = {
+    openapi: '3.1.0',
+    info: {
+      title: `${inventory.project} · ${new URL(origin).host}`,
+      version: newest ? newest.slice(0, 10) : '0',
+      description: `What netcapture recorded of ${origin} in ${inventory.captures.length} ${inventory.captures.length === 1 ? 'capture' : 'captures'} of ${inventory.project}: schemas say what was seen, not what the API allows.`,
+    },
+    servers: [{ url: origin }],
+    paths,
+    'x-netcapture': { format: inventory.format, project: inventory.project, captures: inventory.captures.map((c) => c.id), generator: inventory.generator },
+  };
+  if (Object.keys(schemes).length) document.components = { securitySchemes: Object.fromEntries(Object.entries(schemes).sort((a, b) => (a[0] < b[0] ? -1 : 1))) };
+  return document;
+}

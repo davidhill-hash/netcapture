@@ -15,6 +15,8 @@ import { TEXT_CHARS, ascii, token } from '../lib/events.mjs';
 import { fmtBytes } from '../lib/format.mjs';
 // How a reader joins the entries of a live channel.
 import { isSegment, joinChannel } from '../lib/normalise.mjs';
+// The reports' cache, which keeps nothing of a capture that is gone.
+import { cacheOf } from './reports.mjs';
 
 export async function projects({ client }) {
   const res = await client.api('/api/captures?view=projects');
@@ -122,5 +124,6 @@ export async function remove({ client }, id) {
   const res = await client.api(`/api/captures?id=${encodeURIComponent(id)}&project=${encodeURIComponent(project)}`, {
     method: 'DELETE',
   });
+  await cacheOf(client).removeCapture(project, id);
   console.log(await res.text());
 }

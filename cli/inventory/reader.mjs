@@ -1,0 +1,287 @@
+// The reports' reader: the digests of a project's captures, read from the
+// server through the chunk views when it offers them, else through its HAR
+// download read a piece at a time, or from a local HAR file, with the cache
+// (cache.mjs) keeping what was read (docs/export.md, Reading).
+//
+// A capture whose listing row (status, entries, chunks, bytes) is what it
+// was when it was cached, read with the same algorithm, rules and body
+// limit, costs nothing more than the listing. Otherwise its chunk list is
+// read, and the seqs that are new or changed are read and digested, with
+// those after them: digests are built in seq order, since data flows need
+// earlier responses and screens earlier routes. The responses of the seqs
+// in the 30 minutes before the first changed seq are read again for the
+// flows, since the cache keeps where values came from and never the values.
+//
+// Chunk views return entries as stored. A body stored as a blob reference
+// (`_blob`, with no `text`; docs/protocol.md) is read again whole with
+// view=entry, which puts it back, when it is a body the digests read (JSON,
+// HTML, XML, a form or plain text) and no larger than --max-body: so a
+// report loses no body on a server with blobs, at one more request per
+// such entry. Entries are numbered across the chunks in seq order, as
+// view=index numbers them.
+//
+// At most 4 requests are in flight at once, and one the server answers
+// 429 or 503 is sent again after its Retry-After, or a backoff.
+
+import { Readable } from 'node:stream';
+import { createReadStream } from 'node:fs';
+
+import { fail, withProject } from '../lib/client.mjs';
+import { ALGORITHM, FLOW_WINDOW_MS, createDigester, createSources, primeSources } from './digest.mjs';
+import { harItems } from './har-split.mjs';
+
+/** How many requests are in flight at once, and how often one is sent again. */
+export const CONCURRENCY = 4;
+const ATTEMPTS = 5;
+/** The largest blob body read again by default: 5 MB. */
+export const MAX_BODY = 5_000_000;
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const BODY_TYPES = /json|html|xml|x-www-form-urlencoded|multipart\/form-data|^text\/plain/i;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A runner of async work, at most `limit` at a time. */
+function limiter(limit) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= limit || !queue.length) return;
+    active += 1;
+    const { fn, resolve, reject } = queue.shift();
+    fn()
+      .then(resolve, reject)
+      .finally(() => {
+        active -= 1;
+        next();
+      });
+  };
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
+}
+
+/** Whether `holder` (a response's content or a request's postData) is a blob reference, as docs/protocol.md defines one. */
+export function isBlobReference(holder) {
+  if (!holder || typeof holder !== 'object' || Array.isArray(holder) || Object.hasOwn(holder, 'text')) return false;
+  const blob = holder._blob;
+  return !!blob && typeof blob === 'object' && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0;
+}
+
+/** Whether a reference holds a body the digests read, within `maxBody`. */
+function wanted(holder, maxBody) {
+  return isBlobReference(holder) && holder._blob.bytes <= maxBody && BODY_TYPES.test(String(holder.mimeType ?? ''));
+}
+
+/**
+ * A reader of the server `client` reaches (cli/lib/client.mjs), with the
+ * cache `cache` (cache.mjs), the --rules `rules`, and --max-body.
+ */
+export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
+  const run = limiter(CONCURRENCY);
+  const read = { cached: 0, read: 0, chunks: 0, bytes: 0, rehydrated: 0 };
+  let views = null;
+
+  /** GET `path`, sent again after a 429 or 503, or a failure to connect; the Response. */
+  async function get(path) {
+    for (let attempt = 1; ; attempt++) {
+      let res;
+      try {
+        res = await fetch(`${client.base}${path}`, { headers: client.auth });
+      } catch (err) {
+        if (attempt >= ATTEMPTS) fail(`the server did not answer: ${err.message}`);
+        await sleep(500 * 2 ** attempt);
+        continue;
+      }
+      if ((res.status === 429 || res.status === 503) && attempt < ATTEMPTS) {
+        const after = Number(res.headers.get('retry-after'));
+        await res.body?.cancel();
+        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
+        continue;
+      }
+      if (!res.ok) fail(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
+      return res;
+    }
+  }
+  const getJson = (path) => run(() => get(path).then((res) => res.json()));
+
+  /** Whether the server offers the chunk views (its handshake's views). */
+  async function chunkViews() {
+    if (views === null) {
+      const caps = await client.capabilities();
+      views = Array.isArray(caps?.views) && caps.views.includes('chunks') && caps.views.includes('chunk');
+    }
+    return views;
+  }
+
+  /** Every capture of `project`, from the listing, newest first. */
+  async function listing(project) {
+    const rows = [];
+    for (let before = null; ; ) {
+      const query = new URLSearchParams({ project, limit: '200' });
+      if (before) query.set('before', before);
+      const page = (await getJson(`/api/captures?${query}`)).captures ?? [];
+      rows.push(...page);
+      if (page.length < 200) return rows;
+      before = page.at(-1).id;
+    }
+  }
+
+  /** A chunk's entries with every body the digests read put back from its blob, by view=entry. */
+  async function rehydrate(id, project, entries, offset) {
+    const jobs = [];
+    entries.forEach((entry, i) => {
+      if (wanted(entry?.response?.content, maxBody) || wanted(entry?.request?.postData, maxBody)) {
+        jobs.push(
+          getJson(withProject(id, project, `&view=entry&n=${offset + i}`)).then((body) => {
+            if (body?.entry && typeof body.entry === 'object') {
+              entries[i] = body.entry;
+              read.rehydrated += 1;
+            }
+          }),
+        );
+      }
+    });
+    await Promise.all(jobs);
+    return entries;
+  }
+
+  /** The key a capture's cached digests are good for. */
+  const keyOf = (row) => ({ status: row.status ?? null, entries: row.entries ?? null, chunks: row.chunks ?? null, bytes: row.bytes ?? null, algorithm: ALGORITHM, rules: rules.digestKey, maxBody });
+  const sameKey = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const chunkKey = (c) => ({ seq: c.seq, bytes: c.bytes, pages: c.pages ?? 0, events: c.events ?? 0, algorithm: ALGORITHM, rules: rules.digestKey, maxBody });
+
+  /** The digests of one capture, through the chunk views. */
+  async function byChunks(row, project, previous, refresh) {
+    const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'));
+    const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
+    const before = new Map(refresh ? [] : previous.map((c) => [c.seq, c]));
+    // The first seq that is new or changed: it and those after it are read.
+    let from = list.length;
+    for (let i = 0; i < list.length; i++) {
+      const kept = before.get(list[i].seq);
+      if (!kept || !sameKey(kept.key, chunkKey(list[i])) || previous[i]?.seq !== list[i].seq) {
+        from = i;
+        break;
+      }
+    }
+    const records = list.slice(0, from).map((c) => before.get(c.seq));
+    let offset = records.reduce((n, r) => n + r.digest.entries, 0);
+    let state = records.at(-1)?.state ?? null;
+    const sources = createSources();
+    const fetchChunk = (seq) => getJson(withProject(row.id, project, `&view=chunk&seq=${seq}`));
+    if (from < list.length && from > 0) {
+      // Flows need the responses of the 30 minutes before the first seq read.
+      const since = (records.at(-1).digest.span?.[1] ?? 0) - FLOW_WINDOW_MS;
+      const again = records.filter((r) => (r.digest.span?.[1] ?? 0) >= since);
+      for (const r of again) {
+        const chunk = await fetchChunk(r.seq);
+        read.chunks += 1;
+        read.bytes += (r.key.bytes ?? 0) + (r.key.events ?? 0);
+        const offsetOf = records.slice(0, records.indexOf(r)).reduce((n, x) => n + x.digest.entries, 0);
+        primeSources(sources, await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offsetOf), rules);
+      }
+    }
+    // The rest, fetched ahead, digested in order.
+    const pending = list.slice(from).map((c) => ({ c, chunk: fetchChunk(c.seq) }));
+    for (const p of pending) p.chunk.catch(() => {});
+    for (const { c, chunk: fetching } of pending) {
+      const chunk = await fetching;
+      read.chunks += 1;
+      read.bytes += (c.bytes ?? 0) + (c.pages ?? 0) + (c.events ?? 0);
+      const entries = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset);
+      const digester = createDigester({ rules, state, offset, sources });
+      for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) digester.addPage(page);
+      for (const event of Array.isArray(chunk.events) ? chunk.events : []) digester.addEvent(event);
+      for (const entry of entries) digester.addEntry(entry);
+      const done = digester.finish();
+      const record = { seq: c.seq, key: chunkKey(c), digest: JSON.parse(JSON.stringify(done.digest)), state: done.state };
+      records.push(record);
+      offset += record.digest.entries;
+      state = record.state;
+      if (row.status !== 'finished') await cache?.writeChunk(project, row.id, record);
+    }
+    // Seqs the capture no longer has.
+    for (const old of previous) if (!list.some((c) => c.seq === old.seq)) await cache?.removeChunk(project, row.id, old.seq);
+    return records;
+  }
+
+  /** The digests of one capture, through its HAR download, read as one chunk. */
+  async function byHar(row, project) {
+    const res = await run(() => get(withProject(row.id, project)));
+    const counted = { bytes: 0 };
+    const stream = Readable.from(
+      (async function* () {
+        for await (const piece of res.body) {
+          counted.bytes += piece.byteLength;
+          yield piece;
+        }
+      })(),
+    );
+    const record = await digestHar(stream, rules);
+    read.chunks += 1;
+    read.bytes += counted.bytes;
+    return [{ seq: 0, key: { har: true }, ...record }];
+  }
+
+  /**
+   * The digests of the captures of `project` in `rows` (listing rows), each
+   * { id, startedAt, endedAt, status, entries, digests }. `refresh` is a
+   * set of ids, or 'all', to read again whatever the cache holds.
+   */
+  async function readCaptures(project, rows, { refresh = new Set() } = {}) {
+    const out = [];
+    for (const row of rows) {
+      const again = refresh === 'all' || refresh.has(row.id);
+      const cached = again ? null : await cache?.readCapture(project, row.id);
+      if (cached && sameKey(cached.key, keyOf(row))) {
+        read.cached += 1;
+        out.push({ ...meta(row), digests: cached.chunks.map((c) => c.digest) });
+        continue;
+      }
+      read.read += 1;
+      let records;
+      if (await chunkViews()) {
+        const previous = again ? [] : cached?.chunks?.filter((c) => c.key && !c.key.har) ?? (await cache?.readChunks(project, row.id)) ?? [];
+        records = await byChunks(row, project, previous, again);
+      } else {
+        records = await byHar(row, project);
+      }
+      if (row.status === 'finished' || !(await chunkViews())) await cache?.writeCapture(project, row.id, { key: keyOf(row), chunks: records });
+      out.push({ ...meta(row), digests: records.map((r) => r.digest) });
+    }
+    return out;
+  }
+
+  return { listing, readCaptures, read };
+}
+
+const meta = (row) => ({ id: row.id, startedAt: row.startedAt ?? null, endedAt: row.endedAt ?? null, status: row.status ?? null, entries: row.entries ?? null, policy: row.policy ?? null });
+
+/** A HAR, from a stream of its bytes, as one chunk's digest: { digest, state, capture }, `capture` its log._capture. */
+export async function digestHar(stream, rules) {
+  const digester = createDigester({ rules });
+  let capture = null;
+  for await (const item of harItems(stream)) {
+    if (item.kind === 'entry') digester.addEntry(item.value);
+    else if (item.kind === 'page') digester.addPage(item.value);
+    else if (item.kind === 'event') digester.addEvent(item.value);
+    else if (item.kind === 'member' && item.name === '_capture' && item.value && typeof item.value === 'object') capture = item.value;
+  }
+  const done = digester.finish();
+  return { digest: JSON.parse(JSON.stringify(done.digest)), state: done.state, capture };
+}
+
+/** A local HAR file read as a capture: { id, startedAt, endedAt, status, entries, digests }. */
+export async function readHarFile(file, rules) {
+  let record;
+  try {
+    record = await digestHar(createReadStream(file), rules);
+  } catch (err) {
+    fail(`${file}: ${err.code === 'ENOENT' ? 'no such file' : err.message}`);
+  }
+  const c = record.capture ?? {};
+  const name = String(file).split(/[\\/]/).pop().replace(/\.har$/i, '');
+  return { id: typeof c.id === 'string' ? c.id : name, project: typeof c.project === 'string' ? c.project : null, startedAt: c.startedAt ?? null, endedAt: c.endedAt ?? null, status: 'file', entries: record.digest.entries, digests: [record.digest] };
+}

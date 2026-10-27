@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // netcapture command-line client. Lists, inspects, searches, downloads,
-// imports and deletes captures on a netcapture server, and reads the page
-// activity they recorded. No dependencies.
+// imports and deletes captures on a netcapture server, reads the page
+// activity they recorded, and reports a project's endpoints and live
+// channels across its captures. No dependencies.
 //
 // This file reads the command line, checks that a server and a secret are
 // configured, and runs the command. The commands are in cli/commands/, and
 // what they share in cli/lib/: the command line (args.mjs), where the server
 // and the secret come from (config.mjs), the server client (client.mjs) and
-// the modules that print what a capture holds. Usage and configuration are
-// in USAGE below and in docs/cli.md.
+// the modules that print what a capture holds. The reports are computed by
+// the modules of cli/inventory/. Usage and configuration are in USAGE below
+// and in docs/cli.md.
 
 import { parseArgs } from './lib/args.mjs';
 import { CliError, createClient } from './lib/client.mjs';
@@ -16,6 +18,7 @@ import { ROOT, secretFromEnvironment, serverFromEnvironment } from './lib/config
 import { event, events, fields, outline, timeline } from './commands/activity.mjs';
 import { entry, get, index, list, projects, remove, search } from './commands/captures.mjs';
 import { importFile } from './commands/import.mjs';
+import { cache, channels, endpoint, endpoints, exportReport } from './commands/reports.mjs';
 import { status, verify } from './commands/status.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -45,6 +48,15 @@ Commands:
   search <id> <text> [--in url|body|all] [--limit <n>]
                                             Search URLs and bodies
   get <id> [--out <file>]                   Download the capture as a HAR file
+  endpoints [--types api|all] [--format text|json] [report options]
+                                            A project's endpoints, across its captures
+  endpoint "<METHOD> <path>" [--format text|json] [report options]
+                                            One endpoint: parameters, data flows, shapes, evidence
+  channels [--format text|json] [report options]
+                                            A project's WebSockets and event streams, by message
+  export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report options]
+                                            A project's API on one origin as an OpenAPI 3.1 document
+  cache [--clear <project>|all]             What the reports' cache holds, or remove it
   import <file.har> [--project <name>] [--label <text>]
                                             Upload an existing HAR file
   rm <id>                                   Delete a capture
@@ -55,19 +67,31 @@ Options:
   --url <address>      Server address (overrides NETCAPTURE_URL)
   --project <name>     Project, when an id exists in more than one
 
+Report options:
+  --project <name>     The project, unless the server has only one
+  --capture <id>[,...] Only these captures
+  --file <path.har>    A local HAR file, with no server
+  --origin <host>      Only this origin
+  --rules <file>       Rules for templates and endpoints (docs/export.md)
+  --refresh <id>|all   Read these captures again, whatever the cache holds
+  --max-body <size>    The largest blob body read again (default 5M)
+
 Environment:
   NETCAPTURE_URL       Server address
   NETCAPTURE_SECRET    Shared secret
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|status|verify)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|status|verify|endpoints|endpoint|channels|export|cache)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
 
-// `verify <url>` names its own server; everything else needs one configured.
-if (!BASE && !(command === 'verify' && positional[0])) {
+// `verify <url>` names its own server, and a report of a --file reads no
+// server; everything else needs one configured.
+const REPORTS = /^(endpoints|endpoint|channels|export)$/;
+const offline = REPORTS.test(command) && flag('file') != null;
+if (!BASE && !(command === 'verify' && positional[0]) && !offline) {
   console.error(
     `No server configured.\n` +
       `  --url https://your-server       for this one command\n` +
@@ -76,7 +100,7 @@ if (!BASE && !(command === 'verify' && positional[0])) {
   process.exit(1);
 }
 
-if (command !== 'status' && !SECRET) {
+if (command !== 'status' && command !== 'cache' && !offline && !SECRET) {
   console.error(
     `NETCAPTURE_SECRET is not set.\n` +
       `  export NETCAPTURE_SECRET=…    (or put it in ${ROOT}/.env.local)\n` +
@@ -99,6 +123,11 @@ const run = {
   outline: () => outline(ctx, a, b),
   search: () => search(ctx, a, b),
   get: () => get(ctx, a),
+  endpoints: () => endpoints(ctx),
+  endpoint: () => endpoint(ctx, ...positional),
+  channels: () => channels(ctx),
+  export: () => exportReport(ctx, a),
+  cache: () => cache(ctx),
   import: () => importFile(ctx, a),
   rm: () => remove(ctx, a),
   status: () => status(ctx),

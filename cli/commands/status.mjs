@@ -4,6 +4,8 @@
 
 import { fail } from '../lib/client.mjs';
 import { fmtBytes } from '../lib/format.mjs';
+// Where the reports keep what they read.
+import { cacheLine } from './reports.mjs';
 
 export async function status({ client }) {
   console.log(`server    ${client.base}`);
@@ -20,6 +22,7 @@ export async function status({ client }) {
   } else {
     console.log('features  unknown (the server did not say what it offers)');
   }
+  console.log(await cacheLine(client));
   console.log(`secret    ${client.secret ? 'set' : 'MISSING'}`);
   if (!client.secret) return;
   const res = await fetch(`${client.base}/api/captures?limit=1`, { headers: client.auth });

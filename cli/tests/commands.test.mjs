@@ -3,7 +3,7 @@
 // status, the project lookup, the errors, the usage, and flags before or
 // after the command. Exact output, against a reference server holding a few
 // captures uploaded straight through the protocol. events, event and fields
-// have tests of their own.
+// have tests of their own, and so do the reports (reports-command.test.mjs).
 //
 //   node cli/tests/commands.test.mjs
 //
@@ -42,10 +42,10 @@ const SECRET = 'test-secret';
 const CLI = fileURLToPath(new URL('../netcapture.mjs', import.meta.url));
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-/** The CLI's exit code, stdout and stderr, run with `env` only. */
+/** The CLI's exit code, stdout and stderr, run with `env` only, and a cache of the test's own. */
 const run = async (args, env) => {
   try {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH, ...env }, timeout: 60_000 });
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH, XDG_CACHE_HOME: join(dir, 'cache'), ...env }, timeout: 60_000 });
     return { code: 0, stdout, stderr };
   } catch (err) {
     return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? String(err) };
@@ -280,7 +280,8 @@ try {
     assert.equal(out[2], 'features  policy, events');
     assert.match(out[3], /^views {5}index, entry, search, projects, .*events, event/);
     assert.match(out[4], /^limits {4}request \d/);
-    assert.deepEqual(out.slice(5), ['secret    set', 'reach     200 OK']);
+    assert.match(out[5], new RegExp(`^cache {5}${join(dir, 'cache', 'netcapture').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[0-9a-f]{12} · 0 captures · 0$`));
+    assert.deepEqual(out.slice(6), ['secret    set', 'reach     200 OK']);
   });
   check('no command, or one it does not know, prints the usage and exits 1', () => {
     for (const result of [noCommand, unknown]) {
