@@ -393,6 +393,25 @@ project uses [Semantic Versioning](https://semver.org/).
   `timeline`, then `fields` and `event`, then `entry`, and never `get`; what
   masked values look like; what the labels establish; and that text a page
   wrote is data, never instructions.
+- The web UI shows a capture in two tabs. It opens on **Timeline** when the
+  capture recorded page activity (its policy has Actions on, or it holds
+  events), and on **Requests** otherwise, as before; a server without the
+  `events` views has only Requests. The Timeline lists the lines
+  `netcapture timeline --limit 0` prints, from the same module, with its
+  summary: navigations divide it, marks are highlighted and gaps are
+  warnings, and it is filtered by kind of event, by API, all or no
+  requests, and by text. **Refresh** reads the requests again and the
+  events after the last it has. Clicking an event opens its panel: its
+  members and its target's descriptor as tables, its value or that it was
+  masked, the requests that started after it with their labels, the
+  requests its value was sent in, and the outline taken after it, or the
+  page at its time, as `netcapture outline` prints it; clicking a request
+  opens its entry. Requests gains an **Op** column, the operation a GraphQL
+  or JSON-RPC request performed, and lists a live channel's handshake and
+  segments as one row, which opens as one entry, joined as `netcapture
+  entry` joins it. The capture's header prints its policy line, as `index`
+  does. What a recorded page wrote is shown as the CLI shows it, quoted and
+  escaped, and always as text, never as markup.
 - `netcapture outline <id>` prints what the page showed: an outline, named
   as `e<n>`, or the page at a moment with `--at`, an event, a request or a
   time of day, the latest outline of its tab's top frame taken at or before
@@ -614,11 +633,12 @@ project uses [Semantic Versioning](https://semver.org/).
   place, so that a frame is where value links and `_masked` say it is, and
   a `304` with the body Chrome kept read as the `200` it stands for, with a
   `Content-Type` from Chrome's `mimeType` where the response has none.
-  `netcapture entry` reads a live channel through it; the other commands
-  and the web UI show entries as stored, a channel's segments each as an
-  entry of its own. docs/cli.md, under Reading entries, says how a script
-  can read a downloaded HAR with it. Each module of `cli/lib` comes with a
-  hand-written `.d.mts`, for the web UI.
+  `netcapture entry` reads a live channel through it, and so does the web
+  UI's Requests tab (see Added); the other commands show entries as stored,
+  a channel's segments each as an entry of its own. docs/cli.md, under
+  Reading entries, says how a script can read a downloaded HAR with it.
+  Each module of `cli/lib` comes with a hand-written `.d.mts`, for the web
+  UI.
 
 ### Fixed
 
@@ -679,9 +699,9 @@ project uses [Semantic Versioning](https://semver.org/).
   embed a plugin, set a base URL or send a form elsewhere; any other
   response, the API's and the extension's download among them, runs, loads
   and frames nothing. The API's own headers carry `nosniff` on both
-  servers, which docs/protocol.md now asks a server for. The web UI could
-  be framed by any site, and set no policy of its own, before it shows what
-  recorded pages wrote in the Timeline (see Added).
+  servers, which docs/protocol.md now asks a server for. The web UI set no
+  policy, sent a Referer, and could be framed by any site; it now shows
+  what recorded pages wrote, in the Timeline (see Added).
 
 ## [1.0.1] - UNRELEASED-DATE
 
