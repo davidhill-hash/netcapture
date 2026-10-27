@@ -654,11 +654,16 @@ others 1.5 to 1.6 seconds after, half a second without a change and then up
 to a second for the page to be idle, which the storm's animation, in the
 same renderer, kept it from being. A frame whose outlines were cut short
 waited twice as long for its next each time: its third outline came 4
-seconds after its second. The test fails if a walk takes more than 45 ms, or
-the agent takes one more than once a second in a frame. That is on fast
-hardware: the outline walk is still to be measured on a mid-range Windows
-machine, which has to be done before a release offers the Standard preset,
-as this version does, and has not been yet; the slowed run is an estimate.
+seconds after its second. The test fails if a walk goes more than 15 ms past
+its 30 ms, or 60 ms with the main thread slowed four times, as a step
+between its looks at the clock takes four times as long then, or the agent
+takes one more than once a second in a frame. Which budget a walk reaches
+first, its nodes or its time, depends on the machine, so what a walk keeps
+and how far it goes are checked on an outline taken with a clock that never
+runs out. The numbers above are from fast hardware: the outline walk is
+still to be measured on a mid-range Windows machine, which has to be done
+before a release offers the Standard preset, as this version does, and has
+not been yet; the slowed run is an estimate.
 
 ### Value links
 

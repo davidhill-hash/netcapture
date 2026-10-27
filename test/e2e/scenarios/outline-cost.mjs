@@ -13,7 +13,11 @@
 // next outline of a frame whose outline reached a budget twice as long
 // after. The numbers are printed as notes and written to outline-cost.json
 // in the run directory; the checks guard against a cost far above what
-// docs/extension.md gives.
+// docs/extension.md gives. Which budget a walk reaches first, its nodes or
+// its time, depends on how fast the machine is, so what the walk keeps and
+// how far it goes is checked on an outline taken with a clock that never
+// runs out, the same on any machine, and a step past the time budget is
+// allowed four times as long with the CPU slowed four times.
 //
 //   node test/e2e/scenarios/outline-cost.mjs
 //
@@ -29,6 +33,8 @@ const RUNS = Number(process.env.OUTLINE_COST_RUNS) || 30;
 /** The time budget of a walk, and how far past it a walk may go: it is checked every 32 elements, and a slow name read can fall between. */
 const BUDGET_MS = 30;
 const OVER_MS = 15;
+/** How many times slower the slowed calls run: a step past the budget takes that much longer too. */
+const SLOWDOWN = 4;
 
 await h.scenario('outline-cost', async (t) => {
   const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
@@ -77,7 +83,11 @@ await h.scenario('outline-cost', async (t) => {
     await h.waitFor(async () => (await agentOf(tabId))?.state?.outlines, { what: `the agent armed for outlines on ${name}`, timeout: 30_000 });
   }
 
-  /** outline() in the agent's world, `runs` times after a first: its times in ms, and what the last gave. */
+  /**
+   * outline() in the agent's world, `runs` times after a first: its times in
+   * ms, and what the last gave; and `shape`, what one taken with a clock that
+   * never runs out gives, which no machine's speed changes.
+   */
   const timeOutlines = (tabId, runs) =>
     ext.evaluate(
       async (id, count) =>
@@ -98,6 +108,7 @@ await h.scenario('outline-cost', async (t) => {
               }
               times.sort((a, b) => a - b);
               const at = (q) => times[Math.min(times.length - 1, Math.floor(q * times.length))];
+              const untimed = O.outline({ ignore: [], maskUrl: globalThis.netcaptureMask.maskUrl, mask: true, clock: () => 0 });
               return {
                 n,
                 mean: times.reduce((a, b) => a + b, 0) / n,
@@ -109,6 +120,7 @@ await h.scenario('outline-cost', async (t) => {
                 total: last.total,
                 truncated: last.truncated ?? null,
                 bytes: new TextEncoder().encode(JSON.stringify(last.nodes)).length,
+                shape: { nodes: untimed.nodes.length, walked: untimed.walked, truncated: untimed.truncated ?? null },
               };
             },
           })
@@ -126,7 +138,7 @@ await h.scenario('outline-cost', async (t) => {
   const slowed = {};
   for (const [name, tabId] of Object.entries(tabs)) {
     await pages[name].bringToFront();
-    await pages[name].emulateCPUThrottling(4);
+    await pages[name].emulateCPUThrottling(SLOWDOWN);
     slowed[name] = await timeOutlines(tabId, Math.ceil(RUNS / 3));
     await pages[name].emulateCPUThrottling(null);
   }
@@ -165,7 +177,7 @@ await h.scenario('outline-cost', async (t) => {
   const report = { chrome: chromeVersion, platform: process.platform, arch: process.arch, cpus: os.cpus()[0]?.model, runs: RUNS, elements, alone, slowed4x: slowed, taken, settles, gaps };
   await writeFile(join(t.dir, 'outline-cost.json'), JSON.stringify(report, null, 2));
   const ms = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
-  for (const [label, all] of [['', alone], [' at 4x slowdown', slowed]]) {
+  for (const [label, all] of [['', alone], [` at ${SLOWDOWN}x slowdown`, slowed]]) {
     for (const [name, s] of Object.entries(all)) {
       t.note(`${name} (${elements[name]} elements)${label}: mean ${ms(s.mean)} ms, median ${ms(s.p50)} ms, p95 ${ms(s.p95)} ms, max ${ms(s.max)} ms; ${s.nodes} nodes, ${s.walked} walked, ${s.bytes} bytes${s.truncated ? `, cut at ${s.truncated}` : ''}`);
     }
@@ -174,8 +186,8 @@ await h.scenario('outline-cost', async (t) => {
   t.note(`${chromeVersion}, ${process.platform} ${process.arch}, ${report.cpus}`);
 
   t.check(
-    `no walk went past its ${BUDGET_MS} ms by more than ${OVER_MS} ms, as is and slowed four times`,
-    [...Object.values(alone), ...Object.values(slowed)].every((s) => s.max <= BUDGET_MS + OVER_MS),
+    `no walk went past its ${BUDGET_MS} ms by more than ${OVER_MS} ms as is, or by ${SLOWDOWN} times that slowed ${SLOWDOWN} times`,
+    Object.values(alone).every((s) => s.max <= BUDGET_MS + OVER_MS) && Object.values(slowed).every((s) => s.max <= BUDGET_MS + SLOWDOWN * OVER_MS),
     Object.entries({ ...alone }).map(([name, s]) => `${name} ${ms(s.max)} / ${ms(slowed[name].max)}`).join('; '),
   );
   t.check(
@@ -183,15 +195,21 @@ await h.scenario('outline-cost', async (t) => {
     [...Object.values(alone), ...Object.values(slowed)].every((s) => s.nodes <= 2000 && s.bytes <= 262_144) && outlines.every((r) => r.nodes <= 2000),
     JSON.stringify(Object.fromEntries(Object.entries(alone).map(([name, s]) => [name, [s.nodes, s.bytes]]))),
   );
+  const shape = Object.fromEntries(Object.entries(alone).map(([name, s]) => [name, s.shape]));
   t.check(
     "a table's rows and a list's items are cut to their first ones, so the largest pages cost the least to walk",
-    alone.storm.walked < 1000 && alone.app.walked < 2000 && alone.appHuge.walked < 2000 && !alone.storm.truncated && !alone.appHuge.truncated,
-    JSON.stringify({ storm: alone.storm.walked, app: alone.app.walked, appHuge: alone.appHuge.walked }),
+    shape.storm.walked < 1000 && shape.app.walked < 2000 && shape.appHuge.walked < 2000 && !shape.storm.truncated && !shape.appHuge.truncated,
+    JSON.stringify({ storm: shape.storm, app: shape.app, appHuge: shape.appHuge }),
   );
   t.check(
     'a page of elements with no role is walked to a budget, its nodes, or its elements or its time, whichever comes first, and says so',
-    alone.stormDivs.truncated === 'nodes' && alone.stormDivs.nodes === 2000 && ['elements', 'time'].includes(alone.stormBare.truncated) && alone.stormBare.walked <= 20_001,
-    JSON.stringify({ divs: [alone.stormDivs.truncated, alone.stormDivs.nodes], bare: [alone.stormBare.truncated, alone.stormBare.walked] }),
+    shape.stormDivs.truncated === 'nodes' &&
+      shape.stormDivs.nodes === 2000 &&
+      shape.stormBare.truncated === 'elements' &&
+      shape.stormBare.walked <= 20_001 &&
+      ['nodes', 'time'].includes(alone.stormDivs.truncated) &&
+      ['elements', 'time'].includes(alone.stormBare.truncated),
+    JSON.stringify({ untimed: { divs: shape.stormDivs, bare: shape.stormBare }, timed: { divs: [alone.stormDivs.truncated, alone.stormDivs.nodes], bare: [alone.stormBare.truncated, alone.stormBare.walked] } }),
   );
   t.check(
     'the storm, which never settles, is outlined 3 seconds after its click, and a page that does a second after',
@@ -200,7 +218,7 @@ await h.scenario('outline-cost', async (t) => {
   );
   t.check(
     "after an outline that reached a budget, that frame's next waits twice as long",
-    settles.stormDivs.truncated === 'nodes' && gaps.stormDivs >= 2000 && gaps.admin < gaps.stormDivs,
+    settles.stormDivs.truncated !== null && gaps.stormDivs >= 2000 && gaps.admin < gaps.stormDivs,
     JSON.stringify({ gaps, divs: settles.stormDivs }),
   );
   t.check(
