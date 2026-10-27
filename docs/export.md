@@ -173,7 +173,10 @@ A parameter is named after the segment before it, in the singular and in
 camelCase, with `Id` when it is an identifier (`{orderId}`, `{lineItemId}`),
 and otherwise `{slug}`, `{date}` or `{token}`; `{id}` when the segment
 before it is none or a parameter, and a name used twice in a path is
-numbered (`{id2}`). When new captures turn a path listed on its own into a
+numbered (`{id2}`). A path's parameters are named once for every method
+that requests it, by a `path` rule when one names them, else by the shapes
+of them all: `GET /reports/2026-10-01` and `DELETE /reports/1234` are both
+`/reports/{reportId}`, as OpenAPI requires. When new captures turn a path listed on its own into a
 template's, `endpoints` notes `template changed: ... is now ...`.
 
 `endpoints` names the templates by how they were made: `templates: 9 from

@@ -12,6 +12,7 @@ import { createDigester } from '../../inventory/digest.mjs';
 import { buildInventory } from '../../inventory/merge.mjs';
 import { openApiDocument } from '../../inventory/openapi.mjs';
 import { parseRules } from '../../inventory/rules.mjs';
+import { openApiProblems } from '../openapi-problems.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -110,6 +111,25 @@ check('without --examples masked, no value recorded is written: no example and n
   const email = masked.paths['/api/customers/lookup'].get.parameters.find((p) => p.name === 'email').schema;
   assert.deepEqual(email.enum, ['alice.smith@example.com'], 'with --examples masked, the enum');
   assert.deepEqual(masked.paths['/api/customers/lookup'].get.responses['200'].content['application/json'].schema.properties.name.enum, ['Alice Smith']);
+});
+
+check('one path of several methods names its parameters once, as OpenAPI requires', () => {
+  const inventory = inventoryOf([
+    {
+      id: 'a',
+      entries: [
+        call(0, 'GET', `${ORIGIN}/api/reports/2026-10-01`, { text: '{"id":1}' }),
+        call(10, 'DELETE', `${ORIGIN}/api/reports/1234`, { status: 204 }),
+        call(20, 'GET', `${ORIGIN}/api/reports/2026-10-01/lines/7`, { text: '[]' }),
+        call(30, 'PUT', `${ORIGIN}/api/reports/1234/lines/0190a5f0-7c3e-7d4a-9b1e-3f2a1c0d9e8f`, { text: '{}' }),
+      ],
+    },
+  ]);
+  const doc = openApiDocument(inventory, ORIGIN);
+  assert.deepEqual(openApiProblems(doc), []);
+  assert.deepEqual(Object.keys(doc.paths), ['/api/reports/{reportId}', '/api/reports/{reportId}/lines/{lineId}']);
+  assert.deepEqual(Object.keys(doc.paths['/api/reports/{reportId}']), ['delete', 'get']);
+  assert.deepEqual(doc.paths['/api/reports/{reportId}'].get.parameters, [{ name: 'reportId', in: 'path', required: true, schema: { type: 'string', format: 'date' } }]);
 });
 
 console.log('openapi');

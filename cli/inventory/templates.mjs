@@ -26,7 +26,8 @@
 // A template that differs from another only in the shapes of its
 // parameters merges with it, the parameter taking both types, as
 // /posts/{id} and /posts/{slug}. A literal path never merges with a
-// template: /posts/new stays /posts/new beside /posts/{postId}.
+// template: /posts/new stays /posts/new beside /posts/{postId}. Templates
+// are made per method, and a path's parameters named once for them all.
 //
 // Parameters are named after the segment before them, in the singular, with
 // Id for an identifier (`{orderId}`), and otherwise `{slug}`, `{date}` or
@@ -317,5 +318,45 @@ export function buildTemplates(list, rules) {
     });
     out.set(item.key, { path: item.rule.path, params });
   }
+  oneNamePerPath(items, out);
   return out;
+}
+
+/**
+ * Templates are made per method, but a path's parameters are one whatever
+ * the method: /reports/{date} of a GET and /reports/{reportId} of a DELETE
+ * are named once, by a rule when one names them, else by the shapes of
+ * them all (OpenAPI forbids two such paths, as identical). `out` is
+ * changed in place.
+ */
+function oneNamePerPath(items, out) {
+  const byPath = new Map();
+  for (const item of items) {
+    const template = out.get(item.key);
+    if (!template.params.length) continue;
+    const key = `${item.origin} ${template.path.replace(/\{[^}]*\}/g, '{}')}`;
+    if (!byPath.has(key)) byPath.set(key, new Set());
+    byPath.get(key).add(template);
+  }
+  const namesOf = (template) => template.params.map((p) => p.name).join('/');
+  for (const set of byPath.values()) {
+    const templates = [...set].sort((a, b) => (namesOf(a) < namesOf(b) ? -1 : namesOf(a) > namesOf(b) ? 1 : 0));
+    if (new Set(templates.map(namesOf)).size < 2) continue;
+    const [first] = templates;
+    const ruled = templates.find((t) => t.params.some((p) => p.source === 'rules'));
+    const names = ruled
+      ? ruled.params.map((p) => p.name)
+      : named(
+          first.path.split('/').slice(1),
+          first.params.map((p, k) => ({ ...p, shapes: [...new Set(templates.flatMap((t) => t.params[k].shapes))].sort() })),
+        ).map((p) => p.name);
+    for (const template of templates) {
+      const segments = template.path.split('/');
+      template.params = template.params.map((p, k) => {
+        segments[p.index + 1] = `{${names[k]}}`;
+        return { ...p, name: names[k] };
+      });
+      template.path = segments.join('/');
+    }
+  }
 }

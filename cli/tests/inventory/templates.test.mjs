@@ -52,6 +52,23 @@ check('a value shape makes a segment a parameter', () => {
   assert.equal(segmentShape('3f9a1c2e5b7d.css'), 'asset');
 });
 
+check('a path names its parameters once whatever the method, from the shapes of them all or a rule', () => {
+  const o = 'https://shop.example.com';
+  const t = buildTemplates([
+    { method: 'GET', origin: o, path: '/api/reports/{:date}', calls: 3 },
+    { method: 'DELETE', origin: o, path: '/api/reports/{:integer}', calls: 1 },
+    { method: 'GET', origin: o, path: '/api/reports/new', calls: 1 },
+    { method: 'GET', origin: o, path: '/carts/{:token}/items', calls: 1 },
+    { method: 'POST', origin: o, path: '/carts/{:token}/items', calls: 1 },
+  ], parseRules('path POST /carts/{cart}/items'));
+  assert.equal(t.get(`GET ${o}/api/reports/{:date}`).path, '/api/reports/{reportId}');
+  assert.deepEqual(t.get(`GET ${o}/api/reports/{:date}`).params, [{ name: 'reportId', index: 2, shapes: ['date'], source: 'values' }]);
+  assert.equal(t.get(`DELETE ${o}/api/reports/{:integer}`).path, '/api/reports/{reportId}');
+  assert.equal(t.get(`GET ${o}/api/reports/new`).path, '/api/reports/new', 'a literal path stays one');
+  assert.equal(t.get(`POST ${o}/carts/{:token}/items`).path, '/carts/{cart}/items');
+  assert.equal(t.get(`GET ${o}/carts/{:token}/items`).path, '/carts/{cart}/items', 'the rule names it for every method');
+});
+
 check('a JWT and padded or URL-unsafe base64 are tokens, as the masker reads them, never literal segments', () => {
   const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
   const padded = 'q8Zk3Lm0PpRr7Tt2Vv9XxYy%2BZz1Aa4Bb%3D%3D';
