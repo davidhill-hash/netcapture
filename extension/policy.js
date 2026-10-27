@@ -491,15 +491,43 @@ export function clipPolicy(policy, max = POLICY_MAX_BYTES) {
 
 // --- reading a policy ---------------------------------------------------------
 
-/**
- * A string another client wrote, fit for one line of a terminal: control
- * characters escaped, as JSON escapes them, and clipped to `max` characters.
- */
+// What another client wrote into a policy is printed as cli/lib/events.mjs
+// prints what a page wrote, so that the policy line can be read beside the
+// rest of a timeline: what UNPRINTABLE names written out, and a member that
+// is not one of this line's own words quoted (token()). The extension loads
+// nothing from cli/, so the two are kept alike here, and
+// extension/tests/policy.test.mjs checks the characters.
+
+/** Control characters, separators of lines and paragraphs, format characters (those that reorder a line among them) and unpaired surrogates. */
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\p{Zl}\p{Zp}\p{Cf}\p{Cs}]/gu;
+
+/** `c` as JSON escapes it, one \u escape for each UTF-16 unit. */
+function escaped(c) {
+  if (c === '\n') return '\\n';
+  if (c === '\r') return '\\r';
+  if (c === '\t') return '\\t';
+  let out = '';
+  for (let i = 0; i < c.length; i++) out += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
+  return out;
+}
+
+/** A string another client wrote, fit for one line: what UNPRINTABLE names escaped, and clipped to `max` characters. */
 function printable(value, max = 80) {
-  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) =>
-    c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  const text = String(value).replace(UNPRINTABLE, escaped);
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  return `${/[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+}
+
+/**
+ * A member another client wrote, as a preset, a site or a stream: as it is
+ * when it is one word of letters, digits and `_ . : @ + - [ ]`, and quoted
+ * otherwise, its own quotes escaped, so that it cannot pass for the line's
+ * own words.
+ */
+function token(value, max = 80) {
+  const text = String(value);
+  return text.length <= max && /^[A-Za-z0-9_.:@+\-[\]]+$/.test(text) ? text : `"${printable(text.replace(/\\/g, '\\\\').replace(/"/g, '\\"'), max)}"`;
 }
 
 /**
@@ -517,9 +545,9 @@ function limit(bytes) {
   return `${n.toLocaleString('en-US')} bytes`;
 }
 
-/** A preset's name as people read it, or the name itself when it is not one of ours. */
+/** A preset's name as people read it, or the name itself, quoted unless it is one word, when it is not one of ours. */
 function labelOf(preset) {
-  return Object.hasOwn(PRESET_LABELS, preset) ? PRESET_LABELS[preset] : printable(preset);
+  return Object.hasOwn(PRESET_LABELS, preset) ? PRESET_LABELS[preset] : token(preset);
 }
 
 /**
@@ -534,23 +562,24 @@ export function policyLine(capture) {
   const policy = capture?.policy;
   if (!isObject(policy)) {
     const legacy = capture?.bodies;
-    const bodies = typeof legacy === 'string' && legacy !== '' ? ` (bodies ${printable(legacy)})` : '';
+    const bodies = typeof legacy === 'string' && legacy !== '' ? ` (bodies ${token(legacy)})` : '';
     return `not recorded${bodies}`;
   }
   const parts = [policy.preset === undefined ? 'no preset' : labelOf(policy.preset)];
-  if (Array.isArray(policy.pages)) parts.push(`pages ${policy.pages.length ? printable(policy.pages.join(', ')) : 'no site'}`);
+  // Each site a word or quoted, and the list kept to the line.
+  if (Array.isArray(policy.pages)) parts.push(`pages ${policy.pages.length ? printable(policy.pages.map((site) => token(site)).join(', '), 120) : 'no site'}`);
   else if (policy.pages === 'all') parts.push('pages all sites');
   if (policy.bodies === 'none') parts.push('bodies none');
   else if (policy.bodies !== undefined) {
     // No limit leaves Chrome's ceiling, which a cap saved by release 1.0 can equal.
     const noLimit = policy.maxBodyBytes === null ? ' (no limit)' : '';
-    parts.push(`bodies ${printable(policy.bodies)} ≤${limit(policy.bodyCeiling)}${noLimit}`);
+    parts.push(`bodies ${token(policy.bodies)} ≤${limit(policy.bodyCeiling)}${noLimit}`);
   }
   for (const stream of ['actions', 'outlines', 'snapshots', 'screenshots']) if (policy[stream] === true) parts.push(stream);
   if (typeof policy.console === 'string' && policy.console !== 'off') parts.push('console');
   if (typeof policy.storage === 'string' && policy.storage !== 'off') parts.push('storage');
   if (isObject(policy.off)) {
-    for (const [stream, why] of Object.entries(policy.off)) parts.push(`${printable(stream)} off (${printable(why)})`);
+    for (const [stream, why] of Object.entries(policy.off)) parts.push(`${token(stream)} off (${token(why)})`);
   }
   if (policy.maskCredentials === true) parts.push('credentials masked');
   if (policy.maskCredentials === false) parts.push('credentials not masked');

@@ -432,7 +432,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
-  `netcapture list` prints each capture's preset.
+  `netcapture list` prints each capture's preset. What another client wrote
+  into a policy is escaped as `timeline` escapes what a page wrote, and
+  quoted unless it is one word.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
   the stored sizes of their entries and pages, from one listing, and
   `view=chunk&seq=<n>` returns one chunk's entries and pages as stored. A

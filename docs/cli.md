@@ -105,8 +105,11 @@ units Settings offers caps in: `2M` is 2,000,000 bytes, and `32MiB` is
 Chrome's own ceiling of 33,554,432 bytes, which a capture recorded with No
 limit prints as `≤32MiB (no limit)`. Any other size is printed in bytes. A capture without a policy prints
 `policy: not recorded`, with the `bodies` its start sent when it has one.
-What another client wrote into a policy is printed with control characters
-escaped.
+What another client wrote into a policy, such as a preset, a site or a
+reason, is printed as `timeline` prints what a page wrote: control
+characters, line separators and the characters that reorder a line
+escaped, and quoted unless it is one word, so that it cannot pass for the
+line's own words.
 
 ```
 $ netcapture index 20260909-164200-checkout --grep /api/

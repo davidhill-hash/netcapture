@@ -694,7 +694,36 @@ check("the policy line escapes what another client wrote, and keeps to the line"
   assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(line), JSON.stringify(line));
   assert.ok(line.includes('\\u001b[31mred\\nnext'), line);
   assert.ok(line.length < 300, `${line.length} characters`);
-  assert.equal(policyLine({ bodies: 'a\nb' }), 'not recorded (bodies a\\nb)');
+  assert.equal(policyLine({ bodies: 'a\nb' }), 'not recorded (bodies "a\\nb")');
+});
+
+// What `index`, `timeline` and the web UI print (cli/lib/policy.mjs gives
+// them this function): a policy is written by whichever client started the
+// capture, and `import` copies a HAR's as it is.
+check('the policy line writes out what reorders or breaks a line, and quotes what is not one of its own words', () => {
+  const line = policyLine({
+    policy: {
+      preset: 'Full site · credentials masked · cookies redacted',
+      pages: ['blog.example.com‮', 'shop.example.org'],
+      bodies: 'text ≤2M · actions',
+      maskCredentials: false,
+      off: { 'x ': 'y⁦z', snapshots: 'server' },
+    },
+  });
+  assert.equal(
+    line,
+    '"Full site · credentials masked · cookies redacted" · pages "blog.example.com\\u202e", shop.example.org · bodies "text ≤2M · actions" ≤? · "x\\u2028" off ("y\\u2066z") · snapshots off (server) · credentials not masked',
+  );
+  // Every character cli/lib/events.mjs writes out, as the rest of a timeline and the web UI do.
+  for (const c of ['‮', '⁦', '​', ' ', ' ', '﻿', '\u0085', '\ud800']) {
+    const out = policyLine({ policy: { preset: `a${c}b`, pages: [`c${c}d`], off: { [`e${c}`]: `f${c}` } } });
+    assert.ok(!out.includes(c), `${c.codePointAt(0).toString(16)}: ${JSON.stringify(out)}`);
+    assert.ok(out.includes(`\\u${c.codePointAt(0).toString(16).padStart(4, '0')}`), out);
+  }
+  assert.equal(policyLine({ bodies: 'text · actions' }), 'not recorded (bodies "text · actions")');
+  // Our own words, and a preset another client names with one, as they were.
+  assert.equal(policyLine({ policy: { preset: 'acme.archive', bodies: 'all', bodyCeiling: 2_000_000 } }), 'acme.archive · bodies all ≤2M');
+  assert.equal(presetLabel({ policy: { preset: 'acme archive' } }), '"acme archive"');
 });
 
 check('the preset of a capture as list prints it', () => {

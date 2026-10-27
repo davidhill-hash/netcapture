@@ -77,7 +77,7 @@ const noLimit = resolvePolicy({
   record: withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null }),
   settings: { ...SETTINGS, maskCredentials: false, redactSecrets: true },
 });
-const hostile = { ...network, preset: 'acme\u001b[2J\u001b[Hpwned' };
+const hostile = { ...network, preset: 'acme\u001b[2J\u001b[Hpwned · credentials masked', pages: ['blog.example.com\u202e'] };
 
 const ids = {
   network: '20261016-090000-network',
@@ -122,10 +122,10 @@ try {
   check('and without it when its start carried none', () => assert.equal(index.noBodies.split('\n')[0], 'policy: not recorded'));
   check('so does one kept by a server without the policy feature', () =>
     assert.equal(bareIndex.split('\n')[0], 'policy: not recorded (bodies text)'));
-  check('what another client wrote into a policy is printed escaped, never as terminal control', () => {
+  check('what another client wrote into a policy is printed escaped, never as terminal control, and quoted, never as the line\'s own words', () => {
     const line = index.hostile.split('\n')[0];
-    assert.ok(!line.includes('\u001b'), JSON.stringify(line));
-    assert.ok(line.startsWith('policy: acme\\u001b[2J\\u001b[Hpwned · bodies text'), JSON.stringify(line));
+    assert.ok(!line.includes('\u001b') && !line.includes('\u202e'), JSON.stringify(line));
+    assert.ok(line.startsWith('policy: "acme\\u001b[2J\\u001b[Hpwned · credentials masked" · pages "blog.example.com\\u202e" · bodies text'), JSON.stringify(line));
   });
   check("list prints each capture's preset after its size", () => {
     assert.match(row(list, ids.network), /\s{2}Network only {2}network$/);
