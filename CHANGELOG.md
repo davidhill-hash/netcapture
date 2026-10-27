@@ -499,10 +499,11 @@ project uses [Semantic Versioning](https://semver.org/).
   attribute makes (`data-method=delete`, `hx-post`) never sent; fields of a
   form that no request of it sent; buttons and clickable anchors of a
   screen on which no click of their name was recorded, from its HTML and
-  its outlines; and downloads never fetched. Logouts, links to other sites,
-  `mailto:` and `tel:` are counted as skipped, and a target that deletes is
-  marked `⚠ destructive`, never suggested. What was clicked is known only
-  from captures that recorded page activity (Light and Standard), and
+  its outlines, listed once for a page and the routes that show it; and
+  downloads never fetched. Logouts, links to other sites, `mailto:` and
+  `tel:` are counted as skipped, and a target that deletes is marked
+  `⚠ destructive`, never suggested. What was clicked is known only from
+  captures that recorded page activity (Light and Standard), and
   `coverage` says so when none did.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,

@@ -395,7 +395,8 @@ function onText(on, origin) {
  * captures never did, a section a kind, then what was left out.
  */
 export function coverageLines(project, coverage, { origin = null } = {}) {
-  const base = origin ?? coverage.neverVisited[0]?.origin ?? null;
+  // Paths are printed relative to the origin of the first screen named, whichever section names it.
+  const base = origin ?? [coverage.neverVisited, coverage.neverSubmitted, coverage.neverClicked, coverage.downloads].map((list) => list[0]?.on[0]?.origin).concat(coverage.partly[0]?.on.origin).find(Boolean) ?? null;
   const out = [`${plain(project, 80)} · coverage of ${plural(coverage.screens, 'screen')} in ${plural(coverage.captures, 'capture')} · clicks recorded in ${plural(coverage.clicksRecorded, 'capture')}`];
   const section = (label, lines) => {
     lines.forEach((line, i) => out.push(`${(i ? '' : label).padEnd(16)} ${line}`));
@@ -430,7 +431,7 @@ export function coverageLines(project, coverage, { origin = null } = {}) {
     'partly',
     coverage.partly.map((p) => `form${p.name ? ` ${quote(p.name, 60)}` : ''} on ${screenPath(p.on, base)}: ${p.fields.length === 1 ? 'field' : 'fields'} ${p.fields.slice(0, 6).map((f) => quote(f, 40)).join(', ')}${p.fields.length > 6 ? ', …' : ''} never sent`),
   );
-  const clicked = coverage.neverClicked.map((c) => `${controlText(c)} on ${screenPath(c.on, base)} (${controlVia(c)}; no click recorded)${c.inert ? '  in a <template>' : ''}`);
+  const clicked = coverage.neverClicked.map((c) => `${controlText(c)} on ${onText(c.on, base)} (${controlVia(c)}; no click recorded)${c.inert ? '  in a <template>' : ''}`);
   if (!coverage.clicksRecorded) clicked.push('not known: no capture recorded page activity (Light and Standard record clicks)');
   else if (coverage.controlsNotKnown) clicked.push(`${plural(coverage.controlsNotKnown, 'more button')} on screens visited only without page activity, not known`);
   section('never clicked', clicked);

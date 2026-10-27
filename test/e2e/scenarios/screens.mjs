@@ -20,7 +20,8 @@
 // edit page's template, each with its visits, the edit page's form with its
 // override, fields and the CSRF field by name only; and coverage names what
 // the walk never did: the Bulk edit anchor and the scripted button never
-// clicked, the route, the settings and the authors' pages never visited,
+// clicked, each once though the dashboard's route showed them too, the
+// route, the settings and the authors' pages never visited,
 // the Archive form and the Delete link (marked destructive) never sent, the
 // checkbox no request carried, and skips the other site, the mailto: link
 // and the logout. Neither the title typed nor the CSRF token's value is in
@@ -143,11 +144,14 @@ await h.scenario('screens', async (t) => {
   const lines = coverageText.trimEnd().split('\n');
   const coverage = JSON.parse(await cli('coverage', '--format', 'json')).coverage;
   const has = (pattern) => lines.some((l) => pattern.test(l));
+  // The route's outline shows the dashboard's controls too: each is listed once, with both screens.
+  const onPaths = (name) => JSON.stringify(coverage.neverClicked.find((c) => c.name === name)?.on.map((o) => o.path));
   t.check(
-    'coverage names the clickable anchor never clicked, and the button only an outline saw, and not the anchors that were',
-    has(/^never clicked {4}link "#" "Bulk edit" on \/admin \(clickable anchor; no click recorded\)$/) &&
-      has(/^ {17}button "Export CSV" on \/admin \(outline; no click recorded\)$/) &&
+    'coverage names the clickable anchor never clicked, and the button only an outline saw, once for the dashboard and its route, and not the anchors that were',
+    has(/^never clicked {4}link "#" "Bulk edit" on \/admin and 1 more screen \(clickable anchor; no click recorded\)$/) &&
+      has(/^ {17}button "Export CSV" on \/admin and 1 more screen \(outline; no click recorded\)$/) &&
       has(/^ {17}button "Edit" on \/admin\/posts \(page HTML and outline; no click recorded\)$/) &&
+      onPaths('Bulk edit') === JSON.stringify(['/admin', '/admin#/stats']) &&
       !coverage.neverClicked.some((c) => c.name === 'Refresh stats' || c.name === 'Preview') &&
       coverage.clicksRecorded === 1 && coverage.controlsNotKnown === 0,
     coverageText,

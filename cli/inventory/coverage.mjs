@@ -18,10 +18,12 @@
 // a click was recorded on its screen of the same name, its numbers and its
 // case set aside, whatever role the page and the agent gave it; one seen
 // only on screens visited by captures without page activity is not known,
-// and counted as such. Logouts and targets that delete are flagged and
-// never suggested: a logout is left out, and a target whose method is
-// DELETE, or whose path deletes, destroys or removes, is listed as
-// destructive.
+// and counted as such. One never clicked on a document's screen and on its
+// routes', as their outlines show the same document, is listed once, with
+// the screens it is on: a click on one of them still counts on that screen
+// alone. Logouts and targets that delete are flagged and never suggested: a
+// logout is left out, and a target whose method is DELETE, or whose path
+// deletes, destroys or removes, is listed as destructive.
 
 import { splitScreen } from './screens.mjs';
 
@@ -85,10 +87,10 @@ export function buildCoverage({ screens, inventory, captures }) {
     have.on.set(where, at);
   };
   const partly = [];
-  const neverClicked = [];
+  const neverClicked = new Map();
   const downloads = new Map();
   const skipped = { external: new Set(), schemes: {}, logout: new Set() };
-  let unknownControls = 0;
+  const unknownControls = new Set();
 
   for (const s of screens) {
     const on = { origin: s.origin, path: s.path, routing: s.routing };
@@ -172,11 +174,26 @@ export function buildCoverage({ screens, inventory, captures }) {
 
     for (const control of s.controls) {
       if (control.clicks > 0) continue;
+      // A document's screen and its routes' are one document's: its path without the route.
+      const key = `${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}\t${control.key}`;
       if (!control.seenWithActions) {
-        unknownControls += 1;
+        unknownControls.add(key);
         continue;
       }
-      neverClicked.push({ role: control.role, name: control.name, via: control.via, href: control.href, opens: control.opens, count: control.count, from: control.from, inert: control.inert, on });
+      let item = neverClicked.get(key);
+      if (!item) {
+        item = { count: 0, from: {}, inert: true, on: new Map() };
+        neverClicked.set(key, item);
+      }
+      // Named as the page's HTML names it, when one screen's does, and as the first screen's otherwise.
+      if (!item.via || (item.via === 'outline' && control.via !== 'outline')) Object.assign(item, { role: control.role, name: control.name, via: control.via, href: control.href, opens: control.opens });
+      item.count += control.count;
+      item.inert &&= control.inert;
+      for (const [from, n] of Object.entries(control.from ?? {})) item.from[from] = (item.from[from] ?? 0) + n;
+      const where = screenName(s);
+      const at = item.on.get(where) ?? { ...on, count: 0 };
+      at.count += control.count;
+      item.on.set(where, at);
     }
   }
 
@@ -198,8 +215,10 @@ export function buildCoverage({ screens, inventory, captures }) {
       .map((item) => ({ ...item, on: [...item.on.values()].sort((a, b) => b.count - a.count || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
       .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.method, b.method) || cmp(a.kind, b.kind) || cmp(a.text, b.text) || cmp(a.form ?? '', b.form ?? '')),
     partly: partly.sort((a, b) => cmp(where(a), where(b)) || cmp(a.path, b.path) || cmp(a.name ?? '', b.name ?? '')),
-    neverClicked: neverClicked.sort((a, b) => cmp(where(a), where(b)) || cmp(a.name, b.name) || cmp(a.role ?? '', b.role ?? '')),
-    controlsNotKnown: unknownControls,
+    neverClicked: [...neverClicked.values()]
+      .map((item) => ({ ...item, from: Object.fromEntries(Object.entries(item.from).sort((a, b) => cmp(a[0], b[0]))), on: [...item.on.values()].sort((a, b) => cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
+      .sort((a, b) => cmp(where({ on: a.on[0] }), where({ on: b.on[0] })) || cmp(a.name, b.name) || cmp(a.role ?? '', b.role ?? '')),
+    controlsNotKnown: unknownControls.size,
     downloads: listed(downloads),
     skipped: { external: skipped.external.size, schemes: Object.fromEntries(Object.entries(skipped.schemes).sort((a, b) => cmp(a[0], b[0]))), logout: skipped.logout.size },
   };

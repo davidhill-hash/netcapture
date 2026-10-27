@@ -269,7 +269,7 @@ check('coverage: forms and requests never sent, a destructive one flagged; field
 });
 
 check('coverage: buttons and clickable anchors never clicked, from the page\'s HTML and from outlines', () => {
-  assert.deepEqual(coverage.neverClicked.map((c) => [c.on.path, c.role, c.name, c.via]), [
+  assert.deepEqual(coverage.neverClicked.map((c) => [c.on.map((o) => o.path).join(' '), c.role, c.name, c.via]), [
     ['/admin', 'button', 'Clear cache', 'button'],
     ['/admin/posts', 'link', 'Bulk edit', 'anchor'],
     ['/admin/posts', 'button', 'Edit', 'button'],
@@ -432,6 +432,31 @@ check('a link on a page and on its route, as their outlines show it, is one link
   const home = r.screens.find((s) => s.path === '/home');
   assert.deepEqual(home.controls.map((c) => [c.name, c.via, c.from]), [['Go', 'button', { html: 1, outline: 2 }]]);
   assert.deepEqual(r.screens.find((s) => s.path === '/home#/news').controls.map((c) => [c.name, c.via, c.from]), [['Go', 'outline', { outline: 2 }]]);
+});
+
+check('a button never clicked on a document and on its routes is listed once, with its screens; a click on a route counts on that route alone', () => {
+  const b = logOf('route-buttons');
+  const p = b.page(`${BLOG}/app`);
+  b.doc(p, `${BLOG}/app`, '<title>App</title><button>Export CSV</button>', { begin: true });
+  const nodes = (...more) => [{ d: 0, role: 'button', name: 'Export CSV', type: 'submit' }, ...more];
+  const save = { d: 0, role: 'button', name: 'Save', type: 'button' };
+  b.event('navigate', { url: `${BLOG}/app`, page: p, how: 'load' });
+  b.event('outline', { url: `${BLOG}/app`, page: p, reason: 'load', detail: { format: 'outline/1', nodes: nodes() } });
+  b.event('navigate', { url: `${BLOG}/app#/orders/7`, page: p, how: 'same-document' });
+  b.event('outline', { url: `${BLOG}/app#/orders/7`, page: p, reason: 'route', detail: { format: 'outline/1', nodes: nodes(save) } });
+  b.event('click', { url: `${BLOG}/app#/orders/7`, page: p, role: 'button', name: 'Save' });
+  // Another route's Save, which an app's view may hold for something else: never clicked there.
+  b.event('navigate', { url: `${BLOG}/app#/settings`, page: p, how: 'same-document' });
+  b.event('outline', { url: `${BLOG}/app#/settings`, page: p, reason: 'route', detail: { format: 'outline/1', nodes: nodes(save) } });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.neverClicked.map((c) => [c.name, c.via, c.from, c.on.map((o) => o.path)]), [
+    ['Export CSV', 'button', { html: 1, outline: 3 }, ['/app', '/app#/orders/{orderId}', '/app#/settings']],
+    ['Save', 'outline', { outline: 1 }, ['/app#/settings']],
+  ]);
+  assert.deepEqual(coverageLines('blog', r.coverage).slice(1), [
+    'never clicked    button "Export CSV" on /app and 2 more screens (page HTML and outline; no click recorded)',
+    '                 button "Save" on /app#/settings (outline; no click recorded)',
+  ]);
 });
 
 check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
