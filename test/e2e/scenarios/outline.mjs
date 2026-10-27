@@ -95,6 +95,12 @@ await h.scenario('outline', async (t) => {
     JSON.stringify(nodes.filter((n) => n.text)),
   );
   t.check(
+    "what CSS hides inside text, a row's name and a button's is left out of them: display none, and visibility hidden but what it shows again",
+    find({ text: 'Visible words Seen' }) && find({ role: 'row', name: 'Card ending 5556' }) && find({ role: 'button', name: 'Pay' }) &&
+      !['Hidden words', 'Invisible words', '4000056655665556', 'behind-the-label'].some((said) => json.includes(said)),
+    JSON.stringify(nodes.filter((n) => /Visible|Card ending|Pay|Hidden|Invisible|4000|behind/.test(`${n.name} ${n.text}`))),
+  );
+  t.check(
     'an element never described is a node that says so, with nothing of what it says',
     find({ ignored: true }) && !json.includes('4412') && !json.includes('belongs to Jane'),
     JSON.stringify(all({ ignored: true })),

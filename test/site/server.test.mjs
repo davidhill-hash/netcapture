@@ -545,6 +545,7 @@ try {
       '<div role="listbox" id="words">',
       '<div contenteditable="true" aria-label="Message">',
       '<div onclick="void 0"><section aria-label="Notes">',
+      '<span style="display:none">4000056655665556</span>',
       "$('pw').value = 'Tr0ub4dor&3';",
     ]) {
       assert.ok(cases.includes(part), part);

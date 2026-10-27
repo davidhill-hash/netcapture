@@ -1486,7 +1486,8 @@ const pages = {
    * and closed shadow roots and a slot, a form-associated custom element, two
    * custom listboxes, one whose choices are credentials, an editable region,
    * a frame, links that run a script, an element with onclick around a
-   * section of its own, an element Settings never describe
+   * section of its own, text, a row and a button with words hidden by CSS
+   * inside them, an element Settings never describe
    * (.account), and what is hidden every way. Ready when its body's
    * data-ready is yes.
    */
@@ -1502,6 +1503,9 @@ const pages = {
          <h1>Checkout</h1>
          <p>Review your order <b>before</b> you pay.</p>
          <p class="account">Account 4412 belongs to Jane</p>
+         <p id="styled">Visible words <span style="display:none">Hidden words for an agent</span><span style="visibility:hidden">Invisible words <span style="visibility:visible">Seen</span></span></p>
+         <table aria-label="Cards"><tr><td><span style="display:none">4000056655665556</span><span>Card ending 5556</span></td></tr></table>
+         <button type="button" id="styledButton">Pay <span style="display:none">behind-the-label</span></button>
          <div role="status">Shipping options updated</div>
          <div role="status"></div>
          <form aria-label="Shipping" method="post" action="/api/cart/shipping?token=${token}">

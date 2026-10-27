@@ -406,13 +406,15 @@ What is kept:
 
 An element is kept only when Chrome renders it (`checkVisibility()`) and it
 is neither `aria-hidden` nor `inert`: what `display: none`,
-`visibility: hidden` or a closed `<details>` hides is left out, a hidden input
-always, and what an element never described holds. An outline is read as the
-page renders it, the flat tree: open shadow roots, closed ones on custom
-elements, and slots by what is put into them. A form-associated custom
-element is a `textbox` unless its role says otherwise, with no value: the
-extension cannot read it. A frame inside the page has an outline of its own,
-taken in it, which its parent's `iframe` node names by its URL.
+`visibility: hidden` or a closed `<details>` hides is left out, a hidden
+input always, and what an element never described holds, also from the names
+and text of the nodes kept: a hidden span inside a row, a button or a
+paragraph is not part of its text. An outline is read as the page renders it,
+the flat tree: open shadow roots, closed ones on custom elements, and slots
+by what is put into them. A form-associated custom element is a `textbox`
+unless its role says otherwise, with no value: the extension cannot read it.
+A frame inside the page has an outline of its own, taken in it, which its
+parent's `iframe` node names by its URL.
 
 **Masking.** With **Mask credentials** on, a field that holds a credential,
 by the rules of [What is masked](#what-is-masked), has the value

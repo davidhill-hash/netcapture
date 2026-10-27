@@ -57,6 +57,7 @@
   const querySelector = Element.prototype.querySelector;
   const getRootNode = Node.prototype.getRootNode;
   const rectOf = Element.prototype.getBoundingClientRect;
+  const checkVisibility = Element.prototype.checkVisibility;
   const attr = (el, name) => getAttribute.call(el, name);
   const has = (el, name) => hasAttribute.call(el, name);
 
@@ -277,15 +278,35 @@
    * value (a custom textbox, combobox, searchbox or spinbutton). Nothing at
    * all is read of a node inside an editable region.
    */
-  function textOf(node, max = NAME_CHARS, ignore = []) {
+  function textOf(node, max = NAME_CHARS, ignore = [], { shown = false } = {}) {
     // A read that begins inside an editable region, at a list item of an
     // editor or a part of it that is not editable itself, reads nothing,
     // and so does one that begins inside an element never described.
     if (!node || inEditable(node)) return '';
     if (ignore.length && ignoredBy(node.nodeType === ELEMENT ? node : flatParent(node), ignore)) return '';
-    const out = { text: '', nodes: 0, max: max * 2, ignore };
+    // With `shown`, as an outline reads, only what Chrome renders of what is
+    // inside: a read that begins at an element hidden itself, as a label
+    // aria-labelledby names can be, reads it all, as a reader of the page does.
+    const out = { text: '', nodes: 0, max: max * 2, ignore, shown: shown && (node.nodeType !== ELEMENT || rendered(node, true) === true) };
     readText(node, out, true);
     return clean(out.text, max);
+  }
+
+  /**
+   * Whether Chrome renders an element's own text: true, false for one under
+   * visibility: hidden, which can hold what is made visible again, `parent`
+   * for one with no box of its own (a slot, display: contents), whose
+   * children are rendered in its place, and null for one not rendered at
+   * all, nor anything inside it (display: none, a closed <details>).
+   */
+  function rendered(el, parent) {
+    try {
+      if (checkVisibility.call(el, { visibilityProperty: true })) return true;
+      if (checkVisibility.call(el)) return false;
+      return el.localName === 'slot' || getComputedStyle(el).display === 'contents' ? parent : null;
+    } catch {
+      return parent;
+    }
   }
 
   /**
@@ -308,10 +329,15 @@
     return VALUE_ROLES.has(role);
   }
 
-  function readText(node, out, first) {
+  /**
+   * Read `node`'s text into `out`; `own` says whether the text of the
+   * element it is in is rendered, for a read with `out.shown`, which leaves
+   * out what CSS hides.
+   */
+  function readText(node, out, first, own = true) {
     if (out.text.length >= out.max || ++out.nodes > TEXT_NODES) return;
     if (node.nodeType === TEXT) {
-      out.text += node.data;
+      if (own) out.text += node.data;
       return;
     }
     // Never what was typed or chosen, the element the read began at included.
@@ -322,6 +348,13 @@
     if (node.nodeType === ELEMENT && !first) {
       const tag = node.localName;
       if (SKIP_TEXT.has(tag) || has(node, 'hidden') || attr(node, 'aria-hidden') === 'true') return;
+      if (out.shown) {
+        const shown = rendered(node, own);
+        if (shown === null) return;
+        own = shown;
+      }
+      // What a hidden element says of itself, its alt text, value or label, is hidden with it.
+      if (!own && (tag === 'input' || tag === 'img' || tag === 'area')) return;
       if (tag === 'input') {
         const type = String(attr(node, 'type') ?? '').toLowerCase();
         if (type === 'image') out.text += ` ${attr(node, 'alt') ?? ''} `;
@@ -332,7 +365,7 @@
         out.text += ` ${attr(node, 'alt') ?? ''} `;
         return;
       }
-      const label = attr(node, 'aria-label');
+      const label = own ? attr(node, 'aria-label') : null;
       if (label && label.trim()) {
         out.text += ` ${label} `;
         return;
@@ -343,29 +376,29 @@
     const block = node.nodeType === ELEMENT && BLOCKS.has(node.localName);
     if (block) out.text += ' ';
     for (const child of flatChildren(node)) {
-      readText(child, out, false);
+      readText(child, out, false, own);
       if (out.text.length >= out.max || out.nodes > TEXT_NODES) break;
     }
     if (block) out.text += ' ';
   }
 
-  /** The text of the elements an aria-labelledby names, in its tree, but those never described. */
-  function labelledBy(el, ids, ignore = []) {
+  /** The text of the elements an aria-labelledby names, in its tree, but those never described. `opts` as textOf() takes them. */
+  function labelledBy(el, ids, ignore = [], opts = {}) {
     const scope = getRootNode.call(el);
     const parts = [];
     for (const id of String(ids).trim().split(/\s+/).slice(0, 8)) {
       const target = scope.getElementById?.(id) ?? el.ownerDocument.getElementById(id);
       if (!target || ignoredBy(target, ignore)) continue;
       const label = attr(target, 'aria-label');
-      parts.push(label && label.trim() ? label : textOf(target, NAME_CHARS, ignore));
+      parts.push(label && label.trim() ? label : textOf(target, NAME_CHARS, ignore, opts));
     }
     return clean(parts.join(' '));
   }
 
   const LABELABLE = new Set(['input', 'select', 'textarea', 'button', 'meter', 'output', 'progress']);
 
-  /** The text of the <label> elements of a form field, without the field's own. */
-  function labelOf(el, ignore = []) {
+  /** The text of the <label> elements of a form field, without the field's own. `opts` as textOf() takes them. */
+  function labelOf(el, ignore = [], opts = {}) {
     if (!LABELABLE.has(el.localName)) return '';
     let labels;
     try {
@@ -374,7 +407,7 @@
       return '';
     }
     if (!labels || !labels.length) return '';
-    return clean([...labels].slice(0, 4).map((label) => textOf(label, NAME_CHARS, ignore)).join(' '));
+    return clean([...labels].slice(0, 4).map((label) => textOf(label, NAME_CHARS, ignore, opts)).join(' '));
   }
 
   /** Whether a field holds what a person types, whose value is therefore never a name. */
@@ -390,19 +423,21 @@
    * aria-labelledby, aria-label, its label, its content (for roles named by
    * it, and never for a field or an editable region), a button's value, alt
    * text, its placeholder, its title. [name, nameFrom], or [] for none.
+   * `opts` as textOf() takes them: with `shown`, what CSS hides of the text
+   * it reads is left out.
    */
-  function nameOf(el, role, ignore = []) {
+  function nameOf(el, role, ignore = [], opts = {}) {
     const ids = attr(el, 'aria-labelledby');
     if (ids) {
-      const text = labelledBy(el, ids, ignore);
+      const text = labelledBy(el, ids, ignore, opts);
       if (text) return [text, 'labelledby'];
     }
     const label = attr(el, 'aria-label');
     if (label && label.trim()) return [clean(label), 'aria-label'];
-    const own = labelOf(el, ignore);
+    const own = labelOf(el, ignore, opts);
     if (own) return [own, 'label'];
     if (!typedInto(el) && (role === null || NAME_FROM_CONTENT.has(role))) {
-      const text = textOf(el, NAME_CHARS, ignore);
+      const text = textOf(el, NAME_CHARS, ignore, opts);
       if (text) return [text, 'contents'];
     }
     if (el.localName === 'input' && BUTTON_INPUTS.has(String(attr(el, 'type') ?? '').toLowerCase())) {
@@ -446,11 +481,11 @@
     return '';
   }
 
-  /** A form's name: its label, else its name attribute, else its title. */
-  function formName(form, ignore = []) {
+  /** A form's name: its label, else its name attribute, else its title. `opts` as textOf() takes them. */
+  function formName(form, ignore = [], opts = {}) {
     const ids = attr(form, 'aria-labelledby');
     if (ids) {
-      const text = labelledBy(form, ids, ignore);
+      const text = labelledBy(form, ids, ignore, opts);
       if (text) return text;
     }
     return clean(attr(form, 'aria-label') || attr(form, 'name') || attr(form, 'title') || '');

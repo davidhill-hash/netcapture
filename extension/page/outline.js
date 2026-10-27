@@ -13,7 +13,9 @@
 // closed ones (through chrome.dom, on custom elements, as descriptors find
 // them), and slots through what is assigned to them. It keeps an element
 // only when Chrome renders it (checkVisibility()) and it is neither
-// aria-hidden nor inert, and never a hidden input; what an element never
+// aria-hidden nor inert, and never a hidden input, and reads the names and
+// text it keeps the same way, leaving out what CSS hides inside them (see
+// textOf() in page/describe.js, with `shown`); what an element never
 // described (pageIgnore) holds is left out, with a node that says one is
 // there. It is bounded: at most LIMITS.elements elements walked,
 // LIMITS.nodes nodes kept, LIMITS.bytes of nodes and LIMITS.ms of the main
@@ -51,6 +53,9 @@
     frame: 300,
     message: 160,
   });
+
+  /** How an outline reads names and text: only what Chrome renders, as it keeps only elements it renders. */
+  const SHOWN = Object.freeze({ shown: true });
 
   const ELEMENT = 1;
   const TEXT = 3;
@@ -227,10 +232,10 @@
 
   /** A table's name: its label, else its caption. */
   function tableName(el, ignore) {
-    const [name] = D.nameOf(el, 'table', ignore);
+    const [name] = D.nameOf(el, 'table', ignore, SHOWN);
     if (name) return name;
     const caption = [...el.children].find((child) => child.localName === 'caption');
-    return caption ? D.textOf(caption, 160, ignore) : '';
+    return caption ? D.textOf(caption, 160, ignore, SHOWN) : '';
   }
 
   /**
@@ -410,7 +415,7 @@
     /** The node a control is: its role, name, field, type, value, states, message, link and box. */
     const control = (el, role, d, implicit, ctx) => {
       const node = { d, role };
-      const [name] = D.nameOf(el, role, ignore);
+      const [name] = D.nameOf(el, role, ignore, SHOWN);
       // An option of a listbox whose choices are credentials is named by its role only.
       if (name && !(role === 'option' && ctx.masked)) node.name = name;
       const field = attr(el, 'name');
@@ -444,7 +449,7 @@
         const ids = attr(el, 'aria-errormessage');
         if (!message && ids) {
           const target = el.getRootNode().getElementById?.(ids.trim().split(/\s+/)[0]);
-          if (target && !ignored(target)) message = D.textOf(target, limits.message, ignore);
+          if (target && !ignored(target)) message = D.textOf(target, limits.message, ignore, SHOWN);
         }
         if (clean(message, limits.message)) node.message = clean(message, limits.message);
       }
@@ -561,13 +566,13 @@
           node.rect = boxOf(el);
         } else if (role === 'heading') {
           node = { d, role };
-          const [name] = D.nameOf(el, role, ignore);
+          const [name] = D.nameOf(el, role, ignore, SHOWN);
           if (name) node.name = name;
           node.level = levelOf(el);
           next = { ...ctx, taken: true };
         } else if (role === 'form') {
           node = { d, role };
-          const name = D.formName(el, ignore);
+          const name = D.formName(el, ignore, SHOWN);
           if (name) node.name = name;
           let method = String(attr(el, 'method') || 'get').toUpperCase();
           if (!['GET', 'POST', 'DIALOG'].includes(method)) method = 'GET';
@@ -579,23 +584,23 @@
           next = { ...ctx, text: true };
         } else if (role === 'group') {
           // A fieldset by its legend, a group by its label: kept only named.
-          let name = D.nameOf(el, role, ignore)[0];
+          let name = D.nameOf(el, role, ignore, SHOWN)[0];
           if (!name && tag === 'fieldset') {
             const legend = [...el.children].find((child) => child.localName === 'legend');
-            if (legend && !ignored(legend)) name = D.textOf(legend, 160, ignore);
+            if (legend && !ignored(legend)) name = D.textOf(legend, 160, ignore, SHOWN);
           }
           if (name) node = { d, role, name };
         } else if (LANDMARKS.has(role) || DIALOGS.has(role) || CONTAINERS.has(role)) {
           node = { d, role };
-          const name = role === 'table' ? tableName(el, ignore) : D.nameOf(el, role, ignore)[0];
+          const name = role === 'table' ? tableName(el, ignore) : D.nameOf(el, role, ignore, SHOWN)[0];
           if (name) node.name = name;
           if (role === 'main' || DIALOGS.has(role)) next = { ...ctx, text: true };
           if (role === 'table' || role === 'grid' || role === 'treegrid') next = { ...next, table: { rows: 0, more: 0 } };
           if (role === 'listbox') next = { ...next, masked: mask && maskedChoices(el) };
         } else if (LIVE.has(role)) {
           // A live region with nothing to say is left out; what it holds is not.
-          const [name] = D.nameOf(el, role, ignore);
-          const text = D.textOf(el, limits.text, ignore);
+          const [name] = D.nameOf(el, role, ignore, SHOWN);
+          const text = D.textOf(el, limits.text, ignore, SHOWN);
           if (name || text) {
             node = { d, role };
             if (name) node.name = name;
@@ -604,14 +609,14 @@
           }
         } else if (role === 'row') {
           node = { d, role };
-          const text = D.textOf(el, limits.text, ignore);
+          const text = D.textOf(el, limits.text, ignore, SHOWN);
           if (text) node.name = text;
           next = { ...ctx, taken: true };
         } else if (role === 'listitem') {
           node = { d, role };
           // An item's words, where text is kept, as an element's of its own.
           if (ctx.text && !ctx.taken && hasWords(children)) {
-            const text = D.textOf(el, limits.text, ignore);
+            const text = D.textOf(el, limits.text, ignore, SHOWN);
             if (text) node.text = text;
             next = { ...ctx, taken: true };
           }
@@ -621,7 +626,7 @@
         // Text inside main, a form, a dialog or a live region: an element
         // with words of its own says all it holds, once.
         if (hasWords(children)) {
-          const text = D.textOf(el, limits.text, ignore);
+          const text = D.textOf(el, limits.text, ignore, SHOWN);
           if (text) {
             if (!keep({ d, text })) break;
             next = { ...ctx, taken: true };
