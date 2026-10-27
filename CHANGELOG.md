@@ -389,7 +389,7 @@ project uses [Semantic Versioning](https://semver.org/).
   as `e<n>`, or the page at a moment with `--at`, an event, a request or a
   time of day, the latest outline of its tab's top frame taken at or before
   it, and by default the last; `--frames all` adds the frames inside the
-  page as they were then. It prints an outline as an indented list, a node
+  page as they were then, in that document only. It prints an outline as an indented list, a node
   a line, with its role, name, level, field, type and states, a form's
   method and action, a link's path, `= "<value>"` or `= <masked …>`, and
   its text, after a line naming the outline, its URL, title, tab, why it was

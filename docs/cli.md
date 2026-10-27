@@ -488,7 +488,9 @@ was not recorded.
   (`10:15:21`, any tab unless `--tab` says).
 - `--frames all` also prints the outline of each frame inside the page as
   it was then, after the page's: a frame is outlined once a person has
-  acted in it. With `top`, the default, the top frame's only.
+  acted in it, and one outlined in a document the tab showed before, as
+  the payment frame of a checkout the tab has left, is not printed with a
+  later one. With `top`, the default, the top frame's only.
 - `--format json` prints `{capture, project, outlines}`: each with its
   `n`, the `n` of the outline it is the same as (`same`, or null), and the
   `event` as stored, for one the same as another with that one's `detail`.

@@ -128,5 +128,28 @@ check('events and timeline print an outline row by its title, its nodes, why it 
   });
 }
 
+{
+  // A card frame outlined on /checkout, then a load of /thanks, a document of
+  // its own with no frames, and a route within it.
+  const rows = [
+    { n: 1, kind: 'navigate', t: T, tab: 7, top: true, url: 'https://shop.example.com/checkout', page: 'page_a_1', how: 'load' },
+    { n: 2, kind: 'outline', t: T + 100, tab: 7, top: true, url: 'https://shop.example.com/checkout', page: 'page_a_1', reason: 'load' },
+    { n: 3, kind: 'outline', t: T + 5000, tab: 7, frame: 'PAY', url: 'https://pay.example.test/card', page: 'page_a_1', reason: 'action' },
+    { n: 4, kind: 'navigate', t: T + 20_000, tab: 7, top: true, url: 'https://shop.example.com/thanks', page: 'page_a_2', how: 'load' },
+    { n: 5, kind: 'outline', t: T + 20_200, tab: 7, top: true, url: 'https://shop.example.com/thanks', page: 'page_a_2', reason: 'load' },
+    { n: 6, kind: 'navigate', t: T + 21_000, tab: 7, top: true, url: 'https://shop.example.com/thanks#more', page: 'page_a_2', how: 'same-document' },
+    { n: 7, kind: 'outline', t: T + 21_500, tab: 7, top: true, url: 'https://shop.example.com/thanks#more', page: 'page_a_2', reason: 'route' },
+  ];
+  // The same capture as a reader of an older one sees it, with no pages.
+  const unpaged = rows.map(({ page, ...row }) => row);
+  check("a frame is printed with the page only while that page's document shows it: none of an earlier document", () => {
+    assert.deepEqual(pickOutlines(rows, { at: T + 6000, frames: true }).frames.map((r) => r.n), [3]);
+    assert.deepEqual(pickOutlines(rows, { at: T + 20_300, frames: true }).frames, []);
+    assert.deepEqual(pickOutlines(rows, { frames: true }).frames, []);
+    assert.deepEqual(pickOutlines(unpaged, { frames: true }).frames, []);
+    assert.deepEqual(pickOutlines(unpaged, { at: T + 6000, frames: true }).frames.map((r) => r.n), [3]);
+  });
+}
+
 console.log('outline lines');
 console.log(results.join('\n'));

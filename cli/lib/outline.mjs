@@ -5,7 +5,7 @@
 //
 // "The page at time T in tab X" is the latest outline of the tab's top frame
 // taken at or before T; with --frames all, also the latest of each frame
-// inside it. An outline that is the same as an earlier one names it
+// inside it, in that document. An outline that is the same as an earlier one names it
 // (`detail.same`), and is printed as that one. Every string in an outline
 // came from a page, and is printed as cli/lib/events.mjs prints such
 // strings: quoted, escaped and clipped unless it is plain.
@@ -26,7 +26,10 @@ const usable = (row) => isObject(row) && row.kind === 'outline' && !str(row.skip
  * null): { top, frames }, `top` the event row of the latest outline of a
  * top frame taken at or before it, of that tab, and with `frames` true the
  * rows of the latest outline of each other frame of the same tab, taken at
- * or before it too. Without `at`, the latest of all. Null for `top` when
+ * or before it too, in the document `top` is of: of its HAR page, when
+ * both name one, and taken after the tab's top frame last loaded a
+ * document before `top`. A frame outlined in a page the tab showed before
+ * is not in this one. Without `at`, the latest of all. Null for `top` when
  * there is none.
  */
 export function pickOutlines(rows, { at = null, tab = null, frames = false } = {}) {
@@ -38,9 +41,18 @@ export function pickOutlines(rows, { at = null, tab = null, frames = false } = {
     if (!top || row.t > top.t || (row.t === top.t && row.n > top.n)) top = row;
   }
   if (!frames || !top) return { top, frames: [] };
+  // When the tab's top frame loaded the document `top` is of: its last
+  // navigation before `top` that was not within a document.
+  let loaded = -Infinity;
+  for (const row of rows) {
+    if (!isObject(row) || row.kind !== 'navigate' || row.top !== true || row.how === 'same-document' || tabKey(row.tab) !== tabKey(top.tab)) continue;
+    if (num(row.t) && row.t <= top.t && row.t > loaded) loaded = row.t;
+  }
+  const ofPage = (row) => !str(top.page) || !str(row.page) || row.page === top.page;
   const latest = new Map();
   for (const row of rows) {
     if (!usable(row) || row.top === true || !before(row) || tabKey(row.tab) !== tabKey(top.tab)) continue;
+    if (!ofPage(row) || !(row.t >= loaded)) continue;
     const key = str(row.frame) ? row.frame : `url ${row.url}`;
     const was = latest.get(key);
     if (!was || row.t > was.t || (row.t === was.t && row.n > was.n)) latest.set(key, row);

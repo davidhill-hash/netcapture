@@ -14,7 +14,7 @@ export interface OutlineNode {
   [member: string]: unknown;
 }
 
-/** The outlines that show the page at a moment: the top frame's, and with frames those of the frames inside it. */
+/** The outlines that show the page at a moment: the top frame's, and with frames those of the frames inside it, in its document. */
 export interface PickedOutlines {
   top: EventRow | null;
   frames: EventRow[];
