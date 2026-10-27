@@ -8,8 +8,9 @@
 // read again with view=entry and taken only when it is the chunk's request;
 // to standard output, with the summary on standard error; the same bytes
 // with SOURCE_DATE_EPOCH; what it prints; --secrets keep and --events all
-// said to make a credential; netcapture's secret nowhere; and clear
-// refusals.
+// said to make a credential; netcapture's secret nowhere; clear refusals,
+// of a directory as --out before anything is read among them; and a
+// failure to write said as --out's, never as the HAR's.
 //
 //   node cli/tests/wacz-command.test.mjs
 //
@@ -59,11 +60,16 @@ const EPOCH = String(Date.UTC(2026, 9, 27, 16) / 1000);
 
 const dir = await mkdtemp(join(tmpdir(), 'netcapture-wacz-command-'));
 
-/** The CLI's exit code, stdout (a Buffer) and stderr. */
-async function run(args, { base, secret = SECRET, cwd = dir, env = {} } = {}) {
+/**
+ * The CLI's exit code, stdout (a Buffer) and stderr. With `fileBlocks`, it
+ * runs with the files it writes limited to that many blocks of 512 bytes
+ * (`ulimit -f`), past which a write fails with EFBIG, as on a full disk.
+ */
+async function run(args, { base, secret = SECRET, cwd = dir, env = {}, fileBlocks = null } = {}) {
   const environment = { PATH: process.env.PATH, XDG_CACHE_HOME: join(dir, 'cache'), SOURCE_DATE_EPOCH: EPOCH, ...(base ? { NETCAPTURE_URL: base } : {}), ...(secret ? { NETCAPTURE_SECRET: secret } : {}), ...env };
+  const [command, argv] = fileBlocks === null ? [process.execPath, [CLI, ...args]] : ['/bin/sh', ['-c', `ulimit -f ${fileBlocks} && exec "$0" "$@"`, process.execPath, CLI, ...args]];
   try {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], { env: environment, cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' });
+    const { stdout, stderr } = await promisify(execFile)(command, argv, { env: environment, cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' });
     return { code: 0, stdout, stderr: stderr.toString() };
   } catch (err) {
     return { code: err.code ?? 1, stdout: err.stdout ?? Buffer.alloc(0), stderr: err.stderr?.toString() ?? String(err) };
@@ -280,6 +286,8 @@ try {
   });
 
   // --- refusals ---------------------------------------------------------------------
+  const watched = await startProxy(base);
+  proxies.push(watched);
   const refusals = await Promise.all([
     run(['export', '--format', 'wacz'], { base }),
     run(['export', NET_ID, '--format', 'wacz', '--file', join(FIXTURES, 'acme-shop-network.har')], { base }),
@@ -290,6 +298,9 @@ try {
     run(['export', '20261027-000000-nothing', '--format', 'wacz', '--project', PROJECT], { base }),
     run(['export', NET_ID, '--format', 'bundle'], { base }),
     run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, 'no-such-dir', 'x.wacz')], { base }),
+    run(['export', NET_ID, '--format', 'wacz', '--out', dir], { base: watched.base }),
+    run(['export', '--format', 'wacz', '--file', join(FIXTURES, 'acme-shop-network.har'), '--out', join(dir, 'full.wacz')], { secret: null, fileBlocks: 8 }),
+    run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, 'full-too.wacz')], { base, fileBlocks: 8 }),
   ]);
   check('refusals: no capture, both a capture and a file, unknown values, a file that is not there or not a HAR, an unknown id, a bundle, a directory that is not there', () => {
     const said = refusals.map((r) => [r.code, r.stderr.trim()]);
@@ -307,6 +318,15 @@ try {
     assert.deepEqual(said[7], [1, 'export --format bundle is not in this version of netcapture; --format openapi and --format wacz are']);
     assert.equal(said[8][0], 1);
     assert.match(said[8][1], /^--out .*no-such-dir.*: no such directory$/);
+  });
+  check('--out naming a directory is refused before the capture is read, and a failure to write is said as --out\'s, not the HAR\'s', () => {
+    const said = refusals.slice(9).map((r) => [r.code, r.stderr.trim()]);
+    assert.deepEqual(said[0], [1, `--out ${dir}: a directory; give the file to write, such as ${join(dir, `${NET_ID}.wacz`)}`]);
+    assert.ok(!watched.log.some((u) => /view=chunk/.test(u)), watched.log.join(' '));
+    for (const [code, stderr] of said.slice(1)) {
+      assert.equal(code, 1);
+      assert.match(stderr, /^--out .*full(-too)?\.wacz: EFBIG: file too large, write$/);
+    }
   });
   const left = (await readdir(dir)).filter((f) => f.includes('.partial-'));
   check('no partial file is left behind, after a failure either', () => {

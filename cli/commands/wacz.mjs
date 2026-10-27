@@ -7,8 +7,8 @@
 // output (--out -).
 
 import { createReadStream, readFileSync } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { rename, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 
 import { CliError, fail } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
@@ -121,6 +121,11 @@ export async function exportWacz({ client, flag }, id) {
   // A ZIP's bytes on a terminal are noise at best, and escapes at worst.
   if (toStdout && process.stdout.isTTY) fail('--out - writes the WACZ to standard output, which is a terminal here: redirect it to a file or a pipe');
   const say = (line) => (toStdout ? process.stderr : process.stdout).write(`${line}\n`);
+  // The default is a file of the directory the CLI runs in: a capture's id, or the HAR's name.
+  const name = `${fileName(file != null ? basename(String(file)).replace(/\.har$/i, '') : id)}.wacz`;
+  const path = toStdout ? null : out ?? name;
+  // Refused before anything is read: the rename at the end would fail.
+  if (out != null && !toStdout && (await stat(out).catch(() => null))?.isDirectory()) fail(`--out ${plain(out, 1000)}: a directory; give the file to write, such as ${plain(join(out, name), 1000)}`);
 
   /** A local HAR that cannot be read, as the CLI says so. */
   const unreadable = (err) => {
@@ -128,11 +133,23 @@ export async function exportWacz({ client, flag }, id) {
     if (err.code === 'ENOENT') fail(`${plain(file, 1000)}: no such file`);
     fail(`${plain(file, 1000)}: ${printable(err.message, 300)}`);
   };
+  /** A failure to write the WACZ, said as one of --out's, or of standard output's. */
+  const unwritable = (err) => {
+    if (err instanceof CliError) throw err;
+    fail(`${path ? `--out ${plain(path, 1000)}` : 'standard output'}: ${err.code === 'ENOENT' ? 'no such directory' : printable(err.message, 300)}`);
+  };
   let capture;
   let items;
   if (file != null) {
     capture = await captureOfFile(file).catch(unreadable);
-    items = harItems(createReadStream(file));
+    // Only what reading the file throws is the file's: a failure to write is --out's.
+    items = (async function* () {
+      try {
+        yield* harItems(createReadStream(file));
+      } catch (err) {
+        unreadable(err);
+      }
+    })();
     say(`reading ${plain(file, 1000)}`);
   } else {
     if (!client.secret) fail('NETCAPTURE_SECRET is not set; --file <path.har> exports a HAR without a server');
@@ -146,15 +163,13 @@ export async function exportWacz({ client, flag }, id) {
     });
   }
 
-  // The default is a file of the directory the CLI runs in: a capture's id, or the HAR's name.
-  const path = toStdout ? null : out ?? `${fileName(file != null ? basename(String(file)).replace(/\.har$/i, '') : capture.id)}.wacz`;
   const partial = path ? `${path}.partial-${process.pid}` : null;
-  let sink;
-  try {
-    sink = partial ? await fileSink(partial) : streamSink(process.stdout);
-  } catch (err) {
-    fail(`--out ${plain(path, 1000)}: ${err.code === 'ENOENT' ? 'no such directory' : printable(err.message, 300)}`);
-  }
+  const opened = partial ? await fileSink(partial).catch(unwritable) : streamSink(process.stdout);
+  const sink = {
+    write: (bytes) => opened.write(bytes).catch(unwritable),
+    ...(opened.writeAt ? { writeAt: (bytes, at) => opened.writeAt(bytes, at).catch(unwritable) } : {}),
+    close: () => opened.close().catch(unwritable),
+  };
   const writer = await createWaczWriter({ sink, capture, secrets, events, software: `netcapture ${VERSION}`, created: createdAt() });
   let summary;
   try {
@@ -165,12 +180,11 @@ export async function exportWacz({ client, flag }, id) {
     }
     summary = await writer.finish();
     await sink.close();
-    if (partial) await rename(partial, path);
+    if (partial) await rename(partial, path).catch(unwritable);
   } catch (err) {
     await writer.abort();
-    await sink.close().catch(() => {});
+    await opened.close().catch(() => {});
     if (partial) await rm(partial, { force: true });
-    if (file != null) unreadable(err);
     throw err;
   }
   for (const line of summaryLines(summary, { out: path ?? '-', secrets, events })) say(line);

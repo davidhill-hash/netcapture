@@ -664,7 +664,7 @@ the other report flags, and caches nothing.
 
 | Flag | |
 |---|---|
-| `--out <file>\|-` | The file, `<id>.wacz` in the directory the CLI runs in by default (a HAR's name for `--file`); `-` writes it to standard output, unless that is a terminal, and what the CLI says to standard error |
+| `--out <file>\|-` | The file, `<id>.wacz` in the directory the CLI runs in by default (a HAR's name for `--file`), written as `<file>.partial-<pid>` and renamed once it is complete; a directory is refused before anything is read. `-` writes it to standard output, unless that is a terminal, and what the CLI says to standard error |
 | `--secrets strip\|keep` | `strip`, the default, leaves out the `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and `X-CSRF-Token` headers, and masks request bodies again; `keep` writes them as recorded |
 | `--events network\|all` | `network`, the default, writes the page activity netcapture records and leaves out storage, IndexedDB and log events and other recorders'; `all` writes every event |
 
