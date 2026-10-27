@@ -708,8 +708,23 @@
   }
 
   function onPageShow(event) {
-    // Back from the back/forward cache, whose page Chrome cut off from the worker.
-    if (event.persisted && state === 'armed' && !port) reconnectNow();
+    if (!event.persisted || state !== 'armed') return;
+    // Back from the back/forward cache. Chrome closed the page's port to the
+    // worker as it went in, and does not tell the page so before it is shown
+    // again, if then: a port the agent still holds is dead, and what it sent
+    // on it lost. Another is opened at once, and what is sent meanwhile
+    // waits for it.
+    if (port) {
+      const gone = port;
+      port = null;
+      portReady = false;
+      try {
+        gone.disconnect();
+      } catch {
+        // Gone already.
+      }
+    }
+    reconnectNow();
   }
 
   function onFocusIn(event) {

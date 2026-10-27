@@ -144,8 +144,9 @@ project uses [Semantic Versioning](https://semver.org/).
   netcapture server or one the exclude filter leaves out. A tab let go, or
   whose page leaves the sites, is disarmed, and so is every agent at Stop,
   after it hands over what it holds. Agents reconnect after a service worker
-  restart, holding up to 200 actions meanwhile, and are replaced after an
-  extension reload. The service worker checks every member an agent sends,
+  restart, holding up to 200 actions meanwhile, and at once on a page shown
+  again from the back/forward cache, and are replaced after an extension
+  reload. The service worker checks every member an agent sends,
   names the debugger's frame of the action, and records at most 20 actions a
   second per tab after a burst of 100; `gap` gets the reasons `rate-limit`
   and `queue-full`, with `dropped` and `tab`. Only actions a person made are

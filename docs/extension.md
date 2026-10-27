@@ -519,7 +519,9 @@ it, call it or change what it reads, and it cannot change the page.
   frame, or in a page while the service worker was restarting. While the
   service worker cannot be reached, as while it restarts, the agent holds up
   to 200 actions and sends them once it is back, reconnecting after half a
-  second, then 1, 2 and every 5 seconds; what it could not hold is a gap.
+  second, then 1, 2 and every 5 seconds; what it could not hold is a gap. A
+  page shown again from the back/forward cache opens another port at once:
+  Chrome closed the one it held as the page went in, without telling it.
 - **Worker restarts and extension reloads.** After a service worker restart
   the agents carry on and reconnect, asked to at once by the resumed
   capture, which registers the script again and injects it into the tabs
