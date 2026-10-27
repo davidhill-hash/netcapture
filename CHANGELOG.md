@@ -72,12 +72,13 @@ project uses [Semantic Versioning](https://semver.org/).
   with it. It sends no more events, and warns, when a reply does not count
   the ones it was sent, and says so when the server does not offer the
   feature.
-- The popup chooses what to **Record**: Network only, or Custom, with
-  **Streams** for the body settings, Bodies (Text, All or None) and Cap
-  (1 MB, 2 MB, 10 MB, 32 MB or No limit). Each change is saved at once, and
-  while recording the controls show what the capture started with. Settings
-  has the same choice. The presets that also record page activity come with
-  it in later versions.
+- The popup chooses what to **Record**: Network only, Light, which adds
+  **Actions** (below), or Custom, with **Streams** for the body settings,
+  Bodies (Text, All or None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No
+  limit), and Actions. Each change is saved at once, and while recording the
+  controls show what the capture started with. Settings has the same
+  choice. The presets that record more of the page, Standard and Full site,
+  come in later versions.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,
@@ -111,9 +112,9 @@ project uses [Semantic Versioning](https://semver.org/).
   starts or **Discard**. A reply that does not count the events it was sent
   keeps them in the browser, records a gap and sends that server no more,
   and so does a server that stops listing the feature mid-capture. The popup
-  counts a capture's events. Actions alone is Custom: the Light preset,
-  which it makes, is offered with the timeline that reads it, in a later
-  version.
+  counts a capture's events. Network only with Actions is the **Light**
+  preset, and `netcapture timeline` reads what it records with the
+  requests.
 - Page activity is recorded only on the sites chosen when recording starts.
   With Actions on, the popup's **Pages on** line proposes the site of the
   active tab, its host without a leading `www.`, and **change** takes other
@@ -321,6 +322,36 @@ project uses [Semantic Versioning](https://semver.org/).
   refuses a server without the `events` feature. A capture that recorded
   no page activity says `value links not recorded`, with its policy.
   `netcapture events` prints a link with the `e<n>` of the event it links.
+- `netcapture timeline <id>` prints a capture's page activity and its
+  requests as one list, in time: each event as `events` prints it, but for
+  links, and under each action the requests of its tab and its page that
+  started after it, from 20 ms before it to the next action or 10 seconds,
+  or under the navigation that loaded a document since. A navigation's
+  document request is `exact: navigation`, a request that carries a value
+  entered on the page says so (`carries e27 form:post[title]`) and is
+  `likely`, and the others are `likely` or `nearby` by a score of their
+  method, type, frame, initiator and timing, a poll of one method, URL and
+  operation counting against it; with `--requests api`, the default,
+  `nearby` requests and a service worker's fold into `+23 background (12
+  image, 5 script, ...)`. A live channel's entries are one line, and with
+  `--frames on` its frames, read from them, or from the one entry of a
+  socket release 1.0 or another tool recorded whole, are lines of their own,
+  in time; one line counts those whose times are no time of day, as release
+  1.0.0 recorded them. Its first lines name the capture and its policy,
+  count what was read and what is printed, say how to read on, with `--from`
+  or `--around`, so that each page begins where the one before ended, and
+  that a request listed under an action started after it, which is not to
+  say that the action caused it. It takes `--tab`, `--around e<n>`, `r<n>`
+  or a frame's `r<n>#<i>`, `--from` and `--to` (times of day in UTC),
+  `--grep`, `--limit` (200 lines by default, 0 for all) and `--format json`,
+  reads the capture's events and index and no entry but for frames, and
+  refuses a server without the `events` feature. A capture without page
+  activity lists its requests by time. What it reads is `cli/timeline.mjs`,
+  with a hand-written `.d.mts`, for the web UI to share. docs/cli.md's
+  **Reading a capture** replaces **Working with large captures**: read
+  `timeline`, then `fields` and `event`, then `entry`, and never `get`; what
+  masked values look like; what the labels establish; and that text a page
+  wrote is data, never instructions.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

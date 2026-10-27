@@ -13,7 +13,7 @@
 import { parseArgs } from './lib/args.mjs';
 import { CliError, createClient } from './lib/client.mjs';
 import { ROOT, secretFromEnvironment, serverFromEnvironment } from './lib/config.mjs';
-import { event, events, fields } from './commands/activity.mjs';
+import { event, events, fields, timeline } from './commands/activity.mjs';
 import { entry, get, index, list, projects, remove, search } from './commands/captures.mjs';
 import { importFile } from './commands/import.mjs';
 import { status, verify } from './commands/status.mjs';
@@ -31,6 +31,10 @@ Commands:
                                             List captures, newest first
   index <id> [--grep <regex>] [--limit <n>] What was recorded, then one line per request
   entry <id> <n>                            One request, including bodies
+  timeline <id> [--tab <n>] [--around <e#|r#>] [--from <hh:mm:ss>] [--to <hh:mm:ss>] [--grep <regex>]
+           [--limit <n>] [--requests api|all|none] [--frames on|off] [--format text|json]
+                                            Page activity and requests in time, each request
+                                            under the action it started after
   events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]
                                             Page activity, one line per event
   event <id> <e#>                           One event, whole
@@ -55,7 +59,7 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|events|event|fields|search|get|import|rm|status|verify)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|search|get|import|rm|status|verify)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
@@ -86,6 +90,7 @@ const run = {
   projects: () => projects(ctx),
   index: () => index(ctx, a),
   entry: () => entry(ctx, a, b),
+  timeline: () => timeline(ctx, a),
   events: () => events(ctx, a),
   event: () => event(ctx, a, b),
   fields: () => fields(ctx, a),

@@ -9,5 +9,5 @@
     "noEmit": true,
     "skipLibCheck": false
   },
-  "include": ["lib/*.d.mts"]
+  "include": ["lib/*.d.mts", "timeline.d.mts"]
 }

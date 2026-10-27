@@ -93,11 +93,15 @@ export function idsOf(rows) {
   return ids;
 }
 
-/** An event's time, as hh:mm:ss.mmm in UTC, as `list` prints a capture's start in UTC. */
+/**
+ * An event's time, as hh:mm:ss.mmm in UTC, as `list` prints a capture's start
+ * in UTC; dashes for no time: what is not a number, or a number no Date
+ * holds, as another client can write (beyond ±8.64e15 ms).
+ */
 export function clock(t) {
-  const ms = Number(t);
-  if (!Number.isFinite(ms)) return '--:--:--.---';
-  return new Date(ms).toISOString().slice(11, 23);
+  const date = new Date(typeof t === 'number' ? t : NaN);
+  if (Number.isNaN(date.getTime())) return '--:--:--.---';
+  return date.toISOString().slice(11, 23);
 }
 
 /** A typed value as recorded: a string, or { masked: reason }, which is printed as such. */

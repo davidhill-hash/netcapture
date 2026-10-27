@@ -14,8 +14,8 @@ import * as h from '../lib/index.mjs';
 const PROJECT = 'blog';
 const TEXT_BYTES = 3_000_000;
 const BINARY_BYTES = 300_000;
-/** The Record choices this version offers: page activity is not recorded yet. */
-const OFFERED = ['network', 'custom'];
+/** The Record choices this version offers: Standard and Full site record streams it does not. */
+const OFFERED = ['network', 'light', 'custom'];
 
 await h.scenario('recording-settings', async (t) => {
   const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });
@@ -87,7 +87,7 @@ await h.scenario('recording-settings', async (t) => {
     JSON.stringify(stored),
   );
   t.check(
-    'Record offers Network only and Custom, and nothing this version does not record',
+    'Record offers Network only, Light and Custom, and nothing this version does not record',
     JSON.stringify(migrated.record?.presets) === JSON.stringify(OFFERED),
     JSON.stringify(migrated.record?.presets),
   );

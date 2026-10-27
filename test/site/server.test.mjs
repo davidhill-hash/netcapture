@@ -474,6 +474,56 @@ try {
     }
   });
 
+  await check('/timeline links to its edit page, which loads its assets, polls, autosaves, searches and is saved with a redirect to the post, which opens a socket as it loads and changes its route', async () => {
+    const list = await (await fetch(local('/timeline?token=tl'))).text();
+    assert.ok(list.includes('<a id="edit" href="/timeline/edit?token=tl">Edit</a>'), list);
+    const edit = await (await fetch(local('/timeline/edit?token=tl'))).text();
+    for (const part of [
+      '<title>Edit post tl</title>',
+      '<link rel="stylesheet" href="/timeline/app.css?token=tl">',
+      '<img src="/image.png?token=tl-logo"',
+      '<script src="/timeline/app.js?token=tl"></script>',
+      '<form id="post" method="POST" action="/timeline/save?token=tl" aria-label="Edit post">',
+      "fetch('/api/items.json?token=tl-revisions')",
+      "fetch('/api/notifications?token=tl&since=' + polls)",
+      "postJson('/graphql?token=tl', { operationName: 'Unread', query: 'query Unread { unread }' })",
+      'setTimeout(poll, 700);',
+      "fetch('/api/sink?kind=timeline-autosave', { method: 'PUT'",
+      "postJson('/graphql?token=tl', { operationName: 'SearchPosts', query: 'query SearchPosts { posts { id } }' })",
+      "$('odd').setAttribute('aria-label', 'Delete \\u202epost \\u001b[31mnow');",
+    ]) {
+      assert.ok(edit.includes(part), part);
+    }
+    const css = await fetch(local('/timeline/app.css?token=tl'));
+    assert.match(css.headers.get('content-type'), /^text\/css/);
+    assert.ok(!(await css.text()).includes('url('), 'the stylesheet asks for nothing more');
+    const js = await fetch(local('/timeline/app.js?token=tl'));
+    assert.equal(js.headers.get('content-type'), 'application/javascript');
+    assert.equal(await js.text(), "document.body.dataset.app = 'loaded';\n");
+    assert.deepEqual(await (await fetch(local('/api/notifications?token=tl&since=3'))).json(), { items: [] });
+    const saved = await fetch(local('/timeline/save?token=tl'), { method: 'POST', body: new URLSearchParams({ title: 'x' }), redirect: 'manual' });
+    assert.equal(saved.status, 302);
+    assert.equal(saved.headers.get('location'), '/timeline/post?token=tl');
+    assert.equal(site.requests.findLast((r) => r.path.startsWith('/timeline/save')).body, 'title=x');
+    const post = await (await fetch(local('/timeline/post?token=tl'))).text();
+    for (const part of [
+      '<title>Post "42" tl</title>',
+      '<button id="live" type="button">Live</button>',
+      "new WebSocket('ws://' + location.host + '/ws?token=tl-presence')",
+      "presence.onopen = () => presence.send('here');",
+      "history.pushState({}, '', '/timeline/post/comments?token=tl');",
+      "fetch('/api/items.json?token=tl-comments')",
+      "new WebSocket('ws://' + location.host + '/ws?token=tl-live')",
+      "ws.send(JSON.stringify({ type: 'subscribe', channel: 'posts' }))",
+      "fetch('/api/items.json?token=tl-more')",
+      "addEventListener('scrollend'",
+    ]) {
+      assert.ok(post.includes(part), part);
+    }
+    const other = await (await fetch(local('/timeline/other?token=tl'))).text();
+    assert.ok(other.includes("fetch('/api/items.json?token=tl-other&n=' + n)") && other.includes('setTimeout(tick, 1000);'), other);
+  });
+
   await check('/admin/posts renders as many rows as asked for, and /app builds as many cards, under a search field', async () => {
     const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
     assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);

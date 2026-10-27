@@ -1304,6 +1304,124 @@ const pages = {
     ),
 
   /**
+   * The walk `netcapture timeline` is tested on with the Light preset
+   * (test/e2e/scenarios/light-timeline.mjs), a person editing a post:
+   * /timeline lists it, and its link #edit goes to /timeline/edit. Each
+   * timeline page is ready when its body's data-ready is yes, and counts
+   * what came back on its body (data-*).
+   */
+  timelineList: ({ token }) =>
+    html(
+      `Posts ${token}`,
+      `<main><h1>Posts</h1><table aria-label="Posts"><tr><td>Spring update</td><td><a id="edit" href="/timeline/edit?token=${token}">Edit</a></td></tr></table></main>`,
+      'document.body.dataset.ready = "yes";',
+    ),
+  /**
+   * The edit page. It loads a stylesheet, an image and a script, asks for
+   * the post's revisions (a fetch), and then, by timer every 700 ms, 40
+   * times at most, for notifications (GET /api/notifications) and the
+   * unread count (POST /graphql, operation Unread), as pages poll. It
+   * autosaves the title (PUT JSON) 400 ms after it was last typed into;
+   * Search asks GraphQL for SearchPosts; Save submits the form "Edit post",
+   * a POST that /timeline/save answers with a redirect to /timeline/post. A
+   * button's name, set by script, holds what would reverse a terminal's line
+   * (U+202E) and colour it (an escape), as any page can write.
+   */
+  timelineEdit: ({ token }) =>
+    html(
+      `Edit post ${token}`,
+      `<link rel="stylesheet" href="/timeline/app.css?token=${token}">
+       <main><h1>Edit post</h1>
+         <p><img src="/image.png?token=${token}-logo" alt="" width="1" height="1"></p>
+         <form id="post" method="POST" action="/timeline/save?token=${token}" aria-label="Edit post">
+           <p><label for="title">Title</label> <input id="title" name="title" autocomplete="off"></p>
+           <p><button id="save">Save</button></p>
+         </form>
+         <p><button id="search" type="button">Search</button> <button id="odd" type="button">odd</button></p>
+       </main>
+       <script src="/timeline/app.js?token=${token}"></script>`,
+      `const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       fetch('/api/items.json?token=${token}-revisions').then((r) => r.text()).then(() => count('revisions'));
+       let polls = 0;
+       const poll = () => {
+         if (polls++ >= 40) return;
+         fetch('/api/notifications?token=${token}&since=' + polls).then((r) => r.text()).then(() => count('polled'));
+         postJson('/graphql?token=${token}', { operationName: 'Unread', query: 'query Unread { unread }' }).then(() => count('unread'));
+         setTimeout(poll, 700);
+       };
+       setTimeout(poll, 700);
+       let saved = '';
+       let autosave = null;
+       $('title').addEventListener('input', () => {
+         clearTimeout(autosave);
+         autosave = setTimeout(() => {
+           const draft = JSON.stringify({ title: $('title').value });
+           if (draft === saved) return;
+           saved = draft;
+           fetch('/api/sink?kind=timeline-autosave', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: draft }).then((r) => r.text()).then(() => count('autosaved'));
+         }, 400);
+       });
+       $('search').addEventListener('click', () =>
+         postJson('/graphql?token=${token}', { operationName: 'SearchPosts', query: 'query SearchPosts { posts { id } }' }).then(() => count('searched')));
+       $('odd').setAttribute('aria-label', 'Delete \\u202epost \\u001b[31mnow');
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /**
+   * The post, after Save: as it loads, it opens a WebSocket for presence,
+   * sends "here" and closes it once its echo is back (present); Comments
+   * changes the route with pushState, as a single-page app does, and asks
+   * for the comments (a fetch); Live opens another socket, sends a message
+   * and closes it once its echo is back (closed), each closed so that it is
+   * filed before Stop; the page is tall, and scrolled to its end asks for
+   * more posts (a fetch), once. Its title has quotes in it.
+   */
+  timelinePost: ({ token }) =>
+    html(
+      `Post "42" ${token}`,
+      `<main><h1>Spring update</h1><p><button id="comments" type="button">Comments</button> <button id="live" type="button">Live</button></p><div style="height: 4000px"></div><p id="end">end</p></main>`,
+      `const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       const presence = new WebSocket('ws://' + location.host + '/ws?token=${token}-presence');
+       presence.onopen = () => presence.send('here');
+       presence.onmessage = () => presence.close(1000, 'done');
+       presence.onclose = () => count('present');
+       document.getElementById('comments').addEventListener('click', () => {
+         history.pushState({}, '', '/timeline/post/comments?token=${token}');
+         fetch('/api/items.json?token=${token}-comments').then((r) => r.text()).then(() => count('comments'));
+       });
+       document.getElementById('live').addEventListener('click', () => {
+         const ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-live');
+         ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', channel: 'posts' }));
+         ws.onmessage = () => { count('said'); ws.close(1000, 'done'); };
+         ws.onclose = () => count('closed');
+       });
+       let more = false;
+       addEventListener('scrollend', () => {
+         if (more || innerHeight + scrollY < document.documentElement.scrollHeight - 50) return;
+         more = true;
+         fetch('/api/items.json?token=${token}-more').then((r) => r.text()).then(() => count('more'));
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /**
+   * Another tab's page, which asks for its items by timer, every second, 12
+   * times at most: requests no action of another tab is to be listed with.
+   */
+  timelineOther: ({ token }) =>
+    html(
+      `Other ${token}`,
+      '<p>other</p>',
+      `let n = 0;
+       const tick = () => {
+         if (n++ >= 12) return;
+         fetch('/api/items.json?token=${token}-other&n=' + n).then((r) => r.text()).then(() => (document.body.dataset.ticks = String(n)));
+         setTimeout(tick, 1000);
+       };
+       tick();
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A server-rendered admin page, for what the agent's listeners cost: a
    * search form and a table of `rows` posts, each with a checkbox, a link,
    * an author, a status and Edit and Delete buttons in nested markup.
@@ -1624,6 +1742,19 @@ function routes(site) {
   r.set('/otp-auto', (req, res, url) => sendHtml(res, pages.otpAuto({ token: params(url).text('token', 'inputs') })));
   // Value links (see pages.links).
   r.set('/links', (req, res, url) => sendHtml(res, pages.links({ token: params(url).text('token', 'links') })));
+  // The walk netcapture timeline is tested on (see pages.timelineList).
+  r.set('/timeline', (req, res, url) => sendHtml(res, pages.timelineList({ token: params(url).text('token', 'timeline') })));
+  r.set('/timeline/edit', (req, res, url) => sendHtml(res, pages.timelineEdit({ token: params(url).text('token', 'timeline') })));
+  r.set('/timeline/post', (req, res, url) => sendHtml(res, pages.timelinePost({ token: params(url).text('token', 'timeline') })));
+  r.set('/timeline/other', (req, res, url) => sendHtml(res, pages.timelineOther({ token: params(url).text('token', 'timeline') })));
+  r.set('/timeline/app.css', (req, res) => send(res, 200, 'text/css', 'main { font-family: sans-serif; }\n'));
+  r.set('/timeline/app.js', (req, res) => send(res, 200, 'application/javascript', "document.body.dataset.app = 'loaded';\n"));
+  /** The edit page's form: a POST answered with a redirect to the post, as a form that saves does. */
+  r.set('/timeline/save', async (req, res, url, { row }) => {
+    row.body = (await readBody(req)).toString('utf8');
+    res.writeHead(302, { location: `/timeline/post?token=${encodeURIComponent(params(url).text('token', 'timeline'))}`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
@@ -1651,6 +1782,8 @@ function routes(site) {
       ],
     });
   });
+  /** What a page polls for: no notifications. */
+  r.set('/api/notifications', (req, res) => sendJson(res, { items: [] }));
   /** A typeahead's answer: the names, of a fixed few, that begin with what q says, which is not echoed. */
   r.set('/api/lookup', (req, res, url) => {
     const q = String(url.searchParams.get('q') ?? '').toLowerCase();

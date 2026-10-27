@@ -305,7 +305,12 @@ Servers do not check these limits.
 5. **Adds the join fields to [index rows](#index-rows)** whenever the entry
    has them: `page`, `frame`, `req`, `initiator`, `op` and `target`. Events
    name a page, a frame and a request by these, so without them a reader
-   could not tell which requests an event belongs with.
+   could not tell which requests an event belongs with. What a reader makes
+   of the joins is its own: a `link` event is a fact its client recorded,
+   that a request carried a value entered on the page, while the action a
+   reader lists a request under, as `netcapture timeline` does, is read when
+   the capture is read, and says only that the request started after it
+   ([docs/events.md](events.md#joining-events-to-requests)).
 6. **Appends `log._events` to the [HAR download](#har-download).**
 7. **Keeps a `finish`'s `events`,** the number of events the client
    recorded for the capture, in the metadata. It counts those that did not

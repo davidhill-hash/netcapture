@@ -11,6 +11,9 @@
 //   E2E_KEEP=1               keep the run directories of passing runs too
 //   E2E_ITERATIONS=<n>       repeat the race scenarios' rounds n times
 //   E2E_TIMEOUT_MIN=<n>      the limit for one run, default 10 minutes
+//   E2E_SHARD=<k>/<n>        only shard k of n, for running the shards side by
+//                            side, as CI does: the fixture site's test, and
+//                            every n-th of the other runs from the k-th on
 //
 // First the fixture site's own test, so a broken fixture shows up as itself;
 // then every scenario in scenarios/, smoke first; then the compatibility
@@ -59,7 +62,27 @@ if (unknown.length) {
   console.error(`unknown run(s): ${unknown.join(', ')}\nknown: ${RUNS.map((r) => r.name).join(', ')}`);
   process.exit(2);
 }
-const selected = asked.length ? RUNS.filter((r) => asked.includes(r.name)) : RUNS;
+const shard = readShard(process.env.E2E_SHARD);
+const named = asked.length ? RUNS.filter((r) => asked.includes(r.name)) : RUNS;
+// Dealt by their places in RUNS, whichever are named, so that the shards of
+// one list never share a run nor leave one out. The fixture site's test is in
+// every shard, so a broken fixture shows up as itself in each.
+const dealt = RUNS.filter((r) => r.name !== 'fixture-site');
+const inShard = (r) => r.name === 'fixture-site' || dealt.indexOf(r) % shard.n === shard.k - 1;
+const selected = shard ? named.filter(inShard) : named;
+
+/** E2E_SHARD as { k, n }, or null when it is not set. */
+function readShard(value) {
+  if (!value) return null;
+  const m = /^(\d+)\/(\d+)$/.exec(value);
+  const k = Number(m?.[1]);
+  const n = Number(m?.[2]);
+  if (!m || k < 1 || k > n) {
+    console.error(`E2E_SHARD is <k>/<n>, shard k of n with 1 <= k <= n, such as 1/2: not ${JSON.stringify(value)}`);
+    process.exit(2);
+  }
+  return { k, n };
+}
 
 const started = Date.now();
 const log = (...args) => console.log(`[browser tests ${String(Math.round((Date.now() - started) / 1000)).padStart(4)}s]`, ...args);
@@ -167,7 +190,7 @@ function readOutput(lines) {
   };
 }
 
-log(`${selected.length} run(s); output under ${root}`);
+log(`${selected.length} run(s)${shard ? `, shard ${shard.k} of ${shard.n}` : ''}; output under ${root}`);
 const results = [];
 for (const run of selected) {
   if (stopping) {

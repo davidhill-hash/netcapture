@@ -1,19 +1,183 @@
-// The commands that read a capture's page activity: events, event and
-// fields. They need a server with the events feature, and say so on one
+// The commands that read a capture's page activity: timeline, events, event
+// and fields. They need a server with the events feature, and say so on one
 // without it.
 
 import { policyLine } from '../../extension/policy.js';
 import { fail, withProject } from '../lib/client.mjs';
 // How a capture's page activity is printed.
-import { eventLine, eventRef, filterRows, idsOf, listOf } from '../lib/events.mjs';
+import { eventLine, eventRef, filterRows, idsOf, listOf, quote } from '../lib/events.mjs';
 // The map from the fields on screen to the fields of an API.
 import { fieldJson, fieldLines, fieldMap, linksRecorded } from '../lib/fields.mjs';
+// How a reader joins the entries of a live channel.
+import { isSegment, joinChannel } from '../lib/normalise.mjs';
+// The events and the requests in time, each request under the action it started after.
+import {
+  DEFAULT_LIMIT,
+  TRIGGERS,
+  buildTimeline,
+  channelsOf,
+  findRef,
+  lineJson,
+  parseClock,
+  parseRef,
+  selectLines,
+  spanOf,
+  summaryLines,
+  timelineLines,
+  withFrames,
+} from '../timeline.mjs';
 
 /** The --format a command was given: text, the default, or json. */
 function formatOf(flag) {
   const format = flag('format', 'text');
   if (!['text', 'json'].includes(format)) fail('--format takes text or json');
   return format;
+}
+
+/** The value of `--<name>`, one of `values`, the first by default. */
+function choiceOf(flag, name, values, said) {
+  const value = flag(name, values[0]);
+  if (!values.includes(value)) fail(`--${name} takes ${said}`);
+  return value;
+}
+
+/** A regular expression as --grep takes it, case-insensitive; null without one. */
+function grepOf(flag) {
+  const grep = flag('grep');
+  if (grep == null) return null;
+  try {
+    return new RegExp(grep, 'i');
+  } catch (err) {
+    return fail(`--grep takes a regular expression: ${err.message}`);
+  }
+}
+
+const CLOCK_SAID = 'a time of day in UTC, as 10:15, 10:15:21 or 10:15:21.402';
+
+/** The kinds of event only a capture that recorded page activity holds: the actions, navigations, tabs and marks. */
+const ACTIVITY = new Set([...TRIGGERS, 'navigate', 'tab', 'mark']);
+
+/**
+ * A capture's page activity and its requests in one list, in time: each
+ * request under the last action, or page load, of its tab that it started
+ * after, as cli/timeline.mjs reads them from the capture's events and its
+ * index. With --frames on, the frames of its live channels, read from
+ * their entries.
+ */
+export async function timeline({ client, flag }, id) {
+  if (!id) fail('timeline takes the id of a capture');
+  const format = formatOf(flag);
+  const requests = choiceOf(flag, 'requests', ['api', 'all', 'none'], 'api, all or none');
+  const frames = choiceOf(flag, 'frames', ['off', 'on'], 'on or off') === 'on';
+  const limitText = flag('limit', String(DEFAULT_LIMIT));
+  if (!/^\d+$/.test(limitText)) fail('--limit takes a number of lines, such as 50, or 0 for all of them');
+  const limit = Number(limitText);
+  const tab = flag('tab');
+  if (tab != null && !/^\d+$/.test(tab)) fail('--tab takes a tab, as 3');
+  const grep = grepOf(flag);
+  const aroundText = flag('around');
+  const ref = aroundText == null ? null : parseRef(aroundText);
+  if (aroundText != null && !ref) fail('--around takes an event, a request or a frame, as e29, r618 or r402#17');
+  const [fromText, toText] = [flag('from'), flag('to')];
+  for (const [name, text] of [['from', fromText], ['to', toText]]) if (text != null && !parseClock(text, 0)) fail(`--${name} takes ${CLOCK_SAID}`);
+
+  await client.requireEvents();
+  const project = await client.projectOf(id);
+  const [events, index] = await Promise.all([
+    client.api(withProject(id, project, '&view=events')).then((res) => res.json()),
+    client.api(withProject(id, project, '&view=index')).then((res) => res.json()),
+  ]);
+  let read = buildTimeline(events.events, index.entries, { tab });
+  // Times of day are read on the day the capture began, every tab's, and on
+  // the day after for one that ran past midnight; without a time in it, by
+  // when it started and ended.
+  const span = spanOf(events.events, index.entries);
+  const first = span.first ?? Date.parse(index.capture?.startedAt ?? '');
+  const last = span.last ?? Date.parse(index.capture?.endedAt ?? '');
+  const from = fromText == null ? null : parseClock(fromText, first, last);
+  let to = toText == null ? null : parseClock(toText, first, last);
+  if (from && to && to.start < from.start) to = { start: to.start + 86_400_000, end: to.end + 86_400_000 };
+
+  const window = { from: from?.start ?? null, to: to?.end ?? null };
+  let channels = null;
+  if (frames) {
+    // The channels whose entries run into the time asked for: their frames
+    // are read from their entries, joined, or from the one entry a socket
+    // is when it was recorded whole, as release 1.0 and other tools do.
+    const runsInto = ({ request }, span) =>
+      request.start === null || ((span.to === null || request.start < span.to) && (span.from === null || request.start + request.ms >= span.from));
+    const all = channelsOf(read).filter((channel) => runsInto(channel, window));
+    const joined = new Map();
+    const fetched = new Set();
+    // Every channel's entries through one pool, as many at once as the client reads.
+    const readFrames = async (list) => {
+      const todo = list.filter(({ request }) => !fetched.has(request.r));
+      for (const { request } of todo) fetched.add(request.r);
+      const entries = await client.entries(id, project, todo.flatMap(({ rows }) => rows));
+      let at = 0;
+      for (const { request, rows } of todo) {
+        const own = entries.slice(at, (at += rows.length));
+        const entry = own.some(isSegment) ? joinChannel(own) : own[0];
+        if (entry) joined.set(request.r, entry);
+      }
+    };
+    let wanted = all;
+    if (limit > 0 && !grep) {
+      // A page holds the frames of the channels that run into its time only:
+      // it is chosen without frames first, around the frame --around names
+      // by that frame's time.
+      let plainRef = ref?.i === undefined ? (ref ? findRef(read, ref) : null) : null;
+      if (ref?.i !== undefined) {
+        const channel = all.find(({ request }) => request.rows.includes(ref.n));
+        if (channel) await readFrames([channel]);
+        const frame = findRef(withFrames(read, joined), ref);
+        if (!frame) fail(`no ${aroundText} in ${id}`);
+        // Without frames, no line is the frame's: the first at its time.
+        plainRef = { kind: 'r', n: -1, t: frame.t };
+      }
+      const plain = selectLines(timelineLines(read, { requests, force: plainRef?.force ?? null, ...window }), { ...window, around: plainRef, limit });
+      // A frame --around names begins its page, before the first line at its time.
+      const span = ref?.i !== undefined && plain.span.from !== null ? { ...plain.span, from: Math.min(plain.span.from, plainRef.t) } : plain.span;
+      wanted = all.filter((channel) => runsInto(channel, span));
+    }
+    await readFrames(wanted);
+    read = withFrames(read, joined);
+    channels = { channels: all.length, read: fetched.size };
+  }
+
+  const found = ref ? findRef(read, ref) : null;
+  if (ref && !found) fail(`no ${aroundText} in ${id}`);
+  const all = timelineLines(read, { requests, force: found?.force ?? null, ...window });
+  const chosen = selectLines(all, { ...window, grep, around: found, limit });
+  // Attribution says something only of a capture that recorded page
+  // activity: by its policy, or, as on a server that keeps events but no
+  // policy, by any event of the Actions stream in any tab (not a session, a
+  // gap or a link, which a capture recorded Network only can hold too).
+  const recorded = linksRecorded(index.capture) || (Array.isArray(events.events) && events.events.some((row) => ACTIVITY.has(row?.kind)));
+  const summary = {
+    capture: id,
+    project,
+    events: events.count,
+    requests: index.count,
+    total: chosen.total,
+    next: chosen.next,
+    around: chosen.around,
+    recorded,
+  };
+  if (format === 'json') {
+    return console.log(JSON.stringify({ ...summary, frames: channels, policy: index.capture?.policy ?? null, lines: chosen.lines.map(lineJson) }, null, 2));
+  }
+  const qualifiers = [
+    tab != null ? `tab ${tab}` : null,
+    fromText != null ? `from ${fromText}` : null,
+    toText != null ? `to ${toText}` : null,
+    grep ? `matching ${quote(flag('grep'))}` : null,
+    aroundText != null ? `around ${aroundText}` : null,
+    requests !== 'api' ? `requests ${requests}` : null,
+    !frames ? null : channels.read < channels.channels ? `frames of ${channels.read} of ${channels.channels} channels, those that run into these lines` : 'frames',
+  ].filter(Boolean);
+  for (const line of summaryLines({ ...summary, policy: policyLine(index.capture), shown: chosen.lines.length, qualifiers })) console.log(line);
+  for (const line of chosen.lines) console.log(line.text);
 }
 
 /**

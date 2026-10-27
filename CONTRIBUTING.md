@@ -70,12 +70,15 @@ node test/e2e/run.mjs smoke websocket          # some of the scenarios
 node test/e2e/scenarios/leftovers.mjs          # one scenario, with its full output
 E2E_KEEP=1 npm run test:browser                # keep every run's directory
 E2E_ITERATIONS=5 npm run test:browser          # repeat the race scenarios' rounds
+E2E_SHARD=1/2 npm run test:browser             # the first of two shards
 ```
 
 A run that fails keeps its output, including each scenario's log, the servers'
 logs and Chrome's own, and says where. `E2E_OUT=<dir>` puts it in a directory
-of your choice. CI runs the tests with Chrome for Testing, stops a run after
-3 minutes, and uploads that directory when they fail or are cancelled.
+of your choice. CI runs the tests with Chrome for Testing, in two shards side
+by side (each the fixture site's test and every other run after it), stops a
+run after 3 minutes, and uploads that directory when they fail or are
+cancelled.
 
 On Ubuntu 23.10 and later, Chrome's sandbox cannot start unless Chrome has an
 AppArmor profile, which Chrome for Testing does not. Allow it as CI does,
@@ -114,8 +117,9 @@ compatible: existing extensions must continue to work with newer servers.
 ## Guidelines
 
 - Keep the CLI, the reference server and the extension free of dependencies.
-- A module of `cli/lib/` has a hand-written `.d.mts` beside it that declares
-  its exports, which `npm test` and `npm run typecheck` check.
+- A module of `cli/lib/`, and `cli/timeline.mjs`, has a hand-written `.d.mts`
+  beside it that declares its exports, which `npm test` and
+  `npm run typecheck` check.
 - Do not commit captures, HAR files or secrets.
 - Use neutral names in examples and tests (`acme-shop`, `example.com`).
 - Describe the reason for a change in the commit message.

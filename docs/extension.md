@@ -119,7 +119,7 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
-| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the three settings below; changing one makes the choice Custom, and picking Network only sets them back. Presets that also record what happens on the page, such as Light (Network only with Actions), come in later versions; until then Actions is a choice of Custom. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Custom** is any other choice of the three settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. Presets that record more of the page, Standard and Full site, come in later versions. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
@@ -138,10 +138,12 @@ takes effect.
 
 Settings saved by release 1.0, which knew only the two body settings, are read
 once as the record they make: Network only when they are its values, Custom
-otherwise. The two settings of 1.0 are kept as well, and follow every change,
-for going back to 1.0: the largest body there is the one chosen, but at most
-2,000,000 bytes, which servers of 1.0 accept in one upload, and never no
-limit, which 1.0 would read as 0 and keep no body at all.
+otherwise. A choice saved as Custom by an earlier version whose settings are
+Light's, Actions switched on over Network only, reads as Light. The two
+settings of 1.0 are kept as well, and follow every change, for going back to
+1.0: the largest body there is the one chosen, but at most 2,000,000 bytes,
+which servers of 1.0 accept in one upload, and never no limit, which 1.0 would
+read as 0 and keep no body at all.
 
 ## The policy
 
@@ -557,8 +559,8 @@ emulate a slower machine, `pointerdown` took 0.54 to 0.65 ms on average, at
 most 2.7 ms, `click` 0.21 to 0.74 ms, at most 1.5 ms, and no other call more
 than 4.7 ms (a `focusin` on the app). That is an estimate for mid-range
 hardware, not a measurement of it: the listeners are still to be measured on
-a mid-range Windows machine, which has to be done before a release records
-Actions in the Light preset, and has not been yet.
+a mid-range Windows machine, which has to be done before a release offers
+the Light preset, as this version does, and has not been yet.
 
 A descriptor alone, timed over 600 elements at once, takes 70 to 83 µs on
 the table and 35 µs on the app; `pointerdown` takes longer because reading

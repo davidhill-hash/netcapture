@@ -24,6 +24,10 @@ export interface Client {
   api(path: string, init?: RequestInit): Promise<Response>;
   captures(project: string | null, options?: { limit?: string | number | null; before?: string | null }): Promise<CaptureRow[]>;
   projectOf(id: string): Promise<string>;
+  /** Entry `n` of a capture, as stored. */
+  entry(id: string, project: string, n: number): Promise<unknown>;
+  /** Entries of a capture, in the order of `ns`, a few at a time; `known` holds those already read. */
+  entries(id: string, project: string, ns: readonly number[], known?: ReadonlyMap<number, unknown>): Promise<unknown[]>;
   capabilities(): Promise<Record<string, unknown> | null>;
   requireEvents(): Promise<void>;
 }

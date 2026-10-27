@@ -6,6 +6,7 @@
 //   node extension/tests/policy.test.mjs
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   BODY_CAPS,
@@ -95,7 +96,7 @@ check('Light adds actions, Standard outlines, Full site everything with no body 
   });
 });
 
-check('only Network only is offered until the page streams exist', () => assert.deepEqual(OFFERED_PRESETS, ['network']));
+check('Network only and Light are offered: the other presets record streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light']));
 
 check('every preset and Custom has a label', () =>
   assert.deepEqual(PRESET_LABELS, { network: 'Network only', light: 'Light', standard: 'Standard', full: 'Full site', custom: 'Custom' }));
@@ -150,14 +151,21 @@ check('Custom keeps its own switches, and is Custom only when they match no pres
   assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), { preset: 'custom', ...PRESETS.full });
 });
 
-check('Actions alone is Custom until Light is offered, though its switches are Light\'s', () => {
+check("Actions switched on over Network only is Light, and a record saved as Custom with Light's switches reads as Light", () => {
   const actions = withSwitches(presetRecord('network'), { actions: true });
-  assert.deepEqual(actions, { preset: 'custom', ...PRESETS.light });
-  assert.equal(normalizeRecord(actions).preset, 'custom');
-  assert.equal(resolvePolicy({ record: actions }).preset, 'custom');
+  assert.deepEqual(actions, { preset: 'light', ...PRESETS.light });
+  // As a version that did not offer Light saved Actions switched on.
+  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.light }), presetRecord('light'));
+  assert.equal(resolvePolicy({ record: { preset: 'custom', ...PRESETS.light } }).preset, 'light');
   assert.equal(withSwitches(actions, { actions: false }).preset, 'network');
-  // A Light saved by a version that offers it is still Light.
+  assert.equal(withSwitches(actions, { bodies: 'all' }).preset, 'custom');
   assert.deepEqual(normalizeRecord({ preset: 'light' }), presetRecord('light'));
+});
+
+check("Standard's switches are Custom until Standard is offered", () => {
+  const outlines = withSwitches(presetRecord('light'), { outlines: true });
+  assert.deepEqual(outlines, { preset: 'custom', ...PRESETS.standard });
+  assert.equal(normalizeRecord(outlines).preset, 'custom');
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {
@@ -678,6 +686,15 @@ check('the summary under the Record choice', () => {
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null })), 'Requests and responses, all bodies with no size limit');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: 10_000_000 })), 'Requests and responses, all bodies up to 10 MB');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'none' })), 'Requests and responses, no bodies');
+});
+
+check('the hint over the Record choice in Settings says what each preset it offers records, and what Custom is', () => {
+  const html = readFileSync(new URL('../options.html', import.meta.url), 'utf8');
+  const record = html.slice(html.indexOf('<label>Record'), html.indexOf('<select id="preset">'));
+  const hint = record.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+  for (const name of OFFERED_PRESETS) assert.match(hint, new RegExp(`\\b${PRESET_LABELS[name]} (keeps|is) `), `${name}: ${hint}`);
+  assert.match(hint, /Light is Network only with Actions/, hint);
+  assert.match(hint, /Custom is any choice of the settings below that is no preset's\./, hint);
 });
 
 console.log('policy');

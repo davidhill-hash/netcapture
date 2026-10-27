@@ -75,23 +75,6 @@ export async function index({ client, flag }, id) {
   }
 }
 
-/** How many entries of a live channel `entry` fetches at once. */
-const CHANNEL_READS = 6;
-
-/** `fn` of each of `items`, at most `limit` at a time, in their order. */
-async function eachLimited(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
 /**
  * One entry, or for one of a live channel's the whole channel: a WebSocket
  * or an event stream is recorded as a handshake entry and segments of its
@@ -103,15 +86,14 @@ async function eachLimited(items, limit, fn) {
  */
 export async function entry({ client }, id, n) {
   const project = await client.projectOf(id);
-  const read = async (at) => (await (await client.api(withProject(id, project, `&view=entry&n=${at}`))).json()).entry;
-  const stored = await read(Number(n));
+  const stored = await client.entry(id, project, Number(n));
   if (!isSegment(stored)) return console.log(JSON.stringify(stored, null, 2));
   const { entries: rows } = await (await client.api(withProject(id, project, '&view=index'))).json();
   const same = (rows ?? []).filter(
     (row) => row.req === stored._requestId && (row.tab ?? null) === (stored._tabId ?? null) && (row.type ?? null) === (stored._resourceType ?? null),
   );
   if (!same.some((row) => row.n === Number(n))) return console.log(JSON.stringify(stored, null, 2));
-  const pieces = await eachLimited(same, CHANNEL_READS, (row) => (row.n === Number(n) ? stored : read(row.n)));
+  const pieces = await client.entries(id, project, same.map((row) => row.n), new Map([[Number(n), stored]]));
   console.log(JSON.stringify(joinChannel(pieces) ?? stored, null, 2));
 }
 
