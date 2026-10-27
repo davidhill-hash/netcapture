@@ -7,9 +7,12 @@
 // A Standard capture is stopped and another started over a page still open,
 // a large one whose outlines reach a budget: the second capture outlines it
 // at once, as a load, and the agent's outlines are as far apart as in a
-// fresh document, not as far as the first capture left them. What the
-// agent's world holds (`__netcapture.state()`) is read with
-// chrome.scripting, in that world.
+// fresh document, not as far as the first capture left them. An agent whose
+// port does not answer after a worker restart takes an outline after a
+// click, which it holds for the port, and Stop comes first: the next
+// capture records none of it. What the agent's world holds
+// (`__netcapture.state()`) is read with chrome.scripting, in that world,
+// where the port is made one that does not answer.
 
 import * as h from '../lib/index.mjs';
 
@@ -71,4 +74,59 @@ await h.scenario('outline-agent', async (t) => {
     armed.gap === 1000,
     JSON.stringify({ before: left?.gap, now: armed.gap }),
   );
+
+  // --- an outline held for a port when Stop came ----------------------------------
+  t.section('an outline held for a port when Stop came');
+  const shop = await h.openPage(browser, site.url(`/outline/shop?token=${token}`));
+  await ready(shop);
+  const shopTab = await ext.tabIdOf(shop);
+  await ext.startCapture({ label: 'held', project: PROJECT });
+  await ext.waitForAttached([shopTab]);
+  await eventOf((e) => e.kind === 'outline' && e.tab === shopTab && e.reason === 'load', 'the load outline of the shop');
+  // The agent's next port never answers, as a worker on its way back does
+  // not yet: what it takes meanwhile is held for it.
+  await ext.evaluate(
+    async (id) =>
+      chrome.scripting.executeScript({
+        target: { tabId: id },
+        func: () => {
+          globalThis.__e2eConnect = chrome.runtime.connect;
+          chrome.runtime.connect = () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {}, disconnect() {} });
+        },
+      }),
+    shopTab,
+  );
+  await ext.restartWorker();
+  const unanswered = await h.waitFor(async () => {
+    const s = (await agentOf(shopTab))?.state;
+    return s?.state === 'armed' && s.port && !s.ready ? s : null;
+  }, { what: 'the agent on a port that does not answer', timeout: 20_000 });
+  await shop.click('#nothing');
+  // The outline after it: the page settles half a second after the click, and is then idle.
+  await h.observationWindow(2000);
+  await ext.stopCapture();
+  await ext.evaluate(
+    async (id) =>
+      chrome.scripting.executeScript({
+        target: { tabId: id },
+        func: () => {
+          chrome.runtime.connect = globalThis.__e2eConnect;
+          delete globalThis.__e2eConnect;
+        },
+      }),
+    shopTab,
+  );
+  const after = await ext.startCapture({ label: 'after held', project: PROJECT });
+  await ext.waitForAttached([shopTab]);
+  const session = await eventOf((e) => e.kind === 'session', 'the session of the next capture');
+  await eventOf((e) => e.kind === 'outline' && e.tab === shopTab && e.reason === 'load', "the next capture's load outline of the shop");
+  // Time for an outline held from before to come after it.
+  await h.observationWindow(1000);
+  const outlinesAfter = (await ext.capturedEvents({ server: ref, project: PROJECT })).filter((e) => e.kind === 'outline' && e.tab === shopTab);
+  t.check(
+    'the next capture records no outline the agent took in the capture before, while its port did not answer',
+    unanswered && session && outlinesAfter.length > 0 && outlinesAfter.every((e) => e.t >= session.t && e.reason !== 'action'),
+    JSON.stringify({ session: session?.t, outlines: outlinesAfter.map((e) => [e.reason, e.t]) }),
+  );
+  await ext.stopCapture();
 });

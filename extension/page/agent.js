@@ -1773,8 +1773,14 @@
     }, wait);
   }
 
-  /** Nothing more is outlined: what was under way, and waiting, is dropped. */
+  /**
+   * Nothing more is outlined: what was under way, and waiting, is dropped,
+   * and so is one held for the port. Called when the document goes away,
+   * at Stop and when disarmed: one held then would go, on the next port, to
+   * the next capture, under its masking policy, or to the next arming.
+   */
   function stopOutlines() {
+    heldOutline = null;
     endSettle();
     clearTimeout(outlineTimer);
     outlineTimer = null;
