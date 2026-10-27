@@ -40,7 +40,9 @@
 // Then, each in a tab of its own, the web UI against a server that fails in
 // a way the protocol allows, answered in the tab's place: a capture whose
 // events cannot be read shows its Requests, and its Timeline says why; an
-// outline that cannot be read says so in the panel.
+// outline that cannot be read says so in the panel; a capture first read
+// with nothing to say it recorded page activity opens on Requests, and
+// stays there through the Refresh that says it did.
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -531,6 +533,40 @@ await h.scenario('web-timeline', async (t) => {
     JSON.stringify(lostPanel),
   );
   await lost.page.close();
+
+  // A capture first read before anything said it recorded page activity, as
+  // one is at its Start on a server that keeps no policy: no policy, no
+  // count, no events yet. It opens on Requests, and stays there through a
+  // Refresh that brings the events, which the person did not ask to see.
+  t.section('a tab not chosen');
+  const firsts = new Set();
+  const early = await openUi(LABEL, {
+    answer: async (req) => {
+      const view = new URL(req.url()).searchParams.get('view');
+      if (!['index', 'events'].includes(view) || firsts.has(view)) return null;
+      firsts.add(view);
+      if (view === 'events') return { status: 200, contentType: 'application/json', body: JSON.stringify({ capture: captureId, count: 0, events: [] }) };
+      const body = await (await fetch(req.url(), { headers: req.headers() })).json();
+      delete body.capture.policy;
+      delete body.capture.events;
+      return { status: 200, contentType: 'application/json', body: JSON.stringify(body) };
+    },
+  });
+  await early.page.waitForSelector('[data-requests] tbody tr', { timeout: 15_000 });
+  const tabShown = () => early.page.$eval('[role=tab][aria-selected=true]', (el) => el.textContent);
+  const openedOn = await tabShown();
+  await refreshIn(early.page);
+  const afterRefresh = await tabShown();
+  const earlyEvents = early.calls.filter((u) => new URL(u).searchParams.get('view') === 'events').map((u) => new URL(u).search);
+  t.check(
+    'a capture that opened on Requests stays there through a Refresh that brings its page activity',
+    openedOn === 'Requests' && afterRefresh === 'Requests' && (await early.page.$('[data-requests] tbody tr')) !== null,
+    `opened on ${openedOn}, after Refresh ${afterRefresh}`,
+  );
+  t.check('and that Refresh read every event, there being none to read after', earlyEvents.length === 2 && earlyEvents.every((q) => !q.includes('after=')), earlyEvents.join(' '));
+  await (await findText(early.page, '[role=tab]', 'Timeline')).click();
+  t.check('its Timeline then shows them', await comes(early.page, (count) => document.querySelectorAll('[data-timeline] > [role=listitem]').length === count, lines.length), `${(await linesOf(early.page)).length} lines of ${lines.length}`);
+  await early.page.close();
 
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
 });

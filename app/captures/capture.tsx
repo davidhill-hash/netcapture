@@ -106,6 +106,10 @@ export function Capture({
   const [events, setEvents] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // The tab the capture opens on, decided once, by its first read: a
+  // Refresh that brings page activity does not move a person off the tab
+  // they are reading.
+  const [opening, setOpening] = useState<CaptureTab>('requests');
   const base = `/api/captures/${encodeURIComponent(id)}?project=${encodeURIComponent(project)}`;
   // Only the latest read may write state: a slow one must not undo a Refresh.
   const run = useRef(0);
@@ -138,6 +142,8 @@ export function Capture({
           ? { index, events: null, eventCount: 0, eventsError: rows.error }
           : { index, events: rows ? rows.events : null, eventCount: rows?.count ?? 0, eventsError: null },
       );
+      // A capture whose events could not be read opens on what could be.
+      setOpening(rows && !('error' in rows) ? openingTab(index.capture, rows.events) : 'requests');
     })().catch(failed);
     return () => controller.abort();
   }, [secret, base, failed]);
@@ -175,8 +181,7 @@ export function Capture({
   if (!read || !timeline) return error ? <ErrorLine text={error} /> : <p style={NOTE}>Loading…</p>;
 
   const meta = read.index.capture;
-  // A capture whose events could not be read opens on what could be.
-  const shown: CaptureTab = events ? (tab ?? (read.eventsError !== null ? 'requests' : openingTab(meta, read.events))) : 'requests';
+  const shown: CaptureTab = events ? (tab ?? opening) : 'requests';
   return (
     <div>
       <div
