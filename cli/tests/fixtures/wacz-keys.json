@@ -1,0 +1,518 @@
+{
+ "about": "Golden vectors for cli/wacz.mjs, generated once with warcio.js 2.4.12 and wabac.js 2.27.4, which are not dependencies of netcapture. For each request: key is what warcio.js postToGetUrl() makes of it, its body given as text as a page sends it, with the 4,096-character limit of warcio.js's CDX indexer (url and query as it sets them, urlkey its getSurt()); lookup is the URL wabac.js's ArchiveRequest.convertPostToGet() looks the request up by in ReplayWeb.page, or null when it looks it up by its own URL. surt is getSurt() of each URL.",
+ "post": [
+  {
+   "name": "form",
+   "method": "POST",
+   "url": "https://blog.example.com/login",
+   "contentType": "application/x-www-form-urlencoded",
+   "body": "a=1&b=hello%20world&c=%E2%9C%93",
+   "key": {
+    "url": "https://blog.example.com/login?__wb_method=POST&a=1&b=hello world&c=✓",
+    "query": "a=1&b=hello%20world&c=%E2%9C%93",
+    "urlkey": "com,example,blog)/login?__wb_method=post&a=1&b=hello%20world&c=%E2%9C%93"
+   },
+   "lookup": "https://blog.example.com/login?__wb_method=POST&a=1&b=hello world&c=✓"
+  },
+  {
+   "name": "form plus",
+   "method": "POST",
+   "url": "https://blog.example.com/search?token=walk",
+   "contentType": "application/x-www-form-urlencoded",
+   "body": "q=tea+cups&r=%2B1&s=a%26b",
+   "key": {
+    "url": "https://blog.example.com/search?token=walk&__wb_method=POST&q=tea+cups&r=%2B1&s=a%26b",
+    "query": "q=tea+cups&r=%2B1&s=a%26b",
+    "urlkey": "com,example,blog)/search?__wb_method=post&q=tea+cups&r=%2b1&s=a%26b&token=walk"
+   },
+   "lookup": "https://blog.example.com/search?token=walk&__wb_method=POST&q=tea+cups&r=%2B1&s=a%26b"
+  },
+  {
+   "name": "form charset",
+   "method": "POST",
+   "url": "https://blog.example.com/login",
+   "contentType": "application/x-www-form-urlencoded; charset=UTF-8",
+   "body": "user=ada%40example.com&password=%5Bmasked%3Apassword%5D",
+   "key": {
+    "url": "https://blog.example.com/login?__wb_method=POST&user=ada%40example.com&password=[masked%3Apassword]",
+    "query": "user=ada%40example.com&password=%5Bmasked%3Apassword%5D",
+    "urlkey": "com,example,blog)/login?__wb_method=post&password=[masked%3apassword]&user=ada%40example.com"
+   },
+   "lookup": "https://blog.example.com/login?__wb_method=POST&user=ada%40example.com&password=[masked%3Apassword]"
+  },
+  {
+   "name": "form bad escape",
+   "method": "POST",
+   "url": "https://blog.example.com/login",
+   "contentType": "application/x-www-form-urlencoded",
+   "body": "a=%E0%A4%A&b=2",
+   "key": {
+    "url": "https://blog.example.com/login?__wb_method=POST&",
+    "query": "a=%E0%A4%A&b=2",
+    "urlkey": "com,example,blog)/login?&__wb_method=post"
+   },
+   "lookup": "https://blog.example.com/login?__wb_method=POST&"
+  },
+  {
+   "name": "form empty",
+   "method": "POST",
+   "url": "https://blog.example.com/empty",
+   "contentType": "application/x-www-form-urlencoded",
+   "body": "",
+   "key": {
+    "url": "https://blog.example.com/empty?__wb_method=POST&",
+    "query": "",
+    "urlkey": "com,example,blog)/empty?&__wb_method=post"
+   },
+   "lookup": "https://blog.example.com/empty?__wb_method=POST&"
+  },
+  {
+   "name": "json",
+   "method": "POST",
+   "url": "https://shop.example.com/api/search",
+   "contentType": "application/json",
+   "body": "{\"q\":\"tea\",\"n\":1,\"tags\":[\"a\",\"b\"],\"nested\":{\"x\":true,\"y\":null,\"empty\":\"\",\"zero\":0}}",
+   "key": {
+    "url": "https://shop.example.com/api/search?__wb_method=POST&q=tea&n=1&tags=a&tags.2_=b&x=true&y=null&zero=0",
+    "query": "q=tea&n=1&tags=a&tags.2_=b&x=true&y=null&zero=0",
+    "urlkey": "com,example,shop)/api/search?__wb_method=post&n=1&q=tea&tags.2_=b&tags=a&x=true&y=null&zero=0"
+   },
+   "lookup": "https://shop.example.com/api/search?__wb_method=POST&q=tea&n=1&tags=a&tags.2_=b&x=true&y=null&zero=0"
+  },
+  {
+   "name": "json dupes",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json",
+   "body": "{\"a\":1,\"b\":{\"a\":2},\"c\":[{\"a\":3},{\"a\":4}],\"a.2_\":\"x\"}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&a=1&a.2_=2&a.3_=3&a.4_=4&a.2_.2_=x",
+    "query": "a=1&a.2_=2&a.3_=3&a.4_=4&a.2_.2_=x",
+    "urlkey": "com,example,shop)/api/x?__wb_method=post&a.2_.2_=x&a.2_=2&a.3_=3&a.4_=4&a=1"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&a=1&a.2_=2&a.3_=3&a.4_=4&a.2_.2_=x"
+  },
+  {
+   "name": "json charset",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json; charset=utf-8",
+   "body": "{\"name\":\"Adé Lovelace\",\"note\":\"a b&c=d\"}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&name=Adé+Lovelace&note=a+b%26c%3Dd",
+    "query": "name=Ad%C3%A9+Lovelace&note=a+b%26c%3Dd",
+    "urlkey": "com,example,shop)/api/x?__wb_method=post&name=ad%C3%A9+lovelace&note=a+b%26c%3dd"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&name=Adé+Lovelace&note=a+b%26c%3Dd"
+  },
+  {
+   "name": "json numbers",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json",
+   "body": "{\"price\":1.50,\"big\":12345678901234567890,\"exp\":1e21,\"neg\":-0,\"f\":false}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&price=1.5&big=12345678901234567000&exp=1e%2B21&neg=0&f=false",
+    "query": "price=1.5&big=12345678901234567000&exp=1e%2B21&neg=0&f=false",
+    "urlkey": "com,example,shop)/api/x?__wb_method=post&big=12345678901234567000&exp=1e%2b21&f=false&neg=0&price=1.5"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&price=1.5&big=12345678901234567000&exp=1e%2B21&neg=0&f=false"
+  },
+  {
+   "name": "json proto",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json",
+   "body": "{\"__proto__\":{\"admin\":true},\"10\":\"ten\",\"2\":\"two\",\"b\":\"bee\"}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&2=two&10=ten&admin=true&b=bee",
+    "query": "2=two&10=ten&admin=true&b=bee",
+    "urlkey": "com,example,shop)/api/x?10=ten&2=two&__wb_method=post&admin=true&b=bee"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&2=two&10=ten&admin=true&b=bee"
+  },
+  {
+   "name": "json top array",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json",
+   "body": "[1,\"two\",{\"three\":3}]",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&=1&.2_=two&three=3",
+    "query": "=1&.2_=two&three=3",
+    "urlkey": "com,example,shop)/api/x?.2_=two&=1&__wb_method=post&three=3"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&=1&.2_=two&three=3"
+  },
+  {
+   "name": "json top string",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json",
+   "body": "\"just text\"",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&=just+text",
+    "query": "=just+text",
+    "urlkey": "com,example,shop)/api/x?=just+text&__wb_method=post"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&=just+text"
+  },
+  {
+   "name": "json invalid",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json",
+   "body": "{\"a\":",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&",
+    "query": "",
+    "urlkey": "com,example,shop)/api/x?&__wb_method=post"
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&"
+  },
+  {
+   "name": "json graphql",
+   "method": "POST",
+   "url": "https://shop.example.com/graphql?token=walk",
+   "contentType": "application/json",
+   "body": "{\"operationName\":\"SearchProducts\",\"variables\":{\"q\":\"tea\",\"first\":10},\"query\":\"query SearchProducts($q: String!) { products(q: $q) { id } }\"}",
+   "key": {
+    "url": "https://shop.example.com/graphql?token=walk&__wb_method=POST&operationName=SearchProducts&q=tea&first=10&query=query+SearchProducts(%24q%3A+String!)+{+products(q%3A+%24q)+{+id+}+}",
+    "query": "operationName=SearchProducts&q=tea&first=10&query=query+SearchProducts%28%24q%3A+String%21%29+%7B+products%28q%3A+%24q%29+%7B+id+%7D+%7D",
+    "urlkey": "com,example,shop)/graphql?__wb_method=post&first=10&operationname=searchproducts&q=tea&query=query+searchproducts(%24q%3a+string!)+{+products(q%3a+%24q)+{+id+}+}&token=walk"
+   },
+   "lookup": "https://shop.example.com/graphql?token=walk&__wb_method=POST&operationName=SearchProducts&q=tea&first=10&query=query+SearchProducts(%24q%3A+String!)+{+products(q%3A+%24q)+{+id+}+}"
+  },
+  {
+   "name": "json big",
+   "method": "POST",
+   "url": "https://shop.example.com/api/bulk",
+   "contentType": "application/json",
+   "body": "{\"rows\":[{\"i\":0,\"text\":\"row 0 of the table\"},{\"i\":1,\"text\":\"row 1 of the table\"},{\"i\":2,\"text\":\"row 2 of the table\"},{\"i\":3,\"text\":\"row 3 of the table\"},{\"i\":4,\"text\":\"row 4 of the table\"},{\"i\":5,\"text\":\"row 5 of the table\"},{\"i\":6,\"text\":\"row 6 of the table\"},{\"i\":7,\"text\":\"row 7 of the table\"},{\"i\":8,\"text\":\"row 8 of the table\"},{\"i\":9,\"text\":\"row 9 of the table\"},{\"i\":10,\"text\":\"row 10 of the table\"},{\"i\":11,\"text\":\"row 11 of the table\"},{\"i\":12,\"text\":\"row 12 of the table\"},{\"i\":13,\"text\":\"row 13 of the table\"},{\"i\":14,\"text\":\"row 14 of the table\"},{\"i\":15,\"text\":\"row 15 of the table\"},{\"i\":16,\"text\":\"row 16 of the table\"},{\"i\":17,\"text\":\"row 17 of the table\"},{\"i\":18,\"text\":\"row 18 of the table\"},{\"i\":19,\"text\":\"row 19 of the table\"},{\"i\":20,\"text\":\"row 20 of the table\"},{\"i\":21,\"text\":\"row 21 of the table\"},{\"i\":22,\"text\":\"row 22 of the table\"},{\"i\":23,\"text\":\"row 23 of the table\"},{\"i\":24,\"text\":\"row 24 of the table\"},{\"i\":25,\"text\":\"row 25 of the table\"},{\"i\":26,\"text\":\"row 26 of the table\"},{\"i\":27,\"text\":\"row 27 of the table\"},{\"i\":28,\"text\":\"row 28 of the table\"},{\"i\":29,\"text\":\"row 29 of the table\"},{\"i\":30,\"text\":\"row 30 of the table\"},{\"i\":31,\"text\":\"row 31 of the table\"},{\"i\":32,\"text\":\"row 32 of the table\"},{\"i\":33,\"text\":\"row 33 of the table\"},{\"i\":34,\"text\":\"row 34 of the table\"},{\"i\":35,\"text\":\"row 35 of the table\"},{\"i\":36,\"text\":\"row 36 of the table\"},{\"i\":37,\"text\":\"row 37 of the table\"},{\"i\":38,\"text\":\"row 38 of the table\"},{\"i\":39,\"text\":\"row 39 of the table\"},{\"i\":40,\"text\":\"row 40 of the table\"},{\"i\":41,\"text\":\"row 41 of the table\"},{\"i\":42,\"text\":\"row 42 of the table\"},{\"i\":43,\"text\":\"row 43 of the table\"},{\"i\":44,\"text\":\"row 44 of the table\"},{\"i\":45,\"text\":\"row 45 of the table\"},{\"i\":46,\"text\":\"row 46 of the table\"},{\"i\":47,\"text\":\"row 47 of the table\"},{\"i\":48,\"text\":\"row 48 of the table\"},{\"i\":49,\"text\":\"row 49 of the table\"},{\"i\":50,\"text\":\"row 50 of the table\"},{\"i\":51,\"text\":\"row 51 of the table\"},{\"i\":52,\"text\":\"row 52 of the table\"},{\"i\":53,\"text\":\"row 53 of the table\"},{\"i\":54,\"text\":\"row 54 of the table\"},{\"i\":55,\"text\":\"row 55 of the table\"},{\"i\":56,\"text\":\"row 56 of the table\"},{\"i\":57,\"text\":\"row 57 of the table\"},{\"i\":58,\"text\":\"row 58 of the table\"},{\"i\":59,\"text\":\"row 59 of the table\"},{\"i\":60,\"text\":\"row 60 of the table\"},{\"i\":61,\"text\":\"row 61 of the table\"},{\"i\":62,\"text\":\"row 62 of the table\"},{\"i\":63,\"text\":\"row 63 of the table\"},{\"i\":64,\"text\":\"row 64 of the table\"},{\"i\":65,\"text\":\"row 65 of the table\"},{\"i\":66,\"text\":\"row 66 of the table\"},{\"i\":67,\"text\":\"row 67 of the table\"},{\"i\":68,\"text\":\"row 68 of the table\"},{\"i\":69,\"text\":\"row 69 of the table\"},{\"i\":70,\"text\":\"row 70 of the table\"},{\"i\":71,\"text\":\"row 71 of the table\"},{\"i\":72,\"text\":\"row 72 of the table\"},{\"i\":73,\"text\":\"row 73 of the table\"},{\"i\":74,\"text\":\"row 74 of the table\"},{\"i\":75,\"text\":\"row 75 of the table\"},{\"i\":76,\"text\":\"row 76 of the table\"},{\"i\":77,\"text\":\"row 77 of the table\"},{\"i\":78,\"text\":\"row 78 of the table\"},{\"i\":79,\"text\":\"row 79 of the table\"},{\"i\":80,\"text\":\"row 80 of the table\"},{\"i\":81,\"text\":\"row 81 of the table\"},{\"i\":82,\"text\":\"row 82 of the table\"},{\"i\":83,\"text\":\"row 83 of the table\"},{\"i\":84,\"text\":\"row 84 of the table\"},{\"i\":85,\"text\":\"row 85 of the table\"},{\"i\":86,\"text\":\"row 86 of the table\"},{\"i\":87,\"text\":\"row 87 of the table\"},{\"i\":88,\"text\":\"row 88 of the table\"},{\"i\":89,\"text\":\"row 89 of the table\"},{\"i\":90,\"text\":\"row 90 of the table\"},{\"i\":91,\"text\":\"row 91 of the table\"},{\"i\":92,\"text\":\"row 92 of the table\"},{\"i\":93,\"text\":\"row 93 of the table\"},{\"i\":94,\"text\":\"row 94 of the table\"},{\"i\":95,\"text\":\"row 95 of the table\"},{\"i\":96,\"text\":\"row 96 of the table\"},{\"i\":97,\"text\":\"row 97 of the table\"},{\"i\":98,\"text\":\"row 98 of the table\"},{\"i\":99,\"text\":\"row 99 of the table\"},{\"i\":100,\"text\":\"row 100 of the table\"},{\"i\":101,\"text\":\"row 101 of the table\"},{\"i\":102,\"text\":\"row 102 of the table\"},{\"i\":103,\"text\":\"row 103 of the table\"},{\"i\":104,\"text\":\"row 104 of the table\"},{\"i\":105,\"text\":\"row 105 of the table\"},{\"i\":106,\"text\":\"row 106 of the table\"},{\"i\":107,\"text\":\"row 107 of the table\"},{\"i\":108,\"text\":\"row 108 of the table\"},{\"i\":109,\"text\":\"row 109 of the table\"},{\"i\":110,\"text\":\"row 110 of the table\"},{\"i\":111,\"text\":\"row 111 of the table\"},{\"i\":112,\"text\":\"row 112 of the table\"},{\"i\":113,\"text\":\"row 113 of the table\"},{\"i\":114,\"text\":\"row 114 of the table\"},{\"i\":115,\"text\":\"row 115 of the table\"},{\"i\":116,\"text\":\"row 116 of the table\"},{\"i\":117,\"text\":\"row 117 of the table\"},{\"i\":118,\"text\":\"row 118 of the table\"},{\"i\":119,\"text\":\"row 119 of the table\"},{\"i\":120,\"text\":\"row 120 of the table\"},{\"i\":121,\"text\":\"row 121 of the table\"},{\"i\":122,\"text\":\"row 122 of the table\"},{\"i\":123,\"text\":\"row 123 of the table\"},{\"i\":124,\"text\":\"row 124 of the table\"},{\"i\":125,\"text\":\"row 125 of the table\"},{\"i\":126,\"text\":\"row 126 of the table\"},{\"i\":127,\"text\":\"row 127 of the table\"},{\"i\":128,\"text\":\"row 128 of the table\"},{\"i\":129,\"text\":\"row 129 of the table\"},{\"i\":130,\"text\":\"row 130 of the table\"},{\"i\":131,\"text\":\"row 131 of the table\"},{\"i\":132,\"text\":\"row 132 of the table\"},{\"i\":133,\"text\":\"row 133 of the table\"},{\"i\":134,\"text\":\"row 134 of the table\"},{\"i\":135,\"text\":\"row 135 of the table\"},{\"i\":136,\"text\":\"row 136 of the table\"},{\"i\":137,\"text\":\"row 137 of the table\"},{\"i\":138,\"text\":\"row 138 of the table\"},{\"i\":139,\"text\":\"row 139 of the table\"},{\"i\":140,\"text\":\"row 140 of the table\"},{\"i\":141,\"text\":\"row 141 of the table\"},{\"i\":142,\"text\":\"row 142 of the table\"},{\"i\":143,\"text\":\"row 143 of the table\"},{\"i\":144,\"text\":\"row 144 of the table\"},{\"i\":145,\"text\":\"row 145 of the table\"},{\"i\":146,\"text\":\"row 146 of the table\"},{\"i\":147,\"text\":\"row 147 of the table\"},{\"i\":148,\"text\":\"row 148 of the table\"},{\"i\":149,\"text\":\"row 149 of the table\"},{\"i\":150,\"text\":\"row 150 of the table\"},{\"i\":151,\"text\":\"row 151 of the table\"},{\"i\":152,\"text\":\"row 152 of the table\"},{\"i\":153,\"text\":\"row 153 of the table\"},{\"i\":154,\"text\":\"row 154 of the table\"},{\"i\":155,\"text\":\"row 155 of the table\"},{\"i\":156,\"text\":\"row 156 of the table\"},{\"i\":157,\"text\":\"row 157 of the table\"},{\"i\":158,\"text\":\"row 158 of the table\"},{\"i\":159,\"text\":\"row 159 of the table\"},{\"i\":160,\"text\":\"row 160 of the table\"},{\"i\":161,\"text\":\"row 161 of the table\"},{\"i\":162,\"text\":\"row 162 of the table\"},{\"i\":163,\"text\":\"row 163 of the table\"},{\"i\":164,\"text\":\"row 164 of the table\"},{\"i\":165,\"text\":\"row 165 of the table\"},{\"i\":166,\"text\":\"row 166 of the table\"},{\"i\":167,\"text\":\"row 167 of the table\"},{\"i\":168,\"text\":\"row 168 of the table\"},{\"i\":169,\"text\":\"row 169 of the table\"},{\"i\":170,\"text\":\"row 170 of the table\"},{\"i\":171,\"text\":\"row 171 of the table\"},{\"i\":172,\"text\":\"row 172 of the table\"},{\"i\":173,\"text\":\"row 173 of the table\"},{\"i\":174,\"text\":\"row 174 of the table\"},{\"i\":175,\"text\":\"row 175 of the table\"},{\"i\":176,\"text\":\"row 176 of the table\"},{\"i\":177,\"text\":\"row 177 of the table\"},{\"i\":178,\"text\":\"row 178 of the table\"},{\"i\":179,\"text\":\"row 179 of the table\"},{\"i\":180,\"text\":\"row 180 of the table\"},{\"i\":181,\"text\":\"row 181 of the table\"},{\"i\":182,\"text\":\"row 182 of the table\"},{\"i\":183,\"text\":\"row 183 of the table\"},{\"i\":184,\"text\":\"row 184 of the table\"},{\"i\":185,\"text\":\"row 185 of the table\"},{\"i\":186,\"text\":\"row 186 of the table\"},{\"i\":187,\"text\":\"row 187 of the table\"},{\"i\":188,\"text\":\"row 188 of the table\"},{\"i\":189,\"text\":\"row 189 of the table\"},{\"i\":190,\"text\":\"row 190 of the table\"},{\"i\":191,\"text\":\"row 191 of the table\"},{\"i\":192,\"text\":\"row 192 of the table\"},{\"i\":193,\"text\":\"row 193 of the table\"},{\"i\":194,\"text\":\"row 194 of the table\"},{\"i\":195,\"text\":\"row 195 of the table\"},{\"i\":196,\"text\":\"row 196 of the table\"},{\"i\":197,\"text\":\"row 197 of the table\"},{\"i\":198,\"text\":\"row 198 of the table\"},{\"i\":199,\"text\":\"row 199 of the table\"},{\"i\":200,\"text\":\"row 200 of the table\"},{\"i\":201,\"text\":\"row 201 of the table\"},{\"i\":202,\"text\":\"row 202 of the table\"},{\"i\":203,\"text\":\"row 203 of the table\"},{\"i\":204,\"text\":\"row 204 of the table\"},{\"i\":205,\"text\":\"row 205 of the table\"},{\"i\":206,\"text\":\"row 206 of the table\"},{\"i\":207,\"text\":\"row 207 of the table\"},{\"i\":208,\"text\":\"row 208 of the table\"},{\"i\":209,\"text\":\"row 209 of the table\"},{\"i\":210,\"text\":\"row 210 of the table\"},{\"i\":211,\"text\":\"row 211 of the table\"},{\"i\":212,\"text\":\"row 212 of the table\"},{\"i\":213,\"text\":\"row 213 of the table\"},{\"i\":214,\"text\":\"row 214 of the table\"},{\"i\":215,\"text\":\"row 215 of the table\"},{\"i\":216,\"text\":\"row 216 of the table\"},{\"i\":217,\"text\":\"row 217 of the table\"},{\"i\":218,\"text\":\"row 218 of the table\"},{\"i\":219,\"text\":\"row 219 of the table\"},{\"i\":220,\"text\":\"row 220 of the table\"},{\"i\":221,\"text\":\"row 221 of the table\"},{\"i\":222,\"text\":\"row 222 of the table\"},{\"i\":223,\"text\":\"row 223 of the table\"},{\"i\":224,\"text\":\"row 224 of the table\"},{\"i\":225,\"text\":\"row 225 of the table\"},{\"i\":226,\"text\":\"row 226 of the table\"},{\"i\":227,\"text\":\"row 227 of the table\"},{\"i\":228,\"text\":\"row 228 of the table\"},{\"i\":229,\"text\":\"row 229 of the table\"},{\"i\":230,\"text\":\"row 230 of the table\"},{\"i\":231,\"text\":\"row 231 of the table\"},{\"i\":232,\"text\":\"row 232 of the table\"},{\"i\":233,\"text\":\"row 233 of the table\"},{\"i\":234,\"text\":\"row 234 of the table\"},{\"i\":235,\"text\":\"row 235 of the table\"},{\"i\":236,\"text\":\"row 236 of the table\"},{\"i\":237,\"text\":\"row 237 of the table\"},{\"i\":238,\"text\":\"row 238 of the table\"},{\"i\":239,\"text\":\"row 239 of the table\"},{\"i\":240,\"text\":\"row 240 of the table\"},{\"i\":241,\"text\":\"row 241 of the table\"},{\"i\":242,\"text\":\"row 242 of the table\"},{\"i\":243,\"text\":\"row 243 of the table\"},{\"i\":244,\"text\":\"row 244 of the table\"},{\"i\":245,\"text\":\"row 245 of the table\"},{\"i\":246,\"text\":\"row 246 of the table\"},{\"i\":247,\"text\":\"row 247 of the table\"},{\"i\":248,\"text\":\"row 248 of the table\"},{\"i\":249,\"text\":\"row 249 of the table\"},{\"i\":250,\"text\":\"row 250 of the table\"},{\"i\":251,\"text\":\"row 251 of the table\"},{\"i\":252,\"text\":\"row 252 of the table\"},{\"i\":253,\"text\":\"row 253 of the table\"},{\"i\":254,\"text\":\"row 254 of the table\"},{\"i\":255,\"text\":\"row 255 of the table\"},{\"i\":256,\"text\":\"row 256 of the table\"},{\"i\":257,\"text\":\"row 257 of the table\"},{\"i\":258,\"text\":\"row 258 of the table\"},{\"i\":259,\"text\":\"row 259 of the table\"},{\"i\":260,\"text\":\"row 260 of the table\"},{\"i\":261,\"text\":\"row 261 of the table\"},{\"i\":262,\"text\":\"row 262 of the table\"},{\"i\":263,\"text\":\"row 263 of the table\"},{\"i\":264,\"text\":\"row 264 of the table\"},{\"i\":265,\"text\":\"row 265 of the table\"},{\"i\":266,\"text\":\"row 266 of the table\"},{\"i\":267,\"text\":\"row 267 of the table\"},{\"i\":268,\"text\":\"row 268 of the table\"},{\"i\":269,\"text\":\"row 269 of the table\"},{\"i\":270,\"text\":\"row 270 of the table\"},{\"i\":271,\"text\":\"row 271 of the table\"},{\"i\":272,\"text\":\"row 272 of the table\"},{\"i\":273,\"text\":\"row 273 of the table\"},{\"i\":274,\"text\":\"row 274 of the table\"},{\"i\":275,\"text\":\"row 275 of the table\"},{\"i\":276,\"text\":\"row 276 of the table\"},{\"i\":277,\"text\":\"row 277 of the table\"},{\"i\":278,\"text\":\"row 278 of the table\"},{\"i\":279,\"text\":\"row 279 of the table\"},{\"i\":280,\"text\":\"row 280 of the table\"},{\"i\":281,\"text\":\"row 281 of the table\"},{\"i\":282,\"text\":\"row 282 of the table\"},{\"i\":283,\"text\":\"row 283 of the table\"},{\"i\":284,\"text\":\"row 284 of the table\"},{\"i\":285,\"text\":\"row 285 of the table\"},{\"i\":286,\"text\":\"row 286 of the table\"},{\"i\":287,\"text\":\"row 287 of the table\"},{\"i\":288,\"text\":\"row 288 of the table\"},{\"i\":289,\"text\":\"row 289 of the table\"},{\"i\":290,\"text\":\"row 290 of the table\"},{\"i\":291,\"text\":\"row 291 of the table\"},{\"i\":292,\"text\":\"row 292 of the table\"},{\"i\":293,\"text\":\"row 293 of the table\"},{\"i\":294,\"text\":\"row 294 of the table\"},{\"i\":295,\"text\":\"row 295 of the table\"},{\"i\":296,\"text\":\"row 296 of the table\"},{\"i\":297,\"text\":\"row 297 of the table\"},{\"i\":298,\"text\":\"row 298 of the table\"},{\"i\":299,\"text\":\"row 299 of the table\"}]}",
+   "key": {
+    "url": "https://shop.example.com/api/bulk?__wb_method=POST&i=0&text=row+0+of+the+table&i.2_=1&text.2_=row+1+of+the+table&i.3_=2&text.3_=row+2+of+the+table&i.4_=3&text.4_=row+3+of+the+table&i.5_=4&text.5_=row+4+of+the+table&i.6_=5&text.6_=row+5+of+the+table&i.7_=6&text.7_=row+6+of+the+table&i.8_=7&text.8_=row+7+of+the+table&i.9_=8&text.9_=row+8+of+the+table&i.10_=9&text.10_=row+9+of+the+table&i.11_=10&text.11_=row+10+of+the+table&i.12_=11&text.12_=row+11+of+the+table&i.13_=12&text.13_=row+12+of+the+table&i.14_=13&text.14_=row+13+of+the+table&i.15_=14&text.15_=row+14+of+the+table&i.16_=15&text.16_=row+15+of+the+table&i.17_=16&text.17_=row+16+of+the+table&i.18_=17&text.18_=row+17+of+the+table&i.19_=18&text.19_=row+18+of+the+table&i.20_=19&text.20_=row+19+of+the+table&i.21_=20&text.21_=row+20+of+the+table&i.22_=21&text.22_=row+21+of+the+table&i.23_=22&text.23_=row+22+of+the+table&i.24_=23&text.24_=row+23+of+the+table&i.25_=24&text.25_=row+24+of+the+table&i.26_=25&text.26_=row+25+of+the+table&i.27_=26&text.27_=row+26+of+the+table&i.28_=27&text.28_=row+27+of+the+table&i.29_=28&text.29_=row+28+of+the+table&i.30_=29&text.30_=row+29+of+the+table&i.31_=30&text.31_=row+30+of+the+table&i.32_=31&text.32_=row+31+of+the+table&i.33_=32&text.33_=row+32+of+the+table&i.34_=33&text.34_=row+33+of+the+table&i.35_=34&text.35_=row+34+of+the+table&i.36_=35&text.36_=row+35+of+the+table&i.37_=36&text.37_=row+36+of+the+table&i.38_=37&text.38_=row+37+of+the+table&i.39_=38&text.39_=row+38+of+the+table&i.40_=39&text.40_=row+39+of+the+table&i.41_=40&text.41_=row+40+of+the+table&i.42_=41&text.42_=row+41+of+the+table&i.43_=42&text.43_=row+42+of+the+table&i.44_=43&text.44_=row+43+of+the+table&i.45_=44&text.45_=row+44+of+the+table&i.46_=45&text.46_=row+45+of+the+table&i.47_=46&text.47_=row+46+of+the+table&i.48_=47&text.48_=row+47+of+the+table&i.49_=48&text.49_=row+48+of+the+table&i.50_=49&text.50_=row+49+of+the+table&i.51_=50&text.51_=row+50+of+the+table&i.52_=51&text.52_=row+51+of+the+table&i.53_=52&text.53_=row+52+of+the+table&i.54_=53&text.54_=row+53+of+the+table&i.55_=54&text.55_=row+54+of+the+table&i.56_=55&text.56_=row+55+of+the+table&i.57_=56&text.57_=row+56+of+the+table&i.58_=57&text.58_=row+57+of+the+table&i.59_=58&text.59_=row+58+of+the+table&i.60_=59&text.60_=row+59+of+the+table&i.61_=60&text.61_=row+60+of+the+table&i.62_=61&text.62_=row+61+of+the+table&i.63_=62&text.63_=row+62+of+the+table&i.64_=63&text.64_=row+63+of+the+table&i.65_=64&text.65_=row+64+of+the+table&i.66_=65&text.66_=row+65+of+the+table&i.67_=66&text.67_=row+66+of+the+table&i.68_=67&text.68_=row+67+of+the+table&i.69_=68&text.69_=row+68+of+the+table&i.70_=69&text.70_=row+69+of+the+table&i.71_=70&text.71_=row+70+of+the+table&i.72_=71&text.72_=row+71+of+the+table&i.73_=72&text.73_=row+72+of+the+table&i.74_=73&text.74_=row+73+of+the+table&i.75_=74&text.75_=row+74+of+the+table&i.76_=75&text.76_=row+75+of+the+table&i.77_=76&text.77_=row+76+of+the+table&i.78_=77&text.78_=row+77+of+the+table&i.79_=78&text.79_=row+78+of+the+table&i.80_=79&text.80_=row+79+of+the+table&i.81_=80&text.81_=row+80+of+the+table&i.82_=81&text.82_=row+81+of+the+table&i.83_=82&text.83_=row+82+of+the+table&i.84_=83&text.84_=row+83+of+the+table&i.85_=84&text.85_=row+84+of+the+table&i.86_=85&text.86_=row+85+of+the+table&i.87_=86&text.87_=row+86+of+the+table&i.88_=87&text.88_=row+87+of+the+table&i.89_=88&text.89_=row+88+of+the+table&i.90_=89&text.90_=row+89+of+the+table&i.91_=90&text.91_=row+90+of+the+table&i.92_=91&text.92_=row+91+of+the+table&i.93_=92&text.93_=row+92+of+the+table&i.94_=93&text.94_=row+93+of+the+table&i.95_=94&text.95_=row+94+of+the+table&i.96_=95&text.96_=row+95+of+the+table&i.97_=96&text.97_=row+96+of+the+table&i.98_=97&text.98_=row+97+of+the+table&i.99_=98&text.99_=row+98+of+the+table&i.100_=99&text.100_=row+99+of+the+table&i.101_=100&text.101_=row+100+of+the+table&i.102_=101&text.102_=row+101+of+the+table&i.103_=102&text.103_=row+102+of+the+table&i.104_=103&text.104_=row+103+of+the+table&i.105_=104&text.105_=row+104+of+the+table&i.106_=105&text.106_=row+105+of+the+table&i.107_=106&text.107_=row+106+of+the+table&i.108_=107&text.108_=row+107+of+the+table&i.",
+    "query": "i=0&text=row+0+of+the+table&i.2_=1&text.2_=row+1+of+the+table&i.3_=2&text.3_=row+2+of+the+table&i.4_=3&text.4_=row+3+of+the+table&i.5_=4&text.5_=row+4+of+the+table&i.6_=5&text.6_=row+5+of+the+table&i.7_=6&text.7_=row+6+of+the+table&i.8_=7&text.8_=row+7+of+the+table&i.9_=8&text.9_=row+8+of+the+table&i.10_=9&text.10_=row+9+of+the+table&i.11_=10&text.11_=row+10+of+the+table&i.12_=11&text.12_=row+11+of+the+table&i.13_=12&text.13_=row+12+of+the+table&i.14_=13&text.14_=row+13+of+the+table&i.15_=14&text.15_=row+14+of+the+table&i.16_=15&text.16_=row+15+of+the+table&i.17_=16&text.17_=row+16+of+the+table&i.18_=17&text.18_=row+17+of+the+table&i.19_=18&text.19_=row+18+of+the+table&i.20_=19&text.20_=row+19+of+the+table&i.21_=20&text.21_=row+20+of+the+table&i.22_=21&text.22_=row+21+of+the+table&i.23_=22&text.23_=row+22+of+the+table&i.24_=23&text.24_=row+23+of+the+table&i.25_=24&text.25_=row+24+of+the+table&i.26_=25&text.26_=row+25+of+the+table&i.27_=26&text.27_=row+26+of+the+table&i.28_=27&text.28_=row+27+of+the+table&i.29_=28&text.29_=row+28+of+the+table&i.30_=29&text.30_=row+29+of+the+table&i.31_=30&text.31_=row+30+of+the+table&i.32_=31&text.32_=row+31+of+the+table&i.33_=32&text.33_=row+32+of+the+table&i.34_=33&text.34_=row+33+of+the+table&i.35_=34&text.35_=row+34+of+the+table&i.36_=35&text.36_=row+35+of+the+table&i.37_=36&text.37_=row+36+of+the+table&i.38_=37&text.38_=row+37+of+the+table&i.39_=38&text.39_=row+38+of+the+table&i.40_=39&text.40_=row+39+of+the+table&i.41_=40&text.41_=row+40+of+the+table&i.42_=41&text.42_=row+41+of+the+table&i.43_=42&text.43_=row+42+of+the+table&i.44_=43&text.44_=row+43+of+the+table&i.45_=44&text.45_=row+44+of+the+table&i.46_=45&text.46_=row+45+of+the+table&i.47_=46&text.47_=row+46+of+the+table&i.48_=47&text.48_=row+47+of+the+table&i.49_=48&text.49_=row+48+of+the+table&i.50_=49&text.50_=row+49+of+the+table&i.51_=50&text.51_=row+50+of+the+table&i.52_=51&text.52_=row+51+of+the+table&i.53_=52&text.53_=row+52+of+the+table&i.54_=53&text.54_=row+53+of+the+table&i.55_=54&text.55_=row+54+of+the+table&i.56_=55&text.56_=row+55+of+the+table&i.57_=56&text.57_=row+56+of+the+table&i.58_=57&text.58_=row+57+of+the+table&i.59_=58&text.59_=row+58+of+the+table&i.60_=59&text.60_=row+59+of+the+table&i.61_=60&text.61_=row+60+of+the+table&i.62_=61&text.62_=row+61+of+the+table&i.63_=62&text.63_=row+62+of+the+table&i.64_=63&text.64_=row+63+of+the+table&i.65_=64&text.65_=row+64+of+the+table&i.66_=65&text.66_=row+65+of+the+table&i.67_=66&text.67_=row+66+of+the+table&i.68_=67&text.68_=row+67+of+the+table&i.69_=68&text.69_=row+68+of+the+table&i.70_=69&text.70_=row+69+of+the+table&i.71_=70&text.71_=row+70+of+the+table&i.72_=71&text.72_=row+71+of+the+table&i.73_=72&text.73_=row+72+of+the+table&i.74_=73&text.74_=row+73+of+the+table&i.75_=74&text.75_=row+74+of+the+table&i.76_=75&text.76_=row+75+of+the+table&i.77_=76&text.77_=row+76+of+the+table&i.78_=77&text.78_=row+77+of+the+table&i.79_=78&text.79_=row+78+of+the+table&i.80_=79&text.80_=row+79+of+the+table&i.81_=80&text.81_=row+80+of+the+table&i.82_=81&text.82_=row+81+of+the+table&i.83_=82&text.83_=row+82+of+the+table&i.84_=83&text.84_=row+83+of+the+table&i.85_=84&text.85_=row+84+of+the+table&i.86_=85&text.86_=row+85+of+the+table&i.87_=86&text.87_=row+86+of+the+table&i.88_=87&text.88_=row+87+of+the+table&i.89_=88&text.89_=row+88+of+the+table&i.90_=89&text.90_=row+89+of+the+table&i.91_=90&text.91_=row+90+of+the+table&i.92_=91&text.92_=row+91+of+the+table&i.93_=92&text.93_=row+92+of+the+table&i.94_=93&text.94_=row+93+of+the+table&i.95_=94&text.95_=row+94+of+the+table&i.96_=95&text.96_=row+95+of+the+table&i.97_=96&text.97_=row+96+of+the+table&i.98_=97&text.98_=row+97+of+the+table&i.99_=98&text.99_=row+98+of+the+table&i.100_=99&text.100_=row+99+of+the+table&i.101_=100&text.101_=row+100+of+the+table&i.102_=101&text.102_=row+101+of+the+table&i.103_=102&text.103_=row+102+of+the+table&i.104_=103&text.104_=row+103+of+the+table&i.105_=104&text.105_=row+104+of+the+table&i.106_=105&text.106_=row+105+of+the+table&i.107_=106&text.107_=row+106+of+the+table&i.108_=107&text.108_=row+107+of+the+table&i.",
+    "urlkey": "com,example,shop)/api/bulk?__wb_method=post&i.&i.100_=99&i.101_=100&i.102_=101&i.103_=102&i.104_=103&i.105_=104&i.106_=105&i.107_=106&i.108_=107&i.10_=9&i.11_=10&i.12_=11&i.13_=12&i.14_=13&i.15_=14&i.16_=15&i.17_=16&i.18_=17&i.19_=18&i.20_=19&i.21_=20&i.22_=21&i.23_=22&i.24_=23&i.25_=24&i.26_=25&i.27_=26&i.28_=27&i.29_=28&i.2_=1&i.30_=29&i.31_=30&i.32_=31&i.33_=32&i.34_=33&i.35_=34&i.36_=35&i.37_=36&i.38_=37&i.39_=38&i.3_=2&i.40_=39&i.41_=40&i.42_=41&i.43_=42&i.44_=43&i.45_=44&i.46_=45&i.47_=46&i.48_=47&i.49_=48&i.4_=3&i.50_=49&i.51_=50&i.52_=51&i.53_=52&i.54_=53&i.55_=54&i.56_=55&i.57_=56&i.58_=57&i.59_=58&i.5_=4&i.60_=59&i.61_=60&i.62_=61&i.63_=62&i.64_=63&i.65_=64&i.66_=65&i.67_=66&i.68_=67&i.69_=68&i.6_=5&i.70_=69&i.71_=70&i.72_=71&i.73_=72&i.74_=73&i.75_=74&i.76_=75&i.77_=76&i.78_=77&i.79_=78&i.7_=6&i.80_=79&i.81_=80&i.82_=81&i.83_=82&i.84_=83&i.85_=84&i.86_=85&i.87_=86&i.88_=87&i.89_=88&i.8_=7&i.90_=89&i.91_=90&i.92_=91&i.93_=92&i.94_=93&i.95_=94&i.96_=95&i.97_=96&i.98_=97&i.99_=98&i.9_=8&i=0&text.100_=row+99+of+the+table&text.101_=row+100+of+the+table&text.102_=row+101+of+the+table&text.103_=row+102+of+the+table&text.104_=row+103+of+the+table&text.105_=row+104+of+the+table&text.106_=row+105+of+the+table&text.107_=row+106+of+the+table&text.108_=row+107+of+the+table&text.10_=row+9+of+the+table&text.11_=row+10+of+the+table&text.12_=row+11+of+the+table&text.13_=row+12+of+the+table&text.14_=row+13+of+the+table&text.15_=row+14+of+the+table&text.16_=row+15+of+the+table&text.17_=row+16+of+the+table&text.18_=row+17+of+the+table&text.19_=row+18+of+the+table&text.20_=row+19+of+the+table&text.21_=row+20+of+the+table&text.22_=row+21+of+the+table&text.23_=row+22+of+the+table&text.24_=row+23+of+the+table&text.25_=row+24+of+the+table&text.26_=row+25+of+the+table&text.27_=row+26+of+the+table&text.28_=row+27+of+the+table&text.29_=row+28+of+the+table&text.2_=row+1+of+the+table&text.30_=row+29+of+the+table&text.31_=row+30+of+the+table&text.32_=row+31+of+the+table&text.33_=row+32+of+the+table&text.34_=row+33+of+the+table&text.35_=row+34+of+the+table&text.36_=row+35+of+the+table&text.37_=row+36+of+the+table&text.38_=row+37+of+the+table&text.39_=row+38+of+the+table&text.3_=row+2+of+the+table&text.40_=row+39+of+the+table&text.41_=row+40+of+the+table&text.42_=row+41+of+the+table&text.43_=row+42+of+the+table&text.44_=row+43+of+the+table&text.45_=row+44+of+the+table&text.46_=row+45+of+the+table&text.47_=row+46+of+the+table&text.48_=row+47+of+the+table&text.49_=row+48+of+the+table&text.4_=row+3+of+the+table&text.50_=row+49+of+the+table&text.51_=row+50+of+the+table&text.52_=row+51+of+the+table&text.53_=row+52+of+the+table&text.54_=row+53+of+the+table&text.55_=row+54+of+the+table&text.56_=row+55+of+the+table&text.57_=row+56+of+the+table&text.58_=row+57+of+the+table&text.59_=row+58+of+the+table&text.5_=row+4+of+the+table&text.60_=row+59+of+the+table&text.61_=row+60+of+the+table&text.62_=row+61+of+the+table&text.63_=row+62+of+the+table&text.64_=row+63+of+the+table&text.65_=row+64+of+the+table&text.66_=row+65+of+the+table&text.67_=row+66+of+the+table&text.68_=row+67+of+the+table&text.69_=row+68+of+the+table&text.6_=row+5+of+the+table&text.70_=row+69+of+the+table&text.71_=row+70+of+the+table&text.72_=row+71+of+the+table&text.73_=row+72+of+the+table&text.74_=row+73+of+the+table&text.75_=row+74+of+the+table&text.76_=row+75+of+the+table&text.77_=row+76+of+the+table&text.78_=row+77+of+the+table&text.79_=row+78+of+the+table&text.7_=row+6+of+the+table&text.80_=row+79+of+the+table&text.81_=row+80+of+the+table&text.82_=row+81+of+the+table&text.83_=row+82+of+the+table&text.84_=row+83+of+the+table&text.85_=row+84+of+the+table&text.86_=row+85+of+the+table&text.87_=row+86+of+the+table&text.88_=row+87+of+the+table&text.89_=row+88+of+the+table&text.8_=row+7+of+the+table&text.90_=row+89+of+the+table&text.91_=row+90+of+the+table&text.92_=row+91+of+the+table&text.93_=row+92+of+the+table&text.94_=row+93+of+the+table&text.95_=row+94+of+the+table&text.96_=row+95+of+the+table&text.97_=row+96+of+the+table&text.98_=row+97+of+the+table&text.99_=row+98+of+the+table&text.9_=row+8+of+the+table&text=row+0+of+the+table"
+   },
+   "lookup": "https://shop.example.com/api/bulk?__wb_method=POST&i=0&text=row+0+of+the+table&i.2_=1&text.2_=row+1+of+the+table&i.3_=2&text.3_=row+2+of+the+table&i.4_=3&text.4_=row+3+of+the+table&i.5_=4&text.5_=row+4+of+the+table&i.6_=5&text.6_=row+5+of+the+table&i.7_=6&text.7_=row+6+of+the+table&i.8_=7&text.8_=row+7+of+the+table&i.9_=8&text.9_=row+8+of+the+table&i.10_=9&text.10_=row+9+of+the+table&i.11_=10&text.11_=row+10+of+the+table&i.12_=11&text.12_=row+11+of+the+table&i.13_=12&text.13_=row+12+of+the+table&i.14_=13&text.14_=row+13+of+the+table&i.15_=14&text.15_=row+14+of+the+table&i.16_=15&text.16_=row+15+of+the+table&i.17_=16&text.17_=row+16+of+the+table&i.18_=17&text.18_=row+17+of+the+table&i.19_=18&text.19_=row+18+of+the+table&i.20_=19&text.20_=row+19+of+the+table&i.21_=20&text.21_=row+20+of+the+table&i.22_=21&text.22_=row+21+of+the+table&i.23_=22&text.23_=row+22+of+the+table&i.24_=23&text.24_=row+23+of+the+table&i.25_=24&text.25_=row+24+of+the+table&i.26_=25&text.26_=row+25+of+the+table&i.27_=26&text.27_=row+26+of+the+table&i.28_=27&text.28_=row+27+of+the+table&i.29_=28&text.29_=row+28+of+the+table&i.30_=29&text.30_=row+29+of+the+table&i.31_=30&text.31_=row+30+of+the+table&i.32_=31&text.32_=row+31+of+the+table&i.33_=32&text.33_=row+32+of+the+table&i.34_=33&text.34_=row+33+of+the+table&i.35_=34&text.35_=row+34+of+the+table&i.36_=35&text.36_=row+35+of+the+table&i.37_=36&text.37_=row+36+of+the+table&i.38_=37&text.38_=row+37+of+the+table&i.39_=38&text.39_=row+38+of+the+table&i.40_=39&text.40_=row+39+of+the+table&i.41_=40&text.41_=row+40+of+the+table&i.42_=41&text.42_=row+41+of+the+table&i.43_=42&text.43_=row+42+of+the+table&i.44_=43&text.44_=row+43+of+the+table&i.45_=44&text.45_=row+44+of+the+table&i.46_=45&text.46_=row+45+of+the+table&i.47_=46&text.47_=row+46+of+the+table&i.48_=47&text.48_=row+47+of+the+table&i.49_=48&text.49_=row+48+of+the+table&i.50_=49&text.50_=row+49+of+the+table&i.51_=50&text.51_=row+50+of+the+table&i.52_=51&text.52_=row+51+of+the+table&i.53_=52&text.53_=row+52+of+the+table&i.54_=53&text.54_=row+53+of+the+table&i.55_=54&text.55_=row+54+of+the+table&i.56_=55&text.56_=row+55+of+the+table&i.57_=56&text.57_=row+56+of+the+table&i.58_=57&text.58_=row+57+of+the+table&i.59_=58&text.59_=row+58+of+the+table&i.60_=59&text.60_=row+59+of+the+table&i.61_=60&text.61_=row+60+of+the+table&i.62_=61&text.62_=row+61+of+the+table&i.63_=62&text.63_=row+62+of+the+table&i.64_=63&text.64_=row+63+of+the+table&i.65_=64&text.65_=row+64+of+the+table&i.66_=65&text.66_=row+65+of+the+table&i.67_=66&text.67_=row+66+of+the+table&i.68_=67&text.68_=row+67+of+the+table&i.69_=68&text.69_=row+68+of+the+table&i.70_=69&text.70_=row+69+of+the+table&i.71_=70&text.71_=row+70+of+the+table&i.72_=71&text.72_=row+71+of+the+table&i.73_=72&text.73_=row+72+of+the+table&i.74_=73&text.74_=row+73+of+the+table&i.75_=74&text.75_=row+74+of+the+table&i.76_=75&text.76_=row+75+of+the+table&i.77_=76&text.77_=row+76+of+the+table&i.78_=77&text.78_=row+77+of+the+table&i.79_=78&text.79_=row+78+of+the+table&i.80_=79&text.80_=row+79+of+the+table&i.81_=80&text.81_=row+80+of+the+table&i.82_=81&text.82_=row+81+of+the+table&i.83_=82&text.83_=row+82+of+the+table&i.84_=83&text.84_=row+83+of+the+table&i.85_=84&text.85_=row+84+of+the+table&i.86_=85&text.86_=row+85+of+the+table&i.87_=86&text.87_=row+86+of+the+table&i.88_=87&text.88_=row+87+of+the+table&i.89_=88&text.89_=row+88+of+the+table&i.90_=89&text.90_=row+89+of+the+table&i.91_=90&text.91_=row+90+of+the+table&i.92_=91&text.92_=row+91+of+the+table&i.93_=92&text.93_=row+92+of+the+table&i.94_=93&text.94_=row+93+of+the+table&i.95_=94&text.95_=row+94+of+the+table&i.96_=95&text.96_=row+95+of+the+table&i.97_=96&text.97_=row+96+of+the+table&i.98_=97&text.98_=row+97+of+the+table&i.99_=98&text.99_=row+98+of+the+table&i.100_=99&text.100_=row+99+of+the+table&i.101_=100&text.101_=row+100+of+the+table&i.102_=101&text.102_=row+101+of+the+table&i.103_=102&text.103_=row+102+of+the+table&i.104_=103&text.104_=row+103+of+the+table&i.105_=104&text.105_=row+104+of+the+table&i.106_=105&text.106_=row+105+of+the+table&i.107_=106&text.107_=row+106+of+the+table&i.108_=107&text.108_=row+107+of+the+table&i.109_=108&text.109_=row+108+of+the+table&i.110_=109&text.110_=row+109+of+the+table&i.111_=110&text.111_=row+110+of+the+table&i.112_=111&text.112_=row+111+of+the+table&i.113_=112&text.113_=row+112+of+the+table&i.114_=113&text.114_=row+113+of+the+table&i.115_=114&text.115_=row+114+of+the+table&i.116_=115&text.116_=row+115+of+the+table&i.117_=116&text.117_=row+116+of+the+table&i.118_=117&text.118_=row+117+of+the+table&i.119_=118&text.119_=row+118+of+the+table&i.120_=119&text.120_=row+119+of+the+table&i.121_=120&text.121_=row+120+of+the+table&i.122_=121&text.122_=row+121+of+the+table&i.123_=122&text.123_=row+122+of+the+table&i.124_=123&text.124_=row+123+of+the+table&i.125_=124&text.125_=row+124+of+the+table&i.126_=125&text.126_=row+125+of+the+table&i.127_=126&text.127_=row+126+of+the+table&i.128_=127&text.128_=row+127+of+the+table&i.129_=128&text.129_=row+128+of+the+table&i.130_=129&text.130_=row+129+of+the+table&i.131_=130&text.131_=row+130+of+the+table&i.132_=131&text.132_=row+131+of+the+table&i.133_=132&text.133_=row+132+of+the+table&i.134_=133&text.134_=row+133+of+the+table&i.135_=134&text.135_=row+134+of+the+table&i.136_=135&text.136_=row+135+of+the+table&i.137_=136&text.137_=row+136+of+the+table&i.138_=137&text.138_=row+137+of+the+table&i.139_=138&text.139_=row+138+of+the+table&i.140_=139&text.140_=row+139+of+the+table&i.141_=140&text.141_=row+140+of+the+table&i.142_=141&text.142_=row+141+of+the+table&i.143_=142&text.143_=row+142+of+the+table&i.144_=143&text.144_=row+143+of+the+table&i.145_=144&text.145_=row+144+of+the+table&i.146_=145&text.146_=row+145+of+the+table&i.147_=146&text.147_=row+146+of+the+table&i.148_=147&text.148_=row+147+of+the+table&i.149_=148&text.149_=row+148+of+the+table&i.150_=149&text.150_=row+149+of+the+table&i.151_=150&text.151_=row+150+of+the+table&i.152_=151&text.152_=row+151+of+the+table&i.153_=152&text.153_=row+152+of+the+table&i.154_=153&text.154_=row+153+of+the+table&i.155_=154&text.155_=row+154+of+the+table&i.156_=155&text.156_=row+155+of+the+table&i.157_=156&text.157_=row+156+of+the+table&i.158_=157&text.158_=row+157+of+the+table&i.159_=158&text.159_=row+158+of+the+table&i.160_=159&text.160_=row+159+of+the+table&i.161_=160&text.161_=row+160+of+the+table&i.162_=161&text.162_=row+161+of+the+table&i.163_=162&text.163_=row+162+of+the+table&i.164_=163&text.164_=row+163+of+the+table&i.165_=164&text.165_=row+164+of+the+table&i.166_=165&text.166_=row+165+of+the+table&i.167_=166&text.167_=row+166+of+the+table&i.168_=167&text.168_=row+167+of+the+table&i.169_=168&text.169_=row+168+of+the+table&i.170_=169&text.170_=row+169+of+the+table&i.171_=170&text.171_=row+170+of+the+table&i.172_=171&text.172_=row+171+of+the+table&i.173_=172&text.173_=row+172+of+the+table&i.174_=173&text.174_=row+173+of+the+table&i.175_=174&text.175_=row+174+of+the+table&i.176_=175&text.176_=row+175+of+the+table&i.177_=176&text.177_=row+176+of+the+table&i.178_=177&text.178_=row+177+of+the+table&i.179_=178&text.179_=row+178+of+the+table&i.180_=179&text.180_=row+179+of+the+table&i.181_=180&text.181_=row+180+of+the+table&i.182_=181&text.182_=row+181+of+the+table&i.183_=182&text.183_=row+182+of+the+table&i.184_=183&text.184_=row+183+of+the+table&i.185_=184&text.185_=row+184+of+the+table&i.186_=185&text.186_=row+185+of+the+table&i.187_=186&text.187_=row+186+of+the+table&i.188_=187&text.188_=row+187+of+the+table&i.189_=188&text.189_=row+188+of+the+table&i.190_=189&text.190_=row+189+of+the+table&i.191_=190&text.191_=row+190+of+the+table&i.192_=191&text.192_=row+191+of+the+table&i.193_=192&text.193_=row+192+of+the+table&i.194_=193&text.194_=row+193+of+the+table&i.195_=194&text.195_=row+194+of+the+table&i.196_=195&text.196_=row+195+of+the+table&i.197_=196&text.197_=row+196+of+the+table&i.198_=197&text.198_=row+197+of+the+table&i.199_=198&text.199_=row+198+of+the+table&i.200_=199&text.200_=row+199+of+the+table&i.201_=200&text.201_=row+200+of+the+table&i.202_=201&text.202_=row+201+of+the+table&i.203_=202&text.203_=row+202+of+the+table&i.204_=203&text.204_=row+203+of+the+table&i.205_=204&text.205_=row+204+of+the+table&i.206_=205&text.206_=row+205+of+the+table&i.207_=206&text.207_=row+206+of+the+table&i.208_=207&text.208_=row+207+of+the+table&i.209_=208&text.209_=row+208+of+the+table&i.210_=209&text.210_=row+209+of+the+table&i.211_=210&text.211_=row+210+of+the+table&i.212_=211&text.212_=row+211+of+the+table&i.213_=212&text.213_=row+212+of+the+table&i.214_=213&text.214_=row+213+of+the+table&i.215_=214&text.215_=row+214+of+the+table&i.216_=215&text.216_=row+215+of+the+table&i.217_=216&text.217_=row+216+of+the+table&i.218_=217&text.218_=row+217+of+the+table&i.219_=218&text.219_=row+218+of+the+table&i.220_=219&text.220_=row+219+of+the+table&i.221_=220&text.221_=row+220+of+the+table&i.222_=221&text.222_=row+221+of+the+table&i.223_=222&text.223_=row+222+of+the+table&i.224_=223&text.224_=row+223+of+the+table&i.225_=224&text.225_=row+224+of+the+table&i.226_=225&text.226_=row+225+of+the+table&i.227_=226&text.227_=row+226+of+the+table&i.228_=227&text.228_=row+227+of+the+table&i.229_=228&text.229_=row+228+of+the+table&i.230_=229&text.230_=row+229+of+the+table&i.231_=230&text.231_=row+230+of+the+table&i.232_=231&text.232_=row+231+of+the+table&i.233_=232&text.233_=row+232+of+the+table&i.234_=233&text.234_=row+233+of+the+table&i.235_=234&text.235_=row+234+of+the+table&i.236_=235&text.236_=row+235+of+the+table&i.237_=236&text.237_=row+236+of+the+table&i.238_=237&text.238_=row+237+of+the+table&i.239_=238&text.239_=row+238+of+the+table&i.240_=239&text.240_=row+239+of+the+table&i.241_=240&text.241_=row+240+of+the+table&i.242_=241&text.242_=row+241+of+the+table&i.243_=242&text.243_=row+242+of+the+table&i.244_=243&text.244_=row+243+of+the+table&i.245_=244&text.245_=row+244+of+the+table&i.246_=245&text.246_=row+245+of+the+table&i.247_=246&text.247_=row+246+of+the+table&i.248_=247&text.248_=row+247+of+the+table&i.249_=248&text.249_=row+248+of+the+table&i.250_=249&text.250_=row+249+of+the+table&i.251_=250&text.251_=row+250+of+the+table&i.252_=251&text.252_=row+251+of+the+table&i.253_=252&text.253_=row+252+of+the+table&i.254_=253&text.254_=row+253+of+the+table&i.255_=254&text.255_=row+254+of+the+table&i.256_=255&text.256_=row+255+of+the+table&i.257_=256&text.257_=row+256+of+the+table&i.258_=257&text.258_=row+257+of+the+table&i.259_=258&text.259_=row+258+of+the+table&i.260_=259&text.260_=row+259+of+the+table&i.261_=260&text.261_=row+260+of+the+table&i.262_=261&text.262_=row+261+of+the+table&i.263_=262&text.263_=row+262+of+the+table&i.264_=263&text.264_=row+263+of+the+table&i.265_=264&text.265_=row+264+of+the+table&i.266_=265&text.266_=row+265+of+the+table&i.267_=266&text.267_=row+266+of+the+table&i.268_=267&text.268_=row+267+of+the+table&i.269_=268&text.269_=row+268+of+the+table&i.270_=269&text.270_=row+269+of+the+table&i.271_=270&text.271_=row+270+of+the+table&i.272_=271&text.272_=row+271+of+the+table&i.273_=272&text.273_=row+272+of+the+table&i.274_=273&text.274_=row+273+of+the+table&i.275_=274&text.275_=row+274+of+the+table&i.276_=275&text.276_=row+275+of+the+table&i.277_=276&text.277_=row+276+of+the+table&i.278_=277&text.278_=row+277+of+the+table&i.279_=278&text.279_=row+278+of+the+table&i.280_=279&text.280_=row+279+of+the+table&i.281_=280&text.281_=row+280+of+the+table&i.282_=281&text.282_=row+281+of+the+table&i.283_=282&text.283_=row+282+of+the+table&i.284_=283&text.284_=row+283+of+the+table&i.285_=284&text.285_=row+284+of+the+table&i.286_=285&text.286_=row+285+of+the+table&i.287_=286&text.287_=row+286+of+the+table&i.288_=287&text.288_=row+287+of+the+table&i.289_=288&text.289_=row+288+of+the+table&i.290_=289&text.290_=row+289+of+the+table&i.291_=290&text.291_=row+290+of+the+table&i.292_=291&text.292_=row+291+of+the+table&i.293_=292&text.293_=row+292+of+the+table&i.294_=293&text.294_=row+293+of+the+table&i.295_=294&text.295_=row+294+of+the+table&i.296_=295&text.296_=row+295+of+the+table&i.297_=296&text.297_=row+296+of+the+table&i.298_=297&text.298_=row+297+of+the+table&i.299_=298&text.299_=row+298+of+the+table&i.300_=299&text.300_=row+299+of+the+table"
+  },
+  {
+   "name": "json case",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "Application/JSON",
+   "body": "{\"a\":1}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&__wb_post_data=eyJhIjoxfQ==",
+    "query": "__wb_post_data=eyJhIjoxfQ==",
+    "urlkey": "com,example,shop)/api/x?__wb_method=post&__wb_post_data=eyjhijoxfq=="
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&__wb_post_data=eyJhIjoxfQ=="
+  },
+  {
+   "name": "json suffix",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/vnd.api+json",
+   "body": "{\"data\":{\"type\":\"posts\"}}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&__wb_post_data=eyJkYXRhIjp7InR5cGUiOiJwb3N0cyJ9fQ==",
+    "query": "__wb_post_data=eyJkYXRhIjp7InR5cGUiOiJwb3N0cyJ9fQ==",
+    "urlkey": "com,example,shop)/api/x?__wb_method=post&__wb_post_data=eyjkyxrhijp7inr5cguioijwb3n0cyj9fq=="
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&__wb_post_data=eyJkYXRhIjp7InR5cGUiOiJwb3N0cyJ9fQ=="
+  },
+  {
+   "name": "json space before semicolon",
+   "method": "POST",
+   "url": "https://shop.example.com/api/x",
+   "contentType": "application/json ;charset=utf-8",
+   "body": "{\"a\":1}",
+   "key": {
+    "url": "https://shop.example.com/api/x?__wb_method=POST&__wb_post_data=eyJhIjoxfQ==",
+    "query": "__wb_post_data=eyJhIjoxfQ==",
+    "urlkey": "com,example,shop)/api/x?__wb_method=post&__wb_post_data=eyjhijoxfq=="
+   },
+   "lookup": "https://shop.example.com/api/x?__wb_method=POST&__wb_post_data=eyJhIjoxfQ=="
+  },
+  {
+   "name": "text plain json",
+   "method": "POST",
+   "url": "https://cdn.example.com/v2/collect?token=walk",
+   "contentType": "text/plain;charset=UTF-8",
+   "body": "{\"event\":\"view\",\"page\":\"/shop\"}",
+   "key": {
+    "url": "https://cdn.example.com/v2/collect?token=walk&__wb_method=POST&event=view&page=%2Fshop",
+    "query": "event=view&page=%2Fshop",
+    "urlkey": "com,example,cdn)/v2/collect?__wb_method=post&event=view&page=%2fshop&token=walk"
+   },
+   "lookup": "https://cdn.example.com/v2/collect?token=walk&__wb_method=POST&event=view&page=%2Fshop"
+  },
+  {
+   "name": "text plain invalid",
+   "method": "POST",
+   "url": "https://cdn.example.com/v2/collect",
+   "contentType": "text/plain",
+   "body": "hello world",
+   "key": {
+    "url": "https://cdn.example.com/v2/collect?__wb_method=POST&",
+    "query": "",
+    "urlkey": "com,example,cdn)/v2/collect?&__wb_method=post"
+   },
+   "lookup": "https://cdn.example.com/v2/collect?__wb_method=POST&"
+  },
+  {
+   "name": "multipart",
+   "method": "POST",
+   "url": "https://blog.example.com/admin/posts/7",
+   "contentType": "multipart/form-data; boundary=----WebKitFormBoundaryabc123",
+   "body": "------WebKitFormBoundaryabc123\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nSpring update\r\n------WebKitFormBoundaryabc123\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"cover.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n------WebKitFormBoundaryabc123\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nPATCH\r\n------WebKitFormBoundaryabc123--\r\n",
+   "key": {
+    "url": "https://blog.example.com/admin/posts/7?__wb_method=POST&title=Spring+update&_method=PATCH",
+    "query": "title=Spring+update&_method=PATCH",
+    "urlkey": "com,example,blog)/admin/posts/7?__wb_method=post&_method=patch&title=spring+update"
+   },
+   "lookup": "https://blog.example.com/admin/posts/7?__wb_method=POST&title=Spring+update&_method=PATCH"
+  },
+  {
+   "name": "multipart file without type",
+   "method": "POST",
+   "url": "https://blog.example.com/upload",
+   "contentType": "multipart/form-data; boundary=XyZ",
+   "body": "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nfile text\r\n--XyZ--\r\n",
+   "key": {
+    "url": "https://blog.example.com/upload?__wb_method=POST&a.txt=file+text",
+    "query": "a.txt=file+text",
+    "urlkey": "com,example,blog)/upload?__wb_method=post&a.txt=file+text"
+   },
+   "lookup": "https://blog.example.com/upload?__wb_method=POST&a.txt=file+text"
+  },
+  {
+   "name": "multipart no boundary",
+   "method": "POST",
+   "url": "https://blog.example.com/upload",
+   "contentType": "multipart/form-data",
+   "body": "--XyZ\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nv\r\n--XyZ--\r\n",
+   "key": {
+    "url": "https://blog.example.com/upload?__wb_method=POST&f=v",
+    "query": "f=v",
+    "urlkey": "com,example,blog)/upload?__wb_method=post&f=v"
+   },
+   "lookup": "https://blog.example.com/upload?__wb_method=POST&f=v"
+  },
+  {
+   "name": "no type",
+   "method": "POST",
+   "url": "https://blog.example.com/raw",
+   "contentType": "",
+   "body": "raw body",
+   "key": {
+    "url": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data=cmF3IGJvZHk=",
+    "query": "__wb_post_data=cmF3IGJvZHk=",
+    "urlkey": "com,example,blog)/raw?__wb_method=post&__wb_post_data=cmf3igjvzhk="
+   },
+   "lookup": "https://blog.example.com/raw?__wb_method=POST&"
+  },
+  {
+   "name": "octet",
+   "method": "POST",
+   "url": "https://blog.example.com/raw",
+   "contentType": "application/octet-stream",
+   "body": "ascii only",
+   "key": {
+    "url": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data=YXNjaWkgb25seQ==",
+    "query": "__wb_post_data=YXNjaWkgb25seQ==",
+    "urlkey": "com,example,blog)/raw?__wb_method=post&__wb_post_data=yxnjawkgb25seq=="
+   },
+   "lookup": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data=YXNjaWkgb25seQ=="
+  },
+  {
+   "name": "non-latin1 default",
+   "method": "POST",
+   "url": "https://blog.example.com/raw",
+   "contentType": "text/csv",
+   "body": "name\ncafé ✓",
+   "key": {
+    "url": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data=",
+    "query": "__wb_post_data=",
+    "urlkey": "com,example,blog)/raw?__wb_method=post&__wb_post_data="
+   },
+   "lookup": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data="
+  },
+  {
+   "name": "latin1 default",
+   "method": "POST",
+   "url": "https://blog.example.com/raw",
+   "contentType": "text/csv",
+   "body": "café",
+   "key": {
+    "url": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data=Y2Fm6Q==",
+    "query": "__wb_post_data=Y2Fm6Q==",
+    "urlkey": "com,example,blog)/raw?__wb_method=post&__wb_post_data=y2fm6q=="
+   },
+   "lookup": "https://blog.example.com/raw?__wb_method=POST&__wb_post_data=Y2Fm6Q=="
+  },
+  {
+   "name": "xml",
+   "method": "POST",
+   "url": "https://blog.example.com/xml-login",
+   "contentType": "application/xml",
+   "body": "<login><user>ada</user></login>",
+   "key": {
+    "url": "https://blog.example.com/xml-login?__wb_method=POST&__wb_post_data=PGxvZ2luPjx1c2VyPmFkYTwvdXNlcj48L2xvZ2luPg==",
+    "query": "__wb_post_data=PGxvZ2luPjx1c2VyPmFkYTwvdXNlcj48L2xvZ2luPg==",
+    "urlkey": "com,example,blog)/xml-login?__wb_method=post&__wb_post_data=pgxvz2lupjx1c2vypmfkytwvdxnlcj48l2xvz2lupg=="
+   },
+   "lookup": "https://blog.example.com/xml-login?__wb_method=POST&__wb_post_data=PGxvZ2luPjx1c2VyPmFkYTwvdXNlcj48L2xvZ2luPg=="
+  },
+  {
+   "name": "put json",
+   "method": "PUT",
+   "url": "https://shop.example.com/api/cart/customer",
+   "contentType": "application/json",
+   "body": "{\"email\":\"ada@example.com\"}",
+   "key": {
+    "url": "https://shop.example.com/api/cart/customer?__wb_method=PUT&email=ada%40example.com",
+    "query": "email=ada%40example.com",
+    "urlkey": "com,example,shop)/api/cart/customer?__wb_method=put&email=ada%40example.com"
+   },
+   "lookup": "https://shop.example.com/api/cart/customer?__wb_method=PUT&email=ada%40example.com"
+  },
+  {
+   "name": "patch json",
+   "method": "PATCH",
+   "url": "https://shop.example.com/api/cart/customer",
+   "contentType": "application/json",
+   "body": "{\"email\":\"ada@example.com\"}",
+   "key": {
+    "url": "https://shop.example.com/api/cart/customer?__wb_method=PATCH&email=ada%40example.com",
+    "query": "email=ada%40example.com",
+    "urlkey": "com,example,shop)/api/cart/customer?__wb_method=patch&email=ada%40example.com"
+   },
+   "lookup": null
+  },
+  {
+   "name": "delete",
+   "method": "DELETE",
+   "url": "https://shop.example.com/api/orders/1001",
+   "contentType": "",
+   "body": "",
+   "key": {
+    "url": "https://shop.example.com/api/orders/1001?__wb_method=DELETE&__wb_post_data=",
+    "query": "__wb_post_data=",
+    "urlkey": "com,example,shop)/api/orders/1001?__wb_method=delete&__wb_post_data="
+   },
+   "lookup": null
+  },
+  {
+   "name": "head",
+   "method": "HEAD",
+   "url": "https://shop.example.com/api/orders",
+   "contentType": "",
+   "body": "",
+   "key": {
+    "url": "https://shop.example.com/api/orders?__wb_method=HEAD&__wb_post_data=",
+    "query": "__wb_post_data=",
+    "urlkey": "com,example,shop)/api/orders?__wb_method=head&__wb_post_data="
+   },
+   "lookup": null
+  },
+  {
+   "name": "options",
+   "method": "OPTIONS",
+   "url": "https://shop.example.com/api/orders",
+   "contentType": "",
+   "body": "",
+   "key": {
+    "url": "https://shop.example.com/api/orders?__wb_method=OPTIONS&__wb_post_data=",
+    "query": "__wb_post_data=",
+    "urlkey": "com,example,shop)/api/orders?__wb_method=options&__wb_post_data="
+   },
+   "lookup": null
+  },
+  {
+   "name": "www and case",
+   "method": "POST",
+   "url": "https://WWW.Example.COM:443/A/B?Z=1&a=2",
+   "contentType": "application/x-www-form-urlencoded",
+   "body": "K=V",
+   "key": {
+    "url": "https://WWW.Example.COM:443/A/B?Z=1&a=2&__wb_method=POST&K=V",
+    "query": "K=V",
+    "urlkey": "com,example,www)/a/b?__wb_method=post&a=2&k=v&z=1"
+   },
+   "lookup": "https://WWW.Example.COM:443/A/B?Z=1&a=2&__wb_method=POST&K=V"
+  },
+  {
+   "name": "www2 port",
+   "method": "POST",
+   "url": "http://www2.example.com:8080/x?b=2&a=1",
+   "contentType": "application/json",
+   "body": "{\"z\":\"last\",\"a\":\"first\"}",
+   "key": {
+    "url": "http://www2.example.com:8080/x?b=2&a=1&__wb_method=POST&z=last&a=first",
+    "query": "z=last&a=first",
+    "urlkey": "com,example:8080)/x?__wb_method=post&a=1&a=first&b=2&z=last"
+   },
+   "lookup": "http://www2.example.com:8080/x?b=2&a=1&__wb_method=POST&z=last&a=first"
+  }
+ ],
+ "surt": [
+  {
+   "url": "https://www.Example.com:443/A/b?z=1&a=2",
+   "surt": "com,example)/a/b?a=2&z=1"
+  },
+  {
+   "url": "https://WWW.example.com/",
+   "surt": "com,example,www)/"
+  },
+  {
+   "url": "http://www2.example.com:8080/path%20x?b&a",
+   "surt": "com,example:8080)/path%20x?a&b"
+  },
+  {
+   "url": "https://example.com/path with space?q=a b",
+   "surt": "com,example)/path%20with%20space?q=a%20b"
+  },
+  {
+   "url": "http://[::1]:8790/x",
+   "surt": "[::1]:8790)/x"
+  },
+  {
+   "url": "https://bücher.example/café?é=1",
+   "surt": "example,xn--bcher-kva)/caf%C3%A9?%C3%A9=1"
+  },
+  {
+   "url": "https://example.com",
+   "surt": "com,example)/"
+  },
+  {
+   "url": "https://example.com/?",
+   "surt": "com,example)/"
+  },
+  {
+   "url": "https://example.com/a?b=1&b=0&a=&c",
+   "surt": "com,example)/a?a=&b=0&b=1&c"
+  },
+  {
+   "url": "https://example.com/x#frag",
+   "surt": "com,example)/x"
+  },
+  {
+   "url": "urn:netcapture:dom:https://example.com/",
+   "surt": "urn:netcapture:dom:https://example.com/"
+  },
+  {
+   "url": "wss://example.com/ws",
+   "surt": "wss://example.com/ws"
+  },
+  {
+   "url": "http://blog.example.test:8790/shop?token=walk&signed=1",
+   "surt": "test,example,blog:8790)/shop?signed=1&token=walk"
+  },
+  {
+   "url": "https://example.com/%7Euser/A%2fB",
+   "surt": "com,example)/%7euser/a%2fb"
+  }
+ ]
+}
