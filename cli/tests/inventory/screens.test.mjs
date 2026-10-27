@@ -476,6 +476,16 @@ check('a link\'s scheme is counted as skipped whatever its name, constructor: an
   assert.equal(coverageLines('blog', r.coverage).at(-1), 'skipped 1 constructor:, 1 mailto:, 1 tostring:');
 });
 
+check('a mailto: or a tel: link is kept by its scheme only: neither its address nor its text is in the screens or the digest', () => {
+  const b = logOf('addresses');
+  b.doc(b.page(`${BLOG}/contact`), `${BLOG}/contact`, '<title>Contact</title><a href="mailto:jane.doe@example.com">jane.doe@example.com</a> <a href="tel:+15551234567">+1 555 123 4567</a> <a href="mailto:x@example.com" aria-label="Write to Jane Doe"></a>', { begin: true });
+  const capture = captureOf(b.log);
+  const r = report([capture]);
+  const json = [canonicalJson(r.screens), canonicalJson(capture.digests), screenLines(r.screens[0]).join('\n')].join('\n');
+  for (const secret of ['jane.doe', '555', 'Jane Doe']) assert.ok(!json.includes(secret), `${secret} in ${json}`);
+  assert.deepEqual(r.screens[0].links.map((l) => [l.scheme, l.count, l.texts]), [['mailto', 2, []], ['tel', 1, []]]);
+});
+
 check('the same report, byte for byte, whatever order the captures come in', () => {
   const a = captureOf(walk);
   const b = captureOf(adminWalk({ id: '20261027-090000-network', events: false }));

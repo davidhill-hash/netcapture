@@ -319,7 +319,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     }
     l.n += 1;
     bump(l.from, from);
-    addText(l.texts, link.text);
+    // A mailto: or a tel: link's text is most often its address, a person's: none is kept.
+    if (!link.scheme) addText(l.texts, link.text);
     if (link.via) bump(l.via, clip(String(link.via), 40));
     if (link.rel) bump(l.rel, clip(String(link.rel), 40));
     if (link.download) l.download += 1;
@@ -959,7 +960,7 @@ function screenJson(template, routing, p, { inventory, target }) {
         const hash = parts.route ? `#${screenTemplateOfRoute(parts.route.slice(1), parts.origin)}` : '';
         return { method: l.method, origin: t.origin, path: `${t.path}${hash}`, query: l.query };
       })();
-      return { ...where, count: l.n, most: l.most ?? 0, captures: l.captures.size, texts: textsOf(l.texts), via: top(l.via), rel: top(l.rel), download: l.download > 0, remote: l.remote > 0, inert: l.inert === l.n, from: sortedCounts(l.from) };
+      return { ...where, count: l.n, most: l.most ?? 0, captures: l.captures.size, texts: l.scheme ? [] : textsOf(l.texts), via: top(l.via), rel: top(l.rel), download: l.download > 0, remote: l.remote > 0, inert: l.inert === l.n, from: sortedCounts(l.from) };
     })
     .sort((a, b) => cmp(a.scheme ?? '', b.scheme ?? '') || cmp(a.origin ?? '', b.origin ?? '') || cmp(a.path ?? '', b.path ?? '') || cmp((a.query ?? []).join('&'), (b.query ?? []).join('&')) || cmp(a.method ?? '', b.method ?? ''));
   // A form's submitter that an outline saw outside any form, as one in a form whose role is search: no control of its own.

@@ -320,7 +320,7 @@ there:
     query, never its values, with their texts, `rel`, `download`, and the
     method or the request a [convention](#conventions) gives them (Rails'
     `data-method="delete"`, htmx's `hx-post`); a `mailto:` or a `tel:` link
-    by its scheme only;
+    by its scheme only, neither its address nor its text;
   - its clickable controls: buttons that submit no form, elements whose
     role is `button`, links to `#`, `#!` or `javascript:`, an element with
     an `onclick` attribute that holds no headings, controls, landmarks,
@@ -506,7 +506,7 @@ maps it names, or `data:` for one inlined, when it names any.
 | `from` | How many documents' HTML (`html`) and outlines (`outlines`) its facts were read from |
 | `queries` | The query names its visits had, each a sorted list |
 | `forms` | `name`, `method`, `override` (a `_method`'s), `action` (`{ origin, path, query }`), `enctype`, `count`, `inert`, `from`, `fields` (`name`, `type`, `seen`, `required`, `multiple`, `accept`, `options`), `submitters` (`name`, `text`, and a `method` and `action` of their own) and `tokens` |
-| `links` | `method`, `origin`, `path`, `query` (names), or `scheme` for a `mailto:` or a `tel:`; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
+| `links` | `method`, `origin`, `path`, `query` (names), or `scheme` for a `mailto:` or a `tel:`, whose `texts` are always empty; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
 | `controls` | `key` (its name as clicks are matched by it), `role`, `name`, `names`, `via` (`button`, `anchor`, `role`, `onclick`, `outline` or an attribute), `opens`, `href` (an anchor's `#`, `#!` or `javascript:`), `count`, `clicks`, `seenWithActions`, `inert`, `from` |
 | `attrs` | URL attributes: `element`, `attr`, `origin`, `path`, `query`, `count` |
 | `clicks`, `submits` | How many clicks were recorded on it; its submits by `method`, `origin` and `path`, with `count` |
