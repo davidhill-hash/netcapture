@@ -613,6 +613,21 @@ check('a button or a clickable anchor that deletes is flagged destructive, and o
   assert.ok(coverageLines('blog', r.coverage).includes('                 button "Delete" on /admin/posts (page HTML; no click recorded)  ⚠ destructive'), coverageLines('blog', r.coverage).join('\n'));
 });
 
+check('a control clicked on a document\'s own screen is clicked on its routes too, whose outlines show the same document', () => {
+  const b = logOf('document-click');
+  const p = b.page(`${BLOG}/app`);
+  b.doc(p, `${BLOG}/app`, '<title>App</title><header><button type="button">Export CSV</button></header>', { begin: true });
+  const nodes = [{ d: 0, role: 'button', name: 'Export CSV', type: 'button' }];
+  b.event('navigate', { url: `${BLOG}/app`, page: p, how: 'load' });
+  b.event('outline', { url: `${BLOG}/app`, page: p, reason: 'load', detail: { format: 'outline/1', nodes } });
+  b.event('click', { url: `${BLOG}/app`, page: p, role: 'button', name: 'Export CSV' });
+  b.event('navigate', { url: `${BLOG}/app#/orders`, page: p, how: 'same-document' });
+  b.event('outline', { url: `${BLOG}/app#/orders`, page: p, reason: 'route', detail: { format: 'outline/1', nodes } });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.neverClicked, []);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.controls.map((c) => [c.name, c.clicks, c.clicksHere])]), [['/app', [['Export CSV', 1, 1]]], ['/app#/orders', [['Export CSV', 0, 0]]]]);
+});
+
 check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
   const b = logOf('tokens');
   const jwt = `eyJhbGciOiJIUzI1NiJ9.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'.repeat(8)}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;

@@ -174,6 +174,7 @@ function blankScreen(screen, query) {
     controls: dict(),
     attrs: dict(),
     clicks: dict(),
+    here: dict(),
     submits: dict(),
     outlines: 0,
     more: dict(),
@@ -599,6 +600,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
         if (own(into.clicks, key) !== undefined || Object.keys(into.clicks).length < SCREEN_LIMITS.clicks) bump(into.clicks, key);
         else bump(into.more, 'clicks');
       }
+      // The clicks made while the screen itself showed: a document's, not one of its routes'.
+      if (own(record.here, key) !== undefined || Object.keys(record.here).length < SCREEN_LIMITS.clicks) bump(record.here, key);
     } else if (e.kind === 'submit') {
       const record = screenOf(e.url);
       if (!record) return;
@@ -708,6 +711,7 @@ function blankPart() {
     controls: dict(),
     attrs: dict(),
     clicks: dict(),
+    here: dict(),
     submits: dict(),
     more: dict(),
     latest: new Map(),
@@ -758,6 +762,7 @@ function mergeFacts(into, from) {
   addCounts(into.h1, from.h1);
   addCounts(into.queries, from.queries);
   addCounts(into.clicks, from.clicks);
+  addCounts(into.here, from.here);
   addCounts(into.submits, from.submits);
   addCounts(into.more, from.more);
   into.docs += from.docs;
@@ -1080,7 +1085,7 @@ function screenJson(template, routing, p, { inventory, target }) {
       const names = textsOf(c.names);
       // What made it one: as the page's HTML says, when it does, and an outline's otherwise.
       const vias = Object.keys(c.via).some((v) => v !== 'outline') ? Object.fromEntries(Object.entries(c.via).filter(([v]) => v !== 'outline')) : c.via;
-      return { key, role: top(c.roles), name: names.length > 1 ? names[0].text.replace(/\d+(?:[.,]\d+)*/g, '{n}') : (names[0]?.text ?? ''), names, via: top(vias), opens: top(c.opens), href: c.href, count: c.n, clicks: own(p.clicks, key) ?? 0, seenWithActions: c.seenWithActions > 0, inert: c.inert === c.n, from: sortedCounts(c.from) };
+      return { key, role: top(c.roles), name: names.length > 1 ? names[0].text.replace(/\d+(?:[.,]\d+)*/g, '{n}') : (names[0]?.text ?? ''), names, via: top(vias), opens: top(c.opens), href: c.href, count: c.n, clicks: own(p.clicks, key) ?? 0, clicksHere: own(p.here, key) ?? 0, seenWithActions: c.seenWithActions > 0, inert: c.inert === c.n, from: sortedCounts(c.from) };
     })
     .sort((a, b) => cmp(a.key, b.key));
   const attrs = Object.values(p.attrs)

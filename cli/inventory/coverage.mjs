@@ -24,8 +24,9 @@
 // none or on a site that was none of their page sites, is not known, and
 // counted as such. One never clicked on a document's screen and on its
 // routes', as their outlines show the same document, is listed once, with
-// the screens it is on: a click on one of them still counts on that screen
-// alone. Logouts and targets that delete are flagged and never suggested: a
+// the screens it is on: a click on the document's own screen counts on
+// its routes too, and a click on a route on that route and the document's
+// screen alone. Logouts and targets that delete are flagged and never suggested: a
 // logout is left out, and a target whose method is DELETE, or whose path
 // deletes, destroys or removes, is listed as destructive; so is a button or
 // a clickable anchor by its name and what it opens (Log out, Delete).
@@ -121,6 +122,10 @@ export function buildCoverage({ screens, inventory, captures }) {
   // By what a page wrote: a scheme named constructor: is a count like any other.
   const skipped = { external: new Set(), schemes: new Map(), logout: new Set() };
   const unknownControls = new Set();
+  // The controls clicked on a document's own screen: clicked on each of its routes too, whose outlines show the same document.
+  const documentKey = (s, control) => `${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}\t${control.key}`;
+  const clickedOnDocument = new Set();
+  for (const s of screens) if (!s.path.includes('#')) for (const control of s.controls) if (control.clicksHere > 0) clickedOnDocument.add(documentKey(s, control));
 
   for (const s of screens) {
     const on = { origin: s.origin, path: s.path, routing: s.routing };
@@ -208,9 +213,9 @@ export function buildCoverage({ screens, inventory, captures }) {
     }
 
     for (const control of s.controls) {
-      if (control.clicks > 0) continue;
       // A document's screen and its routes' are one document's: its path without the route.
-      const key = `${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}\t${control.key}`;
+      const key = documentKey(s, control);
+      if (control.clicks > 0 || clickedOnDocument.has(key)) continue;
       // By its name and what it opens, as a link by its path: a logout is never suggested.
       const says = [control.name, ...(control.names ?? []).map((n) => n.text), control.opens ?? ''];
       if (says.some((text) => LOGOUT_NAME.test(text))) {
