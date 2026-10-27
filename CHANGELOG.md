@@ -397,19 +397,19 @@ project uses [Semantic Versioning](https://semver.org/).
   as `e<n>`, or the page at a moment with `--at`, an event, a request or a
   time of day, the latest outline of its tab's top frame taken at or before
   it, and by default the last; `--frames all` adds the frames inside the
-  page as they were then, in that document only. It prints an outline as an indented list, a node
-  a line, with its role, name, level, field, type and states, a form's
-  method and action, a link's path, `= "<value>"` or `= <masked …>`, and
-  its text, after a line naming the outline, its URL, title, tab, why it was
-  taken and the event it followed (`action after e12 click button
-  "Continue"`), and before one saying how many of the frame's elements it
-  shows; one the same as an earlier outline says so and prints that one's
-  nodes. It takes `--tab` and `--format json`, reads the capture's event
-  rows and no entry, says `outlines not recorded` with the policy for a
-  capture without them, and refuses a server without the `events` feature.
-  `events` and `timeline` print an outline by its title, its nodes and what
-  it followed. `cli/lib/outline.mjs`, with a hand-written `.d.mts`, is what
-  it reads with.
+  page as they were then, in that document only. It prints an outline as an
+  indented list, a node a line, with its role, name, level, field, type and
+  states, a form's method and action, a link's path, `= "<value>"` or
+  `= <masked …>`, and its text, after a line naming the outline, its URL,
+  title, tab, why it was taken and the event it followed
+  (`action after e12 click button "Continue"`), and before one saying how
+  many of the frame's elements it shows; one the same as an earlier outline
+  says so and prints that one's nodes. It takes `--tab` and `--format json`,
+  reads the capture's event rows and no entry, says `outlines not recorded`
+  with the policy for a capture without them, and refuses a server without
+  the `events` feature. `events` and `timeline` print an outline by its
+  title, its nodes and what it followed. `cli/lib/outline.mjs`, with a
+  hand-written `.d.mts`, is what it reads with.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

@@ -56,7 +56,7 @@ jobs:
     # them and the upload of their logs after.
     timeout-minutes: 60
     strategy:
-      # Both shards run to the end, so that one push shows every failure.
+      # Every shard runs to the end, so that one push shows every failure.
       fail-fast: false
       matrix:
         # 3, the number of shards, is also in the job's name and E2E_SHARD.
@@ -96,12 +96,13 @@ jobs:
         # slowest run takes about a minute, so 3 leaves it room. E2E_SHARD
         # gives each shard the fixture site's test and every third one of the
         # 29 runs after it (27 scenarios and 2 compatibility runs), so the
-        # first two shards have 11 runs and the third 10. Even if all 11 hang, that
-        # is 11 x 3 min 25 s, 37 min 35 s, under the step's 50 minutes, so
-        # run.mjs prints its summary within the step's limit. Every third run added to
-        # test/e2e/scenarios adds 3 min 25 s to that sum: raise this limit and
-        # the job's with it, or add a shard. A step past its limit fails, and
-        # the logs are uploaded; a job past its limit is cancelled.
+        # first two shards have 11 runs and the third 10. Even if all 11
+        # hang, that is 11 x 3 min 25 s, 37 min 35 s, under the step's 50
+        # minutes, so run.mjs prints its summary within the step's limit.
+        # Every third run added to test/e2e/scenarios adds 3 min 25 s to that
+        # sum: raise this limit and the job's with it, or add a shard. A step
+        # past its limit fails, and the logs are uploaded; a job past its
+        # limit is cancelled.
         timeout-minutes: 50
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
