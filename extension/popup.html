@@ -50,8 +50,8 @@
       .pages b { color: #1d1d1f; font-weight: 500; }
       #pagesEdit { margin-top: 6px; }
       #pagesEdit .field { margin-top: 6px; }
-      #markRow input { flex: 2; }
-      #markRow button { flex: 1; }
+      #markRow input { flex: 2; min-width: 0; }
+      #markRow button { flex: 1; white-space: nowrap; }
       .hidden { display: none; }
     </style>
   </head>
@@ -93,6 +93,10 @@
         <label class="inline"><input type="checkbox" id="actions" /> Actions</label>
         <div class="summary">Navigations, tabs, dialogs, clicks, keys, scrolls and marks</div>
       </div>
+      <div class="field">
+        <label class="inline"><input type="checkbox" id="outlines" /> Outlines</label>
+        <div class="summary">What the page shows, as it settles after each load, click and route</div>
+      </div>
     </details>
 
     <div class="pages hidden" id="pages">
@@ -130,6 +134,7 @@
     <div class="row hidden" id="markRow">
       <input type="text" id="markText" placeholder="note (optional)" maxlength="500" />
       <button id="mark">Mark</button>
+      <button id="snapshot">Snapshot now</button>
     </div>
     <div class="row">
       <button id="download">Save .har</button>

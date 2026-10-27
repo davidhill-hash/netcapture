@@ -57,13 +57,15 @@ before.
 3. Optionally enter a **label** describing the capture.
 4. Optionally choose what to **Record** (see [Settings](#settings)). The
    choice is saved at once, and is also the one in Settings.
-5. With **Actions** on, check the **Pages on** line: page activity is
-   recorded on the site of the active tab, or on the sites chosen with
-   **change** (see [Page sites](#page-sites)).
+5. With **Actions** or **Outlines** on, check the **Pages on** line: page
+   activity is recorded on the site of the active tab, or on the sites
+   chosen with **change** (see [Page sites](#page-sites)).
 6. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
 7. With **Actions** on, click **Mark** at a moment worth finding again, with
-   a note if you like (see [Page activity](#page-activity)).
+   a note if you like (see [Page activity](#page-activity)). With
+   **Outlines** on, click **Snapshot now** to outline the page as it is, at
+   once.
 8. Click **Stop recording** when done. Stop answers once the tabs are
    detached; what has not been uploaded yet goes up afterwards, and the
    capture is finished on the server once it is all there. A new capture can
@@ -119,10 +121,11 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
-| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Custom** is any other choice of the three settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. Presets that record more of the page, Standard and Full site, come in later versions. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the four settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
+| Outlines | off | Record what the page shows, as outlines: its landmarks, headings, forms, the controls it shows with what each holds, its dialogs and status messages, and the first rows of its tables and items of its lists, once the page has settled after it loaded, after a click, a submit or Enter, a route change, a change the page made to answer what was typed, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Page activity](#page-activity)). A credential's value is masked with Mask credentials on. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
@@ -139,7 +142,8 @@ takes effect.
 Settings saved by release 1.0, which knew only the two body settings, are read
 once as the record they make: Network only when they are its values, Custom
 otherwise. A choice saved as Custom by an earlier version whose settings are
-Light's, Actions switched on over Network only, reads as Light. The two
+Light's, Actions switched on over Network only, reads as Light, and one with
+Standard's, Outlines switched on over Light, as Standard. The two
 settings of 1.0 are kept as well, and follow every change, for going back to
 1.0: the largest body there is the one chosen, but at most 2,000,000 bytes,
 which servers of 1.0 accept in one upload, and never no limit, which 1.0 would
@@ -338,8 +342,9 @@ as outlines. [docs/events.md](events.md) describes each kind.
   live regions with their text, and the first rows of its tables and items
   of its lists, taken once the page has settled after it loaded, after a
   click, a submit or Enter, a route change, a value committed that the page
-  answered, and at Stop. A frame inside the page is outlined once a person
-  has acted in it. `netcapture outline` prints them
+  answered, and at Stop. While recording, the popup's **Snapshot now** takes
+  them in the tab it was opened over at once. A frame inside the page is
+  outlined once a person has acted in it. `netcapture outline` prints them
   ([docs/events.md](events.md#outline)).
 - **The recording itself**: a `session` event when it starts and whenever it
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
@@ -357,14 +362,14 @@ Page activity is recorded only in tabs whose top-level page is on the sites
 chosen when recording starts. The network is recorded as **Tabs** and the
 URL filters say, whatever the sites.
 
-- **The Pages line.** With Actions on, the popup shows **Pages on:** and the
-  site of the active tab, its host without a leading `www.`, such as
-  `blog.example.com`. **change** opens a box for other sites, separated by
-  commas, and **All sites**. The choice is for the next capture only: the
-  popup proposes the active tab's site again each time it opens. A tab that
-  shows no site, such as a new tab page, proposes none, and page activity is
-  then recorded nowhere until a site is chosen. While recording, the line
-  shows the sites the capture started with.
+- **The Pages line.** With Actions or Outlines on, the popup shows **Pages
+  on:** and the site of the active tab, its host without a leading `www.`,
+  such as `blog.example.com`. **change** opens a box for other sites,
+  separated by commas, and **All sites**. The choice is for the next capture
+  only: the popup proposes the active tab's site again each time it opens. A
+  tab that shows no site, such as a new tab page, proposes none, and page
+  activity is then recorded nowhere until a site is chosen. While recording,
+  the line shows the sites the capture started with.
 - **Matching.** A site takes in the names under it: `example.com` is
   `example.com`, `www.example.com` and `shop.example.com`, and not
   `notexample.com`. The scheme and the port do not count.
@@ -530,7 +535,8 @@ it, call it or change what it reads, and it cannot change the page.
   the service worker hears from the debugger and tells it of; every armed
   frame after a click with the main button, a submit, Enter, after a value
   committed when the page changes something else in the document within 1.5
-  seconds, as a filter that narrows a list does, and at Stop. After a trigger it waits for the page to settle,
+  seconds, as a filter that narrows a list does, when the popup's Snapshot
+  now asks, and at Stop. After a trigger it waits for the page to settle,
   watching the document's changes (a `MutationObserver`, only then): half a
   second without one, or 3 seconds at most, as a page that animates never
   settles; a trigger meanwhile takes the place of the one before. It then
@@ -541,7 +547,7 @@ it, call it or change what it reads, and it cannot change the page.
   service worker turns into the action's event id. The service worker
   records an outline the same as its frame's last as `{same}`, and at most
   1,000 a capture. With Outlines and without Actions, the agent records no
-  action, and takes only the load, route and Stop outlines.
+  action, and takes only the load, route, Snapshot now and Stop outlines.
 - **Stop** asks the armed agents for the actions they still hold, the field
   being edited committed, and with Outlines on for an outline of each frame
   as it is then, waits at most half a second for them, 1.5 seconds with
@@ -1095,7 +1101,7 @@ masked.
 | `upload.js` | Protocol client: handshake, compression, upload |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
-| `record-controls.js` | The Record, Bodies, Cap and Actions controls the popup and Settings share |
+| `record-controls.js` | The Record, Bodies, Cap, Actions and Outlines controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
 | `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |

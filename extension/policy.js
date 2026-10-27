@@ -140,11 +140,12 @@ export const PRESET_LABELS = Object.freeze({
 });
 
 /**
- * The presets the popup and Settings offer, besides Custom: Network only,
- * and Light, which adds Actions, read with `netcapture timeline`. The others
- * switch on page streams that this version does not record yet.
+ * The presets the popup and Settings offer, besides Custom: Network only;
+ * Light, which adds Actions, read with `netcapture timeline`; and Standard,
+ * which adds Outlines, read with `netcapture outline`. Full site switches on
+ * page streams that this version does not record yet.
  */
-export const OFFERED_PRESETS = Object.freeze(['network', 'light']);
+export const OFFERED_PRESETS = Object.freeze(['network', 'light', 'standard']);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isCap = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 1;

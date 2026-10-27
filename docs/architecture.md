@@ -57,9 +57,9 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    `page.js` checks them and makes their events
    ([The page agent](extension.md#the-page-agent)). With **Outlines** on,
    the agent also outlines its frame (`page/outline.js`) once the page has
-   settled after a load, an action or a route change, and at Stop, and
-   `page.js` checks and records each as an `outline` event, or as the same
-   as the one before. The agent also sends
+   settled after a load, an action, a route change or Snapshot now, and at
+   Stop, and `page.js` checks and records each as an `outline` event, or as
+   the same as the one before. The agent also sends
    the values of the fields being edited, which `page.js` keeps in memory
    only and `capture.js` masks every request with, whatever name a request
    sends them under. The debugger can report a request before the port

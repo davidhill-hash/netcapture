@@ -97,7 +97,7 @@ check('Light adds actions, Standard outlines, Full site everything with no body 
   });
 });
 
-check('Network only and Light are offered: the other presets record streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light']));
+check('Network only, Light and Standard are offered: Full site records streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light', 'standard']));
 
 check('every preset and Custom has a label', () =>
   assert.deepEqual(PRESET_LABELS, { network: 'Network only', light: 'Light', standard: 'Standard', full: 'Full site', custom: 'Custom' }));
@@ -163,10 +163,18 @@ check("Actions switched on over Network only is Light, and a record saved as Cus
   assert.deepEqual(normalizeRecord({ preset: 'light' }), presetRecord('light'));
 });
 
-check("Standard's switches are Custom until Standard is offered", () => {
+check("Outlines switched on over Light is Standard, off again Light, and a record saved as Custom with Standard's switches reads as Standard", () => {
   const outlines = withSwitches(presetRecord('light'), { outlines: true });
-  assert.deepEqual(outlines, { preset: 'custom', ...PRESETS.standard });
-  assert.equal(normalizeRecord(outlines).preset, 'custom');
+  assert.deepEqual(outlines, { preset: 'standard', ...PRESETS.standard });
+  assert.equal(withSwitches(outlines, { outlines: false }).preset, 'light');
+  assert.equal(withSwitches(outlines, { actions: false }).preset, 'custom');
+  assert.equal(normalizeRecord({ ...PRESETS.standard, preset: 'custom' }).preset, 'standard');
+  assert.deepEqual(normalizeRecord({ preset: 'standard' }), presetRecord('standard'));
+});
+
+check("Full site's switches are Custom until Full site is offered", () => {
+  const full = normalizeRecord({ ...PRESETS.full, preset: 'custom' });
+  assert.deepEqual(full, { ...PRESETS.full, preset: 'custom' });
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {
@@ -710,6 +718,7 @@ check('the hint over the Record choice in Settings says what each preset it offe
   const hint = record.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
   for (const name of OFFERED_PRESETS) assert.match(hint, new RegExp(`\\b${PRESET_LABELS[name]} (keeps|is) `), `${name}: ${hint}`);
   assert.match(hint, /Light is Network only with Actions/, hint);
+  assert.match(hint, /Standard is Light with Outlines/, hint);
   assert.match(hint, /Custom is any choice of the settings below that is no preset's\./, hint);
 });
 

@@ -1,4 +1,4 @@
-// The Record, Bodies, Cap and Actions controls, which the popup and Settings
+// The Record, Bodies, Cap, Actions and Outlines controls, which the popup and Settings
 // share: showing a record, or a capture's pinned policy, in them, and the
 // record a change to them makes. The rules are policy.js's.
 
@@ -30,8 +30,8 @@ function setOptions(select, options, value) {
 
 /**
  * Show `record`, a record or a capture's pinned policy, in `controls`:
- * { preset, bodies, cap } <select>s, the `actions` checkbox and an optional
- * `summary` element.
+ * { preset, bodies, cap } <select>s, the `actions` and `outlines`
+ * checkboxes and an optional `summary` element.
  *
  * Record offers the presets this version offers and Custom, and Cap the caps
  * of policy.js. Each also offers the value shown when it is not one of those,
@@ -57,19 +57,20 @@ export function showRecord(controls, record, { disabled = false } = {}) {
   );
   controls.bodies.value = record.bodies;
   controls.actions.checked = record.actions === true;
+  controls.outlines.checked = record.outlines === true;
   if (controls.summary) controls.summary.textContent = recordSummary(record);
   for (const control of switchesOf(controls)) control.disabled = disabled;
 }
 
 /** The controls that change a record, which a change event is listened for on. */
 export function switchesOf(controls) {
-  return [controls.preset, controls.bodies, controls.cap, controls.actions];
+  return [controls.preset, controls.bodies, controls.cap, controls.actions, controls.outlines];
 }
 
 /**
  * The record `controls` make after a change to `changed`, one of them, when
  * they showed `record`. Picking a preset sets every switch to its values;
- * changing Bodies, Cap or Actions gives Custom, unless the change matches a
+ * changing Bodies, Cap, Actions or Outlines gives Custom, unless the change matches a
  * preset offered again. Picking Custom changes nothing: Custom is a
  * combination that matches no preset, made by changing a switch, so the
  * record keeps the name its switches have.
@@ -83,5 +84,6 @@ export function recordAfter(controls, changed, record) {
     bodies: controls.bodies.value,
     maxBodyBytes: capOf(controls.cap.value),
     actions: controls.actions.checked,
+    outlines: controls.outlines.checked,
   });
 }

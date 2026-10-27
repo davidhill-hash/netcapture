@@ -143,25 +143,24 @@ of its own; `pageDone(page)` waits for a fixture page's script to finish.
 
 **The extension** (`extension.mjs`). `ext` drives the extension as a person
 does: `startCapture()`, `stopCapture()` (which waits for the upload Stop
-leaves, unless told not to), `pushNow()`, `pickProject()`,
-`chooseRecording()` (Actions included), `mark()`, `saveHar()`,
+leaves, unless told not to), `pushNow()`, `pickProject()`, `chooseRecording()`
+(Actions and Outlines included), `mark()`, `snapshotNow()`, `saveHar()`,
 `discardWaiting()` and `dismissMaskNotice()` click the real popup;
 `choosePages()` chooses the sites in its Pages line, and `readPopup()` reads
 what it shows, its list of captures waiting to upload, its Record controls,
-the Pages line, the events counter, Mark, the notes that page activity stays
-in the browser and that credentials are now masked, and the privacy line
-included. It also reads what the extension holds:
-`status()`, `recorderState()`, `queueCounts()` (with each capture's own counts
-in `byCapture`), `queuedEntries()`, `queuedEvents()`, `capturedEvents()` and
-`waitForEvent()` (page activity, queued or on a server), `storedText()`
-(every IndexedDB store and chrome.storage.local as one text, to search for
-what must not be there), `attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
-`keepaliveOpen()`, and
-`evaluate(fn)` runs code in the service worker. `restartWorker()` stops the
-worker as Chrome's idle eviction does and waits for the next one;
-`reloadExtension()` reloads the extension as an update does, which also
-detaches its debugger sessions, closes its pages and clears its session
-storage.
+the Pages line, the events counter, Mark and Snapshot now, the notes that page
+activity stays in the browser and that credentials are now masked, and the
+privacy line included. It also reads what the extension holds: `status()`,
+`recorderState()`, `queueCounts()` (with each capture's own counts in
+`byCapture`), `queuedEntries()`, `queuedEvents()`, `capturedEvents()` and
+`waitForEvent()` (page activity, queued or on a server), `storedText()` (every
+IndexedDB store and chrome.storage.local as one text, to search for what must
+not be there), `attachedTabs()`, `tabIdOf(page)`, `waitForDrain()`,
+`keepaliveOpen()`, and `evaluate(fn)` runs code in the service worker.
+`restartWorker()` stops the worker as Chrome's idle eviction does and waits
+for the next one; `reloadExtension()` reloads the extension as an update does,
+which also detaches its debugger sessions, closes its pages and clears its
+session storage.
 
 **The CLI** (`cli.mjs`). `cli(args, { url })` runs the CLI with the server and
 secret in an otherwise empty environment, so it never reads a `.env` file.

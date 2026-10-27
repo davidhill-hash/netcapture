@@ -62,8 +62,10 @@
         What new captures record, also chosen in the toolbar popup. Network only
         keeps requests and responses with text bodies up to 2 MB. Light is
         Network only with Actions: what happens on the page as well, which
-        <code>netcapture timeline</code> reads with the requests. Custom is any
-        choice of the settings below that is no preset's.
+        <code>netcapture timeline</code> reads with the requests. Standard is
+        Light with Outlines: what the page showed, which
+        <code>netcapture outline</code> reads. Custom is any choice of the
+        settings below that is no preset's.
       </div>
       <select id="preset"></select>
       <div class="hint" id="recordSummary"></div>
@@ -99,6 +101,24 @@
           keystrokes, and with Mask credentials on a password's, a one-time
           code's or a card number's is masked. Sent to a server that keeps
           page activity, and otherwise kept in this browser for “Save .har”.
+        </div>
+      </span>
+    </div>
+    <div class="check">
+      <input type="checkbox" id="outlines" />
+      <span>Outlines
+        <div class="hint">
+          Records what the page shows, as an outline: its landmarks and
+          headings, its forms, the fields and buttons it shows with what each
+          holds, its dialogs and status messages, and the first rows of its
+          tables and items of its lists, as a screen reader would name them,
+          once the page has loaded and settled, after a click, a submit or
+          Enter, a route change, or a change the page makes to answer what
+          was typed, when the popup's Snapshot now is clicked, and at Stop.
+          Only on the sites chosen when recording starts. With Mask
+          credentials on, a password's, a one-time code's or a card number's
+          value is masked. Hidden elements, and elements never described, are
+          left out.
         </div>
       </span>
     </div>
