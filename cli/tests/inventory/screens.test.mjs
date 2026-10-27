@@ -1,20 +1,22 @@
 // A project's screens (cli/inventory/screens.mjs) and their coverage
-// (cli/inventory/coverage.mjs): from the shop walks the browser tests
-// record (cli/tests/fixtures/), read from their pages' HTML without events
-// and with them alike; and from captures written to make a point: a
-// top-level document told from a frame's, a worker's and a redirect's, in
-// a HAR without frames too, across seqs; a prerendered document; a single-
-// page app's routes, hash routes among them, from navigate events, an
-// anchor in the page that is no visit, and a link to a route never visited;
-// buttons and clickable anchors from HTML and from outlines, one never
-// clicked, matched to clicks by their names whatever their numbers; forms
-// from HTML and outlines as one, never submitted, partly sent, and a
-// _method override; links never followed by their template and query
-// names, counted by the most one page held, downloads, external links,
-// mailto:, logouts and destructive targets; a query parameter that routes a
-// screen, one that does not, and a route rule; the state carried from seq
-// to seq, and events read after entries, as a HAR has them; what a page
-// wrote masked; and the same report whatever order captures come in.
+// (cli/inventory/coverage.mjs), how they are printed (text.mjs), and how
+// `screen` names one (commands/reports.mjs): from the shop walks the
+// browser tests record (cli/tests/fixtures/), read from their pages' HTML
+// without events and with them alike; and from captures written to make a
+// point: a top-level document told from a frame's, a worker's and a
+// redirect's, in a HAR without frames too, across seqs; a prerendered
+// document; a single-page app's routes, hash routes among them, from
+// navigate events, an anchor in the page that is no visit, and a link to a
+// route never visited; buttons and clickable anchors from HTML and from
+// outlines, one never clicked, matched to clicks by their names whatever
+// their numbers; forms from HTML and outlines as one, never submitted,
+// partly sent, and a _method override; links never followed by their
+// template and query names, counted by the most one page held, downloads,
+// external links, mailto:, logouts and destructive targets; a query
+// parameter that routes a screen, one that does not, and a route rule; the
+// state carried from seq to seq, and events read after entries, as a HAR
+// has them; what a page wrote masked, and printed escaped; and the same
+// report whatever order captures come in.
 //
 //   node cli/tests/inventory/screens.test.mjs
 
@@ -22,11 +24,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import { findScreens } from '../../commands/reports.mjs';
 import { buildCoverage } from '../../inventory/coverage.mjs';
 import { createDigester } from '../../inventory/digest.mjs';
 import { buildInventory, canonicalJson } from '../../inventory/merge.mjs';
 import { parseRules } from '../../inventory/rules.mjs';
 import { buildScreens, nameKey, titleTemplate } from '../../inventory/screens.mjs';
+import { coverageLines, screenLines, screensLines } from '../../inventory/text.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -275,12 +279,49 @@ check('coverage: buttons and clickable anchors never clicked, from the page\'s H
   assert.equal(coverage.controlsNotKnown, 0);
 });
 
+check('coverage prints each section as docs/cli.md shows it', () => {
+  const lines = coverageLines('blog', coverage);
+  assert.deepEqual(lines, [
+    'blog · coverage of 4 screens in 1 capture · clicks recorded in 1 capture',
+    'never visited    GET /admin#/activity               link "Activity" on /admin (1 capture)',
+    '                 GET /admin/posts ?page             link "Next" on /admin/posts (1 capture)',
+    '                 GET /admin/settings                link "Settings" on /admin (1 capture)',
+    '                 GET /admin/users/{userId}          2 links on /admin, none followed',
+    'never submitted  POST /admin/cache/clear            hx-post "Clear cache" on /admin',
+    '                 DELETE /admin/posts/{postId}       link data-method=delete "Delete" on /admin/posts/{postId}/edit  ⚠ destructive',
+    '                 POST /admin/posts/{postId}/archive form "Archive" on /admin/posts/{postId}/edit (field: reason)',
+    'partly           form "Edit post" on /admin/posts/{postId}/edit: field "post[featured]" never sent',
+    'never clicked    button "Clear cache" on /admin (page HTML and outline; no click recorded)',
+    '                 link "#" "Bulk edit" on /admin/posts (clickable anchor; no click recorded)',
+    '                 button "Edit" on /admin/posts (page HTML; no click recorded)',
+    '                 button "Export CSV" on /admin/posts (outline; no click recorded)',
+    'downloads        GET /exports/posts.csv             link "Export" on /admin, never fetched',
+    'skipped 1 external, 1 mailto:, 1 logout',
+  ]);
+});
+
+check('screens prints the summary and a line per screen; screen prints one whole', () => {
+  const { inventory } = report([captureOf(walk)]);
+  const lines = screensLines('blog', inventory.captures, screens, coverage);
+  assert.equal(lines[0], 'blog · 1 capture (Oct 27) · 4 screens (3 from page HTML, 1 from page activity) · 4 more linked but never visited');
+  assert.equal(lines[1], BLOG);
+  assert.match(lines[4], /^ {2}GET {2}\/admin\/posts +"Posts – Blog admin" +2 visits {2}form "Search" \(q, status\) {2}4 links {2}4 buttons$/);
+  assert.match(lines[5], /^ {2}GET {2}\/admin\/posts\/\{postId\}\/edit +"Edit post 2 – Blog admin" +1 visit {2}form "Edit post" → PATCH \/admin\/posts\/\{postId\} via _method \(post\[title\], post\[body\], post\[featured\], post\[cover\]:file\) \+1 {2}1 link {2}1 button$/);
+  const one = screenLines(byPath(screens, '/admin/posts/{postId}/edit'));
+  assert.equal(one[0], `GET ${BLOG}/admin/posts/{postId}/edit · "Edit post 2 – Blog admin" · 1 visit in 1 capture`);
+  assert.ok(one.includes('    fields  post[title] required · post[body]:textarea · post[featured]:checkbox · post[cover]:file'), one.join('\n'));
+  assert.ok(one.includes('    tokens  _csrf  (names only)'), one.join('\n'));
+  assert.ok(one.some((l) => /^ {2}link "#" "Preview" {2}\(clickable anchor\) {2}clicked 1×$/.test(l)), one.join('\n'));
+  assert.ok(one.some((l) => /^outlines {2}20261027-100000-admin e\d+ {2}\(the latest of each capture\)$/.test(l)), one.join('\n'));
+});
+
 check('without page activity, screens are read from documents alone, and what was clicked is not known', () => {
   const plain = report([captureOf(adminWalk({ id: '20261027-090000-network', events: false }))]);
   assert.deepEqual(plain.screens.map((s) => [s.path, s.visits]), [['/admin', 1], ['/admin/posts', 2], ['/admin/posts/{postId}/edit', 1]]);
   assert.equal(plain.coverage.clicksRecorded, 0);
   assert.deepEqual(plain.coverage.neverClicked, []);
   assert.ok(plain.coverage.controlsNotKnown > 0);
+  assert.ok(coverageLines('blog', plain.coverage).includes('never clicked    not known: no capture recorded page activity (Light and Standard record clicks)'));
   // A capture with page activity says what a capture without it could not.
   const both = report([captureOf(adminWalk({ id: '20261027-090000-network', events: false })), captureOf(walk)]);
   assert.deepEqual(both.coverage.neverClicked.map((c) => c.name), coverage.neverClicked.map((c) => c.name));
@@ -411,13 +452,33 @@ check('the same report, byte for byte, whatever order the captures come in', () 
   assert.equal(canonicalJson(one.coverage), canonicalJson(two.coverage));
 });
 
-check('what a page wrote is masked: a token as a link\'s text, an option that is a card number', () => {
+check('what a page wrote is masked and printed escaped: a token as a link\'s text, a title that reverses a line, an option', () => {
   const b = logOf('hostile');
   const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
-  b.doc(b.page(`${BLOG}/x`), `${BLOG}/x`, `<title>X</title><a href="/y">${jwt}</a><form action="/f"><select name="card"><option>4111 1111 1111 1111</select></form>`, { begin: true });
-  const json = canonicalJson(report([captureOf(b.log)]).screens);
+  b.doc(b.page(`${BLOG}/x`), `${BLOG}/x`, `<title>‮evil \u001b[31mred</title><a href="/y">${jwt}</a><button>"quoted" \\ name</button><form action="/f"><select name="card"><option>4111 1111 1111 1111</select></form>`, { begin: true });
+  const r = report([captureOf(b.log)]);
+  const text = [...screensLines('h', [], r.screens, r.coverage), ...screenLines(r.screens[0]), ...coverageLines('h', r.coverage)].join('\n');
+  assert.ok(!text.includes('‮') && !text.includes('\u001b'), text);
+  assert.ok(text.includes('"\\u202eevil \\u001b[31mred"'), text);
+  assert.ok(text.includes('"\\"quoted\\" \\\\ name"'), text);
+  const json = canonicalJson(r.screens);
   assert.ok(!json.includes(jwt) && json.includes('[masked:token]'), 'a token is masked');
   assert.ok(!json.includes('4111 1111 1111 1111') && json.includes('[masked:card]'), 'a card number is masked');
+});
+
+check('screen names a screen by its template, a concrete path or a URL, a hash route, and the query that routes it', () => {
+  const at = (path, routing = null) => ({ method: 'GET', origin: BLOG, path, routing });
+  const list = [at('/index.php', 'page=edit'), at('/index.php', 'page=list'), at('/index.php'), at('/admin#/orders/{orderId}'), at('/admin'), at('/posts/{postId}'), at('/posts/new')];
+  const named = (text) => findScreens(list, text).map((s) => `${s.path}${s.routing ? `?${s.routing}` : ''}`);
+  assert.deepEqual(named('/index.php?page=edit&id=3'), ['/index.php?page=edit']);
+  assert.deepEqual(named('/index.php'), ['/index.php?page=edit', '/index.php?page=list', '/index.php']);
+  assert.deepEqual(named('/index.php?id=3'), ['/index.php']);
+  assert.deepEqual(named(`GET ${BLOG}/admin#/orders/42`), ['/admin#/orders/{orderId}']);
+  assert.deepEqual(named('/admin#top'), ['/admin']);
+  assert.deepEqual(named('/posts/new'), ['/posts/new'], 'a concrete path wins over a template');
+  assert.deepEqual(named('/posts/7'), ['/posts/{postId}']);
+  assert.deepEqual(named('POST /admin'), []);
+  assert.deepEqual(named('GET https://other.example.com/admin'), []);
 });
 
 check('titles of a screen as a template: what they share, at a word\'s edge', () => {

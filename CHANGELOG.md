@@ -472,6 +472,38 @@ project uses [Semantic Versioning](https://semver.org/).
   which prints the `netcapture-inventory/1` document, its keys sorted, the
   same bytes for the same captures. `--file <path.har>` reports on a local
   HAR with no server.
+- `netcapture screens` lists a project's screens, the pages a person saw,
+  by origin and the template of their top-level document's URL, a hash
+  route (`#/orders/42`) and a query parameter that routes them
+  (`?page=edit`) included, each with its title, how often it was visited,
+  its first form and how many links and buttons it offers
+  ([docs/export.md](docs/export.md#screens)). `netcapture screen "GET
+  /admin/posts/{postId}/edit"` prints one whole: its forms with their
+  fields, a `_method` override and the names of their CSRF fields, never
+  their values; its links by the template of their target and their query
+  names; its buttons and clickable anchors with how often each was
+  clicked; its URL attributes; what it called, opened and loaded, a
+  script's or a stylesheet's source map included; its latest outline,
+  snapshot and screenshot; and evidence. They are read from the HTML of the
+  pages' top-level documents, never a frame's or a redirect's, with a
+  hand-written tokenizer that is linear in the size of the body, through
+  the `data-nc-*` attributes of a DOM snapshot, from outlines, and with
+  page activity from navigations, a single-page app's routes included,
+  clicks and submits. What a page wrote is masked and printed quoted and
+  escaped. `endpoints --format json` names a static file's `sourceMaps`.
+- `netcapture coverage` says what a project's screens offered and its
+  captures never did ([docs/export.md](docs/export.md#coverage)): links
+  never followed, by the template of their target and the names of its
+  query, so that `?page=2` that no visit carried is a page never seen;
+  forms, a submitter's other action, and the requests a framework's
+  attribute makes (`data-method=delete`, `hx-post`) never sent; fields of a
+  form that no request of it sent; buttons and clickable anchors of a
+  screen on which no click of their name was recorded, from its HTML and
+  its outlines; and downloads never fetched. Logouts, links to other sites,
+  `mailto:` and `tel:` are counted as skipped, and a target that deletes is
+  marked `⚠ destructive`, never suggested. What was clicked is known only
+  from captures that recorded page activity (Light and Standard), and
+  `coverage` says so when none did.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
   form and multipart bodies, responses by status with a redirect's

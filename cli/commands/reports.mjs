@@ -1,9 +1,11 @@
-// The project reports: endpoints, endpoint, channels, export --format
-// openapi, and cache (export --format wacz is wacz.mjs's). Each reads
-// every capture of a project (or those --capture names, or a local --file)
-// through cli/inventory/reader.mjs and its cache, merges their digests
-// (cli/inventory/merge.mjs) and prints what docs/cli.md shows. Reports are computed here, in the CLI, from
-// facts only: a server stores captures and runs no heuristic.
+// The project reports: endpoints, endpoint, channels, screens, screen,
+// coverage, export --format openapi, and cache (export --format wacz is
+// wacz.mjs's). Each reads every capture of a project (or those --capture
+// names, or a local --file) through cli/inventory/reader.mjs and its cache,
+// merges their digests (cli/inventory/merge.mjs, screens.mjs and
+// coverage.mjs) and prints what docs/cli.md shows. Reports are computed
+// here, in the CLI, from facts only: a server stores captures and runs no
+// heuristic.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -12,11 +14,13 @@ import { fail } from '../lib/client.mjs';
 import { plain } from '../lib/events.mjs';
 import { fmtBytes } from '../lib/format.mjs';
 import { cacheRoot, openCache } from '../inventory/cache.mjs';
-import { FORMAT, buildInventory, canonicalJson, templateNotes } from '../inventory/merge.mjs';
+import { buildCoverage } from '../inventory/coverage.mjs';
+import { FORMAT, buildInventory, canonicalJson, matchesOrigin, templateNotes } from '../inventory/merge.mjs';
 import { openApiDocument } from '../inventory/openapi.mjs';
 import { MAX_BODY, createReader, readHarFile } from '../inventory/reader.mjs';
 import { parseRules } from '../inventory/rules.mjs';
-import { channelsLines, endpointLines, endpointsLines } from '../inventory/text.mjs';
+import { buildScreens } from '../inventory/screens.mjs';
+import { channelsLines, coverageLines, endpointLines, endpointsLines, screenLines, screensLines } from '../inventory/text.mjs';
 import { exportWacz } from './wacz.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -63,19 +67,20 @@ const tilde = (path) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homed
 /**
  * The inventory a report reads: of --file, or of the project's captures on
  * the server, those --capture names or all of them. Resolves to {
- * inventory, read, changed }, `changed` the templates that changed since
- * the last run of the whole project.
+ * inventory, templates, captures, rules, read, changed }, `captures` their
+ * digests and `changed` the templates that changed since the last run of
+ * the whole project. `origin` false reads every origin whatever --origin
+ * says, as the screens do, which filter their own.
  */
-async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = {}) {
+async function inventoryOf({ client, flag }, { types = flag('types', 'api'), origin = flag('origin') } = {}) {
   if (!['api', 'all'].includes(types)) fail('--types takes api or all');
   const rules = rulesOf(flag);
-  const origin = flag('origin');
   const file = flag('file');
   if (file != null) {
     const capture = await readHarFile(file, rules);
     const project = flag('project') ?? capture.project ?? capture.id;
-    const { inventory } = buildInventory({ project, captures: [capture], rules, types, origin, version: VERSION });
-    return { inventory, read: { file }, changed: [] };
+    const { inventory, templates } = buildInventory({ project, captures: [capture], rules, types, origin: origin || null, version: VERSION });
+    return { inventory, templates, captures: [capture], rules, read: { file }, changed: [] };
   }
   if (!client.secret) fail('NETCAPTURE_SECRET is not set; --file <path.har> reads a HAR without a server');
   const project = await projectOf(client, flag);
@@ -94,7 +99,7 @@ async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = 
   const refreshText = flag('refresh');
   const refresh = refreshText === 'all' ? 'all' : new Set(refreshText ? refreshText.split(',') : []);
   const captures = await reader.readCaptures(project, chosen, { refresh });
-  const { inventory, templates } = buildInventory({ project, captures, rules, types, origin, version: VERSION });
+  const { inventory, templates } = buildInventory({ project, captures, rules, types, origin: origin || null, version: VERSION });
   let changed = [];
   // What changed since the last run is said of the whole project only.
   if (asked == null) {
@@ -103,7 +108,7 @@ async function inventoryOf({ client, flag }, { types = flag('types', 'api') } = 
     await cache.writeProject(project, { templates });
     await cache.prune(project, new Set(rows.map((r) => r.id)));
   }
-  return { inventory, read: reader.read, changed };
+  return { inventory, templates, captures, rules, read: reader.read, changed };
 }
 
 /**
@@ -186,6 +191,89 @@ export async function channels(ctx) {
   if (format === 'json') return console.log(canonicalJson({ format: FORMAT, project: inventory.project, channels: inventory.channels }));
   if (!inventory.channels.length) return console.log(`${plain(inventory.project, 80)} · no live channels`);
   console.log(channelsLines(inventory).join('\n'));
+}
+
+/**
+ * The screens a report reads, with their coverage: of every origin of the
+ * project's captures, or of --origin's, every endpoint (types all) read
+ * for what each screen calls and what its links and forms reached.
+ */
+async function screensOf(ctx) {
+  const { inventory, templates, captures, rules, read } = await inventoryOf(ctx, { types: 'all', origin: false });
+  const built = buildScreens({ captures, rules, inventory, templates });
+  const origin = ctx.flag('origin');
+  const screens = origin ? built.screens.filter((s) => matchesOrigin(s.origin, origin)) : built.screens;
+  const coverage = buildCoverage({ screens, inventory, captures: built.captures });
+  return { inventory, screens, coverage, read };
+}
+
+/** `netcapture screens`: a project's screens, one line each under its origin. */
+export async function screens(ctx) {
+  const format = formatOf(ctx.flag);
+  const { inventory, screens: list, coverage } = await screensOf(ctx);
+  if (format === 'json') return console.log(canonicalJson({ format: FORMAT, project: inventory.project, captures: inventory.captures, screens: list }));
+  if (!list.length) return console.log(`${plain(inventory.project, 80)} · no screens: no capture holds a top-level document or a navigation${ctx.flag('origin') ? ` on ${plain(ctx.flag('origin'), 120)}` : ''}`);
+  console.log(screensLines(inventory.project, inventory.captures, list, coverage).join('\n'));
+}
+
+/**
+ * The screens of `list` that `text` names: "GET /admin/posts", a path, a
+ * concrete path, a URL, with or without the method, a hash route, and the
+ * query that routes it (?page=edit), among others or alone. A query names
+ * the screens whose routing it has, the one that routes by most of it
+ * first; without one, every screen of the path is named.
+ */
+export function findScreens(list, text) {
+  const words = String(text).trim().split(/\s+/);
+  const method = words.length > 1 && /^[A-Za-z]+$/.test(words[0]) ? words.shift().toUpperCase() : null;
+  const target = words.join(' ');
+  if (!target) return [];
+  let origin = null;
+  let rest = target;
+  const m = /^([a-z][a-z0-9+.-]*:\/\/[^/#?]+)(.*)$/i.exec(target);
+  if (m) [origin, rest] = [m[1], m[2] || '/'];
+  const hash = rest.indexOf('#');
+  const beforeHash = hash === -1 ? rest : rest.slice(0, hash);
+  // A fragment is part of a screen when it is a route (#/orders/42); an anchor in the page is not.
+  const route = hash !== -1 && /^#!?\//.test(rest.slice(hash)) ? rest.slice(hash).split('?')[0] : '';
+  const q = beforeHash.indexOf('?');
+  const path = (q === -1 ? beforeHash : beforeHash.slice(0, q)) + route;
+  const query = q === -1 ? null : new URLSearchParams(beforeHash.slice(q + 1));
+  const routedBy = (s) => (s.routing ? [...new URLSearchParams(s.routing)] : []);
+  const routes = (s) => query === null || routedBy(s).every(([name, value]) => query.getAll(name).includes(value));
+  const fits = (template) => {
+    const want = template.split('/');
+    const have = path.split('/');
+    return want.length === have.length && want.every((seg, i) => seg === have[i] || (/^\{[^}]+\}$/.test(seg) && have[i] !== ''));
+  };
+  const candidates = list.filter((s) => (!method || s.method === method) && (!origin || s.origin === origin) && routes(s));
+  const exact = candidates.filter((s) => s.path === path);
+  const found = exact.length ? exact : candidates.filter((s) => fits(s.path));
+  if (query === null || !found.length) return found;
+  const most = Math.max(...found.map((s) => routedBy(s).length));
+  return found.filter((s) => routedBy(s).length === most);
+}
+
+/** `netcapture screen "<template>"`: one screen, whole. */
+export async function screen(ctx, ...words) {
+  const text = words.filter(Boolean).join(' ');
+  if (!text) fail('screen takes a screen, as "GET /admin/posts/{postId}/edit" or a path');
+  const format = formatOf(ctx.flag);
+  const { inventory, screens: list } = await screensOf(ctx);
+  const found = findScreens(list, text);
+  const named = text.split(/\s+/).map((word) => plain(word, 120)).join(' ');
+  if (!found.length) fail(`no screen ${named} in ${plain(inventory.project, 80)}. \`netcapture screens\` lists them.`);
+  if (found.length > 1) fail(`${named} is more than one screen; name it with its origin or the query that routes it:\n${found.map((s) => `  ${s.method} ${plain(`${s.origin}${s.path}${s.routing ? `?${s.routing}` : ''}`, 160)}`).join('\n')}`);
+  if (format === 'json') return console.log(canonicalJson({ format: FORMAT, project: inventory.project, screen: found[0] }));
+  console.log(screenLines(found[0]).join('\n'));
+}
+
+/** `netcapture coverage`: what the screens offered and the captures never did. */
+export async function coverage(ctx) {
+  const format = formatOf(ctx.flag);
+  const { inventory, coverage: report } = await screensOf(ctx);
+  if (format === 'json') return console.log(canonicalJson({ format: FORMAT, project: inventory.project, coverage: report }));
+  console.log(coverageLines(inventory.project, report).join('\n'));
 }
 
 /** `netcapture export --format openapi`: one origin's API as an OpenAPI 3.1 document; `--format wacz` is one capture's WACZ (wacz.mjs). */
