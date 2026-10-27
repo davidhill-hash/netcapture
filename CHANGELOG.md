@@ -6,6 +6,14 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- With **Tabs** set to the active tab, Start records the active tab of the
+  window whose toolbar popup was used. It took the active tab of the last
+  focused window, which is the same window when the popup is opened with a
+  click, but not when another window took the focus since, as under
+  automation.
+
 ## [1.0.1] - UNRELEASED-DATE
 
 ### Fixed

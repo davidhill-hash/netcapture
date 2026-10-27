@@ -20,6 +20,8 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node extension/tests/capture.test.mjs && node extension/tests/config.test.mjs && node extension/tests/store.test.mjs && node extension/tests/background.test.mjs && node lib/tests/storage.test.mjs && node reference-server/tests/write-race.test.mjs && node reference-server/tests/too-large.test.mjs && node reference-server/tests/dot-names.test.mjs && node cli/tests/verify-safety.test.mjs",
+    "test:browser": "node test/e2e/run.mjs",
+    "test:compat": "node test/compat/old-verify.mjs && node test/compat/old-cli.mjs",
     "verify": "node cli/verify.mjs",
     "reference-server": "node reference-server/server.mjs"
   },
@@ -33,6 +35,7 @@
   "devDependencies": {
     "@types/node": "^24.13.5",
     "@types/react": "^19.3.0",
+    "puppeteer-core": "^25.14.0",
     "typescript": "^5.6.0"
   }
 }

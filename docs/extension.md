@@ -230,6 +230,9 @@ Whatever the settings say:
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
 - Request POST data larger than 1,000,000 bytes is not kept.
+- Chrome reports no close for a WebSocket still open when its page navigates
+  away or reloads, so the socket is filed at **Stop recording**, with a
+  duration that runs until then.
 - WebSocket frames are truncated to 64,000 characters.
 - Only Chromium-based browsers are supported.
 

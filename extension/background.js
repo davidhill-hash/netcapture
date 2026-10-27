@@ -486,7 +486,7 @@ function urlFilter(config) {
   };
 }
 
-async function start({ label, project = null, resume = null, stopSignal = null }) {
+async function start({ label, project = null, windowId = null, resume = null, stopSignal = null }) {
   if (live) return readState();
   // Checked before anything else, so a refused Start changes nothing.
   if (!resume) {
@@ -511,7 +511,10 @@ async function start({ label, project = null, resume = null, stopSignal = null }
 
   const captureId = resume ? resume.captureId : newCaptureId(label);
   const uploader = new Uploader(config);
-  const activeTab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  // The active tab of the window whose popup asked for Start, or of the last
+  // focused window when the request names none.
+  const inWindow = Number.isInteger(windowId) ? { windowId } : { currentWindow: true };
+  const activeTab = (await chrome.tabs.query({ active: true, ...inWindow }))[0];
   // A resume keeps recording the tab that was active when the capture
   // started. Tab ids do not survive a browser restart, so when that tab is
   // gone it falls back to the active one.
@@ -1032,7 +1035,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       case 'start': {
         const stopSignal = stopAsked.signal;
-        return serially(() => start({ label: msg.label, project: msg.project, stopSignal }));
+        return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, stopSignal }));
       }
       case 'setProject': {
         // Refused while recording because start() pins the project.
