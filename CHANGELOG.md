@@ -489,11 +489,12 @@ project uses [Semantic Versioning](https://semver.org/).
   pages loaded with GET, each at its own document, a capture of release
   1.0.0's too, the capture's metadata, policy and events, and a
   datapackage with every file's digest. A revalidated `304` with its body is
-  written as the `200` it stands for, and a live channel's segments as one;
-  a text body is written as UTF-8, a binary one as its bytes. What a replay
-  tool would read wrongly, as a body that was not kept, a failed request, a
-  preflight or a beacon, is listed in `netcapture/skipped.jsonl` with why,
-  instead of written; this version writes no WebSocket records. By default
+  written as the `200` it stands for; a text body is written as UTF-8, a
+  binary one as its bytes. What a replay tool would read wrongly, as a body
+  that was not kept, a failed request, a preflight or a beacon, is listed in
+  `netcapture/skipped.jsonl` with why, instead of written, and so is each
+  live channel, its handshake and segments as one line: this version writes
+  no records for WebSockets or event streams. By default
   it leaves out cookies, authorization and other secret headers, masks
   the credentials a person types in requests again, their URLs, headers and
   bodies, but not the tokens a server issued, leaves what was typed out
