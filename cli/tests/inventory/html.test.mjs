@@ -70,6 +70,21 @@ check('input shaped for a backtracking matcher is read in one pass', () => {
   assert.ok(tags >= 1 && tags <= 3, `${tags} tags`);
 });
 
+check('a title of character references shaped for a quadratic search is read in time linear in its length', () => {
+  // Each & looks for its ; a few characters ahead at most: a megabyte of
+  // them is read at once, where a search to the end of the text from each
+  // would take seconds, and the whole 5 MB a tokenizer reads, minutes.
+  const ampersands = '&'.repeat(1_000_000);
+  const page = `<title>${ampersands}</title><title>x</title>`;
+  const started = performance.now();
+  const title = pageFacts(page).title;
+  const flows = htmlFacts(page).title;
+  assert.equal(decodeEntities(`${ampersands}&amp;`), `${ampersands}&`);
+  const took = performance.now() - started;
+  assert.ok(title.startsWith('&&&') && title.length <= 300 && flows.startsWith('&&&'), `${title.length} ${flows.length}`);
+  assert.ok(took < 3000, `${Math.round(took)} ms`);
+});
+
 check('at most LIMITS.tags tags are read', () => {
   const many = '<p>'.repeat(LIMITS.tags + 10) + '<meta name="late" content="1">';
   let tags = 0;

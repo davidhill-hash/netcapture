@@ -23,7 +23,16 @@ const NAMED = {
   laquo: '\u00ab', raquo: '\u00bb', lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201c', rdquo: '\u201d', copy: '\u00a9', reg: '\u00ae', bull: '\u2022',
 };
 
-/** Character references decoded: the named ones titles use most, decimal and hex. */
+/** How many characters after its & a character reference's ; may be, at most. */
+const REF_MAX = 10;
+/** How much of a title's text is read: what a report keeps of one is far shorter. */
+const TITLE_CHARS = 2000;
+
+/**
+ * Character references decoded: the named ones titles use most, decimal
+ * and hex. Linear in the length of `text`: each & looks for its ; within
+ * REF_MAX characters, never further.
+ */
 export function decodeEntities(text) {
   if (!text.includes('&')) return text;
   let out = '';
@@ -32,8 +41,9 @@ export function decodeEntities(text) {
     const amp = text.indexOf('&', i);
     if (amp === -1) break;
     out += text.slice(i, amp);
-    const semi = text.indexOf(';', amp);
-    const ref = semi !== -1 && semi - amp <= 10 ? text.slice(amp + 1, semi) : null;
+    const near = text.slice(amp + 1, amp + 1 + REF_MAX).indexOf(';');
+    const semi = near === -1 ? -1 : amp + 1 + near;
+    const ref = semi !== -1 ? text.slice(amp + 1, semi) : null;
     let ch = null;
     if (ref && ref[0] === '#') {
       const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
@@ -172,7 +182,7 @@ export function htmlFacts(text) {
   const facts = { title: null, metas: [], inputs: [] };
   if (typeof text !== 'string' || !text) return facts;
   scanTags(text, (name, attrs, inner) => {
-    if (name === 'title' && facts.title === null && inner !== null) facts.title = decodeEntities(inner).replace(/\s+/g, ' ').trim();
+    if (name === 'title' && facts.title === null && inner !== null) facts.title = decodeEntities(inner.slice(0, TITLE_CHARS)).replace(/\s+/g, ' ').trim();
     else if (name === 'meta') {
       const key = attrs.name ?? attrs.property ?? attrs['http-equiv'];
       if (key && attrs.content !== undefined) facts.metas.push({ name: key, content: attrs.content });
@@ -398,7 +408,7 @@ export function pageFacts(input, { url = null, conventions = null } = {}) {
 
   function onStart(name, attrs, inner) {
     if (name === 'title') {
-      if (facts.title === null && inner !== null) facts.title = clipText(collapse(decodeEntities(inner)), 300);
+      if (facts.title === null && inner !== null) facts.title = clipText(collapse(decodeEntities(inner.slice(0, TITLE_CHARS))), 300);
       return;
     }
     if (name === 'base') {
