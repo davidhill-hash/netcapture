@@ -7,6 +7,12 @@ export declare const PROTOCOL_VERSION: 1;
 /** A failure the CLI reports with its message alone, and exit status 1. */
 export declare class CliError extends Error {}
 export declare function fail(message: string): never;
+/** A request given up because the server sent nothing for too long (see fetchIdle()). */
+export declare class StalledError extends CliError {}
+/** How long a request waits for the server to send something, before it is given up. */
+export declare const IDLE_MS: number;
+/** fetch(), given up with a StalledError when the server sends nothing for `idleMs` while it is waited for. */
+export declare function fetchIdle(url: string, init?: RequestInit, options?: { idleMs?: number; what?: string }): Promise<Response>;
 /** The JSON of the response to `path`; what is not JSON is said by where it came from, never quoted. */
 export declare function jsonOf(res: Response, path: string): Promise<any>;
 /** A refusal of the server, its status and the start of its answer, printed escaped. */

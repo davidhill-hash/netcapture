@@ -72,7 +72,12 @@ the one being digested, and each is held only until it is, so that a
 capture is never held whole through the chunk views either; the bodies a
 chunk needs read again come before the chunks after it. A request the
 server answers with `429` or `503`, or that does not connect, is sent
-again after the server's `Retry-After`, or after a backoff, up to 5 times.
+again after the server's `Retry-After`, or after a backoff, up to 5 times,
+and so is one for which the server sent nothing for 60 seconds, its head
+or the next piece of its body ([Configure](cli.md#configure)): a HAR
+download that stops halfway is an error, which says so. Once a report or
+an export stops reading, as when it fails, the chunks read ahead are given
+up.
 
 ## The cache
 

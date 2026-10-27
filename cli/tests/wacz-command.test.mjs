@@ -11,7 +11,9 @@
 // said to make a credential; netcapture's secret nowhere; clear refusals,
 // of a directory as --out before anything is read among them; a failure
 // to write said as --out's, never as the HAR's; and a server's answer that
-// is not JSON, or an error page, said without the escapes it holds.
+// is not JSON, or an error page, said without the escapes it holds; a
+// request the server stalls given up, and sent again; and the chunks read
+// ahead given up once the export stops reading.
 //
 //   node cli/tests/wacz-command.test.mjs
 //
@@ -30,6 +32,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
+import { CliError, createClient } from '../lib/client.mjs';
+import { createReader } from '../inventory/reader.mjs';
+import { parseRules } from '../inventory/rules.mjs';
 import { parseCdx, plainOf, readWacz } from './wacz-read.mjs';
 
 const results = [];
@@ -106,16 +111,25 @@ async function upload(base, id, { log }, { size = 9 } = {}) {
  * as a server of release 1.0 has none; give the bodies of its chunk views
  * as blob references, as one with the blobs feature does; with
  * `swapEntries` answer view=entry with another entry; and with `answer`,
- * answer a request itself when answer(url) gives { status, body }. `log`
- * is every request it was sent.
+ * answer a request itself when answer(url) gives { status, body }, never
+ * answer it for { stall: true }, and stop after the first `cutAt` bytes of
+ * the upstream's answer for { cutAt }, the request then held open. `log`
+ * is every request it was sent; `held` counts those held open, and those of
+ * them the client closed.
  */
 async function startProxy(target, { noChunkViews = false, blobs = false, swapEntries = false, answer = null } = {}) {
   const log = [];
+  const held = { open: 0, closed: 0 };
+  const hold = (req) => {
+    held.open += 1;
+    req.socket.on('close', () => (held.closed += 1));
+  };
   const server = createServer(async (req, res) => {
     log.push(req.url);
     const url = new URL(req.url, 'http://x');
     const own = answer?.(url);
-    if (own) {
+    if (own?.stall) return hold(req);
+    if (own && own.cutAt === undefined) {
       res.writeHead(own.status, { 'content-type': 'text/html' });
       return res.end(own.body);
     }
@@ -140,11 +154,22 @@ async function startProxy(target, { noChunkViews = false, blobs = false, swapEnt
       body = Buffer.from(JSON.stringify(chunk));
     }
     res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
+    if (own?.cutAt !== undefined) {
+      res.write(body.subarray(0, own.cutAt));
+      return hold(req);
+    }
     res.end(body);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { base: `http://127.0.0.1:${server.address().port}`, log, stop: () => new Promise((resolve) => server.close(resolve)) };
+  const stop = () => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  };
+  return { base: `http://127.0.0.1:${server.address().port}`, log, held, stop };
 }
+
+/** What `promise` gives, or an error once `ms` have gone by: a read that hangs fails its check, and does not hang the tests. */
+const within = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`still waiting after ${ms} ms`)), ms).unref())]);
 
 /** The files of a WACZ that come from the capture's traffic, which every way of reading it gives the same. */
 const TRAFFIC = ['archive/data.warc.gz', 'indexes/index.cdx', 'pages/pages.jsonl', 'netcapture/skipped.jsonl', 'netcapture/events.jsonl'];
@@ -261,6 +286,52 @@ try {
     const skipped = w.files.get('netcapture/skipped.jsonl').toString().trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(skipped.some((s) => s.reason === 'body-unread'), JSON.stringify(skipped.map((s) => s.reason)));
     assert.ok(w.index.length < netWacz.index.length);
+  });
+
+  // --- a server that stalls ---------------------------------------------------------
+  // Read in this process, with a short idle limit: what the export reads through.
+  const readerOf = (proxyBase, options = {}) => createReader({ client: createClient({ base: proxyBase, secret: SECRET, flag: () => null }), cache: null, rules: parseRules(''), ...options });
+  const row = { id: NET_ID, entries: NETWORK.log.entries.length };
+  const drain = async (reader) => {
+    let entries = 0;
+    for await (const item of reader.items(row, PROJECT, { want: () => false })) if (item.kind === 'entry') entries += 1;
+    return entries;
+  };
+  const outcome = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+  let firstOfSeq2 = true;
+  const stallOnce = await startProxy(base, { answer: (url) => (url.searchParams.get('view') === 'chunk' && url.searchParams.get('seq') === '2' && firstOfSeq2 ? ((firstOfSeq2 = false), { stall: true }) : null) });
+  proxies.push(stallOnce);
+  const retried = await outcome(within(drain(readerOf(stallOnce.base, { idleMs: 1500 })), 20_000));
+  const cut = await startProxy(base, { noChunkViews: true, answer: (url) => (url.pathname === `/api/captures/${NET_ID}` && !url.searchParams.has('view') ? { cutAt: 4000 } : null) });
+  proxies.push(cut);
+  const started = performance.now();
+  const stalledDownload = await outcome(within(drain(readerOf(cut.base, { idleMs: 1500 })), 20_000));
+  const stalledAfter = performance.now() - started;
+  check('a request the server sends nothing for, its head or the next piece of its body, is given up: a chunk asked again, a HAR download said to stall', () => {
+    assert.equal(retried.error, undefined, retried.error?.message);
+    assert.equal(retried.value, NETWORK.log.entries.length);
+    assert.equal(stallOnce.log.filter((u) => /view=chunk&seq=2$/.test(u)).length, 2);
+    assert.ok(stalledDownload.error instanceof CliError, stalledDownload.error?.message ?? 'it read through');
+    assert.match(stalledDownload.error.message, new RegExp(`^the server sent nothing for 1.5 seconds: /api/captures/${NET_ID}\\?project=${PROJECT}$`));
+    // Given up once the limit has passed, and not before.
+    assert.ok(stalledAfter >= 1500, `${stalledAfter} ms`);
+  });
+  const stallLater = await startProxy(base, { answer: (url) => (url.searchParams.get('view') === 'chunk' && url.searchParams.get('seq') !== '1' ? { stall: true } : null) });
+  proxies.push(stallLater);
+  const early = await outcome(
+    within(
+      (async () => {
+        for await (const item of readerOf(stallLater.base).items(row, PROJECT, { want: () => false })) if (item.kind === 'entry') break;
+      })(),
+      20_000,
+    ),
+  );
+  // The reads ahead, which the server holds, are closed once the export stops reading.
+  for (let i = 0; i < 40 && stallLater.held.closed < stallLater.held.open; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  check('the chunks read ahead are given up once the export stops reading, as when writing failed', () => {
+    assert.equal(early.error, undefined, early.error?.message);
+    assert.ok(stallLater.held.open >= 1, 'no read ahead was held');
+    assert.equal(stallLater.held.closed, stallLater.held.open);
   });
 
   // --- standard output, reproducibility ---------------------------------------------

@@ -48,6 +48,13 @@ CLI exits with an error.
 The secret is sent in the `x-netcapture-secret` header. It is never placed in a
 URL.
 
+A request that reads from the server is given up when the server sends
+nothing for 60 seconds while the CLI waits for it: neither the head of its
+answer nor, while its body is read, the next piece of it. The reports and
+`export` send such a request again, as they send one that does not connect,
+but for a HAR download that stopped halfway; the other commands stop with
+an error. The uploads of `import`, which send a body, have no such limit.
+
 ```bash
 export NETCAPTURE_URL=https://netcapture.example.com
 export NETCAPTURE_SECRET=...

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-import { PROTOCOL_VERSION, fail } from '../lib/client.mjs';
+import { PROTOCOL_VERSION, fail, fetchIdle } from '../lib/client.mjs';
 
 export async function importFile({ client, flag }, file) {
   const har = JSON.parse(readFileSync(file, 'utf8'));
@@ -28,7 +28,7 @@ export async function importFile({ client, flag }, file) {
   let target = 1_500_000;
   let features = [];
   try {
-    const caps = await (await fetch(`${client.base}/api/ingest`)).json();
+    const caps = await (await fetchIdle(`${client.base}/api/ingest`, {}, { what: '/api/ingest' })).json();
     if (Number(caps.maxChunkBytes) > 0) target = Math.min(target, Number(caps.maxChunkBytes));
     if (Array.isArray(caps.features)) features = caps.features;
     if (Number(caps.protocol) && Number(caps.protocol) !== PROTOCOL_VERSION) {

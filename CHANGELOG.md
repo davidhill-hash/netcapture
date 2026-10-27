@@ -738,6 +738,13 @@ project uses [Semantic Versioning](https://semver.org/).
   with control characters and terminal escapes written out, and clipped.
   They printed them as stored, so an imported HAR could send escape
   sequences to the terminal, or text that passed for the CLI's own.
+- The CLI gives up a request that reads from the server when the server
+  sends nothing for 60 seconds while it waits: the head of its answer, or
+  the next piece of its body. The reports and `export` send it again, as
+  they send one that does not connect, and say when a HAR download stopped
+  halfway; the other commands stop with an error. Such a request had no time
+  limit, so a server that never answered, or stopped sending, kept the CLI
+  waiting for ever.
 - The CLI prints a server's refusal with its control characters and
   terminal escapes written out, and says that an answer the listing,
   `view=entry` or the reports' reads expected as JSON is not JSON without

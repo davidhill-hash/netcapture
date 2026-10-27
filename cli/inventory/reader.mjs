@@ -23,7 +23,10 @@
 // seq order, as view=index numbers them.
 //
 // At most 4 requests are in flight at once, and one the server answers
-// 429 or 503 is sent again after its Retry-After, or a backoff. Chunks are
+// 429 or 503 is sent again after its Retry-After, or a backoff, as is one
+// that does not connect or for which the server sent nothing for 60
+// seconds (fetchIdle() in client.mjs); a HAR download that stops halfway
+// is an error. Chunks are
 // read 4 seqs ahead of the one being digested, and held only until it is,
 // so that a capture of any size is never held whole; a chunk's bodies are
 // read again before the chunks after it.
@@ -35,7 +38,7 @@
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
 
-import { CliError, fail, jsonOf, refused, withProject } from '../lib/client.mjs';
+import { CliError, IDLE_MS, StalledError, fail, fetchIdle, jsonOf, refused, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
 import { isName } from './cache.mjs';
 import { ALGORITHM, FLOW_WINDOW_MS, classify, createDigester, createSources, primeSources } from './digest.mjs';
@@ -106,33 +109,41 @@ function wanted(entry, maxBody) {
  * A reader of the server `client` reaches (cli/lib/client.mjs), with the
  * cache `cache` (cache.mjs), the --rules `rules`, and --max-body.
  */
-export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
+export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs = IDLE_MS }) {
   const run = limiter(CONCURRENCY);
   const read = { cached: 0, read: 0, chunks: 0, bytes: 0, rehydrated: 0 };
   let views = null;
 
-  /** GET `path`, sent again after a 429 or 503, or a failure to connect; the Response. */
-  async function get(path) {
+  /**
+   * GET `path`, sent again after a 429 or 503, a failure to connect, or
+   * `idleMs` with nothing from the server (see fetchIdle()); the Response,
+   * or what read(res) gives, a stall while it reads the body sent again
+   * too. `signal` stops it, and it is not sent again.
+   */
+  async function get(path, { signal, read = null } = {}) {
     for (let attempt = 1; ; attempt++) {
-      let res;
       try {
-        res = await fetch(`${client.base}${path}`, { headers: client.auth });
+        const res = await fetchIdle(`${client.base}${path}`, { headers: client.auth, signal }, { idleMs, what: path });
+        if ((res.status === 429 || res.status === 503) && attempt < ATTEMPTS) {
+          const after = Number(res.headers.get('retry-after'));
+          await res.body?.cancel();
+          await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
+          continue;
+        }
+        if (!res.ok) await refused(res);
+        return read ? await read(res) : res;
       } catch (err) {
-        if (attempt >= ATTEMPTS) fail(`the server did not answer: ${err.message}`);
+        if (signal?.aborted) throw err;
+        if (err instanceof CliError && !(err instanceof StalledError)) throw err;
+        if (attempt >= ATTEMPTS) {
+          if (err instanceof StalledError) throw err;
+          fail(`the server did not answer: ${printable(err.message, 300)}`);
+        }
         await sleep(500 * 2 ** attempt);
-        continue;
       }
-      if ((res.status === 429 || res.status === 503) && attempt < ATTEMPTS) {
-        const after = Number(res.headers.get('retry-after'));
-        await res.body?.cancel();
-        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
-        continue;
-      }
-      if (!res.ok) await refused(res);
-      return res;
     }
   }
-  const getJson = (path, options) => run(async () => jsonOf(await get(path), path), options);
+  const getJson = (path, { signal, ...options } = {}) => run(() => get(path, { signal, read: (res) => jsonOf(res, path) }), options);
 
   /** Whether the server offers the chunk views (its handshake's views). */
   async function chunkViews() {
@@ -164,13 +175,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
    * entries, and `n` then names another request. Such a body stays a blob
    * reference, not seen, and `stale` says the seq is not to be cached.
    */
-  async function rehydrate(id, project, entries, offset, want = (entry) => wanted(entry, maxBody)) {
+  async function rehydrate(id, project, entries, offset, want = (entry) => wanted(entry, maxBody), signal = undefined) {
     const jobs = [];
     let stale = false;
     entries.forEach((entry, i) => {
       if (want(entry)) {
         jobs.push(
-          getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true }).then((body) => {
+          getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true, signal }).then((body) => {
             if (sameRequest(entry, body?.entry)) {
               entries[i] = body.entry;
               read.rehydrated += 1;
@@ -330,48 +341,55 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
    * first item. The export of a capture reads it so.
    */
   async function* items(row, project, { want = (entry) => wanted(entry, maxBody), onStart = () => {} } = {}) {
-    if (!(await chunkViews())) {
-      onStart({ via: 'har', chunks: null });
-      const res = await run(() => get(withProject(row.id, project)));
-      async function* counted() {
-        for await (const piece of res.body) {
-          read.bytes += piece.byteLength;
-          yield piece;
+    // What is read ahead is given up once the reader of the items stops, as when writing failed.
+    const stop = new AbortController();
+    const { signal } = stop;
+    try {
+      if (!(await chunkViews())) {
+        onStart({ via: 'har', chunks: null });
+        const res = await run(() => get(withProject(row.id, project), { signal }));
+        async function* counted() {
+          for await (const piece of res.body) {
+            read.bytes += piece.byteLength;
+            yield piece;
+          }
         }
+        try {
+          yield* harItems(counted());
+        } catch (err) {
+          if (err instanceof CliError) throw err;
+          fail(`the HAR download of ${plain(row.id, 120)}: ${printable(err.message, 300)}`);
+        }
+        read.chunks += 1;
+        return;
       }
-      try {
-        yield* harItems(counted());
-      } catch (err) {
-        if (err instanceof CliError) throw err;
-        fail(`the HAR download of ${plain(row.id, 120)}: ${printable(err.message, 300)}`);
+      const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'), { signal });
+      const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
+      onStart({ via: 'chunks', chunks: list.length });
+      const fetching = new Map();
+      const readAhead = (k) => {
+        if (k >= list.length || fetching.has(k)) return;
+        const chunk = getJson(withProject(row.id, project, `&view=chunk&seq=${list[k].seq}`), { signal });
+        chunk.catch(() => {});
+        fetching.set(k, chunk);
+      };
+      for (let k = 0; k < READ_AHEAD; k++) readAhead(k);
+      let offset = 0;
+      for (let k = 0; k < list.length; k++) {
+        readAhead(k);
+        const chunk = await fetching.get(k);
+        fetching.delete(k);
+        readAhead(k + READ_AHEAD);
+        read.chunks += 1;
+        read.bytes += (list[k].bytes ?? 0) + (list[k].pages ?? 0) + (list[k].events ?? 0);
+        for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) yield { kind: 'page', value: page };
+        const { entries } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset, want, signal);
+        for (let i = 0; i < entries.length; i++) yield { kind: 'entry', value: entries[i], n: offset + i };
+        for (const event of Array.isArray(chunk.events) ? chunk.events : []) yield { kind: 'event', value: event };
+        offset += entries.length;
       }
-      read.chunks += 1;
-      return;
-    }
-    const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'));
-    const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
-    onStart({ via: 'chunks', chunks: list.length });
-    const fetching = new Map();
-    const readAhead = (k) => {
-      if (k >= list.length || fetching.has(k)) return;
-      const chunk = getJson(withProject(row.id, project, `&view=chunk&seq=${list[k].seq}`));
-      chunk.catch(() => {});
-      fetching.set(k, chunk);
-    };
-    for (let k = 0; k < READ_AHEAD; k++) readAhead(k);
-    let offset = 0;
-    for (let k = 0; k < list.length; k++) {
-      readAhead(k);
-      const chunk = await fetching.get(k);
-      fetching.delete(k);
-      readAhead(k + READ_AHEAD);
-      read.chunks += 1;
-      read.bytes += (list[k].bytes ?? 0) + (list[k].pages ?? 0) + (list[k].events ?? 0);
-      for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) yield { kind: 'page', value: page };
-      const { entries } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset, want);
-      for (let i = 0; i < entries.length; i++) yield { kind: 'entry', value: entries[i], n: offset + i };
-      for (const event of Array.isArray(chunk.events) ? chunk.events : []) yield { kind: 'event', value: event };
-      offset += entries.length;
+    } finally {
+      stop.abort();
     }
   }
 
