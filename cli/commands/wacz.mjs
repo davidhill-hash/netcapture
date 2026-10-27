@@ -102,7 +102,7 @@ export function summaryLines(summary, { out, secrets, events }) {
   ].join('; ');
   const risk = secrets === 'strip' && events === 'network' ? 'response bodies and URLs may still contain tokens' : 'this WACZ is a credential: keep it as you keep the capture';
   lines.push(`  secrets    ${what};`, `             ${risk}`);
-  lines.push('replayable offline in ReplayWeb.page; only the Full site preset records every subresource body');
+  lines.push('replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)');
   return lines;
 }
 

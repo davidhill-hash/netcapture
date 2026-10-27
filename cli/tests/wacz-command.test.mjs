@@ -164,7 +164,7 @@ try {
       '  events     none written',
       '  secrets    secret headers removed and request bodies masked; storage and log events left out (--events all to include);',
       '             response bodies and URLs may still contain tokens',
-      'replayable offline in ReplayWeb.page; only the Full site preset records every subresource body',
+      'replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)',
     ]);
     assert.equal(net.stderr, '');
   });
