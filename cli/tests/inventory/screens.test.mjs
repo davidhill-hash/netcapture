@@ -347,6 +347,29 @@ check('page activity counts on the capture\'s page sites only: a control of anot
   assert.ok(report([captureOf(log)]).coverage.neverClicked.some((c) => c.name === 'Apply coupon'));
 });
 
+check('a link to a hash route is not known to be never visited when no capture that recorded navigations visited its page', () => {
+  // Network only: a document's request never carries its fragment, so no route is ever seen.
+  const b = logOf('network-routes');
+  const p1 = b.page(`${BLOG}/home`);
+  b.doc(p1, `${BLOG}/home`, '<title>Home</title><a href="/app#/orders">Orders</a> <a href="/gone#/x">Gone</a>', { begin: true });
+  const p2 = b.page(`${BLOG}/app`);
+  b.doc(p2, `${BLOG}/app`, '<title>App</title><a href="#/orders">Orders</a> <a href="#/settings">Settings</a>', { begin: true });
+  const r = report([captureOf(b.log)]);
+  // A route of a page no capture loaded was never visited, whatever was recorded.
+  assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/gone#/x']);
+  assert.equal(r.coverage.routesNotKnown, 2);
+  assert.deepEqual(coverageLines('blog', r.coverage).slice(1, 3), [
+    'never visited    GET /gone#/x link "Gone" on /home (1 capture)',
+    '                 2 more links to the routes of pages visited only without page activity, not known',
+  ]);
+  // With navigations recorded on the page, its routes are known: one visited, one never.
+  b.event('navigate', { url: `${BLOG}/app`, page: p2, how: 'load' });
+  b.event('navigate', { url: `${BLOG}/app#/orders`, page: p2, how: 'same-document' });
+  const known = report([captureOf(b.log)]);
+  assert.deepEqual(known.coverage.neverVisited.map((v) => v.path), ['/app#/settings', '/gone#/x']);
+  assert.equal(known.coverage.routesNotKnown, 0);
+});
+
 check('a redirect is no visit: the document it leads to is, without frames as an imported HAR has none', () => {
   const b = logOf('redirects');
   const p = b.page(`${BLOG}/old`);

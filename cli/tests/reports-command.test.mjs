@@ -510,7 +510,7 @@ try {
     ]);
     const doc = JSON.parse(coverageJson.stdout);
     assert.deepEqual(Object.keys(doc), ['coverage', 'format', 'project']);
-    assert.deepEqual(Object.keys(doc.coverage), ['captures', 'clicksRecorded', 'controlsNotKnown', 'downloads', 'neverClicked', 'neverSubmitted', 'neverVisited', 'partly', 'screens', 'skipped']);
+    assert.deepEqual(Object.keys(doc.coverage), ['captures', 'clicksRecorded', 'controlsNotKnown', 'downloads', 'neverClicked', 'neverSubmitted', 'neverVisited', 'partly', 'routesNotKnown', 'screens', 'skipped']);
   });
 
   // --- export --format openapi -------------------------------------------------

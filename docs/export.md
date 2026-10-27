@@ -379,7 +379,7 @@ never did:
 
 | Section | What it lists |
 |---|---|
-| never visited | A link whose target's template no visit showed, and no GET requested, with the names of its query: a visit with every name the link has follows it, whatever their values, so that `?page=2` no visit carried is a page never seen |
+| never visited | A link whose target's template no visit showed, and no GET requested, with the names of its query: a visit with every name the link has follows it, whatever their values, so that `?page=2` no visit carried is a page never seen. A link to a hash route (`#/orders`) of a page that only captures without page activity visited is not known, and counted as such: a document's request never carries its fragment, and only a navigation shows a route |
 | never submitted | A form whose method (its `_method`'s when it has one) and action's template no request was made with, and for a GET form none that sent one of its fields; a submitter that sends it elsewhere; a link or an element that a convention makes a request (`data-method=delete`, `hx-post`) none was made with. A form a submit was recorded of counts as submitted |
 | partly | A form that was submitted, but some of whose fields no request of it sent, as its query names for a GET, its form or multipart fields for a POST; listed once for a document and its routes |
 | never clicked | A button or a clickable anchor of a screen on which no click of its name was recorded, its numbers and its case set aside, whatever role the page and the agent gave it. One never clicked on a document's screen and on its routes', whose outlines show the same document, is listed once with each screen it is on; a click counts on the screen it was made on, and on the document's. This needs page activity: without a capture that recorded it, the section says it is not known, and a control seen only on screens visited without it, by captures that recorded none or on a site that was none of their page sites ([docs/events.md](events.md)), is counted as not known |
@@ -528,7 +528,8 @@ maps it names, or `data:` for one inlined, when it names any.
 
 `coverage --format json` prints `{ format, project, coverage }`:
 `captures`, `screens` and `clicksRecorded` (the captures that recorded page
-activity); `neverVisited` and `downloads`, each target with `method`,
+activity); `routesNotKnown` (the links to hash routes counted as not known);
+`neverVisited` and `downloads`, each target with `method`,
 `origin`, `path`, `query`, `links`, `texts`, `on` (the screens with the
 links, `{ origin, path, routing, count }`), `captures`, `destructive`,
 `inert`; `neverSubmitted`, each with `kind` (`form`, `submitter` or

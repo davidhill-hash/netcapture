@@ -10,7 +10,10 @@
 // A link is followed when a screen of its target's template was visited
 // with every query name the link has, or a GET of it was requested; its
 // query's values do not count, its names do, so that ?page=2 that no visit
-// carried is a page never seen. A form is submitted when a request of its
+// carried is a page never seen. A link to a hash route of a page that was
+// visited, but by no capture that recorded navigations there, is not known
+// to be followed or not, and counted as such: only a navigation shows a
+// route. A form is submitted when a request of its
 // method (a `_method` field's when it has one) and its action's template
 // was made, and for a GET form one that carried one of its fields, or when
 // a submit of it was recorded; its fields that no such request sent are
@@ -66,6 +69,17 @@ export function buildCoverage({ screens, inventory, captures }) {
     else if (!screenPaths.has(`${e.origin}${e.path}`)) see(`${e.origin}${e.path}`, null);
   }
   const followed = (origin, path, query) => (visited.get(`${origin}${path}`) ?? []).some((names) => names === null || covers(names, query));
+  // A document's request never carries its fragment: its hash routes are
+  // seen by navigations alone. The documents a capture recorded navigations
+  // on, whose routes are known; the others visited, whose routes are not.
+  const documents = new Set();
+  const routesKnown = new Set();
+  for (const s of screens) {
+    const doc = `${s.origin}${s.path.split('#')[0]}`;
+    documents.add(doc);
+    if (s.navigations > 0) routesKnown.add(doc);
+  }
+  const routesNotKnown = new Set();
   const submitted = new Set();
   for (const s of screens) for (const sub of s.submits) submitted.add(`${sub.method} ${sub.origin}${sub.path}`);
 
@@ -127,6 +141,11 @@ export function buildCoverage({ screens, inventory, captures }) {
         continue;
       }
       if (followed(link.origin, link.path, link.query)) continue;
+      const hash = link.path.indexOf('#');
+      if (hash !== -1 && documents.has(`${link.origin}${link.path.slice(0, hash)}`) && !routesKnown.has(`${link.origin}${link.path.slice(0, hash)}`)) {
+        routesNotKnown.add(key);
+        continue;
+      }
       const into = link.download ? downloads : neverVisited;
       let item = into.get(key);
       if (!item) {
@@ -224,6 +243,7 @@ export function buildCoverage({ screens, inventory, captures }) {
     captures: captures.length,
     screens: screens.length,
     neverVisited: listed(neverVisited),
+    routesNotKnown: routesNotKnown.size,
     neverSubmitted: [...neverSubmitted.values()]
       .map((item) => ({ ...item, on: [...item.on.values()].sort((a, b) => b.count - a.count || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
       .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.method, b.method) || cmp(a.kind, b.kind) || cmp(a.text, b.text) || cmp(a.form ?? '', b.form ?? '')),

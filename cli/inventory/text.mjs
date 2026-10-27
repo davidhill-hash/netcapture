@@ -408,14 +408,13 @@ export function coverageLines(project, coverage, { origin = null } = {}) {
   const sent = coverage.neverSubmitted.map((x) => targetText({ ...x, query: [] }, x.on[0]?.origin ?? base));
   const fetched = coverage.downloads.map((d) => targetText(d, d.on[0]?.origin ?? base));
   const width = Math.min(48, Math.max(0, ...[...visited, ...sent, ...fetched].map((t) => t.length)));
-  section(
-    'never visited',
-    coverage.neverVisited.map((v, i) => {
-      const where = onText(v.on, v.origin);
-      const what = v.links === 1 ? `link ${v.texts[0] ? quote(v.texts[0].text, 60) : '(no text)'} on ${where} (${plural(v.captures, 'capture')})` : `${plural(v.links, 'link')} on ${where}, none followed`;
-      return `${visited[i].padEnd(width)} ${what}${flagged(v)}`;
-    }),
-  );
+  const unvisited = coverage.neverVisited.map((v, i) => {
+    const where = onText(v.on, v.origin);
+    const what = v.links === 1 ? `link ${v.texts[0] ? quote(v.texts[0].text, 60) : '(no text)'} on ${where} (${plural(v.captures, 'capture')})` : `${plural(v.links, 'link')} on ${where}, none followed`;
+    return `${visited[i].padEnd(width)} ${what}${flagged(v)}`;
+  });
+  if (coverage.routesNotKnown) unvisited.push(`${plural(coverage.routesNotKnown, 'more link')} to the routes of pages visited only without page activity, not known`);
+  section('never visited', unvisited);
   section(
     'never submitted',
     coverage.neverSubmitted.map((x, i) => {
