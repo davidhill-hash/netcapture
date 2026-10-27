@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { SECRET_HEADER } from '../../lib/protocol';
+import { ApiError, aborted, apiFetch, apiJson } from './api';
 
 // --- the shapes the API answers with ---------------------------------------
 //
@@ -107,45 +107,6 @@ function clearStored(): void {
   } catch {
     /* nothing to clear if nothing was stored */
   }
-}
-
-// --- talking to the API -----------------------------------------------------
-
-class ApiError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function apiFetch(secret: string, path: string, init?: RequestInit): Promise<Response> {
-  return fetch(path, { ...init, headers: { [SECRET_HEADER]: secret } });
-}
-
-async function apiJson<T>(secret: string, path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
-  try {
-    res = await apiFetch(secret, path, init);
-  } catch (err) {
-    // An abort is the caller's own doing, so it passes through unwrapped and
-    // the caller can distinguish it from a network failure.
-    if (init?.signal?.aborted) throw err;
-    throw new ApiError(0, 'Could not reach the server.');
-  }
-  if (!res.ok) {
-    const body: unknown = await res.json().catch(() => null);
-    const said =
-      body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
-        ? (body as { error: string }).error
-        : `failed (${res.status})`;
-    throw new ApiError(res.status, said);
-  }
-  return (await res.json()) as T;
-}
-
-function aborted(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'AbortError';
 }
 
 // --- formatting -------------------------------------------------------------
