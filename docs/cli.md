@@ -94,6 +94,12 @@ Case-insensitive substring search across request URLs, POST data and response
 bodies. `--in` restricts the search; the default is `all`. `--limit` defaults
 to 50 and is capped at 500.
 
+Bodies are matched as they are stored. A binary body is stored as base64, a
+response body marked `content.encoding: "base64"` and a request body marked
+`postData._encoding: "base64"`, and is matched as that base64 text, not as the
+bytes it decodes to: text inside a binary body, such as a field of a protobuf
+or gRPC-web message, is not found.
+
 ### `get <id> [--out <file>]`
 
 Downloads the complete capture as a HAR file. The default file name is

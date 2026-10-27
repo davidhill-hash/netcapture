@@ -377,7 +377,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       return;
     }
     enableDomains({ tabId: source.tabId, sessionId: params.sessionId }).catch(() => {});
-    return;
+    // And on to the capture, which notes what the session is, so that its
+    // requests say which frame or worker made them.
   }
   // A recorded tab that commits a page of the server is let go, should no tab
   // event have said so first. The capture leaves out what it sends meanwhile.
@@ -406,6 +407,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (!ctx || ctx.stopping || source.tabId == null) return;
   const tabId = source.tabId;
   ctx.attached.delete(tabId);
+  // Its frames' and workers' sessions went with it.
+  ctx.capture?.forgetTab(tabId);
   if (reason === 'canceled_by_user') {
     // The user cancelled the "started debugging this browser" banner. DevTools
     // does not cause this: it attaches alongside the extension.
@@ -450,6 +453,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (!live) return;
   live.attached.delete(tabId);
   live.refused.delete(tabId);
+  live.capture?.forgetTab(tabId);
   clearTimeout(live.reattach.get(tabId));
   live.reattach.delete(tabId);
 });
@@ -608,9 +612,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
   run.capture = new Capture({
     config,
     matches: urlFilter(config),
-    // Body reads, without a time limit: a body Chrome hands over late, after
-    // a dialog the page showed, is still kept. Nothing waits for them but
-    // Stop, which waits at most STOP_GRACE_MS (see sendCommand in cdp.js).
+    // Body reads, and the question what a session first seen after a worker
+    // restart is (see Capture.sessionTarget), without a time limit: a body
+    // Chrome hands over late, after a dialog the page showed, is still kept,
+    // and a late answer still names the requests that session made
+    // meanwhile. Nothing waits for them but Stop, which waits at most
+    // STOP_GRACE_MS (see sendCommand in cdp.js).
     send: sendCommand,
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This

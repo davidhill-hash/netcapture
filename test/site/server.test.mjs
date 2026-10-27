@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { bigJson, headerSecrets, HOSTS, randomJson, startSite } from './server.mjs';
+import { BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, randomJson, startSite } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -169,7 +169,7 @@ try {
   });
 
   await check('pages declare an empty favicon, so Chrome requests none', async () => {
-    for (const path of ['/blank', '/fetch-page?token=t', '/child?token=t', '/heavy-page?token=t', '/server-frame?port=8787']) {
+    for (const path of ['/blank', '/fetch-page?token=t', '/child?token=t', '/heavy-page?token=t', '/server-frame?port=8787', '/entry-facts?token=t', '/facts-frame?token=t', '/facts-next?token=t']) {
       const text = await (await fetch(local(path))).text();
       assert.ok(text.includes('<link rel="icon" href="data:,">'), path);
     }
@@ -221,6 +221,50 @@ try {
     const text = await res.text();
     assert.ok(!text.includes('secret-1') && !text.includes('secret-0'), 'no secret in the body');
     assert.deepEqual(JSON.parse(text).received, ['x-netcapture-secret', 'x-netcapture-secret-previous']);
+  });
+
+  await check('/graphql answers each operation, a batch, and a persisted query over GET', async () => {
+    const post = (body) => fetch(local('/graphql'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.deepEqual(await (await post({ operationName: 'SearchPosts', query: 'query SearchPosts { a }' })).json(), { data: { operation: 'SearchPosts' } });
+    assert.deepEqual(await (await post({ query: 'query PostsPage { a }' })).json(), { data: { operation: 'PostsPage' } });
+    assert.deepEqual(
+      await (await post([{ operationName: 'A', query: 'query A { a }' }, { query: 'query B { b }' }])).json(),
+      [{ data: { operation: 'A' } }, { data: { operation: 'B' } }],
+    );
+    const extensions = encodeURIComponent(JSON.stringify({ persistedQuery: { version: 1, sha256Hash: PERSISTED_QUERY_HASH } }));
+    assert.deepEqual(await (await fetch(local(`/graphql?extensions=${extensions}`))).json(), { data: { persisted: PERSISTED_QUERY_HASH } });
+    assert.equal((await fetch(local('/graphql'), { method: 'POST', body: '{' })).status, 400);
+  });
+
+  await check('/rpc answers JSON-RPC calls and batches, and not notifications', async () => {
+    const post = (body) => fetch(local('/rpc'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.deepEqual(await (await post({ jsonrpc: '2.0', method: 'cart.update', id: 1 })).json(), { jsonrpc: '2.0', id: 1, result: { method: 'cart.update' } });
+    assert.deepEqual(
+      (await (await post([{ jsonrpc: '2.0', method: 'cart.get', id: 1 }, { jsonrpc: '2.0', method: 'log.write' }, { jsonrpc: '2.0', method: 'user.get', id: 2 }])).json()).map((a) => a.result.method),
+      ['cart.get', 'user.get'],
+    );
+    assert.equal((await post({ jsonrpc: '2.0', method: 'log.write' })).status, 204);
+  });
+
+  await check('/entry-facts frames the site on its address, and links the page its speculation rules prerender', async () => {
+    const page = await (await fetch(local('/entry-facts?token=ef'))).text();
+    assert.ok(page.includes(`src="http://127.0.0.1:${site.hosts.blog.port}/facts-frame?token=ef"`), 'the frame, on the address of the host that served the page');
+    assert.ok(page.includes('<script type="speculationrules">{"prerender":[{"source":"list","urls":["/facts-next?token=ef"]}]}</script>'), 'the rules');
+    assert.ok(page.includes('href="/facts-next?token=ef"'), 'the link');
+    assert.ok(page.includes(PERSISTED_QUERY_HASH) && page.includes(BINARY_BODY.join(', ')) && page.includes(BINARY_FILE.join(', ')), 'the bodies it sends');
+    const app = await (await fetch(local('/entry-facts?token=ef', 'app'))).text();
+    assert.ok(app.includes(`src="http://127.0.0.1:${site.hosts.app.port}/facts-frame?token=ef"`), 'per host');
+  });
+
+  await check('/facts-worker.js, /facts-frame and /facts-next fetch with the token; /form-sink reports what it got', async () => {
+    const worker = await fetch(local('/facts-worker.js?token=ef'));
+    assert.match(worker.headers.get('content-type'), /^text\/javascript/);
+    assert.ok((await worker.text()).includes("fetch('/api/items.json?token=ef' + e.data + '-worker')"));
+    assert.ok((await (await fetch(local('/facts-frame?token=ef'))).text()).includes("fetch('/api/items.json?token=ef' + e.data.fetch + '-frame')"));
+    const next = await (await fetch(local('/facts-next?token=ef'))).text();
+    assert.ok(next.includes("'/api/items.json?token=ef-next-'") && next.includes("'/api/items.json?token=ef-next-shown'"));
+    const sink = await (await fetch(local('/form-sink?token=ef'), { method: 'POST', body: '_method=PATCH' })).text();
+    assert.ok(sink.includes('<p>POST 13 bytes</p>') && sink.includes('<link rel="icon" href="data:,">'), sink);
   });
 
   await check('/status/<code> and an unknown path', async () => {

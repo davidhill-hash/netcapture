@@ -31,6 +31,7 @@ test/
 | `oversized-413` | Entries larger than the server accepts, refused by the server's limit and by a proxy's: cut down, uploaded, nothing stuck |
 | `upgrade-from-1.0.0` | A profile used by release 1.0.0 upgraded in place: its leftovers, which cannot be uploaded, and a capture still recording |
 | `attach-behaviour` | New tabs, other DevTools clients, and tabs Chrome refuses to let the extension attach |
+| `entry-facts` | The facts an entry carries about its request (`_requestId`, `_loaderId`, `_target`, `_prerender`, `_operation`, `_methodOverride`, `postData._encoding`) on pages built to produce each, as the server's HAR has them; the HAR is valid, `index` is unaffected and release 1.0.0's CLI reads the capture the same; the application keeps them too. A frame and a worker still name themselves after a worker restart |
 | `self-record` | The server a capture uploads to is never recorded: tabs showing its web UI are never attached, a recorded tab that goes there is let go, its frames in recorded pages leave nothing, and the secret is nowhere in the HAR. Against the reference server, and the application when it is built |
 
 ## Compatibility

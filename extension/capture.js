@@ -132,12 +132,77 @@ function queryString(url) {
   }
 }
 
+// --- request bodies ------------------------------------------------------------
+//
+// Chrome hands a request body over in requestWillBeSent twice: as postData, a
+// string in which a body that is not valid UTF-8 has one character per byte,
+// and as postDataEntries, the exact bytes in base64. A body it did not hand
+// over there (too large, or partly a file) is read with getRequestPostData,
+// whose base64Encoded says whether the answer is base64. A binary body is
+// stored as base64 and marked postData._encoding: 'base64', the way a binary
+// response body is marked content.encoding. Before, it was stored unmarked,
+// as base64 or one character per byte, and could not be told from text.
+
+const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** The number of bytes base64 `text` holds. */
+function base64Bytes(text) {
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((text.length * 3) / 4) - padding);
+}
+
+/**
+ * A request body handed over in requestWillBeSent, as { text, base64 }, or
+ * null when Chrome did not hand it over there. Without postDataEntries, as
+ * from a Chrome that does not send them, the text is kept as it came.
+ */
+function inlinePostData(request) {
+  const text = request?.postData;
+  if (text == null) return null;
+  // Every byte under 0x80: ASCII, which is UTF-8 whatever else it is.
+  if (!/[^\x00-\x7f]/.test(text)) return { text, base64: false };
+  const parts = request.postDataEntries;
+  if (!Array.isArray(parts) || !parts.length || !parts.every((p) => typeof p?.bytes === 'string')) return { text, base64: false };
+  try {
+    const chunks = parts.map((p) => base64ToBytes(p.bytes));
+    const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    try {
+      utf8Strict.decode(bytes);
+      return { text, base64: false };
+    } catch {
+      return { text: parts.length === 1 ? parts[0].bytes : bytesToBase64(bytes), base64: true };
+    }
+  } catch {
+    return { text, base64: false }; // entries that are not base64: keep what came
+  }
+}
+
 function postDataObject(rec) {
   if (rec.postData == null) return undefined;
   const contentType =
     (rec.requestHeaders.find((h) => h.name.toLowerCase() === 'content-type') || {}).value || '';
   const post = { mimeType: contentType, text: rec.postData };
-  if (/x-www-form-urlencoded/i.test(contentType)) {
+  if (rec.postBase64) {
+    post._encoding = 'base64';
+  } else if (/x-www-form-urlencoded/i.test(contentType)) {
     post.params = rec.postData
       .split('&')
       .filter(Boolean)
@@ -153,6 +218,256 @@ function postDataObject(rec) {
       });
   }
   return post;
+}
+
+// --- operation names ---------------------------------------------------------
+//
+// GraphQL and JSON-RPC send every operation to one URL, so an entry's URL and
+// method say little about what it did. _operation names it, as
+// graphql:<name> or jsonrpc:<method>, from the request body, or for GraphQL
+// over GET from the query string. Read-time tools can then tell operations on
+// one endpoint apart without parsing every body again.
+
+/** A body longer than this is not parsed for an operation name. */
+const OPERATION_PARSE_CHARS = 1_000_000;
+/** Each name is clipped to this many characters. */
+const OPERATION_NAME_CHARS = 100;
+/** A batch lists this many names, then counts the rest: graphql:A,B,C(+2). */
+const OPERATION_BATCH_NAMES = 3;
+
+const isPlainObject = (value) => value != null && typeof value === 'object' && !Array.isArray(value);
+const clipName = (name) => name.slice(0, OPERATION_NAME_CHARS);
+
+function joinNames(names) {
+  const shown = names.slice(0, OPERATION_BATCH_NAMES).join(',');
+  const more = names.length - OPERATION_BATCH_NAMES;
+  return more > 0 ? `${shown}(+${more})` : shown;
+}
+
+/**
+ * Whether `text` reads as a GraphQL document: after any whitespace, commas
+ * and comments, a selection set, or an operation or a fragment that goes on
+ * to one. Every document has a selection set, and one never opens as a JSON
+ * object does, so a field called query that holds a search term ("query
+ * builder") or a JSON query (a search API's) does not.
+ */
+const GRAPHQL_DOCUMENT = /^[\s,]*(?:#[^\n]*\n[\s,]*)*(?:(?:query|mutation|subscription|fragment)\b[^{]*)?\{(?![\s,]*["}])/;
+const GRAPHQL_WORD = /[_A-Za-z][_0-9A-Za-z]*/y;
+
+/**
+ * The name of the first operation a GraphQL document defines, or null when it
+ * is anonymous or there is none. Only the top level is read: comments and
+ * strings are skipped, and nothing inside braces, parentheses or brackets is
+ * looked at, so a field, an argument or a string that says "query Name" is
+ * not taken for an operation.
+ */
+function graphqlDocumentName(doc) {
+  const end = Math.min(doc.length, OPERATION_PARSE_CHARS);
+  let depth = 0;
+  let operation = false; // an operation keyword was just read: its name, if any, comes next
+  let skipWord = false; // a fragment's name, or a variable's or a directive's, comes next
+  for (let i = 0; i < end; ) {
+    const c = doc[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ',' || c === '\uFEFF') {
+      i += 1;
+    } else if (c === '#') {
+      const eol = doc.indexOf('\n', i);
+      i = eol === -1 ? end : eol + 1;
+    } else if (c === '"') {
+      if (operation && depth === 0) return null;
+      if (doc.startsWith('"""', i)) {
+        let close = doc.indexOf('"""', i + 3);
+        while (close !== -1 && doc[close - 1] === '\\') close = doc.indexOf('"""', close + 3);
+        i = close === -1 ? end : close + 3;
+      } else {
+        let j = i + 1;
+        while (j < end && doc[j] !== '"' && doc[j] !== '\n') j += doc[j] === '\\' ? 2 : 1;
+        i = j + 1;
+      }
+    } else if (c === '{' || c === '(' || c === '[') {
+      // `query {` or `query ($id: ID)`: an operation without a name.
+      if (operation && depth === 0) return null;
+      depth += 1;
+      i += 1;
+    } else if (c === '}' || c === ')' || c === ']') {
+      depth = Math.max(0, depth - 1);
+      i += 1;
+    } else if (c === '$' || c === '@') {
+      if (operation && depth === 0) return null;
+      // Only at the top level, where words are read: a variable or a
+      // directive inside a fragment's braces would otherwise leave the flag
+      // set after them, and it would swallow the operation keyword after the
+      // fragment.
+      if (depth === 0) skipWord = true;
+      i += 1;
+    } else {
+      GRAPHQL_WORD.lastIndex = i;
+      const word = GRAPHQL_WORD.exec(doc)?.[0];
+      if (!word) {
+        i += 1;
+        continue;
+      }
+      i += word.length;
+      if (depth > 0) continue;
+      if (skipWord) {
+        skipWord = false;
+      } else if (operation) {
+        return word;
+      } else if (word === 'query' || word === 'mutation' || word === 'subscription') {
+        operation = true;
+      } else if (word === 'fragment') {
+        skipWord = true;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a parsed JSON value is a GraphQL request: a query that reads as
+ * GraphQL, a persisted-query hash, or an operationName with the variables
+ * or extensions that go with it.
+ */
+function isGraphqlRequest(request) {
+  if (!isPlainObject(request)) return false;
+  if (typeof request.query === 'string') return GRAPHQL_DOCUMENT.test(request.query);
+  if (isPlainObject(request.extensions?.persistedQuery)) return true;
+  return typeof request.operationName === 'string' && request.operationName !== '' && ('variables' in request || 'extensions' in request);
+}
+
+/** The name of a GraphQL request: its operationName, the name in its query, its persisted-query hash prefix, or anonymous. */
+function graphqlName(request) {
+  if (typeof request.operationName === 'string' && request.operationName) return clipName(request.operationName);
+  const inQuery = typeof request.query === 'string' ? graphqlDocumentName(request.query) : null;
+  if (inQuery) return clipName(inQuery);
+  const hash = request.extensions?.persistedQuery?.sha256Hash;
+  if (typeof hash === 'string' && hash) return `#${clipName(hash.slice(0, 8))}`;
+  return 'anonymous';
+}
+
+const isJsonRpcRequest = (request) => isPlainObject(request) && request.jsonrpc === '2.0' && typeof request.method === 'string';
+
+/** The operation a request body performs, or undefined. */
+function operationInBody(text, contentType) {
+  if (text.length > OPERATION_PARSE_CHARS) return undefined;
+  if (/^\s*application\/graphql\s*(?:;|$)/i.test(contentType)) {
+    return GRAPHQL_DOCUMENT.test(text) ? `graphql:${clipName(graphqlDocumentName(text) ?? 'anonymous')}` : undefined;
+  }
+  // Read whatever type the body is declared as: GraphQL clients often send
+  // their JSON as text/plain. Cheap tests first, since most bodies are neither.
+  if (!/^\s*[[{]/.test(text) || !/"(?:query|operationName|extensions|jsonrpc)"/.test(text)) return undefined;
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const requests = Array.isArray(body) ? body : [body];
+  if (!requests.length) return undefined;
+  if (requests.every(isGraphqlRequest)) return `graphql:${joinNames(requests.map(graphqlName))}`;
+  if (requests.every(isJsonRpcRequest)) return `jsonrpc:${joinNames(requests.map((r) => clipName(r.method)))}`;
+  return undefined;
+}
+
+/** The GraphQL operation a URL's query string carries, as GraphQL over GET sends it, or undefined. */
+function operationInQuery(url) {
+  if (!/[?&](?:query|operationName|extensions)=/.test(url)) return undefined;
+  let params;
+  try {
+    params = new URL(url).searchParams;
+  } catch {
+    return undefined;
+  }
+  const request = {};
+  if (params.has('query')) request.query = params.get('query');
+  if (params.has('operationName')) request.operationName = params.get('operationName');
+  if (params.has('variables')) request.variables = params.get('variables');
+  if (params.has('extensions')) {
+    try {
+      request.extensions = JSON.parse(params.get('extensions'));
+    } catch {
+      request.extensions = params.get('extensions');
+    }
+  }
+  return isGraphqlRequest(request) ? `graphql:${graphqlName(request)}` : undefined;
+}
+
+/** An entry's _operation, from its request body (HAR postData) or its URL. */
+function operationOf(url, post) {
+  const text = post?.text && !post._encoding ? post.text : null;
+  return (text ? operationInBody(text, post.mimeType || '') : undefined) ?? operationInQuery(url);
+}
+
+// --- method overrides --------------------------------------------------------
+//
+// Forms can only GET and POST, so server-rendered apps send an update or a
+// delete as a POST that names the method in a _method field, and some APIs
+// name it in an X-HTTP-Method-Override header. _methodOverride records it.
+
+const METHOD_NAME = /^[A-Za-z]{1,16}$/;
+
+/** The value of a plain field of a urlencoded or multipart form body (HAR postData), or undefined. */
+function formField(post, name) {
+  if (!post?.text) return undefined;
+  if (post.params) return post.params.find((p) => p.name === name)?.value;
+  const boundary = /^\s*multipart\/form-data\s*;.*?\bboundary=(?:"([^"]+)"|([^\s;]+))/i.exec(post.mimeType || '');
+  if (!boundary) return undefined;
+  let text = post.text;
+  if (post._encoding === 'base64') {
+    // A form with a binary file. The fields' names and values are read from
+    // its bytes, one character per byte, which leaves ASCII as it is.
+    try {
+      text = atob(text);
+    } catch {
+      return undefined;
+    }
+  }
+  for (const part of text.split(`--${boundary[1] ?? boundary[2]}`)) {
+    const headEnd = part.indexOf('\r\n\r\n');
+    if (headEnd === -1) continue;
+    const disposition = /^content-disposition:\s*form-data\s*;(.*)$/im.exec(part.slice(0, headEnd))?.[1];
+    // A file part is no field, whatever it is called.
+    if (!disposition || /\bfilename\*?=/i.test(disposition)) continue;
+    if (/\bname="([^"]*)"/i.exec(disposition)?.[1] !== name) continue;
+    return part.slice(headEnd + 4).replace(/\r\n$/, '');
+  }
+  return undefined;
+}
+
+/** An entry's _methodOverride: the method a request asks the server to apply instead of its own, upper-cased, or undefined. */
+function methodOverrideOf(method, headers, post) {
+  const header = headers.find((h) => h.name.toLowerCase() === 'x-http-method-override')?.value;
+  const value = (header ?? formField(post, '_method'))?.trim();
+  if (!value || !METHOD_NAME.test(value)) return undefined;
+  const override = value.toUpperCase();
+  return override === String(method).toUpperCase() ? undefined : override;
+}
+
+/**
+ * Fill or update a target, as kept in Capture.targets, from a CDP TargetInfo,
+ * in place. A frame attached before it has loaded anything has no URL yet,
+ * and Chrome reports it with Target.targetInfoChanged once its document
+ * commits; an empty URL never replaces one known.
+ */
+function describeTarget(target, info) {
+  target.targetId = info.targetId ?? target.targetId;
+  target.type = info.type ?? target.type;
+  target.subtype = info.subtype;
+  if (info.url) target.url = info.url;
+}
+
+/**
+ * An entry's _target: { type, url } of the out-of-process frame or the worker
+ * (dedicated, shared, service) whose session reported the request, or
+ * undefined for the tab's own page. `urlThen` is the target's URL when the
+ * request started; a frame attached before it had loaded anything had none
+ * yet, and then the URL Chrome reported since is taken. A page target (a
+ * prerendering page) is no frame or worker, and is marked by _prerender.
+ */
+function targetField(target, urlThen) {
+  if (!target?.type || target.type === 'page') return undefined;
+  const url = urlThen || target.url;
+  return url ? { type: target.type, url } : { type: target.type };
 }
 
 /** CDP ResourceTiming (offsets in ms from timing.requestTime) to HAR timings. */
@@ -212,6 +527,16 @@ export class Capture {
     this.pages = new Map();
     /** Open websockets, emitted with their frames on close or at stop. */
     this.sockets = new Map();
+    /**
+     * The targets Chrome auto-attached in recorded tabs (out-of-process
+     * frames, workers, prerendering pages), by `${tabId}:${sessionId}`, as
+     * { targetId, type, subtype, url, parent }, `parent` being the target
+     * whose session it was attached through, or null for the tab's. Their
+     * requests come on their own session, and this says what made them.
+     * Kept up to date by Target.targetInfoChanged, and dropped when Chrome
+     * detaches the target.
+     */
+    this.targets = new Map();
     this.pageSeq = 0;
     /**
      * Page ids must be unique for the whole capture, which can outlive this
@@ -255,6 +580,8 @@ export class Capture {
   }
 
   async handleEvent(source, method, params) {
+    // A session's first event says what it is, should the capture not know.
+    if (source.sessionId) this.sessionTarget(source);
     switch (method) {
       case 'Network.requestWillBeSent':
         return this.onRequestWillBeSent(source, params);
@@ -279,6 +606,12 @@ export class Capture {
       case 'Network.webSocketFrameError':
       case 'Network.webSocketClosed':
         return this.onWebSocket(source, method, params);
+      case 'Target.attachedToTarget':
+        return this.onAttachedToTarget(source, params);
+      case 'Target.targetInfoChanged':
+        return this.onTargetInfoChanged(source, params);
+      case 'Target.detachedFromTarget':
+        return this.onDetachedFromTarget(source, params);
       case 'Page.frameNavigated':
         return this.onFrameNavigated(source, params);
       case 'Page.domContentEventFired':
@@ -289,11 +622,126 @@ export class Capture {
     }
   }
 
+  // --- targets -------------------------------------------------------------
+  //
+  // Chrome reports an auto-attached target's attach and detach on the
+  // session it was attached through (the tab's, or for a worker of an
+  // out-of-process frame, the frame's), and its changes on that session too.
+  // Session ids are unique, so a target is looked up by tab and session.
+  //
+  // A worker restarted mid-capture resumes it with a new Capture, which saw
+  // none of those attaches, and Chrome does not report them again: the
+  // auto-attach the resume sets on a tab it adopts is on already, and
+  // Chrome 155 reports no target attached before. Their sessions go on
+  // sending events, since the old worker enabled the network on them. So a
+  // session the capture does not know is looked up when its first event
+  // comes (see sessionTarget).
+
+  /**
+   * The auto-attached target that `source` is a session of, or null for the
+   * tab's own page.
+   *
+   * For a session not seen attaching, a placeholder is put in the map at
+   * once, and Target.getTargetInfo, sent to the session itself, describes
+   * it. It is filled in place, as Target.targetInfoChanged updates a target:
+   * a request that started meanwhile refers to this object, and its entry
+   * reads it when it is emitted (see targetField). Until Chrome answers,
+   * `pending` holds the question. Should Chrome not answer, the target stays
+   * undescribed, and its requests look like the page's, as they did before.
+   */
+  sessionTarget(source) {
+    if (!source.sessionId) return null;
+    const key = `${source.tabId}:${source.sessionId}`;
+    let target = this.targets.get(key);
+    if (!target) {
+      // The session it was attached through is not known: Chrome does not
+      // say, so a worker or a frame of a prerendering page looked up this way
+      // is not marked _prerender (see prerendering).
+      target = { targetId: undefined, type: undefined, subtype: undefined, url: '', parent: null, pending: null };
+      this.targets.set(key, target);
+      target.pending = this.learnTarget(source, target).finally(() => {
+        target.pending = null;
+      });
+    }
+    return target;
+  }
+
+  async learnTarget(source, target) {
+    try {
+      // Without a targetId, the target of the session it is sent to.
+      const info = (await this.send(this.target(source), 'Target.getTargetInfo'))?.targetInfo;
+      if (info) describeTarget(target, info);
+    } catch {
+      /* the session is gone, or busy: its requests carry no _target */
+    }
+  }
+
+  onAttachedToTarget(source, params) {
+    if (!params?.sessionId) return;
+    const key = `${source.tabId}:${params.sessionId}`;
+    // A target already looked up keeps its object, which requests refer to.
+    const target = this.targets.get(key) ?? { url: '', pending: null };
+    describeTarget(target, params.targetInfo || {});
+    // A worker or a frame that a frame or a prerendering page started is
+    // attached through that target's session.
+    target.parent = this.sessionTarget(source);
+    this.targets.set(key, target);
+  }
+
+  /**
+   * Whether `target` belongs to a page Chrome is prerendering: the nearest
+   * page target at or above it, through the sessions it was attached
+   * through, has the subtype prerender. A worker or an out-of-process frame
+   * of a prerendering page is then its traffic too, and is no longer once
+   * the page is shown, when Target.targetInfoChanged drops the subtype.
+   * Null while a target on the way is still being looked up (see
+   * sessionTarget); false for the tab's own page.
+   */
+  prerendering(target) {
+    for (let t = target; t; t = t.parent) {
+      if (t.pending) return null;
+      if (t.type === 'page') return t.subtype === 'prerender';
+    }
+    return false;
+  }
+
+  onTargetInfoChanged(source, params) {
+    const info = params?.targetInfo;
+    if (!info?.targetId) return;
+    for (const [key, target] of this.targets) {
+      if (target.targetId !== info.targetId || !key.startsWith(`${source.tabId}:`)) continue;
+      // Changed in place: a request waiting for the URL of the target it
+      // came from (see targetField) reads it from here.
+      describeTarget(target, info);
+    }
+  }
+
+  onDetachedFromTarget(source, params) {
+    if (params?.sessionId) this.targets.delete(`${source.tabId}:${params.sessionId}`);
+  }
+
+  /**
+   * Forget the targets of a tab Chrome detached, or that was closed: its
+   * sessions are gone with it, and Chrome reports no detach for them.
+   */
+  forgetTab(tabId) {
+    for (const key of this.targets.keys()) if (key.startsWith(`${tabId}:`)) this.targets.delete(key);
+  }
+
   // --- pages ---------------------------------------------------------------
 
-  onFrameNavigated(source, params) {
+  async onFrameNavigated(source, params) {
     const frame = params.frame || {};
     if (frame.parentId) return; // only a top-level frame starts a HAR page
+    // A page Chrome is prerendering is not the tab's page until it is shown,
+    // and its frames start no HAR page: what it loads meanwhile is filed
+    // under the page shown, marked _prerender. Opening a page for it when it
+    // is shown is not implemented: no Chrome this was tested with prerenders
+    // in a recorded tab (docs/extension.md, Limitations), so the activation
+    // signal is unverified.
+    const made = this.sessionTarget(source);
+    if (made?.pending) await made.pending; // a session from before a worker restart: what it is
+    if (made?.subtype === 'prerender') return;
     if (this.onServer(frame.url)) {
       // The tab went to the server, and background.js lets go of it. Until it
       // has, its page is no page of the capture's, and its timings are not
@@ -328,6 +776,11 @@ export class Capture {
   }
 
   onPageTiming(source, method, params) {
+    // Only the tab's own page times its HAR page. An out-of-process frame
+    // fires DOMContentLoaded and load of its own, and so does a page Chrome
+    // is prerendering, on their sessions: taken here, they would replace the
+    // timings of the page shown with theirs.
+    if (source.sessionId) return;
     const page = this.pages.get(source.tabId);
     if (!page) return;
     if (page._startTs == null) page._startTs = params.timestamp;
@@ -401,22 +854,37 @@ export class Capture {
       this.stats.dropped += 1;
       req.hops.push({ skipped: true, ended: false });
     } else {
+      const made = this.sessionTarget(source);
+      const inline = inlinePostData(params.request);
       req.hops.push({
         key,
         requestId: params.requestId,
+        // The document load the request belongs to. A navigation's request
+        // id is its own loader id; a worker's requests have none ('').
+        loaderId: params.loaderId || undefined,
         target: this.target(source),
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
         url,
         method: params.request?.method || 'GET',
         requestHeaders: headerArray(params.request?.headers, this.config.redactSecrets),
-        postData: params.request?.postData ?? null,
+        postData: inline?.text ?? null,
+        postBase64: inline?.base64 ?? false,
         hasPostData: Boolean(params.request?.hasPostData),
         wallTime: params.wallTime,
         startTs: params.timestamp,
         resourceType: params.type,
         initiator: params.initiator,
         frameId: params.frameId,
+        // The out-of-process frame or the worker that made it, and that
+        // target's URL now: a frame can navigate while the request is in
+        // flight.
+        madeBy: made,
+        madeByUrl: made?.url,
+        // Made by a page Chrome is prerendering, or by its worker or frame,
+        // before the page was shown. For a session still being looked up,
+        // decided when the entry is emitted.
+        prerender: this.prerendering(made),
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
@@ -594,8 +1062,13 @@ export class Capture {
     const key = this.key(source, params.requestId);
     if (method === 'Network.webSocketCreated') {
       if (this.onServer(params.url) || !this.matches(params.url || '')) return;
+      const made = this.sessionTarget(source);
       this.sockets.set(key, {
         key,
+        requestId: params.requestId,
+        madeBy: made,
+        madeByUrl: made?.url,
+        prerender: this.prerendering(made),
         url: params.url,
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
@@ -688,7 +1161,10 @@ export class Capture {
       cache: {},
       timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
       _resourceType: 'WebSocket',
+      _requestId: socket.requestId,
       _tabId: socket.tabId,
+      _target: targetField(socket.madeBy, socket.madeByUrl),
+      _prerender: (socket.prerender ?? this.prerendering(socket.madeBy)) || undefined,
       _webSocketMessages: socket.messages,
     });
   }
@@ -732,7 +1208,10 @@ export class Capture {
       const result = await this.send(record.target, 'Network.getRequestPostData', {
         requestId: record.requestId,
       });
-      if (result?.postData != null) record.postData = result.postData;
+      if (result?.postData != null) {
+        record.postData = result.postData;
+        record.postBase64 = result.base64Encoded === true;
+      }
     } catch {
       /* the request is gone; emit the entry without post data */
     }
@@ -769,6 +1248,7 @@ export class Capture {
 
     const totalMs = record.endTs != null ? Math.max(0, (record.endTs - record.startTs) * 1000) : 0;
     const { timings, time } = harTimings(record.timing, totalMs);
+    const postData = postDataObject({ ...record, requestHeaders });
 
     const entry = {
       pageref: record.pageref || undefined,
@@ -782,8 +1262,8 @@ export class Capture {
         queryString: queryString(record.url),
         cookies: parseRequestCookies(requestHeaders),
         headersSize: headersSize(requestHeaders),
-        bodySize: record.postData ? record.postData.length : 0,
-        postData: postDataObject({ ...record, requestHeaders }),
+        bodySize: record.postData ? (record.postBase64 ? base64Bytes(record.postData) : record.postData.length) : 0,
+        postData,
       },
       response: {
         status: response.status ?? record.extraStatus ?? 0,
@@ -802,8 +1282,17 @@ export class Capture {
       serverIPAddress: response.remoteIPAddress,
       connection: response.connectionId != null ? String(response.connectionId) : undefined,
       _resourceType: record.resourceType,
+      // Chrome's id for the request, shared by the hops of a redirect
+      // (_redirect marks all but the last), and the document load it was
+      // made for, which joins a navigation to its document request.
+      _requestId: record.requestId,
+      _loaderId: record.loaderId,
       _tabId: record.tabId,
       _frameId: record.frameId,
+      _target: targetField(record.madeBy, record.madeByUrl),
+      _prerender: (record.prerender ?? this.prerendering(record.madeBy)) || undefined,
+      _operation: operationOf(record.url, postData),
+      _methodOverride: methodOverrideOf(record.method, requestHeaders, postData),
       _priority: response.priority,
       _initiator: record.initiator,
       _fromCache: record.fromCache || response.fromDiskCache || response.fromServiceWorker || undefined,
@@ -886,6 +1375,7 @@ export function fitEntry(entry, maxBytes) {
   if (post?.text || post?.params?.length) {
     post.text = '';
     delete post.params;
+    delete post._encoding;
     post._bodySkipped = 'too-large';
     if (byteSize(out) <= maxBytes) return out;
   }

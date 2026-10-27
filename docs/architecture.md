@@ -27,7 +27,10 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    attached, and one that goes there is let go.
 2. `capture.js` correlates `Network.*` events per request id, merges the
    `ExtraInfo` events that carry wire-level headers, fetches response bodies,
-   and produces one HAR entry per completed request. It leaves out every
+   and produces one HAR entry per completed request. It keeps track of the
+   auto-attached targets, so that a request names the out-of-process frame or
+   worker that made it, and asks a session it did not see attach what it is,
+   as after a service worker restart. It leaves out every
    request on the server's origin and redacts the `x-netcapture-secret`
    header (see [What is never recorded](extension.md#what-is-never-recorded)).
 3. Each entry is written to IndexedDB (`store.js`), labelled with its

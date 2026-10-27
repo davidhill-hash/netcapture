@@ -37,6 +37,7 @@ const slowEnable = new Set(); // tabs whose Network.enable is not answered until
 const failDetach = new Map(); // tabId -> Chrome's reason for refusing to detach it
 const waiting = new Set(); // getResponseBody calls not answered yet
 const commands = []; // every command sent to a session: { target, method, params }
+const sessions = new Map(); // `${tabId}:${sessionId}` -> TargetInfo of a frame or worker Chrome auto-attached
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
 const scheduled = new Set(); // names of the alarms set
@@ -138,6 +139,11 @@ globalThis.chrome = {
       }
       // As for a tab busy loading a page.
       if (method === 'Network.enable' && slowEnable.delete(tabId)) return void waiting.add({ tabId, done });
+      // Sent to a child session without a targetId, it describes that session's target.
+      if (method === 'Target.getTargetInfo' && target.sessionId) {
+        const info = sessions.get(`${tabId}:${target.sessionId}`);
+        return info ? reply(done, { targetInfo: structuredClone(info) }) : reply(done, undefined, `No session with given id: ${target.sessionId}`);
+      }
       if (method !== 'Network.getResponseBody') return reply(done, {});
       // The page takes a moment to send a body, and a page busy in a script
       // may not send it at all.
@@ -1303,6 +1309,41 @@ const entry = (path) => ({
   });
 }
 
+// --- requests of an out-of-process frame ------------------------------------
+{
+  // The worker sets up each auto-attached session and hands the attach on to
+  // the capture, which then knows what made the requests on that session.
+  const capture = await send({ type: 'start', label: 'frames', project: 'acme-shop' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', {
+    sessionId: 'S-pay',
+    targetInfo: { targetId: 'T-pay', type: 'iframe', url: 'https://pay.example.com/checkout' },
+    waitingForDebugger: false,
+  });
+  const PAY = { tabId: 7, sessionId: 'S-pay' };
+  bodies.pay1 = '{"intent":1}';
+  listeners.debuggerEvent(PAY, 'Network.requestWillBeSent', {
+    requestId: 'pay1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: 'https://pay.example.com/api/intent', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent(PAY, 'Network.responseReceived', {
+    requestId: 'pay1',
+    type: 'Fetch',
+    response: { status: 200, mimeType: 'application/json', headers: {} },
+  });
+  listeners.debuggerEvent(PAY, 'Network.loadingFinished', { requestId: 'pay1', timestamp: 1000.1 });
+  await stopAndDrain();
+  const sent = chunks(capture.captureId).flatMap((c) => c.entries);
+
+  check("a frame's requests are uploaded with the frame they came from", () =>
+    assert.deepEqual(
+      sent.map((e) => [e.request.url, e._target]),
+      [['https://pay.example.com/api/intent', { type: 'iframe', url: 'https://pay.example.com/checkout' }]],
+    ));
+}
+
 // --- a tab that starts loading while Stop is uploading -----------------------
 {
   await send({ type: 'start', label: 'reload', project: 'acme-shop' });
@@ -1730,6 +1771,51 @@ const entry = (path) => ({
   check('it takes over the tabs the old worker attached without reporting them', () =>
     assert.deepEqual(stopped.attachErrors, []));
   check('and Stop detaches them', () => assert.equal(held.size, 0));
+}
+
+{
+  // The worker restarts while a recorded page has an out-of-process frame.
+  // Chrome keeps the frame's session, which the old worker enabled the
+  // network on and which goes on reporting requests, and does not report it
+  // attached again to the new worker.
+  const capture = await send({ type: 'start', label: 'child-restart', project: 'acme-shop' });
+  sessions.set('7:S-card', { targetId: 'T-card', type: 'iframe', url: 'https://pay.example.com/card', attached: true });
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', {
+    sessionId: 'S-card',
+    targetInfo: structuredClone(sessions.get('7:S-card')),
+    waitingForDebugger: false,
+  });
+  const handshakes = server.handshakes;
+  const sentBefore = commands.length;
+  await import('../background.js?child-restart');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const CARD = { tabId: 7, sessionId: 'S-card' };
+  bodies.card1 = '{"token":1}';
+  listeners.debuggerEvent(CARD, 'Network.requestWillBeSent', {
+    requestId: 'card1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: 'https://pay.example.com/api/token', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent(CARD, 'Network.responseReceived', {
+    requestId: 'card1',
+    type: 'Fetch',
+    response: { status: 200, mimeType: 'application/json', headers: {} },
+  });
+  listeners.debuggerEvent(CARD, 'Network.loadingFinished', { requestId: 'card1', timestamp: 1000.1 });
+  await stopAndDrain();
+  sessions.delete('7:S-card');
+  const sent = chunks(capture.captureId).flatMap((c) => c.entries);
+  const lookups = commands.slice(sentBefore).filter((c) => c.method === 'Target.getTargetInfo');
+
+  check('after a worker restart, a frame attached before it still names itself on its requests', () =>
+    assert.deepEqual(
+      sent.map((e) => [e.request.url, e._target]),
+      [['https://pay.example.com/api/token', { type: 'iframe', url: 'https://pay.example.com/card' }]],
+    ));
+  check('the new worker asks the frame\'s own session what it is, once', () =>
+    assert.deepEqual(lookups.map((c) => [c.target.tabId, c.target.sessionId, c.params]), [[7, 'S-card', {}]]));
 }
 
 {

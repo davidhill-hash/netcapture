@@ -6,6 +6,31 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Entries carry Chrome's request id (`_requestId`), which the hops of a
+  redirect share, and the id of the document load they belong to
+  (`_loaderId`), which joins a navigation to its document request. Servers
+  keep both as they keep every field that begins with `_`.
+- A request made by an out-of-process iframe or a worker names it, as
+  `_target: {type, url}`: the frame or the dedicated, shared or service
+  worker, with its URL when the request started.
+- Requests a page made while Chrome was prerendering it, before it was shown,
+  are marked `_prerender: true`, as are those of its workers and
+  out-of-process frames, and such a page opens no page of the capture while
+  it is prerendering. Chrome 155 does not prerender in a tab that is being
+  recorded, which docs/extension.md now lists under Limitations.
+- GraphQL and JSON-RPC requests name the operation they perform, as
+  `_operation`: `graphql:SearchPosts`, `graphql:A,B,C(+2)` for a batch,
+  `graphql:#3f9a1c2e` for a persisted query without a name, or
+  `jsonrpc:cart.update`. Every operation of such an API goes to one URL.
+- A POST that asks for another method, through a `_method` form field or an
+  `X-HTTP-Method-Override` header, records it as `_methodOverride`, such as
+  `PATCH` or `DELETE`.
+- `postData._encoding: "base64"` marks a binary request body, as
+  `content.encoding` marks a binary response body, and such an entry's
+  `bodySize` counts the body's bytes.
+
 ### Changed
 
 - Stop answers once the tabs are detached and what was recorded is queued.
@@ -38,6 +63,17 @@ project uses [Semantic Versioning](https://semver.org/).
   and 1.0.1 left queued is kept, and assigned to its capture, when the
   extension is updated. Going back to 1.0.1 afterwards is not supported: it
   cannot open the new version.
+- A binary request body (one that is not valid UTF-8), such as a file
+  uploaded with `fetch()` or a protobuf or gRPC-web message, is stored as
+  base64. It was stored unmarked, as base64 or with one character per byte,
+  and could not be told from text. `search` matches the text as stored, so it
+  no longer finds ASCII inside such a body, which it found when the body was
+  stored one character per byte; base64 response bodies already behaved this
+  way.
+- The extension declares that it needs Chrome 125 or later
+  (`minimum_chrome_version`), which it already needed: it records
+  out-of-process frames and workers through the debugger's flat sessions, new
+  in Chrome 125. An older Chrome now refuses to load it.
 
 ### Fixed
 
@@ -53,6 +89,9 @@ project uses [Semantic Versioning](https://semver.org/).
   carried every page detail still queued, uncounted, so with enough of them
   queued, as after a long outage of the server, every chunk was refused and
   nothing more was uploaded.
+- A page's `onContentLoad` and `onLoad` are its own. An out-of-process
+  frame fires DOMContentLoaded and load of its own, and those replaced the
+  page's, so a page with a cross-site iframe could report the frame's times.
 
 ## [1.0.1] - UNRELEASED-DATE
 

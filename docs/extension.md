@@ -16,7 +16,9 @@ protocol and uploads it to a netcapture server.
 ## Install
 
 The extension is loaded unpacked; it is not distributed through the Chrome Web
-Store.
+Store. It needs Chrome 125 or later, or another Chromium-based browser of that
+version: it records frames and workers through the debugger's flat sessions,
+which Chrome 125 introduced. An older version refuses to load it.
 
 **From a server (recommended).** Open the server's front page and click
 **Download the extension**. The archive is preconfigured with that server's
@@ -131,7 +133,13 @@ Entries follow HAR 1.2 with additional fields, including:
 | Field | Description |
 |---|---|
 | `_resourceType` | Chrome's resource type (`XHR`, `Fetch`, `Document`, `WebSocket`, ...) |
+| `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. A WebSocket's entry has the id of its socket |
+| `_loaderId` | Chrome's id for the document load the request belongs to. A document's request and the requests its page makes share it, and a document's own `_requestId` is the same id, which joins a navigation to its document. Absent for requests that belong to no document load, such as a worker's |
 | `_tabId` | Id of the tab that made the request |
+| `_target` | `{type, url}` of the out-of-process iframe or the worker that made the request: `type` is the target's kind as Chrome reports it, such as `iframe`, `worker`, `shared_worker` or `service_worker`, and `url` is the frame's or the worker script's URL when the request started. Absent for requests of the tab's own page, including those of frames Chrome runs in the page's process |
+| `_prerender` | `true` on a request made by a page Chrome was prerendering for speculation rules, or by a worker or an out-of-process frame of that page, before the page was shown. Such a page opens no page of the capture while it is prerendering, and its requests are filed under the page shown at the time. Chrome does not prerender in a tab being recorded (see [Limitations](#limitations)), so this appears only where a Chrome version does |
+| `_operation` | The operation a GraphQL or JSON-RPC request performs, since such APIs send every operation to one URL. `graphql:<name>`: the request's `operationName`, else the name of the operation in its query, else `#` and the first 8 characters of its persisted-query hash, else `anonymous`. `jsonrpc:<method>` for a JSON-RPC 2.0 request. A batch lists its first three names and counts the rest, as in `graphql:A,B,C(+2)`. Read from the request body (any JSON body, and `application/graphql`), or from the query string for GraphQL over GET; bodies over 1,000,000 characters are not read. Names are clipped to 100 characters |
+| `_methodOverride` | The method a request asks the server to apply instead of its own, upper-cased, such as `PATCH` or `DELETE` for a form that can only POST: from an `X-HTTP-Method-Override` header, else from a `_method` field of a urlencoded or multipart form body. Absent when it names the method the request was sent with |
 | `_initiator` | What triggered the request, as reported by Chrome |
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
@@ -139,6 +147,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
+| `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. A text body has no `_encoding` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large` |
 
 ## What is never recorded
@@ -259,11 +268,29 @@ Whatever the settings say:
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
 - Request POST data larger than 1,000,000 bytes is not kept.
+- The request body of a form submission is recorded without the contents of
+  the files it uploads: Chrome reports the body with each file's part empty.
+  A file a page uploads with `fetch()` is recorded.
 - Chrome reports no close for a WebSocket still open when its page navigates
   away or reloads, so the socket is filed at **Stop recording**, with a
   duration that runs until then.
+- The document of an out-of-process frame and the script of a dedicated
+  worker are filed at **Stop recording** with the `_error` `still in flight
+  when the recording stopped`: the frame's document without its body, the
+  worker's script without its response. Chrome reports such a request
+  starting on the session of the page that loads it, and the rest of it on
+  the frame's or the worker's own session, which the recorder does not join
+  (seen in Chrome 155). Should the extension's service worker restart before
+  Stop, such a request is not recorded at all. What the frame or the worker
+  requests afterwards is recorded as usual.
 - WebSocket frames are truncated to 64,000 characters.
-- Only Chromium-based browsers are supported.
+- Chrome does not prerender pages in a tab that is being recorded. While an
+  extension debugs a tab, Chrome turns down the prerenders its speculation
+  rules ask for, as "disabled by DevTools", and loads such a page only when it
+  is navigated to, as an ordinary navigation (seen in Chrome 155). Recording
+  therefore changes how such a page loads: a capture shows its requests at
+  that navigation rather than ahead of it.
+- Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
 

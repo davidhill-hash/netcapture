@@ -88,6 +88,13 @@ export function headerSecrets({ tab, phase, run }) {
   };
 }
 
+/** The persisted-query hash /entry-facts sends over GET. Its first 8 characters name the operation. */
+export const PERSISTED_QUERY_HASH = '3f9a1c2e5b7d9f00112233445566778899aabbccddeeff00112233445566778a';
+/** The bytes /entry-facts POSTs as a binary body: not valid UTF-8. */
+export const BINARY_BODY = [0, 1, 2, 253, 254, 255, 128, 10];
+/** The bytes of the file /entry-facts uploads in a multipart form: a PNG signature, then bytes that are not UTF-8. */
+export const BINARY_FILE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 255, 254, 128];
+
 /** A 1x1 transparent PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
@@ -362,6 +369,110 @@ const pages = {
     ),
 
   /**
+   * Requests that each carry one of the entry facts docs/extension.md lists:
+   * GraphQL calls (a name, a name only in the query, a batch of five, a
+   * persisted query over GET), JSON-RPC calls (one and a batch), a form that
+   * POSTs for PATCH and a multipart one with a binary file that POSTs for
+   * PUT (both into the frame "sink", so the page stays), a POST with
+   * X-HTTP-Method-Override, a binary POST body, the same file uploaded by
+   * fetch as multipart form data, and a fetch that is redirected. Done once those are and a dedicated worker and an
+   * out-of-process frame (on the site's address, another site) are ready:
+   * window.fromWorker(tag) and window.fromFrame(tag) then each fetch
+   * /api/items.json?token=<token><tag>-worker or -frame, once a test knows the
+   * recorder has their sessions; the tag tells their fetches apart. The
+   * link #next goes to /facts-next, which speculation rules ask Chrome to
+   * prerender.
+   */
+  entryFacts: ({ token, framePort }) =>
+    html(
+      'loading',
+      `<p>entry facts</p>
+       <iframe name="sink" id="sink" src="about:blank"></iframe>
+       <form id="patch" method="post" action="/form-sink?token=${token}-patch" target="sink">
+         <input type="hidden" name="_method" value="PATCH"><input name="title" value="Hello">
+       </form>
+       <form id="put" method="post" action="/form-sink?token=${token}-put" target="sink" enctype="multipart/form-data">
+         <input type="hidden" name="_method" value="PUT"><input type="file" name="cover" id="cover">
+       </form>
+       <iframe id="frame" src="http://127.0.0.1:${framePort}/facts-frame?token=${token}" onload="this.dataset.loaded = '1'"></iframe>
+       <a id="next" href="/facts-next?token=${token}" style="display:block;font-size:28px;margin:8px">next</a>
+       <script type="speculationrules">{"prerender":[{"source":"list","urls":["/facts-next?token=${token}"]}]}</script>`,
+      `const T = '${token}';
+       const submitTo = (form) => new Promise((resolve) => {
+         document.getElementById('sink').addEventListener('load', resolve, { once: true });
+         form.requestSubmit();
+       });
+       const worker = new Worker('/facts-worker.js?token=' + T);
+       const workerReady = new Promise((resolve) => worker.addEventListener('message', resolve, { once: true }));
+       window.fromWorker = (tag = '') => new Promise((resolve) => {
+         worker.addEventListener('message', (e) => resolve(e.data), { once: true });
+         worker.postMessage(tag);
+       });
+       const frame = document.getElementById('frame');
+       window.fromFrame = (tag = '') => new Promise((resolve) => {
+         addEventListener('message', function on(e) {
+           if (e.data?.fetched !== 'frame') return;
+           removeEventListener('message', on);
+           resolve(e.data.fetched);
+         });
+         frame.contentWindow.postMessage({ fetch: tag }, '*');
+       });
+       ${finish(`
+         const graphql = (body) => postJson('/graphql?token=' + T, body);
+         await graphql({ operationName: 'SearchPosts', query: 'query SearchPosts($q: String!) { posts(q: $q) { id title } }', variables: { q: T } });
+         await graphql({ query: 'query PostsPage { posts { id } }' });
+         await graphql(['Viewer', 'Posts', 'Tags', 'Drafts', 'Stats'].map((n) => ({ operationName: n, query: 'query ' + n + ' { ' + n.toLowerCase() + ' { id } }' })));
+         const persisted = { persistedQuery: { version: 1, sha256Hash: '${PERSISTED_QUERY_HASH}' } };
+         await (await fetch('/graphql?token=' + T + '&extensions=' + encodeURIComponent(JSON.stringify(persisted)))).json();
+         await postJson('/rpc?token=' + T, { jsonrpc: '2.0', method: 'cart.update', params: { qty: 2 }, id: 1 });
+         await postJson('/rpc?token=' + T + '-batch', [{ jsonrpc: '2.0', method: 'cart.get', id: 1 }, { jsonrpc: '2.0', method: 'user.get', id: 2 }]);
+         await submitTo(document.getElementById('patch'));
+         const cover = new DataTransfer();
+         cover.items.add(new File([new Uint8Array([${BINARY_FILE.join(', ')}])], 'cover.png', { type: 'image/png' }));
+         document.getElementById('cover').files = cover.files;
+         await submitTo(document.getElementById('put'));
+         const upload = new FormData();
+         upload.append('caption', T);
+         upload.append('cover', cover.files[0]);
+         await (await fetch('/api/echo?token=' + T + '-upload', { method: 'POST', body: upload })).text();
+         await (await fetch('/api/echo?token=' + T + '-override', { method: 'POST', headers: { 'x-http-method-override': 'DELETE' } })).text();
+         await (await fetch('/api/echo?token=' + T + '-binary', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([${BINARY_BODY.join(', ')}]) })).text();
+         await (await fetch('/redirect?to=' + encodeURIComponent('/api/items.json?token=' + T + '-redirected'))).json();
+         await workerReady;
+         if (!frame.dataset.loaded) await new Promise((r) => frame.addEventListener('load', r, { once: true }));`)}`,
+    ),
+
+  /** The out-of-process frame of /entry-facts: fetches /api/items.json?token=<token><tag>-frame when its parent posts { fetch: tag }. */
+  factsFrame: ({ token }) =>
+    html(
+      'frame',
+      '<p>frame</p>',
+      `addEventListener('message', async (e) => {
+         if (typeof e.data?.fetch !== 'string') return;
+         await (await fetch('/api/items.json?token=${token}' + e.data.fetch + '-frame')).text();
+         parent.postMessage({ fetched: 'frame' }, '*');
+       });`,
+    ),
+
+  /**
+   * The page /entry-facts links to and asks Chrome to prerender. It fetches
+   * /api/items.json?token=<token>-next-prerendering while prerendered, or
+   * -next-loaded when loaded as usual, then -next-shown once it is shown.
+   */
+  factsNext: ({ token }) =>
+    html(
+      'loading',
+      '<p>next</p>',
+      finish(`
+        await (await fetch('/api/items.json?token=${token}-next-' + (document.prerendering ? 'prerendering' : 'loaded'))).text();
+        if (document.prerendering) await new Promise((r) => document.addEventListener('prerenderingchange', r, { once: true }));
+        await (await fetch('/api/items.json?token=${token}-next-shown')).text();`),
+    ),
+
+  /** What a form posted to /form-sink got: its method and the size of its body. */
+  formSink: ({ method, bytes }) => html('sink', `<p>${method} ${bytes} bytes</p>`),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -527,6 +638,25 @@ function routes(site) {
   });
   r.set('/add-frame', (req, res, url) => sendHtml(res, pages.addFrame({ token: params(url).text('token') })));
   r.set('/server-frame', (req, res, url) => sendHtml(res, pages.serverFrame({ port: params(url).int('port', 0, { min: 1, max: 65535 }) })));
+  r.set('/entry-facts', (req, res, url, { host }) =>
+    sendHtml(res, pages.entryFacts({ token: params(url).text('token', 'facts'), framePort: site.hosts[host].port })),
+  );
+  r.set('/facts-frame', (req, res, url) => sendHtml(res, pages.factsFrame({ token: params(url).text('token', 'facts') })));
+  r.set('/facts-next', (req, res, url) => sendHtml(res, pages.factsNext({ token: params(url).text('token', 'facts') })));
+  /** The dedicated worker of /entry-facts: says 'ready', then fetches /api/items.json?token=<token><tag>-worker for each tag it is sent. */
+  r.set('/facts-worker.js', (req, res, url) => {
+    const token = params(url).text('token', 'facts');
+    send(
+      res,
+      200,
+      'text/javascript',
+      `postMessage('ready');\nonmessage = async (e) => {\n  await (await fetch('/api/items.json?token=${token}' + e.data + '-worker')).text();\n  postMessage('fetched');\n};\n`,
+    );
+  });
+  r.set('/form-sink', async (req, res) => {
+    const bytes = (await readBody(req)).length;
+    sendHtml(res, pages.formSink({ method: req.method, bytes }));
+  });
 
   // --- endpoints -----------------------------------------------------------
   r.set('/api/items.json', (req, res, url) => {
@@ -622,6 +752,55 @@ function routes(site) {
     }
     res.writeHead(status, { location, 'cache-control': 'no-store', 'content-length': '0' });
     res.end();
+  });
+  /**
+   * A GraphQL endpoint, enough for a client to get an answer: each request
+   * (one, or an array for a batch, POSTed as JSON, or the query string of a
+   * GET) is answered with the operation it names, or for a persisted query
+   * without a name, the hash.
+   */
+  r.set('/graphql', async (req, res, url) => {
+    let body;
+    if (req.method === 'GET') {
+      const extensions = url.searchParams.get('extensions');
+      body = { operationName: url.searchParams.get('operationName'), query: url.searchParams.get('query') };
+      try {
+        body.extensions = extensions ? JSON.parse(extensions) : undefined;
+      } catch {
+        throw new BadRequest('bad extensions');
+      }
+    } else {
+      try {
+        body = JSON.parse((await readBody(req)).toString('utf8'));
+      } catch {
+        throw new BadRequest('bad JSON');
+      }
+    }
+    const answer = (op) => {
+      const name = op?.operationName || /\b(?:query|mutation|subscription)\s+([_A-Za-z]\w*)/.exec(op?.query ?? '')?.[1] || null;
+      return name ? { data: { operation: name } } : { data: { persisted: op?.extensions?.persistedQuery?.sha256Hash ?? null } };
+    };
+    sendJson(res, Array.isArray(body) ? body.map(answer) : answer(body));
+  });
+  /**
+   * A JSON-RPC 2.0 endpoint: each call (one, or an array for a batch) is
+   * answered with its method; a notification (no id) gets no answer, and a
+   * request of notifications only gets 204.
+   */
+  r.set('/rpc', async (req, res) => {
+    let body;
+    try {
+      body = JSON.parse((await readBody(req)).toString('utf8'));
+    } catch {
+      throw new BadRequest('bad JSON');
+    }
+    const calls = Array.isArray(body) ? body : [body];
+    const answers = calls.filter((c) => c?.id != null).map((c) => ({ jsonrpc: '2.0', id: c.id, result: { method: c.method } }));
+    if (!answers.length) {
+      res.writeHead(204, { 'cache-control': 'no-store' });
+      return res.end();
+    }
+    sendJson(res, Array.isArray(body) ? answers : answers[0]);
   });
   /** Server-sent events: `n` 'tick' events `interval` ms apart, then the stream ends. */
   r.set('/sse', async (req, res, url) => {

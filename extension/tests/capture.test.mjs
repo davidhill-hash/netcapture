@@ -213,6 +213,743 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   });
 }
 
+// --- request and loader ids -------------------------------------------------
+{
+  // A page's document and a fetch it makes, a redirected image, and a fetch
+  // from a dedicated worker, with the ids Chrome reports for each. A
+  // navigation's request id is its loader id; a worker's requests belong to
+  // no document load, and Chrome reports an empty loader id for them.
+  const { capture, entries } = makeCapture({}, { D1: '<p>doc</p>', '910.1': '{}', '910.2': 'img', '910.3': '{}' });
+  const WORKER = { tabId: 7, sessionId: 'W1' };
+  const request = (source, requestId, loaderId, url, extra = {}) =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId,
+      loaderId,
+      wallTime: 1_756_000_900,
+      timestamp: 9000,
+      type: 'Fetch',
+      request: { url, method: 'GET', headers: {} },
+      ...extra,
+    });
+  const finish = async (source, requestId) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId,
+      response: { status: 200, mimeType: 'text/plain', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId, timestamp: 9000.1 });
+  };
+  await request(TAB, 'D1', 'D1', 'https://app.example.test/', { type: 'Document' });
+  await finish(TAB, 'D1');
+  await request(TAB, '910.1', 'D1', 'https://app.example.test/api/items');
+  await finish(TAB, '910.1');
+  await request(TAB, '910.2', 'D1', 'https://app.example.test/old.png', { type: 'Image' });
+  await request(TAB, '910.2', 'D1', 'https://cdn.example.test/new.png', {
+    type: 'Image',
+    redirectResponse: { status: 301, headers: { Location: 'https://cdn.example.test/new.png' }, mimeType: 'text/html' },
+  });
+  await finish(TAB, '910.2');
+  await request(WORKER, '910.3', '', 'https://app.example.test/api/sync');
+  await finish(WORKER, '910.3');
+  const byUrl = (part) => entries.find((e) => e.request.url.includes(part));
+
+  check('every entry carries the request id Chrome gave it', () =>
+    assert.deepEqual(
+      entries.map((e) => e._requestId),
+      ['D1', '910.1', '910.2', '910.2', '910.3'],
+    ));
+  check('the hops of a redirect share it, and _redirect tells them apart', () => {
+    assert.equal(byUrl('old.png')._redirect, true);
+    assert.equal(byUrl('new.png')._redirect, undefined);
+  });
+  check("a document's loader id is its own request id, and its subresources carry it", () => {
+    assert.equal(byUrl('test/')._loaderId, 'D1');
+    assert.equal(byUrl('/api/items')._loaderId, 'D1');
+    assert.equal(byUrl('new.png')._loaderId, 'D1');
+  });
+  check("a request of no document load, as a worker's, has no _loaderId", () =>
+    assert.equal(byUrl('/api/sync')._loaderId, undefined));
+}
+
+// --- out-of-process frames and workers --------------------------------------
+{
+  // Chrome auto-attaches each out-of-process frame and worker on a session of
+  // its own, and reports their requests on it. It attaches a frame before the
+  // frame has loaded anything, with no URL, and reports the URL with
+  // Target.targetInfoChanged once the frame's document commits.
+  const ids = ['page', 'frame', 'worker', 'sw', 'nested', 'early', 'moved', 'gone'];
+  const { capture, entries } = makeCapture({}, Object.fromEntries(ids.map((id) => [id, '{}'])));
+  const FRAME = { tabId: 7, sessionId: 'S-frame' };
+  const WORKER = { tabId: 7, sessionId: 'S-worker' };
+  const SW = { tabId: 7, sessionId: 'S-sw' };
+  const NESTED = { tabId: 7, sessionId: 'S-nested' };
+  const attach = (source, sessionId, targetInfo) =>
+    capture.handleEvent(source, 'Target.attachedToTarget', { sessionId, targetInfo, waitingForDebugger: false });
+  const changed = (source, targetInfo) => capture.handleEvent(source, 'Target.targetInfoChanged', { targetInfo });
+  const start = (source, id) =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_000,
+      timestamp: 10_000,
+      type: 'Fetch',
+      request: { url: `https://app.example.test/api/${id}`, method: 'GET', headers: {} },
+    });
+  const end = async (source, id) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 10_000.1 });
+  };
+  const fetch = async (source, id) => {
+    await start(source, id);
+    await end(source, id);
+  };
+
+  await attach(TAB, 'S-frame', { targetId: 'T-frame', type: 'iframe', url: '' });
+  await changed(TAB, { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/checkout' });
+  await attach(TAB, 'S-worker', { targetId: 'T-worker', type: 'worker', url: 'https://app.example.test/worker.js' });
+  await attach(TAB, 'S-sw', { targetId: 'T-sw', type: 'service_worker', url: 'https://app.example.test/sw.js' });
+  // A worker of the frame, attached through the frame's session.
+  await attach(FRAME, 'S-nested', { targetId: 'T-nested', type: 'shared_worker', url: 'https://pay.example.test/shared.js' });
+  await fetch(TAB, 'page');
+  await fetch(FRAME, 'frame');
+  await fetch(WORKER, 'worker');
+  await fetch(SW, 'sw');
+  await fetch(NESTED, 'nested');
+
+  // A frame whose request starts before Chrome has reported its URL.
+  await attach(TAB, 'S-early', { targetId: 'T-early', type: 'iframe', url: '' });
+  await start({ tabId: 7, sessionId: 'S-early' }, 'early');
+  await changed(TAB, { targetId: 'T-early', type: 'iframe', url: 'https://cdn.example.test/widget' });
+  await end({ tabId: 7, sessionId: 'S-early' }, 'early');
+  // A frame that navigates elsewhere while its request is in flight.
+  await start(FRAME, 'moved');
+  await changed(TAB, { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/done' });
+  await end(FRAME, 'moved');
+  // A worker that goes away while its request is in flight.
+  await start(WORKER, 'gone');
+  await capture.handleEvent(TAB, 'Target.detachedFromTarget', { sessionId: 'S-worker', targetId: 'T-worker' });
+  const targetsAfterDetach = [...capture.targets.keys()];
+  await capture.drain();
+  const target = (id) => entries.find((e) => e.request.url.endsWith(`/api/${id}`))?._target;
+
+  check("an out-of-process frame's request names the frame", () =>
+    assert.deepEqual(target('frame'), { type: 'iframe', url: 'https://pay.example.test/checkout' }));
+  check("a worker's request names the worker, whatever its kind", () => {
+    assert.deepEqual(target('worker'), { type: 'worker', url: 'https://app.example.test/worker.js' });
+    assert.deepEqual(target('sw'), { type: 'service_worker', url: 'https://app.example.test/sw.js' });
+  });
+  check("so does that of a worker attached through a frame's session", () =>
+    assert.deepEqual(target('nested'), { type: 'shared_worker', url: 'https://pay.example.test/shared.js' }));
+  check("the tab's own page's requests carry no _target", () => assert.equal(target('page'), undefined));
+  check('a frame named before Chrome reported its URL gets the URL reported later', () =>
+    assert.deepEqual(target('early'), { type: 'iframe', url: 'https://cdn.example.test/widget' }));
+  check('a frame that navigates keeps the URL it had when the request started', () =>
+    assert.deepEqual(target('moved'), { type: 'iframe', url: 'https://pay.example.test/checkout' }));
+  check('a request of a target that went away keeps its _target', () =>
+    assert.deepEqual(target('gone'), { type: 'worker', url: 'https://app.example.test/worker.js' }));
+  check('a target is forgotten once it is detached', () => assert.ok(!targetsAfterDetach.includes('7:S-worker'), targetsAfterDetach.join()));
+
+  await attach({ tabId: 8 }, 'S-other', { targetId: 'T-other', type: 'iframe', url: 'https://blog.example.test/' });
+  capture.forgetTab(7);
+  check("forgetting a tab drops its targets and no other tab's", () => assert.deepEqual([...capture.targets.keys()], ['8:S-other']));
+}
+
+{
+  // A worker restarted mid-capture resumes it with a new Capture. Chrome does
+  // not report again the frames and workers it attached for the old one, and
+  // their sessions go on reporting requests. Each such session is looked up,
+  // with Target.getTargetInfo sent to it, when its first event comes.
+  const infos = {
+    'S-frame': { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/checkout' },
+    'S-worker': { targetId: 'T-worker', type: 'worker', url: 'https://app.example.test/worker.js' },
+    'S-pre': { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/next' },
+  };
+  const asked = [];
+  let held = []; // answers Chrome has not given yet
+  const entries = [];
+  const pages = [];
+  const capture = new Capture({
+    config: DEFAULTS,
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: (p) => pages.push(p),
+    send: async (target, method, params) => {
+      if (method === 'Network.getResponseBody') return { body: '{}', base64Encoded: false };
+      if (method !== 'Target.getTargetInfo') return {};
+      asked.push({ ...target, params });
+      // A session that went away with the old worker's page.
+      if (target.sessionId === 'S-gone') throw new Error('No session with given id');
+      return new Promise((resolve) => held.push(() => resolve({ targetInfo: infos[target.sessionId] })));
+    },
+  });
+  const answer = async () => {
+    for (const give of held) give();
+    held = [];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const on = (sessionId) => ({ tabId: 7, sessionId });
+  const start = (source, id, type = 'Fetch') =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: type === 'Document' ? id : undefined,
+      wallTime: 1_756_001_050,
+      timestamp: 10_500,
+      type,
+      request: { url: `https://app.example.test/api/${id}`, method: 'GET', headers: {} },
+    });
+  const end = async (source, id) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 10_500.1 });
+  };
+
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://app.example.test/' } });
+  const shown = pages.at(-1).id;
+  // Requests that start before Chrome has answered.
+  await start(on('S-frame'), 'frame-early');
+  await start(on('S-worker'), 'worker-early');
+  await start(on('S-pre'), 'pre-doc', 'Document');
+  const navigated = capture.handleEvent(on('S-pre'), 'Page.frameNavigated', {
+    frame: { id: 'F-pre', loaderId: 'pre-doc', url: 'https://blog.example.test/next' },
+  });
+  await start(on('S-gone'), 'gone');
+  await answer();
+  await navigated;
+  for (const [sessionId, id] of [['S-frame', 'frame-early'], ['S-worker', 'worker-early'], ['S-pre', 'pre-doc'], ['S-gone', 'gone']]) {
+    await end(on(sessionId), id);
+  }
+  // And one after.
+  await start(on('S-worker'), 'worker-later');
+  await end(on('S-worker'), 'worker-later');
+  const entry = (id) => entries.find((e) => e.request.url.endsWith(`/api/${id}`));
+
+  check('a session the capture never saw attach is looked up once, on itself', () =>
+    assert.deepEqual(
+      asked.map((a) => `${a.tabId}:${a.sessionId}:${JSON.stringify(a.params ?? {})}`).sort(),
+      ['7:S-frame:{}', '7:S-gone:{}', '7:S-pre:{}', '7:S-worker:{}'],
+    ));
+  check("its requests name the frame or worker, those that started before Chrome answered too", () => {
+    assert.deepEqual(entry('frame-early')._target, { type: 'iframe', url: 'https://pay.example.test/checkout' });
+    assert.deepEqual(entry('worker-early')._target, { type: 'worker', url: 'https://app.example.test/worker.js' });
+    assert.deepEqual(entry('worker-later')._target, { type: 'worker', url: 'https://app.example.test/worker.js' });
+  });
+  check("a prerendering page's are marked _prerender, and it opens no HAR page", () => {
+    assert.equal(entry('pre-doc')._prerender, true);
+    assert.equal(entry('pre-doc')._target, undefined);
+    assert.deepEqual([...new Set(pages.map((p) => p.id))], [shown]);
+    assert.equal(entry('pre-doc').pageref, shown);
+  });
+  check('a session Chrome cannot describe leaves its requests as they were', () => {
+    assert.equal(entry('gone')._target, undefined);
+    assert.equal(entry('gone')._prerender, undefined);
+  });
+}
+
+// --- prerendering pages -----------------------------------------------------
+{
+  // Speculation rules can have Chrome prerender a page, in a target of its
+  // own: a page of subtype 'prerender', auto-attached like a frame. What it
+  // loads is real traffic, but it is not the tab's page until it is shown,
+  // which Chrome reports by dropping the subtype (activation).
+  const ids = ['pre-doc', 'pre-api', 'pre-slow', 'page-api', 'after-api'];
+  const { capture, entries, pages } = makeCapture({}, Object.fromEntries(ids.map((id) => [id, '{}'])));
+  const PRE = { tabId: 7, sessionId: 'S-pre' };
+  const start = (source, id, type = 'Fetch') =>
+    capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: id === 'pre-doc' ? 'pre-doc' : undefined,
+      wallTime: 1_756_001_100,
+      timestamp: 11_000,
+      type,
+      request: { url: `https://blog.example.test/${id}`, method: 'GET', headers: {} },
+    });
+  const end = async (source, id) => {
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 11_000.1 });
+  };
+
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://blog.example.test/' } });
+  const shown = pages.at(-1).id;
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-pre',
+    targetInfo: { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/pre-doc' },
+    waitingForDebugger: false,
+  });
+  await start(PRE, 'pre-doc', 'Document');
+  await capture.handleEvent(PRE, 'Page.frameNavigated', { frame: { id: 'F-pre', loaderId: 'pre-doc', url: 'https://blog.example.test/pre-doc' } });
+  await end(PRE, 'pre-doc');
+  await start(PRE, 'pre-api');
+  await end(PRE, 'pre-api');
+  await start(TAB, 'page-api');
+  await end(TAB, 'page-api');
+  await start(PRE, 'pre-slow');
+  // Shown: the subtype is gone.
+  await capture.handleEvent(TAB, 'Target.targetInfoChanged', {
+    targetInfo: { targetId: 'T-pre', type: 'page', url: 'https://blog.example.test/pre-doc' },
+  });
+  await end(PRE, 'pre-slow');
+  await start(PRE, 'after-api');
+  await end(PRE, 'after-api');
+  const entry = (id) => entries.find((e) => e.request.url.endsWith(`/${id}`));
+
+  check("a prerendering page's requests are marked _prerender", () => {
+    assert.equal(entry('pre-doc')._prerender, true);
+    assert.equal(entry('pre-api')._prerender, true);
+  });
+  check('and so is one it started before it was shown and finished after', () => assert.equal(entry('pre-slow')._prerender, true));
+  check('its requests after it was shown are not', () => assert.equal(entry('after-api')._prerender, undefined));
+  check("nor are the shown page's own requests meanwhile", () => assert.equal(entry('page-api')._prerender, undefined));
+  check('a prerendering page is no frame or worker: no _target', () => assert.equal(entry('pre-api')._target, undefined));
+  check('it opens no HAR page while prerendering, and is filed under the page shown', () => {
+    assert.deepEqual([...new Set(pages.map((p) => p.id))], [shown]);
+    assert.deepEqual(
+      ['pre-doc', 'pre-api', 'page-api'].map((id) => entry(id).pageref),
+      [shown, shown, shown],
+    );
+  });
+}
+
+{
+  // A prerendering page runs workers and out-of-process frames of its own,
+  // and Chrome attaches them through its session, as a worker or a frame
+  // with no subtype. What they load before the page is shown is its
+  // traffic too.
+  const { capture, entries } = makeCapture();
+  const on = (sessionId) => ({ tabId: 7, sessionId });
+  const attach = (source, sessionId, targetInfo) =>
+    capture.handleEvent(source, 'Target.attachedToTarget', { sessionId, targetInfo, waitingForDebugger: false });
+  const fetch = async (source, id) => {
+    await capture.handleEvent(source, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_150,
+      timestamp: 11_500,
+      type: 'Fetch',
+      request: { url: `https://blog.example.test/api/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(source, 'Network.loadingFinished', { requestId: id, timestamp: 11_500.1 });
+  };
+  await attach(TAB, 'S-pre', { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/next' });
+  await attach(on('S-pre'), 'S-feed', { targetId: 'T-feed', type: 'worker', url: 'https://blog.example.test/feed.js' });
+  await attach(on('S-pre'), 'S-ad', { targetId: 'T-ad', type: 'iframe', url: 'https://cdn.example.test/ad' });
+  // A worker of that frame, two sessions down.
+  await attach(on('S-ad'), 'S-ad-worker', { targetId: 'T-ad-worker', type: 'worker', url: 'https://cdn.example.test/w.js' });
+  // And a worker of the page shown, for contrast.
+  await attach(TAB, 'S-own', { targetId: 'T-own', type: 'worker', url: 'https://blog.example.test/own.js' });
+  await fetch(on('S-feed'), 'feed-before');
+  await fetch(on('S-ad'), 'ad-before');
+  await fetch(on('S-ad-worker'), 'ad-worker-before');
+  await fetch(on('S-own'), 'own-before');
+  await capture.handleEvent(on('S-feed'), 'Network.webSocketCreated', { requestId: 'ws-feed', url: 'wss://blog.example.test/ws-feed' });
+  await capture.handleEvent(on('S-feed'), 'Network.webSocketClosed', { requestId: 'ws-feed', timestamp: 11_501 });
+  // Shown.
+  await capture.handleEvent(TAB, 'Target.targetInfoChanged', {
+    targetInfo: { targetId: 'T-pre', type: 'page', url: 'https://blog.example.test/next' },
+  });
+  await fetch(on('S-feed'), 'feed-after');
+  await fetch(on('S-ad-worker'), 'ad-worker-after');
+  const entry = (id) => entries.find((e) => e.request.url.endsWith(`/${id}`));
+
+  check("a prerendering page's workers and frames, and theirs, mark what they load _prerender", () => {
+    assert.deepEqual(
+      ['feed-before', 'ad-before', 'ad-worker-before', 'ws-feed'].map((id) => [id, entry(id)?._prerender]),
+      [['feed-before', true], ['ad-before', true], ['ad-worker-before', true], ['ws-feed', true]],
+    );
+  });
+  check('and still name themselves', () => {
+    assert.deepEqual(entry('feed-before')._target, { type: 'worker', url: 'https://blog.example.test/feed.js' });
+    assert.deepEqual(entry('ad-worker-before')._target, { type: 'worker', url: 'https://cdn.example.test/w.js' });
+  });
+  check('not once the page is shown, nor the shown page\'s own worker', () => {
+    assert.deepEqual(
+      ['feed-after', 'ad-worker-after', 'own-before'].map((id) => [id, entry(id)?._prerender]),
+      [['feed-after', undefined], ['ad-worker-after', undefined], ['own-before', undefined]],
+    );
+  });
+}
+
+{
+  // A prerendering page and an out-of-process frame fire DOMContentLoaded and
+  // load of their own, on their own sessions. The page shown keeps its own.
+  const { capture, pages } = makeCapture();
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://blog.example.test/' } });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 13_000 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 13_000.2 });
+  const shown = pages.at(-1);
+  const timings = { ...shown.pageTimings };
+  const emitted = pages.length;
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-pre',
+    targetInfo: { targetId: 'T-pre', type: 'page', subtype: 'prerender', url: 'https://blog.example.test/next' },
+  });
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-frame',
+    targetInfo: { targetId: 'T-frame', type: 'iframe', url: 'https://pay.example.test/checkout' },
+  });
+  for (const sessionId of ['S-pre', 'S-frame']) {
+    const source = { tabId: 7, sessionId };
+    await capture.handleEvent(source, 'Page.domContentEventFired', { timestamp: 13_002.8 });
+    await capture.handleEvent(source, 'Page.loadEventFired', { timestamp: 13_003.6 });
+  }
+  check("a prerendering page's and a frame's load events leave the shown page's timings alone", () => {
+    assert.deepEqual(pages.at(-1).pageTimings, timings);
+    assert.equal(Math.round(timings.onLoad), 200);
+    assert.equal(pages.length, emitted, 'the shown page was emitted again');
+  });
+}
+
+{
+  // A WebSocket opened by a worker, and one opened by a prerendering page.
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-w',
+    targetInfo: { targetId: 'T-w', type: 'worker', url: 'https://app.example.test/live.js' },
+  });
+  await capture.handleEvent(TAB, 'Target.attachedToTarget', {
+    sessionId: 'S-p',
+    targetInfo: { targetId: 'T-p', type: 'page', subtype: 'prerender', url: 'https://app.example.test/next' },
+  });
+  for (const [sessionId, id] of [['S-w', 'ws-w'], ['S-p', 'ws-p']]) {
+    const source = { tabId: 7, sessionId };
+    await capture.handleEvent(source, 'Network.webSocketCreated', { requestId: id, url: `wss://app.example.test/${id}` });
+    await capture.handleEvent(source, 'Network.webSocketClosed', { requestId: id, timestamp: 12_000 });
+  }
+  const socket = (id) => entries.find((e) => e.request.url.endsWith(`/${id}`));
+  check("a worker's WebSocket names the worker", () =>
+    assert.deepEqual(socket('ws-w')._target, { type: 'worker', url: 'https://app.example.test/live.js' }));
+  check("a prerendering page's WebSocket is marked _prerender", () => {
+    assert.equal(socket('ws-p')._prerender, true);
+    assert.equal(socket('ws-w')._prerender, undefined);
+  });
+}
+
+// --- operation names --------------------------------------------------------
+{
+  // GraphQL and JSON-RPC send every operation to one URL, so the operation
+  // is read from the body, or for GraphQL over GET, from the query string.
+  const cases = [];
+  const op = (name, { url = 'https://api.example.test/graphql', method = 'POST', body = null, type = 'application/json' } = {}) =>
+    cases.push({ name, url, method, body: body == null ? null : typeof body === 'string' ? body : JSON.stringify(body), type });
+  const q = (doc, extra = {}) => ({ query: doc, ...extra });
+  const hash = '3f9a1c2e5b7d9f00112233445566778899aabbccddeeff00112233445566778a';
+  const persisted = { persistedQuery: { version: 1, sha256Hash: hash } };
+
+  op('operationName', { body: q('query SearchPosts($q: String) { posts(q: $q) { id } }', { operationName: 'SearchPosts', variables: { q: 'x' } }) });
+  op('inline name', { body: q('mutation CreatePost { createPost { id } }') });
+  op('fragment before the operation', { body: q('fragment F on Post { id } query FeedPage { feed { ...F } }') });
+  op('a fragment with a directive before the operation', { body: q('fragment F on Post { id @include(if: $full) } query Posts { posts { ...F } }') });
+  op('a fragment with a variable before the operation', { body: q('fragment F on Post { comments(first: $n) { id } } query Posts($n: Int) { posts { ...F } }') });
+  op('a directive on a fragment before the operation', { body: q('fragment F on Post @skip(if: $lite) { id } query Posts { posts { ...F } }') });
+  op('application/graphql, fragment first', {
+    body: 'fragment F on Post { id @include(if: $full) } query Posts { posts { ...F } }',
+    type: 'application/graphql',
+  });
+  op('GraphQL over GET, fragment first', {
+    method: 'GET',
+    url: `https://api.example.test/graphql?query=${encodeURIComponent('fragment F on Post { comments(first: $n) { id } } query Posts($n: Int) { posts { ...F } }')}`,
+  });
+  op('a field called query', { body: q('{ search { query name } }') });
+  op('comments and strings', { body: q('# query Fake\nquery Real { a(s: "query Nope", t: """query Nope2""") }') });
+  op('anonymous', { body: q('{ me { id } }') });
+  op('a byte order mark', { body: q('\uFEFF# first\nquery Bom { a }') });
+  op('subscription', { body: q('subscription OnPost { postAdded { id } }') });
+  op('batch of five', { body: ['A', 'B', 'C', 'D', 'E'].map((n) => q(`query ${n} { a }`, { operationName: n })) });
+  op('batch of two, one anonymous', { body: [q('query A { a }'), q('{ b }')] });
+  op('persisted query over GET', {
+    method: 'GET',
+    url: `https://api.example.test/graphql?extensions=${encodeURIComponent(JSON.stringify(persisted))}&variables=%7B%7D`,
+  });
+  op('persisted query with a name', { body: { operationName: 'Feed', variables: {}, extensions: persisted } });
+  op('persisted query over POST', { body: { extensions: persisted } });
+  op('GraphQL over GET', { method: 'GET', url: `https://api.example.test/graphql?query=${encodeURIComponent('query Me { me { id } }')}` });
+  op('GET with operationName', {
+    method: 'GET',
+    url: `https://api.example.test/graphql?operationName=Viewer&query=${encodeURIComponent('query Viewer { viewer { id } }')}`,
+  });
+  op('application/graphql', { body: 'query Raw { a }', type: 'application/graphql; charset=utf-8' });
+  op('text/plain JSON', { body: q('query Plain { a }'), type: 'text/plain;charset=UTF-8' });
+  op('JSON-RPC', { url: 'https://api.example.test/rpc', body: { jsonrpc: '2.0', method: 'cart.update', params: { qty: 2 }, id: 1 } });
+  op('JSON-RPC notification', { url: 'https://api.example.test/rpc', body: { jsonrpc: '2.0', method: 'log.write' } });
+  op('JSON-RPC batch', {
+    url: 'https://api.example.test/rpc',
+    body: ['cart.get', 'user.get', 'prices.list', 'stock.get'].map((method, id) => ({ jsonrpc: '2.0', method, id })),
+  });
+  op('long name', { body: q('query X { a }', { operationName: 'N'.repeat(300) }) });
+  // Not operations.
+  op('a search box', { url: 'https://api.example.test/search', body: { query: 'red shoes' } });
+  op('a search over GET', { method: 'GET', url: 'https://api.example.test/search?query=red+shoes&operationName=' });
+  op('a search for a keyword', { url: 'https://api.example.test/search', body: { query: 'query builder' } });
+  op('a keyword search over GET', { method: 'GET', url: 'https://api.example.test/search?query=mutation+testing' });
+  op('a JSON query parameter', { method: 'GET', url: `https://api.example.test/search?query=${encodeURIComponent('{"match":{"title":"x"}}')}` });
+  op('JSON in a query field', { url: 'https://api.example.test/search', body: { query: '{ "match": {} }' } });
+  op('a form', { url: 'https://api.example.test/search', body: 'query=query+Me+%7B+a+%7D', type: 'application/x-www-form-urlencoded' });
+  op('JSON-RPC 1.0', { url: 'https://api.example.test/rpc', body: { jsonrpc: '1.0', method: 'cart.update' } });
+  op('a method field alone', { url: 'https://api.example.test/rpc', body: { method: 'cart.update' } });
+  op('a JSON-RPC response', { url: 'https://api.example.test/rpc', body: { jsonrpc: '2.0', result: 1, id: 1 } });
+  op('a mixed batch', { body: [q('query A { a }'), { jsonrpc: '2.0', method: 'x' }] });
+  op('an empty batch', { body: [] });
+  op('malformed JSON', { body: '{"query":"query Broken { a }"' });
+  op('a plain GET', { method: 'GET', url: 'https://api.example.test/posts?page=2' });
+
+  const bodies = {};
+  const { capture, entries } = makeCapture({}, bodies);
+  for (const [i, c] of cases.entries()) {
+    const id = `op.${i}`;
+    bodies[id] = '{}';
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_200,
+      timestamp: 12_000,
+      type: 'Fetch',
+      request: {
+        url: c.url,
+        method: c.method,
+        headers: c.body == null ? {} : { 'Content-Type': c.type },
+        ...(c.body == null ? {} : { postData: c.body, hasPostData: true }),
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 12_000.1 });
+  }
+  const got = Object.fromEntries(cases.map((c, i) => [c.name, entries.find((e) => e._requestId === `op.${i}`)?._operation]));
+
+  check('GraphQL: operationName names the operation', () => assert.equal(got.operationName, 'graphql:SearchPosts'));
+  check('GraphQL: otherwise the name in the query', () => {
+    assert.equal(got['inline name'], 'graphql:CreatePost');
+    assert.equal(got.subscription, 'graphql:OnPost');
+    assert.equal(got['fragment before the operation'], 'graphql:FeedPage');
+  });
+  check("GraphQL: a fragment's variables and directives do not hide the operation after it", () => {
+    assert.equal(got['a fragment with a directive before the operation'], 'graphql:Posts');
+    assert.equal(got['a fragment with a variable before the operation'], 'graphql:Posts');
+    assert.equal(got['a directive on a fragment before the operation'], 'graphql:Posts');
+    assert.equal(got['application/graphql, fragment first'], 'graphql:Posts');
+    assert.equal(got['GraphQL over GET, fragment first'], 'graphql:Posts');
+  });
+  check("GraphQL: a name is read only where an operation's is, not from fields, comments or strings", () => {
+    assert.equal(got['a field called query'], 'graphql:anonymous');
+    assert.equal(got['comments and strings'], 'graphql:Real');
+    assert.equal(got['a byte order mark'], 'graphql:Bom');
+  });
+  check('GraphQL: an operation with no name is anonymous', () => assert.equal(got.anonymous, 'graphql:anonymous'));
+  check('GraphQL: a batch names its first three operations and counts the rest', () => {
+    assert.equal(got['batch of five'], 'graphql:A,B,C(+2)');
+    assert.equal(got['batch of two, one anonymous'], 'graphql:A,anonymous');
+  });
+  check('GraphQL: a persisted query with no name is its hash prefix', () => {
+    assert.equal(got['persisted query over GET'], 'graphql:#3f9a1c2e');
+    assert.equal(got['persisted query over POST'], 'graphql:#3f9a1c2e');
+    assert.equal(got['persisted query with a name'], 'graphql:Feed');
+  });
+  check('GraphQL over GET is read from the query string', () => {
+    assert.equal(got['GraphQL over GET'], 'graphql:Me');
+    assert.equal(got['GET with operationName'], 'graphql:Viewer');
+  });
+  check('GraphQL: an application/graphql body is the query itself', () => assert.equal(got['application/graphql'], 'graphql:Raw'));
+  check('a JSON body is read whatever its declared type', () => assert.equal(got['text/plain JSON'], 'graphql:Plain'));
+  check('JSON-RPC: the method names the operation, and a batch joins them', () => {
+    assert.equal(got['JSON-RPC'], 'jsonrpc:cart.update');
+    assert.equal(got['JSON-RPC notification'], 'jsonrpc:log.write');
+    assert.equal(got['JSON-RPC batch'], 'jsonrpc:cart.get,user.get,prices.list(+1)');
+  });
+  check('a name is clipped to 100 characters', () => assert.equal(got['long name'], `graphql:${'N'.repeat(100)}`));
+  check('requests that are neither get no _operation', () => {
+    const none = ['a search box', 'a search over GET', 'a search for a keyword', 'a keyword search over GET', 'a JSON query parameter', 'JSON in a query field', 'a form', 'JSON-RPC 1.0', 'a method field alone', 'a JSON-RPC response', 'a mixed batch', 'an empty batch', 'malformed JSON', 'a plain GET'];
+    assert.deepEqual(
+      none.filter((name) => got[name] !== undefined).map((name) => `${name}: ${got[name]}`),
+      [],
+    );
+  });
+}
+
+// --- method overrides -------------------------------------------------------
+{
+  // Server-rendered apps send PATCH and DELETE as a POST that names the
+  // method in a _method form field, and some APIs in X-HTTP-Method-Override.
+  const multipart = (fields) =>
+    `${fields.map(([name, value, file]) => `--XyZ\r\nContent-Disposition: form-data; name="${name}"${file ? `; filename="${file}"\r\nContent-Type: image/png` : ''}\r\n\r\n${value}\r\n`).join('')}--XyZ--\r\n`;
+  const cases = {
+    form: { body: '_method=PATCH&title=Hello', type: 'application/x-www-form-urlencoded' },
+    'form, lower case': { body: 'title=Hello&_method=delete', type: 'application/x-www-form-urlencoded; charset=UTF-8' },
+    header: { headers: { 'X-HTTP-Method-Override': 'DELETE' } },
+    'header, lower case name': { headers: { 'x-http-method-override': 'put' } },
+    'header over form': { headers: { 'X-HTTP-Method-Override': 'PUT' }, body: '_method=PATCH', type: 'application/x-www-form-urlencoded' },
+    multipart: { body: multipart([['authenticity_token', 'abc'], ['_method', 'PATCH'], ['cover', 'PNGDATA', 'a.png']]), type: 'multipart/form-data; boundary=XyZ' },
+    'multipart, quoted boundary': { body: multipart([['_method', 'PUT']]), type: 'multipart/form-data; boundary="XyZ"' },
+    'a file called _method': { body: multipart([['_method', 'PATCH', '_method.txt']]), type: 'multipart/form-data; boundary=XyZ' },
+    'the same method': { body: '_method=POST', type: 'application/x-www-form-urlencoded' },
+    'not a method': { body: '_method=PATCH%3Brm', type: 'application/x-www-form-urlencoded' },
+    'JSON field': { body: '{"_method":"PATCH"}', type: 'application/json' },
+    'query string': { url: 'https://blog.example.test/admin/posts/7?_method=DELETE' },
+    none: {},
+  };
+  const bodies = {};
+  const { capture, entries } = makeCapture({}, bodies);
+  for (const [name, c] of Object.entries(cases)) {
+    bodies[name] = 'ok';
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: name,
+      wallTime: 1_756_001_300,
+      timestamp: 13_000,
+      type: 'Document',
+      request: {
+        url: c.url ?? 'https://blog.example.test/admin/posts/7',
+        method: 'POST',
+        headers: { ...(c.type ? { 'Content-Type': c.type } : {}), ...c.headers },
+        ...(c.body ? { postData: c.body, hasPostData: true } : {}),
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: name,
+      response: { status: 303, mimeType: 'text/html', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: name, timestamp: 13_000.1 });
+  }
+  const got = Object.fromEntries(entries.map((e) => [e._requestId, e._methodOverride]));
+
+  check('a _method form field is the method the POST asks for', () => {
+    assert.equal(got.form, 'PATCH');
+    assert.equal(got['form, lower case'], 'DELETE');
+  });
+  check('so is X-HTTP-Method-Override, in any letter case, and it wins over a form field', () => {
+    assert.equal(got.header, 'DELETE');
+    assert.equal(got['header, lower case name'], 'PUT');
+    assert.equal(got['header over form'], 'PUT');
+  });
+  check('a _method field of a multipart form counts, a file of that name does not', () => {
+    assert.equal(got.multipart, 'PATCH');
+    assert.equal(got['multipart, quoted boundary'], 'PUT');
+    assert.equal(got['a file called _method'], undefined);
+  });
+  check('no override when it names the method sent, or is no method name', () => {
+    assert.equal(got['the same method'], undefined);
+    assert.equal(got['not a method'], undefined);
+  });
+  check('a _method anywhere but a form field or the header is not one', () => {
+    assert.equal(got['JSON field'], undefined);
+    assert.equal(got['query string'], undefined);
+    assert.equal(got.none, undefined);
+  });
+}
+
+// --- binary request bodies --------------------------------------------------
+{
+  // Chrome hands a request body over in requestWillBeSent twice: as postData,
+  // a string in which a body that is not UTF-8 has one character per byte,
+  // and as postDataEntries, the bytes in base64. A body it did not hand over
+  // there is read with getRequestPostData, which says whether its answer is
+  // base64 (base64Encoded; older Chrome versions do not say).
+  const binary = Buffer.from([0, 1, 2, 255, 254, 128, 10, 13]);
+  const utf8Text = 'héllo ✓ {"a":1}';
+  const later = {
+    'later, base64': { postData: binary.toString('base64'), base64Encoded: true },
+    'later, text': { postData: utf8Text, base64Encoded: false },
+    'later, older Chrome': { postData: 'plain text' },
+  };
+  const multipartBytes = Buffer.concat([
+    Buffer.from('--XyZ\r\nContent-Disposition: form-data; name="_method"\r\n\r\nPATCH\r\n--XyZ\r\nContent-Disposition: form-data; name="cover"; filename="c.bin"\r\n\r\n'),
+    binary,
+    Buffer.from('\r\n--XyZ--\r\n'),
+  ]);
+  later['later, multipart with a file'] = { postData: multipartBytes.toString('base64'), base64Encoded: true };
+  const graphqlBytes = Buffer.from(JSON.stringify({ query: 'query Hidden { a }' }));
+  later['later, base64 JSON'] = { postData: graphqlBytes.toString('base64'), base64Encoded: true };
+  const inline = {
+    'inline binary': { postData: binary.toString('latin1'), postDataEntries: [{ bytes: binary.toString('base64') }] },
+    'inline binary, two parts': {
+      postData: binary.toString('latin1'),
+      postDataEntries: [{ bytes: binary.subarray(0, 4).toString('base64') }, { bytes: binary.subarray(4).toString('base64') }],
+    },
+    'inline UTF-8': { postData: utf8Text, postDataEntries: [{ bytes: Buffer.from(utf8Text).toString('base64') }] },
+    'inline ASCII': { postData: 'a=1&b=2', postDataEntries: [{ bytes: Buffer.from('a=1&b=2').toString('base64') }] },
+    'inline, older Chrome': { postData: binary.toString('latin1') },
+  };
+  const types = { 'later, multipart with a file': 'multipart/form-data; boundary=XyZ', 'later, base64 JSON': 'application/json' };
+
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method, params) => {
+      if (method === 'Network.getRequestPostData') return later[params.requestId];
+      return { body: 'ok', base64Encoded: false };
+    },
+  });
+  for (const [id, request] of Object.entries({ ...inline, ...later })) {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_001_400,
+      timestamp: 14_000,
+      type: 'Fetch',
+      request: {
+        url: 'https://app.example.test/api/upload',
+        method: 'POST',
+        headers: { 'Content-Type': types[id] ?? 'application/octet-stream' },
+        hasPostData: true,
+        ...(id in inline ? request : {}),
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType: 'text/plain', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 14_000.1 });
+  }
+  const entry = (id) => entries.find((e) => e._requestId === id);
+  const post = (id) => entry(id).request.postData;
+
+  check('a binary body handed over inline is stored as base64, marked _encoding', () => {
+    assert.deepEqual(post('inline binary'), { mimeType: 'application/octet-stream', text: binary.toString('base64'), _encoding: 'base64' });
+    assert.equal(post('inline binary, two parts').text, binary.toString('base64'));
+    assert.equal(post('inline binary, two parts')._encoding, 'base64');
+  });
+  check('with its size in bytes', () => assert.equal(entry('inline binary').request.bodySize, 8));
+  check('a UTF-8 or ASCII body handed over inline stays text', () => {
+    assert.equal(post('inline UTF-8').text, utf8Text);
+    assert.equal(post('inline UTF-8')._encoding, undefined);
+    assert.equal(post('inline ASCII').text, 'a=1&b=2');
+    assert.equal(post('inline ASCII')._encoding, undefined);
+  });
+  check('a body read later is marked when Chrome says it is base64', () => {
+    assert.equal(post('later, base64').text, binary.toString('base64'));
+    assert.equal(post('later, base64')._encoding, 'base64');
+    assert.equal(entry('later, base64').request.bodySize, 8);
+    assert.equal(post('later, text').text, utf8Text);
+    assert.equal(post('later, text')._encoding, undefined);
+  });
+  check('without a word from Chrome, a body is kept as it came, as before', () => {
+    assert.equal(post('inline, older Chrome').text, binary.toString('latin1'));
+    assert.equal(post('inline, older Chrome')._encoding, undefined);
+    assert.equal(post('later, older Chrome').text, 'plain text');
+    assert.equal(post('later, older Chrome')._encoding, undefined);
+  });
+  check("a multipart form with a binary file is base64, and its _method still counts", () => {
+    assert.equal(post('later, multipart with a file')._encoding, 'base64');
+    assert.equal(entry('later, multipart with a file')._methodOverride, 'PATCH');
+  });
+  check('a base64 body is not read for an operation', () => assert.equal(entry('later, base64 JSON')._operation, undefined));
+  check('cutting an entry down drops the marking with the body', () => {
+    const cut = fitEntry(entry('inline binary'), 200);
+    assert.equal(cut.request.postData.text, '');
+    assert.equal(cut.request.postData._encoding, undefined);
+    assert.equal(cut.request.postData._bodySkipped, 'too-large');
+  });
+}
+
 // --- failed requests --------------------------------------------------------
 {
   const { capture, entries } = makeCapture();
@@ -643,6 +1380,7 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
     response: { opcode: 1, payloadData: 'hi' },
   });
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '900.1', timestamp: 7003 });
+  check("a socket's entry carries the socket's request id", () => assert.equal(entries[0]._requestId, '900.1'));
   check('a socket becomes one entry carrying its frames', () => {
     assert.equal(entries.length, 1);
     assert.equal(entries[0]._resourceType, 'WebSocket');
