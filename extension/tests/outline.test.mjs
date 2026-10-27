@@ -240,6 +240,15 @@ const SAVE = { role: 'button', name: 'Save', tag: 'button', rect: [120, 340, 64,
   });
   const many = await recorder.agentOutline(TOP, outlineItem({ nodes: Array.from({ length: 2500 }, () => ({ d: 0, role: 'button', name: 'B' })) }));
   check(`and to ${OUTLINE_LIMITS.nodes} nodes`, () => assert.equal(many.nodes, OUTLINE_LIMITS.nodes));
+  // Nodes of every size near the limit, so that one cut lands a few bytes
+  // past it: the event is measured whole, its id and the mark that it was cut included.
+  const over = [];
+  for (let i = 0; i < 160; i++) {
+    const nodes = Array.from({ length: 1990 }, (_, k) => ({ d: 1, role: 'listitem', text: 'z'.repeat(100 + ((k * 7 + i * 13) % 21)) }));
+    const cut = await recorder.agentOutline(TOP, outlineItem({ nodes, total: 50_000 + i, title: `Posts ${'t'.repeat(i % 40)}` }));
+    if (bytes(cut) > OUTLINE_MAX_BYTES) over.push(bytes(cut) - OUTLINE_MAX_BYTES);
+  }
+  check(`whatever the size of its nodes, no outline is over ${OUTLINE_MAX_BYTES} bytes whole`, () => assert.deepEqual(over, []));
 }
 
 {

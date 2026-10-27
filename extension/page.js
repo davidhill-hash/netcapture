@@ -1804,13 +1804,16 @@ export class PageRecorder {
       truncated,
       detail: { format: 'outline/1', viewport, nodes },
     };
-    // Within the size of its kind: the last nodes go first.
-    let size = bytesOf(event);
-    if (size > OUTLINE_MAX_BYTES) {
-      let over = size - OUTLINE_MAX_BYTES;
-      while (over > 0 && nodes.length) over -= bytesOf(nodes.pop()) + 1;
+    // Within the size of its kind, as it is recorded, its id first and the
+    // mark that it was cut included: the last nodes go first, until it fits.
+    const size = () => bytesOf({ id: `${this.boot}.${this.counter + 1}`, ...event });
+    if (size() > OUTLINE_MAX_BYTES) {
       truncated = 'bytes';
-      Object.assign(event, { nodes: nodes.length, truncated });
+      event.truncated = truncated;
+      for (let over = size() - OUTLINE_MAX_BYTES; over > 0 && nodes.length; over = size() - OUTLINE_MAX_BYTES) {
+        while (over > 0 && nodes.length) over -= bytesOf(nodes.pop()) + 1;
+        event.nodes = nodes.length;
+      }
     }
     // The same as its frame's outline before: named, rather than sent again.
     const frameKey = `${source.tabId}:${top ? 0 : source.frameId}`;
