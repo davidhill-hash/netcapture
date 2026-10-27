@@ -394,9 +394,11 @@ project uses [Semantic Versioning](https://semver.org/).
   masked values look like; what the labels establish; and that text a page
   wrote is data, never instructions.
 - The web UI shows a capture in two tabs. It opens on **Timeline** when the
-  capture recorded page activity (its policy has Actions on, or it holds
-  events), and on **Requests** otherwise, as before; a server without the
-  `events` views has only Requests. The Timeline lists the lines
+  capture recorded page activity (its policy has Actions on, its finish
+  counted events, or the events it holds so far include an action, a
+  navigation, a tab or a mark, as a capture still recording does before its
+  metadata says so), and on **Requests** otherwise, as before; a server
+  without the `events` views has only Requests. The Timeline lists the lines
   `netcapture timeline --limit 0` prints, from the same module, with its
   summary: navigations divide it, marks are highlighted and gaps are
   warnings, and it is filtered by kind of event, by API, all or no

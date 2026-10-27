@@ -155,7 +155,7 @@ export function Capture({
   if (!read || !timeline) return error ? <ErrorLine text={error} /> : <p style={NOTE}>Loading…</p>;
 
   const meta = read.index.capture;
-  const shown: CaptureTab = events ? (tab ?? openingTab(meta, true)) : 'requests';
+  const shown: CaptureTab = events ? (tab ?? openingTab(meta, read.events)) : 'requests';
   return (
     <div>
       <div

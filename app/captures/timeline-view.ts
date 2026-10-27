@@ -11,9 +11,9 @@
 // components render it as React text, never as markup.
 
 import { NAME_CHARS, TEXT_CHARS, clock, plain, printable, quote, token, type EventRow } from '../../cli/lib/events.mjs';
-import { linkNote, linksRecorded } from '../../cli/lib/fields.mjs';
+import { linkNote } from '../../cli/lib/fields.mjs';
 import { pickOutlines } from '../../cli/lib/outline.mjs';
-import { selectLines, timelineLines, type Carried, type Timeline, type TimelineLine, type TimelineRequest } from '../../cli/timeline.mjs';
+import { activityRecorded, selectLines, timelineLines, type Carried, type Timeline, type TimelineLine, type TimelineRequest } from '../../cli/timeline.mjs';
 
 export type CaptureTab = 'timeline' | 'requests';
 export type RequestsShown = 'api' | 'all' | 'none';
@@ -23,13 +23,17 @@ const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinit
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * The tab a capture opens on: Timeline when its policy has Actions on, or
- * it holds events, on a server that lists the events views (`events`); a
- * capture recorded without page activity opens on Requests, as before.
+ * The tab a capture opens on, given its event rows as view=events gave them
+ * (`rows`, null on a server without the events views): Timeline when its
+ * policy has Actions on, or its finish counted events, or its rows hold
+ * page activity, as the Timeline's summary decides (activityRecorded()),
+ * which a capture still recording, or kept without its policy, says
+ * before its metadata does; a capture recorded without page activity opens
+ * on Requests, as before.
  */
-export function openingTab(meta: { policy?: unknown; events?: unknown } | null | undefined, events: boolean): CaptureTab {
-  if (!events || !meta) return 'requests';
-  return linksRecorded(meta) || (num(meta.events) && meta.events > 0) ? 'timeline' : 'requests';
+export function openingTab(meta: { policy?: unknown; events?: unknown } | null | undefined, rows: readonly unknown[] | null): CaptureTab {
+  if (!rows || !meta) return 'requests';
+  return activityRecorded(meta, rows) || (num(meta.events) && meta.events > 0) ? 'timeline' : 'requests';
 }
 
 /**
