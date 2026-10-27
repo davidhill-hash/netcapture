@@ -264,6 +264,7 @@ check('Network only resolves to its switches, the settings and what the server o
     console: 'off',
     storage: 'off',
     reloadAtStart: false,
+    maskCredentials: true,
     redactSecrets: false,
     scope: 'all-tabs',
     include: [],
@@ -272,6 +273,22 @@ check('Network only resolves to its switches, the settings and what the server o
     extension: '1.0.1',
     chrome: 141,
   });
+});
+
+check("Mask credentials is pinned, on unless the settings turn it off, with the masking rules' version when on", () => {
+  const on = resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, maskCredentials: true }, maskRules: 1 });
+  assert.deepEqual([on.maskCredentials, on.maskRules], [true, 1]);
+  const missing = resolvePolicy({ record: presetRecord('network'), settings: SETTINGS, maskRules: 1 });
+  assert.deepEqual([missing.maskCredentials, missing.maskRules], [true, 1]);
+  const off = resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, maskCredentials: false }, maskRules: 1 });
+  assert.equal(off.maskCredentials, false);
+  assert.equal('maskRules' in off, false);
+  // In the order of the design: after the page streams, before redaction.
+  assert.deepEqual(Object.keys(on).slice(Object.keys(on).indexOf('reloadAtStart') + 1, Object.keys(on).indexOf('scope')), [
+    'maskCredentials',
+    'maskRules',
+    'redactSecrets',
+  ]);
 });
 
 check('No limit is pinned as null, with the ceiling it came to', () => {
@@ -457,34 +474,34 @@ check('the policy line of the design', () => {
 
 check('the policy line of Network only, and of Custom with no body cap and redaction on', () => {
   const network = resolvePolicy({ record: presetRecord('network'), settings: SETTINGS });
-  assert.equal(policyLine({ policy: network }), 'Network only · bodies text ≤2M · cookies kept');
+  assert.equal(policyLine({ policy: network }), 'Network only · bodies text ≤2M · credentials masked · cookies kept');
   const custom = resolvePolicy({
     record: withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null }),
     settings: { ...SETTINGS, redactSecrets: true },
   });
-  assert.equal(policyLine({ policy: custom }), 'Custom · bodies all ≤32MiB (no limit) · cookies redacted');
+  assert.equal(policyLine({ policy: custom }), 'Custom · bodies all ≤32MiB (no limit) · credentials masked · cookies redacted');
   const none = resolvePolicy({ record: withSwitches(presetRecord('network'), { bodies: 'none' }) });
-  assert.equal(policyLine({ policy: none }), 'Custom · bodies none · cookies kept');
+  assert.equal(policyLine({ policy: none }), 'Custom · bodies none · credentials masked · cookies kept');
 });
 
 check('the policy line tells every cap apart: 32 MB from No limit, and 1 MB from 1 MiB', () => {
   const capped = (maxBodyBytes) =>
     policyLine({ policy: resolvePolicy({ record: withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes }), settings: SETTINGS }) });
-  assert.equal(capped(32_000_000), 'Custom · bodies all ≤32M · cookies kept');
-  assert.equal(capped(null), 'Custom · bodies all ≤32MiB (no limit) · cookies kept');
+  assert.equal(capped(32_000_000), 'Custom · bodies all ≤32M · credentials masked · cookies kept');
+  assert.equal(capped(null), 'Custom · bodies all ≤32MiB (no limit) · credentials masked · cookies kept');
   // Caps release 1.0 accepted, typed in bytes.
-  assert.equal(capped(CHROME_BODY_CEILING), 'Custom · bodies all ≤32MiB · cookies kept');
-  assert.equal(capped(1_000_000), 'Custom · bodies all ≤1M · cookies kept');
-  assert.equal(capped(1_048_576), 'Custom · bodies all ≤1MiB · cookies kept');
-  assert.equal(capped(500_000), 'Custom · bodies all ≤500K · cookies kept');
-  assert.equal(capped(1_234_567), 'Custom · bodies all ≤1,234,567 bytes · cookies kept');
+  assert.equal(capped(CHROME_BODY_CEILING), 'Custom · bodies all ≤32MiB · credentials masked · cookies kept');
+  assert.equal(capped(1_000_000), 'Custom · bodies all ≤1M · credentials masked · cookies kept');
+  assert.equal(capped(1_048_576), 'Custom · bodies all ≤1MiB · credentials masked · cookies kept');
+  assert.equal(capped(500_000), 'Custom · bodies all ≤500K · credentials masked · cookies kept');
+  assert.equal(capped(1_234_567), 'Custom · bodies all ≤1,234,567 bytes · credentials masked · cookies kept');
   const lines = [1_000_000, 1_048_576, 2_000_000, 2_097_152, 10_000_000, 32_000_000, CHROME_BODY_CEILING, null].map(capped);
   assert.equal(new Set(lines).size, lines.length, lines.join('\n'));
 });
 
 check('the policy line names what was pinned off, and why', () => {
   const policy = resolvePolicy({ record: presetRecord('light'), settings: SETTINGS });
-  assert.equal(policyLine({ policy }), 'Light · bodies text ≤2M · actions off (extension) · cookies kept');
+  assert.equal(policyLine({ policy }), 'Light · bodies text ≤2M · actions off (extension) · credentials masked · cookies kept');
 });
 
 check('a capture without a policy says so, with its legacy bodies field when it has one', () => {

@@ -8,6 +8,7 @@ protocol and uploads it to a netcapture server.
 - [Projects](#projects)
 - [Settings](#settings)
 - [What is recorded](#what-is-recorded)
+- [Credential masking](#credential-masking)
 - [Reliability](#reliability)
 - [Permissions](#permissions)
 - [Limitations](#limitations)
@@ -61,7 +62,9 @@ before.
    be started meanwhile.
 
 The popup shows the number of requests recorded, uploaded and waiting, and
-links to the server's web UI. **Push now** uploads pending entries
+links to the server's web UI. A line under **Streams** says whether
+credentials are masked and cookies kept or redacted, as the capture being
+recorded has it, and opens Settings. **Push now** uploads pending entries
 immediately. **Save .har** uploads pending entries and opens the web UI, or,
 when uploading is disabled, saves the locally held entries to a file.
 
@@ -114,6 +117,7 @@ codebases or clients apart on a shared server.
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
+| Mask credentials | on | Replaces the passwords, one-time codes, card numbers, card security codes and PINs that a person types with `[masked:<reason>]`, in request URLs, headers and bodies and in the WebSocket frames pages send, before anything is stored (see [Credential masking](#credential-masking)). On also in a profile that has never set it. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
 
 Changes apply to the next capture. A running capture keeps the settings it
@@ -155,7 +159,7 @@ has answered (see [Reliability](#reliability)).
   "bodies": "text", "maxBodyBytes": 2000000, "bodyCeiling": 2000000,
   "actions": false, "outlines": false, "snapshots": false, "screenshots": false,
   "console": "off", "storage": "off", "reloadAtStart": false,
-  "redactSecrets": false,
+  "maskCredentials": true, "maskRules": 1, "redactSecrets": false,
   "scope": "all-tabs", "include": [], "exclude": ["/analytics/"],
   "server": {"policy": true, "events": false, "blobs": false, "maxChunkBytes": 20000000},
   "extension": "1.0.1", "chrome": 141
@@ -172,6 +176,8 @@ has answered (see [Reliability](#reliability)).
 | `actions`, `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity, which later versions record. This version records none of it: each is `false`, or `"off"` |
 | `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
+| `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
+| `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
 | `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
 | `clipped` | How many patterns of each list were left out to keep the policy within the 4,096 bytes a server keeps: present only when some were |
 | `server` | What the server offered when recording started: its `policy`, `events` and `blobs` features and its request limit. `"unknown"` when it did not answer, `null` with uploads off |
@@ -204,6 +210,7 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_error` | Failure reason for requests that did not complete |
 | `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
+| `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. A text body has no `_encoding` |
@@ -235,6 +242,118 @@ Whatever the settings say:
 - **The extension's own requests.** Uploads, the capabilities handshake and
   the project list go to the server's origin, from the extension's service
   worker, which is never attached.
+
+## Credential masking
+
+With **Mask credentials** on, as it is unless turned off, the secrets a person
+types are replaced with `[masked:<reason>]` before an entry is stored. They
+never reach the extension's IndexedDB queue, an upload or **Save .har**.
+These are passwords and passphrases; one-time, backup and recovery codes;
+card numbers and card security codes; PINs; and security answers, seed
+phrases and private keys. Credentials that machines issue (cookies, bearer,
+access, refresh and id tokens, client secrets, API keys, CSRF tokens, OAuth
+`code` and `state`) are not masked: **Redact cookies and auth headers** covers
+them in headers.
+
+**Where.** Everywhere a request carries what was typed:
+
+- the request URL and its query string, and the password of a URL's userinfo;
+- the headers that carry URLs: `:path`, `Referer` and `Origin` of requests,
+  and `Location`, `Content-Location` and `Link` of responses, with
+  `response.redirectURL`;
+- `_initiator.url` and the URLs of its stack frames, `_target.url`, and the
+  titles of the capture's pages, which are their URLs. A login form sent with
+  GET puts the password in the next page's URL, and so in the `Referer` and
+  initiator of everything that page loads;
+- request headers: the password of `Basic` credentials in `Authorization` and
+  `Proxy-Authorization`, which are encoded again as
+  `user:[masked:password]`, and the value of a header that is not a standard
+  one and whose name says what it holds, such as `X-OTP`;
+- request bodies: JSON (whatever its declared type), urlencoded and multipart
+  forms (the text fields, also of a form that uploads a binary file), XML and
+  GraphQL, with the string arguments written into a GraphQL query; and one
+  level of JSON or form data held in a string. Text in none of these formats,
+  and any body over 1,000,000 characters, is scanned for `"name": "value"`
+  and `name=value` pairs and for card numbers written in groups. A
+  `name=value` pair that begins a line is read to the end of the line, as a
+  `text/plain` form writes each field, unless `&` and another `name=` come
+  first; elsewhere a value ends at a space, a quote, `;`, `<`, `>` or `&`.
+  Other binary bodies are left as they are;
+- the text frames a page sends over a WebSocket, each as it arrives, before
+  it is truncated.
+
+The URLs of tabs that could not be attached or detached, which the popup
+lists and the extension keeps with its state, are masked too.
+
+**Which values.** A value is masked by the name it is sent under: a JSON key,
+a form or query field, an XML element or attribute, a GraphQL argument, a
+request header. The name, and the name of its parent, as in `user[password]`
+or `{"card": {"number": …}}`, are split into words at every character that is
+not a letter or a digit and at camelCase boundaries, lower-cased, with
+trailing digits dropped, and looked up:
+
+| Reason | Words or phrases |
+|---|---|
+| `password` | password, passwd, passwort, kennwort, pwd, pw, pword, pass, passphrase, passcode, senha, contrasena, contraseña, wachtwoord, salasana, losenord, "mot de passe" |
+| `one-time-code` | otp, totp, hotp, "one time", "verification code", "verify code", "mfa code", "2fa code", "tfa code", "sms code", "backup code", "recovery code", "recovery key" |
+| `card` | "card number", cardnumber, "cc number", ccnum, "credit card", "debit card"; `pan` holding only digits; `number` inside a name with "card" |
+| `card-security-code` | cvv, cvv2, cvc, cvc2, csc, cvn, cav2, "security code", "card code", "card verification" |
+| `pin` | pin, "pin code" |
+| `credential` | "security answer", "secret answer", "memorable word", "memorable information", "seed phrase", mnemonic, "private key" |
+
+Words are whole: `passwordConfirm` and `new_pin2` are masked, `footprint` and
+`pinned` are not, and `boardingPass` is, since `pass` is a word. Bare `token`,
+`secret`, `key`, `auth`, `code` and `state` are machine-issued and are not
+masked. Booleans, nulls and empty strings never are.
+
+A card number is masked whatever its name: 12 to 19 digits, spaces and
+dashes allowed, with the prefix and length of a card brand's issuer numbers
+(Visa, Mastercard, American Express, Discover, JCB, Diners Club, UnionPay,
+Maestro, RuPay, Verve, Troy, Mir, UATP) and a valid Luhn check digit. Not
+under a name that makes it an identifier: id, ids, uuid, guid, ref, order,
+invoice, tracking, phone, tel, msisdn, imei, iccid, gtin, ean, upc, isbn,
+sku, ts or timestamp. Inside longer text of at most 4 KB, such as a note,
+only a number written in groups (4-4-4-4, 4-4-4-4-3 or 4-6-5) is masked.
+When four groups and a fifth of three digits are no card number, the four
+are tried alone, so a card number followed by its security code is masked
+and the code is left.
+
+**How.** Only the masked values are replaced. Every other byte stays as it
+was sent, so large integers, `1.50`, `%20` and `+` survive, and a body with
+nothing to mask is unchanged. The marker is `[masked:<reason>]`: a JSON
+string in JSON, so the body still parses; percent-encoded in URLs and
+urlencoded bodies (`%5Bmasked%3Apassword%5D`), with `queryString` and
+`postData.params` updated to match; as it is in headers, multipart fields and
+XML. When a body was masked, `request.bodySize` and the `Content-Length`
+request header give its masked length in bytes, so the length of the secret
+cannot be read from them.
+
+`_masked` lists where values were replaced, each place once:
+
+| `at` | Where |
+|---|---|
+| `url:<field>`, `url:userinfo` | The request URL's query field, or its userinfo password |
+| `header:<name>` | A request header, such as `header:authorization`, `header:referer` or `header::path`. `{"at": "header:content-length", "reason": "length"}` says the `Content-Length` header was rewritten to the masked length |
+| `response.header:<name>`, `response.redirectURL` | A URL in a response header, and the redirect URL |
+| `body:<path>` | The request body: `body:$.user.password` in JSON, `body:password` for a form field, `body:/Login/@password` in XML, `body:$.query>password` for a GraphQL argument, `body:$.payload>$.pin` for JSON inside a string, `body` for a card number found in unstructured text |
+| `initiator`, `target` | A URL of `_initiator` or `_target` |
+| `frame:<n>:<path>` | The frame at index `n` of `_webSocketMessages` |
+
+**What is not masked.** Response bodies, so a page that shows a secret back,
+or an API key, keeps it; the frames a WebSocket receives; cookies and the
+tokens above; URL paths and fragments; and a secret sent under a name that
+says nothing of it. Masking is data minimisation, not a security boundary:
+a capture is still a credential (see [SECURITY.md](../SECURITY.md)).
+
+**After an update.** Masking changes what a capture holds by default: a login
+request's body, which used to be recorded as sent, is masked. A profile that
+recorded with an earlier version gets a one-time notice in the popup saying
+so, until **OK** or **Settings** is clicked. With **Mask credentials** off,
+values are recorded as they were sent, as before. The setting is fixed for a
+capture when it starts, and its [policy](#the-policy) says whether credentials
+were masked. A capture begun by an earlier version and resumed after the
+update masks from then on, and a policy pinned for it says they were not
+masked.
 
 ## Reliability
 
@@ -367,6 +486,7 @@ Whatever the settings say:
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
+| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, and the tests load it through `node:vm`. Being a classic script, it can also be given to a content script or loaded by the CLI as it is; neither does so yet |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time (no caller waits for its answer yet) |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
 | `store.js` | IndexedDB queue of entries awaiting upload, kept per capture |

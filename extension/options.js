@@ -50,6 +50,8 @@ async function load() {
   document.getElementById('scope').value = s.scope;
   document.getElementById('includeUrls').value = (s.includeUrls || []).join('\n');
   document.getElementById('excludeUrls').value = (s.excludeUrls || []).join('\n');
+  // On unless turned off: a missing key reads as on (see config.js).
+  document.getElementById('maskCredentials').checked = s.maskCredentials !== false;
   document.getElementById('redactSecrets').checked = Boolean(s.redactSecrets);
   paintKnownProjects(s.projects || []);
 
@@ -81,6 +83,7 @@ document.getElementById('save').addEventListener('click', async () => {
     scope: document.getElementById('scope').value,
     includeUrls: lines(document.getElementById('includeUrls').value),
     excludeUrls: lines(document.getElementById('excludeUrls').value),
+    maskCredentials: document.getElementById('maskCredentials').checked,
     redactSecrets: document.getElementById('redactSecrets').checked,
   });
   if (recordChanged) await saveRecord(draft);

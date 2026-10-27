@@ -15,6 +15,12 @@
 //     and a new one starts.
 
 import { byteSize } from './batch.js';
+// A classic script that defines globalThis.netcaptureMask (see its header).
+import './mask.js';
+
+const MASK = globalThis.netcaptureMask;
+/** The version of the masking rules, which a capture's policy pins (see resolvePolicy() in policy.js). */
+export const MASK_RULES = MASK.RULES;
 
 const SENSITIVE = new Set([
   'cookie',
@@ -546,6 +552,13 @@ export class Capture {
      */
     this.pageTag = crypto.randomUUID().slice(0, 8);
     this.stats = { entries: 0, dropped: 0, bytes: 0 };
+    /**
+     * The credential masker (mask.js), unless Mask credentials is off. What
+     * it masks is masked here, before an entry or a page leaves this object,
+     * so the secrets it covers never reach IndexedDB, an upload or Save .har.
+     * A missing setting, as from a version before it, means on.
+     */
+    this.mask = config.maskCredentials === false ? null : MASK;
     /** The origin of the netcapture server this capture uploads to, or null. See onServer(). */
     this.serverOrigin = originOf(config.serverBase);
   }
@@ -572,6 +585,11 @@ export class Capture {
     return source.sessionId
       ? { tabId: source.tabId, sessionId: source.sessionId }
       : { tabId: source.tabId };
+  }
+
+  /** A URL as the capture records it: masked, unless masking is off. */
+  maskUrl(url) {
+    return this.mask ? this.mask.maskUrl(url) : url;
   }
 
   pageRef(tabId) {
@@ -765,7 +783,9 @@ export class Capture {
       // count from the start of the navigation. Without a document to go by,
       // the first of those events starts the count (see onPageTiming).
       startedDateTime: new Date(document?.wallTime ? document.wallTime * 1000 : Date.now()).toISOString(),
-      title: frame.url || 'about:blank',
+      // The page's URL, masked as every URL is: a login form sent with GET
+      // carries the password in it.
+      title: this.maskUrl(frame.url || 'about:blank'),
       pageTimings: { onContentLoad: -1, onLoad: -1 },
       _tabId: source.tabId,
       _startTs: document?.startTs ?? null,
@@ -1080,6 +1100,8 @@ export class Capture {
         /** The latest monotonic time any of its events carried. */
         lastTs: null,
         messages: [],
+        /** Where masking replaced values in the frames sent, as _masked items. */
+        masked: [],
       });
       return;
     }
@@ -1114,13 +1136,24 @@ export class Capture {
       socket.messages.push({ type: 'error', time: params.timestamp, data: params.errorMessage });
       return;
     }
-    const payload = params.response?.payloadData ?? '';
-    socket.messages.push({
+    const message = {
       type: method === 'Network.webSocketFrameSent' ? 'send' : 'receive',
       time: params.timestamp,
       opcode: params.response?.opcode,
-      data: payload.length > 64_000 ? `${payload.slice(0, 64_000)}…[truncated]` : payload,
-    });
+      data: params.response?.payloadData ?? '',
+    };
+    // A frame the page sent is masked as it arrives, before it is clipped,
+    // so the masker reads it whole and the socket never holds the secret.
+    const masked = this.mask?.maskFrame(message);
+    if (masked) {
+      message.data = masked.text;
+      for (const hit of masked.masked) {
+        if (socket.masked.length >= this.mask.MAX_MASKED) break;
+        socket.masked.push({ at: `frame:${socket.messages.length}${hit.path ? `:${hit.path}` : ''}`, reason: hit.reason });
+      }
+    }
+    if (message.data.length > 64_000) message.data = `${message.data.slice(0, 64_000)}…[truncated]`;
+    socket.messages.push(message);
   }
 
   emitWebSocket(socket, endTs) {
@@ -1132,8 +1165,7 @@ export class Capture {
     // frame has a clock, since the first frame sets one if nothing did.
     const { clock } = socket;
     if (clock) for (const m of socket.messages) m.time = clock.wall + (m.time - clock.ts);
-    this.stats.entries += 1;
-    this.onEntry({
+    const entry = {
       pageref: socket.pageref || undefined,
       startedDateTime: socket.startedDateTime,
       time,
@@ -1166,7 +1198,12 @@ export class Capture {
       _target: targetField(socket.madeBy, socket.madeByUrl),
       _prerender: (socket.prerender ?? this.prerendering(socket.madeBy)) || undefined,
       _webSocketMessages: socket.messages,
-    });
+      _masked: socket.masked.length ? socket.masked : undefined,
+    };
+    // Its frames were masked as they arrived.
+    this.mask?.maskEntry(entry, { frames: false });
+    this.stats.entries += 1;
+    this.onEntry(entry);
   }
 
   // --- entry emission ------------------------------------------------------
@@ -1300,6 +1337,9 @@ export class Capture {
       _blockedReason: record.blockedReason,
       _redirect: record.redirect || undefined,
     };
+    // Last, so that what is read from the request above (its operation and
+    // method override) is read from what was sent.
+    this.mask?.maskEntry(entry);
 
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;

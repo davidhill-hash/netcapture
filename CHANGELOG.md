@@ -56,7 +56,7 @@ project uses [Semantic Versioning](https://semver.org/).
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
 - `netcapture index` prints a capture's policy before its requests, as
-  `policy: Network only · bodies text ≤2M · cookies kept`, or
+  `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
   `netcapture list` prints each capture's preset.
 - Chunk views, on both servers: `view=chunks` lists a capture's chunks with
@@ -82,6 +82,28 @@ project uses [Semantic Versioning](https://semver.org/).
   `(features: policy; views: chunks, chunk; ui)`. An unknown section, or
   `--assume` without one, is a usage error, so that a run never passes
   without a section it was asked for.
+- **Mask credentials**, a setting that is on by default: the extension
+  replaces the passwords, one-time codes, card numbers, card security codes,
+  PINs, security answers and seed phrases that a person types with
+  `[masked:<reason>]` before an entry is stored, so they never reach its
+  queue, the server or **Save .har**. Values are recognised by the name they
+  are sent under, in request URLs, query strings, headers (Basic credentials
+  are encoded again as `user:[masked:password]`), JSON, form, multipart, XML
+  and GraphQL bodies, and the WebSocket frames a page sends; card numbers by
+  their brand prefix and Luhn check, whatever their name. Every URL a request
+  carries is masked, `:path`, `Referer`, `Location`, `_initiator` and page
+  titles included, so a login form sent with GET leaves the password nowhere.
+  Only the masked values are replaced: every other byte stays as sent, and
+  `bodySize` and `Content-Length` give the masked length. Each entry lists
+  what was masked in `_masked`. Cookies and machine-issued tokens are not
+  masked, nor are response bodies. The extension source has a new file,
+  `mask.js`. A capture's policy says whether credentials were masked
+  (`maskCredentials`) and, when they were, by which version of the rules
+  (`maskRules`), so that an entry without `_masked` reads as one in which
+  nothing was found; `netcapture index` prints `credentials masked` or
+  `credentials not masked`. A capture begun by 1.0.1 and resumed after the
+  update masks from then on, and a policy pinned for it says credentials
+  were not masked.
 
 ### Changed
 
@@ -107,6 +129,11 @@ project uses [Semantic Versioning](https://semver.org/).
   answers without saying, as one that does not implement the question does
   with a `404`, has answered and offers nothing; a network error, a timeout,
   a `5xx` or a `429` is no answer.
+- Request URLs, headers and bodies, and the WebSocket frames pages send, are
+  recorded with credentials masked by default (see **Mask credentials**
+  above): the body of a login request, which was recorded as it was sent, is
+  masked. The popup says so once to a profile that recorded with an earlier
+  version, and Settings can turn masking off.
 - Stop answers once the tabs are detached and what was recorded is queued.
   The upload of what is left, and the capture's `finish`, run afterwards,
   under the keepalive, and a new capture can start meanwhile. Stop ran the

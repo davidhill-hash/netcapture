@@ -275,6 +275,21 @@ try {
     assert.ok(sink.includes('<p>POST 13 bytes</p>') && sink.includes('<link rel="icon" href="data:,">'), sink);
   });
 
+  await check('/login holds no credential; its POST, /api/sink and /welcome keep what they got and echo none of it', async () => {
+    const page = await (await fetch(local('/login?token=lg'))).text();
+    assert.ok(page.includes('name="csrf" value="csrf-lg"') && page.includes('type="password" name="password"'), page);
+    const body = 'csrf=csrf-lg&user=ada&password=pw-site-check';
+    const signedIn = await (await fetch(local('/login'), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body })).text();
+    assert.ok(!signedIn.includes('pw-site-check'), signedIn);
+    assert.equal(site.requests.findLast((r) => r.path === '/login' && r.method === 'POST').body, body);
+    const json = '{"password":"pw-site-check","n":12345678901234567890,"a":1.50}';
+    const sink = await (await fetch(local('/api/sink?kind=check&otp=1'), { method: 'POST', body: json })).text();
+    assert.equal(sink, '{"ok":true}');
+    assert.equal(site.requests.findLast((r) => r.path === '/api/sink?kind=check&otp=1').body, json);
+    const welcome = await (await fetch(local('/welcome?user=ada&password=pw-site-check'))).text();
+    assert.ok(!welcome.includes('pw-site-check') && welcome.includes('src="/image.png"') && welcome.includes("fetch('/api/items.json?token=welcome')"), welcome);
+  });
+
   await check('/status/<code> and an unknown path', async () => {
     assert.equal((await fetch(local('/status/503'))).status, 503);
     assert.equal((await fetch(local('/nope'))).status, 404);
@@ -339,6 +354,18 @@ try {
       log.frames.filter((f) => f.dir === 'in').map((f) => (f.binary ? 'bin' : f.data.length)),
       [5, 'bin', 70_000],
     );
+  });
+
+  await check('WebSocket: quiet=1 answers nothing, and logs what it got', async () => {
+    const { ws, messages } = await openSocket('/ws?token=q&quiet=1');
+    ws.send('{"password":"pw-site-check"}');
+    const log = site.sockets.at(-1);
+    await until(() => log.frames.length === 1, 'the frame to reach the server');
+    // Time for an echo to come back, were one sent.
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(messages, []);
+    assert.deepEqual(log.frames.map((f) => [f.dir, f.data]), [['in', '{"password":"pw-site-check"}']]);
+    ws.close(1000);
   });
 
   await check('WebSocket: push=N and close=<code> from the server', async () => {

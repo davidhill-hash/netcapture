@@ -29,6 +29,8 @@
 //   saved none, and pins them from then on (checked across a worker restart).
 //   Through a logging proxy: chunk numbers continue 3, 4, ... with none sent
 //   twice, 1.0.0's chunk files stay byte-identical, no second `start` is sent.
+// In every case A, the popup also shows, once, the notice that credentials
+// are now masked: 1.0.0 recorded them as they were sent.
 //
 // How the harness upgrades, and why: Chrome does not keep an extension loaded
 // through Extensions.loadUnpacked across a browser restart, so each launch
@@ -280,6 +282,16 @@ async function prepareCaseA(t, tag, site, { pickProjectAfterStop = null } = {}) 
     popup.waiting.length === 1 && Number(row?.text.match(oldLeftovers(cap))?.[1]) === waiting,
     json(popup.waiting),
   );
+  const notice = (await c.ext.getSettings(['maskNotice'])).maskNotice;
+  t.check(
+    'the popup tells a profile that recorded before credentials were masked that they are now',
+    notice === 'pending' && /^Credentials are now masked\./.test(popup.maskNotice ?? ''),
+    `maskNotice ${json(notice)}, popup ${json(popup.maskNotice)}`,
+  );
+  const dismissed = await c.ext.dismissMaskNotice();
+  await c.ext.closePopup();
+  const reopened = await c.ext.readPopup();
+  t.check('once: OK hides it, and it does not come back', dismissed.maskNotice === null && reopened.maskNotice === null, `after OK ${json(dismissed.maskNotice)}, reopened ${json(reopened.maskNotice)}`);
   return { server, serverDir, c, cap, waiting, tokA, tokB, pushedUp, filesBefore };
 }
 

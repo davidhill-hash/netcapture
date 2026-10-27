@@ -3,6 +3,6 @@
   "type": "module",
   "comment": "Chrome ignores this file. It is here so `node tests/*.mjs` treats the extension's ES modules as modules without the repo's package.json having to.",
   "scripts": {
-    "test": "node tests/capture.test.mjs && node tests/config.test.mjs && node tests/store.test.mjs && node tests/background.test.mjs"
+    "test": "node tests/mask.test.mjs && node tests/capture.test.mjs && node tests/config.test.mjs && node tests/store.test.mjs && node tests/background.test.mjs"
   }
 }

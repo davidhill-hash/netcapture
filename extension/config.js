@@ -57,6 +57,14 @@ export const DEFAULTS = {
   /** Drop URLs matching one of these, even if they matched an include. */
   excludeUrls: [],
 
+  /**
+   * Mask the credentials a person types (passwords, one-time codes, card
+   * numbers and security codes, PINs) in request URLs, headers, bodies and
+   * the WebSocket frames a page sends, before anything is stored (mask.js).
+   * On unless turned off: a missing key, as in a profile from before this
+   * setting, reads as on.
+   */
+  maskCredentials: true,
   /** true replaces cookie and authorization header values with [redacted]. */
   redactSecrets: false,
 
@@ -132,6 +140,8 @@ export async function loadConfig() {
     projects: (Array.isArray(stored.projects) ? stored.projects : [])
       .map((p) => normalizeProject(p, ''))
       .filter(Boolean),
+    // Only an explicit false turns masking off.
+    maskCredentials: stored.maskCredentials !== false,
   };
 }
 
@@ -154,11 +164,37 @@ export const PINNED_SETTINGS = [
   'maxPostBytes',
   'includeUrls',
   'excludeUrls',
+  'maskCredentials',
   'redactSecrets',
   'scope',
   'flushEntries',
   'flushBytes',
 ];
+
+/**
+ * The keys a profile holds once netcapture has been used in it: the
+ * recorder state, mirrored here since 1.0.0, and the settings.
+ */
+const USED_KEYS = ['recorderState', ...Object.keys(DEFAULTS)];
+
+/**
+ * What chrome.runtime.onInstalled leaves in `maskNotice`, which the popup
+ * reads: 'pending' shows the one-time notice that credentials are now masked,
+ * 'seen' does not. Returns the value to store, or null to leave it.
+ *
+ * The notice is for a profile that recorded without masking: an update from
+ * a version without it, or an install that finds such a version's storage
+ * (Chrome can report a reloaded unpacked extension as installed). A fresh
+ * install starts with masking on and has nothing to be told. Once set, the
+ * value is never changed here, so the notice comes once.
+ *
+ * @param {string} reason   onInstalled's reason
+ * @param {object} stored   everything in chrome.storage.local
+ */
+export function maskNoticeAfterInstall(reason, stored) {
+  if (stored.maskNotice != null || (reason !== 'install' && reason !== 'update')) return null;
+  return reason === 'update' || USED_KEYS.some((key) => key in stored) ? 'pending' : 'seen';
+}
 
 /** The pinned settings out of a config, for the recorder state. */
 export function pinSettings(config) {

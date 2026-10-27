@@ -87,8 +87,8 @@ regular expression).
 The first line is the capture's policy, the settings the extension pinned
 when recording started ([docs/extension.md](extension.md#the-policy)): the
 preset, which response bodies were kept and the largest, what was chosen but
-not recorded and why, and whether cookies and auth headers were redacted. A
-request without a body, or a request that is not there, can then be told from
+not recorded and why, whether credentials were masked, and whether cookies
+and auth headers were redacted. A request without a body, or a request that is not there, can then be told from
 one that was never recorded. The largest body is printed exactly, in the
 units Settings offers caps in: `2M` is 2,000,000 bytes, and `32MiB` is
 Chrome's own ceiling of 33,554,432 bytes, which a capture recorded with No
@@ -99,7 +99,7 @@ escaped.
 
 ```
 $ netcapture index 20260909-164200-checkout --grep /api/
-policy: Network only · bodies text ≤2M · cookies kept
+policy: Network only · bodies text ≤2M · credentials masked · cookies kept
 3 of 1204 requests
   212  200 GET        41ms   1.2K  https://shop.example.com/api/cart
   214  500 POST      138ms   4.1K  https://shop.example.com/api/checkout

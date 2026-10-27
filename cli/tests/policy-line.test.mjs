@@ -75,7 +75,7 @@ async function upload(base, captureId, fields) {
 const network = resolvePolicy({ record: presetRecord('network'), settings: SETTINGS, server: { features: ['policy'], maxChunkBytes: 64_000_000 } });
 const noLimit = resolvePolicy({
   record: withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null }),
-  settings: { ...SETTINGS, redactSecrets: true },
+  settings: { ...SETTINGS, maskCredentials: false, redactSecrets: true },
 });
 const hostile = { ...network, preset: 'acme\u001b[2J\u001b[Hpwned' };
 
@@ -111,12 +111,12 @@ try {
 
   check('index prints the policy line first, then the requests', () => {
     const lines = index.network.split('\n');
-    assert.equal(lines[0], 'policy: Network only · bodies text ≤2M · cookies kept');
+    assert.equal(lines[0], 'policy: Network only · bodies text ≤2M · credentials masked · cookies kept');
     assert.equal(lines[1], '1 of 1 requests');
     assert.match(lines[2], /^\s+0\s+200 GET/);
   });
-  check('a capture with no body limit says so, and that cookies were redacted', () =>
-    assert.equal(index.noLimit.split('\n')[0], 'policy: Custom · bodies all ≤32MiB (no limit) · cookies redacted'));
+  check('a capture with no body limit says so, and that credentials were not masked and cookies were redacted', () =>
+    assert.equal(index.noLimit.split('\n')[0], 'policy: Custom · bodies all ≤32MiB (no limit) · credentials not masked · cookies redacted'));
   check('a capture without a policy says it was not recorded, with its legacy bodies field', () =>
     assert.equal(index.legacy.split('\n')[0], 'policy: not recorded (bodies text)'));
   check('and without it when its start carried none', () => assert.equal(index.noBodies.split('\n')[0], 'policy: not recorded'));

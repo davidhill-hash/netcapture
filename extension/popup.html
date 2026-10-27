@@ -31,6 +31,10 @@
       .err { margin-top: 10px; padding: 6px 8px; border-radius: 6px; background: #fdecea; color: #8b1a10; font-size: 12px; word-break: break-word; }
       .setup { margin-top: 10px; padding: 8px; border-radius: 6px; background: #fff8e1; color: #6b4e00; font-size: 12px; }
       .setup button { margin-top: 6px; padding: 4px 10px; font-size: 12px; }
+      .notice { margin-top: 10px; padding: 8px; border-radius: 6px; background: #eaf3ff; color: #0b3d6e; font-size: 12px; }
+      .notice .actions { display: flex; gap: 6px; margin-top: 6px; }
+      .notice button { padding: 4px 10px; font-size: 12px; }
+      .privacy a { color: inherit; }
       .muted { color: #6e6e73; font-size: 12px; margin-top: 10px; word-break: break-all; }
       .waiting { margin-top: 10px; font-size: 12px; }
       .waiting .item { padding: 6px 8px; border-radius: 6px; background: #f5f5f7; margin-top: 6px; word-break: break-word; }
@@ -80,9 +84,24 @@
       </div>
     </details>
 
+    <div class="muted privacy"><a href="#" id="privacy"></a></div>
+
     <div class="setup hidden" id="setup">
       <div id="setupText"></div>
       <button id="openSettings">Open Settings</button>
+    </div>
+
+    <div class="notice hidden" id="maskNotice">
+      <div id="maskNoticeText">
+        Credentials are now masked. Passwords, one-time codes, card numbers
+        and PINs in request URLs, headers and bodies are recorded as
+        [masked:…], and no longer as they were sent. Settings can turn this
+        off.
+      </div>
+      <div class="actions">
+        <button id="maskNoticeOk">OK</button>
+        <button id="maskNoticeSettings">Settings</button>
+      </div>
     </div>
 
     <div class="row">

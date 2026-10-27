@@ -32,6 +32,31 @@ usually act as the recorded user until those sessions expire.
   A page that talks to a netcapture server, such as the server's own web UI,
   sends the secret in that header. See
   [What is never recorded](docs/extension.md#what-is-never-recorded).
+- **Credential masking.** By default the extension replaces the credentials a
+  person types (passwords, one-time codes, card numbers and security codes,
+  PINs, security answers, seed phrases) with `[masked:<reason>]` in request
+  URLs, headers and bodies, and in the WebSocket frames pages send, before
+  anything is stored or uploaded. See
+  [Credential masking](docs/extension.md#credential-masking).
+
+## What credential masking does not cover
+
+Masking is data minimisation, not a security boundary. A capture is still a
+credential, and is to be handled as one. These are recorded whatever the
+setting says:
+
+- **Response bodies.** A page that shows a password or a one-time code back,
+  a confirmation page, or a page that reveals an API key keeps it.
+- **Machine-issued credentials**: cookies, bearer, access, refresh and id
+  tokens, client secrets, API keys, CSRF tokens, and OAuth `code` and `state`,
+  in headers, URLs and bodies alike. **Redact cookies and auth headers**
+  replaces them in headers only.
+- **WebSocket frames received** from the server, and binary frames.
+- **Secrets under other names.** Values are recognised by the name they are
+  sent under, and card numbers by their digits: a password sent as `p`, or in
+  a URL's path or fragment, is recorded.
+- **Binary request bodies**, other than the text fields of a multipart form.
+- **Captures made with masking off**, and with versions before it (1.0.x).
 
 ## Recommendations
 
@@ -45,6 +70,8 @@ usually act as the recorded user until those sessions expire.
 - Leave `NETCAPTURE_REVEAL_PASSWORD` unset unless you need it, and use a strong
   value if you do.
 - Delete captures when they are no longer needed.
+- Leave **Mask credentials** on. Turn it off only to record a login that has
+  to be replayed, with test credentials.
 - Enable **Redact cookies and auth headers** in the extension when recorded
   requests do not need to be replayed.
 - Do not attach captures to public issue trackers or paste their contents into

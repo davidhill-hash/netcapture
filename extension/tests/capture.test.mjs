@@ -1137,6 +1137,185 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
   }
 }
 
+// --- credential masking -----------------------------------------------------
+//
+// mask.js has its own tests. These check that the capture applies it to what
+// it files, everywhere a login form sent with GET leaves the password, and
+// that Mask credentials off records the values as they were sent.
+
+/** One request from requestWillBeSent to loadingFinished, with its wire headers, as Chrome reports it over HTTP/2. */
+async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', headers = {}, wire = {}, postData, initiator = { type: 'other' }, loaderId }) {
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: id,
+    loaderId,
+    frameId: 'F1',
+    wallTime: 1_756_000_000,
+    timestamp: 2000,
+    type,
+    initiator,
+    request: { url, method, headers, postData, hasPostData: postData != null },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: id, headers: wire });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: id,
+    type,
+    hasExtraInfo: true,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/html', protocol: 'h2', headers: { 'content-type': 'text/html' } },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', { requestId: id, statusCode: 200, headers: { 'content-type': 'text/html' } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 2000.1, encodedDataLength: 10 });
+}
+
+{
+  const PASSWORD = 'hunter2-masking';
+  const MASKED = '%5Bmasked%3Apassword%5D';
+  const welcome = (pw) => `https://blog.example.test/welcome?user=ada&password=${pw}`;
+  const form = (pw) => `csrf=c5rf-t0ken&user=ada&password=${pw}&amount=1.50`;
+  for (const maskCredentials of [undefined, false]) {
+    const { capture, entries, pages } = makeCapture({ maskCredentials }, { 'doc.1': '<p>welcome</p>', 'img.1': 'x', 'post.1': 'ok' });
+    // A login form sent with POST, then one sent with GET, whose page loads an image.
+    await exchange(capture, {
+      id: 'post.1',
+      url: 'https://blog.example.test/login',
+      method: 'POST',
+      type: 'Document',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      wire: {
+        ':method': 'POST',
+        ':path': '/login',
+        'content-type': 'application/x-www-form-urlencoded',
+        'content-length': String(form(PASSWORD).length),
+        referer: 'https://blog.example.test/login',
+      },
+      postData: form(PASSWORD),
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: 'doc.1',
+      loaderId: 'doc.1',
+      frameId: 'F1',
+      wallTime: 1_756_000_001,
+      timestamp: 2001,
+      type: 'Document',
+      initiator: { type: 'other' },
+      request: { url: welcome(PASSWORD), method: 'GET', headers: { Referer: 'https://blog.example.test/login' } },
+    });
+    await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'doc.1', url: welcome(PASSWORD) } });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+      requestId: 'doc.1',
+      headers: { ':method': 'GET', ':path': `/welcome?user=ada&password=${PASSWORD}`, referer: 'https://blog.example.test/login' },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: 'doc.1',
+      type: 'Document',
+      hasExtraInfo: true,
+      response: { status: 200, statusText: 'OK', mimeType: 'text/html', protocol: 'h2', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', { requestId: 'doc.1', statusCode: 200, headers: { 'content-type': 'text/html' } });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'doc.1', timestamp: 2001.1, encodedDataLength: 14 });
+    await exchange(capture, {
+      id: 'img.1',
+      url: 'https://blog.example.test/image.png',
+      type: 'Image',
+      headers: { Referer: welcome(PASSWORD) },
+      wire: { ':method': 'GET', ':path': '/image.png', referer: welcome(PASSWORD) },
+      initiator: { type: 'parser', url: welcome(PASSWORD) },
+    });
+    const [post, doc, img] = entries;
+    const header = (entry, name) => entry.request.headers.find((h) => h.name === name)?.value;
+    const label = maskCredentials === false ? 'Mask credentials off' : 'by default';
+    if (maskCredentials === false) {
+      check(`${label}, the password is recorded as it was sent, and no entry says _masked`, () => {
+        assert.equal(post.request.postData.text, form(PASSWORD));
+        assert.equal(doc.request.url, welcome(PASSWORD));
+        assert.equal(header(doc, ':path'), `/welcome?user=ada&password=${PASSWORD}`);
+        assert.equal(header(img, 'referer'), welcome(PASSWORD));
+        assert.equal(img._initiator.url, welcome(PASSWORD));
+        assert.equal(pages[0].title, welcome(PASSWORD));
+        assert.ok(entries.every((e) => !('_masked' in e)));
+      });
+      continue;
+    }
+    check(`${label}, the password is nowhere in what the capture files: entries and pages`, () =>
+      assert.equal(JSON.stringify({ entries, pages }).includes(PASSWORD), false));
+    check(`${label}, the POSTed form is masked in place: its text, params, bodySize and Content-Length`, () => {
+      assert.equal(post.request.postData.text, form(MASKED));
+      assert.deepEqual(post.request.postData.params.find((p) => p.name === 'password'), { name: 'password', value: '[masked:password]' });
+      assert.equal(post.request.bodySize, form(MASKED).length);
+      assert.equal(header(post, 'content-length'), String(form(MASKED).length));
+      assert.deepEqual(JSON.parse(JSON.stringify(post._masked)), [
+        { at: 'body:password', reason: 'password' },
+        { at: 'header:content-length', reason: 'length' },
+      ]);
+    });
+    check(`${label}, the GET login is masked in its URL, query string, :path and page title`, () => {
+      assert.equal(doc.request.url, welcome(MASKED));
+      assert.equal(doc.request.queryString.find((q) => q.name === 'password').value, '[masked:password]');
+      assert.equal(header(doc, ':path'), `/welcome?user=ada&password=${MASKED}`);
+      assert.equal(pages[0].title, welcome(MASKED));
+    });
+    check(`${label}, and in the Referer and the initiator of what its page loads`, () => {
+      assert.equal(header(img, 'referer'), welcome(MASKED));
+      assert.equal(img._initiator.url, welcome(MASKED));
+    });
+  }
+}
+
+{
+  // jQuery sends a JSON string as application/x-www-form-urlencoded unless
+  // told otherwise, so the params the capture builds hold the whole body as
+  // one name.
+  const { capture, entries } = makeCapture({}, { 'jq.1': 'ok' });
+  const body = '{"username":"ada","password":"hunter2-jq"}';
+  const type = 'application/x-www-form-urlencoded; charset=UTF-8';
+  await exchange(capture, {
+    id: 'jq.1',
+    url: 'https://blog.example.test/api/login',
+    method: 'POST',
+    type: 'XHR',
+    headers: { 'Content-Type': type },
+    wire: { ':method': 'POST', ':path': '/api/login', 'content-type': type, 'content-length': String(body.length) },
+    postData: body,
+  });
+  const post = entries[0].request.postData;
+  const out = '{"username":"ada","password":"[masked:password]"}';
+  check('a JSON body sent as urlencoded is masked in its text and in its params, whose name was the body', () => {
+    assert.equal(post.text, out);
+    assert.deepEqual(JSON.parse(JSON.stringify(post.params)), [{ name: out, value: '' }]);
+    assert.equal(JSON.stringify(entries).includes('hunter2-jq'), false);
+  });
+}
+
+{
+  const { capture, entries } = makeCapture();
+  const sent = (ts, payloadData, opcode = 1) =>
+    capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'mws.1', timestamp: ts, response: { opcode, payloadData } });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'mws.1', url: 'wss://app.example.test/socket?otp=123456' });
+  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'mws.1', timestamp: 7000, wallTime: 1_756_000_600, request: { headers: {} } });
+  await sent(7001, '{"type":"auth","password":"hunter2-ws","n":12345678901234567890}');
+  await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', { requestId: 'mws.1', timestamp: 7002, response: { opcode: 1, payloadData: 'echo:{"password":"hunter2-ws"}' } });
+  // Longer than a frame is kept: masked whole, then clipped.
+  await sent(7003, JSON.stringify({ pin: '9876', pad: 'x'.repeat(70_000) }));
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'mws.1', timestamp: 7004 });
+  const frames = entries[0]._webSocketMessages.map((m) => m.data);
+  check('a frame the page sends is masked as it arrives, its other bytes as they were', () =>
+    assert.equal(frames[0], '{"type":"auth","password":"[masked:password]","n":12345678901234567890}'));
+  check('frames received are not masked', () => assert.equal(frames[1], 'echo:{"password":"hunter2-ws"}'));
+  check('a frame too long to keep is masked whole before it is clipped', () => {
+    assert.ok(frames[2].startsWith('{"pin":"[masked:pin]","pad":"xxx'));
+    assert.ok(frames[2].endsWith('…[truncated]'));
+  });
+  check("the socket's entry lists each frame it masked, and its URL", () =>
+    assert.deepEqual(JSON.parse(JSON.stringify(entries[0]._masked)), [
+      { at: 'frame:0:$.password', reason: 'password' },
+      { at: 'frame:2:$.pin', reason: 'pin' },
+      { at: 'url:otp', reason: 'one-time-code' },
+    ]));
+  check("and its URL and query string are masked", () => {
+    assert.equal(entries[0].request.url, 'wss://app.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D');
+    assert.deepEqual(entries[0].request.queryString, [{ name: 'otp', value: '[masked:one-time-code]' }]);
+  });
+}
+
 // --- netcapture's own server ------------------------------------------------
 //
 // Nothing on the origin of the server the capture uploads to is recorded: not
