@@ -89,6 +89,8 @@ await h.scenario('page-events', async (t) => {
   await Promise.all([page.waitForNavigation(), page.click('#send')]);
   await ready(page);
   const viaForm = await wait((e) => e.kind === 'navigate' && e.how === 'load' && e.url?.includes('posted=1'), 'the form');
+  // The click that sent it, on the page the way back showed: its agent's port went as the page left.
+  const sentFromBack = (await ext.capturedEvents({ server: ref, project: PROJECT })).find((e) => e.kind === 'click' && e.name === 'Send' && e.t > back.t);
 
   // Typed into the address bar, as it were: the browser's own navigation.
   await page.goto(activity);
@@ -235,6 +237,11 @@ await h.scenario('page-events', async (t) => {
   t.check('a navigation the browser makes itself has no cause', typed.cause === undefined && typed.title === `Activity ${token}`, JSON.stringify(typed));
   if (back.how === 'back-forward') {
     t.check('the way back, from the back/forward cache, is navigate how back-forward, with its title', back.title === `Activity ${token}` && back.req === undefined, JSON.stringify(back));
+    t.check(
+      'a click on a page shown again from the back/forward cache is recorded: its agent opened another port, as Chrome closed the one it held',
+      sentFromBack?.url === activity && sentFromBack.page === back.page,
+      JSON.stringify(sentFromBack ?? null),
+    );
   } else {
     t.limitation(
       'the way back is from the back/forward cache',

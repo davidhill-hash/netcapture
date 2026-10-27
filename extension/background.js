@@ -21,12 +21,12 @@
 // masks credentials wherever a request sends them.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { normalizePages, pageIgnoreList, resolvePolicy, siteOf } from './policy.js';
+import { normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
-import { PAGE_EVENTS, PageRecorder, newBoot } from './page.js';
+import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -123,6 +123,8 @@ const EMPTY_STATE = {
   events: 0,
   /** Value links made (see links.js), which a resume counts on from, so that a capture's cap holds across restarts. */
   links: 0,
+  /** Outlines recorded (see page.js), which a resume counts on from, for the same reason. */
+  outlines: 0,
   uploadEnabled: false,
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
@@ -586,7 +588,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // The page agent (page/agent.js)
 // ---------------------------------------------------------------------------
 //
-// With a page stream that needs it on (Actions), the agent is registered as a
+// With a page stream that needs it on (Actions, Outlines), the agent is registered as a
 // content script for every frame while the capture records, and injected into
 // the tabs attached, whose documents loaded before it was. It does nothing
 // until it says hello and is armed, which only happens in a tab the capture
@@ -599,9 +601,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // injects new ones, which a live agent's guard would otherwise keep out.
 
 /** The agent's content script: its id, its port's name, and its files, in order. */
-export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/agent.js']) });
-/** How long Stop waits for the armed agents to hand over what they hold, in milliseconds. */
+export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/outline.js', 'page/agent.js']) });
+/**
+ * How long Stop waits for the armed agents to hand over what they hold, in
+ * milliseconds: longer with Outlines on, for each to take its frame's last.
+ */
 const AGENT_FINAL_MS = 500;
+const OUTLINE_FINAL_MS = 1500;
 /**
  * How long what a page sent waits for the agents to answer a sync, in
  * milliseconds, and before that for those on their way to being armed. An
@@ -647,7 +653,8 @@ async function registerAgent(run) {
     // A Chrome that cannot keep the secret from content scripts runs no
     // agent: nothing a person does is recorded, and a gap says so.
     run.agents = false;
-    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag'] });
+    const kinds = [...(run.actions ? ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag'] : []), ...(run.outlines ? ['outline'] : [])];
+    run.page?.gap({ reason: 'agent-unavailable', kinds });
     return;
   }
   const script = agentScript(run);
@@ -664,9 +671,9 @@ function unregisterAgent() {
   return chrome.scripting ? chrome.scripting.unregisterContentScripts({ ids: [AGENT.id] }).catch(() => {}) : Promise.resolve();
 }
 
-/** A message to every frame of a tab's agents, answered or not. */
-function toAgents(tabId, msg) {
-  chrome.tabs.sendMessage?.(tabId, msg)?.catch?.(() => {});
+/** A message to every frame of a tab's agents, or with `frameId` to one, answered or not. */
+function toAgents(tabId, msg, options = undefined) {
+  (options ? chrome.tabs.sendMessage?.(tabId, msg, options) : chrome.tabs.sendMessage?.(tabId, msg))?.catch?.(() => {});
 }
 
 /**
@@ -755,12 +762,12 @@ function ignoreList(run) {
   return pageIgnoreList(run.config.pageIgnore);
 }
 
-/** What an agent is armed with: the worker's boot, whether to mask, and what never to describe. */
+/** What an agent is armed with: the worker's boot, what it records, whether to mask, and what never to describe. */
 function armReply(run) {
   return {
     arm: true,
     boot: BOOT,
-    policy: { actions: true, maskCredentials: run.config.maskCredentials !== false },
+    policy: { actions: run.actions, outlines: run.outlines, maskCredentials: run.config.maskCredentials !== false },
     ignore: ignoreList(run),
   };
 }
@@ -963,6 +970,12 @@ function agentPort(port) {
     // After every value it sent before it, which this port delivered first.
     if (msg?.t === 'synced') return answerSync(binding, msg.n);
     const { run } = binding;
+    if (msg?.t === 'outline' && live === run && run.page && !run.agentsClosed && run.attached.has(binding.tabId) && !run.refused.has(binding.tabId)) {
+      // Not waited for: a load's outline waits for its navigation, and the
+      // actions after it go on meanwhile.
+      run.page.agentOutline(binding, msg.item);
+      return;
+    }
     if ((msg?.t !== 'acts' && msg?.t !== 'live') || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
     // From a tab the capture no longer records, whenever it arrives: dropped.
     if (!run.attached.has(binding.tabId) || run.refused.has(binding.tabId)) return;
@@ -1027,7 +1040,7 @@ async function finalAgents(run) {
       binding.flushed();
     }
   }
-  await waitAtMost(AGENT_FINAL_MS, Promise.all(flushed));
+  await waitAtMost(run.outlines ? OUTLINE_FINAL_MS : AGENT_FINAL_MS, Promise.all(flushed));
   run.agentsClosed = true;
   // What they send now is not taken, so nothing waits for it, nor for those on their way.
   for (const binding of run.ports) releaseSyncs(binding);
@@ -1237,9 +1250,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
   const pinsPolicy = !resume || (!prior?.policy && Boolean(prior?.unsentStart));
   // Page activity, as the policy pins it, or will: a resumed capture records
   // what its policy says, and one given no policy records none.
-  const actions = (
-    prior?.policy ?? (pinsPolicy ? resolvePolicy({ record: config.record, settings: config }) : null)
-  )?.actions === true;
+  const recording = prior?.policy ?? (pinsPolicy ? resolvePolicy({ record: config.record, settings: config }) : null);
+  const actions = recording?.actions === true;
+  const outlines = recording?.outlines === true;
   // Whether this browser session saw the capture start, which only a worker
   // restart leaves true (see LIVE_KEY).
   const sameSession = resume
@@ -1325,8 +1338,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
     page: null,
     /** Value links, with Actions on (see links.js): what was committed, compared with what requests send. */
     links: null,
-    /** Whether the page agent records, with Actions on, and the ports of the armed ones. See injectAgent(). */
-    agents: actions,
+    /** Whether the page agent records, with Actions or Outlines on, and the ports of the armed ones. See injectAgent(). */
+    agents: actions || outlines,
+    /** The page streams it records: Actions, and Outlines. */
+    actions,
+    outlines,
     ports: new Set(),
     /** Set by Stop once the agents have handed over what they held: nothing they send is recorded after. */
     agentsClosed: false,
@@ -1408,7 +1424,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
     run.capture.stats.bytes = resume.bytes || 0;
   }
 
-  if (actions) {
+  if (actions || outlines) {
     run.page = new PageRecorder({
       boot: BOOT,
       maskUrl: (url) => run.capture.maskUrl(url),
@@ -1422,6 +1438,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
       // is clipped, with a count of what it left out (see clipPolicy()).
       pages: config.pages,
       agents: true,
+      actions,
+      outlines,
+      // A route of a tab's page: its top frame's agent takes the new view's outline.
+      onRoute: (tabId) => {
+        if (run.outlines && live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'route' }, { frameId: 0 });
+      },
       // A tab whose page leaves them, or goes where nothing is recorded, has its agents disarmed.
       onLeave: (tabId) => disarmTab(run, tabId),
       // One whose page moves within its document to a view that is recorded
@@ -1439,6 +1461,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
       synced: () => syncAgents(run),
       onEvent: (event) => queueEvent(run, event),
     });
+    // A resumed capture counts on from the outlines it recorded before, for
+    // its cap (OUTLINE_LIMITS.perCapture), as its links are.
+    if (resume) run.page.outlineCount = Number(resume.outlines) || 0;
   }
   // The armed agents' ports went with the old worker: they are asked back now.
   if (resume && run.agents) recallAgents(run);
@@ -1592,7 +1617,7 @@ function queueEvent(run, event) {
   const { captureId, ctx } = run;
   run.writes = run.writes.then(async () => {
     await store.appendEvent(captureId, event);
-    await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0 }, { captureId });
+    await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0, outlines: run.page.outlineCount }, { captureId });
     if (!sendsEvents(ctx)) return;
     // Counted once stored, so that the upload it calls for finds it queued.
     ctx.pendingEvents += 1;
@@ -1749,7 +1774,7 @@ function uploadable(record) {
  * answered yet, it is not said to be held: nothing is sent meanwhile.
  */
 function eventsHeld(record) {
-  if (record?.policy?.actions !== true || !record.uploadEnabled) return null;
+  if (!recordsPageActivity(record?.policy) || !record.uploadEnabled) return null;
   if (record.eventsRefused) return 'refused';
   return serverKeepsEvents(record) === false ? 'server' : null;
 }
@@ -1780,7 +1805,7 @@ function offeredAtStart(record) {
  * counting its events (see refusedEvents()).
  */
 async function noteServerEvents(record, ctx) {
-  if (record.policy?.actions !== true) return record;
+  if (!recordsPageActivity(record.policy)) return record;
   const keeps = ctx.uploader.features.includes('events');
   if (record.serverEvents === keeps) return record;
   const kept = typeof record.serverEvents === 'boolean' ? record.serverEvents : offeredAtStart(record);
@@ -2122,6 +2147,23 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         if (room != null && byteSize(batch.entries[0]) > room) {
           await store.replaceEntry(captureId, batch.keys[0], fitEntry(batch.entries[0], room));
         }
+      } else if (batch && !batch.entries.length && batch.events.length === 1) {
+        // An event refused alone, as an outline of up to 262,144 bytes can be
+        // by a server or a proxy that takes less: cut down as an entry is, to
+        // what the 413 says, or to half the batch size, halving on each
+        // further 413, and only when no page beside it could be the cause.
+        let room = null;
+        const overhead = ctx.uploader.chunkOverhead(captureId, sent.seq, [], []);
+        if (err.maxChunkBytes) {
+          ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, err.maxChunkBytes);
+          room = err.maxChunkBytes - overhead;
+        } else {
+          ctx.maxBatchBytes = halved();
+          if (!batch.pages.length) room = ctx.maxBatchBytes - overhead;
+        }
+        if (room != null && byteSize(batch.events[0]) > room) {
+          await store.replaceEvent(captureId, batch.eventKeys[0], fitEvent(batch.events[0], room));
+        }
       } else {
         // Halve the limit, so that the retry picks a smaller batch.
         ctx.maxBatchBytes = halved();
@@ -2162,6 +2204,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
  * them for the next chunk.
  */
 async function fitBeforeSend(captureId, ctx, batch) {
+  if (!batch.entries.length && batch.events.length) return fitEventBeforeSend(captureId, ctx, batch);
   if (batch.entries.length !== 1) return false;
   const limit = ctx.uploader.maxChunkBytes;
   const [entry] = batch.entries;
@@ -2176,6 +2219,27 @@ async function fitBeforeSend(captureId, ctx, batch) {
   const cut = fitEntry(entry, room, 'too-large-for-server');
   if (byteSize(cut) >= size) return false;
   await store.replaceEntry(captureId, batch.keys[0], cut);
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
+ * As fitBeforeSend(), for a batch of events with no entry, whose oldest
+ * event goes even when it is larger than the batch size (see
+ * selectBatch()): one larger than the server accepts in a chunk on its own,
+ * as an outline of up to 262,144 bytes can be, is cut down to fit (see
+ * fitEvent() in page.js) and stored in its place, rather than refused on
+ * every attempt, which would hold up the queue and the finish behind it.
+ * Resolves to true when it was, and the batch is to be pinned again.
+ */
+async function fitEventBeforeSend(captureId, ctx, batch) {
+  const [event] = batch.events;
+  const size = byteSize(event);
+  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq, [], []);
+  if (size <= room) return false;
+  const cut = fitEvent(event, room);
+  if (byteSize(cut) >= size) return false;
+  await store.replaceEvent(captureId, batch.eventKeys[0], cut);
   await store.unpin(captureId);
   return true;
 }
@@ -2246,7 +2310,7 @@ async function finishCapture(record, ctx) {
   // reader comparing the number with the events stored sees what is missing,
   // as with `netcapture import`.
   const held = (await store.counts(record.captureId)).events;
-  const counted = record.policy?.actions === true && ctx.uploader.features.includes('events');
+  const counted = recordsPageActivity(record.policy) && ctx.uploader.features.includes('events');
   try {
     await ctx.uploader.finish(record.captureId, {
       endedAt: new Date(record.endedAt ?? Date.now()).toISOString(),
@@ -2575,6 +2639,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const inWindow = Number.isInteger(msg.windowId) ? { windowId: msg.windowId } : { currentWindow: true };
         const [tab] = await chrome.tabs.query({ active: true, ...inWindow });
         await run.page.mark({ tabId: tab?.id ?? null, text: typeof msg.text === 'string' ? msg.text : '' });
+        await run.writes;
+        return status();
+      }
+      case 'snapshot': {
+        // The popup's Snapshot now: the outlines of the tab it was clicked
+        // over, taken now, after a mark of the moment with Actions on.
+        const run = live;
+        if (!run?.page || !run.outlines || run.stopping) return { ...(await status()), error: 'this capture does not record outlines' };
+        const inWindow = Number.isInteger(msg.windowId) ? { windowId: msg.windowId } : { currentWindow: true };
+        const [tab] = await chrome.tabs.query({ active: true, ...inWindow });
+        // A tab with no agents armed by this capture has nothing to outline:
+        // the popup says so, rather than that it was taken.
+        const notRecorded = async () => ({ ...(await status()), error: 'this tab is not recorded, or its page is not on the page sites' });
+        if (tab?.id == null || !run.attached.has(tab.id)) return notRecorded();
+        const asked = await run.page.snapshotNow({ tabId: tab.id, text: typeof msg.text === 'string' ? msg.text : '' });
+        if (asked == null || !run.attached.has(asked)) return notRecorded();
+        toAgents(asked, { t: 'outline' });
         await run.writes;
         return status();
       }

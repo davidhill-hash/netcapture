@@ -55,7 +55,7 @@ function paintProjects(projects, selected, recording) {
   }
 }
 
-const recordControls = { preset: $('#preset'), bodies: $('#bodies'), cap: $('#cap'), actions: $('#actions'), summary: $('#recordSummary') };
+const recordControls = { preset: $('#preset'), bodies: $('#bodies'), cap: $('#cap'), actions: $('#actions'), outlines: $('#outlines'), summary: $('#recordSummary') };
 /** The record the Record controls show, which a change to them starts from. */
 let shownRecord = null;
 
@@ -181,11 +181,17 @@ function paint(state) {
   $('#uploaded').textContent = (state.uploaded || 0).toLocaleString();
   $('#pending').textContent = (state.pending || 0).toLocaleString();
   $('#bytes').textContent = fmtBytes(state.bytes || 0);
-  // Page activity, for a capture that records it.
-  const actions = recordsActions(state);
-  for (const el of document.querySelectorAll('.events')) el.classList.toggle('hidden', !actions);
+  // Page activity, for a capture that records it: its events, Mark with
+  // Actions, and Snapshot now with Outlines.
+  const streams = state.policy ?? state.settings?.record;
+  const actions = streams?.actions === true;
+  const outlines = streams?.outlines === true;
+  for (const el of document.querySelectorAll('.events')) el.classList.toggle('hidden', !pageStreamsOn(streams));
   $('#events').textContent = (state.events || 0).toLocaleString();
-  $('#markRow').classList.toggle('hidden', !(on && actions && !state.stopping));
+  $('#markRow').classList.toggle('hidden', !(on && (actions || outlines) && !state.stopping));
+  $('#markText').classList.toggle('hidden', !actions);
+  $('#mark').classList.toggle('hidden', !actions);
+  $('#snapshot').classList.toggle('hidden', !outlines);
 
   const link = $('#link');
   if (state.browseUrl) {
@@ -225,11 +231,6 @@ function paint(state) {
   }
 }
 
-/** Whether the capture the popup shows records page activity: its policy, or until that is pinned its record. */
-function recordsActions(state) {
-  return (state.policy ?? state.settings?.record)?.actions === true;
-}
-
 const SERVER_KEEPS_NO_EVENTS = 'This server stores network only; page activity stays in this browser (Save .har).';
 
 /**
@@ -247,7 +248,7 @@ function paintPageNote(state, record, settings) {
       ? "The server did not keep this capture's page activity; it stays in this browser (Save .har)."
       : held === 'server'
         ? SERVER_KEEPS_NO_EVENTS
-        : !state.recording && record?.actions && settings.uploadEnabled && Array.isArray(known) && !known.includes('events')
+        : !state.recording && pageStreamsOn(record) && settings.uploadEnabled && Array.isArray(known) && !known.includes('events')
           ? SERVER_KEEPS_NO_EVENTS
           : '';
   $('#pageNote').textContent = text;
@@ -589,6 +590,22 @@ $('#mark').addEventListener('click', async () => {
 });
 $('#markText').addEventListener('keydown', (event) => {
   if (event.key === 'Enter') $('#mark').click();
+});
+// Snapshot now: the outlines of the tab the popup was opened over, taken
+// now, with a mark of the moment, and its note, with Actions on.
+$('#snapshot').addEventListener('click', async () => {
+  const button = $('#snapshot');
+  button.disabled = true;
+  try {
+    const result = await send({ type: 'snapshot', text: $('#markText').value.trim(), windowId: await toolbarWindowId() });
+    if (result?.error) return showError(result.error);
+    $('#markText').value = '';
+    button.textContent = 'Taken';
+    setTimeout(() => (button.textContent = 'Snapshot now'), 1200);
+    repaint(result);
+  } finally {
+    button.disabled = false;
+  }
 });
 $('#options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('#openSettings').addEventListener('click', () => chrome.runtime.openOptionsPage());

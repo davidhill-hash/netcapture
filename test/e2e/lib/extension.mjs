@@ -460,8 +460,9 @@ export class Extension {
               cap: $('#cap').value,
               caps: [...$('#cap').options].map((o) => [o.value, o.textContent]),
               actions: $('#actions') ? $('#actions').checked : null,
+              outlines: $('#outlines') ? $('#outlines').checked : null,
               summary: $('#recordSummary').textContent,
-              disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true),
+              disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true) && ($('#outlines')?.disabled ?? true),
               streamsOpen: $('#streams').open,
             }
           : null,
@@ -479,7 +480,9 @@ export class Extension {
               all: $('#pagesAll').checked,
             }
           : null,
-        mark: visible('#markRow'),
+        mark: visible('#markRow') && visible('#mark'),
+        // Snapshot now, shown while a capture with Outlines records; null in a release without it.
+        snapshot: $('#snapshot') ? visible('#markRow') && visible('#snapshot') : null,
         pageNote: visible('#pageNote') ? $('#pageNote').textContent : null,
         maskNotice: visible('#maskNotice') ? $('#maskNoticeText').textContent.replace(/\s+/g, ' ').trim() : null,
         privacy: $('#privacy')?.textContent ?? null,
@@ -564,7 +567,7 @@ export class Extension {
    * Picking Custom saves nothing, since the switches are what make a record
    * Custom: it opens Streams.
    */
-  async chooseRecording({ preset, bodies, cap, actions } = {}, { page: over } = {}) {
+  async chooseRecording({ preset, bodies, cap, actions, outlines } = {}, { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);
     await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
     const steps = [
@@ -592,6 +595,14 @@ export class Extension {
         const { record } = await this.getSettings(['record']);
         return record?.actions === actions;
       }, { timeout: 5000, what: `Actions ${actions} saved` });
+    }
+    if (outlines !== undefined) {
+      await page.$eval('#streams', (el) => (el.open = true));
+      if ((await page.$eval('#outlines', (el) => el.checked)) !== outlines) await page.click('#outlines');
+      await waitFor(async () => {
+        const { record } = await this.getSettings(['record']);
+        return record?.outlines === outlines;
+      }, { timeout: 5000, what: `Outlines ${outlines} saved` });
     }
     return (await this.getSettings(['record'])).record;
   }
@@ -630,6 +641,30 @@ export class Extension {
     await page.waitForFunction(
       (n) => {
         const sent = window.__ncMessages.filter((m) => m.type === 'mark');
+        return sent.length > n && sent[sent.length - 1].done;
+      },
+      { polling: 50, timeout: 15_000 },
+      before,
+    );
+    return this.readPopup();
+  }
+
+  /**
+   * Click Snapshot now in the popup, with `text` typed in the note, and wait
+   * for the worker's answer; resolves to what the popup shows then.
+   */
+  async snapshotNow(text = '', { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
+    await this.waitForPopup((p) => p.snapshot, { what: 'Snapshot now shown' });
+    if (text) {
+      await page.$eval('#markText', (el) => (el.value = ''));
+      await page.type('#markText', text);
+    }
+    const before = await page.evaluate(() => window.__ncMessages.filter((m) => m.type === 'snapshot').length);
+    await page.click('#snapshot');
+    await page.waitForFunction(
+      (n) => {
+        const sent = window.__ncMessages.filter((m) => m.type === 'snapshot');
         return sent.length > n && sent[sent.length - 1].done;
       },
       { polling: 50, timeout: 15_000 },

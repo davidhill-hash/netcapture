@@ -76,7 +76,7 @@ await h.scenario('light-timeline', async (t) => {
       record.actions === true &&
       record.bodies === 'text' &&
       record.maxBodyBytes === 2_000_000 &&
-      JSON.stringify(idle.record.presets) === JSON.stringify(['network', 'light', 'custom']) &&
+      JSON.stringify(idle.record.presets) === JSON.stringify(['network', 'light', 'standard', 'custom']) &&
       idle.record.actions === true &&
       idle.record.summary === 'Requests and responses, text bodies up to 2 MB, actions' &&
       idle.pages?.text === 'blog.example.test',

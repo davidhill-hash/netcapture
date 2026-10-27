@@ -524,13 +524,51 @@ try {
     assert.ok(other.includes("fetch('/api/items.json?token=tl-other&n=' + n)") && other.includes('setTimeout(tick, 1000);'), other);
   });
 
-  await check('/admin/posts renders as many rows as asked for, and /app builds as many cards, under a search field', async () => {
+  await check('/admin/posts renders as many rows as asked for, /app builds as many cards, under a search field, and /app/views renders hash routes in a shadow root', async () => {
     const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
     assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);
     assert.ok(posts.includes('data-testid="delete-6"') && !posts.includes('data-testid="delete-7"'));
     const app = await (await fetch(local('/app?token=ap&rows=9', 'app'))).text();
     assert.ok(app.includes('<title>App ap</title>') && app.includes('i < 9;') && app.includes("customElements.define('app-button'") && app.includes('<input type="search" id="filter"'), app);
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
+    const views = await (await fetch(local('/app/views?token=av', 'app'))).text();
+    assert.ok(views.includes('<title>Orders av</title>') && views.includes("addEventListener('hashchange', render)") && views.includes('id="modal" class="hidden"') && views.includes("attachShadow({ mode: 'open' })"), views);
+  });
+
+  await check('/outline/cases holds what an outline is checked against, /outline/shop a walk in two views with a card frame, /outline/echo a sign-in rendered later that echoes what is typed, and /outline/storm a page that never settles', async () => {
+    const cases = await (await fetch(local('/outline/cases?token=oc'))).text();
+    for (const part of [
+      '<title>Checkout oc</title>',
+      '<form aria-label="Shipping" method="post" action="/api/cart/shipping?token=oc">',
+      '<p class="account">Account 4412 belongs to Jane</p>',
+      '<input type="hidden" name="csrf" value="hidden-token">',
+      "attachShadow({ mode: 'closed' })",
+      'static formAssociated = true;',
+      '<div role="listbox" id="words">',
+      '<div contenteditable="true" aria-label="Message">',
+      '<div onclick="void 0"><section aria-label="Notes">',
+      '<span style="display:none">4000056655665556</span>',
+      "$('pw').value = 'Tr0ub4dor&3';",
+    ]) {
+      assert.ok(cases.includes(part), part);
+    }
+    assert.equal(cases.match(/<tr><td>Order \d+<\/td>/g)?.length, 30);
+    assert.equal(cases.match(/<tr><th scope="row">Invoice \d+<\/th>/g)?.length, 30);
+    assert.equal(cases.match(/<li>Item \d+<\/li>/g)?.length, 60);
+    const shop = await (await fetch(local('/outline/shop/checkout?token=os'))).text();
+    assert.ok(shop.includes('<title>Shop os</title>') && shop.includes(`${site.origin('pay')}/outline/card?token=os`) && shop.includes("history.pushState({}, '', '/outline/shop/checkout?token=os')"), shop);
+    const echo = await (await fetch(local('/outline/echo/next?token=oe'))).text();
+    assert.ok(echo.includes('<title>Echo oe</title>') && echo.includes('<input type="password" id="f1" name="f1">') && echo.includes("'/outline/echo/next?token=oe'"), echo);
+    const card = await (await fetch(local('/outline/card?token=os', 'pay'))).text();
+    assert.ok(card.includes('autocomplete="cc-number"') && card.includes('id="check"'), card);
+    const storm = await (await fetch(local('/outline/storm?token=st&rows=12'))).text();
+    assert.ok(storm.includes('i < 12;') && storm.includes('requestAnimationFrame(storm)') && storm.includes('<tbody id="rows">'), storm);
+    const divs = await (await fetch(local('/outline/storm?token=st&rows=12&layout=divs'))).text();
+    assert.ok(divs.includes('<div id="rows">') && divs.includes('<button type="button">Reset</button>'), divs);
+    const bare = await (await fetch(local('/outline/storm?token=st&layout=bare'))).text();
+    assert.ok(bare.includes('i < 3000;') && !bare.includes('Reset</button>'), bare);
+    assert.equal((await fetch(local('/outline/storm?rows=0'))).status, 400);
+    assert.equal((await fetch(local('/outline/storm?layout=flat'))).status, 400);
   });
 
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {

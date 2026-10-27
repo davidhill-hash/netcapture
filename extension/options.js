@@ -9,6 +9,7 @@ const recordControls = {
   bodies: document.getElementById('bodies'),
   cap: document.getElementById('cap'),
   actions: document.getElementById('actions'),
+  outlines: document.getElementById('outlines'),
   summary: document.getElementById('recordSummary'),
 };
 /** What the Record controls show: the saved record, with the changes not saved yet. */

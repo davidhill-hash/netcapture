@@ -64,8 +64,10 @@ export const MAX_BATCH_EVENTS = 500;
  *   refuses on its own size is then cut down to the limit its 413 states
  *   (see fitEntry() in capture.js) rather than holding up every entry behind
  *   it. Further entries go while they fit, up to `maxEntries`.
- * - With no entry waiting, the oldest page always goes, and so does the
- *   oldest event.
+ * - With no entry waiting, the oldest event always goes, and pages take no
+ *   more than it leaves, so that an event cut down to fit a chunk on its
+ *   own (see fitBeforeSend() in background.js) is never refused for the
+ *   pages beside it. With neither waiting, the oldest page always goes.
  *
  * Returns { entries, pages, events, bytes }: how many of each, and their size.
  */
@@ -77,12 +79,13 @@ export function selectBatch({ entries, pages, events = [], budget, maxEntries = 
   const cost = (size, count) => size + (count ? 1 : 0);
 
   // What pages and events may take beside a waiting entry: nothing beside
-  // one larger than the budget.
+  // one larger than the budget. With only events waiting, pages take what
+  // the oldest of them leaves, as it always goes.
   const beside = entries.length ? Math.min(budget / 2, budget - entries[0]) : budget;
-  const pageBudget = entries.length ? beside : events.length ? budget / 2 : budget;
+  const pageBudget = entries.length ? beside : events.length ? Math.min(budget / 2, budget - events[0]) : budget;
   while (pageCount < pages.length) {
     const next = cost(pages[pageCount], pageCount);
-    if (bytes + next > pageBudget && (pageCount || entries.length)) break;
+    if (bytes + next > pageBudget && (pageCount || entries.length || events.length)) break;
     bytes += next;
     pageCount += 1;
   }

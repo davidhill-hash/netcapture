@@ -201,6 +201,32 @@ check("a batch's bytes plus its envelope are exactly the chunk's size, events in
   assert.equal(overhead + batch.bytes, byteSize({ ...envelope, entries, pages, events }));
 });
 
+check('outlines, the largest events at 262,144 bytes, go whole: as many as fit, and at least one, when only events wait', () => {
+  const outlines = Array(8).fill(262_144);
+  // 5 * 262,144 + 4 commas = 1,310,724; a sixth would make 1,572,869.
+  assert.deepEqual(selectBatch({ entries: [], pages: [], events: outlines, budget: 1_500_000 }), { entries: 0, pages: 0, events: 5, bytes: 1_310_724 });
+  // A server whose request limit is below one goes on getting one at a time,
+  // which fitBeforeSend() in background.js cuts down to fit.
+  assert.deepEqual(selectBatch({ entries: [], pages: [], events: outlines, budget: 200_000 }), { entries: 0, pages: 0, events: 1, bytes: 262_144 });
+});
+
+check('with only pages and events waiting, pages take no more than the oldest event leaves, so that the two fit together', () => {
+  // An outline cut to fit a chunk on its own leaves no room for a page beside it: the page waits.
+  assert.deepEqual(selectBatch({ entries: [], pages: [300], events: [199_000], budget: 199_000 }), { entries: 0, pages: 0, events: 1, bytes: 199_000 });
+  assert.deepEqual(selectBatch({ entries: [], pages: [300, 300], events: [100_000], budget: 199_000 }), { entries: 0, pages: 2, events: 1, bytes: 100_601 });
+  // And with no event waiting, the oldest page always goes.
+  assert.deepEqual(selectBatch({ entries: [], pages: [250_000], events: [], budget: 199_000 }), { entries: 0, pages: 1, events: 0, bytes: 250_000 });
+});
+
+check('beside waiting entries, outlines take at most half of the budget, and the entries go', () =>
+  // 262,144 + 1 + 262,144 = 524,289 fit in 750,000; a third would not.
+  assert.deepEqual(selectBatch({ entries: [1000, 1000], pages: [], events: Array(4).fill(262_144), budget: 1_500_000 }), {
+    entries: 2,
+    pages: 0,
+    events: 2,
+    bytes: 526_290,
+  }));
+
 check('a budget of characters would have let a multi-byte batch through that bytes do not', () => {
   const entry = { response: { content: { text: 'é'.repeat(400) } } };
   const chars = JSON.stringify(entry).length;

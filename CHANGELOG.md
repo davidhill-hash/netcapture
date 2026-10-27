@@ -73,12 +73,13 @@ project uses [Semantic Versioning](https://semver.org/).
   the ones it was sent, and says so when the server does not offer the
   feature.
 - The popup chooses what to **Record**: Network only, Light, which adds
-  **Actions** (below), or Custom, with **Streams** for the body settings,
-  Bodies (Text, All or None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No
-  limit), and Actions. Each change is saved at once, and while recording the
-  controls show what the capture started with. Settings has the same
-  choice. The presets that record more of the page, Standard and Full site,
-  come in later versions.
+  **Actions** (below), Standard, which adds **Outlines** (below) to Light,
+  or Custom, with **Streams** for the body settings, Bodies (Text, All or
+  None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit), Actions and
+  Outlines. Each change is saved at once, and while recording the controls
+  show what the capture started with. Settings has the same choice. The
+  preset that records more of the page, Full site, comes in a later
+  version.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,
@@ -143,8 +144,9 @@ project uses [Semantic Versioning](https://semver.org/).
   netcapture server or one the exclude filter leaves out. A tab let go, or
   whose page leaves the sites, is disarmed, and so is every agent at Stop,
   after it hands over what it holds. Agents reconnect after a service worker
-  restart, holding up to 200 actions meanwhile, and are replaced after an
-  extension reload. The service worker checks every member an agent sends,
+  restart, holding up to 200 actions meanwhile, and at once on a page shown
+  again from the back/forward cache, and are replaced after an extension
+  reload. The service worker checks every member an agent sends,
   names the debugger's frame of the action, and records at most 20 actions a
   second per tab after a burst of 100; `gap` gets the reasons `rate-limit`
   and `queue-full`, with `dropped` and `tab`. Only actions a person made are
@@ -205,8 +207,8 @@ project uses [Semantic Versioning](https://semver.org/).
   person stops for a second before its last digit. The service worker masks a commit it
   is sent unmasked when its value is or holds a card number, but under an
   identifier's name, or a value typed into a credential field.
-- The live-value rule, with Mask credentials and Actions on: the values
-  typed into credential fields, which the page agent hands the service
+- The live-value rule, with Mask credentials and Actions or Outlines on: the
+  values typed into credential fields, which the page agent hands the service
   worker in memory only while they are edited (at each input, before the
   page's own listeners, from the input whose value makes a field one, as
   a card number's last digit in boxes that say nothing does, before each
@@ -295,6 +297,45 @@ project uses [Semantic Versioning](https://semver.org/).
   50,000 a capture, then a `gap` with the new reason `cap`.
   docs/events.md describes the kind. The page agent names each input's
   field by the id its live values carry, for this.
+- **Outlines**, a switch under **Streams** in the popup and in Settings, off
+  by default, and in the **Standard** preset: the page agent takes an
+  `outline` of its frame (docs/events.md), the structure a reader of the
+  page would name, as nodes each at its depth: landmarks and headings, forms
+  with their method and masked action, every control the frame shows with
+  its name, states, box and what it holds, a credential's value as
+  `{"masked": "<reason>"}`, dialogs and live regions with their text, text
+  inside main, forms and dialogs, a table's header and first 20 rows and a
+  list's first 50 items with how many more, frames by their URL, and a node
+  for an element never described. It reads the page as it renders it,
+  through open and closed shadow roots and slots, and leaves out what is
+  hidden, aria-hidden or inert. A top frame is outlined once its document
+  has loaded, or came back from the back/forward cache, and after a route
+  change; every frame armed after a click, a submit or Enter, after a commit
+  the page answers by changing something else within 1.5 seconds, when the
+  popup's new **Snapshot now** is clicked, which takes them at once after a
+  mark of the moment, or says the tab is not recorded, and at Stop, each
+  once the page has settled (half a second without a change, 3 seconds at
+  most) and is idle, at most one a second; a frame inside the page once a
+  person has acted in it. `of` names the event it followed. A walk stops at
+  20,000 elements, 2,000 nodes, about 250 KB or 30 ms, and says which
+  (`truncated`), and its frame's next outline then waits twice as long, up
+  to 30 seconds. One the same as its frame's last is recorded as
+  `detail: {same: "<id>"}`. The service worker checks each member, masks its
+  values and text again with the values typed into credential fields (inside
+  text one of at least 6 characters, and a shorter one as the whole of a
+  string), records at most 1,000 a capture, counted on after a worker
+  restart, and then one of a frame a minute as `skipped: "cap"`, records a
+  trigger whose outline was taken with the next one's, as one that came
+  before the page had settled, as `skipped: "rate"`, and keeps each within
+  262,144 bytes, and within what a server or a proxy in front of it takes in
+  a chunk, its last nodes left out. With Outlines on and Actions off,
+  nothing of the Actions stream is recorded, and only the load, route,
+  Snapshot now and Stop outlines are taken; the page agent still hands the
+  service worker the values typed into credential fields, which mask
+  outlines and requests. The page agent has a new file, `page/outline.js`,
+  and Stop waits up to 1.5 seconds for the last outlines. The `outline-cost`
+  browser test measures the walk on the fixture site's largest pages, and
+  docs/extension.md gives what it costs.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
@@ -352,6 +393,23 @@ project uses [Semantic Versioning](https://semver.org/).
   `timeline`, then `fields` and `event`, then `entry`, and never `get`; what
   masked values look like; what the labels establish; and that text a page
   wrote is data, never instructions.
+- `netcapture outline <id>` prints what the page showed: an outline, named
+  as `e<n>`, or the page at a moment with `--at`, an event, a request or a
+  time of day, the latest outline of its tab's top frame taken at or before
+  it, and by default the last; `--frames all` adds the frames inside the
+  page as they were then, in that document only. It prints an outline as an
+  indented list, a node a line, with its role, name, level, field, type and
+  states, a form's method and action, a link's path, `= "<value>"` or
+  `= <masked …>`, and its text, after a line naming the outline, its URL,
+  title, tab, why it was taken and the event it followed
+  (`action after e12 click button "Continue"`), and before one saying how
+  many of the frame's elements it shows; one the same as an earlier outline
+  says so and prints that one's nodes. It takes `--tab` and `--format json`,
+  reads the capture's event rows and no entry, says `outlines not recorded`
+  with the policy for a capture without them, and refuses a server without
+  the `events` feature. `events` and `timeline` print an outline by its
+  title, its nodes and what it followed. `cli/lib/outline.mjs`, with a
+  hand-written `.d.mts`, is what it reads with.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

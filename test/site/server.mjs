@@ -1478,6 +1478,261 @@ const pages = {
     ),
 
   /**
+   * A client-rendered app of hash routes (test/e2e/scenarios/standard-outlines.mjs,
+   * served from app.example.test): each view is rendered into an open shadow
+   * root of <app-view>, Orders with a list and a New order button, and
+   * Settings with a field; New order shows a modal by removing a class,
+   * adding no element, and Cancel hides it again. The routes are #/orders
+   * and #/settings. Ready when its body's data-ready is yes; data-rendered,
+   * data-opened and data-closed count what was done.
+   */
+  appViews: ({ token }) =>
+    html(
+      `Orders ${token}`,
+      `<header><nav aria-label="App"><a href="#/orders" id="to-orders">Orders</a> <a href="#/settings" id="to-settings">Settings</a></nav></header>
+       <main><app-view id="view"></app-view></main>
+       <div role="dialog" aria-label="New order" id="modal" class="hidden"><p>Choose what to order</p><button type="button" id="cancel">Cancel</button></div>`,
+      `const style = document.createElement('style');
+       style.textContent = '.hidden { display: none; }';
+       document.head.appendChild(style);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       const modal = document.getElementById('modal');
+       customElements.define('app-view', class extends HTMLElement {
+         constructor() { super(); this.view = this.attachShadow({ mode: 'open' }); }
+         render(route) {
+           this.view.innerHTML = route === 'settings'
+             ? '<h2>Settings</h2><label>Display name <input name="displayName" value="Jane"></label>'
+             : '<h2>Orders</h2><ul aria-label="Orders"><li>Order 1, two mugs</li><li>Order 2, a tea pot</li></ul><button type="button" id="new">New order</button>';
+           this.view.getElementById('new')?.addEventListener('click', () => { modal.classList.remove('hidden'); count('opened'); });
+         }
+       });
+       document.getElementById('cancel').addEventListener('click', () => { modal.classList.add('hidden'); count('closed'); });
+       const view = document.getElementById('view');
+       const render = () => {
+         const route = location.hash === '#/settings' ? 'settings' : 'orders';
+         view.render(route);
+         document.title = (route === 'settings' ? 'Settings ' : 'Orders ') + '${token}';
+         count('rendered');
+       };
+       addEventListener('hashchange', render);
+       render();
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
+   * What an outline is checked against, element by element
+   * (test/e2e/scenarios/outline.mjs): landmarks and headings, a named form
+   * with every kind of field, credentials among them, filled in by script,
+   * a table of 30 rows, one of 30 rows that begin with a row header, and a
+   * list of 60 items, a dialog and a status, open
+   * and closed shadow roots and a slot, a form-associated custom element, two
+   * custom listboxes, one whose choices are credentials, an editable region,
+   * a frame, links that run a script, an element with onclick around a
+   * section of its own, text, a row and a button with words hidden by CSS
+   * inside them, an element Settings never describe
+   * (.account), and what is hidden every way. Ready when its body's
+   * data-ready is yes.
+   */
+  outlineCases: ({ token }) => {
+    const rows = Array.from({ length: 30 }, (_, i) => `<tr><td>Order ${i + 1}</td><td>$${i + 1}.00</td></tr>`).join('');
+    // Body rows that begin with a row header, as WAI recommends.
+    const invoices = Array.from({ length: 30 }, (_, i) => `<tr><th scope="row">Invoice ${i + 1}</th><td>$${i + 1}.00</td></tr>`).join('');
+    const items = Array.from({ length: 60 }, (_, i) => `<li>Item ${i + 1}</li>`).join('');
+    return html(
+      `Checkout ${token}`,
+      `<header><nav aria-label="Primary"><a href="/outline/cases?token=${token}&amp;page=home">Home</a> <a href="/admin?otp=123456">Admin</a></nav></header>
+       <main>
+         <h1>Checkout</h1>
+         <p>Review your order <b>before</b> you pay.</p>
+         <p class="account">Account 4412 belongs to Jane</p>
+         <p id="styled">Visible words <span style="display:none">Hidden words for an agent</span><span style="visibility:hidden">Invisible words <span style="visibility:visible">Seen</span></span></p>
+         <table aria-label="Cards"><tr><td><span style="display:none">4000056655665556</span><span>Card ending 5556</span></td></tr></table>
+         <button type="button" id="styledButton">Pay <span style="display:none">behind-the-label</span></button>
+         <div role="status">Shipping options updated</div>
+         <div role="status"></div>
+         <form aria-label="Shipping" method="post" action="/api/cart/shipping?token=${token}">
+           <label for="name">Full name</label> <input id="name" name="fullName" value="Jane Doe" required>
+           <label>Postcode <input name="postcode" aria-invalid="true" aria-errormessage="pc-error"></label> <span id="pc-error">Enter a postcode</span>
+           <label>Email <input type="email" name="email" id="email" required></label>
+           <label>Password <input type="password" name="password" id="pw"></label>
+           <label>PIN <input name="pin" id="pin"></label>
+           <label>Note <input name="note" id="note"></label>
+           <div id="otp">${Array.from({ length: 6 }, (_, i) => `<input maxlength="1" inputmode="numeric" aria-label="Digit ${i + 1}">`).join('')}</div>
+           <label>Country <select name="country"><option>France</option><option selected>Norway</option></select></label>
+           <label><input type="checkbox" name="gift" checked> Gift wrap</label>
+           <fieldset><legend>Delivery</legend><label><input type="radio" name="speed" value="std" checked> Standard</label> <label><input type="radio" name="speed" value="fast"> Express</label></fieldset>
+           <label>Instructions <textarea name="instructions" id="instructions"></textarea></label>
+           <input type="hidden" name="csrf" value="hidden-token">
+           <div style="visibility:hidden"><input name="ghost" aria-label="Ghost"> <span style="visibility:visible"><button type="button">Shown in hidden</button></span></div>
+           <div style="display:none"><button type="button">Not displayed</button></div>
+           <div aria-hidden="true"><button type="button">Aria hidden</button></div>
+           <div inert><button type="button">Inert button</button></div>
+           <details><summary>More options</summary><button type="button">Inside details</button></details>
+           <button type="submit">Continue</button>
+         </form>
+         <a href="#" id="undo">Undo</a> <span onclick="void 0">Clear all</span>
+         <div onclick="void 0"><section aria-label="Notes"><h2>Notes</h2><p>Text inside a clickable wrapper</p><button type="button">Inner</button></section></div>
+         <table aria-label="Orders"><thead><tr><th>Order</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table>
+         <table aria-label="Invoices"><tr><th>Invoice</th><th>Total</th></tr>${invoices}</table>
+         <ul aria-label="Items">${items}</ul>
+         <div role="dialog" aria-label="Coupon"><p>Enter a coupon code</p><button type="button">Apply</button></div>
+         <shop-card><button type="button">Slotted buy</button></shop-card>
+         <secret-box></secret-box>
+         <rating-input aria-label="Rating"></rating-input>
+         <div role="combobox" aria-label="Fruit" aria-controls="fruits" aria-expanded="true">Banana</div>
+         <div role="listbox" id="fruits" aria-label="Fruits"><div role="option" aria-selected="true">Banana</div><div role="option">Cherry</div></div>
+         <div role="combobox" aria-label="Memorable word" aria-controls="words" aria-expanded="true">Pebble</div>
+         <div role="listbox" id="words"><div role="option">Pebble</div><div role="option">Harbour</div></div>
+         <div contenteditable="true" aria-label="Message">Hello <b>there</b></div>
+         <iframe src="/blank?frame=1" title="Preview" width="300" height="100"></iframe>
+       </main>
+       <footer><p>Footer text outside main</p><a href="/terms">Terms</a></footer>`,
+      `customElements.define('shop-card', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<h2>Card</h2><button type="button">Open card</button><slot></slot>'; }
+       });
+       customElements.define('secret-box', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<label>Secret note <input name="secret" value="hello"></label>'; }
+       });
+       customElements.define('rating-input', class extends HTMLElement {
+         static formAssociated = true;
+         constructor() { super(); this.internals = this.attachInternals(); }
+       });
+       const $ = (id) => document.getElementById(id);
+       $('pw').value = 'Tr0ub4dor&3';
+       $('pin').value = '4321';
+       $('note').value = '4111 1111 1111 1111';
+       [...$('otp').children].forEach((box, i) => (box.value = String(i + 1)));
+       $('instructions').value = 'Leave it at the door. '.repeat(12);
+       document.body.dataset.ready = 'yes';`,
+    );
+  },
+
+  /**
+   * The Standard walk (test/e2e/scenarios/standard-outlines.mjs): a shop's
+   * products, a filter that narrows them once what is typed into it is
+   * committed (an outline after an input), Add to cart, which shows a dialog by changing a class
+   * (after an action), Nothing, which changes nothing (the outline the same
+   * as the one before), Checkout, which moves to a view of its own with
+   * pushState (after a route), with a card form in a frame of pay.example.test
+   * (`cardFrame`) and a password field. Ready when its body's data-ready is
+   * yes; it counts what it did on its body (data-*).
+   */
+  outlineShop: ({ token, cardFrame }) =>
+    html(
+      `Shop ${token}`,
+      `<header><nav aria-label="Shop"><a href="/outline/shop?token=${token}">Products</a></nav></header>
+       <main id="view">
+         <h1>Products</h1>
+         <label>Filter <input type="search" id="filter" name="q"></label>
+         <ul id="products" aria-label="Products">${['Blue mug', 'Red mug', 'Green plate', 'Blue bowl', 'Tea pot'].map((p) => `<li>${p}</li>`).join('')}</ul>
+         <button type="button" id="add">Add to cart</button>
+         <button type="button" id="nothing">Nothing</button>
+         <button type="button" id="checkout">Checkout</button>
+         <div role="dialog" aria-label="Added" id="added" class="closed"><p>Blue mug is in your cart</p><button type="button" id="close">Close</button></div>
+       </main>`,
+      `const style = document.createElement('style');
+       style.textContent = '.closed { display: none; }';
+       document.head.appendChild(style);
+       const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       $('filter').addEventListener('change', () => {
+         const q = $('filter').value.toLowerCase();
+         for (const li of $('products').children) li.hidden = !li.textContent.toLowerCase().includes(q);
+         count('filtered');
+       });
+       $('add').addEventListener('click', () => { $('added').classList.remove('closed'); count('added'); });
+       $('close').addEventListener('click', () => { $('added').classList.add('closed'); count('closed'); });
+       $('nothing').addEventListener('click', () => count('nothing'));
+       $('checkout').addEventListener('click', () => {
+         history.pushState({}, '', '/outline/shop/checkout?token=${token}');
+         document.title = 'Checkout ${token}';
+         $('view').innerHTML = '<h1>Checkout</h1><form aria-label="Pay" method="post" action="/api/sink?kind=outline-pay">' +
+           '<label>Name <input name="name" id="name"></label><label>Password <input type="password" name="password" id="pw"></label>' +
+           '<iframe id="card" src="${cardFrame}" title="Card" width="400" height="120"></iframe><button type="submit">Pay</button></form>';
+         count('routed');
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /**
+   * A sign-in a single-page app renders once asked, after the page agent was
+   * armed (test/e2e/scenarios/outline-agent.mjs): Sign in renders a password
+   * field named by nothing that says it is one, a Show toggle that makes it a
+   * text field, and Check, which says what was typed in a status, as a page
+   * that echoes a code does; Route moves to another view with pushState.
+   * Ready when its body's data-ready is yes; data-rendered, data-checked and
+   * data-routed say what was done.
+   */
+  outlineEcho: ({ token }) =>
+    html(
+      `Echo ${token}`,
+      `<main><h1>Account</h1><div id="view"></div><button type="button" id="render">Sign in</button> <button type="button" id="route">Route</button></main>`,
+      `const $ = (id) => document.getElementById(id);
+       $('render').addEventListener('click', () => {
+         $('view').innerHTML = '<form aria-label="Entry"><label>Entry <input type="password" id="f1" name="f1"></label> ' +
+           '<button type="button" id="toggle">Show</button> <button type="button" id="check">Check</button></form><p id="said" role="status"></p>';
+         $('toggle').addEventListener('click', () => ($('f1').type = $('f1').type === 'password' ? 'text' : 'password'));
+         $('check').addEventListener('click', () => { $('said').textContent = 'You entered ' + $('f1').value; document.body.dataset.checked = 'yes'; });
+         document.body.dataset.rendered = 'yes';
+       });
+       $('route').addEventListener('click', () => {
+         history.pushState({}, '', '/outline/echo/next?token=${token}');
+         document.title = 'Echo next ${token}';
+         document.body.dataset.routed = 'yes';
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /** The card form of the Standard walk, in a frame of another origin. */
+  outlineCard: ({ token }) =>
+    html(
+      `Card ${token}`,
+      `<form aria-label="Card"><label>Card number <input name="cardnumber" id="number" autocomplete="cc-number"></label><button type="button" id="check">Check</button><p id="said" role="status"></p></form>`,
+      `document.getElementById('check').addEventListener('click', () => (document.getElementById('said').textContent = 'Card checked'));
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
+   * A large page that never settles, for what an outline costs
+   * (test/e2e/scenarios/outline-cost.mjs): `rows` rows, of about 7 elements
+   * each, and a requestAnimationFrame callback that changes a row's class
+   * and a value's text every frame. `layout` says what the rows are: `table`,
+   * rows of a table, of which an outline keeps 20; `divs`, rows of elements
+   * with no role, each with text and a button, which an outline keeps until
+   * its budget of nodes; `bare`, nested elements with no role and no text,
+   * which it walks until its budget of elements.
+   */
+  outlineStorm: ({ token, rows, layout }) => {
+    const row = {
+      table: "'<tr><td><span class=\"s\">Sensor ' + i + '</span></td><td><b class=\"v\">0</b></td><td><button type=\"button\">Reset</button></td></tr>'",
+      divs: "'<div class=\"r\"><div><span class=\"s\">Sensor ' + i + '</span></div><div><b class=\"v\">0</b></div><div><button type=\"button\">Reset</button></div></div>'",
+      bare: "'<div class=\"r\"><div><div><div><div><span class=\"v\"></span></div></div></div></div></div>'",
+    }[layout];
+    const holder =
+      layout === 'table'
+        ? '<table aria-label="Readings"><thead><tr><th>Sensor</th><th>Value</th><th></th></tr></thead><tbody id="rows"></tbody></table>'
+        : '<div id="rows"></div>';
+    return html(
+      `Storm ${token}`,
+      `<main><h1>Storm</h1><button type="button" id="poke">Poke</button>${holder}</main>`,
+      `const body = document.getElementById('rows');
+       const parts = [];
+       for (let i = 0; i < ${rows}; i++) parts.push(${row});
+       body.innerHTML = parts.join('');
+       let tick = 0;
+       const storm = () => {
+         tick += 1;
+         const row = body.children[tick % body.children.length];
+         row.className = 'hot-' + (tick % 7);
+         row.querySelector('.v').textContent = String(tick % 10);
+         document.body.dataset.ticks = String(tick);
+         requestAnimationFrame(storm);
+       };
+       requestAnimationFrame(storm);
+       document.getElementById('poke').addEventListener('click', () => (document.body.dataset.poked = String(Number(document.body.dataset.poked || 0) + 1)));
+       document.body.dataset.ready = 'yes';`,
+    );
+  },
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -1759,6 +2014,25 @@ function routes(site) {
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
+  r.set('/app/views', (req, res, url) => sendHtml(res, pages.appViews({ token: params(url).text('token', 'app') })));
+  // Outlines (see pages.outlineCases, pages.outlineShop, pages.outlineEcho and pages.outlineStorm).
+  r.set('/outline/cases', (req, res, url) => sendHtml(res, pages.outlineCases({ token: params(url).text('token', 'outline') })));
+  const shop = (req, res, url) => {
+    const token = params(url).text('token', 'outline');
+    sendHtml(res, pages.outlineShop({ token, cardFrame: `${site.origin('pay')}/outline/card?token=${token}` }));
+  };
+  r.set('/outline/shop', shop);
+  r.set('/outline/shop/checkout', shop);
+  r.set('/outline/card', (req, res, url) => sendHtml(res, pages.outlineCard({ token: params(url).text('token', 'outline') })));
+  const echo = (req, res, url) => sendHtml(res, pages.outlineEcho({ token: params(url).text('token', 'outline') }));
+  r.set('/outline/echo', echo);
+  r.set('/outline/echo/next', echo);
+  r.set('/outline/storm', (req, res, url) => {
+    const p = params(url);
+    const layout = p.text('layout', 'table');
+    if (!['table', 'divs', 'bare'].includes(layout)) throw new BadRequest('bad layout');
+    sendHtml(res, pages.outlineStorm({ token: p.text('token', 'storm'), rows: p.int('rows', 3000, { min: 1, max: 30000 }), layout }));
+  });
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

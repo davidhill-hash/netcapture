@@ -31,6 +31,7 @@ import {
   presetLabel,
   presetRecord,
   recordFromLegacy,
+  recordsPageActivity,
   pagesLabel,
   recordSummary,
   resolvePolicy,
@@ -96,7 +97,7 @@ check('Light adds actions, Standard outlines, Full site everything with no body 
   });
 });
 
-check('Network only and Light are offered: the other presets record streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light']));
+check('Network only, Light and Standard are offered: Full site records streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light', 'standard']));
 
 check('every preset and Custom has a label', () =>
   assert.deepEqual(PRESET_LABELS, { network: 'Network only', light: 'Light', standard: 'Standard', full: 'Full site', custom: 'Custom' }));
@@ -162,10 +163,18 @@ check("Actions switched on over Network only is Light, and a record saved as Cus
   assert.deepEqual(normalizeRecord({ preset: 'light' }), presetRecord('light'));
 });
 
-check("Standard's switches are Custom until Standard is offered", () => {
+check("Outlines switched on over Light is Standard, off again Light, and a record saved as Custom with Standard's switches reads as Standard", () => {
   const outlines = withSwitches(presetRecord('light'), { outlines: true });
-  assert.deepEqual(outlines, { preset: 'custom', ...PRESETS.standard });
-  assert.equal(normalizeRecord(outlines).preset, 'custom');
+  assert.deepEqual(outlines, { preset: 'standard', ...PRESETS.standard });
+  assert.equal(withSwitches(outlines, { outlines: false }).preset, 'light');
+  assert.equal(withSwitches(outlines, { actions: false }).preset, 'custom');
+  assert.equal(normalizeRecord({ ...PRESETS.standard, preset: 'custom' }).preset, 'standard');
+  assert.deepEqual(normalizeRecord({ preset: 'standard' }), presetRecord('standard'));
+});
+
+check("Full site's switches are Custom until Full site is offered", () => {
+  const full = normalizeRecord({ ...PRESETS.full, preset: 'custom' });
+  assert.deepEqual(full, { ...PRESETS.full, preset: 'custom' });
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {
@@ -430,16 +439,16 @@ check("a server's features of other vendors are not the policy's business", () =
   assert.deepEqual(server, { policy: false, events: true, blobs: false, maxChunkBytes: 1 });
 });
 
-check('this version records actions, and no other page stream', () => assert.deepEqual(BUILT, ['actions']));
+check('this version records actions and outlines, and no other page stream', () => assert.deepEqual(BUILT, ['actions', 'outlines']));
 
 check('a page stream this version cannot record is pinned off, and says why', () => {
   const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: 'unknown' });
   assert.equal(policy.actions, true);
-  for (const stream of ['outlines', 'snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
+  assert.equal(policy.outlines, true);
+  for (const stream of ['snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
   assert.equal(policy.console, 'off');
   assert.equal(policy.storage, 'off');
   assert.deepEqual(policy.off, {
-    outlines: 'extension',
     snapshots: 'extension',
     screenshots: 'extension',
     console: 'extension',
@@ -621,7 +630,22 @@ check('the policy line tells every cap apart: 32 MB from No limit, and 1 MB from
 
 check('the policy line names what was pinned off, and why', () => {
   const policy = resolvePolicy({ record: presetRecord('standard'), settings: SETTINGS });
-  assert.equal(policyLine({ policy }), 'Standard · pages all sites · bodies text ≤2M · actions · outlines off (extension) · credentials masked · cookies kept');
+  assert.equal(policyLine({ policy }), 'Standard · pages all sites · bodies text ≤2M · actions · outlines · credentials masked · cookies kept');
+  const full = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS });
+  assert.equal(
+    policyLine({ policy: full }),
+    'Full site · pages all sites · bodies all ≤32MiB (no limit) · actions · outlines · snapshots off (extension) · screenshots off (extension) · console off (extension) · storage off (extension) · reloadAtStart off (extension) · credentials masked · cookies kept',
+  );
+});
+
+check('a capture records page activity when a page stream is on in its policy, and not without one', () => {
+  assert.equal(recordsPageActivity(resolvePolicy({ record: presetRecord('light'), settings: SETTINGS })), true);
+  assert.equal(recordsPageActivity(resolvePolicy({ record: withSwitches(presetRecord('network'), { outlines: true }), settings: SETTINGS })), true);
+  assert.equal(recordsPageActivity(resolvePolicy({ record: presetRecord('network'), settings: SETTINGS })), false);
+  assert.equal(recordsPageActivity({ console: 'browser' }), true);
+  assert.equal(recordsPageActivity({ console: 'off', storage: 'off', actions: false }), false);
+  assert.equal(recordsPageActivity(null), false);
+  assert.equal(recordsPageActivity('custom'), false);
 });
 
 check('the policy line names the page sites: all, those chosen, or none', () => {
@@ -694,6 +718,7 @@ check('the hint over the Record choice in Settings says what each preset it offe
   const hint = record.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
   for (const name of OFFERED_PRESETS) assert.match(hint, new RegExp(`\\b${PRESET_LABELS[name]} (keeps|is) `), `${name}: ${hint}`);
   assert.match(hint, /Light is Network only with Actions/, hint);
+  assert.match(hint, /Standard is Light with Outlines/, hint);
   assert.match(hint, /Custom is any choice of the settings below that is no preset's\./, hint);
 });
 
