@@ -7,7 +7,7 @@
 
 import { ALGORITHM, apiMembers, strongerKind } from './digest.mjs';
 import { leafLines, mergeNodes, newNode, observeText, schemaOf } from './shapes.mjs';
-import { buildTemplates, segmentShape, shapeOf } from './templates.mjs';
+import { buildTemplates, screenTemplate, segmentShape, shapeOf } from './templates.mjs';
 
 export const FORMAT = 'netcapture-inventory/1';
 
@@ -48,6 +48,7 @@ function mergeEndpoint(a, b) {
   a.first = a.first === null ? b.first : b.first === null ? a.first : Math.min(a.first, b.first);
   a.last = a.last === null ? b.last : b.last === null ? a.last : Math.max(a.last, b.last);
   if (b.titles) addCounts((a.titles ??= dict()), b.titles);
+  if (b.maps) addCounts((a.maps ??= dict()), b.maps);
   if (b.kind !== 'api') return;
   if (!a.responses) Object.assign(a, apiMembers());
   for (const field of ['query', 'form']) for (const [name, node] of Object.entries(b[field] ?? {})) setOwn(a[field], name, own(a[field], name) ? mergeNodes(a[field][name], node) : node);
@@ -99,21 +100,6 @@ function filePages(into, fact, pages) {
     if (screen) setOwn(into.screens, screen, (own(into.screens, screen) ?? 0) + n);
     else into.background += n;
   }
-}
-
-/** A screen's skeleton as its template: origin and path, a hash route named as paths are. */
-function screenTemplate(screen, templates) {
-  const hash = screen.indexOf('#');
-  const base = hash === -1 ? screen : screen.slice(0, hash);
-  const m = ORIGIN_PATH.exec(base);
-  if (!m) return screen;
-  const path = templates.get(`GET ${m[1]}${m[2] ?? '/'}`)?.path ?? buildTemplates([{ method: 'GET', origin: m[1], path: m[2] ?? '/', calls: 1 }], null).get(`GET ${m[1]}${m[2] ?? '/'}`).path;
-  if (hash === -1) return `${m[1]}${path}`;
-  const route = screen.slice(hash + 1);
-  const bang = route.startsWith('!') ? '!' : '';
-  const routePath = route.slice(bang.length);
-  const named = buildTemplates([{ method: 'GET', origin: m[1], path: routePath, calls: 1 }], null).get(`GET ${m[1]}${routePath}`).path;
-  return `${m[1]}${path}#${bang}${named}`;
 }
 
 /** What a param's node says, in a word or two, as the parameter list has it. */
@@ -390,6 +376,7 @@ function endpointJson(e, templates) {
     evidence: chosen(e.evidence),
   };
   if (e.kind === 'document') json.titleTails = sortedCounts(e.titles ?? {});
+  if (e.maps && Object.keys(e.maps).length) json.sourceMaps = Object.keys(e.maps).sort();
   if (e.kind !== 'api') return json;
   const parameters = [];
   for (const param of e.template.params) {

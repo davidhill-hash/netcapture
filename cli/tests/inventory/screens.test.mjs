@@ -1,0 +1,457 @@
+// A project's screens (cli/inventory/screens.mjs) and their coverage
+// (cli/inventory/coverage.mjs): from the shop walks the browser tests
+// record (cli/tests/fixtures/), read from their pages' HTML without events
+// and with them alike; and from captures written to make a point: a
+// top-level document told from a frame's, a worker's and a redirect's, in
+// a HAR without frames too, across seqs; a prerendered document; a single-
+// page app's routes, hash routes among them, from navigate events, an
+// anchor in the page that is no visit, and a link to a route never visited;
+// buttons and clickable anchors from HTML and from outlines, one never
+// clicked, matched to clicks by their names whatever their numbers; forms
+// from HTML and outlines as one, never submitted, partly sent, and a
+// _method override; links never followed by their template and query
+// names, counted by the most one page held, downloads, external links,
+// mailto:, logouts and destructive targets; a query parameter that routes a
+// screen, one that does not, and a route rule; the state carried from seq
+// to seq, and events read after entries, as a HAR has them; what a page
+// wrote masked; and the same report whatever order captures come in.
+//
+//   node cli/tests/inventory/screens.test.mjs
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { buildCoverage } from '../../inventory/coverage.mjs';
+import { createDigester } from '../../inventory/digest.mjs';
+import { buildInventory, canonicalJson } from '../../inventory/merge.mjs';
+import { parseRules } from '../../inventory/rules.mjs';
+import { buildScreens, nameKey, titleTemplate } from '../../inventory/screens.mjs';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    if (typeof out?.then === 'function') throw new Error('check bodies must be synchronous');
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const NONE = parseRules('');
+const SHOP = 'http://blog.example.test:8790';
+const BLOG = 'https://blog.example.com';
+const fixture = (name) => JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url)), 'utf8'));
+
+/** A HAR's log as one capture's digests, its entries cut into `cut` seqs, each with its own events. */
+function captureOf(log, { id = log._capture?.id ?? 'capture', rules = NONE, cut = 1, policy = log._capture?.policy ?? null, eventsLast = false } = {}) {
+  const digests = [];
+  let state = null;
+  let offset = 0;
+  const entries = log.entries;
+  const events = log._events ?? [];
+  const size = Math.max(1, Math.ceil(entries.length / cut));
+  const perSeq = Math.max(1, Math.ceil(events.length / cut));
+  for (let k = 0; k < cut; k++) {
+    const d = createDigester({ rules, state, offset });
+    for (const page of log.pages ?? []) d.addPage(page);
+    // A chunk view gives a seq's events before its entries; a HAR, all its entries before log._events.
+    if (!eventsLast) for (const event of events.slice(k * perSeq, (k + 1) * perSeq)) d.addEvent(event);
+    for (const entry of entries.slice(k * size, (k + 1) * size)) d.addEntry(entry);
+    if (eventsLast) for (const event of events.slice(k * perSeq, (k + 1) * perSeq)) d.addEvent(event);
+    const done = d.finish();
+    digests.push(JSON.parse(JSON.stringify(done.digest)));
+    state = JSON.parse(JSON.stringify(done.state));
+    offset += done.digest.entries;
+  }
+  return { id, startedAt: log._capture?.startedAt ?? '2026-10-27T10:00:00.000Z', endedAt: null, status: 'finished', policy, digests };
+}
+
+/** The screens and coverage of `captures`, as the commands build them. */
+function report(captures, rules = NONE) {
+  const { inventory, templates } = buildInventory({ project: 'blog', captures, rules, types: 'all', version: '1.2.0' });
+  const built = buildScreens({ captures, rules, inventory, templates });
+  return { inventory, ...built, coverage: buildCoverage({ screens: built.screens, inventory, captures: built.captures }) };
+}
+
+// --- captures written to make a point -------------------------------------------
+
+const T0 = Date.parse('2026-10-27T10:00:00.000Z');
+/** A capture's log, built entry by entry and event by event. */
+function logOf(id) {
+  let clock = T0;
+  let pages = 0;
+  let requests = 0;
+  const log = { _capture: { id, startedAt: new Date(T0).toISOString() }, pages: [], entries: [], _events: [] };
+  const tick = (ms = 10) => (clock += ms);
+  const at = () => new Date(clock).toISOString();
+  const b = {
+    log,
+    /** A new page of the tab, begun now. */
+    page(url) {
+      pages += 1;
+      const page = { id: `page_${pages}`, startedDateTime: at(), title: url };
+      log.pages.push(page);
+      return page.id;
+    },
+    /** A document of `page`: the tab's top frame by default. */
+    doc(page, url, html, { method = 'GET', status = 200, frame = 'TOP', tab = 7, target = null, requestId = null, begin = false } = {}) {
+      if (!begin) tick();
+      requests += 1;
+      const entry = {
+        pageref: page, startedDateTime: at(), time: 5, _resourceType: 'document', _tabId: tab, _frameId: frame, _requestId: requestId ?? `R${requests}`,
+        request: { method, url, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 0 },
+        response: { status, statusText: '', headers: status >= 300 && status < 400 ? [{ name: 'Location', value: '/next' }] : [], cookies: [], content: html === null ? { size: 0, mimeType: 'text/html' } : { size: html.length, mimeType: 'text/html; charset=utf-8', text: html }, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: -1 },
+        cache: {}, timings: { send: 0, wait: 5, receive: 0 },
+      };
+      if (target) entry._target = target;
+      log.entries.push(entry);
+      return entry;
+    },
+    /** An API call or a form's request of `page`. */
+    call(page, method, url, { body = null, mime = 'application/x-www-form-urlencoded', type = 'fetch', status = 200, tab = 7, override = null } = {}) {
+      tick();
+      requests += 1;
+      const entry = {
+        pageref: page, startedDateTime: at(), time: 5, _resourceType: type, _tabId: tab, _frameId: 'TOP', _requestId: `R${requests}`,
+        request: { method, url, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: body ? body.length : 0, ...(body !== null ? { postData: { mimeType: mime, text: body } } : {}) },
+        response: { status, statusText: '', headers: [], cookies: [], content: { size: 2, mimeType: 'application/json', text: '{}' }, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 2 },
+        cache: {}, timings: { send: 0, wait: 5, receive: 0 },
+      };
+      if (override) entry._methodOverride = override;
+      log.entries.push(entry);
+      return entry;
+    },
+    /** An event of the tab's top frame, now. */
+    event(kind, fields) {
+      tick(1);
+      log._events.push({ id: `b.${log._events.length + 1}`, kind, t: clock, tab: 7, frame: 'TOP', top: true, ...fields });
+    },
+  };
+  return b;
+}
+
+const ADMIN = `<!doctype html><html><head><title>Dashboard – Blog admin</title></head><body>
+<nav><a href="/admin/posts">Posts</a> <a href="/admin/settings">Settings</a> <a href="/admin/users/1">Ada</a> <a href="/admin/users/2">Grace</a>
+<a href="https://help.example.org/docs">Help</a> <a href="mailto:help@example.com">Mail</a> <a href="/logout">Log out</a>
+<a href="/exports/posts.csv" download>Export</a> <a href="#/stats">Stats</a> <a href="#/activity">Activity</a></nav>
+<main><h1>Dashboard</h1><button data-bs-toggle="modal" data-bs-target="#help">Help</button> <button hx-post="/admin/cache/clear">Clear cache</button>
+<div data-endpoint="/admin/api/stats"></div></main></body></html>`;
+const POSTS = (n) => `<!doctype html><html><head><title>Posts – Blog admin</title></head><body><main><h1>Posts</h1>
+<form role="search" method="get" action="/admin/posts" aria-label="Search"><input type="search" name="q"><select name="status"><option>draft<option>published</select><button>Search</button></form>
+<p><a href="#">Bulk edit</a> <a href="/admin/posts?page=2" rel="next">Next</a></p>
+<table>${Array.from({ length: n }, (_, i) => `<tr><td><a href="/admin/posts/${i + 1}/edit">Post ${i + 1}</a></td><td><button>Edit</button> <input type="checkbox" aria-label="Select post ${i + 1}"> <button type="button">Select post ${i + 1}</button></td></tr>`).join('')}</table></main></body></html>`;
+const EDIT = (id) => `<!doctype html><html><head><title>Edit post ${id} – Blog admin</title></head><body><main><h1>Edit post</h1>
+<form method="post" action="/admin/posts/${id}" enctype="multipart/form-data" aria-label="Edit post"><input type="hidden" name="_method" value="patch"><input type="hidden" name="_csrf" value="csrf-secret-77">
+<input name="post[title]" required><textarea name="post[body]"></textarea><input type="checkbox" name="post[featured]"><input type="file" name="post[cover]">
+<button>Save</button></form>
+<form method="post" action="/admin/posts/${id}/archive" aria-label="Archive"><input name="reason"><button>Archive</button></form>
+<a href="/admin/posts/${id}" data-method="delete">Delete</a> <a href="#" id="preview">Preview</a></main></body></html>`;
+
+/** The walk through the blog admin: the dashboard, a route, the posts, an edit saved; clicks and outlines as Standard records them. */
+function adminWalk({ id = '20261027-100000-admin', events = true } = {}) {
+  const b = logOf(id);
+  const p1 = b.page(`${BLOG}/admin`);
+  b.doc(p1, `${BLOG}/admin?token=walk`, ADMIN, { begin: true });
+  // A frame of the dashboard, and a worker's document: no screens of their own.
+  b.doc(p1, `${BLOG}/admin/widget`, '<title>Widget</title><a href="/admin/widget/more">More</a>', { frame: 'CHILD' });
+  b.doc(p1, `${BLOG}/admin/oopif`, '<title>Frame</title>', { frame: 'OTHER', target: { type: 'iframe', url: `${BLOG}/admin/oopif` } });
+  if (events) {
+    b.event('navigate', { url: `${BLOG}/admin?token=walk`, page: p1, how: 'load', title: 'Dashboard – Blog admin' });
+    b.event('outline', { url: `${BLOG}/admin?token=walk`, page: p1, reason: 'load', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'button', name: 'Help', type: 'submit' }, { d: 1, role: 'button', name: 'Clear cache', type: 'submit' }] } });
+    b.event('click', { url: `${BLOG}/admin?token=walk`, page: p1, role: 'link', name: 'Stats' });
+    b.event('navigate', { url: `${BLOG}/admin?token=walk#/stats`, page: p1, how: 'same-document', title: 'Dashboard – Blog admin' });
+    b.event('click', { url: `${BLOG}/admin?token=walk#/stats`, page: p1, role: 'button', name: 'Help' });
+    b.event('click', { url: `${BLOG}/admin?token=walk#/stats`, page: p1, role: 'link', name: 'Posts' });
+  }
+  const p2 = b.page(`${BLOG}/admin/posts`);
+  b.doc(p2, `${BLOG}/admin/posts?token=walk`, POSTS(3), { begin: true });
+  if (events) {
+    b.event('navigate', { url: `${BLOG}/admin/posts?token=walk`, page: p2, how: 'load', title: 'Posts – Blog admin' });
+    // A button the page's script added: in its outline only. The search form, whose role is search, is a landmark there, its button no form's.
+    b.event('outline', { url: `${BLOG}/admin/posts?token=walk`, page: p2, reason: 'load', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'search' }, { d: 2, role: 'searchbox', name: 'Search', field: 'q' }, { d: 2, role: 'button', name: 'Search', type: 'submit' }, { d: 1, role: 'button', name: 'Export CSV', type: 'button' }, { d: 1, role: 'button', name: 'Bulk edit', implicit: true }, { d: 1, role: 'link', name: 'Post 1', href: '/admin/posts/1/edit' }] } });
+    b.event('outline', { url: `${BLOG}/admin/posts?token=walk`, page: p2, reason: 'action', detail: { same: 'b.9' } });
+    b.event('click', { url: `${BLOG}/admin/posts?token=walk`, page: p2, role: 'button', name: 'Select post 2' });
+    b.event('submit', { url: `${BLOG}/admin/posts?token=walk`, page: p2, method: 'GET', action: '/admin/posts', name: 'Search' });
+    b.event('click', { url: `${BLOG}/admin/posts?token=walk`, page: p2, role: 'link', name: 'Post 2' });
+  }
+  const p3 = b.page(`${BLOG}/admin/posts/2/edit`);
+  b.doc(p3, `${BLOG}/admin/posts/2/edit?token=walk`, EDIT(2), { begin: true });
+  if (events) {
+    b.event('navigate', { url: `${BLOG}/admin/posts/2/edit?token=walk`, page: p3, how: 'load', title: 'Edit post 2 – Blog admin' });
+    // The edit form's outline: the form by its method, without its hidden _method, merged with the HTML's.
+    b.event('outline', { url: `${BLOG}/admin/posts/2/edit?token=walk`, page: p3, reason: 'load', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'form', name: 'Edit post', method: 'POST', action: '/admin/posts/2' }, { d: 1, role: 'textbox', name: 'Title', field: 'post[title]' }, { d: 1, role: 'checkbox', name: 'Featured', field: 'post[featured]' }, { d: 1, role: 'button', name: 'Save', type: 'submit' }, { d: 0, role: 'button', name: 'Preview', implicit: true }] } });
+    b.event('click', { url: `${BLOG}/admin/posts/2/edit?token=walk`, page: p3, role: 'link', name: 'Preview' });
+    b.event('click', { url: `${BLOG}/admin/posts/2/edit?token=walk`, page: p3, role: 'button', name: 'Save' });
+    b.event('submit', { url: `${BLOG}/admin/posts/2/edit?token=walk`, page: p3, method: 'POST', override: 'PATCH', action: '/admin/posts/2', name: 'Edit post' });
+  }
+  const boundary = '----x';
+  const body = [`--${boundary}`, 'Content-Disposition: form-data; name="_method"', '', 'patch', `--${boundary}`, 'Content-Disposition: form-data; name="_csrf"', '', 'csrf-secret-77', `--${boundary}`, 'Content-Disposition: form-data; name="post[title]"', '', 'Spring', `--${boundary}`, 'Content-Disposition: form-data; name="post[body]"', '', 'Text', `--${boundary}`, 'Content-Disposition: form-data; name="post[cover]"; filename=""', 'Content-Type: application/octet-stream', '', '', `--${boundary}--`, ''].join('\r\n');
+  b.call(p3, 'POST', `${BLOG}/admin/posts/2`, { body, mime: `multipart/form-data; boundary=${boundary}`, type: 'document', status: 302, override: 'PATCH' });
+  const p4 = b.page(`${BLOG}/admin/posts`);
+  b.doc(p4, `${BLOG}/admin/posts?token=walk&saved=1`, POSTS(3), { begin: true });
+  if (events) b.event('navigate', { url: `${BLOG}/admin/posts?token=walk&saved=1`, page: p4, how: 'load', title: 'Posts – Blog admin' });
+  return b.log;
+}
+
+const walk = adminWalk();
+const { screens, coverage, captures: seen } = report([captureOf(walk)]);
+const byPath = (list, path) => list.find((s) => s.path === path);
+
+check('screens: top-level documents and routes, not a frame\'s document nor a worker\'s; a route from a same-document navigation', () => {
+  assert.deepEqual(screens.map((s) => [s.method, s.origin, s.path, s.visits]), [
+    ['GET', BLOG, '/admin', 1],
+    ['GET', BLOG, '/admin#/stats', 1],
+    ['GET', BLOG, '/admin/posts', 2],
+    ['GET', BLOG, '/admin/posts/{postId}/edit', 1],
+  ]);
+  assert.deepEqual(seen, [{ id: '20261027-100000-admin', actions: true, navigations: true }]);
+  const posts = byPath(screens, '/admin/posts');
+  assert.equal(posts.title, 'Posts – Blog admin');
+  assert.deepEqual(posts.headings, [{ text: 'Posts', count: 2 }]);
+  assert.deepEqual(posts.from, { html: 2, outlines: 2 });
+  assert.deepEqual(posts.queries, [['saved', 'token'], ['token']]);
+});
+
+check('a screen\'s forms, from its HTML and its outline as one: its fields, a _method override, CSRF fields by name, its submits', () => {
+  const edit = byPath(screens, '/admin/posts/{postId}/edit');
+  assert.deepEqual(edit.forms.map((f) => [f.name, f.method, f.override, f.action.path, f.fields.map((x) => `${x.name}:${x.type}`), f.tokens, f.from]), [
+    ['Edit post', 'POST', 'PATCH', '/admin/posts/{postId}', ['post[title]:text', 'post[body]:textarea', 'post[featured]:checkbox', 'post[cover]:file'], ['_csrf'], { html: 1, outline: 1 }],
+    ['Archive', 'POST', null, '/admin/posts/{postId}/archive', ['reason:text'], [], { html: 1 }],
+  ]);
+  assert.deepEqual(edit.submits, [{ method: 'PATCH', origin: BLOG, path: '/admin/posts/{postId}', count: 1 }]);
+  assert.ok(!JSON.stringify(screens).includes('csrf-secret-77'), 'a CSRF field\'s value is never kept');
+});
+
+check('a screen\'s links by template and query names, and its buttons and clickable anchors, with their clicks, by name whatever their numbers', () => {
+  const posts = byPath(screens, '/admin/posts');
+  // Counted on every visit, the most one page held: the table's three rows.
+  assert.deepEqual(posts.links.map((l) => [l.method, l.path, l.query, l.count, l.most, l.texts.map((t) => t.text)]), [
+    ['GET', '/admin/posts', ['page'], 2, 1, ['Next']],
+    ['GET', '/admin/posts/{postId}/edit', [], 7, 3, ['Post 1', 'Post 2', 'Post 3']],
+  ]);
+  assert.deepEqual(posts.controls.map((c) => [c.role, c.name, c.via, c.clicks, c.from]), [
+    ['link', 'Bulk edit', 'anchor', 0, { html: 2, outline: 1 }],
+    ['button', 'Edit', 'button', 0, { html: 6 }],
+    ['button', 'Export CSV', 'outline', 0, { outline: 1 }],
+    ['button', 'Select post {n}', 'button', 1, { html: 6 }],
+  ]);
+  assert.equal(nameKey('Select  post 12'), nameKey('select post 3'));
+  const admin = byPath(screens, '/admin');
+  assert.deepEqual(admin.attrs.map((a) => [a.element, a.attr, a.path]), [['div', 'data-endpoint', '/admin/api/stats']]);
+  assert.deepEqual(admin.controls.map((c) => [c.name, c.via, c.opens, c.clicks]), [['Clear cache', 'button', null, 0], ['Help', 'button', '#help', 1]]);
+});
+
+check('coverage: links never followed by template and query names, a hash route among them; downloads; what is skipped', () => {
+  assert.deepEqual(coverage.neverVisited.map((v) => [v.path, v.query, v.links, v.texts.map((t) => t.text), v.on.map((o) => o.path)]), [
+    ['/admin#/activity', [], 1, ['Activity'], ['/admin']],
+    ['/admin/posts', ['page'], 1, ['Next'], ['/admin/posts']],
+    ['/admin/settings', [], 1, ['Settings'], ['/admin']],
+    ['/admin/users/{userId}', [], 2, ['Ada', 'Grace'], ['/admin']],
+  ]);
+  assert.deepEqual(coverage.downloads.map((d) => [d.path, d.texts[0].text]), [['/exports/posts.csv', 'Export']]);
+  assert.deepEqual(coverage.skipped, { external: 1, schemes: { mailto: 1 }, logout: 1 });
+});
+
+check('coverage: forms and requests never sent, a destructive one flagged; fields of a form never sent; a GET form submitted by its submit event', () => {
+  assert.deepEqual(coverage.neverSubmitted.map((x) => [x.kind, x.method, x.path, x.via, x.text, x.fields, x.destructive]), [
+    ['link', 'POST', '/admin/cache/clear', 'hx-post', 'Clear cache', [], false],
+    ['link', 'DELETE', '/admin/posts/{postId}', 'data-method', 'Delete', [], true],
+    ['form', 'POST', '/admin/posts/{postId}/archive', null, 'Archive', ['reason'], false],
+  ]);
+  assert.deepEqual(coverage.partly.map((p) => [p.name, p.method, p.path, p.fields]), [['Edit post', 'PATCH', '/admin/posts/{postId}', ['post[featured]']]]);
+});
+
+check('coverage: buttons and clickable anchors never clicked, from the page\'s HTML and from outlines', () => {
+  assert.deepEqual(coverage.neverClicked.map((c) => [c.on.path, c.role, c.name, c.via]), [
+    ['/admin', 'button', 'Clear cache', 'button'],
+    ['/admin/posts', 'link', 'Bulk edit', 'anchor'],
+    ['/admin/posts', 'button', 'Edit', 'button'],
+    ['/admin/posts', 'button', 'Export CSV', 'outline'],
+  ]);
+  assert.equal(coverage.clicksRecorded, 1);
+  assert.equal(coverage.controlsNotKnown, 0);
+});
+
+check('without page activity, screens are read from documents alone, and what was clicked is not known', () => {
+  const plain = report([captureOf(adminWalk({ id: '20261027-090000-network', events: false }))]);
+  assert.deepEqual(plain.screens.map((s) => [s.path, s.visits]), [['/admin', 1], ['/admin/posts', 2], ['/admin/posts/{postId}/edit', 1]]);
+  assert.equal(plain.coverage.clicksRecorded, 0);
+  assert.deepEqual(plain.coverage.neverClicked, []);
+  assert.ok(plain.coverage.controlsNotKnown > 0);
+  // A capture with page activity says what a capture without it could not.
+  const both = report([captureOf(adminWalk({ id: '20261027-090000-network', events: false })), captureOf(walk)]);
+  assert.deepEqual(both.coverage.neverClicked.map((c) => c.name), coverage.neverClicked.map((c) => c.name));
+  assert.equal(both.screens.find((s) => s.path === '/admin/posts').visits, 4);
+});
+
+check('a redirect is no visit: the document it leads to is, without frames as an imported HAR has none', () => {
+  const b = logOf('redirects');
+  const p = b.page(`${BLOG}/old`);
+  b.doc(p, `${BLOG}/old`, null, { status: 301, frame: null, tab: null, requestId: 'X', begin: true });
+  b.doc(p, `${BLOG}/new`, '<title>New</title>', { frame: null, tab: null, requestId: 'X' });
+  b.doc(p, `${BLOG}/frame`, '<title>Frame</title>', { frame: null, tab: null });
+  for (const e of b.log.entries) {
+    delete e._frameId;
+    delete e._tabId;
+  }
+  assert.deepEqual(report([captureOf(b.log)]).screens.map((s) => [s.path, s.visits, s.title]), [['/new', 1, 'New']]);
+});
+
+check('a query parameter routes a screen when it is on most visits and its values show different titles; one that does not, and a route rule', () => {
+  const b = logOf('routes');
+  // page= shows a title of its own; lang= is one value; q= a search, whatever the page.
+  const visits = [['list', 'Posts', 'tea'], ['edit', 'Edit post', 'tea'], ['list', 'Posts', 'mug'], ['new', 'New post', 'mug'], ['edit', 'Edit post', 'mug']];
+  for (const [page, title, q] of visits) {
+    const p = b.page(`${BLOG}/index.php`);
+    b.doc(p, `${BLOG}/index.php?page=${page}&lang=en&q=${q}`, `<title>${title}</title>`, { begin: true });
+  }
+  const routed = report([captureOf(b.log)]);
+  assert.deepEqual(routed.screens.map((s) => [s.path, s.routing, s.visits, s.title]), [
+    ['/index.php', 'page=edit', 2, 'Edit post'],
+    ['/index.php', 'page=list', 2, 'Posts'],
+    ['/index.php', 'page=new', 1, 'New post'],
+  ]);
+  // One value only: no route, whatever the rule of 80%; a rule names one all the same.
+  const one = logOf('one');
+  for (let i = 0; i < 3; i++) one.doc(one.page(`${BLOG}/search`), `${BLOG}/search?tab=all`, '<title>Search</title>', { begin: true });
+  assert.deepEqual(report([captureOf(one.log)]).screens.map((s) => [s.path, s.routing]), [['/search', null]]);
+  const rules = parseRules('route /search by query:tab');
+  assert.deepEqual(report([captureOf(one.log, { rules })], rules).screens.map((s) => [s.path, s.routing]), [['/search', 'tab=all']]);
+});
+
+check('cut into seqs, with the state carried, the screens are the same, events named by their n across the capture', () => {
+  const whole = report([captureOf(walk)]);
+  const cut = report([captureOf(walk, { cut: 4 })]);
+  assert.equal(canonicalJson(cut.screens), canonicalJson(whole.screens));
+  assert.equal(canonicalJson(cut.coverage), canonicalJson(whole.coverage));
+  assert.ok(whole.screens.every((s) => s.evidence.length && s.evidence.every((x) => /^[re]\d+$/.test(x.ref))));
+});
+
+check('read as a HAR is, its events after its entries, the screens and coverage are those of the chunk views', () => {
+  const chunked = report([captureOf(walk)]);
+  const har = report([captureOf(walk, { eventsLast: true })]);
+  assert.equal(canonicalJson(har.screens), canonicalJson(chunked.screens));
+  assert.equal(canonicalJson(har.coverage), canonicalJson(chunked.coverage));
+});
+
+check('an anchor in the page is no visit, nor a route to the screen the tab shows; a prerendered document is none until it is shown', () => {
+  const b = logOf('anchors');
+  const p = b.page(`${BLOG}/guide`);
+  b.doc(p, `${BLOG}/guide`, '<title>Guide</title><a href="#install">Install</a> <a href="/guide?page=2">Next</a>', { begin: true });
+  b.event('navigate', { url: `${BLOG}/guide`, page: p, how: 'load' });
+  b.event('navigate', { url: `${BLOG}/guide#install`, page: p, how: 'same-document' });
+  // A route of the same screen, by pushState: its query names count, as a visit's do, for the link to page 2.
+  b.event('navigate', { url: `${BLOG}/guide?page=2`, page: p, how: 'same-document' });
+  b.event('navigate', { url: `${BLOG}/guide#/faq`, page: p, how: 'same-document' });
+  const ahead = b.page(`${BLOG}/later`);
+  b.doc(ahead, `${BLOG}/later`, '<title>Later</title>', { begin: true })._prerender = true;
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits]), [['/guide', 1], ['/guide#/faq', 1]]);
+  assert.deepEqual(r.coverage.neverVisited, []);
+});
+
+check('a frame\'s document in a later seq of a HAR without frames is no visit: the page\'s first document was read before', () => {
+  const b = logOf('frameless');
+  const p = b.page(`${BLOG}/home`);
+  b.doc(p, `${BLOG}/home`, '<title>Home</title>', { frame: null, tab: null, begin: true });
+  b.call(p, 'GET', `${BLOG}/api/a`);
+  b.doc(p, `${BLOG}/embed`, '<title>Embed</title>', { frame: null, tab: null });
+  for (const e of b.log.entries) {
+    delete e._frameId;
+    delete e._tabId;
+  }
+  // The page is in the first seq only, as a chunk carries the pages first seen in it.
+  const capture = captureOf({ ...b.log, pages: [] }, { cut: 2 });
+  const first = createDigester({ rules: NONE });
+  for (const page of b.log.pages) first.addPage(page);
+  for (const entry of b.log.entries.slice(0, 2)) first.addEntry(entry);
+  const one = first.finish();
+  const second = createDigester({ rules: NONE, state: JSON.parse(JSON.stringify(one.state)), offset: 2 });
+  second.addEntry(b.log.entries[2]);
+  capture.digests = [JSON.parse(JSON.stringify(one.digest)), JSON.parse(JSON.stringify(second.finish().digest))];
+  assert.deepEqual(report([capture]).screens.map((s) => [s.path, s.visits]), [['/home', 1]]);
+});
+
+check('a link on a page and on its route, as their outlines show it, is one link; a button the HTML names is named by it, however many outlines saw it', () => {
+  const b = logOf('route-links');
+  const p = b.page(`${BLOG}/home`);
+  b.doc(p, `${BLOG}/home`, '<title>Home</title><a href="/about">About</a> <a href="#/news">News</a> <button>Go</button>', { begin: true });
+  const nodes = [{ d: 0, role: 'link', name: 'About', href: '/about' }, { d: 0, role: 'button', name: 'Go', type: 'submit' }];
+  b.event('navigate', { url: `${BLOG}/home`, page: p, how: 'load' });
+  b.event('outline', { url: `${BLOG}/home`, page: p, reason: 'load', detail: { format: 'outline/1', nodes } });
+  b.event('outline', { url: `${BLOG}/home`, page: p, reason: 'action', detail: { format: 'outline/1', nodes } });
+  b.event('navigate', { url: `${BLOG}/home#/news`, page: p, how: 'same-document' });
+  b.event('outline', { url: `${BLOG}/home#/news`, page: p, reason: 'route', detail: { format: 'outline/1', nodes } });
+  b.event('outline', { url: `${BLOG}/home#/news`, page: p, reason: 'action', detail: { format: 'outline/1', nodes } });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.neverVisited.map((v) => [v.path, v.links, v.on.map((o) => o.path)]), [['/about', 1, ['/home', '/home#/news']]]);
+  const home = r.screens.find((s) => s.path === '/home');
+  assert.deepEqual(home.controls.map((c) => [c.name, c.via, c.from]), [['Go', 'button', { html: 1, outline: 2 }]]);
+  assert.deepEqual(r.screens.find((s) => s.path === '/home#/news').controls.map((c) => [c.name, c.via, c.from]), [['Go', 'outline', { outline: 2 }]]);
+});
+
+check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
+  const b = logOf('tokens');
+  const jwt = `eyJhbGciOiJIUzI1NiJ9.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'.repeat(8)}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;
+  b.doc(b.page(`${BLOG}/invite`), `${BLOG}/invite`, `<title>Invite</title><a href="/join">${jwt}</a><button>Copy ${jwt}</button>`, { begin: true });
+  const json = canonicalJson(report([captureOf(b.log)]).screens);
+  assert.ok(!json.includes('eyJzdWIi'), json);
+  assert.ok(json.includes('"Copy [masked:token]"'), json);
+});
+
+check('the same report, byte for byte, whatever order the captures come in', () => {
+  const a = captureOf(walk);
+  const b = captureOf(adminWalk({ id: '20261027-090000-network', events: false }));
+  const one = report([a, b]);
+  const two = report([b, a]);
+  assert.equal(canonicalJson(one.screens), canonicalJson(two.screens));
+  assert.equal(canonicalJson(one.coverage), canonicalJson(two.coverage));
+});
+
+check('what a page wrote is masked: a token as a link\'s text, an option that is a card number', () => {
+  const b = logOf('hostile');
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+  b.doc(b.page(`${BLOG}/x`), `${BLOG}/x`, `<title>X</title><a href="/y">${jwt}</a><form action="/f"><select name="card"><option>4111 1111 1111 1111</select></form>`, { begin: true });
+  const json = canonicalJson(report([captureOf(b.log)]).screens);
+  assert.ok(!json.includes(jwt) && json.includes('[masked:token]'), 'a token is masked');
+  assert.ok(!json.includes('4111 1111 1111 1111') && json.includes('[masked:card]'), 'a card number is masked');
+});
+
+check('titles of a screen as a template: what they share, at a word\'s edge', () => {
+  assert.equal(titleTemplate(['Spring update – Blog', 'Autumn news – Blog']), '{…} – Blog');
+  assert.equal(titleTemplate(['Order 1001 – Shop', 'Order 1002 – Shop']), 'Order {…} – Shop');
+  assert.equal(titleTemplate(['Posts']), 'Posts');
+  assert.equal(titleTemplate(['a', 'b']), '{…}');
+  assert.equal(titleTemplate([]), null);
+});
+
+// --- the recorded shop walks ------------------------------------------------------
+
+const network = captureOf(fixture('acme-shop-network.har').log, { cut: 3 });
+const light = captureOf(fixture('acme-shop-light.har').log, { cut: 3 });
+
+check('the shop walks: the same screens read from the pages\' HTML alone and with navigate events', () => {
+  const summary = (r) => r.screens.filter((s) => s.from.html).map((s) => [s.path, s.visits, s.title, s.forms.length, s.links.length, s.controls.map((c) => c.name)]);
+  const fromHtml = report([network]);
+  const withEvents = report([light]);
+  assert.deepEqual(summary(withEvents), summary(fromHtml));
+  assert.deepEqual(summary(fromHtml), [
+    ['/shop', 3, 'Shop walk', 0, 2, ['Find customer', 'Missing order', 'Place order', 'Save customer']],
+    ['/shop/orders/{orderId}', 1, 'Order 1001 – Shop', 0, 1, []],
+    ['/shop/sign-in', 1, 'Sign in – Shop', 1, 0, []],
+  ]);
+  // Every link, form and button of the shop was used, but the Network-only walk recorded no clicks.
+  assert.equal(fromHtml.coverage.clicksRecorded, 0);
+  const both = report([network, light]);
+  assert.deepEqual([both.coverage.neverVisited, both.coverage.neverSubmitted, both.coverage.partly, both.coverage.neverClicked], [[], [], [], []]);
+  const shop = both.screens.find((s) => s.path === '/shop');
+  assert.deepEqual(shop.endpoints.slice(0, 2).map((e) => [e.method, e.path, e.calls]), [['GET', '/shop/api/orders/{orderId}', 12], ['POST', '/graphql', 6]]);
+  assert.deepEqual(shop.channels.map((c) => [c.kind, c.path, c.opened]), [['eventsource', '/sse', 6], ['websocket', '/ws', 6]]);
+  assert.deepEqual(shop.resources.map((r) => [r.type, r.path]), [['script', '/shop/shop.js'], ['stylesheet', '/shop/shop.css']]);
+});
+
+console.log('screens');
+console.log(results.join('\n'));

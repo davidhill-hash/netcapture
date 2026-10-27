@@ -1,0 +1,206 @@
+// What a project's captures never did of what its screens offered
+// (docs/export.md, Coverage): the links never followed, the forms and the
+// requests a link or a convention sends never sent, the fields of a form
+// never sent, the buttons and clickable anchors never clicked, the
+// downloads never fetched; and what is left out, links to other sites,
+// mailto: and tel:, and logouts, counted. Pure: screens (screens.mjs) and
+// the inventory (merge.mjs) in, plain JSON out, deterministic for the same
+// captures.
+//
+// A link is followed when a screen of its target's template was visited
+// with every query name the link has, or a GET of it was requested; its
+// query's values do not count, its names do, so that ?page=2 that no visit
+// carried is a page never seen. A form is submitted when a request of its
+// method (a `_method` field's when it has one) and its action's template
+// was made, and for a GET form one that carried one of its fields, or when
+// a submit of it was recorded; its fields that no such request sent are
+// listed as partly covered. A button or a clickable anchor is clicked when
+// a click was recorded on its screen of the same name, its numbers and its
+// case set aside, whatever role the page and the agent gave it; one seen
+// only on screens visited by captures without page activity is not known,
+// and counted as such. Logouts and targets that delete are flagged and
+// never suggested: a logout is left out, and a target whose method is
+// DELETE, or whose path deletes, destroys or removes, is listed as
+// destructive.
+
+import { splitScreen } from './screens.mjs';
+
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** A path that signs a person out. */
+const LOGOUT = /(?:^|[^a-z])(?:log-?out|log_out|logoff|log-off|sign-?out|sign_out|signoff)(?:$|[^a-z])/i;
+/** A path that deletes, destroys or removes. */
+const DESTRUCTIVE = /(?:^|[^a-z])(?:delete|destroy|remove)(?:$|[^a-z])/i;
+
+/** Whether `have` holds every name of `want`. */
+const covers = (have, want) => want.every((name) => have.includes(name));
+
+/** A screen's name as coverage lines name it: its path, and its route and routing query. */
+export const screenName = (s) => `${s.path}${s.routing ? `?${s.routing}` : ''}`;
+
+/**
+ * The coverage of `screens` (buildScreens()'s), with the inventory's
+ * endpoints (types 'all') and `captures` as buildScreens() gave them.
+ */
+export function buildCoverage({ screens, inventory, captures }) {
+  const pageOrigins = new Set(screens.map((s) => s.origin));
+  // What was visited, by template: each screen's query names; each GET's.
+  const visited = new Map();
+  const see = (key, names) => {
+    if (!visited.has(key)) visited.set(key, []);
+    visited.get(key).push(names);
+  };
+  for (const s of screens) for (const names of s.queries.length ? s.queries : [[]]) see(`${s.origin}${s.path}`, names);
+  const screenPaths = new Set(screens.map((s) => `${s.origin}${s.path}`));
+  const requested = new Map();
+  for (const e of inventory.endpoints) {
+    const key = `${e.method} ${e.origin}${e.path}`;
+    if (!requested.has(key)) requested.set(key, []);
+    requested.get(key).push(e);
+    if (e.method !== 'GET') continue;
+    // An API call's query names; a document's are its screen's, and of a
+    // frame's document or a static file none are kept: any will do.
+    if (e.kind === 'api') see(`${e.origin}${e.path}`, (e.parameters ?? []).filter((p) => p.in === 'query').map((p) => p.name));
+    else if (!screenPaths.has(`${e.origin}${e.path}`)) see(`${e.origin}${e.path}`, null);
+  }
+  const followed = (origin, path, query) => (visited.get(`${origin}${path}`) ?? []).some((names) => names === null || covers(names, query));
+  const submitted = new Set();
+  for (const s of screens) for (const sub of s.submits) submitted.add(`${sub.method} ${sub.origin}${sub.path}`);
+
+  const neverVisited = new Map();
+  const neverSubmitted = new Map();
+  /** A form, a submitter or a link of screen `s` whose request was never sent: once by what it is and where it goes, with the screens it is on. */
+  const unsent = (item, s, count) => {
+    const key = `${item.kind}\t${item.method} ${item.origin}${item.path}\t${item.text}\t${item.form ?? ''}`;
+    let have = neverSubmitted.get(key);
+    if (!have) {
+      have = { ...item, fields: [...item.fields], count: 0, on: new Map(), destructive: item.method === 'DELETE' || DESTRUCTIVE.test(item.path) };
+      neverSubmitted.set(key, have);
+    }
+    have.count += count;
+    have.inert &&= item.inert;
+    for (const f of item.fields) if (!have.fields.includes(f)) have.fields.push(f);
+    const where = screenName(s);
+    const at = have.on.get(where) ?? { origin: s.origin, path: s.path, routing: s.routing, count: 0 };
+    at.count += count;
+    have.on.set(where, at);
+  };
+  const partly = [];
+  const neverClicked = [];
+  const downloads = new Map();
+  const skipped = { external: new Set(), schemes: {}, logout: new Set() };
+  let unknownControls = 0;
+
+  for (const s of screens) {
+    const on = { origin: s.origin, path: s.path, routing: s.routing };
+    for (const link of s.links) {
+      if (link.scheme) {
+        skipped.schemes[link.scheme] = (skipped.schemes[link.scheme] ?? 0) + 1;
+        continue;
+      }
+      const key = `${link.method} ${link.origin}${link.path}${link.query.length ? `?${link.query.join('&')}` : ''}`;
+      if (LOGOUT.test(link.path)) {
+        skipped.logout.add(key);
+        continue;
+      }
+      if (!pageOrigins.has(link.origin) && !requested.has(`${link.method} ${link.origin}${link.path}`)) {
+        skipped.external.add(key);
+        continue;
+      }
+      if (link.method !== 'GET') {
+        if (requested.has(`${link.method} ${link.origin}${link.path}`)) continue;
+        unsent({ kind: 'link', method: link.method, origin: link.origin, path: link.path, via: link.via, text: link.texts[0]?.text ?? '', form: null, fields: [], inert: link.inert }, s, link.count);
+        continue;
+      }
+      if (followed(link.origin, link.path, link.query)) continue;
+      const into = link.download ? downloads : neverVisited;
+      let item = into.get(key);
+      if (!item) {
+        item = { method: 'GET', origin: link.origin, path: link.path, query: link.query, links: 0, texts: new Map(), on: new Map(), captures: 0, destructive: DESTRUCTIVE.test(link.path), inert: true };
+        into.set(key, item);
+      }
+      // A link to one target on several screens, as a page's and its route's, is one link.
+      item.links = Math.max(item.links, link.most || 1);
+      item.captures = Math.max(item.captures, link.captures);
+      item.inert &&= link.inert;
+      for (const t of link.texts) item.texts.set(t.text, (item.texts.get(t.text) ?? 0) + t.count);
+      const where = screenName(s);
+      const at = item.on.get(where) ?? { ...on, count: 0 };
+      at.count += link.count;
+      item.on.set(where, at);
+    }
+
+    for (const form of s.forms) {
+      const method = form.override ?? form.method;
+      if (form.method === 'DIALOG') continue;
+      const targets = [{ method, origin: form.action.origin, path: form.action.path, kind: 'form', text: form.name }];
+      for (const sub of form.submitters) if (sub.action) targets.push({ method: sub.method ?? method, origin: sub.action.origin, path: sub.action.path, kind: 'submitter', text: sub.text });
+      const fieldNames = form.fields.map((f) => f.name);
+      for (const t of targets) {
+        if (LOGOUT.test(t.path)) {
+          skipped.logout.add(`${t.method} ${t.origin}${t.path}`);
+          continue;
+        }
+        const calls = requested.get(`${t.method} ${t.origin}${t.path}`) ?? [];
+        let sent = calls.length > 0;
+        // A GET form is sent when a request carried one of its fields: a load of its action alone is a visit.
+        if (sent && t.method === 'GET' && fieldNames.length) sent = (visited.get(`${t.origin}${t.path}`) ?? []).some((names) => names === null || names.some((n) => fieldNames.includes(n)));
+        if (!sent && !submitted.has(`${t.method} ${t.origin}${t.path}`)) {
+          if (!pageOrigins.has(t.origin) && !calls.length) {
+            skipped.external.add(`${t.method} ${t.origin}${t.path}`);
+            continue;
+          }
+          unsent({ kind: t.kind, method: t.method, origin: t.origin, path: t.path, via: form.override ? '_method' : null, text: t.text ?? '', form: t.kind === 'submitter' ? form.name : null, fields: t.kind === 'form' ? fieldNames : [], inert: form.inert }, s, 1);
+          continue;
+        }
+        // A form sent by script, which a submit was recorded of but no request matched, says nothing of its fields.
+        if (t.kind !== 'form' || !sent) continue;
+        // The fields no request of it sent: by its query's names for a GET,
+        // its form or multipart fields otherwise.
+        const names = new Set();
+        let readable = false;
+        for (const e of calls) {
+          for (const p of e.parameters ?? []) if (p.in === 'query') names.add(p.name);
+          for (const f of e.requestBody?.fields ?? []) names.add(f.name);
+          if (t.method === 'GET' || Object.keys(e.requestBody?.kinds ?? {}).some((k) => k === 'form' || k === 'multipart')) readable = true;
+        }
+        if (t.method === 'GET') for (const q of visited.get(`${t.origin}${t.path}`) ?? []) for (const n of q ?? []) names.add(n);
+        if (!readable) continue;
+        const missing = fieldNames.filter((name) => !names.has(name));
+        if (missing.length) partly.push({ method: t.method, origin: t.origin, path: t.path, name: form.name, fields: missing, on });
+      }
+    }
+
+    for (const control of s.controls) {
+      if (control.clicks > 0) continue;
+      if (!control.seenWithActions) {
+        unknownControls += 1;
+        continue;
+      }
+      neverClicked.push({ role: control.role, name: control.name, via: control.via, href: control.href, opens: control.opens, count: control.count, from: control.from, inert: control.inert, on });
+    }
+  }
+
+  const listed = (map) =>
+    [...map.values()]
+      .map((item) => ({
+        ...item,
+        texts: [...item.texts].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0])).slice(0, 3).map(([text, count]) => ({ text, count })),
+        on: [...item.on.values()].sort((a, b) => b.count - a.count || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')),
+      }))
+      .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.query.join('&'), b.query.join('&')));
+  const where = (x) => `${x.on.origin}${x.on.path}${x.on.routing ?? ''}`;
+  return {
+    clicksRecorded: captures.filter((c) => c.actions).length,
+    captures: captures.length,
+    screens: screens.length,
+    neverVisited: listed(neverVisited),
+    neverSubmitted: [...neverSubmitted.values()]
+      .map((item) => ({ ...item, on: [...item.on.values()].sort((a, b) => b.count - a.count || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')) }))
+      .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.method, b.method) || cmp(a.kind, b.kind) || cmp(a.text, b.text) || cmp(a.form ?? '', b.form ?? '')),
+    partly: partly.sort((a, b) => cmp(where(a), where(b)) || cmp(a.path, b.path) || cmp(a.name ?? '', b.name ?? '')),
+    neverClicked: neverClicked.sort((a, b) => cmp(where(a), where(b)) || cmp(a.name, b.name) || cmp(a.role ?? '', b.role ?? '')),
+    controlsNotKnown: unknownControls,
+    downloads: listed(downloads),
+    skipped: { external: skipped.external.size, schemes: Object.fromEntries(Object.entries(skipped.schemes).sort((a, b) => cmp(a[0], b[0]))), logout: skipped.logout.size },
+  };
+}

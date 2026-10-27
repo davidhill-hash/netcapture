@@ -369,3 +369,31 @@ function oneNamePerPath(items, out) {
     }
   }
 }
+
+const ORIGIN_PATH = /^([a-z][a-z0-9+.-]*:\/\/[^/]+)(\/.*)?$/i;
+
+/** A path of `origin` named by the shapes of its values alone, as a path no request of the project had is. */
+export function pathTemplate(origin, path, method = 'GET') {
+  return buildTemplates([{ method, origin, path, calls: 1 }], null).get(`${method} ${origin}${path}`).path;
+}
+
+/**
+ * A screen's skeleton (screenSkeleton()) as its template: origin and path,
+ * a hash route named as paths are. `templates` is the Map buildTemplates()
+ * made, or the object of template paths merge.mjs's buildInventory()
+ * returns, by skeleton key; a path neither has is named by its value shapes
+ * alone.
+ */
+export function screenTemplate(screen, templates) {
+  const hash = screen.indexOf('#');
+  const base = hash === -1 ? screen : screen.slice(0, hash);
+  const m = ORIGIN_PATH.exec(base);
+  if (!m) return screen;
+  const key = `GET ${m[1]}${m[2] ?? '/'}`;
+  const known = templates instanceof Map ? templates.get(key)?.path : templates && Object.hasOwn(templates, key) ? templates[key] : undefined;
+  const path = known ?? pathTemplate(m[1], m[2] ?? '/');
+  if (hash === -1) return `${m[1]}${path}`;
+  const route = screen.slice(hash + 1);
+  const bang = route.startsWith('!') ? '!' : '';
+  return `${m[1]}${path}#${bang}${pathTemplate(m[1], route.slice(bang.length))}`;
+}

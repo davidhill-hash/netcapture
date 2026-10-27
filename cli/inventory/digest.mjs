@@ -36,16 +36,25 @@
 // often uploaded in a later seq than what the page loaded first, so a
 // digest names such a request's page (`pagerefs`), and the documents of the
 // pages it saw (`pages`), and the merge files it (merge.mjs).
+//
+// What the screens offered and what was done there, read from their
+// top-level documents' HTML, their outlines, and the navigations, clicks
+// and submits recorded, is the digest's `screens` (screens.mjs), with how
+// many actions, navigations and outlines the seq held (`activity`). A
+// script's or a stylesheet's source map, named by a SourceMap header or the
+// sourceMappingURL in the last 1 KB of its text, is kept as its template
+// (`maps`).
 
 import { normaliseEntry } from '../lib/normalise.mjs';
 import { htmlFacts } from './html.mjs';
 import { maskedValue } from './mask.mjs';
 import { newNode, observe, observeText, parseBody } from './shapes.mjs';
 import { ruleMatchesPath } from './rules.mjs';
+import { createScreenDigest } from './screens.mjs';
 import { screenSkeleton, shapeOf, skeletonOf } from './templates.mjs';
 
 /** The version of what a digest holds: a cached digest of another is read again. */
-export const ALGORITHM = 1;
+export const ALGORITHM = 2;
 /** How far back a data flow's source may be, and how many entries are compared at once. */
 export const FLOW_WINDOW_MS = 30 * 60_000;
 const FLOW_BATCH = 500;
@@ -342,9 +351,10 @@ function multipartParts(text, mime) {
  * next while it is read.
  */
 export function createDigester({ rules, state = null, offset = 0, sources = createSources() }) {
-  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict() };
+  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict(), screens: dict(), activity: null };
   // Where a tab's requests are filed: its routes, from events, and its pages' documents.
   const routes = new Map(Object.entries(state?.routes ?? {}).map(([tab, route]) => [tab, [route]]));
+  const screens = createScreenDigest({ rules, state: state?.screens ?? null });
   const pageDocs = new Map();
   const pageTitles = new Map();
   const pageStarts = new Map();
@@ -458,6 +468,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!r) return;
     const { entry, start, end, kind } = r;
     span(start, end);
+    if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);
     const { method, via, skeleton, url: raw0, post, postText, postValues, op, key } = r;
@@ -481,6 +492,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     bump(e.mime, mime);
     bump(e.req, postText ? bodyKind(post.mimeType, postText, post._encoding) : 'none');
     pending.push([key, 'e', entry._tabId ?? null, entry.pageref ?? null, start]);
+    if (kind === 'static') sourceMaps(e, entry, request, response, content, text);
 
     const facts = responseFacts(kind, content, text);
     if (kind === 'document') {
@@ -498,6 +510,33 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postValues) : [];
     batch.push({ e: kind === 'api' ? e : null, start, end, targets: kind === 'api' ? targets : [], sources: kind === 'static' ? [] : echoesLeftOut(responseSources(entry, request, facts), targets), source: `${key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
+  }
+
+  /** A script's or a stylesheet's source map, by its SourceMap header or the sourceMappingURL its text ends with: its template, or data: for one inlined. */
+  function sourceMaps(e, entry, request, response, content, text) {
+    const type = String(entry._resourceType ?? '').toLowerCase();
+    const kindOf = bodyKind(content.mimeType, text, content.encoding);
+    if (!(type === 'script' || type === 'stylesheet' || kindOf === 'js' || kindOf === 'css')) return;
+    const refs = [];
+    const named = header(response.headers, 'sourcemap') ?? header(response.headers, 'x-sourcemap');
+    if (named) refs.push(named.trim());
+    if (text && content.encoding !== 'base64') {
+      const found = [...text.slice(-1024).matchAll(/[#@]\s*sourceMappingURL=([^\s*'"]+)/g)];
+      if (found.length) refs.push(found[found.length - 1][1]);
+    }
+    for (const ref of refs.slice(0, 2)) {
+      let at = null;
+      if (/^data:/i.test(ref)) at = 'data:';
+      else {
+        try {
+          const skeleton = skeletonOf(new URL(ref, request.url).href, { rules, method: 'GET' });
+          if (skeleton) at = `${skeleton.origin}${skeleton.path}`;
+        } catch {
+          /* not a URL */
+        }
+      }
+      if (at) bump((e.maps ??= dict()), clip(at, 300));
+    }
   }
 
   function remember(pageref, screen) {
@@ -737,6 +776,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
 
   const events = [];
   function addEvent(event) {
+    screens.event(event);
     if (!isObject(event) || event.kind !== 'navigate' || typeof event.url !== 'string' || typeof event.t !== 'number') return;
     const screen = screenSkeleton(event.url, { rules, method: 'GET' });
     if (screen) events.push({ tab: String(event.tab ?? ''), t: event.t, screen, page: typeof event.page === 'string' ? event.page : null });
@@ -778,7 +818,10 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     }
     for (const [page, screen] of pageTitles) if (!pageDocs.has(page)) setOwn(digest.pages, page, screen);
     for (const [page, screen] of pageDocs) setOwn(digest.pages, page, screen);
-    const next = { routes: {} };
+    const seen = screens.finish();
+    digest.screens = seen.screens;
+    digest.activity = seen.activity;
+    const next = { routes: {}, screens: seen.state };
     for (const [tab, list] of routes) if (list.length) next.routes[tab] = list.at(-1);
     return { digest, state: next };
   }
