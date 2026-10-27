@@ -320,7 +320,7 @@ server must offer the [`events` feature](protocol.md#events), as for
 
 Prints a capture's page activity, one line per event, in the order recorded:
 its reference, its time in UTC, its tab, its kind and what it says. The
-extension records page activity with **Actions** on
+extension records page activity with **Actions** or **Outlines** on
 ([docs/extension.md](extension.md#page-activity)), and
 [docs/events.md](events.md) describes every kind. Events are referred to as
 `e<n>`, where `n` counts from 0 across the capture.
@@ -355,7 +355,10 @@ drag says how and how far, `(html)  by +12,+241`. A link names the event the
 value was entered in, where the request sent it, the request's id, and how
 they compare unless exactly (`e6  form:post[title]  req 6120.311
 (prefix)`), `<masked password>` for a credential; `fields` prints the links
-by request.
+by request. An outline gives the page's title and how many nodes of how
+many elements it kept, and why it was taken and after what (`"Shipping -
+Acme Shop"  41 nodes of 1208  (action, after e12)`), `skipped (cap)` for one
+not recorded; `outline` prints its nodes.
 
 - `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
   events of one tab; `--grep` the lines a case-insensitive regular expression
@@ -435,6 +438,66 @@ A link says that a request carried a value entered on the page, as a fact
 recorded when the request was sent; not that the action caused it. The
 server must offer the [`events` feature](protocol.md#events), as for
 `events`.
+
+### `outline <id> [<e#>] [--at <e#|r#|hh:mm:ss>] [--tab <n>] [--frames top|all] [--format text|json]`
+
+Prints what the page showed: an [outline](events.md#outline), as an
+indented list of its landmarks, headings, forms, controls with their
+values, dialogs, live regions and the first rows and items of its tables
+and lists. With `e<n>`, that outline; with `--at`, the page at a moment,
+the latest outline of its tab's top frame taken at or before it; with
+neither, the last one of the capture. It reads the capture's event rows and
+the outlines it prints, and for `--at r<n>` the index.
+
+```
+$ netcapture outline 20260909-164200-checkout --project acme-shop e13
+e13  16:42:15.310  https://shop.example.com/checkout/shipping  "Shipping - Acme Shop"  tab 7  action after e12 click button "Continue"  1280x800
+- main
+  - heading "Shipping address" [level=1]
+  - form "Shipping" (POST /api/cart/shipping)
+    - textbox "Full name" [field=fullName] [required] = "Jane Doe"
+    - textbox "Postcode" [field=postcode] [invalid] = ""
+      message "Enter a postcode"
+    - textbox "Password" [field=password] [type=password] = <masked password>
+    - button "Continue" [type=submit]
+  - status "Shipping options updated"
+  - list "Basket"
+    - listitem: "Blue mug, 1, $12.00"
+    - 48 more listitem
+(41 of 1,208 elements shown; hidden and decorative elements omitted)
+```
+
+The first line names the outline, when it was taken, the frame's URL, its
+title and tab, why it was taken (`load`, `route`, `action`, `input`,
+`manual` for Snapshot now, `stop`) and the event it was taken after, as
+`events` prints that event, its viewport, and `same as e<n>` for one the
+same as an earlier outline, whose nodes it prints. Each node is a line, two
+spaces deeper for each node it is in: its role and name, `[level=…]`,
+`[field=…]`, `[type=…]`, its states, `[implicit]` for a clickable element
+that is no control, a form's method and action, a link's or a frame's URL
+in parentheses, `= "<value>"` or `= <masked …>`, and its text after a
+colon; `text "…"` is text of its own, `- 48 more listitem` the siblings left
+out, `- (never described)` an element **Never describe elements matching**
+keeps out, and an invalid field's `message` is on a line of its own. The
+last line says how many of the frame's elements are shown, and when the
+walk was cut short, at which budget. One past the capture's 1,000th says it
+was not recorded.
+
+- `--at` takes an event (`e29`: the page when it happened, in its tab), a
+  request (`r618`: when it started, in its tab) or a time of day in UTC
+  (`10:15:21`, any tab unless `--tab` says).
+- `--frames all` also prints the outline of each frame inside the page as
+  it was then, after the page's: a frame is outlined once a person has
+  acted in it. With `top`, the default, the top frame's only.
+- `--format json` prints `{capture, project, outlines}`: each with its
+  `n`, the `n` of the outline it is the same as (`same`, or null), and the
+  `event` as stored, for one the same as another with that one's `detail`.
+
+A capture that recorded no outlines, as one recorded without
+**Outlines**, prints `outlines not recorded (policy: …)` and exits 1. The
+server must offer the [`events` feature](protocol.md#events), as for
+`events`. Outlines are listed with `events --kind outline`, and are lines
+of `timeline` too.
 
 ### `search <id> <text> [--in url|body|all] [--limit <n>]`
 
@@ -527,9 +590,9 @@ to. Read it in this order, a little at a time:
    the part that matters, and the second line says how to read on. A
    capture without page activity lists its requests the same way;
    `index --grep` and `search` find one by its URL or its bodies.
-2. `fields <id>`, for what was typed and where each value was sent, and
-   `event <id> e<n>`, for one event whole, the description of what it was
-   on included.
+2. `fields <id>`, for what was typed and where each value was sent,
+   `outline <id> --at e<n>`, for what the page showed then, and `event <id>
+   e<n>`, for one event whole, the description of what it was on included.
 3. `entry <id> <n>`, for one request whole, its headers and bodies
    included.
 

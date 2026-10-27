@@ -1,6 +1,6 @@
-// The commands that read a capture's page activity: timeline, events, event
-// and fields. They need a server with the events feature, and say so on one
-// without it.
+// The commands that read a capture's page activity: timeline, events, event,
+// fields and outline. They need a server with the events feature, and say so
+// on one without it.
 
 import { policyLine } from '../../extension/policy.js';
 import { fail, withProject } from '../lib/client.mjs';
@@ -8,6 +8,8 @@ import { fail, withProject } from '../lib/client.mjs';
 import { eventLine, eventRef, filterRows, idsOf, listOf, quote } from '../lib/events.mjs';
 // The map from the fields on screen to the fields of an API.
 import { fieldJson, fieldLines, fieldMap, linksRecorded } from '../lib/fields.mjs';
+// What the page showed, at a moment.
+import { outlineLines, pickOutlines } from '../lib/outline.mjs';
 // How a reader joins the entries of a live channel.
 import { isSegment, joinChannel } from '../lib/normalise.mjs';
 // The events and the requests in time, each request under the action it started after.
@@ -231,4 +233,93 @@ export async function event({ client }, id, ref) {
   const project = await client.projectOf(id);
   const data = await (await client.api(withProject(id, project, `&view=event&n=${n}`))).json();
   console.log(JSON.stringify(data.event, null, 2));
+}
+
+/**
+ * What the page showed: an outline (docs/events.md#outline), the one named,
+ * or the page at a moment (--at an event, a request or a time of day), by
+ * default the last: the latest outline of its tab's top frame taken at or
+ * before it, and with --frames all those of the frames inside it too. An
+ * outline the same as an earlier one is printed as that one. Reads the
+ * capture's event rows, and the outlines printed whole; for --at a request,
+ * its index too.
+ */
+export async function outline({ client, flag }, id, ref) {
+  if (!id) fail('outline takes the id of a capture');
+  const format = formatOf(flag);
+  const frames = choiceOf(flag, 'frames', ['top', 'all'], 'top or all') === 'all';
+  const tab = flag('tab');
+  if (tab != null && !/^\d+$/.test(tab)) fail('--tab takes a tab, as 3');
+  const n = ref == null ? null : eventRef(ref);
+  if (ref != null && n === null) fail('outline takes the outline to print, as e13');
+  const atText = flag('at');
+  if (atText != null && n !== null) fail('outline takes an outline or --at, not both');
+  const at = atText == null ? null : /^\d{1,2}:\d{2}/.test(atText) ? { clock: atText } : parseRef(atText);
+  if (atText != null && (!at || at.i !== undefined)) fail(`--at takes an event, a request or ${CLOCK_SAID}`);
+
+  await client.requireEvents();
+  const project = await client.projectOf(id);
+  const rows = (await (await client.api(withProject(id, project, '&view=events'))).json()).events;
+  const list = Array.isArray(rows) ? rows : [];
+  const ids = idsOf(list);
+  const byN = new Map(list.filter((row) => Number.isSafeInteger(row?.n)).map((row) => [row.n, row]));
+
+  // The outline asked for, or the moment and tab the page is read at.
+  let picked;
+  if (n !== null) {
+    const row = byN.get(n);
+    if (!row) fail(`no e${n} in ${id}`);
+    if (row.kind !== 'outline') fail(`e${n} is ${/^[a-z][a-z.-]{0,39}$/.test(String(row.kind)) ? `a ${row.kind} event` : 'not an outline'}; outlines are listed by events --kind outline`);
+    // With --frames all, the frames inside the page as they were then.
+    picked = { top: row, frames: frames && row.top === true ? pickOutlines(list, { at: row.t, tab: row.tab, frames: true }).frames : [] };
+  } else {
+    let moment = null;
+    let inTab = tab;
+    if (at?.kind === 'e') {
+      const row = byN.get(at.n);
+      if (!row) fail(`no ${atText} in ${id}`);
+      moment = row.t;
+      inTab ??= row.tab ?? null;
+    } else if (at?.kind === 'r') {
+      const index = await (await client.api(withProject(id, project, '&view=index'))).json();
+      const row = (index.entries ?? []).find((entry) => entry?.n === at.n);
+      if (!row) fail(`no ${atText} in ${id}`);
+      moment = Date.parse(row.at);
+      inTab ??= row.tab ?? null;
+    } else if (at?.clock) {
+      const span = spanOf(list, []);
+      const read = parseClock(at.clock, span.first, span.last);
+      if (!read) fail(`--at takes an event, a request or ${CLOCK_SAID}`);
+      moment = read.end - 1;
+    }
+    picked = pickOutlines(list, { at: moment, tab: inTab, frames });
+    if (!picked.top) {
+      // None at all is not that the page showed nothing: they were not recorded.
+      if (!list.some((row) => row?.kind === 'outline')) {
+        const index = await (await client.api(withProject(id, project, '&view=index'))).json();
+        fail(`outlines not recorded (policy: ${policyLine(index.capture)})`);
+      }
+      fail(`no outline of a top frame${inTab != null ? ` in tab ${inTab}` : ''}${atText != null ? ` at or before ${atText}` : ''} in ${id}`);
+    }
+  }
+
+  /** An outline whole, and the one it is the same as, if it is: its n then, and that one whole. */
+  const read = async (row) => {
+    const event = (await (await client.api(withProject(id, project, `&view=event&n=${row.n}`))).json()).event;
+    const same = typeof event?.detail?.same === 'string' ? (ids.get(event.detail.same) ?? null) : null;
+    const shown = same !== null ? (await (await client.api(withProject(id, project, `&view=event&n=${same}`))).json()).event : event;
+    const of = typeof row.of === 'string' ? (byN.get(ids.get(row.of)) ?? null) : null;
+    return { row, event, same, shown, of };
+  };
+  const outlines = [];
+  for (const row of [picked.top, ...picked.frames]) outlines.push(await read(row));
+  if (format === 'json') {
+    // Each as stored, and for one the same as another, with that one's detail and its n.
+    const json = outlines.map(({ row, event, same, shown }) => ({ n: row.n, same, event: same === null ? event : { ...event, detail: shown.detail } }));
+    return console.log(JSON.stringify({ capture: id, project, outlines: json }, null, 2));
+  }
+  outlines.forEach(({ row, same, shown, of }, i) => {
+    if (i) console.log('');
+    for (const line of outlineLines(row, { event: shown, same, ofRow: of, ids })) console.log(line);
+  });
 }

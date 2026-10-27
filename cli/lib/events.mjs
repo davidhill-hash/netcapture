@@ -248,6 +248,22 @@ export function describe(row, ids = null) {
       if (num(row.dx) && num(row.dy)) parts.push(`by ${signed(row.dx)},${signed(row.dy)}`);
       break;
     }
+    case 'outline': {
+      // What the page showed: its title and how much of it, why, and what it was taken after.
+      if (str(row.title)) parts.push(quote(row.title));
+      if (str(row.skipped)) {
+        parts.push(`skipped (${token(row.skipped)})`);
+      } else if (num(row.nodes)) {
+        parts.push(`${token(row.nodes, 12)} node${row.nodes === 1 ? '' : 's'}${num(row.total) ? ` of ${token(row.total, 12)}` : ''}`);
+      }
+      const why = [str(row.reason) ? token(row.reason) : 'outline'];
+      const n = str(row.of) ? ids?.get(row.of) : undefined;
+      if (n != null) why.push(`after e${token(n, 12)}`);
+      else if (str(row.of)) why.push(`after ${token(row.of, 64)}`);
+      if (str(row.truncated)) why.push(`cut short (${token(row.truncated)})`);
+      parts.push(`(${why.join(', ')})`);
+      break;
+    }
     case 'link': {
       // What was entered (e<n>), where a request sent it, and how they compare.
       const n = str(row.e) ? ids?.get(row.e) : undefined;

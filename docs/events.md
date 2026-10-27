@@ -27,8 +27,9 @@ skips a kind it does not know.
 
 - `netcapture timeline <id>` lists them with the capture's requests, in
   time, each request under the action it started after, `netcapture events
-  <id>` lists them alone, one line each, and `netcapture event <id> e<n>`
-  prints one whole ([docs/cli.md](cli.md)).
+  <id>` lists them alone, one line each, `netcapture event <id> e<n>` prints
+  one whole, and `netcapture outline <id>` what the page showed
+  ([docs/cli.md](cli.md)).
 - `view=events` and `view=event` of the read API return them as rows and as
   stored ([docs/protocol.md](protocol.md#viewevents)).
 - The HAR download ends with them, as `log._events`, in the order recorded.
@@ -328,6 +329,7 @@ as the structure a reader of the page would name: an **outline**. It is
 taken in the page, out of the page's reach, in tabs whose page is on the
 capture's page sites, in the top frame and in a frame inside the page once
 a person has acted in it ([docs/extension.md](extension.md#the-page-agent)).
+`netcapture outline` prints one ([docs/cli.md](cli.md)).
 
 ### `outline`
 

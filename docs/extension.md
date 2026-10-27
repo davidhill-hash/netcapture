@@ -339,7 +339,8 @@ as outlines. [docs/events.md](events.md) describes each kind.
   of its lists, taken once the page has settled after it loaded, after a
   click, a submit or Enter, a route change, a value committed that the page
   answered, and at Stop. A frame inside the page is outlined once a person
-  has acted in it ([docs/events.md](events.md#outline)).
+  has acted in it. `netcapture outline` prints them
+  ([docs/events.md](events.md#outline)).
 - **The recording itself**: a `session` event when it starts and whenever it
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.

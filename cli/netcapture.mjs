@@ -13,7 +13,7 @@
 import { parseArgs } from './lib/args.mjs';
 import { CliError, createClient } from './lib/client.mjs';
 import { ROOT, secretFromEnvironment, serverFromEnvironment } from './lib/config.mjs';
-import { event, events, fields, timeline } from './commands/activity.mjs';
+import { event, events, fields, outline, timeline } from './commands/activity.mjs';
 import { entry, get, index, list, projects, remove, search } from './commands/captures.mjs';
 import { importFile } from './commands/import.mjs';
 import { status, verify } from './commands/status.mjs';
@@ -40,6 +40,8 @@ Commands:
   event <id> <e#>                           One event, whole
   fields <id> [--grep <regex>] [--format text|json]
                                             The requests that carry values entered on the page, and where
+  outline <id> [<e#>] [--at <e#|r#|hh:mm:ss>] [--tab <n>] [--frames top|all] [--format text|json]
+                                            What the page showed: an outline, or the page at a moment
   search <id> <text> [--in url|body|all] [--limit <n>]
                                             Search URLs and bodies
   get <id> [--out <file>]                   Download the capture as a HAR file
@@ -59,7 +61,7 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|search|get|import|rm|status|verify)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|status|verify)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
@@ -94,6 +96,7 @@ const run = {
   events: () => events(ctx, a),
   event: () => event(ctx, a, b),
   fields: () => fields(ctx, a),
+  outline: () => outline(ctx, a, b),
   search: () => search(ctx, a, b),
   get: () => get(ctx, a),
   import: () => importFile(ctx, a),
