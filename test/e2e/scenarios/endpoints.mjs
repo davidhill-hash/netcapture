@@ -28,7 +28,10 @@
 // With ENDPOINTS_FIXTURES=1 the two captures are written to
 // cli/tests/fixtures/ as the HAR the server gives, each host's port made
 // the site's default (8790 to 8793), for the CLI's own tests, which read
-// them without a browser (cli/tests/inventory/fixtures.test.mjs).
+// them without a browser: cli/tests/inventory/har-split.test.mjs,
+// digest.test.mjs and merge.test.mjs, cli/tests/reports-command.test.mjs,
+// and test/compat/new-cli-old-server.mjs. Those that check what the walk
+// holds (its endpoints, counts and evidence) change with it.
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
