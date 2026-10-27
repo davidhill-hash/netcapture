@@ -405,6 +405,37 @@ try {
     assert.deepEqual(lookup, { names: ['spring update'] });
   });
 
+  await check('/links sends what is typed as a JSON PATCH, a urlencoded POST, a typeahead GET, a multipart upload, a WebSocket frame, a GraphQL mutation and a JSON sign-in', async () => {
+    const page = await (await fetch(local('/links?token=ln'))).text();
+    assert.ok(page.includes('<title>Links ln</title>'), page);
+    for (const part of [
+      '<label for="title">Title</label> <input id="title" name="post[title]">',
+      '<select id="status" name="post[status]" aria-label="Status">',
+      'type="checkbox" id="featured" name="post[featured]"',
+      "fetch('/api/sink?kind=links-patch', { method: 'PATCH', headers: json, body: JSON.stringify({ post: { title: $('title').value, status: $('status').value, featured: $('featured').checked } }) })",
+      '<textarea id="comment-body" name="comment[body]"',
+      "fetch('/api/sink?kind=links-comment', { method: 'POST', body: new URLSearchParams(new FormData($('comment'))) })",
+      'type="search" id="q" name="q" aria-label="Search posts"',
+      "fetch('/api/lookup?q=' + encodeURIComponent(q))",
+      "if ($('q').value.length === 3) ask($('q').value.toLowerCase());",
+      "fetch('/api/sink?kind=links-autosave', { method: 'PUT', headers: json, body: draft })",
+      "$('title').addEventListener('input', () => {",
+      'autosave = setTimeout(() => {',
+      '}, 400);',
+      '<input id="caption" name="caption">',
+      'type="file" id="cover" name="cover"',
+      "fetch('/api/sink?kind=links-upload', { method: 'POST', body: new FormData($('upload')) })",
+      "new WebSocket('ws://' + location.host + '/ws?token=ln-links')",
+      "ws.send(JSON.stringify({ type: 'say', text }))",
+      "$('say').addEventListener('focus', socket);",
+      "variables: { name: $('tag-name').value }",
+      'type="password" id="pw" name="pw" aria-label="Password"',
+      "JSON.stringify({ u: $('user').value, k: $('pw').value })",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+  });
+
   await check('/admin/posts renders as many rows as asked for, and /app builds as many cards, under a search field', async () => {
     const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
     assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);

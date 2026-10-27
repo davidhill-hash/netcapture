@@ -536,8 +536,9 @@ export class Extension {
 
   /**
    * Pick a project in the popup: an existing option, or "New project…" and
-   * typing. After Stop the picker stays disabled until the popup's next
-   * refresh, and a disabled box swallows the typing, so that is waited for.
+   * typing. The picker is disabled while the popup shows a capture
+   * recording, and a disabled box swallows the typing, so its being enabled
+   * is waited for.
    */
   async pickProject(project, { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);

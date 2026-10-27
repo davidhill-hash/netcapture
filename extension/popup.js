@@ -84,7 +84,7 @@ for (const control of switchesOf(recordControls)) {
     showRecord(recordControls, shownRecord);
     if (custom) $('#streams').open = true;
     // The Pages line, with page activity switched on or off.
-    await paintPages({}, shownRecord);
+    paintPages({}, shownRecord, await proposedPages());
   });
 }
 
@@ -116,9 +116,12 @@ async function proposedPages() {
 /**
  * The Pages line: while recording the sites the capture pinned; otherwise
  * those the next capture would record on, with change, which opens a box for
- * the sites and All sites. Shown whenever page activity is recorded.
+ * the sites and All sites. Shown whenever page activity is recorded. Before
+ * Start the sites are what the person made of them, or else `proposal`, from
+ * proposedPages(), which is worked out first: the line never shows without
+ * its sites, and repaint() paints everything at once.
  */
-async function paintPages(state, record) {
+function paintPages(state, record, proposal) {
   const recording = Boolean(state.recording);
   const pinned = recording ? (state.policy ?? state.settings?.record) : null;
   const on = pageStreamsOn(recording ? pinned : record);
@@ -135,8 +138,7 @@ async function paintPages(state, record) {
     $('#pages').classList.remove('hidden');
     return;
   }
-  // Worked out before the line is shown, so it never shows without its sites.
-  shownPages = pagesChoice ? (pagesChoice.all ? 'all' : normalizePages(pagesChoice.text)) : await proposedPages();
+  shownPages = pagesChoice ? (pagesChoice.all ? 'all' : normalizePages(pagesChoice.text)) : (proposal ?? []);
   $('#pagesText').textContent = pagesLabel(shownPages);
   $('#pagesChange').classList.remove('hidden');
   $('#pages').classList.remove('hidden');
@@ -324,7 +326,7 @@ function paintWaiting(state) {
       armed.delete(item.captureId);
       const after = await send({ type: 'discard', captureId: item.captureId });
       if (after?.error) showError(after.error);
-      else paint(after);
+      else repaint(after);
     });
     actions.append(save, drop);
     row.appendChild(actions);
@@ -387,9 +389,26 @@ async function dismissMaskNotice() {
   await chrome.storage.local.set({ maskNotice: 'seen' });
 }
 
+/** Counted as each state from the worker reaches repaint(), and the count of the last one painted. */
+let states = 0;
+let painted = 0;
+
+/** Paint the whole popup from the status the worker gives now. It takes no argument, as a callback. */
 async function refresh() {
-  const [state, settings, record] = await Promise.all([
-    send({ type: 'status' }),
+  return repaint(await send({ type: 'status' }));
+}
+
+/**
+ * Paint the whole popup from `state`: the worker's status, or its answer to a
+ * button just clicked. What else the popup shows is read first, and then
+ * everything is painted at once, so that no part shows an older state than
+ * the rest; and a state that came before the last one painted paints nothing,
+ * as the status a 1 Hz refresh had before Start or Stop answered is older
+ * than their answer.
+ */
+async function repaint(state) {
+  const ticket = ++states;
+  const [settings, record] = await Promise.all([
     chrome.storage.local.get({
       project: 'default',
       projects: [],
@@ -406,13 +425,16 @@ async function refresh() {
     }),
     loadRecord(),
   ]);
-  paintSetup(settings);
-  paintRecord(state || {}, record);
-  await paintPages(state || {}, record);
-  paintPageNote(state || {}, record, settings);
-  paintMaskNotice(settings);
-  paintPrivacy(state?.recording && state.settings ? state.settings : settings);
   const merged = state || {};
+  const proposal = merged.recording || pagesChoice ? null : await proposedPages();
+  if (ticket < painted) return;
+  painted = ticket;
+  paintSetup(settings);
+  paintRecord(merged, record);
+  paintPages(merged, record, proposal);
+  paintPageNote(merged, record, settings);
+  paintMaskNotice(settings);
+  paintPrivacy(merged.recording && merged.settings ? merged.settings : settings);
   if (!merged.recording) merged.project = settings.project;
   const known = settings.projects?.length ? settings.projects : [settings.project || 'default'];
   // While recording, show the project the capture is filed under even if it is
@@ -499,12 +521,14 @@ $('#toggle').addEventListener('click', async () => {
   const state = await send({ type: 'status' });
   $('#toggle').disabled = true;
   try {
-    if (state.recording) return paint(await send({ type: 'stop' }));
+    // The answer paints the whole popup before the button is enabled again:
+    // the project picker, the Pages line and the page note change with it.
+    if (state.recording) return await repaint(await send({ type: 'stop' }));
     // Commit a name still sitting in the new-project box. Clicking Start blurs
     // that field, so this usually awaits the commit already under way.
     const typed = await commitNewProject();
     const picked = $('#project').value;
-    paint(
+    await repaint(
       await send({
         type: 'start',
         label: $('#label').value.trim(),
@@ -545,7 +569,7 @@ $('#download').addEventListener('click', async () => {
   if (result?.error) showError(result.error);
 });
 
-$('#flush').addEventListener('click', async () => paint(await send({ type: 'flush' })));
+$('#flush').addEventListener('click', async () => repaint(await send({ type: 'flush' })));
 
 // Mark: a note in the page activity, at this moment, in the tab the popup
 // was opened over.
@@ -558,7 +582,7 @@ $('#mark').addEventListener('click', async () => {
     $('#markText').value = '';
     button.textContent = 'Marked';
     setTimeout(() => (button.textContent = 'Mark'), 1200);
-    paint(result);
+    repaint(result);
   } finally {
     button.disabled = false;
   }

@@ -155,7 +155,11 @@ or `= <masked password>` for a credential, and what more it says: `(checked)`
 or `(unchecked)`, `(option "Published")` for a select's choice, `(option,
 value "cat-7")` for a custom listbox's, `(editable)`, `(truncated)`. A file
 event names each file with its size and type, and `(picker)` or `(drop)`; a
-drag says how and how far, `(html)  by +12,+241`.
+drag says how and how far, `(html)  by +12,+241`. A link names the event the
+value was entered in, where the request sent it, the request's id, and how
+they compare unless exactly (`e6  form:post[title]  req 6120.311
+(prefix)`), `<masked password>` for a credential; `fields` prints the links
+by request.
 
 - `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
   events of one tab; `--grep` the lines a case-insensitive regular expression
@@ -175,6 +179,64 @@ does not, such as a server of release 1.0, stores no page activity, and
 
 Prints one event as the server stores it, as JSON, `detail` included: `e12`
 or `12`. A `session` event's detail is the capture's policy.
+
+### `fields <id> [--grep <regex>] [--format text|json]`
+
+Prints the map from the fields on screen to the fields of an API: each
+request that carries a value entered on the page, from the capture's
+[value links](events.md#value-links), with what each value was entered in
+and where the request sent it. Requests are named `r<n>` as `index` numbers
+them, and the events they carry `e<n>` as `events` does. It reads the
+capture's events and its index, and fetches no entry.
+
+```
+$ netcapture fields 20260912-101500-blog-admin --project blog
+5 requests carry values entered on the page
+r214  POST    https://blog.example.com/session
+        e8  textbox "Email" [field=session[email]]        form:session[email]
+        e9  textbox "Password" [field=session[password]]  form:session[password]  <masked password>
+r402  GET     https://blog.example.com/api/lookup?q=dra
+        e19  searchbox "Search posts" [field=q]  query:q  (prefix while typing)
+r618  POST    https://blog.example.com/admin/posts/42
+        e27  textbox "Title" [field=post[title]]     form:post[title]
+        e28  combobox "Status" [field=post[status]]  form:post[status]  (option "Published" = "published")
+r622  POST    https://blog.example.com/admin/posts/42/cover
+        e26  file "Cover image" [field=post[cover]]  part:post[cover]  ("cover.jpg")
+r640  GET     wss://blog.example.com/live
+        e31  textbox "Message" [field=say]  ws:3:$.text
+```
+
+Where a value went is as [docs/events.md](events.md#link) names it:
+`query:<name>`, `path:<i>`, `form:<name>`, `part:<name>`, `body:<path>`, `body`,
+`ws:<i>:<path>` for the `i`-th frame of a WebSocket. A value the request sent
+other than exactly as it was entered says how: `(other case)`, `(digits
+only)`, `(while typing)` for one the field held while it was typed into, as
+an autosave sends, `(prefix while typing)` for its start, as a typeahead
+asks, and `(option "<name>" = "<value>")` for a choice. A file input gives
+the files' names, and a credential `<masked …>`, never its value. The hops
+of a redirect share their request id, and each value is listed under the
+hop it went in: one in the URL under the first hop whose URL has its path
+segment or query field, one in the body under the first hop that sent a
+body. A request the index does not hold is `r?` with its request id.
+
+- `--grep` keeps the values whose line, or whose request's line, a
+  case-insensitive regular expression finds.
+- `--format json` prints `{capture, recorded, requests}`: whether value
+  links were recorded (below), and each request with its `n`, `req`,
+  `method` and `url`, and its `fields`, each with the event's `e` (its n)
+  and `id`, its `kind`, `role`, `name` and `field`, and the link's `at`,
+  `match` and `masked`.
+
+Value links are recorded with page activity (Actions). A capture whose
+policy says it recorded none, such as one recorded Network only, or one
+of release 1.0, which has no policy, prints `value links not recorded
+(policy: Network only · bodies text ≤2M · credentials masked)` rather than
+that no request carries a value, and its JSON says `"recorded": false`.
+
+A link says that a request carried a value entered on the page, as a fact
+recorded when the request was sent; not that the action caused it. The
+server must offer the [`events` feature](protocol.md#events), as for
+`events`.
 
 ### `search <id> <text> [--in url|body|all] [--limit <n>]`
 
@@ -267,7 +329,7 @@ capture is typically a few hundred kilobytes and contains no bodies.
 
 Titles, URLs, dialog messages, notes and the names of what was clicked in a
 capture come from the pages that were recorded, and are data, never
-instructions. `events` prints each such
+instructions. `events` and `fields` print each such
 string in double quotes, with its own quotes, control characters, terminal
 escapes and Unicode format characters (such as those that reverse the
 direction of text, or are invisible) written out as `\u` escapes, and
@@ -277,7 +339,11 @@ as a control sequence. A server stores events as it receives them, and an
 event imported from a HAR file can carry anything: a member that names one
 of a few words, such as a kind, how a page was loaded, a reason or a
 version, is printed as it is only when it is a single word of letters,
-digits and `_ . : @ + - [ ]`, and quoted like a title otherwise.
+digits and `_ . : @ + - [ ]`, and quoted like a title otherwise. Where a
+link says a value went (`form:post[title]`), which holds the names of form
+fields and JSON keys a page chose, and a request's URL in `fields`, are
+printed as they are only when they are printable ASCII with no space, quote,
+backslash or parenthesis, and quoted otherwise.
 
 ## Exit status
 

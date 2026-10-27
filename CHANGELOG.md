@@ -90,8 +90,9 @@ project uses [Semantic Versioning](https://semver.org/).
   page did to cause it (`anchorClick`, `formSubmissionPost`, ...) and the
   `_requestId` of the document's request; `tab` when a recorded tab, or a
   tab one opened, is opened, brought to the front or closed; `dialog` for
-  `alert()`, `confirm()`, `prompt()` and leave-page prompts, with how they
-  were answered, a prompt's answer masked when it asks for a credential;
+  `alert()`, `confirm()`, `prompt()` and leave-page prompts of a page it
+  records, whatever frame opened them, with how they were answered, a
+  prompt's answer masked when it asks for a credential;
   `session` at Start and at every resume, with the policy; `gap` after a
   service worker restart, an extension reload, or a server that did not keep
   events; and `mark`, from the popup's new **Mark** button, with an optional
@@ -244,6 +245,36 @@ project uses [Semantic Versioning](https://semver.org/).
   A frame inside one, of any origin, describes nothing. Each selector is
   tested on its own, at most 100 of them: Settings does not save more, and
   says so. The policy counts them as `pageIgnore`.
+- Value links, with Actions on: a `link` event says which value a person
+  entered on the page a request then sent, and where in it (`e`, the event
+  it was entered in; `req`, the request's `_requestId`; `at`, such as
+  `form:post[title]`, `body:$.variables.name`, `query:q`, `path:2`,
+  `part:post[cover]` for a text part or a file's name, or `ws:3:$.text` for
+  a WebSocket frame the page sent, and `<at>>$.path` for JSON one level
+  down a string), and how the two compare (`match`: `exact`, `option`,
+  `case`, `digits`, `typing` for a value held while being typed, as an
+  autosave sends, or `prefix` for the start of one, as a typeahead asks,
+  both of at least 3 characters and sent before the commit).
+  The service worker compares commits, files and prompt answers with what
+  the tab's requests and frames send, as plain text, in memory only, as
+  they were sent, with where it masked them: a credential's value is linked
+  too, with `masked: <reason>`, but only where the request has it masked,
+  and only exactly as it was committed, a place masked links no value
+  shown in clear, and no link holds a value. A request links
+  only to a value whose edit began before it started, a value shorter than 4
+  characters or a checkbox's state only within 10 seconds of its commit,
+  and of one field's commits only to the latest; one sent while the field
+  was being typed into links when the value is committed. What a tab sends
+  is read only while something in it is being edited, or has been
+  committed, and is held unread, as it was sent, for 2 seconds before: a
+  request a page sends at once, as for a paste, links all the same. A tab
+  whose page leaves the page sites, or goes to a view the exclude filter
+  leaves out, or that closes, compares what was committed in it only with
+  what its page sent before, for a minute, and an edit begun while it was
+  away counts from when it came back. At most 20 links a request and
+  50,000 a capture, then a `gap` with the new reason `cap`.
+  docs/events.md describes the kind. The page agent names each input's
+  field by the id its live values carry, for this.
 - `netcapture events <id>` lists a capture's page activity, one line per
   event, with `--kind`, `--tab`, `--grep`, `--after`, `--limit` and
   `--format json`, and `netcapture event <id> e<n>` prints one event whole.
@@ -259,6 +290,18 @@ project uses [Semantic Versioning](https://semver.org/).
   store page activity, and exit 1. `netcapture list` gives a finished
   capture's number of events, and `netcapture status` what the server
   offers: its features, views and request limit.
+- `netcapture fields <id>` prints the map from the fields on screen to the
+  fields of an API: each request that carries a value entered on the page,
+  as `r<n>` with its method and URL, and under it what the value was
+  entered in (`e<n>`, its role, name and field) and where the request sent
+  it (`form:post[title]`), with how when not exactly
+  (`(prefix while typing)`, `(option "Published" = "published")`), a
+  file's name, and `<masked password>` for a credential; a redirect's
+  values each under the hop they went in. It reads the capture's link
+  events and index rows only, takes `--grep` and `--format json`, and
+  refuses a server without the `events` feature. A capture that recorded
+  no page activity says `value links not recorded`, with its policy.
+  `netcapture events` prints a link with the `e<n>` of the event it links.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
@@ -420,6 +463,12 @@ project uses [Semantic Versioning](https://semver.org/).
   reference server wrote each one without waiting for the client to take
   the last, so both held what a slow client had not taken yet, all of the
   capture for a slow one.
+- Start and Stop repaint all of the popup with their answer, as do **Push
+  now**, **Mark** and **Discard**. They repainted its title, counts and
+  lists, and left the rest to the next refresh, up to a second later, so
+  that after Start the project picker stayed enabled until then, and after
+  Stop disabled. A refresh that began before an answer no longer paints
+  over it with the state from before.
 
 ## [1.0.1] - UNRELEASED-DATE
 

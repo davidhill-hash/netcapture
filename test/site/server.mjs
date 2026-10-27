@@ -1047,6 +1047,111 @@ const pages = {
     ),
 
   /**
+   * Value links: a form whose values travel in each way a page sends them,
+   * for the extension to link what was typed to where each request sent it.
+   * An edit form saved with fetch as a JSON PATCH (title, a select, a
+   * checkbox), whose title is also saved as JSON 400 ms after its last
+   * input (autosave); a comment POSTed urlencoded; a search box that asks
+   * /api/lookup as it is typed into (typeahead), at once for its first three
+   * characters, lower-cased, and for what it holds 80 ms after the last
+   * input; a caption and a file uploaded as multipart; a chat whose Enter
+   * sends what was typed as a JSON frame over a WebSocket (/ws, which echoes
+   * it); a tag added with a GraphQL mutation, in its variables; and a
+   * sign-in whose password the page sends as JSON under a name that says
+   * nothing of it (k). Each request goes to /api/sink (or /graphql, /api/lookup) and
+   * counts in body data-*. The chat's socket opens when the chat is first
+   * focused, after a capture has started. Ready at once.
+   */
+  links: ({ token }) =>
+    html(
+      `Links ${token}`,
+      `<main>
+         <h1>Links</h1>
+         <form id="post" aria-label="Edit post">
+           <p><label for="title">Title</label> <input id="title" name="post[title]"></p>
+           <p><select id="status" name="post[status]" aria-label="Status"><option value="draft">Draft</option><option value="published">Published</option></select>
+              <label><input type="checkbox" id="featured" name="post[featured]"> Featured</label></p>
+           <p><button id="save">Save</button></p>
+         </form>
+         <form id="comment" aria-label="Comment">
+           <p><label for="comment-body">Comment</label> <textarea id="comment-body" name="comment[body]" rows="2"></textarea></p>
+           <p><button id="send-comment">Send</button></p>
+         </form>
+         <p><input type="search" id="q" name="q" aria-label="Search posts" autocomplete="off"></p>
+         <form id="upload" aria-label="Upload">
+           <p><label for="caption">Caption</label> <input id="caption" name="caption"></p>
+           <p><label for="cover">Cover image</label> <input type="file" id="cover" name="cover"></p>
+           <p><button id="upload-go">Upload</button></p>
+         </form>
+         <form id="chat" aria-label="Chat"><input id="say" name="say" aria-label="Message" autocomplete="off"></form>
+         <form id="tag" aria-label="Tag">
+           <p><label for="tag-name">Tag</label> <input id="tag-name" name="tag"> <button id="add-tag">Add tag</button></p>
+         </form>
+         <form id="login" aria-label="Sign in">
+           <p><input id="user" name="user" autocomplete="username" aria-label="User"> <input type="password" id="pw" name="pw" aria-label="Password"></p>
+           <p><button id="sign-in">Sign in</button></p>
+         </form>
+       </main>`,
+      `const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       for (const form of document.forms) form.addEventListener('submit', (e) => e.preventDefault());
+       const json = { 'content-type': 'application/json' };
+       $('post').addEventListener('submit', () =>
+         fetch('/api/sink?kind=links-patch', { method: 'PATCH', headers: json, body: JSON.stringify({ post: { title: $('title').value, status: $('status').value, featured: $('featured').checked } }) })
+           .then((r) => r.text())
+           .then(() => count('saved')));
+       $('comment').addEventListener('submit', () =>
+         fetch('/api/sink?kind=links-comment', { method: 'POST', body: new URLSearchParams(new FormData($('comment'))) }).then((r) => r.text()).then(() => count('commented')));
+       // Autosave: the title, as JSON, 400 ms after its last input when it
+       // changed: later than the agent reports what a field holds, within
+       // 250 ms of an input, so that what it saves has been reported first.
+       let saved = '';
+       let autosave = null;
+       $('title').addEventListener('input', () => {
+         clearTimeout(autosave);
+         autosave = setTimeout(() => {
+           const draft = JSON.stringify({ title: $('title').value });
+           if (draft === saved) return;
+           saved = draft;
+           fetch('/api/sink?kind=links-autosave', { method: 'PUT', headers: json, body: draft }).then((r) => r.text()).then(() => count('autosaved'));
+         }, 400);
+       });
+       // Typeahead: asked at once for the first three characters, lower-cased, and for what was
+       // typed 80 ms after the last input.
+       const ask = (q) => fetch('/api/lookup?q=' + encodeURIComponent(q)).then((r) => r.text()).then(() => count('looked'));
+       let lookup = null;
+       $('q').addEventListener('input', () => {
+         clearTimeout(lookup);
+         if ($('q').value.length === 3) ask($('q').value.toLowerCase());
+         lookup = setTimeout(() => ask($('q').value), 80);
+       });
+       $('upload').addEventListener('submit', () =>
+         fetch('/api/sink?kind=links-upload', { method: 'POST', body: new FormData($('upload')) }).then((r) => r.text()).then(() => count('uploaded')));
+       // The chat's socket opens when the chat is first used, so that a capture started after the page loaded sees it open.
+       let ws = null;
+       const socket = () => {
+         if (!ws) {
+           ws = new WebSocket('ws://' + location.host + '/ws?token=${token}-links');
+           ws.onmessage = () => count('said');
+           ws.opened = new Promise((resolve) => ws.addEventListener('open', resolve, { once: true }));
+         }
+         return ws.opened;
+       };
+       $('say').addEventListener('focus', socket);
+       $('chat').addEventListener('submit', async () => {
+         const text = $('say').value;
+         $('say').value = '';
+         await socket();
+         ws.send(JSON.stringify({ type: 'say', text }));
+       });
+       $('tag').addEventListener('submit', () =>
+         postJson('/graphql?kind=links-tag', { operationName: 'AddTag', query: 'mutation AddTag($name: String!) { addTag(name: $name) { id } }', variables: { name: $('tag-name').value } }).then(() => count('tagged')));
+       $('login').addEventListener('submit', () =>
+         fetch('/api/sink?kind=links-login', { method: 'POST', headers: json, body: JSON.stringify({ u: $('user').value, k: $('pw').value }) }).then((r) => r.text()).then(() => count('signedIn')));
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A server-rendered admin page, for what the agent's listeners cost: a
    * search form and a table of `rows` posts, each with a checkbox, a link,
    * an author, a status and Edit and Delete buttons in nested markup.
@@ -1338,6 +1443,8 @@ function routes(site) {
   r.set('/inputs-pay', (req, res, url) => sendHtml(res, pages.inputsPay({ token: params(url).text('token', 'inputs') })));
   r.set('/inputs-otp', (req, res, url) => sendHtml(res, pages.inputsOtp({ token: params(url).text('token', 'inputs') })));
   r.set('/otp-auto', (req, res, url) => sendHtml(res, pages.otpAuto({ token: params(url).text('token', 'inputs') })));
+  // Value links (see pages.links).
+  r.set('/links', (req, res, url) => sendHtml(res, pages.links({ token: params(url).text('token', 'links') })));
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );

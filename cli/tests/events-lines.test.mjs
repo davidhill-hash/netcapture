@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 
-import { clock, describe, eventLine, eventRef, filterRows, listOf, printable, quote, token } from '../lib/events.mjs';
+import { clock, describe, eventLine, eventRef, filterRows, idsOf, listOf, printable, quote, token } from '../lib/events.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -194,6 +194,16 @@ check('rows are filtered by kind, tab and a pattern over their line, then limite
   assert.deepEqual(filterRows(rows, { limit: 2 }).map((r) => r.n), [0, 1]);
   assert.deepEqual(listOf('click, input,,'), ['click', 'input']);
   assert.equal(listOf(''), null);
+});
+
+check('a link names the event it links as e<n>, where the request sent it, the request, and how they compare', () => {
+  const rows = [row({ n: 27, id: 'q7m2xa.27', kind: 'input', state: 'commit' }), row({ n: 36, id: 'q7m2xa.36', kind: 'link', e: 'q7m2xa.27', req: '6120.311', at: 'form:post[title]', match: 'prefix' })];
+  const ids = idsOf(rows);
+  assert.equal(eventLine(rows[1], ids), '   e36  10:15:21.402  tab 3    link      e27  form:post[title]  req 6120.311  (prefix)');
+  assert.equal(describe({ kind: 'link', e: 'q7m2xa.9', req: 'R1', at: 'body:$.p', match: 'exact', masked: 'password' }, ids), 'event q7m2xa.9  body:$.p  req R1  <masked password>');
+  // A place a page named: quoted when it is not plain.
+  assert.equal(describe({ kind: 'link', e: 'q7m2xa.27', req: 'R1', at: 'body:$["first name"]', match: 'exact' }, ids), 'e27  "body:$[\\"first name\\"]"  req R1');
+  assert.deepEqual(filterRows(rows, { grep: 'e27  form', ids }).map((r) => r.n), [36]);
 });
 
 check('an event is named e<n>, or by its n', () => {

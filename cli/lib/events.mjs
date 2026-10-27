@@ -58,6 +58,13 @@ export function token(value, max = 40) {
   return text.length <= max && /^[A-Za-z0-9_.:@+\-[\]]+$/.test(text) ? text : quote(text, max);
 }
 
+/** The numbers of event rows by their ids, as describe() takes them: the first row of each id. */
+export function idsOf(rows) {
+  const ids = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) if (row && typeof row.id === 'string' && num(row.n) && !ids.has(row.id)) ids.set(row.id, row.n);
+  return ids;
+}
+
 /** An event's time, as hh:mm:ss.mmm in UTC, as `list` prints a capture's start in UTC. */
 export function clock(t) {
   const ms = Number(t);
@@ -103,8 +110,12 @@ const mime = (v) => (v.length <= 80 && /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-
 /** A signed whole number, as a drag's distance: +12, -80. */
 const signed = (n) => (n < 0 ? `-${token(-n, 12)}` : `+${token(n, 12)}`);
 
-/** What a row says about itself, after its kind: per kind, and in general for kinds of later versions. */
-export function describe(row) {
+/**
+ * What a row says about itself, after its kind: per kind, and in general
+ * for kinds of later versions. `ids` maps event ids to their numbers, for a
+ * link to name the event it links as e<n>.
+ */
+export function describe(row, ids = null) {
   const parts = [];
   switch (row.kind) {
     case 'navigate': {
@@ -205,6 +216,16 @@ export function describe(row) {
       if (num(row.dx) && num(row.dy)) parts.push(`by ${signed(row.dx)},${signed(row.dy)}`);
       break;
     }
+    case 'link': {
+      // What was entered (e<n>), where a request sent it, and how they compare.
+      const n = str(row.e) ? ids?.get(row.e) : undefined;
+      parts.push(n != null ? `e${token(n, 12)}` : str(row.e) ? `event ${token(row.e, 64)}` : 'e?');
+      if (str(row.at)) parts.push(/^[\x21-\x7e]+$/.test(row.at) && !/[()"\\]/.test(row.at) && row.at.length <= TEXT_CHARS ? row.at : quote(row.at, TEXT_CHARS));
+      if (str(row.req)) parts.push(`req ${token(row.req, 64)}`);
+      if (str(row.match) && row.match !== 'exact') parts.push(`(${token(row.match)})`);
+      if (str(row.masked)) parts.push(`<masked ${token(row.masked)}>`);
+      break;
+    }
     default: {
       // A kind of a later version, or of another recorder: what most kinds carry.
       if (str(row.role) || str(row.name)) parts.push([str(row.role) ? token(row.role) : '', str(row.name) ? quote(row.name) : ''].filter(Boolean).join(' '));
@@ -216,12 +237,12 @@ export function describe(row) {
   return parts.join('  ');
 }
 
-/** One event row as `events` prints it: its reference, time, tab, kind and what it says. */
-export function eventLine(row) {
+/** One event row as `events` prints it: its reference, time, tab, kind and what it says. `ids` as describe() takes them. */
+export function eventLine(row, ids = null) {
   const ref = `e${token(row.n, 12)}`.padStart(6);
   const tab = row.tab != null ? `tab ${token(row.tab, 12)}` : '';
   const kind = row.kind != null ? token(row.kind) : '?';
-  const said = describe(row);
+  const said = describe(row, ids);
   return `${ref}  ${clock(row.t)}  ${tab.padEnd(7)}  ${kind.padEnd(9)}${said ? ` ${said}` : ''}`.trimEnd();
 }
 
@@ -238,12 +259,12 @@ export function listOf(text) {
 /**
  * The rows `events` prints: those of the kinds asked for, in the tab asked
  * for, whose line `grep` (a case-insensitive regular expression) finds,
- * the first `limit` of them.
+ * the first `limit` of them. `ids` as describe() takes them.
  */
-export function filterRows(rows, { kinds = null, tab = null, grep = null, limit = 0 } = {}) {
+export function filterRows(rows, { kinds = null, tab = null, grep = null, limit = 0, ids = null } = {}) {
   const re = grep ? new RegExp(grep, 'i') : null;
   const out = rows.filter(
-    (row) => (!kinds || kinds.includes(row.kind)) && (tab == null || String(row.tab) === String(tab)) && (!re || re.test(eventLine(row))),
+    (row) => (!kinds || kinds.includes(row.kind)) && (tab == null || String(row.tab) === String(tab)) && (!re || re.test(eventLine(row, ids))),
   );
   return limit > 0 ? out.slice(0, limit) : out;
 }

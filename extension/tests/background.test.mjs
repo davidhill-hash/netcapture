@@ -3727,12 +3727,13 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const CODE = '834291';
   port.post({ t: 'live', items: [{ f: 'q1w2e3:4', v: CODE, r: 'one-time-code', c: true, at: Date.now() }] });
   refusedPort.post({ t: 'live', items: [{ f: 'q1w2e3:5', v: 'from-a-tab-not-recorded', r: 'password', at: Date.now() }] });
-  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', value: { masked: 'one-time-code' }, target: { role: 'textbox', name: 'Code', tag: 'input' } }] });
-  await eventSeen(captureId, (e) => e.kind === 'input', 'the commit');
+  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', f: 'q1w2e3:4', value: { masked: 'one-time-code' }, target: { role: 'textbox', name: 'Code', tag: 'input' } }] });
+  const codeCommit = await eventSeen(captureId, (e) => e.kind === 'input', 'the commit');
   bodies.verify1 = '{"ok":true}';
   listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
     requestId: 'verify1',
-    wallTime: 1_756_000_000,
+    // Sent after the code was committed, as a request that carries it is.
+    wallTime: Date.now() / 1000 + 0.05,
     timestamp: 1000,
     type: 'Fetch',
     request: { url: `https://example.com/api/verify?c=${CODE}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: `{"code":"${CODE}","other":"from-a-tab-not-recorded"}`, hasPostData: true },
@@ -3749,10 +3750,18 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(verify.request.url, 'https://example.com/api/verify?c=%5Bmasked%3Aone-time-code%5D');
     assert.equal(verify.request.postData.text, '{"code":"[masked:one-time-code]","other":"from-a-tab-not-recorded"}');
   });
+  await eventSeen(captureId, (e) => e.kind === 'link' && e.at === 'body:$.code', 'the link of the code to the body that sent it');
   const allEvents = [...sentEvents(captureId), ...(await queuedEvents(captureId))];
   check('a live value is never an event, and is in none', () => {
-    assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
+    assert.equal(allEvents.some((e) => !['session', 'navigate', 'click', 'input', 'tab', 'link'].includes(e.kind)), false, JSON.stringify(allEvents.map((e) => e.kind)));
     assert.equal(JSON.stringify(allEvents).includes(CODE), false);
+  });
+  check('the commit is linked to where the request sent the code, in its query and its body, as masked, by its request id', () => {
+    const made = allEvents.filter((e) => e.kind === 'link').map((e) => [e.e, e.req, e.at, e.match, e.masked, e.tab]);
+    assert.deepEqual(made, [
+      [codeCommit.id, 'verify1', 'query:c', 'exact', 'one-time-code', 7],
+      [codeCommit.id, 'verify1', 'body:$.code', 'exact', 'one-time-code', 7],
+    ]);
   });
 
   // A page that sends a one-time code the moment its last digit is typed:
@@ -4554,6 +4563,53 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   check('a reloaded extension, whose session storage Chrome cleared, says so', () => assert.equal(reloadGap.since !== undefined, true));
   check('the tabs open at Start are navigate how existing once, not again at each resume', () =>
     assert.deepEqual(existing.map((e) => e.tab).sort(), [7, 9], JSON.stringify(existing)));
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // A capture that has made as many value links as a capture keeps, then
+  // resumed after a worker restart: the links it made before count, and a
+  // value sent now is a cap gap, not a link.
+  const { LINKS } = await import('../links.js');
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const capture = await send({ type: 'start', label: 'links-resume', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  // The state as this capture's worker wrote it, which a worker of an
+  // earlier block, still holding its own, may overwrite meanwhile; then as
+  // it is once the capture has made as many links as a capture keeps.
+  let saved = null;
+  for (const deadline = Date.now() + 5000; saved?.captureId !== captureId; await new Promise((resolve) => setTimeout(resolve, 5))) {
+    if (Date.now() > deadline) throw new Error('the state of the capture was not written within 5 s');
+    saved = await store.getMeta('state');
+  }
+  await store.setMeta('state', { ...saved, links: LINKS.perCapture });
+  const handshakes = server.handshakes;
+  await import('../background.js?links-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await eventSeen(captureId, (e) => e.kind === 'session' && e.resumed, 'the resumed session');
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:9', v: 'Spring update', c: true, at: Date.now() }] });
+  port.post({ t: 'acts', items: [{ kind: 'input', at: Date.now(), state: 'commit', f: 'q1w2e3:9', value: 'Spring update', target: { role: 'textbox', name: 'Title', tag: 'input' } }] });
+  await eventSeen(captureId, (e) => e.kind === 'input' && e.value === 'Spring update', 'the commit after the restart');
+  bodies.capped1 = '{"ok":true}';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'capped1',
+    wallTime: Date.now() / 1000 + 0.05,
+    timestamp: 2000,
+    type: 'Fetch',
+    request: { url: 'https://example.com/api/posts/42', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: '{"title":"Spring update"}', hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'capped1', type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'capped1', timestamp: 2000.1, encodedDataLength: 11 });
+  // A cap gap is reported within a second of the link dropped.
+  await eventSeen(captureId, (e) => (e.kind === 'gap' && e.reason === 'cap') || e.kind === 'link', 'the link of the title, or its cap gap');
+  await stopAndDrain();
+  const after = [...sentEvents(captureId), ...(await queuedEvents(captureId))].filter((e) => e.kind === 'link' || (e.kind === 'gap' && e.reason === 'cap'));
+  check('a resumed capture counts the links it made before: at the cap, a value sent is a cap gap, not a link', () =>
+    assert.deepEqual(after.map((e) => [e.kind, e.kinds, e.dropped, e.tab]), [['gap', ['link'], 1, 7]]));
   storage.record = null;
   server.features = null;
 }
