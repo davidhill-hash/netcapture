@@ -1,9 +1,11 @@
 // Target descriptors: what the element a person clicked, pressed a key in,
 // submitted or scrolled is, in words a reader can follow, as an `action`
 // event's detail.target (docs/events.md). Part of the page agent: a classic
-// script run in the extension's isolated world, before page/agent.js, which
-// it shares the world with. It defines globalThis.netcaptureDescribe and
-// nothing else, and reads the page without changing it.
+// script run in the extension's isolated world, before page/outline.js,
+// which outlines a frame with its roles, names, states and credential
+// rules, and page/agent.js, which it shares the world with. It defines
+// globalThis.netcaptureDescribe and nothing else, and reads the page
+// without changing it.
 //
 // A descriptor is computed synchronously, inside the agent's event listener,
 // so its cost is bounded: the walk up to an interactive ancestor stops after
@@ -1018,6 +1020,11 @@
     roleOf,
     nameOf,
     textOf,
+    statesOf,
+    formName,
+    flatChildren,
+    inEditable,
+    holdsValue,
     contextOf,
     ignoreSelectors,
     ignoredBy,

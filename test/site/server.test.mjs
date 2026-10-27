@@ -533,6 +533,25 @@ try {
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
   });
 
+  await check('/outline/cases holds what an outline is checked against', async () => {
+    const cases = await (await fetch(local('/outline/cases?token=oc'))).text();
+    for (const part of [
+      '<title>Checkout oc</title>',
+      '<form aria-label="Shipping" method="post" action="/api/cart/shipping?token=oc">',
+      '<p class="account">Account 4412 belongs to Jane</p>',
+      '<input type="hidden" name="csrf" value="hidden-token">',
+      "attachShadow({ mode: 'closed' })",
+      'static formAssociated = true;',
+      '<div role="listbox" id="words">',
+      '<div contenteditable="true" aria-label="Message">',
+      "$('pw').value = 'Tr0ub4dor&3';",
+    ]) {
+      assert.ok(cases.includes(part), part);
+    }
+    assert.equal(cases.match(/<tr><td>Order \d+<\/td>/g)?.length, 30);
+    assert.equal(cases.match(/<li>Item \d+<\/li>/g)?.length, 60);
+  });
+
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
     const page = await (await fetch(local('/activity-leave?token=ac'))).text();
     assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);

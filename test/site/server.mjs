@@ -1478,6 +1478,84 @@ const pages = {
     ),
 
   /**
+   * What an outline is checked against, element by element
+   * (test/e2e/scenarios/outline.mjs): landmarks and headings, a named form
+   * with every kind of field, credentials among them, filled in by script,
+   * a table of 30 rows and a list of 60 items, a dialog and a status, open
+   * and closed shadow roots and a slot, a form-associated custom element, two
+   * custom listboxes, one whose choices are credentials, an editable region,
+   * a frame, links that run a script, an element Settings never describe
+   * (.account), and what is hidden every way. Ready when its body's
+   * data-ready is yes.
+   */
+  outlineCases: ({ token }) => {
+    const rows = Array.from({ length: 30 }, (_, i) => `<tr><td>Order ${i + 1}</td><td>$${i + 1}.00</td></tr>`).join('');
+    const items = Array.from({ length: 60 }, (_, i) => `<li>Item ${i + 1}</li>`).join('');
+    return html(
+      `Checkout ${token}`,
+      `<header><nav aria-label="Primary"><a href="/outline/cases?token=${token}&amp;page=home">Home</a> <a href="/admin?otp=123456">Admin</a></nav></header>
+       <main>
+         <h1>Checkout</h1>
+         <p>Review your order <b>before</b> you pay.</p>
+         <p class="account">Account 4412 belongs to Jane</p>
+         <div role="status">Shipping options updated</div>
+         <div role="status"></div>
+         <form aria-label="Shipping" method="post" action="/api/cart/shipping?token=${token}">
+           <label for="name">Full name</label> <input id="name" name="fullName" value="Jane Doe" required>
+           <label>Postcode <input name="postcode" aria-invalid="true" aria-errormessage="pc-error"></label> <span id="pc-error">Enter a postcode</span>
+           <label>Email <input type="email" name="email" id="email" required></label>
+           <label>Password <input type="password" name="password" id="pw"></label>
+           <label>PIN <input name="pin" id="pin"></label>
+           <label>Note <input name="note" id="note"></label>
+           <div id="otp">${Array.from({ length: 6 }, (_, i) => `<input maxlength="1" inputmode="numeric" aria-label="Digit ${i + 1}">`).join('')}</div>
+           <label>Country <select name="country"><option>France</option><option selected>Norway</option></select></label>
+           <label><input type="checkbox" name="gift" checked> Gift wrap</label>
+           <fieldset><legend>Delivery</legend><label><input type="radio" name="speed" value="std" checked> Standard</label> <label><input type="radio" name="speed" value="fast"> Express</label></fieldset>
+           <label>Instructions <textarea name="instructions" id="instructions"></textarea></label>
+           <input type="hidden" name="csrf" value="hidden-token">
+           <div style="visibility:hidden"><input name="ghost" aria-label="Ghost"> <span style="visibility:visible"><button type="button">Shown in hidden</button></span></div>
+           <div style="display:none"><button type="button">Not displayed</button></div>
+           <div aria-hidden="true"><button type="button">Aria hidden</button></div>
+           <div inert><button type="button">Inert button</button></div>
+           <details><summary>More options</summary><button type="button">Inside details</button></details>
+           <button type="submit">Continue</button>
+         </form>
+         <a href="#" id="undo">Undo</a> <span onclick="void 0">Clear all</span>
+         <table aria-label="Orders"><thead><tr><th>Order</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table>
+         <ul aria-label="Items">${items}</ul>
+         <div role="dialog" aria-label="Coupon"><p>Enter a coupon code</p><button type="button">Apply</button></div>
+         <shop-card><button type="button">Slotted buy</button></shop-card>
+         <secret-box></secret-box>
+         <rating-input aria-label="Rating"></rating-input>
+         <div role="combobox" aria-label="Fruit" aria-controls="fruits" aria-expanded="true">Banana</div>
+         <div role="listbox" id="fruits" aria-label="Fruits"><div role="option" aria-selected="true">Banana</div><div role="option">Cherry</div></div>
+         <div role="combobox" aria-label="Memorable word" aria-controls="words" aria-expanded="true">Pebble</div>
+         <div role="listbox" id="words"><div role="option">Pebble</div><div role="option">Harbour</div></div>
+         <div contenteditable="true" aria-label="Message">Hello <b>there</b></div>
+         <iframe src="/blank?frame=1" title="Preview" width="300" height="100"></iframe>
+       </main>
+       <footer><p>Footer text outside main</p><a href="/terms">Terms</a></footer>`,
+      `customElements.define('shop-card', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<h2>Card</h2><button type="button">Open card</button><slot></slot>'; }
+       });
+       customElements.define('secret-box', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<label>Secret note <input name="secret" value="hello"></label>'; }
+       });
+       customElements.define('rating-input', class extends HTMLElement {
+         static formAssociated = true;
+         constructor() { super(); this.internals = this.attachInternals(); }
+       });
+       const $ = (id) => document.getElementById(id);
+       $('pw').value = 'Tr0ub4dor&3';
+       $('pin').value = '4321';
+       $('note').value = '4111 1111 1111 1111';
+       [...$('otp').children].forEach((box, i) => (box.value = String(i + 1)));
+       $('instructions').value = 'Leave it at the door. '.repeat(12);
+       document.body.dataset.ready = 'yes';`,
+    );
+  },
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -1759,6 +1837,8 @@ function routes(site) {
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
+  // Outlines (see pages.outlineCases).
+  r.set('/outline/cases', (req, res, url) => sendHtml(res, pages.outlineCases({ token: params(url).text('token', 'outline') })));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);
