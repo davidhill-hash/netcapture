@@ -14,7 +14,11 @@
 // records with Standard (Actions and Outlines): clicks Go (a GraphQL
 // SearchPosts and a fetch), types HTML into the note, which the page saves,
 // opens a socket that sends a frame and is closed, and marks a moment with
-// HTML in the note. A second capture records a page with Network only.
+// HTML in the note. While it records, before the socket is closed and the
+// moment marked, the web UI is opened on the capture; a Refresh then brings
+// its Timeline to what `netcapture timeline --limit 0` prints of it, no
+// event twice, having asked only for the events after the last it had. A
+// second capture records a page with Network only.
 //
 // Then, in a tab of the same browser, the web UI, unlocked: the first
 // capture opens on its Timeline, whose lines and summary are those of
@@ -67,67 +71,7 @@ await h.scenario('web-timeline', async (t) => {
   const tabId = await ext.tabIdOf(page);
   t.log(`application ${app.url}, fixture site ${site.origin('blog')}`);
 
-  // --- recording ------------------------------------------------------------------
-  t.section('recording');
-  await ext.chooseRecording({ preset: 'standard' });
-  await ext.waitForPopup((p) => p.record?.preset === 'standard' && p.pages !== null, { what: 'Standard shown, with the Pages line' });
-  const started = await ext.startCapture({ label: LABEL, project: PROJECT });
-  const { captureId, policy } = started.state;
-  await ext.waitForAttached([tabId]);
-  t.check('the capture records Standard on the hostile page\'s site', policy?.preset === 'standard' && policy.actions === true && policy.outlines === true, JSON.stringify(policy));
-  const wait = (match, what) => ext.waitForEvent(match, { server: app, project: PROJECT, what, timeout: 20_000 });
-  const load = await wait((e) => e.kind === 'outline' && e.tab === tabId && e.reason === 'load', 'the outline of the page open at Start');
-  // A person's pause after the page answered: the agent outlines at most once a second.
-  const beat = () => h.sleep(1200);
-  await page.click('#go', { delay: 30 });
-  await counted(page, 'searched');
-  await counted(page, 'fetched');
-  const click = await wait((e) => e.kind === 'click' && e.tab === tabId && String(e.name ?? '').startsWith('<script>'), 'the click on Go');
-  await wait((e) => e.kind === 'outline' && e.of === click.id, 'the outline after Go');
-  await beat();
-  await page.click('#note');
-  await page.keyboard.type(TYPED);
-  await counted(page, 'saved');
-  await page.click('h1');
-  const typed = await wait((e) => e.kind === 'input' && e.state === 'commit' && e.value === TYPED, 'the note committed');
-  await wait((e) => e.kind === 'link' && e.e === typed.id, 'the note linked to the request it was saved in');
-  await beat();
-  await page.click('#live');
-  await counted(page, 'said');
-  await page.evaluate(() => window.closeLive());
-  await counted(page, 'closed');
-  await ext.mark(MARK);
-  await wait((e) => e.kind === 'mark', 'the mark');
-  await ext.waitForAllRecorded([`/graphql?token=${token}`, `/api/items.json?token=${token}&q=`, 'kind=hostile-note', `/ws?token=${token}-live`], {
-    server: app,
-    project: PROJECT,
-    timeout: 20_000,
-  });
-  await ext.stopCapture();
-  t.check('the walk was recorded', Boolean(load && click && typed), captureId);
-
-  // A capture without page activity, which opens on Requests.
-  await ext.chooseRecording({ preset: 'network' });
-  await ext.waitForPopup((p) => p.record?.preset === 'network', { what: 'Network only shown' });
-  const plain = await ext.startCapture({ label: PLAIN_LABEL, project: PROJECT });
-  await ext.waitForAttached([tabId]);
-  await page.goto(site.url(`/fetch-page?token=${token}-plain`));
-  await h.pageDone(page);
-  await ext.waitForAllRecorded([`/api/items.json?token=${token}-plain`], { server: app, project: PROJECT });
-  await ext.stopCapture();
-
-  // --- what the CLI says of it -----------------------------------------------------------
-  const run = (...args) => h.cli([...args, '--project', PROJECT], { url: app.url });
-  const cliTimeline = (await run('timeline', captureId, '--limit', '0')).trimEnd().split('\n');
-  const cliPolicy = (await run('index', captureId, '--limit', '1')).split('\n')[0];
-  const har = await h.cliGetHar(captureId, { url: app.url, project: PROJECT });
-  const events = har.log._events ?? [];
-  const n = (event) => events.findIndex((e) => e.id === event.id);
-  const after = events.findIndex((e) => e.kind === 'outline' && e.of === click.id && e.top === true);
-  const cliOutline = (await run('outline', captureId, `e${after}`)).trimEnd();
-  const socketRows = har.log.entries.map((e, i) => [e, i]).filter(([e]) => e.request.url.includes(`/ws?token=${token}-live`));
-
-  // --- the web UI -------------------------------------------------------------------------
+  // --- the web UI, as the scenario opens it -------------------------------------------
   /** The element of `page` that `selector` finds whose text is `text` (or holds it). */
   const findText = async (page, selector, text, { exact = true } = {}) =>
     (
@@ -171,7 +115,114 @@ await h.scenario('web-timeline', async (t) => {
     return { page, calls };
   };
   const failing = (status, error) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
+  /** Refresh in `p`, once its reads are answered and what they set has rendered, and anything that would read again has asked. */
+  const refreshIn = async (p) => {
+    const answered = p.waitForResponse((res) => new URL(res.url()).searchParams.get('view') === 'index', { timeout: 15_000 });
+    await (await findText(p, 'button', 'Refresh')).click();
+    await answered;
+    await p.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Refresh' && !b.disabled), { polling: 50, timeout: 15_000 });
+    await h.sleep(500);
+  };
+  const linesOf = (p) => p.$$eval('[data-timeline] > [role=listitem]', (els) => els.map((el) => el.textContent));
+  const run = (...args) => h.cli([...args, '--project', PROJECT], { url: app.url });
 
+
+  // --- recording ------------------------------------------------------------------
+  t.section('recording');
+  await ext.chooseRecording({ preset: 'standard' });
+  await ext.waitForPopup((p) => p.record?.preset === 'standard' && p.pages !== null, { what: 'Standard shown, with the Pages line' });
+  const started = await ext.startCapture({ label: LABEL, project: PROJECT });
+  const { captureId, policy } = started.state;
+  await ext.waitForAttached([tabId]);
+  t.check('the capture records Standard on the hostile page\'s site', policy?.preset === 'standard' && policy.actions === true && policy.outlines === true, JSON.stringify(policy));
+  const wait = (match, what) => ext.waitForEvent(match, { server: app, project: PROJECT, what, timeout: 20_000 });
+  const load = await wait((e) => e.kind === 'outline' && e.tab === tabId && e.reason === 'load', 'the outline of the page open at Start');
+  // A person's pause after the page answered: the agent outlines at most once a second.
+  const beat = () => h.sleep(1200);
+  await page.click('#go', { delay: 30 });
+  await counted(page, 'searched');
+  await counted(page, 'fetched');
+  const click = await wait((e) => e.kind === 'click' && e.tab === tabId && String(e.name ?? '').startsWith('<script>'), 'the click on Go');
+  await wait((e) => e.kind === 'outline' && e.of === click.id, 'the outline after Go');
+  await beat();
+  await page.click('#note');
+  await page.keyboard.type(TYPED);
+  await counted(page, 'saved');
+  await page.click('h1');
+  const typed = await wait((e) => e.kind === 'input' && e.state === 'commit' && e.value === TYPED, 'the note committed');
+  await wait((e) => e.kind === 'link' && e.e === typed.id, 'the note linked to the request it was saved in');
+  await beat();
+  await page.click('#live');
+  await counted(page, 'said');
+  // The web UI, open on the capture while it records, before the socket
+  // closes and the mark: a Refresh then brings what came after.
+  await ext.pushNow();
+  const live = await openUi(LABEL);
+  await live.page.waitForSelector('[data-timeline] > [role=listitem]', { timeout: 15_000 });
+  const liveBefore = await linesOf(live.page);
+  await page.bringToFront();
+  await page.evaluate(() => window.closeLive());
+  await counted(page, 'closed');
+  await ext.mark(MARK);
+  await wait((e) => e.kind === 'mark', 'the mark');
+  await ext.waitForAllRecorded([`/graphql?token=${token}`, `/api/items.json?token=${token}&q=`, 'kind=hostile-note', `/ws?token=${token}-live`], {
+    server: app,
+    project: PROJECT,
+    timeout: 20_000,
+  });
+  await ext.pushNow();
+  t.check('the walk was recorded', Boolean(load && click && typed), captureId);
+
+  t.section('Refresh while recording');
+  // Against what the CLI prints of the capture now, again if more arrived between the two.
+  let liveAfter = [];
+  let cliNow = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await refreshIn(live.page);
+    liveAfter = await linesOf(live.page);
+    cliNow = (await run('timeline', captureId, '--limit', '0')).trimEnd().split('\n').slice(3);
+    if (JSON.stringify(liveAfter) === JSON.stringify(cliNow)) break;
+    await h.sleep(1000);
+    await ext.pushNow();
+  }
+  t.check(
+    'Refresh while the capture records brings the Timeline to what `netcapture timeline --limit 0` prints of it now',
+    JSON.stringify(liveAfter) === JSON.stringify(cliNow) && liveAfter.length > liveBefore.length && liveAfter.some((l) => /^\S+ {2}e\d+ +mark /.test(l)),
+    `${liveBefore.length} lines, then ${liveAfter.length}; the CLI ${cliNow.length}\n` +
+      liveAfter.map((l, i) => (l === cliNow[i] ? null : `ui  ${l}\ncli ${cliNow[i]}`)).filter(Boolean).slice(0, 4).join('\n'),
+  );
+  const liveRefs = liveAfter.map((l) => /^\S+ {2}(e\d+) /.exec(l)?.[1]).filter(Boolean);
+  t.check('with no event twice', liveRefs.length > 0 && new Set(liveRefs).size === liveRefs.length, liveRefs.join(' '));
+  const eventsReads = live.calls.filter((u) => new URL(u).searchParams.get('view') === 'events');
+  t.check(
+    'reading the events after the last it had, and not the first ones again',
+    eventsReads.length >= 2 && !new URL(eventsReads[0]).searchParams.has('after') && eventsReads.slice(1).every((u) => /^\d+$/.test(new URL(u).searchParams.get('after') ?? '')),
+    eventsReads.map((u) => new URL(u).search).join(' '),
+  );
+  await live.page.close();
+  await ext.stopCapture();
+
+  // A capture without page activity, which opens on Requests.
+  await ext.chooseRecording({ preset: 'network' });
+  await ext.waitForPopup((p) => p.record?.preset === 'network', { what: 'Network only shown' });
+  const plain = await ext.startCapture({ label: PLAIN_LABEL, project: PROJECT });
+  await ext.waitForAttached([tabId]);
+  await page.goto(site.url(`/fetch-page?token=${token}-plain`));
+  await h.pageDone(page);
+  await ext.waitForAllRecorded([`/api/items.json?token=${token}-plain`], { server: app, project: PROJECT });
+  await ext.stopCapture();
+
+  // --- what the CLI says of it -----------------------------------------------------------
+  const cliTimeline = (await run('timeline', captureId, '--limit', '0')).trimEnd().split('\n');
+  const cliPolicy = (await run('index', captureId, '--limit', '1')).split('\n')[0];
+  const har = await h.cliGetHar(captureId, { url: app.url, project: PROJECT });
+  const events = har.log._events ?? [];
+  const n = (event) => events.findIndex((e) => e.id === event.id);
+  const after = events.findIndex((e) => e.kind === 'outline' && e.of === click.id && e.top === true);
+  const cliOutline = (await run('outline', captureId, `e${after}`)).trimEnd();
+  const socketRows = har.log.entries.map((e, i) => [e, i]).filter(([e]) => e.request.url.includes(`/ws?token=${token}-live`));
+
+  // --- the web UI -------------------------------------------------------------------------
   t.section('web UI');
   const ui = await h.openPage(browser);
   // Before the page's own scripts: what its policy refused, and any error.
@@ -305,14 +356,7 @@ await h.scenario('web-timeline', async (t) => {
   const clickPanel = `[data-panel=event][data-e="${n(click)}"]`;
   const reads = (view) => uiCalls.filter((u) => new URL(u).searchParams.get('view') === view).length;
   const sameNode = (sel) => ui.evaluate((s) => window.__open !== undefined && document.querySelector(s) === window.__open, sel);
-  /** Refresh, once its reads are answered and what they set has rendered, and anything that would read again has asked. */
-  const refreshed = async () => {
-    const answered = ui.waitForResponse((res) => new URL(res.url()).searchParams.get('view') === 'index', { timeout: 15_000 });
-    await (await findText(ui, 'button', 'Refresh')).click();
-    await answered;
-    await ui.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Refresh' && !b.disabled), { polling: 50, timeout: 15_000 });
-    await h.sleep(500);
-  };
+  const refreshed = () => refreshIn(ui);
   await open(new RegExp(`^\\S+ {2}e${n(click)} +click `));
   await ui.waitForSelector(`${clickPanel} [data-outline]`, { timeout: 15_000 });
   await ui.evaluate((sel) => (window.__open = document.querySelector(sel)), clickPanel);
