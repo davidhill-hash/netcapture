@@ -35,7 +35,7 @@
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
 
-import { CliError, fail, withProject } from '../lib/client.mjs';
+import { CliError, fail, jsonOf, refused, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
 import { isName } from './cache.mjs';
 import { ALGORITHM, FLOW_WINDOW_MS, classify, createDigester, createSources, primeSources } from './digest.mjs';
@@ -128,11 +128,11 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
         await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
         continue;
       }
-      if (!res.ok) fail(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
+      if (!res.ok) await refused(res);
       return res;
     }
   }
-  const getJson = (path, options) => run(() => get(path).then((res) => res.json()), options);
+  const getJson = (path, options) => run(async () => jsonOf(await get(path), path), options);
 
   /** Whether the server offers the chunk views (its handshake's views). */
   async function chunkViews() {

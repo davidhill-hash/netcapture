@@ -6,6 +6,8 @@
 // failures a person must act on throw a CliError, whose message the CLI
 // prints as it is before it exits with status 1 (see fail()).
 
+import { printable } from './events.mjs';
+
 export const PROTOCOL_VERSION = 1;
 
 /** A failure the CLI reports with its message alone, and exit status 1. */
@@ -14,6 +16,25 @@ export class CliError extends Error {}
 /** Stop the command: the CLI prints `message` on stderr and exits 1. */
 export function fail(message) {
   throw new CliError(message);
+}
+
+/**
+ * The JSON of the response `res` to `path`. A server's bytes, which a
+ * terminal would run as escapes, are never quoted: what is not JSON is said
+ * by where it came from, as JSON.parse's own message would quote it.
+ */
+export async function jsonOf(res, path) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fail(`the server's answer to ${printable(path, 300)} is not JSON`);
+  }
+}
+
+/** A refusal of the server, its status and the start of its answer, printed escaped. */
+export async function refused(res) {
+  return fail(`${res.status} ${printable(res.statusText, 80)}: ${printable(await res.text(), 300)}`);
 }
 
 /** The path of a capture's read route, with its project and further query (`&view=…`). */
@@ -52,7 +73,7 @@ export function createClient({ base, secret, flag }) {
 
   async function api(path, init = {}) {
     const res = await fetch(`${base}${path}`, { ...init, headers: auth });
-    if (!res.ok) fail(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
+    if (!res.ok) await refused(res);
     return res;
   }
 
@@ -61,7 +82,8 @@ export function createClient({ base, secret, flag }) {
     if (project) query.set('project', project);
     if (limit) query.set('limit', String(limit));
     if (before) query.set('before', before);
-    const { captures: rows } = await (await api(`/api/captures${query.size ? `?${query}` : ''}`)).json();
+    const path = `/api/captures${query.size ? `?${query}` : ''}`;
+    const { captures: rows } = await jsonOf(await api(path), path);
     return rows;
   }
 
@@ -109,7 +131,7 @@ export function createClient({ base, secret, flag }) {
     const beyondRecent = recent.length === PAGE && recent[recent.length - 1].id > id;
 
     if (!matches.length && beyondRecent) {
-      const { projects: all } = await (await api('/api/captures?view=projects')).json();
+      const { projects: all } = await jsonOf(await api('/api/captures?view=projects'), '/api/captures?view=projects');
       for (const { project } of all) {
         const hit = await findIn(project, id);
         if (hit) matches.push(hit);
@@ -123,7 +145,8 @@ export function createClient({ base, secret, flag }) {
 
   /** Entry `n` of capture `id` in `project`, as stored (view=entry). */
   async function entry(id, project, n) {
-    return (await (await api(withProject(id, project, `&view=entry&n=${n}`))).json()).entry;
+    const path = withProject(id, project, `&view=entry&n=${n}`);
+    return (await jsonOf(await api(path), path)).entry;
   }
 
   /**

@@ -9,8 +9,9 @@
 // to standard output, with the summary on standard error; the same bytes
 // with SOURCE_DATE_EPOCH; what it prints; --secrets keep and --events all
 // said to make a credential; netcapture's secret nowhere; clear refusals,
-// of a directory as --out before anything is read among them; and a
-// failure to write said as --out's, never as the HAR's.
+// of a directory as --out before anything is read among them; a failure
+// to write said as --out's, never as the HAR's; and a server's answer that
+// is not JSON, or an error page, said without the escapes it holds.
 //
 //   node cli/tests/wacz-command.test.mjs
 //
@@ -103,15 +104,21 @@ async function upload(base, id, { log }, { size = 9 } = {}) {
 /**
  * A proxy in front of `target` that can say the server has no chunk views,
  * as a server of release 1.0 has none; give the bodies of its chunk views
- * as blob references, as one with the blobs feature does; and with
- * `swapEntries` answer view=entry with another entry. `log` is every
- * request it was sent.
+ * as blob references, as one with the blobs feature does; with
+ * `swapEntries` answer view=entry with another entry; and with `answer`,
+ * answer a request itself when answer(url) gives { status, body }. `log`
+ * is every request it was sent.
  */
-async function startProxy(target, { noChunkViews = false, blobs = false, swapEntries = false } = {}) {
+async function startProxy(target, { noChunkViews = false, blobs = false, swapEntries = false, answer = null } = {}) {
   const log = [];
   const server = createServer(async (req, res) => {
     log.push(req.url);
     const url = new URL(req.url, 'http://x');
+    const own = answer?.(url);
+    if (own) {
+      res.writeHead(own.status, { 'content-type': 'text/html' });
+      return res.end(own.body);
+    }
     if (swapEntries && url.searchParams.get('view') === 'entry') url.searchParams.set('n', String(Number(url.searchParams.get('n')) ^ 1));
     const upstream = await fetch(`${target}${url.pathname}${url.search}`, { headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     let body = Buffer.from(await upstream.arrayBuffer());
@@ -318,6 +325,23 @@ try {
     assert.deepEqual(said[7], [1, 'export --format bundle is not in this version of netcapture; --format openapi and --format wacz are']);
     assert.equal(said[8][0], 1);
     assert.match(said[8][1], /^--out .*no-such-dir.*: no such directory$/);
+  });
+  // A server, or a proxy before one, that answers with what is not JSON, or an error page, holding terminal escapes.
+  const ESCAPES = '\u001b]0;pwned\u0007\u001b[2J\u001b]8;;https://example.test/\u0007here\u001b]8;;\u0007';
+  const hostile = [];
+  const listing = (url) => url.pathname === '/api/captures' && url.searchParams.has('before');
+  for (const [view, status] of [['chunk', 200], ['chunks', 500], ['entry', 200], ['listing', 200], ['listing', 502]]) {
+    const asked = (url) => (view === 'listing' ? listing(url) : url.searchParams.get('view') === view);
+    const proxy = await startProxy(base, { blobs: view === 'entry', answer: (url) => (asked(url) ? { status, body: `${ESCAPES} not JSON <html>` } : null) });
+    proxies.push(proxy);
+    hostile.push([view, status, await run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, `hostile-${view}-${status}.wacz`)], { base: proxy.base })]);
+  }
+  check('a server\'s answer that is not JSON, or an error page, is said without its bytes: no escape reaches the terminal', () => {
+    for (const [view, status, r] of hostile) {
+      assert.equal(r.code, 1, `view=${view}: ${r.stderr}`);
+      assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(r.stderr), `view=${view}: ${JSON.stringify(r.stderr)}`);
+      assert.match(r.stderr, status === 200 ? /not JSON/ : /^50[02] [A-Za-z ]+: \\u001b\]0;pwned/, `view=${view}`);
+    }
   });
   check('--out naming a directory is refused before the capture is read, and a failure to write is said as --out\'s, not the HAR\'s', () => {
     const said = refusals.slice(9).map((r) => [r.code, r.stderr.trim()]);

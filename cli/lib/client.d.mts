@@ -7,6 +7,10 @@ export declare const PROTOCOL_VERSION: 1;
 /** A failure the CLI reports with its message alone, and exit status 1. */
 export declare class CliError extends Error {}
 export declare function fail(message: string): never;
+/** The JSON of the response to `path`; what is not JSON is said by where it came from, never quoted. */
+export declare function jsonOf(res: Response, path: string): Promise<any>;
+/** A refusal of the server, its status and the start of its answer, printed escaped. */
+export declare function refused(res: Response): Promise<never>;
 /** The path of a capture's read route, with its project and further query (`&view=…`). */
 export declare const withProject: (id: string, project: string, extra?: string) => string;
 

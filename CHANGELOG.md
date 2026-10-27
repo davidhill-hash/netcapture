@@ -738,6 +738,12 @@ project uses [Semantic Versioning](https://semver.org/).
   with control characters and terminal escapes written out, and clipped.
   They printed them as stored, so an imported HAR could send escape
   sequences to the terminal, or text that passed for the CLI's own.
+- The CLI prints a server's refusal with its control characters and
+  terminal escapes written out, and says that an answer the listing,
+  `view=entry` or the reports' reads expected as JSON is not JSON without
+  quoting it. Both were printed as sent, the second in a stack trace that
+  quoted the start of the answer, so a server, or a proxy in front of one,
+  could send escape sequences to the terminal.
 - With **Tabs** set to the active tab, Start records the active tab of the
   window whose toolbar popup was used. It took the active tab of the last
   focused window, which is the same window when the popup is opened with a
