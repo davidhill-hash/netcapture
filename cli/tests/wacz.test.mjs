@@ -213,6 +213,66 @@ try {
     assert.equal(hostile.requestBody, '');
     assert.ok(performance.now() - started < 2000);
   });
+  // The query warcio.js builds, with URLSearchParams's own has() and set(): the oracle for names that repeat or collide.
+  const oracle = (text) => {
+    const q = new URLSearchParams();
+    const dupes = {};
+    const keyOf = (key) => {
+      if (!q.has(key)) return key;
+      if (!(key in dupes)) dupes[key] = 1;
+      return `${key}.${++dupes[key]}_`;
+    };
+    const walk = (value, key = '') => {
+      let leaf = '';
+      if (typeof value === 'object' && !(value instanceof Array)) {
+        try {
+          for (const [k, v] of Object.entries(value)) walk(v, k);
+        } catch {
+          if (value === null) leaf = 'null';
+        }
+      } else if (value instanceof Array) {
+        for (let i = 0; i < value.length; i++) walk(value[i], key);
+      }
+      if (['string', 'number', 'boolean'].includes(typeof value)) leaf = value.toString();
+      if (leaf) q.set(keyOf(key), leaf);
+    };
+    walk(JSON.parse(text));
+    return q.toString().slice(0, 4096);
+  };
+  check('lookupKey(): names that repeat, collide with a made name, are inherited or not well-formed give URLSearchParams\'s query', () => {
+    for (const body of [
+      '{"a":1,"b":{"a":2,"a.2_":3},"c":[{"a":4},{"a":5}],"a.3_":6}',
+      '{"constructor":"x","x":{"constructor":"y"},"toString":"z","x2":{"toString":"w"}}',
+      '{"\\ud800":"lone","\\ufffd":"replacement","k":{"\\ud800":"again"}}',
+      '{"q":"","r":0,"s":false,"t":null,"u":[1,2,3],"v":{"u":[4]}}',
+    ]) {
+      assert.equal(lookupKey({ method: 'POST', url: 'https://example.com/', contentType: 'application/json', body }).query, oracle(body), body);
+    }
+  });
+  check('lookupKey(): a JSON or multipart body\'s key takes time in proportion to its size, not to its square', () => {
+    const median = (fn, runs) => {
+      const times = [];
+      for (let i = 0; i < runs; i++) {
+        const started = performance.now();
+        fn();
+        times.push(performance.now() - started);
+      }
+      return times.sort((a, b) => a - b)[Math.floor(runs / 2)];
+    };
+    const json = (n) => JSON.stringify({ rows: Array.from({ length: n / 2 }, (_, i) => ({ id: i, v: `x${i}` })) });
+    const multipart = (n) => Array.from({ length: n }, (_, i) => `--b\r\nContent-Disposition: form-data; name="f${i}"\r\n\r\nv${i}\r\n`).join('') + '--b--\r\n';
+    for (const [label, make, contentType] of [
+      ['JSON', json, 'application/json'],
+      ['multipart', multipart, 'multipart/form-data; boundary=b'],
+    ]) {
+      const [small, large] = [5_000, 40_000].map((n) => {
+        const body = make(n);
+        return median(() => lookupKey({ method: 'POST', url: 'https://example.com/api/sync', contentType, body }), 3);
+      });
+      // Eight times the leaves: about eight times the time, where their square would be sixty-four.
+      assert.ok(large / Math.max(small, 0.05) < 24, `${label}: ${small.toFixed(1)} ms for 5,000 leaves, ${large.toFixed(1)} ms for 40,000`);
+    }
+  });
 
   // --- a capture exported --------------------------------------------------------
   const network = await exportLog('network', NETWORK.log);

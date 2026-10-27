@@ -362,6 +362,23 @@ export function surt(url) {
   }
 }
 
+/**
+ * The has(), set() and toString() of URLSearchParams, which warcio.js
+ * builds a query with, without the scan of every pair that each of its
+ * has() and set() makes, which made a body of many leaves take the square
+ * of their number. A name is set once or replaced in place, so a Map of
+ * the names, made well-formed as URLSearchParams makes them, keeps the
+ * pairs in the same order.
+ */
+function queryParams() {
+  const pairs = new Map();
+  return {
+    has: (name) => pairs.has(name.toWellFormed()),
+    set: (name, value) => pairs.set(name.toWellFormed(), value),
+    toString: () => new URLSearchParams([...pairs]).toString(),
+  };
+}
+
 /** warcio.js's jsonToQueryParams(), as a query string. */
 function jsonQuery(text, ignoreInvalid) {
   let json;
@@ -370,7 +387,7 @@ function jsonQuery(text, ignoreInvalid) {
   } catch {
     json = {};
   }
-  const q = new URLSearchParams();
+  const q = queryParams();
   // An object, as warcio.js has it: its inherited names are counted as names already seen.
   const dupes = {};
   const keyOf = (key) => {
@@ -436,7 +453,7 @@ function splitOnBoundary(text, boundary) {
 
 /** warcio.js's mfdToQueryParams(), as a query string: a multipart form's simple fields. */
 function multipartQuery(text, contentType) {
-  const params = new URLSearchParams();
+  const params = queryParams();
   const parts = splitOnBoundary(text, contentType.split('boundary=')[1] ?? 'undefined');
   for (const part of parts ?? []) {
     const m = part.trim().match(/name="([^"]+)"\r\n\r\n(.*)/im);
