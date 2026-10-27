@@ -164,7 +164,7 @@ check('evidence: the first three entries of an endpoint and its last, by n acros
 
 check('live channels: by origin and skeleton, each opened once, their messages by direction and discriminator, samples masked', () => {
   const ws = whole.channels['websocket ws://blog.example.test:8790/ws'];
-  assert.equal(ws.ids.length, 3);
+  assert.equal(Object.keys(ws.opens).length, 3);
   assert.deepEqual(Object.keys(ws.messages).sort(), ['recv event=cart.updated', 'recv event=order.status', 'send type=subscribe']);
   assert.equal(ws.messages['recv event=cart.updated'].n, 3);
   assert.deepEqual(ws.messages['recv event=cart.updated'].samples, ['{"event":"cart.updated","cart":{"id":5001,"total":12.5}}']);
@@ -172,7 +172,7 @@ check('live channels: by origin and skeleton, each opened once, their messages b
   const sse = whole.channels['eventsource http://blog.example.test:8790/sse'];
   assert.equal(sse.messages['recv event=tick'].n, 9);
   assert.deepEqual(sse.messages['recv event=tick'].samples, ['{"i":0,"token":"[masked:token]"}', '{"i":1,"token":"[masked:token]"}']);
-  assert.deepEqual(sse.pagerefs, Object.fromEntries(NETWORK.log.pages.filter((p) => /^Shop /.test(p.title)).map((p) => [p.id, 1])), 'filed by their pages, for the merge');
+  assert.deepEqual(Object.values(sse.opens), NETWORK.log.pages.filter((p) => /^Shop /.test(p.title)).map((p) => ({ page: p.id })), 'each opened once, filed by its page, for the merge');
   assert.equal(whole.pages[NETWORK.log.pages.find((p) => /^Shop /.test(p.title)).id], `${BLOG}/shop`);
 });
 

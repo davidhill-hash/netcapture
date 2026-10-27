@@ -320,9 +320,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     return e;
   }
 
-  /** The discriminator of a request: its operation, or what a split or route rule reads, masked and clipped. */
+  /** The discriminator of a request: what a split or route rule reads, else its operation, masked and clipped. */
   function discriminator(entry, method, origin, path, json) {
-    if (typeof entry._operation === 'string' && entry._operation) return clip(entry._operation);
     for (const rule of [...(rules?.split ?? []), ...(rules?.route ?? [])]) {
       if (!ruleMatchesPath(rule, method, origin, path)) continue;
       let value;
@@ -333,6 +332,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       const name = rule.by.at.replace(/^\$\./, '');
       return `${rule.by.at}=${clip(String(maskedValue(name, '', value).value), 40)}`;
     }
+    if (typeof entry._operation === 'string' && entry._operation) return clip(entry._operation);
     return null;
   }
 
@@ -579,14 +579,17 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const kind = type === 'eventsource' || Array.isArray(entry._eventSourceMessages) || baseMime(entry.response?.content?.mimeType) === 'text/event-stream' ? 'eventsource' : 'websocket';
     const key = `${kind} ${skeleton.origin}${skeleton.path}`;
     let c = own(digest.channels, key);
-    if (!c) c = setOwn(digest.channels, key, { kind, origin: skeleton.origin, skeleton: skeleton.path, ids: [], entries: 0, screens: dict(), pagerefs: dict(), background: 0, messages: dict(), query: dict(), evidence: [], first: null, last: null })[key];
+    if (!c) c = setOwn(digest.channels, key, { kind, origin: skeleton.origin, skeleton: skeleton.path, opens: dict(), entries: 0, messages: dict(), query: dict(), evidence: [], first: null, last: null })[key];
     c.entries += 1;
     if (c.evidence.length < 3) c.evidence.push(n);
     else c.evidence[3] = n;
+    // A channel's handshake and segments share its request id, and are
+    // often in different seqs: where it was opened from is named by its id,
+    // for the merge to count once.
     const id = `${entry._tabId ?? ''}|${entry._requestId ?? `n${n}`}`;
-    if (!c.ids.includes(id) && c.ids.length < CHANNEL_IDS_MAX) {
-      c.ids.push(id);
-      pending.push([key, 'c', entry._tabId ?? null, entry.pageref ?? null, start]);
+    if (!Object.hasOwn(c.opens, id) && Object.keys(c.opens).length < CHANNEL_IDS_MAX) {
+      setOwn(c.opens, id, null);
+      pending.push([key, 'c', entry._tabId ?? null, entry.pageref ?? null, start, id]);
     }
     try {
       for (const name of new Set(new URL(request.url).searchParams.keys())) bump(c.query, name);
@@ -694,9 +697,13 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       if (!routes.has(event.tab)) routes.set(event.tab, []);
       routes.get(event.tab).push(event);
     }
-    for (const [key, type, tab, page, start] of pending) {
-      const fact = type === 'e' ? digest.endpoints[key] : digest.channels[key];
+    for (const [key, type, tab, page, start, id] of pending) {
       const where = screenOf(tab, page, start);
+      if (type === 'c') {
+        setOwn(digest.channels[key].opens, id, where?.screen ? { screen: where.screen } : where?.page ? { page: where.page } : null);
+        continue;
+      }
+      const fact = digest.endpoints[key];
       if (where?.screen) bump(fact.screens, where.screen);
       else if (where?.page) bump(fact.pagerefs, where.page);
       else fact.background += 1;

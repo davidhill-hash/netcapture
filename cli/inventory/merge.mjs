@@ -177,13 +177,18 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
           c = { kind: fact.kind, origin: fact.origin, skeleton: fact.skeleton, opened: 0, captures: new Set(), screens: dict(), background: 0, query: dict(), messages: dict(), evidence: [], first: null, last: null, ids: new Map() };
           channels.set(key, c);
         }
+        // Each channel once, where it was opened from: its handshake's
+        // seq and its segments' all name it.
         const ids = c.ids.get(capture.id) ?? new Set();
-        for (const id of fact.ids) ids.add(id);
+        for (const [id, where] of Object.entries(fact.opens ?? {})) {
+          if (ids.has(id)) continue;
+          ids.add(id);
+          const screen = where?.screen ?? (where?.page ? own(pages, where.page) : null);
+          if (screen) setOwn(c.screens, screen, (own(c.screens, screen) ?? 0) + 1);
+          else c.background += 1;
+        }
         c.ids.set(capture.id, ids);
         c.captures.add(capture.id);
-        addCounts(c.screens, fact.screens);
-        c.background += fact.background;
-        filePages(c, fact, pages);
         addCounts(c.query, fact.query);
         pushEvidence(c.evidence, capture.id, fact.evidence);
         c.first = c.first === null ? fact.first : fact.first === null ? c.first : Math.min(c.first, fact.first);
