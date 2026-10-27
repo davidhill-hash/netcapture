@@ -57,16 +57,17 @@
 // (value links, links.js); the id names nothing in the page.
 //
 // With Outlines on, it also takes outlines of its frame (page/outline.js):
-// in a top frame once its document has loaded (`load`), after a route
-// change the worker reports (`route`), after a click, a submit or Enter
-// (`action`), after a commit that the page answers by changing something
-// else (`input`), when the popup's Snapshot now asks (`manual`), and at Stop
-// (`stop`); a frame inside the page only once a person has acted in it,
-// since it is armed only then. After a trigger it waits for the page to
-// settle, 500 ms without a change to the document or 3 s at most, and then
-// for the page to be idle, and takes at most one a second, longer after an
-// outline that reached a budget. Each action it sends has a name of its own
-// (`a`), which an outline that follows it gives as `of`. With Outlines alone,
+// in a top frame once its document has loaded, or come back from the
+// back/forward cache (`load`), after a route change the worker reports
+// (`route`), after a click, a submit or Enter (`action`), after a commit
+// that the page answers by changing something else (`input`), when the
+// popup's Snapshot now asks (`manual`), and at Stop (`stop`); a frame
+// inside the page only once a person has acted in it, since it is armed
+// only then. After a trigger it waits for the page to settle, 500 ms
+// without a change to the document or 3 s at most, and then for the page
+// to be idle, and takes at most one a second, longer after an outline that
+// reached a budget. Each action it sends has a name of its own (`a`),
+// which an outline that follows it gives as `of`. With Outlines alone,
 // without Actions, it records no action: only the load, route, manual and
 // stop outlines.
 
@@ -725,6 +726,8 @@
       }
     }
     reconnectNow();
+    // Shown again, as a load is: outlined as it is now.
+    if (isTop) outlineAfter('load');
   }
 
   function onFocusIn(event) {

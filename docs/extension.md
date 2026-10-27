@@ -532,25 +532,25 @@ it, call it or change what it reads, and it cannot change the page.
   cuts every agent off from the extension: each takes itself apart at its
   next event, and the resumed capture injects new ones.
 - **Outlines.** With Outlines on, an armed agent takes outlines of its frame
-  (`page/outline.js`): a top frame once its document has loaded, or at once
-  when it was open when recording started, and after a route change, which
-  the service worker hears from the debugger and tells it of; every armed
-  frame after a click with the main button, a submit, Enter, after a value
-  committed when the page changes something else in the document within 1.5
-  seconds, as a filter that narrows a list does, and no action came since,
-  when the popup's Snapshot now asks, and at Stop. After a trigger it waits
-  for the page to settle, watching the document's changes (a
-  `MutationObserver`, only then): half a second without one, or 3 seconds at
-  most, as a page that animates never settles; a trigger meanwhile takes the
-  place of the one before. It then waits for the page to be idle
-  (`requestIdleCallback`, a second at most), and takes at most one a second,
-  twice as long after an outline that reached a budget, up to 30 seconds. An
-  outline names the action it followed by the name the agent gave the action
-  when it sent it, which the service worker turns into the action's event
-  id. The service worker records an outline the same as its frame's last as
-  `{same}`, and at most 1,000 a capture. With Outlines and without Actions,
-  the agent records no action, and takes only the load, route, Snapshot now
-  and Stop outlines.
+  (`page/outline.js`): a top frame once its document has loaded, or come
+  back from the back/forward cache, or at once when it was open when
+  recording started, and after a route change, which the service worker
+  hears from the debugger and tells it of; every armed frame after a click
+  with the main button, a submit, Enter, after a value committed when the
+  page changes something else in the document within 1.5 seconds, as a
+  filter that narrows a list does, and no action came since, when the
+  popup's Snapshot now asks, and at Stop. After a trigger it waits for the
+  page to settle, watching the document's changes (a `MutationObserver`,
+  only then): half a second without one, or 3 seconds at most, as a page
+  that animates never settles; a trigger meanwhile takes the place of the
+  one before. It then waits for the page to be idle (`requestIdleCallback`,
+  a second at most), and takes at most one a second, twice as long after an
+  outline that reached a budget, up to 30 seconds. An outline names the
+  action it followed by the name the agent gave the action when it sent it,
+  which the service worker turns into the action's event id. The service
+  worker records an outline the same as its frame's last as `{same}`, and at
+  most 1,000 a capture. With Outlines and without Actions, the agent records
+  no action, and takes only the load, route, Snapshot now and Stop outlines.
 - **Stop** asks the armed agents for the actions they still hold, the field
   being edited committed, and with Outlines on for an outline of each frame
   as it is then, waits at most half a second for them, 1.5 seconds with

@@ -352,7 +352,7 @@ a person has acted in it ([docs/extension.md](extension.md#the-page-agent)).
 
 | Member | Meaning |
 |---|---|
-| `reason` | What it was taken after: `load`, the top frame's document loaded, or the page was open when recording started; `route`, a single-page app moved to another view; `action`, a click, a submit or Enter; `input`, a value committed that the page answered by changing something else, as a filter narrowing a list; `manual`, the popup's **Snapshot now**; `stop`, recording stopped |
+| `reason` | What it was taken after: `load`, the top frame's document loaded, came back from the back/forward cache, or was open when recording started; `route`, a single-page app moved to another view; `action`, a click, a submit or Enter; `input`, a value committed that the page answered by changing something else, as a filter narrowing a list; `manual`, the popup's **Snapshot now**; `stop`, recording stopped |
 | `of` | The `id` of the event it was taken after: the action, the input commit, the navigation of a load or a route, the `mark` of Snapshot now. Absent for `stop`, and for every outline of a capture without Actions, which records no such event |
 | `title` | The document's title, masked as URLs are, at most 300 characters |
 | `nodes` | How many nodes it has |

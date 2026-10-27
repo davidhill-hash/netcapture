@@ -12,7 +12,9 @@
 // the page moves to with pushState (after a route), with a card form in a
 // frame of pay.example.test, whose first click arms it, and which is
 // outlined after a card number is typed and Check clicked. The person types
-// a password, clicks Snapshot now, and stops. The capture is read back with
+// a password, clicks Snapshot now, opens a page in a tab of its own, follows
+// a link and goes back, a page Chrome may show again from its back/forward
+// cache, and stops. The capture is read back with
 // `netcapture events`, `outline` (by default, by event, --at an event and
 // --frames all), and `timeline`; and the card number and the password are
 // nowhere it is stored.
@@ -104,6 +106,22 @@ await h.scenario('standard-outlines', async (t) => {
     async (id) => (await chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__netcapture?.stats?.() ?? null }))[0]?.result,
     tabId,
   );
+
+  // A tab opened while recording, at a page Chrome may keep in its
+  // back/forward cache: its load, the next page's, and the way back.
+  t.section('back/forward');
+  const other = await h.openPage(browser, site.url(`/activity?token=${token}`));
+  const otherTab = await ext.tabIdOf(other);
+  const otherOutline = (match, what) => ext.waitForEvent((e) => e.kind === 'outline' && e.tab === otherTab && match(e), { server: ref, project: PROJECT, what, timeout: 20_000 });
+  const firstLoad = await otherOutline((e) => e.reason === 'load', 'the load outline of a tab opened while recording');
+  await Promise.all([other.waitForNavigation(), other.click('#next')]);
+  await other.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 15_000 });
+  const nextLoad = await otherOutline((e) => e.reason === 'load' && e.t > firstLoad.t, 'the load outline of the next page');
+  await beat();
+  await other.goBack();
+  const back = await ext.waitForEvent((e) => e.kind === 'navigate' && e.tab === otherTab && e.t > nextLoad.t, { server: ref, project: PROJECT, what: 'the way back' });
+  const backLoad = back.how === 'back-forward' ? await otherOutline((e) => e.reason === 'load' && e.t > back.t, 'the outline of the page shown again') : null;
+  t.section('stop');
   const stopped = await ext.stopCapture();
   t.check('Stop uploads everything', stopped.state.captureId === captureId, JSON.stringify(stopped.state));
 
@@ -172,7 +190,7 @@ await h.scenario('standard-outlines', async (t) => {
       (manualEvent.detail?.same === undefined || manualEvent.detail.same === routed.id || byId.get(manualEvent.detail.same)?.t > routed.t),
     JSON.stringify({ of: of(manualEvent), detail: manualEvent?.detail?.same ?? 'nodes', nodes: nodesOf(manualFull) }),
   );
-  const stops = outlines.filter((r) => r.reason === 'stop');
+  const stops = outlines.filter((r) => r.reason === 'stop' && r.tab === tabId);
   const stopTop = stops.find((r) => r.top === true);
   const stopFrame = stops.find((r) => r.top !== true);
   const stopTopEvent = stopTop ? await whole(stopTop) : null;
@@ -182,6 +200,20 @@ await h.scenario('standard-outlines', async (t) => {
     stopTop && stopFrame && stopTopEvent?.detail?.same === manualKept,
     JSON.stringify([...stops.map((r) => [r.top, r.url, r.nodes]), stopTopEvent?.detail?.same, manualKept]),
   );
+  t.check(
+    "a tab opened while recording is outlined at its load, and so is the next page it loads, each naming its navigation",
+    byId.get(firstLoad.of)?.kind === 'navigate' && byId.get(nextLoad.of)?.how === 'load' && nextLoad.url === site.url(`/activity-next?token=${token}`),
+    JSON.stringify([firstLoad, nextLoad].map((o) => [o.url, byId.get(o.of)])),
+  );
+  if (backLoad) {
+    t.check(
+      'a page shown again from the back/forward cache is outlined as a load, naming its navigation how back-forward',
+      byId.get(backLoad.of)?.how === 'back-forward' && backLoad.url === site.url(`/activity?token=${token}`) && backLoad.title === `Activity ${token}`,
+      JSON.stringify({ backLoad, of: byId.get(backLoad.of) }),
+    );
+  } else {
+    t.note(`Chrome did not restore the page from its back/forward cache this run (navigate how ${back.how}): nothing to check of it`);
+  }
   t.check(
     'every outline is within its budgets, and none was cut short',
     outlines.every((r) => !r.truncated && !r.skipped && r.nodes > 0 && r.nodes <= 2000),
@@ -210,9 +242,9 @@ await h.scenario('standard-outlines', async (t) => {
     listed.code === 0 && listed.stdout.includes(`outline   "Shop ${token}"`) && listed.stdout.includes(`(action, after e${byId.get(added.of).n})`) && listed.stdout.includes('(stop)'),
     listed.stdout,
   );
-  const lastOut = await cli(['outline', captureId]);
+  const lastOut = await cli(['outline', captureId, '--tab', String(tabId)]);
   t.check(
-    "by default the page as it was last: the Stop outline, the same as Snapshot now's, printed with its nodes",
+    "by default the page as it was last, in the tab asked for: the Stop outline, the same as Snapshot now's, printed with its nodes",
     lastOut.code === 0 && lastOut.stdout.split('\n')[0].includes(`stop  `) && lastOut.stdout.split('\n')[0].includes(`same as e${byId.get(manualKept).n}`) && lastOut.stdout.includes('- textbox "Password" [field=password] [type=password] = <masked password>'),
     lastOut.stdout,
   );
