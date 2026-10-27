@@ -13,6 +13,11 @@
 // with Push now before the next is loaded, so that the capture has at least
 // three chunks. The handshake's views and features are checked as the
 // extension sees them.
+//
+// Both servers offer the events feature, whose chunk replies carry a count of
+// events, and this extension sends none yet: it must upload as before, the
+// chunks must list and hold no events, view=events must list none, and the
+// download must have no _events, as from a server without the feature.
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -48,8 +53,8 @@ await h.scenario('chunk-views', async (t) => {
 
     const caps = await (await fetch(`${server.url}/api/ingest`)).json();
     t.check(
-      'the handshake lists the chunk views and the policy feature',
-      caps.views.includes('chunks') && caps.views.includes('chunk') && caps.features?.includes('policy'),
+      'the handshake lists the chunk views, the events views, and the policy and events features',
+      ['chunks', 'chunk', 'events', 'event'].every((v) => caps.views.includes(v)) && caps.features?.includes('policy') && caps.features?.includes('events'),
       `views ${JSON.stringify(caps.views)}, features ${JSON.stringify(caps.features)}`,
     );
 
@@ -96,15 +101,24 @@ await h.scenario('chunk-views', async (t) => {
     const pages = [];
     const refused = [];
     const pagesSizes = [];
+    const withEvents = [];
     for (const [i, seq] of seqs.entries()) {
       const chunk = await read(server, capture(`&view=chunk&seq=${seq}`));
       if (chunk.status !== 200 || chunk.body?.seq !== seq) refused.push(`${seq}: ${chunk.status}`);
+      if (JSON.stringify(chunk.body?.events) !== '[]') withEvents.push(`${seq}: ${JSON.stringify(chunk.body?.events)?.slice(0, 80)}`);
       entries.push(...(chunk.body?.entries ?? []));
       pages.push(...(chunk.body?.pages ?? []));
       const listedPages = listed.body.chunks[i].pages;
       if ((listedPages > 0) !== (chunk.body?.pages?.length > 0)) pagesSizes.push(`seq ${seq}: pages ${listedPages}, ${chunk.body?.pages?.length} records`);
     }
     t.check('view=chunk returns each listed chunk', refused.length === 0, refused.join(', ') || `${seqs.length} chunks`);
+    t.check('each chunk holds an empty list of events: the extension sends none yet', withEvents.length === 0, withEvents.join('; ') || `${seqs.length} chunks`);
+    const events = await read(server, capture('&view=events'));
+    t.check(
+      'view=events lists none, and the download has no _events, as from a server without the feature',
+      events.status === 200 && events.body?.count === 0 && events.body?.events?.length === 0 && har.body?.log && !('_events' in har.body.log) && har.body.log._capture?.events === undefined,
+      `view=events ${events.status} ${JSON.stringify(events.body)}; download log keys ${Object.keys(har.body?.log ?? {}).join(', ')}`,
+    );
     t.check(
       'a chunk is listed with a pages size exactly when it has pages',
       pagesSizes.length === 0,

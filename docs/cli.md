@@ -134,7 +134,15 @@ Uploads an existing HAR file, for example one exported from DevTools, as a new
 capture. The capture id is derived from the time of the first entry and the
 label. A HAR downloaded from a netcapture server keeps the recording settings
 of the capture it came from (`log._capture.policy`), when the server it is
-imported into offers the [`policy` feature](protocol.md#policy).
+imported into offers the [`policy` feature](protocol.md#policy), and its page
+activity (`log._events`), when that server offers the
+[`events` feature](protocol.md#events). The events are uploaded after the
+entries, on chunks of their own, and the last line counts the events the
+server stored. Into a server without the feature, the entries are imported
+and the events are not, which `import` says. If the server stops counting the
+events it is sent, as when its operator has just turned the feature off,
+`import` sends no more of them and warns. `get` and then `import` copy a
+capture, events included, to another project or another server.
 
 ### `rm <id>`
 
@@ -153,8 +161,8 @@ address. See [Self-hosting](self-hosting.md#verify-a-deployment).
 A section for an optional view or [feature](protocol.md#features) runs only
 when the server lists it in its handshake, and is otherwise reported as
 `skip  <section>: not advertised`. `--assume` runs such a section all the
-same, for a server that implements it and does not list it yet: `policy`, or
-`chunks` for the chunk views. A name it does not know, or `--assume` without
+same, for a server that implements it and does not list it yet: `policy` or
+`events` for a feature, or `chunks` for the chunk views. A name it does not know, or `--assume` without
 a name, is a usage error. When every check passes, the last line names
 what the run exercised, marking what was assumed. Here, a server that is being
 built and does not list its chunk views yet:
@@ -162,7 +170,7 @@ built and does not list its chunk views yet:
 ```
 $ netcapture verify http://localhost:8080 --assume chunks
 ...
-All 120 checks passed. http://localhost:8080 conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed)).
+All 121 checks passed. http://localhost:8080 conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed)).
 ```
 
 ### Project lookup

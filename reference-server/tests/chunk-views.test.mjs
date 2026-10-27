@@ -192,8 +192,16 @@ try {
     assert.deepEqual(chunks.get(2).body.pages, []);
     assert.deepEqual(chunks.get(3).body.entries, []);
   });
-  check('a chunk carries no events member on a server without the events feature', () =>
-    assert.ok(SEQS.every((seq) => !('events' in chunks.get(seq).body))));
+  // This test sends no events: a server with the events feature returns an
+  // empty list for each chunk, and one without it no member at all
+  // (events.test.mjs tests chunks with events).
+  check(`a chunk carries ${caps.features?.includes('events') ? 'an empty events list' : 'no events member'}, as the handshake lists the events feature or not`, () =>
+    assert.ok(
+      SEQS.every((seq) =>
+        caps.features?.includes('events') ? JSON.stringify(chunks.get(seq).body.events) === '[]' : !('events' in chunks.get(seq).body),
+      ),
+      JSON.stringify(chunks.get(1).body),
+    ));
   if (dir) {
     await ingest({ op: 'start', captureId: STORED_ID, project: PROJECT, label: 'stored text' });
     await ingest({ op: 'chunk', captureId: STORED_ID, project: PROJECT, seq: 1, entries: [entry(0)], pages: [page('page_1', 900)] });

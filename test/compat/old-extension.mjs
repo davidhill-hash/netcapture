@@ -5,7 +5,8 @@
 //   node test/compat/old-extension.mjs
 //
 // The release's extension is exported from its git tag (see
-// test/e2e/lib/release.mjs). It records to this checkout's reference server,
+// test/e2e/lib/release.mjs). Both servers offer the events feature, and
+// count events in every chunk reply, which this extension does not read. It records to this checkout's reference server,
 // and to the application too when it has been built (`npm run build`), as CI
 // does before the browser tests. Part of `npm run test:browser`, since it
 // needs Chrome.
@@ -32,6 +33,14 @@ await h.scenario('compat-old-extension', async (t) => {
     );
     const { har } = await recordAndRead(t, { ext, browser, site, server, label: 'old-extension-new-server' });
     t.check('the HAR comes from the server in this checkout', har.log.creator?.version === h.PACKAGE_VERSION, JSON.stringify(har.log.creator));
+    // The server counts events in every chunk reply, which an extension of
+    // 1.0 never sends and does not read.
+    const caps = await (await fetch(`${server.url}/api/ingest`)).json();
+    t.check(
+      'the server offers the events feature, and the capture downloads without _events, as from a server without it',
+      caps.features?.includes('events') && !('_events' in har.log),
+      `features ${JSON.stringify(caps.features)}; log keys ${Object.keys(har.log).join(', ')}`,
+    );
     t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
     await close();
   }

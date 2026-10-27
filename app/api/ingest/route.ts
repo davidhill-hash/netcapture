@@ -14,7 +14,7 @@ import {
   RESPONSE_HEADERS,
   VERCEL_MAX_CHUNK_BYTES,
 } from '../../../lib/protocol';
-import { acceptPolicy, advertisedFeatures } from '../../../lib/features';
+import { acceptEventCount, acceptPolicy, advertisedFeatures, eventsAdvertised } from '../../../lib/features';
 import { authorized, DEFAULT_PROJECT, safeName, store } from '../../../lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -41,7 +41,7 @@ export async function GET(): Promise<Response> {
     storage: store.name,
     maxChunkBytes: MAX_CHUNK_BYTES,
     encodings: ['gzip', 'identity'],
-    views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk'],
+    views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk', ...(eventsAdvertised() ? ['events', 'event'] : [])],
     features: advertisedFeatures(),
     ui: '/captures',
   };
@@ -139,15 +139,31 @@ export async function POST(req: Request): Promise<Response> {
         }
         const entries = Array.isArray(payload.entries) ? payload.entries : [];
         const pages = Array.isArray(payload.pages) ? payload.pages : [];
-        await store.writeChunk(project, id, seq, entries, pages);
-        return Response.json({ ok: true, seq, entries: entries.length }, { headers: RESPONSE_HEADERS });
+        if (!eventsAdvertised()) {
+          await store.writeChunk(project, id, seq, entries, pages);
+          return Response.json({ ok: true, seq, entries: entries.length }, { headers: RESPONSE_HEADERS });
+        }
+        // The events feature: the seq's events, stored as sent, replace what
+        // it had. An absent field, an empty list or anything that is not a
+        // list means none, and removes what the seq had, as a chunk sent
+        // again replaces its entries. The reply counts what was stored: a
+        // client that sent events and finds no count in the reply learns
+        // that this server did not keep them. The two writes are of
+        // different objects, so they go out together.
+        const events = Array.isArray(payload.events) ? payload.events : [];
+        await Promise.all([store.writeChunk(project, id, seq, entries, pages), store.writeEvents(project, id, seq, events)]);
+        return Response.json({ ok: true, seq, entries: entries.length, events: events.length }, { headers: RESPONSE_HEADERS });
       }
 
       case 'finish': {
+        // The events feature: the number of events the client sent, when it
+        // gives one. Anything else leaves the stored count as it was.
+        const events = eventsAdvertised() ? acceptEventCount(payload.events) : undefined;
         const meta = await store.finishCapture(project, id, {
           endedAt: String(payload.endedAt ?? new Date().toISOString()),
           entries: Number(payload.entries) || 0,
           chunks: Number(payload.chunks) || 0,
+          ...(events === undefined ? {} : { events }),
         });
         // A finish for a capture this server has never seen is a 404: the
         // start never arrived, or this finish names the wrong project.

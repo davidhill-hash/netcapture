@@ -4,6 +4,7 @@
 //   <root>/captures/<project>/<id>/meta.json
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
+//   <root>/captures/<project>/<id>/events/000001.json
 //
 // With this backend a capture never leaves the machine that recorded it.
 
@@ -15,6 +16,7 @@ import {
   captureKey,
   chunkRows,
   dedupePages,
+  eventRows,
   isStorageKey,
   pad,
   pageOf,
@@ -54,6 +56,8 @@ export function createFsStore(rootDir: string): CaptureStore {
     pathOf(captureKey(project, id, 'chunks', `${pad(seq)}.json`));
   const pagePath = (project: string, id: string, seq: number) =>
     pathOf(captureKey(project, id, 'pages', `${pad(seq)}.json`));
+  const eventsPath = (project: string, id: string, seq: number) =>
+    pathOf(captureKey(project, id, 'events', `${pad(seq)}.json`));
 
   async function readJson<T>(path: string): Promise<T | null> {
     if (!within(path)) return null;
@@ -151,6 +155,12 @@ export function createFsStore(rootDir: string): CaptureStore {
       if (pages?.length) await writeJson(pagePath(project, id, seq), pages);
     },
 
+    async writeEvents(project, id, seq, events) {
+      const path = eventsPath(project, id, seq);
+      if (events.length) await writeJson(path, events);
+      else await rm(path, { force: true });
+    },
+
     async finishCapture(project, id, patch) {
       const current = await readJson<CaptureMeta>(metaPath(project, id));
       if (!current) return null;
@@ -209,6 +219,20 @@ export function createFsStore(rootDir: string): CaptureStore {
       return path ? readText(path) : null;
     },
 
+    async eventKeys(project, id) {
+      return eventRows(await listUnder(pathOf(captureKey(project, id, 'events'))));
+    },
+
+    async readEvents(key) {
+      const path = keyPath(key);
+      return path ? storedArray(await readText(path), key) : [];
+    },
+
+    async readEventsText(key) {
+      const path = keyPath(key);
+      return path ? readText(path) : null;
+    },
+
     async listChunks(project, id) {
       return chunkRows(await listUnder(dir(project, id)));
     },
@@ -218,7 +242,11 @@ export function createFsStore(rootDir: string): CaptureStore {
       if (!Number.isSafeInteger(seq) || seq < 1) return null;
       const entries = await readText(chunkPath(project, id, seq));
       if (entries === null) return null;
-      return { entries, pages: await readText(pagePath(project, id, seq)) };
+      return {
+        entries,
+        pages: await readText(pagePath(project, id, seq)),
+        events: await readText(eventsPath(project, id, seq)),
+      };
     },
 
     async deleteCapture(project, id) {

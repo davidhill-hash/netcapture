@@ -3,12 +3,12 @@
 //
 //   netcapture verify                      # the configured server
 //   netcapture verify http://localhost:8787
-//   netcapture verify http://localhost:8787 --assume policy
+//   netcapture verify http://localhost:8787 --assume policy,events
 //
 // This file has no dependencies and runs on its own, so a server can be checked
 // without the rest of the repository:
 //
-//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787 [--assume policy,chunks]
+//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787 [--assume policy,events,chunks]
 //
 // Every assertion here is something docs/protocol.md requires and the recorder
 // depends on, so a server that passes can be used by the extension.
@@ -51,6 +51,10 @@ const GHOST_ID = 'zzzz-verify-never-started';
 const POLICY_ID = 'zzzz-verify-policy-delete-me';
 /** Started with policies a server drops. */
 const POLICY_DROPPED_ID = 'zzzz-verify-policy-dropped-delete-me';
+/** Sent chunks with events, for the events feature, in PROJECT and, with one event of its own, in OTHER_PROJECT. */
+const EVENTS_ID = 'zzzz-verify-events-delete-me';
+/** In every event's detail, so that a detail that reaches a row shows. */
+const DETAIL_MARKER = 'zzzz-verify-event-detail';
 /** Started and sent a chunk with fields no version of the protocol defines. */
 const FIELDS_ID = 'zzzz-verify-fields-delete-me';
 /** In those fields, so that one that reaches the index shows. */
@@ -101,7 +105,7 @@ const sameJson = (a, b) => canonical(a) === canonical(b);
  * The optional sections --assume can run, by the name it takes: a feature,
  * or `chunks` for the chunk views.
  */
-const ASSUMABLE = ['policy', 'chunks'];
+const ASSUMABLE = ['policy', 'events', 'chunks'];
 
 /**
  * The names an --assume value lists, comma separated. Throws for a name
@@ -229,7 +233,10 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   };
   const views = () => (Array.isArray(caps?.views) ? caps.views : []);
   const features = () => (Array.isArray(caps?.features) ? caps.features : []);
-  /** Captures the optional sections started, for the cleanup to delete and check. */
+  /**
+   * Captures the optional sections started, for the cleanup to delete and
+   * check: by id in PROJECT, and as `project/id` in another project.
+   */
   const made = new Set();
 
   // A non-conforming server can make a section throw (for example by omitting
@@ -280,6 +287,12 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       'features, when present, is an array of strings',
       caps?.features === undefined || (Array.isArray(caps.features) && caps.features.every((f) => typeof f === 'string')),
       JSON.stringify(caps?.features),
+    );
+    // A client finds the views of a feature in `views`, as any other view.
+    ok(
+      'views includes events and event when features includes events',
+      !features().includes('events') || (views().includes('events') && views().includes('event')),
+      JSON.stringify(caps?.views),
     );
     if (caps) {
       log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'} · features: ${features().length ? features().join(', ') : 'none'}`);
@@ -744,6 +757,175 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('a policy that is not an object is dropped, not rejected', kept.length === 0, kept.join('; '));
   });
 
+  // --- the events feature (optional) ---------------------------------------
+  //
+  // A chunk may carry `events`, the page activity recorded with it. A server
+  // with the feature stores them by seq, as sent, counts them in the chunk's
+  // reply, replaces them when the seq is sent again and removes them when it
+  // is sent without; it serves them as rows without their detail
+  // (view=events) and whole (view=event), appends them to the download as
+  // log._events, keeps a finish's count, and puts the fields that join an
+  // entry to the events on index rows. The capture: seq 1 has two entries,
+  // one with every join field, and two events; seq 2 an event and no
+  // entries; seq 3 an entry and no events; seq 4 events that are replaced;
+  // seqs 5 and 6 events that are removed, by [] and by an absent field. A
+  // capture of the same id in another project has one event of its own at
+  // seq 1, which neither capture's events may show in the other.
+  await guarded(async () => {
+    if (!runs('events', features().includes('events'), 'events', { features: ['events'] })) return;
+    made.add(EVENTS_ID);
+    const CAPTURE = `/api/captures/${EVENTS_ID}?project=${PROJECT}`;
+    const event = (i, kind, extra = {}) => ({ id: `zzzzverify.${i}`, kind, t: 1756000000000.5 + i, tab: 7, ...extra });
+    const SENT = {
+      1: [
+        event(1, 'navigate', { url: 'https://app.example.test/orders', top: true, page: 'page_1' }),
+        event(2, 'click', { detail: { target: { role: 'button', name: DETAIL_MARKER } }, zzzzVerifyFuture: { nested: [1, { deeper: true }], none: null } }),
+      ],
+      2: [event(3, 'zzzzverify.note', { detail: DETAIL_MARKER })],
+      4: [event(4, 'mark', { text: 'café "quoted"', detail: { more: DETAIL_MARKER } })],
+    };
+    const ALL = [...SENT[1], ...SENT[2], ...SENT[4]];
+    const SEQS = [1, 1, 2, 4];
+    const { pageref: _unused, ...BARE } = entry(1, 'https://app.example.test/bare', 200, '{}');
+    const JOINED = {
+      ...entry(0, 'https://app.example.test/graphql', 200, '{"data":{}}'),
+      _frameId: 'ZZZZVERIFYFRAME',
+      _requestId: 'zzzz.1',
+      _initiator: { type: 'script', url: 'https://app.example.test/app.js' },
+      _operation: 'graphql:ZzzzVerify',
+      _target: { type: 'iframe', url: 'https://pay.example.test/frame' },
+    };
+    const PLAIN = entry(2, 'https://app.example.test/plain', 200, '{}');
+    const chunk = (seq, fields) => post({ op: 'chunk', captureId: EVENTS_ID, project: PROJECT, seq, pages: [], ...fields });
+    const read = (query) => api(`${CAPTURE}${query}`);
+
+    await post({ op: 'start', captureId: EVENTS_ID, project: PROJECT, label: 'verify' });
+    const [c1, c1Body] = await chunk(1, { entries: [JOINED, BARE], events: SENT[1] });
+    const [c2, c2Body] = await chunk(2, { entries: [], events: SENT[2] });
+    const [c3, c3Body] = await chunk(3, { entries: [PLAIN] });
+    await chunk(4, { entries: [], events: [event(90, 'click'), event(91, 'click')] });
+    const [c4, c4Body] = await chunk(4, { entries: [], events: SENT[4] });
+    await chunk(5, { entries: [], events: [event(92, 'click')] });
+    await chunk(6, { entries: [], events: [event(93, 'click')] });
+    const [c5, c5Body] = await chunk(5, { entries: [], events: [] });
+    const [c6] = await chunk(6, { entries: [] });
+    ok('a chunk with events reports the count', c1 === 200 && c1Body.events === 2 && c4 === 200 && c4Body.events === 1, JSON.stringify([c1Body, c4Body]));
+    ok('a chunk without events reports zero', c3 === 200 && c3Body.events === 0 && c5 === 200 && c5Body.events === 0, JSON.stringify([c3Body, c5Body]));
+    const [f, finished] = await post({ op: 'finish', captureId: EVENTS_ID, project: PROJECT, entries: 3, chunks: 6, events: 4 });
+    const [, listed] = await api(`/api/captures?project=${PROJECT}&limit=200`);
+    ok(
+      'finish stores the events count',
+      f === 200 && finished.capture?.events === 4 && listed.captures?.find((c) => c.id === EVENTS_ID)?.events === 4,
+      String(JSON.stringify(finished)).slice(0, 200),
+    );
+
+    const [eventsRes, rows] = await read('&view=events');
+    const list = Array.isArray(rows?.events) ? rows.events : [];
+    ok('view=events is JSON with the protocol header', eventsRes.status === 200 && hasProtocolHeader(eventsRes) && isJson(eventsRes), `${eventsRes.status} ${eventsRes.headers.get('content-type')}`);
+    ok(
+      'view=events lists all rows in seq order with n from 0 and seq',
+      rows?.capture === EVENTS_ID && rows?.count === 4 && list.length === 4 && list.every((row, n) => row.n === n && row.seq === SEQS[n] && row.id === ALL[n].id),
+      String(JSON.stringify(rows)).slice(0, 300),
+    );
+    ok('event rows contain no detail', list.length > 0 && !JSON.stringify(rows).includes(DETAIL_MARKER) && list.every((row) => !('detail' in row)), String(JSON.stringify(list)).slice(0, 300));
+    ok('a chunk with events and no entries is stored', c2 === 200 && list[2]?.id === SENT[2][0].id && list[2]?.seq === 2, JSON.stringify({ row: list[2], reply: c2Body }));
+    ok('a repeated chunk replaces its events', list[3]?.id === SENT[4][0].id && list.filter((row) => row.seq === 4).length === 1, JSON.stringify(list.filter((row) => row.seq === 4)));
+    ok(
+      'a chunk with an absent or empty events field removes stored events',
+      c6 === 200 && list.length > 0 && list.every((row) => row.seq !== 5 && row.seq !== 6),
+      JSON.stringify(list.map((row) => [row.n, row.seq, row.id])),
+    );
+    const [, later] = await read('&view=events&after=1');
+    ok(
+      'view=events with after returns only later rows',
+      later?.count === 4 && Array.isArray(later?.events) && later.events.map((row) => row.n).join() === '2,3',
+      String(JSON.stringify(later)).slice(0, 200),
+    );
+
+    const [oneRes, one] = await read('&view=event&n=1');
+    ok('view=event returns the full record', oneRes.status === 200 && one?.capture === EVENTS_ID && one?.n === 1 && sameJson(one?.event, SENT[1][1]), String(JSON.stringify(one)).slice(0, 300));
+    ok(
+      'events are returned as stored, including unrecognised fields',
+      sameJson(list[1]?.zzzzVerifyFuture, SENT[1][1].zzzzVerifyFuture) && list[1]?.kind === 'click' && sameJson(one?.event?.zzzzVerifyFuture, SENT[1][1].zzzzVerifyFuture),
+      JSON.stringify(list[1]),
+    );
+    const [noN] = await read('&view=event');
+    ok('view=event without n is 400', noN.status === 400, noN.status);
+    const [beyond, beyondBody] = await read('&view=event&n=99');
+    ok('view=event out of range is 404 with count', beyond.status === 404 && beyondBody?.count === 4, `${beyond.status} ${JSON.stringify(beyondBody)}`);
+
+    const [, index] = await read('&view=index');
+    const joined = index?.entries?.[0];
+    const bare = index?.entries?.[1];
+    const JOINS = { page: 'page_1', frame: 'ZZZZVERIFYFRAME', req: 'zzzz.1', initiator: 'script', op: 'graphql:ZzzzVerify', target: 'iframe' };
+    ok(
+      'index rows carry page, frame, req, initiator, op and target when the entry has them',
+      Object.entries(JOINS).every(([field, value]) => joined?.[field] === value) && Boolean(bare) && Object.keys(JOINS).every((field) => bare[field] === undefined),
+      String(JSON.stringify([joined, bare])).slice(0, 400),
+    );
+
+    const [harRes, harText] = await read('');
+    let har = null;
+    try {
+      har = typeof harText === 'string' ? JSON.parse(harText) : harText;
+    } catch {
+      /* reported below */
+    }
+    ok('a download with events is valid JSON with an unchanged entry count', harRes.status === 200 && har?.log?.entries?.length === 3, `${harRes.status}, ${har?.log?.entries?.length} entries`);
+    ok('the download carries log._events in seq order', sameJson(har?.log?._events, ALL), String(JSON.stringify(har?.log?._events)).slice(0, 300));
+    const [, plain] = await api(CAP);
+    ok(
+      'a capture without events downloads parsed-equal to its chunks',
+      Boolean(plain?.log) && !('_events' in plain.log) && sameJson(plain.log.entries, [...SEQ1, ...SEQ2]),
+      JSON.stringify(Object.keys(plain?.log ?? {})),
+    );
+
+    // Where the chunk views are offered too, they give each seq's events.
+    if (views().includes('chunks') || assume.includes('chunks')) {
+      const [, chunks] = await read('&view=chunks');
+      const size = (seq) => (Array.isArray(chunks?.chunks) ? chunks.chunks : []).find((c) => c.seq === seq)?.events;
+      ok(
+        "chunks lists the size of each seq's events, 0 for one without",
+        [1, 2, 4].every((seq) => size(seq) > 0) && [3, 5, 6].every((seq) => size(seq) === 0),
+        String(JSON.stringify(chunks?.chunks ?? chunks)).slice(0, 300),
+      );
+      const [, stored] = await read('&view=chunk&seq=1');
+      const [, none] = await read('&view=chunk&seq=3');
+      ok('chunk returns the stored events', sameJson(stored?.events, SENT[1]) && sameJson(none?.events, []), String(JSON.stringify([stored?.events, none?.events])).slice(0, 300));
+    }
+
+    // The same id in another project is another capture, with events of its
+    // own: a server that kept events by id and seq alone would serve this
+    // project's events there, or replace them with that capture's.
+    const [unknown] = await api(`/api/captures/${EVENTS_ID}?project=${OTHER_PROJECT}&view=events`);
+    ok('view=events of an id not started in that project is 404', unknown.status === 404, unknown.status);
+    made.add(`${OTHER_PROJECT}/${EVENTS_ID}`);
+    const OWN = event(80, 'zzzzverify.other');
+    await post({ op: 'start', captureId: EVENTS_ID, project: OTHER_PROJECT, label: 'verify' });
+    await post({ op: 'chunk', captureId: EVENTS_ID, project: OTHER_PROJECT, seq: 1, entries: [], pages: [], events: [OWN] });
+    const ELSEWHERE = `/api/captures/${EVENTS_ID}?project=${OTHER_PROJECT}`;
+    const [, otherRows] = await api(`${ELSEWHERE}&view=events`);
+    const [, otherOne] = await api(`${ELSEWHERE}&view=event&n=0`);
+    const [otherBeyond, otherBeyondBody] = await api(`${ELSEWHERE}&view=event&n=1`);
+    ok(
+      'events do not resolve in another project',
+      otherRows?.count === 1 &&
+        Array.isArray(otherRows?.events) &&
+        otherRows.events.length === 1 &&
+        otherRows.events[0]?.id === OWN.id &&
+        sameJson(otherOne?.event, OWN) &&
+        otherBeyond.status === 404 &&
+        otherBeyondBody?.count === 1,
+      String(JSON.stringify([otherRows, otherBeyond.status, otherBeyondBody])).slice(0, 300),
+    );
+    const [, ownRows] = await read('&view=events');
+    ok(
+      "events sent in another project leave this project's as they were",
+      ownRows?.count === 4 && Array.isArray(ownRows?.events) && ownRows.events.map((row) => row.id).join() === ALL.map((e) => e.id).join(),
+      String(JSON.stringify(ownRows)).slice(0, 300),
+    );
+  });
+
   // --- unrecognised fields --------------------------------------------------
   //
   // Version 1 has always required servers to ignore fields they do not
@@ -859,14 +1041,24 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       [PROJECT, FIELDS_ID, 2],
       [PROJECT, POLICY_ID, 1],
       [PROJECT, POLICY_DROPPED_ID, 1],
+      [PROJECT, EVENTS_ID, 7],
+      [OTHER_PROJECT, EVENTS_ID, 2],
     ]) {
       const res = await del(project, id);
       // A capture of a section that did not run is deleted all the same, in
       // case an earlier run left it, and not checked.
-      if ([POLICY_ID, POLICY_DROPPED_ID].includes(id) && !made.has(id)) continue;
+      const optional = [POLICY_ID, POLICY_DROPPED_ID, EVENTS_ID].includes(id);
+      if (optional && !made.has(project === PROJECT ? id : `${project}/${id}`)) continue;
       const body = await res.json().catch(() => ({}));
-      ok(`delete removes ${id}`, body.ok && body.removed >= expect, JSON.stringify(body));
+      ok(`delete removes ${id}${optional && project !== PROJECT ? ` in ${project}` : ''}`, body.ok && body.removed >= expect, JSON.stringify(body));
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
+    }
+    // Started again after its delete, a capture has none of its events.
+    if (made.has(EVENTS_ID)) {
+      await post({ op: 'start', captureId: EVENTS_ID, project: PROJECT, label: 'verify' });
+      const [, again] = await api(`/api/captures/${EVENTS_ID}?project=${PROJECT}&view=events`);
+      await del(PROJECT, EVENTS_ID);
+      ok('delete removes events', again?.count === 0 && Array.isArray(again?.events) && again.events.length === 0, String(JSON.stringify(again)).slice(0, 200));
     }
     const twice = await del(PROJECT, ID);
     const twiceBody = await twice.json().catch(() => ({}));

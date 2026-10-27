@@ -1,6 +1,6 @@
 // The optional protocol features this server implements, which of them it
-// advertises, and what one of them, `policy`, accepts (docs/protocol.md,
-// Features).
+// advertises, and what two of them accept: `policy`, a start's policy, and
+// `events`, a finish's count of events (docs/protocol.md, Features).
 //
 // A feature is a bundle of behaviour that a client uses only when the
 // handshake lists it. The operator chooses what is listed:
@@ -9,13 +9,15 @@
 //   NETCAPTURE_FEATURES=none             none
 //   NETCAPTURE_FEATURES=policy           those named, if this server implements them
 //
-// A feature that is not advertised is not used either: a start's policy is
-// then ignored, as a server without the feature ignores it.
+// A feature that is not advertised is not used either: the server behaves as
+// one without it, which ignores a start's policy and a chunk's events, as it
+// ignores any field it does not recognise, and does not know the views
+// events and event.
 
 import { MAX_POLICY_BYTES } from './protocol';
 
 /** Every optional feature this server implements, in the order it lists them. */
-export const IMPLEMENTED_FEATURES: readonly string[] = ['policy'];
+export const IMPLEMENTED_FEATURES: readonly string[] = ['policy', 'events'];
 
 /**
  * What NETCAPTURE_FEATURES asks for, resolved against what the server
@@ -58,6 +60,18 @@ export function advertisedFeatures(): string[] {
     advertised = features;
   }
   return advertised;
+}
+
+/** Whether this server advertises, and so uses, the `events` feature. */
+export const eventsAdvertised = (): boolean => advertisedFeatures().includes('events');
+
+/**
+ * A finish's `events`, the number of events its client sent, as it is
+ * stored: an integer of 0 or more. Anything else is undefined, and leaves the
+ * stored count as it was: a finish is never refused for it.
+ */
+export function acceptEventCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /**

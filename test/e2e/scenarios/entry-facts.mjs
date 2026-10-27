@@ -39,11 +39,15 @@
 // what they are before their next fetches can name them.
 //
 // Every server keeps the fields that begin with _, so the HAR the CLI
-// downloads from the reference server must be valid HAR 1.2 carrying them,
-// and `index` unaffected: its rows hold only the summary fields, one per
-// entry, and release 1.0.0's CLI prints the same index and downloads the same
-// HAR. When the application is built, the HAR is imported into it too, and its
-// copy must carry the same facts.
+// downloads from the reference server must be valid HAR 1.2 carrying them.
+// Its index rows hold the summary fields, one per entry, and, since both
+// servers offer the events feature, the fields that join an entry to the
+// events: page, frame, req, initiator, op and target, each the entry's own and
+// present exactly when the entry has it, so that events recorded in Chrome
+// can be matched to its requests. Release 1.0.0's CLI prints the same index
+// and downloads the same HAR. When the application is built, the HAR is
+// imported into it too, and its copy must carry the same facts, and its
+// index the same join fields.
 
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -55,6 +59,38 @@ const PROJECT = 'blog';
 const LABEL = 'entry-facts';
 /** The fields of an index row (docs/protocol.md, Index rows). No entry fact is one of them. */
 const INDEX_FIELDS = new Set(['n', 'at', 'ms', 'method', 'url', 'status', 'type', 'mime', 'size', 'hasBody', 'posted', 'tab', 'error']);
+/**
+ * The fields an index row gains on a server with the events feature, each
+ * from the entry's field it joins on, and present exactly when the entry has
+ * that field (docs/protocol.md, Index rows).
+ */
+const JOIN_FIELDS = {
+  page: (e) => e.pageref,
+  frame: (e) => e._frameId,
+  req: (e) => e._requestId,
+  initiator: (e) => e._initiator?.type,
+  op: (e) => e._operation,
+  target: (e) => e._target?.type,
+};
+
+/**
+ * What is wrong with `rows` as the index of `entries` on a server with the
+ * events feature: a row for no entry, a field that is neither a summary nor a
+ * join field, or a join field that is not the entry's, or missing.
+ */
+function joinProblems(rows, entries) {
+  const problems = [];
+  if (rows.length !== entries.length) problems.push(`${rows.length} rows for ${entries.length} entries`);
+  for (const [n, row] of rows.entries()) {
+    const extra = Object.keys(row).filter((k) => !INDEX_FIELDS.has(k) && !(k in JOIN_FIELDS));
+    if (extra.length) problems.push(`row ${n} has ${extra.join(', ')}`);
+    for (const [field, of] of Object.entries(JOIN_FIELDS)) {
+      const want = entries[n] && of(entries[n]);
+      if (row[field] !== want) problems.push(`row ${n} ${field} ${JSON.stringify(row[field])}, entry ${JSON.stringify(want)}`);
+    }
+  }
+  return problems;
+}
 /** Every fact this scenario looks at, as `entry` maps them; postData._encoding as `_encoding`. */
 const FACTS = ['_requestId', '_loaderId', '_target', '_prerender', '_operation', '_methodOverride', '_encoding'];
 
@@ -325,8 +361,21 @@ await h.scenario('entry-facts', async (t) => {
 
   // --- the index ------------------------------------------------------------------
   const rows = await h.serverIndex({ url: ref.url, captureId, project: PROJECT });
-  const extra = [...new Set(rows.flatMap((r) => Object.keys(r)).filter((k) => !INDEX_FIELDS.has(k)))];
-  t.check('index rows hold only the summary fields, one per entry', rows.length === entries.length && extra.length === 0, `${rows.length} rows; extra fields: ${extra.join(', ') || 'none'}`);
+  const rowProblems = joinProblems(rows, entries);
+  t.check(
+    "index rows hold the summary fields and the join fields, one per entry, each join field the entry's, present exactly when the entry has it",
+    rowProblems.length === 0,
+    rowProblems.slice(0, 8).join('; ') || `${rows.length} rows`,
+  );
+  // Chrome's entries give every join field somewhere on this page: the
+  // frame and request of each document, the initiator of each subresource,
+  // the GraphQL and JSON-RPC operations, and the frame's and worker's target.
+  const seen = Object.fromEntries(Object.keys(JOIN_FIELDS).map((field) => [field, [...new Set(rows.map((r) => r[field]).filter((v) => v !== undefined))]]));
+  t.check(
+    'the recorded entries give every join field, on the rows of the entries that have it',
+    Object.values(seen).every((values) => values.length > 0) && seen.target.includes('iframe') && seen.target.includes('worker'),
+    Object.entries(seen).map(([field, values]) => `${field}: ${values.length} (${values.slice(0, 4).join(', ')})`).join('; '),
+  );
   const indexOut = await h.cli(['index', captureId], { url: ref.url });
   const printed = h.parseIndex(indexOut);
   const mismatched = printed.filter((r) => {
@@ -371,8 +420,12 @@ await h.scenario('entry-facts', async (t) => {
       `${appHar.log.entries.length} entries; changed: ${lost.map(show).join('; ') || 'none'}; ${harProblems(appHar).slice(0, 5).join('; ') || 'valid'}`,
     );
     const appRows = await h.serverIndex({ url: app.url, captureId: importedId, project: PROJECT });
-    const appExtra = [...new Set(appRows.flatMap((r) => Object.keys(r)).filter((k) => !INDEX_FIELDS.has(k)))];
-    t.check("and its index rows hold only the summary fields", appRows.length === entries.length && appExtra.length === 0, `${appRows.length} rows; extra: ${appExtra.join(', ') || 'none'}`);
+    const appProblems = joinProblems(appRows, entries);
+    t.check(
+      'and its index rows the same summary and join fields',
+      appProblems.length === 0,
+      appProblems.slice(0, 8).join('; ') || `${appRows.length} rows`,
+    );
     await app.stop();
   } else {
     t.note('the application is not built, so only the reference server is read; `npm run build` adds it');

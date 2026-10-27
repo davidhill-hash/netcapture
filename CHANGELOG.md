@@ -39,10 +39,35 @@ project uses [Semantic Versioning](https://semver.org/).
   a server offers: by default every feature it implements, or `none`. The
   conformance suite checks `features` in the handshake and, when a server
   lists it, the feature under `policy`.
+- The `events` feature, on both servers, for the page activity a client
+  records: a `chunk` may carry `events`, which a server with the feature
+  stores by `seq`, as sent, and counts in its reply (`"events": 4`); a seq
+  sent again replaces its events, and one sent without events has none.
+  `view=events` streams every event as a row, without its `detail`, with its
+  `n` and `seq`, and takes `after=<n>`; `view=event&n=<n>` returns one event
+  whole; the HAR download ends with `log._events`, in seq order, and a
+  capture without events downloads as before. With the feature, index rows
+  carry `page`, `frame`, `req`, `initiator`, `op` and `target`, which join an
+  entry to the events, `view=chunks` gives each seq's events size and
+  `view=chunk` its events, and a `finish` may carry the number of events
+  sent. Both servers offer it by default, the application on Vercel Blob
+  too; `NETCAPTURE_FEATURES=policy` turns it off. docs/protocol.md defines
+  the event envelope, what a server with the feature does, and the views.
+  The conformance suite checks the feature under `events` when a server
+  lists it, including that a capture's events stay in its project when
+  another project has a capture of the same id, and that the handshake then
+  lists both views. The extension does not record events yet.
 - `netcapture import` of a HAR downloaded from a netcapture server keeps the
   policy of the capture it came from, on a server that offers the feature.
   Clients, the extension's upload client included, send a policy only to
   such a server.
+- `netcapture import` uploads a HAR's `log._events` to a server that offers
+  the `events` feature, on chunks of their own after the entries, split as
+  entries are when a chunk is too large, and gives their number in the
+  `finish`, so that `get` and then `import` copy a capture's page activity
+  with it. It sends no more events, and warns, when a reply does not count
+  the ones it was sent, and says so when the server does not offer the
+  feature.
 - The popup chooses what to **Record**: Network only, or Custom, with
   **Streams** for the body settings, Bodies (Text, All or None) and Cap
   (1 MB, 2 MB, 10 MB, 32 MB or No limit). Each change is saved at once, and
@@ -77,9 +102,9 @@ project uses [Semantic Versioning](https://semver.org/).
   release 1.0.0's reference server, where only the `v1 clarifications` fail,
   and the capture its 1.0.0 CLI reads now carries a policy.
 - `netcapture verify --assume <section>` runs a section for an optional
-  feature or view that the server does not list yet (`policy`, `chunks`), and
-  a run that passes names the features and views it exercised, as in
-  `(features: policy; views: chunks, chunk; ui)`. An unknown section, or
+  feature or view that the server does not list yet (`policy`, `events`,
+  `chunks`), and a run that passes names the features and views it
+  exercised, as in `(features: policy, events; views: chunks, chunk; ui)`. An unknown section, or
   `--assume` without one, is a usage error, so that a run never passes
   without a section it was asked for.
 - **Mask credentials**, a setting that is on by default: the extension

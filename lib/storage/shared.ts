@@ -2,7 +2,7 @@
 // paging, HAR assembly and ordered concurrent reads.
 
 import { PROTOCOL_VERSION } from '../protocol';
-import type { CaptureMeta, ChunkInfo } from './types';
+import type { CaptureMeta, ChunkInfo, EventsKey } from './types';
 
 export const ROOT = 'captures';
 export const DEFAULT_PROJECT = 'default';
@@ -108,22 +108,41 @@ export function pageOf(metaPaths: string[], limit: number, before?: string | nul
 /**
  * The rows of view=chunks, from one listing of a capture's objects (keys as
  * captureKey() builds them, with their sizes): each seq that has a chunk, in
- * seq order, with the size of its chunk and of its pages, 0 when it has none.
- * Both sizes are listed because view=chunk returns both: a seq re-sent with
- * the same entries and more pages changes only its pages object.
+ * seq order, with the size of its chunk, of its pages and of its events, 0
+ * for one it does not have. All three are listed because view=chunk returns
+ * all three: a seq re-sent with the same entries and more pages changes only
+ * its pages object.
  */
 export function chunkRows(objects: { pathname: string; size: number }[]): ChunkInfo[] {
   const chunks: ChunkInfo[] = [];
   const pages = new Map<number, number>();
+  const events = new Map<number, number>();
   for (const { pathname, size } of objects) {
-    // captures/<project>/<id>/<chunks|pages>/<seq>.json
+    // captures/<project>/<id>/<chunks|pages|events>/<seq>.json
     const parts = pathname.split('/');
     const seq = parts.length === 5 ? seqOf(pathname) : null;
     if (seq === null) continue;
-    if (parts[3] === 'chunks') chunks.push({ seq, bytes: size, pages: 0 });
+    if (parts[3] === 'chunks') chunks.push({ seq, bytes: size, pages: 0, events: 0 });
     else if (parts[3] === 'pages') pages.set(seq, size);
+    else if (parts[3] === 'events') events.set(seq, size);
   }
-  return chunks.map((chunk) => ({ ...chunk, pages: pages.get(chunk.seq) ?? 0 })).sort((a, b) => a.seq - b.seq);
+  return chunks
+    .map((chunk) => ({ ...chunk, pages: pages.get(chunk.seq) ?? 0, events: events.get(chunk.seq) ?? 0 }))
+    .sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * The seqs that have events, in seq order, from a listing of a capture's
+ * events/ objects (keys as captureKey() builds them).
+ */
+export function eventRows(objects: { pathname: string }[]): EventsKey[] {
+  const rows: EventsKey[] = [];
+  for (const { pathname } of objects) {
+    const parts = pathname.split('/');
+    const seq = parts.length === 5 && parts[3] === 'events' ? seqOf(pathname) : null;
+    if (seq !== null) rows.push({ seq, key: pathname });
+  }
+  return rows.sort((a, b) => a.seq - b.seq);
 }
 
 export function harHeader(meta: CaptureMeta | null, pages: unknown[]) {
@@ -175,10 +194,10 @@ export function summariseProjects(
 /**
  * The JSON array a stored object holds, given its text, or [] for `null`, which
  * a store's read returns when there is no such object. Anything else throws,
- * text that is not JSON or not an array included: a chunk or pages object is
- * always written as an array, so a reader that took one it could not read for
- * an empty one would answer with a capture that only looks complete, every
- * later entry renumbered.
+ * text that is not JSON or not an array included: a chunk, pages or events
+ * object is always written as an array, so a reader that took one it could
+ * not read for an empty one would answer with a capture that only looks
+ * complete, every later entry or event renumbered.
  */
 export function storedArray(text: string | null, key: string): unknown[] {
   if (text === null) return [];
@@ -195,12 +214,12 @@ export function storedArray(text: string | null, key: string): unknown[] {
  *
  * A read that fails is thrown when its turn comes, and ends the generator.
  */
-export async function* readInOrder<T>(
-  keys: string[],
-  read: (key: string) => Promise<T>,
+export async function* readInOrder<K, T>(
+  keys: K[],
+  read: (key: K) => Promise<T>,
   concurrency = 6,
 ): AsyncGenerator<T> {
-  const start = (key: string) => {
+  const start = (key: K) => {
     const pending = read(key);
     // A read can fail while it waits its turn, which may be long when the
     // client reads slowly. The await below reports it; until then it must

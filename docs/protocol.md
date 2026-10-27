@@ -30,7 +30,7 @@ requirement in this document. Where the two differ, the suite is authoritative.
 | `POST` | `/api/ingest` | Upload: `start`, `chunk`, `finish`. |
 | `GET` | `/api/captures` | List captures, or projects with `view=projects`. |
 | `DELETE` | `/api/captures` | Delete one capture. |
-| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, its `chunks` or one `chunk`, or `search` it. |
+| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, its `chunks` or one `chunk`, its `events` or one `event`, or `search` it. |
 
 A **capture** is one recording session, identified by a capture id and belonging
 to one **project**. A capture is uploaded incrementally: one `start`, a sequence
@@ -153,14 +153,14 @@ Every response with a status other than `2xx` has a JSON body:
 { "error": "human-readable description" }
 ```
 
-Two errors carry an additional field: `413` includes `maxChunkBytes`, and an
-out-of-range `view=entry` includes `count`.
+Some errors carry an additional field: `413` includes `maxChunkBytes`, and an
+out-of-range `view=entry` or `view=event` includes `count`.
 
 | Status | Meaning |
 |---|---|
-| `400` | Malformed name, `seq`, `op`, cursor or body; a required parameter is missing |
+| `400` | Malformed name, `seq`, `n`, `op`, cursor (`before`, `after`) or body; a required parameter is missing |
 | `401` | Missing or incorrect secret |
-| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range; no chunk at that `seq` |
+| `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range, of an entry or an event; no chunk at that `seq` |
 | `405` | Method not supported by the route |
 | `413` | Chunk larger than `maxChunkBytes` after decompression |
 | `5xx` | Storage or server failure. Clients retry later. |
@@ -190,9 +190,10 @@ together. What each combination does with what was added after release 1.0:
 
 | Client | Server | Behaviour |
 |---|---|---|
-| Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use and `policy` in metadata. The index and search write their totals after their rows, which a JSON parser does not notice. |
-| Later extension or CLI | 1.0, or another server without `features` | No `policy` is sent. Captures are uploaded and read as with 1.0. |
+| Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use, `policy` and `events` in metadata, the `events` count in a chunk's reply, the fields index rows gain with `events`, and a download's `log._events`. The index and search write their totals after their rows, which a JSON parser does not notice. |
+| Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
+| Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture. |
 | Later extension | Any, while `GET /api/ingest` goes unanswered (a network error, a timeout, a `5xx` or a `429`) | Nothing of a capture is sent, its `start` included: it is held in the browser, and the question asked again before each upload. An answer without capabilities, such as a `404`, counts as an answer that offers nothing. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Conformance suite of 1.0 | Later | Passes. |
@@ -221,6 +222,7 @@ server lists it.
 | Feature | What it adds |
 |---|---|
 | `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
+| `events` | A `chunk` carries page activity as events, which the server keeps by `seq` and serves as `view=events`, `view=event` and the download's `log._events`; index rows carry the fields that join an entry to the events |
 
 ### `policy`
 
@@ -244,6 +246,77 @@ the capture so that a reader can tell what was recorded, and what was not.
 - Clients send `policy` only to a server that lists the feature. A server
   without it ignores the field, as it does any field it does not recognise.
 
+### `events`
+
+Page activity recorded with a capture, such as what was clicked and typed,
+navigations, tabs and dialogs. A client sends it as **events** with the
+chunks it records them in, and a reader reads them back with
+[`view=events`](#viewevents), [`view=event`](#viewevent) and the
+[HAR download](#har-download)'s `log._events`. The server keeps events and
+returns them; it never reads, checks or interprets one.
+
+#### Event envelope
+
+An event is a JSON object. These members are defined for every event; the
+kinds of event, and the members each kind adds, are defined by the clients
+that record them, not by this document.
+
+| Member | Required | Description |
+|---|---|---|
+| `id` | yes | At most 64 characters, unique within the capture |
+| `kind` | yes | At most 40 characters. Kinds without a dot are reserved for netcapture; another recorder names a kind of its own `vendor.kind`, such as `acme.audit`. |
+| `t` | yes | When it happened, in milliseconds since the epoch, possibly fractional, on the clock of the entries' `startedDateTime` |
+| `tab` | no | The browser tab, as the entries' `_tabId` |
+| `frame` | no | The frame, as the entries' `_frameId`. Absent when unknown. |
+| `top` | no | `true` for an event in the tab's top-level frame |
+| `url` | no | The document's URL, at most 2,048 characters |
+| `page` | no | The HAR page current in the tab, as the entries' `pageref` |
+| `detail` | no | Everything large about the event. [Rows](#viewevents) leave it out. |
+
+Clients:
+
+- keep an event to at most 16,384 bytes of JSON in UTF-8, or 262,144 bytes
+  for one of kind `outline` or `snapshot`, and its members other than
+  `detail` to at most 2,048 bytes together;
+- leave out members that are `null` or `false`;
+- send events only to a server that lists the feature;
+- when a chunk carried events and its reply has no numeric `events` equal to
+  the number sent, keep those events themselves, send no more events for
+  that capture, and record that they were not stored. This guards against a
+  server whose operator turned the feature off, or that was rolled back to a
+  version without it, since the capture started.
+
+Servers do not check these limits.
+
+#### What a server with the feature does
+
+1. **Stores a chunk's `events`** at `(project, captureId, seq)`, as received,
+   alongside its entries: a non-empty array replaces whatever events that
+   `seq` had. An absent `events`, an empty array, or a value that is not an
+   array means that the `seq` has no events, and removes any it had: a chunk
+   sent again replaces its events as it replaces its entries.
+2. **Counts them in the reply:** every chunk reply has `events`, the number
+   of events stored for that `seq`, `0` when there are none.
+3. **Never refuses an event:** not for its kind or its members, and not for
+   being something other than an object, which is stored as received too.
+   A chunk with events and no entries is accepted, and has no entries.
+4. **Serves [`view=events`](#viewevents) and [`view=event`](#viewevent),**
+   and lists both in the capabilities' `views`.
+5. **Adds the join fields to [index rows](#index-rows)** whenever the entry
+   has them: `page`, `frame`, `req`, `initiator`, `op` and `target`. Events
+   name a page, a frame and a request by these, so without them a reader
+   could not tell which requests an event belongs with.
+6. **Appends `log._events` to the [HAR download](#har-download).**
+7. **Keeps a `finish`'s `events`,** the number of events the client sent,
+   in the metadata.
+8. **Gives each `seq`'s events in the [chunk views](#viewchunks-and-viewchunk)**,
+   when it offers them.
+
+A server without the feature, or whose operator turned it off, ignores
+`events` in a chunk and in a finish, as it ignores any field it does not
+recognise, does not list `events` and `event` in `views`, and answers those
+views, as any view it does not support, with the HAR download.
+
 ## `GET /api/ingest`: capabilities
 
 Unauthenticated. Returns no information about stored data. Clients call it
@@ -257,8 +330,8 @@ secret from an address that is not a netcapture server.
   "storage": "filesystem (/data)",
   "maxChunkBytes": 20000000,
   "encodings": ["gzip", "identity"],
-  "views": ["index", "entry", "search", "projects", "chunks", "chunk"],
-  "features": ["policy"],
+  "views": ["index", "entry", "search", "projects", "chunks", "chunk", "events", "event"],
+  "features": ["policy", "events"],
   "ui": "/captures"
 }
 ```
@@ -269,7 +342,7 @@ secret from an address that is not a netcapture server.
 | `server`, `storage` | Free-form descriptions for display |
 | `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
 | `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
-| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional. A client checks this list before it uses an optional view. |
+| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional; and `events` and `event` of a capture, which a server lists with the [`events`](#events) feature. A client checks this list before it uses an optional view. |
 | `features` | Optional. The [features](#features) the server offers. Absent means none. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
 
@@ -343,10 +416,20 @@ resend `start` when the first response was lost.
   chunk at that address.
 - `pages` is optional. When non-empty it is stored at the same address. The
   same page id can appear in several chunks; the last version is used.
+- `events` is optional, and only for a server with the [`events`](#events)
+  feature, which stores them at the same address. A server without it
+  ignores the field.
 - A chunk is accepted even if no `start` was received for the capture.
 
 ```
 200 { "ok": true, "seq": 1, "entries": 37 }
+```
+
+A server with the `events` feature adds the number of events it stored for
+the `seq`, `0` when there are none:
+
+```
+200 { "ok": true, "seq": 1, "entries": 37, "events": 4 }
 ```
 
 ### `op: "finish"`
@@ -364,6 +447,11 @@ resend `start` when the first response was lost.
 
 Merges `endedAt`, `entries` and `chunks` into the metadata and sets `status` to
 `"finished"`. If the capture has no metadata, the response is `404`.
+
+A server with the [`events`](#events) feature also merges `events`, the
+number of events the client sent, when it is an integer of 0 or more. Any
+other value, or none, leaves the stored count as it was, and is never a
+reason to refuse the `finish`.
 
 ```
 200 { "ok": true, "capture": { ...metadata... } }
@@ -453,7 +541,9 @@ All forms accept `project` (default `default`). An unknown capture is `404`.
 | `view=entry&n={n}` | `{ "capture": "{id}", "n": n, "entry": {HAR entry} }` |
 | `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }` |
 | `view=chunks` | `{ "capture": "{id}", "chunks": [{ "seq", "bytes", "pages", "events" }, ...] }` (optional) |
-| `view=chunk&seq={seq}` | `{ "capture": "{id}", "seq": seq, "entries": [...], "pages": [...] }` (optional) |
+| `view=chunk&seq={seq}` | `{ "capture": "{id}", "seq": seq, "entries": [...], "pages": [...] }`, and `"events": [...]` with the `events` feature (optional) |
+| `view=events` | `{ "capture": "{id}", "count": n, "events": [row, ...] }` (with the `events` feature) |
+| `view=event&n={n}` | `{ "capture": "{id}", "n": n, "event": {event} }` (with the `events` feature) |
 
 `capture` is the metadata object in `view=index` and the id string in the other
 views.
@@ -464,10 +554,11 @@ therefore find a view in the capabilities' `views` before it requests it.
 
 ### Streaming
 
-A capture can hold tens of thousands of entries, so servers should produce
-the HAR download, `view=index` and `view=search` incrementally: write each
-row or entry into the response as its chunk is read, rather than build the
-whole response in memory first. Hosting platforms limit responses that are
+A capture can hold tens of thousands of entries, and of events, so servers
+should produce the HAR download, `view=index`, `view=search` and
+`view=events` incrementally: write each row, entry or event into the
+response as its chunk or its events are read, rather than build the whole
+response in memory first. Hosting platforms limit responses that are
 not streamed (Vercel refuses a buffered response over 4.5 MB, which an index
 reaches at about 10,000 rows), and a buffered response holds the whole result
 in the server's memory.
@@ -477,7 +568,7 @@ response, for example by closing the connection, rather than end it, so that
 the client sees an error and not a response that only looks complete. A chunk
 that cannot be read is such a failure. It must not be passed over as if it
 were empty: the response would lack its entries, and every later `n` would
-name another entry.
+name another entry. The same holds of a `seq`'s events.
 
 ### Index rows
 
@@ -504,7 +595,20 @@ name another entry.
 | `posted` | `request.postData.text` is non-empty |
 | `tab`, `error` | `_tabId`, `_error` |
 
-Index rows must never include request or response bodies.
+A server with the [`events`](#events) feature adds the fields that join an
+entry to the events, each only when the entry has the field it comes from:
+
+| Field | Source in the HAR entry |
+|---|---|
+| `page` | `pageref` |
+| `frame` | `_frameId` |
+| `req` | `_requestId` |
+| `initiator` | `_initiator.type`, the type alone |
+| `op` | `_operation` |
+| `target` | `_target.type`, the type alone |
+
+The rows of `view=search` are index rows too. Index rows must never include
+request or response bodies.
 
 ### `view=entry`
 
@@ -548,11 +652,11 @@ than the whole HAR.
 | `seq` | The chunk's `seq`, as uploaded |
 | `bytes` | The size of the chunk's entries, as stored |
 | `pages` | The size of the pages stored with that `seq`, or `0` when it has none |
-| `events` | Reserved for page activity in a later version of this document. `0`. |
+| `events` | The size of the events stored with that `seq`, on a server with the [`events`](#events) feature, or `0` when it has none. Always `0` on a server without the feature. |
 
-`bytes` and `pages` are the sizes of what `view=chunk` returns for that `seq`,
-in whatever form the server stores it. A reader that keeps the chunks it has
-read compares them, and `events`, with the row it read a chunk at, and reads
+`bytes`, `pages` and `events` are the sizes of what `view=chunk` returns for
+that `seq`, in whatever form the server stores it. A reader that keeps the chunks it has
+read compares them with the row it read a chunk at, and reads
 the chunk again when they differ: a `seq` uploaded again with the same
 entries and more pages, as when a client resends a chunk whose
 acknowledgement was lost, changes `pages` alone. They are sizes, not
@@ -576,11 +680,57 @@ capture is enough.
 - `pages` are the pages stored with that `seq`, which are the last non-empty
   `pages` uploaded with it, as stored, including the internal fields `_tabId`
   and `_startTs` that the HAR download removes; or `[]` when it had none.
+- `events`, on a server with the [`events`](#events) feature only, are the
+  events stored with that `seq`, as stored, `detail` included; or `[]` when
+  it has none.
 - `seq` is required, and must be an integer of 1 or more; anything else is
   `400`. A `seq` with no chunk stored is `404`.
 
 The entries of every chunk, in `seq` order, are the entries of `view=index`
 and of the HAR download, in the same order: entry `n` is the `n`th of them.
+Their events, likewise, are the events of `view=events` and of the
+download's `log._events`.
+
+### `view=events`
+
+With the [`events`](#events) feature. Every event of the capture as a row,
+in `seq` order and, within a `seq`, in the order sent:
+
+```json
+{
+  "capture": "20260909-164200-checkout",
+  "events": [
+    { "n": 0, "seq": 1, "id": "q7m2xa.1", "kind": "navigate", "t": 1789208120412.7, "tab": 3, "url": "https://shop.example.com/cart" },
+    { "n": 1, "seq": 2, "id": "q7m2xa.2", "kind": "click", "t": 1789208121004.3, "tab": 3 }
+  ],
+  "count": 2
+}
+```
+
+- A **row** is the event as stored, without its `detail`, with `n` and
+  `seq` first. `n` is the event's position in the capture, from 0, counting
+  across `seq`s in order; `seq` is the chunk it was sent with. They replace
+  any members of those names the event has. An event that is not an object
+  has a row of `n` and `seq` alone.
+- `after={n}`, optional, lists only the rows whose `n` is greater. It must be
+  an integer of 0 or more; anything else is `400`.
+- `count` is the number of events in the capture, with or without `after`.
+- A capture without events has no rows, and a `count` of 0.
+
+There is no other filter: clients filter rows themselves. Rows never carry a
+`detail`, which can be large; `view=event` returns an event whole.
+
+### `view=event`
+
+With the [`events`](#events) feature. One event, whole, as it was sent:
+
+```json
+{ "capture": "20260909-164200-checkout", "n": 1, "event": { "id": "q7m2xa.2", "kind": "click", "t": 1789208121004.3, "tab": 3, "detail": { "...": "..." } } }
+```
+
+`n` is required, and must be an integer of 0 or more; otherwise `400`. An `n`
+beyond the last event is `404` with the body `{ "error": "...", "count":
+<events> }`.
 
 ### HAR download
 
@@ -605,13 +755,19 @@ Content-Disposition: attachment; filename="{id}.har"
 - `entries` contains the entries of every chunk, in `seq` order.
 - `pages` contains the last received version of each page id, with the internal
   fields `_tabId` and `_startTs` removed.
+- `_events`, on a server with the [`events`](#events) feature, contains the
+  events of every chunk, in `seq` order, as stored, `detail` included. It
+  follows `entries`, so that a download ends `...],"_events":[...]}}`. A
+  capture without events has no `_events`, and downloads as it would from a
+  server without the feature.
 - Fields on entries that begin with `_` are preserved.
 - `creator.name` and `creator.version` identify the server and are free-form.
   `creator._protocol` is the protocol version.
 
 Servers should stream the file rather than assemble it in memory (see
 [Streaming](#streaming)). Because each stored chunk is already a JSON array,
-the file can be produced by concatenating chunk contents without parsing them.
+the file can be produced by concatenating chunk contents without parsing them,
+and each `seq`'s stored events in the same way.
 
 ## Web UI (optional)
 
@@ -635,6 +791,7 @@ repository use the following layout, on a filesystem or an object store:
 captures/{project}/{id}/meta.json            metadata
 captures/{project}/{id}/chunks/000001.json   entries of chunk 1, as received
 captures/{project}/{id}/pages/000001.json    pages of chunk 1, if any
+captures/{project}/{id}/events/000001.json   events of chunk 1, as received, if any (the events feature)
 ```
 
 Chunk file names are `seq` zero-padded to six digits so that lexical order is
