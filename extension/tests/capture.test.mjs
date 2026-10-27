@@ -7,13 +7,19 @@
 
 import assert from 'node:assert/strict';
 
-import { Capture } from '../capture.js';
+import { Capture, fitEntry } from '../capture.js';
 import { DEFAULTS } from '../config.js';
 
 const results = [];
 const check = (name, fn) => {
   try {
-    fn();
+    const out = fn();
+    // Bodies run synchronously: await the events, then check. A promise here
+    // would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the events before check()');
+    }
     results.push(`  ok   ${name}`);
   } catch (err) {
     results.push(`  FAIL ${name}\n       ${err.message}`);
@@ -44,7 +50,25 @@ function makeCapture(overrides = {}, bodies = {}) {
 
 const TAB = { tabId: 7 };
 
-async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/orders?open=1' } = {}) {
+const requestExtraInfo = (capture, id) =>
+  capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+    requestId: id,
+    headers: { 'content-type': 'application/json', cookie: 'session=abc123; csrf=zz' },
+  });
+const responseExtraInfo = (capture, id) =>
+  capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: id,
+    statusCode: 200,
+    headers: { 'content-type': 'application/json', 'set-cookie': 'session=next; Path=/; HttpOnly' },
+  });
+
+/**
+ * A POST, as Chrome reports it. `extraInfo` is when the two ExtraInfo events
+ * arrive: 'inline' (each after its partner), 'early' (the request's before
+ * requestWillBeSent) or 'none' (not before loadingFinished).
+ */
+async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/orders?open=1', extraInfo = 'inline' } = {}) {
+  if (extraInfo === 'early') await requestExtraInfo(capture, id);
   await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
     requestId: id,
     frameId: 'F1',
@@ -60,13 +84,11 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
       hasPostData: true,
     },
   });
-  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
-    requestId: id,
-    headers: { 'content-type': 'application/json', cookie: 'session=abc123; csrf=zz' },
-  });
+  if (extraInfo === 'inline') await requestExtraInfo(capture, id);
   await capture.handleEvent(TAB, 'Network.responseReceived', {
     requestId: id,
     type: 'XHR',
+    hasExtraInfo: true,
     response: {
       status: 200,
       statusText: 'OK',
@@ -89,11 +111,7 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
       },
     },
   });
-  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
-    requestId: id,
-    statusCode: 200,
-    headers: { 'content-type': 'application/json', 'set-cookie': 'session=next; Path=/; HttpOnly' },
-  });
+  if (extraInfo !== 'none') await responseExtraInfo(capture, id);
   await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id, dataLength: 34, encodedDataLength: 30 });
   await capture.handleEvent(TAB, 'Network.loadingFinished', {
     requestId: id,
@@ -101,6 +119,9 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
     encodedDataLength: 30,
   });
 }
+
+/** Longer than a finished request waits for its ExtraInfo events. */
+const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600));
 
 // --- a plain XHR ------------------------------------------------------------
 {
@@ -280,6 +301,200 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
   });
 }
 
+// --- netcapture's own secret ------------------------------------------------
+//
+// A recorded page can send the server's secret: the server's web UI does,
+// with every request. Its value never reaches a capture, whatever the
+// redaction setting says.
+{
+  const SECRET = 'nc-secret-0123456789';
+  for (const redactSecrets of [false, true]) {
+    const { capture, entries } = makeCapture({ redactSecrets }, { '910.1': '{"ok":true}', '910.2': '{}' });
+    const sent = { 'X-Netcapture-Secret': SECRET, 'x-netcapture-secret-previous': SECRET, Accept: 'application/json' };
+    // A redirect, so the secret also crosses a redirect response, then the
+    // request it led to, with the wire headers from both ExtraInfo events.
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: '910.1',
+      wallTime: 1_756_000_000,
+      timestamp: 9000,
+      type: 'Fetch',
+      request: { url: 'https://captures.example.test/api/captures', method: 'GET', headers: sent },
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+      requestId: '910.1',
+      headers: { 'x-netcapture-secret': SECRET, accept: 'application/json' },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+      requestId: '910.1',
+      statusCode: 307,
+      headers: { location: '/api/captures/', 'X-Netcapture-Secret': SECRET },
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: '910.1',
+      wallTime: 1_756_000_000.1,
+      timestamp: 9000.1,
+      type: 'Fetch',
+      redirectHasExtraInfo: true,
+      redirectResponse: {
+        status: 307,
+        statusText: 'Temporary Redirect',
+        mimeType: 'text/plain',
+        headers: { Location: '/api/captures/', 'X-Netcapture-Secret': SECRET },
+      },
+      request: { url: 'https://captures.example.test/api/captures/', method: 'GET', headers: sent },
+    });
+    await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+      requestId: '910.1',
+      headers: { 'X-NETCAPTURE-SECRET': SECRET },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: '910.1',
+      type: 'Fetch',
+      hasExtraInfo: true,
+      response: {
+        status: 200,
+        mimeType: 'application/json',
+        headers: { 'content-type': 'application/json', 'x-netcapture-secret-echo': SECRET },
+      },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+      requestId: '910.1',
+      statusCode: 200,
+      headers: { 'content-type': 'application/json', 'x-netcapture-secret-echo': SECRET },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '910.1', timestamp: 9000.2 });
+    // And a request with no ExtraInfo at all, whose headers are the ones
+    // Chrome reports before sending.
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: '910.2',
+      wallTime: 1_756_000_001,
+      timestamp: 9001,
+      type: 'Fetch',
+      request: { url: 'https://captures.example.test/api/captures?view=projects', method: 'GET', headers: sent },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: '910.2',
+      type: 'Fetch',
+      hasExtraInfo: false,
+      response: { status: 200, mimeType: 'application/json', headers: { 'X-Netcapture-Secret': SECRET } },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: '910.2', timestamp: 9001.1 });
+    await capture.drain();
+
+    const headers = entries.flatMap((e) => [...e.request.headers, ...e.response.headers]);
+    const named = headers.filter((h) => h.name.toLowerCase().includes('x-netcapture-secret'));
+    check(`the x-netcapture-secret header is redacted with redaction ${redactSecrets ? 'on' : 'off'}`, () => {
+      assert.equal(entries.length, 3);
+      // Every place it was sent: both hops' requests and responses (from
+      // their ExtraInfo), and the request without ExtraInfo, which has two,
+      // and its response.
+      assert.equal(named.length, 7, `${named.length} headers named after it`);
+      for (const h of named) assert.equal(h.value, '[redacted]', h.name);
+    });
+    check(`its value appears nowhere in the entries with redaction ${redactSecrets ? 'on' : 'off'}`, () =>
+      assert.ok(!JSON.stringify(entries).includes(SECRET)));
+    check(`other headers are kept as they were with redaction ${redactSecrets ? 'on' : 'off'}`, () => {
+      assert.equal(entries[0].response.redirectURL, '/api/captures/');
+      assert.ok(headers.some((h) => h.name.toLowerCase() === 'accept' && h.value === 'application/json'));
+    });
+  }
+}
+
+// --- netcapture's own server ------------------------------------------------
+//
+// Nothing on the origin of the server the capture uploads to is recorded: not
+// its pages, which send the secret with every request (and the application's
+// /api/reveal returns it in a body), not a frame of it in another page, and
+// not a request another page makes to it. Header redaction cannot reach a
+// body, so these are dropped whole.
+{
+  const SERVER = 'https://captures.example.test';
+  const { capture, entries, pages } = makeCapture(
+    // Settings keep the address as typed; an address with a path still names
+    // the server by its origin.
+    { serverBase: `${SERVER}/netcapture` },
+    { S1: '<p>captures</p>', S2: '{"projects":[]}', P1: '<p>shop</p>', P2: '{"ok":true}', P5: 'body{}' },
+  );
+  const request = (id, url, { type = 'Fetch', documentURL = url, frameId = 'F1' } = {}) =>
+    capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: type === 'Document' ? id : undefined,
+      frameId,
+      documentURL,
+      wallTime: 1_756_000_900,
+      timestamp: 9100,
+      type,
+      request: { url, method: 'GET', headers: { 'x-netcapture-secret': 'nc-secret-0123456789' } },
+    });
+  const finish = async (id, mimeType = 'application/json') => {
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      response: { status: 200, mimeType, headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 9100.1 });
+  };
+
+  // A recorded page, which then embeds the server's page in a frame, sends a
+  // request to the server's API, and opens a WebSocket to it.
+  await request('P1', 'https://shop.example.test/', { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'P1', url: 'https://shop.example.test/' } });
+  await finish('P1', 'text/html');
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 9100.5 });
+  await request('P2', 'https://shop.example.test/api/cart');
+  await finish('P2');
+  await request('P3', `${SERVER}/captures`, { type: 'Document', frameId: 'F2' });
+  await finish('P3', 'text/html');
+  // What the server's frame loads from elsewhere is its own too.
+  await request('P4', 'https://cdn.example.test/ui.js', { type: 'Script', documentURL: `${SERVER}/captures`, frameId: 'F2' });
+  await finish('P4', 'text/javascript');
+  await request('P5', 'https://shop.example.test/app.css', { type: 'Stylesheet' });
+  await finish('P5', 'text/css');
+  await request('P6', `${SERVER}/api/ingest`, { documentURL: 'https://shop.example.test/' });
+  await finish('P6');
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'P7', url: 'wss://captures.example.test/socket' });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'P7', timestamp: 9101 });
+  // The same host on another port or scheme is another origin, and recorded.
+  await request('P8', 'https://captures.example.test:8443/api/other');
+  await finish('P8');
+  const shopTimings = structuredClone(pages.at(-1).pageTimings);
+
+  // Then the tab goes to the server, and the server's page calls its API.
+  await request('S1', `${SERVER}/captures`, { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'S1', url: `${SERVER}/captures` } });
+  await finish('S1', 'text/html');
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 9102 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 9103 });
+  await request('S2', `${SERVER}/api/captures?view=projects`);
+  await finish('S2');
+  await capture.drain();
+
+  const urls = entries.map((e) => e.request.url);
+  check("a request to the server's origin is not recorded, from any page", () =>
+    assert.deepEqual(urls.filter((u) => u.startsWith(SERVER + '/')), []));
+  check("nor is anything a frame from the server's origin loads", () =>
+    assert.ok(!urls.includes('https://cdn.example.test/ui.js')));
+  check("nor a WebSocket to the server's origin", () => assert.ok(!urls.some((u) => u.startsWith('wss:'))));
+  check('the page around them is recorded as before', () =>
+    assert.deepEqual(urls, [
+      'https://shop.example.test/',
+      'https://shop.example.test/api/cart',
+      'https://shop.example.test/app.css',
+      'https://captures.example.test:8443/api/other',
+    ]));
+  check("a navigation to the server's origin opens no page", () =>
+    assert.deepEqual([...new Set(pages.map((p) => p.title))], ['https://shop.example.test/']));
+  check("and the server's page timings do not land on the page before it", () =>
+    assert.deepEqual(pages.at(-1).pageTimings, shopTimings));
+  check('the dropped requests are counted as filtered', () => assert.equal(capture.stats.dropped, 5));
+}
+
+{
+  // No server configured: nothing is taken for one.
+  const { capture, entries } = makeCapture({ serverBase: '' });
+  await xhr(capture, { id: '920.1', url: 'https://captures.example.test/api/captures' });
+  check('without a server address, no origin is left out', () => assert.equal(entries.length, 1));
+}
+
 // --- filters ----------------------------------------------------------------
 {
   const { capture, entries } = makeCapture({ matches: (url) => url.includes('keepme') });
@@ -297,21 +512,111 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
   await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 6001.2 });
   await xhr(capture, { id: '800.1' });
   check('a top-level navigation opens a page', () => {
-    assert.equal(pages[0].id, 'page_1');
+    assert.match(pages[0].id, /^page_\w+_1$/);
     assert.equal(pages[0].title, 'https://app.example.test/orders');
   });
   check('page timings land on the re-emitted page', () => {
     const last = pages[pages.length - 1];
-    assert.equal(last.id, 'page_1');
+    assert.equal(last.id, pages[0].id);
     assert.equal(Math.round(last.pageTimings.onLoad), 1200);
   });
-  check('sub-frames do not open pages', async () => {
-    const before = pages.length;
-    capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F2', parentId: 'F1', url: 'x' } });
-    assert.equal(pages.length, before);
-  });
+  const before = pages.length;
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F2', parentId: 'F1', url: 'x' } });
+  check('sub-frames do not open pages', () => assert.equal(pages.length, before));
   check('entries are tied to the page they happened on', () =>
-    assert.equal(entries[0].pageref, 'page_1'));
+    assert.equal(entries[0].pageref, pages[0].id));
+}
+
+{
+  // A navigation: Chrome reports the document's request and response before
+  // Page.frameNavigated creates the page it loads. The request id is the
+  // navigation's loader id.
+  const { capture, entries, pages } = makeCapture({}, { L1: '<p>1</p>', L2: '<p>2</p>' });
+  const navigate = async (id, path) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: id,
+      frameId: 'F1',
+      wallTime: 1_756_000_800,
+      timestamp: 8100,
+      type: 'Document',
+      request: { url: `https://app.example.test${path}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Document',
+      response: { status: 200, mimeType: 'text/html', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: id, url: `https://app.example.test${path}` } });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 8100.2 });
+  };
+  await navigate('L1', '/first');
+  // A request of the first page still in flight when the second navigation commits.
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'c00.1',
+    wallTime: 1_756_000_801,
+    timestamp: 8101,
+    request: { url: 'https://app.example.test/poll', method: 'GET', headers: {} },
+  });
+  await navigate('L2', '/second');
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'c00.1', timestamp: 8102 });
+  const doc = (path) => entries.find((e) => e.request.url.endsWith(path));
+
+  check("a navigation's document is filed under the page it loads, from the first one on", () => {
+    assert.equal(pages.length, 2);
+    assert.equal(doc('/first').pageref, pages[0].id);
+    assert.equal(doc('/second').pageref, pages[1].id);
+  });
+  check('a request the previous page made stays under that page', () =>
+    assert.equal(doc('/poll').pageref, pages[0].id));
+}
+
+{
+  // The document is requested at 9000 s, answered and committed later, and
+  // the page then fires DOMContentLoaded and load.
+  const { capture, entries, pages } = makeCapture({}, { L3: '<p>3</p>' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'L3',
+    loaderId: 'L3',
+    frameId: 'F1',
+    wallTime: 1_756_000_900,
+    timestamp: 9000,
+    type: 'Document',
+    request: { url: 'https://app.example.test/slow', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'L3',
+    type: 'Document',
+    response: { status: 200, mimeType: 'text/html', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'L3', url: 'https://app.example.test/slow' } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'L3', timestamp: 9000.5 });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 9000.6 });
+  await capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 9001 });
+  const page = pages.at(-1);
+
+  check("a navigation's page starts when its document was requested, not after its response", () => {
+    assert.equal(page.startedDateTime, new Date(1_756_000_900_000).toISOString());
+    assert.equal(entries[0].pageref, page.id);
+    assert.ok(entries[0].startedDateTime >= page.startedDateTime);
+  });
+  check('and its load timings count from then', () => {
+    assert.equal(Math.round(page.pageTimings.onContentLoad), 600);
+    assert.equal(Math.round(page.pageTimings.onLoad), 1000);
+  });
+}
+
+// --- page ids across a worker restart ---------------------------------------
+{
+  // A restarted worker resumes the capture with a new Capture, and the server
+  // keeps the last page per id, so two of them must not hand out the same id.
+  const first = makeCapture();
+  const second = makeCapture();
+  const nav = { frame: { id: 'F1', url: 'https://app.example.test/orders' } };
+  await first.capture.handleEvent(TAB, 'Page.frameNavigated', nav);
+  await second.capture.handleEvent(TAB, 'Page.frameNavigated', nav);
+  check('a resumed recorder does not reuse page ids', () =>
+    assert.notEqual(first.pages[0].id, second.pages[0].id));
 }
 
 // --- websockets -------------------------------------------------------------
@@ -319,8 +624,13 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
   const { capture, entries } = makeCapture();
   await capture.handleEvent(TAB, 'Network.webSocketCreated', {
     requestId: '900.1',
-    url: 'wss://chat.example/socket',
+    url: 'wss://chat.example.test/socket', // no timestamp: CDP does not send one here
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
+    requestId: '900.1',
     timestamp: 7000,
+    wallTime: 1_756_000_600,
+    request: { headers: {} },
   });
   await capture.handleEvent(TAB, 'Network.webSocketFrameSent', {
     requestId: '900.1',
@@ -344,6 +654,95 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
       ],
     );
   });
+  check('a socket lasts from its handshake to its close', () => {
+    assert.equal(Math.round(entries[0].time), 3000);
+    assert.ok(Number.isFinite(entries[0].timings.receive));
+  });
+  check('a socket starts at its handshake wall time', () =>
+    assert.equal(entries[0].startedDateTime, new Date(1_756_000_600_000).toISOString()));
+  check('frame times are wall-clock seconds, as in DevTools HAR exports', () =>
+    assert.deepEqual(
+      entries[0]._webSocketMessages.map((m) => m.time),
+      [1_756_000_601, 1_756_000_602],
+    ));
+}
+
+{
+  // A socket that never got as far as its handshake (blocked, or failed to
+  // connect) has no wall time to anchor it.
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
+    requestId: '901.1',
+    url: 'wss://chat.example.test/socket',
+  });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '901.1', timestamp: 7100 });
+  check('a socket closed before its handshake has a duration of 0', () =>
+    assert.equal(entries[0].time, 0));
+}
+
+{
+  // A connection that fails before its handshake is sent: Chrome reports the
+  // failure as a frame error, then the close, on the monotonic clock alone.
+  const { capture, entries } = makeCapture();
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
+    requestId: '902.1',
+    url: 'wss://chat.example.test/socket',
+  });
+  const before = Date.now() / 1000;
+  await capture.handleEvent(TAB, 'Network.webSocketFrameError', {
+    requestId: '902.1',
+    timestamp: 84_512.3,
+    errorMessage: 'Error in connection establishment: net::ERR_NAME_NOT_RESOLVED',
+  });
+  const after = Date.now() / 1000;
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '902.1', timestamp: 84_512.4 });
+  check('a socket that failed before its handshake has its error at a wall-clock time', () => {
+    const [error] = entries[0]._webSocketMessages;
+    assert.equal(error.type, 'error');
+    assert.ok(error.time >= before && error.time <= after, `${error.time} is not between ${before} and ${after}`);
+  });
+  check('and still a duration of 0', () => assert.equal(entries[0].time, 0));
+}
+
+{
+  // A socket still open when the recording stops is emitted by drain(). Its
+  // frames must fall within the time the entry says it lasted.
+  const open = async (capture) => {
+    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '903.1', url: 'wss://chat.example.test/socket' });
+    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
+      requestId: '903.1',
+      timestamp: 7000,
+      wallTime: 1_756_000_600,
+      request: { headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
+      requestId: '903.1',
+      timestamp: 7000.51,
+      response: { opcode: 1, payloadData: 'tick' },
+    });
+  };
+  const within = (entry) => {
+    const start = Date.parse(entry.startedDateTime) / 1000;
+    return entry._webSocketMessages.every((m) => m.time >= start && m.time <= start + entry.time / 1000 + 1e-9);
+  };
+
+  const stopped = makeCapture();
+  await open(stopped.capture);
+  await stopped.capture.drain({ endedAt: 1_756_000_602_000 });
+  check('a socket still open at Stop lasts until Stop', () => {
+    assert.equal(Math.round(stopped.entries[0].time), 2000);
+    assert.equal(stopped.entries[0].timings.receive, stopped.entries[0].time);
+  });
+  check('and its frames fall within that time', () => assert.ok(within(stopped.entries[0])));
+
+  // The wall clock and Chrome's monotonic clock can disagree by a little.
+  const skewed = makeCapture();
+  await open(skewed.capture);
+  await skewed.capture.drain({ endedAt: 1_756_000_600_200 });
+  check('a socket open at Stop never ends before its last frame', () => {
+    assert.equal(Math.round(skewed.entries[0].time), 510);
+    assert.ok(within(skewed.entries[0]));
+  });
 }
 
 // --- stopping mid-flight ----------------------------------------------------
@@ -365,16 +764,191 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
 // --- events arriving out of order -------------------------------------------
 {
   const { capture, entries } = makeCapture({}, { 'b00.1': 'ok' });
-  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
-    requestId: 'b00.1',
-    headers: { cookie: 'early=1' },
-  });
-  await xhr(capture, { id: 'b00.1' });
+  await xhr(capture, { id: 'b00.1', extraInfo: 'early' });
   check('ExtraInfo arriving first is not lost', () => {
     assert.equal(entries.length, 1);
     const cookie = entries[0].request.headers.find((h) => h.name === 'cookie');
     assert.equal(cookie.value, 'session=abc123; csrf=zz');
   });
+}
+
+{
+  // Chrome sends the ExtraInfo events from the network service, and in real
+  // Chrome they often arrive a millisecond or two after loadingFinished.
+  const { capture, entries } = makeCapture({}, { 'b01.1': '{"late":1}' });
+  await xhr(capture, { id: 'b01.1', extraInfo: 'none' });
+  const heldAtFinish = entries.length;
+  await requestExtraInfo(capture, 'b01.1');
+  const heldWithOne = entries.length;
+  await responseExtraInfo(capture, 'b01.1');
+  check('a finished request waits for ExtraInfo arriving after loadingFinished', () => {
+    assert.equal(heldAtFinish, 0);
+    assert.equal(heldWithOne, 0);
+    assert.equal(entries.length, 1);
+  });
+  check('and gets the wire headers from it, cookies included', () => {
+    assert.equal(entries[0].request.headers.find((h) => h.name === 'cookie')?.value, 'session=abc123; csrf=zz');
+    assert.equal(entries[0].response.headers.find((h) => h.name === 'set-cookie')?.value, 'session=next; Path=/; HttpOnly');
+    assert.equal(entries[0].response.cookies[0]?.name, 'session');
+  });
+  check('with the body read when it finished', () => assert.equal(entries[0].response.content.text, '{"late":1}'));
+  await pastExtraInfoWait();
+  check('and nothing of it is kept once it is emitted', () => assert.equal(capture.requests.size, 0));
+}
+
+{
+  const { capture, entries } = makeCapture({}, { 'b02.1': 'ok' });
+  await xhr(capture, { id: 'b02.1', extraInfo: 'none' });
+  await pastExtraInfoWait();
+  check('a request whose ExtraInfo never comes is emitted after a short wait', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].request.headers.find((h) => h.name === 'Cookie')?.value, 'session=abc123');
+    assert.equal(entries[0].response.content.text, 'ok');
+    assert.equal(capture.requests.size, 0);
+  });
+  // Late, after it was emitted: dropped, not kept for the rest of the capture.
+  await requestExtraInfo(capture, 'b02.1');
+  await responseExtraInfo(capture, 'b02.1');
+  // Kept in case its request is still to come, until Stop.
+  await capture.drain();
+  check('ExtraInfo arriving after that is not emitted again', () => assert.equal(entries.length, 1));
+}
+
+{
+  const { capture, entries } = makeCapture({}, { 'b03.1': 'kept' });
+  await xhr(capture, { id: 'b03.1', extraInfo: 'none' });
+  await capture.drain();
+  check('Stop emits a request still waiting for its ExtraInfo, with its body', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.content.text, 'kept');
+    assert.equal(entries[0]._error, undefined);
+  });
+}
+
+{
+  // A redirect's hops share a requestId. The 302's response ExtraInfo comes
+  // after Chrome has moved on to the request it redirected to.
+  const { capture, entries } = makeCapture({}, { 'b04.1': 'landed' });
+  const sent = (url, extra) => ({
+    requestId: 'b04.1',
+    wallTime: 1_756_000_700,
+    timestamp: 7500,
+    type: 'Document',
+    request: { url, method: 'GET', headers: {} },
+    ...extra,
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', sent('https://shop.example.test/login'));
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: 'b04.1', headers: { cookie: 'hop=1' } });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', sent('https://shop.example.test/home', {
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, statusText: 'Found', headers: { Location: '/home' }, mimeType: 'text/html' },
+  }));
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: 'b04.1',
+    statusCode: 302,
+    headers: { location: '/home', 'set-cookie': 'session=new; Path=/' },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: 'b04.1', headers: { cookie: 'hop=2; session=new' } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'b04.1',
+    hasExtraInfo: true,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/html', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'b04.1', timestamp: 7500.3 });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: 'b04.1',
+    statusCode: 200,
+    headers: { 'content-type': 'text/html' },
+  });
+  const header = (entry, list, name) => entry?.[list].headers.find((h) => h.name === name)?.value;
+  check('each hop of a redirect gets its own ExtraInfo, whenever it arrives', () => {
+    assert.deepEqual(entries.map((e) => e.response.status), [302, 200]);
+    assert.equal(header(entries[0], 'request', 'cookie'), 'hop=1');
+    assert.equal(header(entries[0], 'response', 'set-cookie'), 'session=new; Path=/');
+    assert.equal(header(entries[1], 'request', 'cookie'), 'hop=2; session=new');
+    assert.equal(header(entries[1], 'response', 'set-cookie'), undefined);
+  });
+}
+
+{
+  // A request the URL filter drops still gets its ExtraInfo events.
+  const { capture, entries } = makeCapture({ matches: () => false });
+  await xhr(capture, { id: 'b05.1', extraInfo: 'none' });
+  await requestExtraInfo(capture, 'b05.1');
+  await responseExtraInfo(capture, 'b05.1');
+  await pastExtraInfoWait();
+  check('a filtered-out request leaves nothing behind, even with late ExtraInfo', () => {
+    assert.equal(entries.length, 0);
+    assert.equal(capture.requests.size, 0);
+  });
+}
+
+// --- entries larger than the server accepts --------------------------------
+{
+  // A chunk cannot be smaller than its first entry, so an entry over the
+  // server's limit would be refused on every retry and hold up the queue.
+  const utf8 = (v) => Buffer.byteLength(JSON.stringify(v));
+  const http = {
+    request: {
+      method: 'POST',
+      url: 'https://example.com/upload',
+      headers: [],
+      postData: { mimeType: 'application/x-www-form-urlencoded', text: `p=${'p'.repeat(1_000_000)}`, params: [{ name: 'p', value: 'p' }] },
+    },
+    response: {
+      status: 200,
+      headers: [],
+      content: { size: 3_000_000, mimeType: 'application/octet-stream', text: 'A'.repeat(4_000_000), encoding: 'base64' },
+    },
+  };
+  const fitted = fitEntry(http, 64_000);
+  check('an oversized entry is cut to fit, keeping the request itself', () => {
+    assert.ok(utf8(fitted) <= 64_000, `${utf8(fitted)} bytes`);
+    assert.equal(fitted.request.url, 'https://example.com/upload');
+    assert.equal(fitted.response.status, 200);
+    assert.equal(fitted.response.content.size, 3_000_000);
+  });
+  check('the bodies it drops are marked too-large', () => {
+    assert.equal(fitted.response.content.text, undefined);
+    assert.equal(fitted.response.content.encoding, undefined);
+    assert.equal(fitted.response.content._bodySkipped, 'too-large');
+    assert.equal(fitted.request.postData.text, '');
+    assert.equal(fitted.request.postData.params, undefined);
+    assert.equal(fitted.request.postData._bodySkipped, 'too-large');
+  });
+  check('the response body goes first, and the request body only if needed', () => {
+    const kept = fitEntry(http, 1_100_000);
+    assert.equal(kept.response.content.text, undefined);
+    assert.equal(kept.request.postData.text, http.request.postData.text);
+  });
+  check('fitting leaves the stored entry untouched', () => {
+    assert.equal(http.response.content.text.length, 4_000_000);
+    assert.equal(http.request.postData.params.length, 1);
+  });
+
+  const ws = {
+    request: { method: 'GET', url: 'wss://example.com/socket' },
+    response: { status: 101, content: { size: 0, mimeType: 'x-unknown' } },
+    _resourceType: 'WebSocket',
+    _webSocketMessages: Array.from({ length: 70 }, (_, i) => ({ type: 'receive', time: i, opcode: 1, data: 'x'.repeat(64_000) })),
+  };
+  const cut = fitEntry(ws, 750_000);
+  check('a long-lived socket keeps the frames that fit and counts the rest', () => {
+    assert.ok(utf8(ws) > 4_000_000); // over the limit on Vercel
+    assert.ok(utf8(cut) <= 750_000, `${utf8(cut)} bytes`);
+    assert.ok(cut._webSocketMessages.length > 0 && cut._webSocketMessages.length < 70);
+    assert.deepEqual(cut._webSocketMessages, ws._webSocketMessages.slice(0, cut._webSocketMessages.length));
+    assert.equal(cut._webSocketMessagesDropped, 70 - cut._webSocketMessages.length);
+  });
+  check('cutting a socket again counts every frame dropped', () => {
+    // A second 413 fits the stored, already cut copy to a smaller size.
+    const again = fitEntry(cut, 300_000);
+    assert.ok(utf8(again) <= 300_000, `${utf8(again)} bytes`);
+    assert.equal(again._webSocketMessagesDropped, 70 - again._webSocketMessages.length);
+  });
+
+  const small = { request: { url: 'https://example.com/' }, response: { status: 200, content: { size: 2, text: 'ok' } } };
+  check('an entry that fits is returned as it is', () => assert.equal(fitEntry(small, 64_000), small));
 }
 
 console.log(results.join('\n'));

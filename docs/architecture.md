@@ -20,20 +20,33 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 ## Recording
 
 1. On Start, the service worker attaches the Chrome debugger to the selected
-   tabs and enables auto-attach for child targets (iframes, workers, popups).
+   tabs and enables auto-attach for child targets (iframes and workers).
+   Popups and tabs a page opens do not come through auto-attach: they are
+   tabs of their own, attached from `tabs.onCreated`, and only when every tab
+   is recorded. A tab showing the server the capture uploads to is not
+   attached, and one that goes there is let go.
 2. `capture.js` correlates `Network.*` events per request id, merges the
    `ExtraInfo` events that carry wire-level headers, fetches response bodies,
-   and produces one HAR entry per completed request.
+   and produces one HAR entry per completed request. It leaves out every
+   request on the server's origin and redacts the `x-netcapture-secret`
+   header (see [What is never recorded](extension.md#what-is-never-recorded)).
 3. Each entry is written to IndexedDB (`store.js`).
 4. The flush loop reads a batch from IndexedDB, uploads it as a chunk with the
    next sequence number, and deletes the batch only after the server responds
-   with `200`. A failed upload leaves the batch in place and is retried with the
-   same sequence number.
-5. On Stop, remaining entries are flushed and `finish` is sent.
+   with `200`, in the same transaction that records the sequence number as
+   used. A failed upload, or one the server does not answer in time, leaves
+   the batch in place and is retried with the same sequence number.
+5. On Stop, response bodies still being read get up to five seconds to arrive
+   before the debugger detaches. A Start or resume still waiting for the
+   server, or for a tab that does not answer, does not hold Stop up. Remaining entries are then flushed and
+   `finish` is sent. Entries that still cannot be uploaded stay queued for that
+   capture until Push now or the next Start uploads them.
 
-The capture's project and the current sequence number are persisted, so a
-service worker restart resumes the same capture without reusing sequence
-numbers.
+The capture's project, settings and current sequence number are persisted, so
+a service worker restart resumes the same capture with the same settings and
+without reusing sequence numbers. Page ids carry a tag drawn by each worker, so
+pages recorded after a restart do not replace earlier pages with the same
+number.
 
 ## Server
 
@@ -80,18 +93,24 @@ A backend must provide:
 - replacement writes at `(project, id, seq)`;
 - chunk listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);
-- writes that are never observable half-complete.
+- writes that are never observable half-complete;
+- storage paths and keys that stay inside the capture named: build them with
+  `captureKey()` and `projectKey()`, which refuse a name that is not valid,
+  and list a key, or read one that comes back from a caller, only when
+  `isStorageKey()` accepts it.
 
-Helpers for paging, project summaries, page de-duplication and the HAR header
-are in `lib/storage/shared.ts` and should be reused.
+Helpers for names and keys, paging, project summaries, page de-duplication and
+the HAR header are in `lib/storage/shared.ts` and should be reused.
 
 ## Testing
 
 | Command | Scope |
 |---|---|
-| `npm test` | Extension unit tests: event-to-HAR conversion, project name handling |
+| `npm test` | Extension unit tests (event-to-HAR conversion, project name handling, upload queue and upload path), the storage backends' path and key checks (`lib/tests`), a concurrent-write test, an oversized-chunk test and a dot-only-name test, each of which starts the reference server on a free local port, and a test that the conformance suite's "v1 clarifications" leave a server affected by dot-only names as it was (`cli/tests`) |
 | `npm run typecheck` | TypeScript, strict mode, for `app/` and `lib/` |
 | `npm run verify -- <url>` | Protocol conformance against a running server |
 
 CI runs all three, and runs the conformance suite against the reference server,
-the application with filesystem storage, and the Docker image.
+the application with filesystem storage, and the Docker image. It also runs the
+concurrent-write, oversized-chunk and dot-only-name tests from `npm test`
+against the application with filesystem storage.

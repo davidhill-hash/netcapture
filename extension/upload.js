@@ -13,6 +13,59 @@ async function gzip(text) {
   return new Response(stream).arrayBuffer();
 }
 
+/**
+ * How long each request may take, in milliseconds, before it is given up and
+ * fails as a network error does: nothing is deleted, and the next flush sends
+ * it again. fetch() has no time limit of its own, so a server that accepted
+ * the connection and never answered held the flush, and everything queued
+ * behind it, for good. Exported for the tests.
+ *
+ * Chrome stops an idle extension service worker after 30 seconds, and a fetch
+ * still waiting does not count as activity. While recording, and until Stop
+ * has finished, the offscreen document's port keeps the worker alive, so an
+ * upload can take longer than that. After Stop it can only while something
+ * else keeps the worker awake, such as the open popup, which asks for the
+ * state every second; otherwise it fails with the worker, nothing deleted.
+ */
+export const TIMEOUTS = {
+  /** GET requests: the handshake and the project list, which a server answers at once. */
+  get: 10_000,
+  /** A POST (start, chunk or finish), besides the time its body takes to send. */
+  post: 30_000,
+  /** The upload speed a body's time is reckoned at: 256 kbit/s, a slow link. See Uploader.post(). */
+  bytesPerSecond: 32_000,
+  /** The slowest it is reckoned at after chunks were given up on: 32 kbit/s. */
+  minBytesPerSecond: 4_000,
+};
+
+/**
+ * How many times slower than TIMEOUTS.bytesPerSecond each server's link is
+ * reckoned to be, from the chunks given up on. See Uploader.post().
+ *
+ * Kept for the worker's life rather than by an Uploader, because it is the
+ * link's speed and not a capture's: a stopped capture's leftovers are sent
+ * by a new Uploader each time.
+ */
+const slowLinks = new Map();
+
+/**
+ * fetch(), given up after `ms`. The limit covers reading the response body
+ * too, which rejects once it is up.
+ */
+async function fetchWithin(ms, url, init = {}) {
+  const signal = AbortSignal.timeout(ms);
+  try {
+    return await fetch(url, { ...init, signal });
+  } catch (err) {
+    if (!signal.aborted) throw err;
+    const timeout = new Error(
+      `no answer within ${Math.max(1, Math.round(ms / 1000))} s: the server is not answering, or the connection is slow`,
+    );
+    timeout.timedOut = true;
+    throw timeout;
+  }
+}
+
 /** Bumped only for a change a v1 server cannot handle. See docs/protocol.md. */
 export const PROTOCOL_VERSION = 1;
 
@@ -43,7 +96,7 @@ export class Uploader {
   async handshake() {
     if (!this.base) return null;
     try {
-      const res = await fetch(`${this.base}/api/ingest`, { method: 'GET' });
+      const res = await fetchWithin(TIMEOUTS.get, `${this.base}/api/ingest`, { method: 'GET' });
       if (!res.ok) return null;
       const caps = await res.json();
       if (Number(caps.maxChunkBytes) > 0) this.maxChunkBytes = Number(caps.maxChunkBytes);
@@ -71,16 +124,34 @@ export class Uploader {
   async post(payload) {
     if (!this.enabled) throw new Error('uploads are off');
     const body = await gzip(JSON.stringify(payload));
-    const res = await fetch(this.ingestUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/octet-stream',
-        'x-netcapture-encoding': 'gzip',
-        'x-netcapture-secret': this.secret,
-        'x-netcapture-protocol': String(PROTOCOL_VERSION),
-      },
-      body,
-    });
+    // A chunk can be megabytes even compressed, so its time grows with its
+    // size, reckoned at a slow link's speed. fetch() cannot tell a body still
+    // being sent from a server that does not answer, so a link slower than
+    // that ran out of time on every attempt to send a large chunk, and the
+    // chunk, with everything queued behind it, was never uploaded. Each chunk
+    // given up on halves the speed reckoned with for this server, down to
+    // TIMEOUTS.minBytesPerSecond, so a later attempt has the time it needs.
+    const slower = slowLinks.get(this.base) ?? 1;
+    const bytesPerSecond = Math.max(TIMEOUTS.minBytesPerSecond, TIMEOUTS.bytesPerSecond / slower);
+    const ms = TIMEOUTS.post + Math.ceil((body.byteLength / bytesPerSecond) * 1000);
+    let res;
+    try {
+      res = await fetchWithin(ms, this.ingestUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-netcapture-encoding': 'gzip',
+          'x-netcapture-secret': this.secret,
+          'x-netcapture-protocol': String(PROTOCOL_VERSION),
+        },
+        body,
+      });
+    } catch (err) {
+      if (err.timedOut && payload.op === 'chunk' && bytesPerSecond > TIMEOUTS.minBytesPerSecond) {
+        slowLinks.set(this.base, slower * 2);
+      }
+      throw err;
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       // 413 means the batch is too large. Adopt the limit the server reports so
@@ -97,8 +168,16 @@ export class Uploader {
           /* not a netcapture response, and not JSON */
         }
         if (said > 0) this.maxChunkBytes = said;
-        const err = new Error(`chunk too large for this server (max ${this.maxChunkBytes} bytes)`);
+        // A limit is named, and passed on, only when this 413 stated one. A
+        // proxy's gives no figure, and the one known from before, such as the
+        // handshake's, is then evidently not the limit that applies.
+        const err = new Error(
+          said > 0
+            ? `chunk too large for this server (max ${said} bytes)`
+            : 'chunk too large for the server or a proxy in front of it',
+        );
         err.tooBig = true;
+        if (said > 0) err.maxChunkBytes = said;
         throw err;
       }
       throw new Error(`ingest ${res.status}: ${detail.slice(0, 200)}`);
@@ -111,7 +190,20 @@ export class Uploader {
   }
 
   chunk(captureId, seq, entries, pages) {
-    return this.post({ op: 'chunk', captureId, project: this.project, seq, entries, pages });
+    return this.post(this.chunkPayload(captureId, seq, entries, pages));
+  }
+
+  chunkPayload(captureId, seq, entries, pages) {
+    return { op: 'chunk', captureId, project: this.project, seq, entries, pages };
+  }
+
+  /**
+   * What a chunk carries besides its entries, in bytes as the server counts
+   * them: the UTF-8 length of the JSON, before compression. A chunk of one
+   * entry is exactly this plus the entry.
+   */
+  chunkOverhead(captureId, seq, pages) {
+    return new TextEncoder().encode(JSON.stringify(this.chunkPayload(captureId, seq, [], pages))).length;
   }
 
   finish(captureId, summary) {
@@ -132,7 +224,7 @@ export class Uploader {
   async projects() {
     if (!this.base || !this.secret) return [];
     try {
-      const res = await fetch(`${this.base}/api/captures?view=projects`, {
+      const res = await fetchWithin(TIMEOUTS.get, `${this.base}/api/captures?view=projects`, {
         headers: { 'x-netcapture-secret': this.secret },
       });
       if (!res.ok) return [];

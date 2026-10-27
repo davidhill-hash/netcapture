@@ -2,7 +2,10 @@
 
 ## Development setup
 
-Requires Node.js 22 or later.
+Requires Node.js 22.18 or later. `npm test` runs the TypeScript in `lib/` as
+it is, which Node.js does without a flag from 22.18. The application, the CLI
+and the reference server run on Node.js 22 or later, as `engines` in
+`package.json` says.
 
 ```bash
 git clone https://github.com/davidhill-hash/netcapture.git

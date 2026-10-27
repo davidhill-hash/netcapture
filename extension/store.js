@@ -71,7 +71,8 @@ export async function appendPage(record) {
  * Read (but do not delete) the next batch to upload.
  *
  * Always returns at least one entry when any exist, even if that entry is over
- * budget, so an oversized body cannot wedge the queue.
+ * budget, so an entry larger than a batch still goes out. One larger than the
+ * server accepts is cut down by runFlush() and stored with replaceEntry().
  */
 export async function peekBatch({ maxEntries, maxBytes }) {
   const db = await openDb();
@@ -115,13 +116,33 @@ export async function peekBatch({ maxEntries, maxBytes }) {
   return { entries, keys, pages, pageKeys, bytes };
 }
 
-export async function dropBatch(keys, pageKeys) {
+/**
+ * Overwrite a pending entry under its own key, so it keeps its place in the
+ * queue and a restarted worker finds the new version.
+ */
+export async function replaceEntry(key, record) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries', 'pages'], 'readwrite');
+  const { t, done } = tx(db, ['entries'], 'readwrite');
+  t.objectStore('entries').put(record, key);
+  await done;
+}
+
+/**
+ * Delete an acknowledged batch and record `seq` as the last chunk sent.
+ *
+ * One transaction, so the entries and the seq that numbered them disappear and
+ * advance together. Recorded separately, a restart between the two would find
+ * the entries gone but the old seq, and send the next batch under a seq the
+ * server already holds, replacing that chunk.
+ */
+export async function dropBatch(keys, pageKeys, seq) {
+  const db = await openDb();
+  const { t, done } = tx(db, ['entries', 'pages', 'meta'], 'readwrite');
   const entryStore = t.objectStore('entries');
   for (const key of keys) entryStore.delete(key);
   const pageStore = t.objectStore('pages');
   for (const key of pageKeys) pageStore.delete(key);
+  t.objectStore('meta').put(seq, 'seq');
   await done;
 }
 
@@ -146,11 +167,13 @@ export async function readAll() {
   return { entries, pages };
 }
 
+/** Empty the queue for a new capture, whose chunks are numbered from 1 again. */
 export async function clearAll() {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries', 'pages'], 'readwrite');
+  const { t, done } = tx(db, ['entries', 'pages', 'meta'], 'readwrite');
   t.objectStore('entries').clear();
   t.objectStore('pages').clear();
+  t.objectStore('meta').delete('seq');
   await done;
 }
 

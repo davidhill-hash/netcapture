@@ -62,7 +62,8 @@ export const DEFAULTS = {
  * name becomes a path segment on the server.
  *
  * Invalid characters are replaced with a dash rather than rejected: this runs
- * on every keystroke of a text field.
+ * on every keystroke of a text field. A name made only of dots, which a
+ * server refuses, falls back as an empty one does.
  */
 export function normalizeProject(raw, fallback = 'default') {
   const cleaned = String(raw ?? '')
@@ -70,7 +71,7 @@ export function normalizeProject(raw, fallback = 'default') {
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 120);
-  return cleaned || fallback;
+  return cleaned && !/^\.+$/.test(cleaned) ? cleaned : fallback;
 }
 
 export async function loadConfig() {
@@ -83,6 +84,51 @@ export async function loadConfig() {
     projects: (Array.isArray(stored.projects) ? stored.projects : [])
       .map((p) => normalizeProject(p, ''))
       .filter(Boolean),
+  };
+}
+
+/**
+ * The settings fixed for a capture's lifetime.
+ *
+ * They decide what the capture records and where it goes, so the settings a
+ * capture started with are saved in the recorder state, and a capture resumed
+ * after a service worker restart keeps them instead of picking up whatever
+ * Settings holds by then. ingestSecret is left out: it authenticates rather
+ * than shaping the capture, a rotated secret should take effect, and the state
+ * is mirrored to chrome.storage and returned to the popup.
+ */
+export const PINNED_SETTINGS = [
+  'serverBase',
+  'uploadEnabled',
+  'bodies',
+  'maxBodyBytes',
+  'maxPostBytes',
+  'includeUrls',
+  'excludeUrls',
+  'redactSecrets',
+  'scope',
+  'flushEntries',
+  'flushBytes',
+];
+
+/** The pinned settings out of a config, for the recorder state. */
+export function pinSettings(config) {
+  return Object.fromEntries(PINNED_SETTINGS.map((key) => [key, config[key]]));
+}
+
+/**
+ * The config a capture records with.
+ *
+ * A new capture takes the stored settings and the project picked for it. A
+ * resumed one keeps the project and the settings it started with. A capture
+ * started by 1.0.0 saved no settings, so it resumes with the current ones, as
+ * it did before.
+ */
+export function captureConfig(stored, { project = null, resume = null } = {}) {
+  return {
+    ...stored,
+    ...(resume?.settings || {}),
+    project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
   };
 }
 

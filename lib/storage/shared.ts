@@ -9,16 +9,70 @@ export const DEFAULT_PROJECT = 'default';
 
 export const pad = (n: number) => String(n).padStart(6, '0');
 
+const NAME = /^[A-Za-z0-9._-]{1,120}$/;
+/** ".", ".." or a longer run of dots. */
+const DOTS_ONLY = /^\.+$/;
+
+/**
+ * Whether `value` is a valid id or project name (docs/protocol.md, Names).
+ *
+ * The character class excludes the separators needed for path traversal, on a
+ * blob key and on a real filesystem alike. It admits a name made only of
+ * dots, which is refused separately: "." and ".." are path segments that a
+ * filesystem resolves, and that a URL normalises (the Blob SDK puts the key in
+ * a URL path), so such a name leads out of the capture it names, into another
+ * project or out of captures/ altogether.
+ */
+export function isName(value: string): boolean {
+  return NAME.test(value) && !DOTS_ONLY.test(value);
+}
+
 /**
  * Validates a client-supplied id or project name before it becomes part of a
- * storage path. The character class excludes the separators needed for path
- * traversal, on a blob key and on a real filesystem alike. A name outside it is
- * rejected rather than rewritten: clients normalise names before sending them.
+ * storage path. A name that is not one is rejected rather than rewritten:
+ * clients normalise names before sending them.
  */
 export function safeName(raw: unknown, fallback: string | null = null): string | null {
   const value = String(raw ?? '').trim();
   if (!value) return fallback;
-  return /^[A-Za-z0-9._-]{1,120}$/.test(value) ? value : null;
+  return isName(value) ? value : null;
+}
+
+/**
+ * The storage key of a project, `captures/<project>`, for listing it.
+ *
+ * Routes refuse an invalid name before it reaches storage (safeName). This is
+ * the second check, where the name becomes a key, so that no backend depends
+ * on every caller having made the first: it throws rather than build a key
+ * from a name that is not one, and every key it builds lies under captures/.
+ */
+export function projectKey(project: string): string {
+  if (!isName(project)) throw new Error(`invalid project name: ${JSON.stringify(project)}`);
+  return `${ROOT}/${project}`;
+}
+
+/**
+ * The storage key of a capture, or of a file in it, as `captures/<project>/<id>/<path...>`.
+ * Throws, as projectKey() does, unless both names are valid, so every key it
+ * builds lies under that capture's own prefix. `path` is the backend's own
+ * file names (meta.json, chunks/000001.json), never a client's.
+ */
+export function captureKey(project: string, id: string, ...path: string[]): string {
+  if (!isName(id)) throw new Error(`invalid capture id: ${JSON.stringify(id)}`);
+  return [projectKey(project), id, ...path].join('/');
+}
+
+/**
+ * Whether `key` is a storage key as captureKey() builds them: under captures/,
+ * with every segment a valid name. A key that is not one names one object and
+ * reaches another once a path or a URL resolves its "." or ".." segment, so a
+ * backend reads, lists and returns only keys that pass this. It applies to
+ * keys that come back from a caller (chunkKeys hands them out) or from a
+ * listing, where an earlier version may have stored such a key as sent.
+ */
+export function isStorageKey(key: string): boolean {
+  const [root, ...rest] = key.split('/');
+  return root === ROOT && rest.length > 0 && rest.every(isName);
 }
 
 /**
@@ -44,7 +98,7 @@ export function pageOf(metaPaths: string[], limit: number, before?: string | nul
 export function harHeader(meta: CaptureMeta | null, pages: unknown[]) {
   return {
     version: '1.2',
-    creator: { name: 'netcapture', version: '1.0.0', _protocol: PROTOCOL_VERSION },
+    creator: { name: 'netcapture', version: '1.0.1', _protocol: PROTOCOL_VERSION },
     browser: { name: 'Chrome', version: meta?.userAgent ?? '' },
     pages,
     _capture: meta ?? undefined,

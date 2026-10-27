@@ -35,6 +35,9 @@ jobs:
           npx next start -p 3000 &
           npx --yes wait-on -t 30000 http-get://127.0.0.1:3000/api/ingest
           node cli/verify.mjs http://127.0.0.1:3000
+          node reference-server/tests/write-race.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/too-large.test.mjs http://127.0.0.1:3000
+          node reference-server/tests/dot-names.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
 
   docker:
     runs-on: ubuntu-latest

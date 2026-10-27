@@ -82,9 +82,13 @@ function paint(state) {
   const attach = $('#attach');
   const errs = state.attachErrors || [];
   if (errs.length) {
-    attach.textContent = `${errs.length} tab${errs.length > 1 ? 's' : ''} could not be attached (DevTools open there, or a chrome:// page).`;
+    // Chrome's own message is the only reliable reason: DevTools does not
+    // block an attach, and chrome:// pages are never tried.
+    attach.textContent = `${errs.length} tab${errs.length > 1 ? 's' : ''} could not be attached. Hover for Chrome's reason.`;
+    attach.title = errs.map((e) => `${e.url || `tab ${e.tabId}`}: ${e.message}`).join('\n');
     attach.classList.remove('hidden');
   } else {
+    attach.title = '';
     attach.classList.add('hidden');
   }
 
@@ -224,13 +228,18 @@ $('#download').addEventListener('click', async () => {
   // uploaded yet, so the complete capture is the server's copy.
   if (state.uploadEnabled && state.captureId) {
     await send({ type: 'flush' });
-    if (state.browseUrl) {
-      chrome.tabs.create({ url: state.browseUrl });
-    } else {
-      $('#error').textContent = `This server has no web UI. Download with: netcapture get ${state.captureId}`;
-      $('#error').classList.remove('hidden');
+    const after = await send({ type: 'status' });
+    // Entries a stopped capture still cannot upload are not on the server, so
+    // they are saved to a file below instead.
+    if (after.recording || !after.pending) {
+      if (state.browseUrl) {
+        chrome.tabs.create({ url: state.browseUrl });
+      } else {
+        $('#error').textContent = `This server has no web UI. Download with: netcapture get ${state.captureId}`;
+        $('#error').classList.remove('hidden');
+      }
+      return;
     }
-    return;
   }
   const result = await send({ type: 'download' });
   if (result?.error) {

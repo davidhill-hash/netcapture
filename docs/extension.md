@@ -53,6 +53,15 @@ links to the server's web UI. **Push now** uploads pending entries
 immediately. **Save .har** uploads pending entries and opens the web UI, or,
 when uploading is disabled, saves the locally held entries to a file.
 
+Entries that could not be uploaded by the time recording stopped stay waiting
+and still belong to that capture. **Push now** uploads them to it, **Save
+.har** saves any that still cannot be uploaded to a file, and the next
+**Start** uploads them before it begins a new capture. If they still cannot be
+uploaded, Start reports how many are waiting and discards them only when it is
+clicked again. Picking the next capture's project in between does not change
+where they go. Entries left waiting by version 1.0.0 are not uploaded, because
+1.0.0 did not keep track of their project; **Save .har** keeps them.
+
 A capture id has the form `<date>-<time>-<label>` in UTC, for example
 `20260909-164200-checkout`. Ids sort chronologically.
 
@@ -68,7 +77,8 @@ codebases or clients apart on a shared server.
   and disappears when its last capture is deleted.
 - Names may contain letters, digits, `.`, `_` and `-`, up to 120 characters.
   Any run of other characters is replaced with a single `-`, leading and
-  trailing dashes are removed, and an empty result becomes `default`.
+  trailing dashes are removed, and an empty result, or one made only of dots,
+  becomes `default`.
 - The project is fixed when recording starts and cannot be changed during a
   capture.
 
@@ -82,10 +92,15 @@ codebases or clients apart on a shared server.
 | Upload while recording | on | When off, nothing is sent to the server. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
 | Largest body to keep | 2,000,000 bytes | Larger bodies are omitted and the entry is marked. |
-| Tabs | Every tab | Record every tab, including tabs opened later, or only the tab that is active when recording starts. |
+| Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
-| Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. |
+| Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
+
+Changes apply to the next capture. A running capture keeps the settings it
+started with, including after a service worker restart. The exception is the
+ingest secret, which a restarted worker reads again, so that a replaced secret
+takes effect.
 
 ## What is recorded
 
@@ -106,9 +121,38 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_initiator` | What triggered the request, as reported by Chrome |
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
-| `_webSocketMessages` | Frames sent and received on a WebSocket |
+| `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
+| `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
 | `response.content._bodySkipped` | The body was not kept: `too-large` or `binary` |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large` |
+
+## What is never recorded
+
+Whatever the settings say:
+
+- **The netcapture secret header.** The value of the `x-netcapture-secret`
+  header, in requests and responses and in any letter case, is replaced with
+  `[redacted]`, as is that of any header whose name contains
+  `x-netcapture-secret`. netcapture's clients send a server's secret in this
+  header, and so does any page that talks to a netcapture server, such as the
+  server's own web UI, with every request. The secret grants every capture on
+  that server.
+- **The netcapture server itself.** Nothing on the origin of the **Server base
+  URL** is recorded. A tab showing it is not attached, as a `chrome://` page
+  is not, and is not listed as refused. A recorded tab that goes there is let
+  go, and recorded again from the next page it loads elsewhere, whose first
+  requests can be missed, as a new tab's can (see
+  [Limitations](#limitations)). A frame of the server in another page is left
+  out with everything it loads, and so is any request a page makes to the
+  server. The server's web UI sends the secret with every request, and the
+  application's secret page returns it in a response body, which redaction
+  cannot reach. The origin is the scheme, host and port: the same server
+  reached under another name, such as `localhost` for `127.0.0.1`, is
+  recorded, with the secret header redacted.
+- **The extension's own requests.** Uploads, the capabilities handshake and
+  the project list go to the server's origin, from the extension's service
+  worker, which is never attached.
 
 ## Reliability
 
@@ -119,11 +163,31 @@ Entries follow HAR 1.2 with additional fields, including:
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first). The extension reads the server's chunk size limit before the first
   upload and halves its batch size when the server, or a proxy in front of it,
-  responds with `413`.
+  responds with `413`. An entry too large to upload even on its own is cut
+  down to the size the server reports it accepts, rather than holding up the
+  entries recorded after it: it is sent without its bodies (`_bodySkipped:
+  "too-large"`) and, for a WebSocket, without the frames that do not fit
+  (`_webSocketMessagesDropped`).
+- **Timeouts.** A request the server does not answer is given up: the
+  handshake and the project list after 10 seconds, an upload after 30 seconds
+  plus the time its body takes to send at 256 kbit/s. Uploads given up on are
+  sent again later, like those that fail: a chunk until the server
+  acknowledges it, nothing deleted, and a capture's start before each upload
+  until the server acknowledges that. A request still being sent cannot be
+  told from one the server does not answer, so each chunk given up on halves
+  the speed reckoned with for that server, down to 32 kbit/s: on a slower
+  connection a large chunk is uploaded on a later attempt. The handshake is
+  not repeated while recording: a capture whose handshake went unanswered at
+  Start keeps the default chunk size limit and has no link to the server's web
+  UI. The project list is fetched again the next time the popup opens. Stop
+  detaches the tabs without waiting for the server, even while Start is still
+  waiting for it.
 - **Service worker lifetime.** Chrome stops idle extension service workers. An
   offscreen document keeps the worker alive while recording. If the worker is
-  stopped anyway, it resumes the capture and reattaches to open tabs when it
-  restarts.
+  stopped anyway, it resumes the capture when it restarts, with the settings it
+  started with. Chrome keeps the extension's debugger sessions through the
+  restart, so the tabs already being recorded carry on and the rest are
+  attached again.
 
 ## Permissions
 
@@ -139,13 +203,32 @@ Entries follow HAR 1.2 with additional fields, including:
 
 ## Limitations
 
-- A tab with DevTools open cannot be attached, because Chrome allows one
-  debugger per target. The popup reports how many tabs could not be attached
-  (up to ten).
 - `chrome://` pages, the Chrome Web Store and other extensions' pages cannot be
-  recorded.
+  recorded, because Chrome does not let an extension debug them. Chrome can
+  refuse other tabs too; the popup reports how many tabs could not be attached
+  (up to ten), with Chrome's reason on hover. Having DevTools open on a tab
+  does not prevent recording it.
+- Cancelling the "started debugging this browser" banner stops recording the
+  tabs it detaches until the next capture.
+- A tab whose page shows a dialog, such as `alert()` or a prompt to leave the
+  page, when recording starts is recorded from when the dialog is closed:
+  Chrome answers nothing on that tab until then.
+- A page that gains another extension's frame, as password managers and
+  similar extensions add, stops being recorded: Chrome detaches the recorder
+  and refuses to attach to the page while the frame is there. The popup lists
+  the tab with Chrome's reason, and the tab is recorded again once it
+  navigates to a page without such a frame.
+- The first requests of a tab opened while recording, usually its document,
+  can be missed. Chrome gives an extension no way to hold a new tab's first
+  navigation until it is attached, and a tab opened by a link or by
+  `window.open()`, or a new tab page the user types an address into, can
+  start loading before the attach completes. Later requests are recorded;
+  reload the tab to record its first load. A tab created at
+  `about:blank` and navigated afterwards, as automation tools open a new
+  page, is attached before it navigates.
 - Chrome may discard a response body under memory pressure before it can be
-  read. The entry is kept and marked `_bodyUnavailable`.
+  read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
+  was still being read five seconds after **Stop recording** was clicked.
 - Request POST data larger than 1,000,000 bytes is not kept.
 - WebSocket frames are truncated to 64,000 characters.
 - Only Chromium-based browsers are supported.

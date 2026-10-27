@@ -6,6 +6,169 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.1] - UNRELEASED-DATE
+
+### Fixed
+
+- WebSocket entries are valid HAR. A socket that closed during a recording got
+  a `time` of `null`; its start and frame times now come from the handshake,
+  and frame times are seconds since the epoch, as in DevTools HAR exports,
+  including for a connection that fails before its handshake.
+- A WebSocket still open when recording stops lasts until Stop. It had a
+  `time` of 0, with every frame after its end.
+- Requests keep their wire headers, `Cookie` and `Set-Cookie` included, when
+  Chrome reports those headers after the request has finished, as it does for
+  many of the documents and fetches a page makes while loading. Such entries
+  had only the headers Chrome reports before sending. Each hop of a redirect
+  now gets its own wire headers, not the next hop's.
+- The reference server closes the connection after refusing a chunk as too
+  large. The rest of the refused body was left on it, so the next upload on
+  that connection, the retry, was answered only after about 6 seconds.
+- So does the application. It left the rest of a chunk sent without gzip, as
+  clients other than the extension may send one, and the next request on
+  that connection was answered only after about 6 seconds.
+- Two writes of the same chunk at once, as when an extension resends a chunk
+  whose acknowledgement was lost, no longer fail with `502` (application) or
+  `500` (reference server), or leave a chunk that does not parse.
+- A service worker restart just after an upload no longer reuses that chunk's
+  sequence number, which replaced the uploaded chunk on the server.
+- An entry larger than the server accepts on its own, such as a long-lived
+  WebSocket, no longer holds up every entry recorded after it. It is cut down
+  to the server's stated limit, and what was left out is marked on the entry.
+- After a `413`, the smaller batch or the cut-down entry is uploaded by the
+  same Stop or Push now. Stop left it queued and missing from the server
+  until Push now, which took one click per `413`.
+- A `413` from a proxy in front of the server is reported as "chunk too large
+  for the server or a proxy in front of it", without naming the server's own
+  limit, which evidently was not the one that applied.
+- Entries that could not be uploaded by the time recording stopped are no
+  longer lost. **Push now** and the next **Start** upload them to their own
+  capture, and **Save .har** saves them to a file. Start discards them only
+  when clicked a second time, and reports a failure to finish that capture.
+  Entries left waiting by 1.0.0 are not uploaded, because 1.0.0 did not keep
+  track of their project; Save .har keeps them.
+- A capture started while the server was unreachable is no longer uploaded
+  where nothing can read it. Its `start` was sent only once, so the server
+  stored its chunks but did not list it and refused its finish as unknown.
+  The start is now sent again before each upload until it gets through.
+- Picking the next capture's project after Stop no longer changes the project
+  the stopped capture is saved under by **Save .har**, or its waiting entries
+  are uploaded to.
+- A capture resumed after a service worker restart keeps the settings it
+  started with, including redaction, body and URL filters, the server and the
+  recorded tab, instead of picking up Settings changed since.
+- Response bodies still being read when Stop is clicked are kept. Stop waits
+  up to five seconds for them before it detaches.
+- A Stop that reaches the service worker while it is resuming a capture after
+  a restart is no longer dropped, which left the capture recording. Nor does
+  it run alongside the resume, which went on attaching tabs and set the upload
+  alarm again after Stop had cleared it. Start and Stop now run one at a time.
+- A tab that loads or opens while a capture is stopping is no longer attached,
+  which left the debugging banner up after Stop.
+- A navigation's document is filed under the page it loads. It had no page
+  for the first navigation after Start or after a service worker restart, and
+  the previous page after that.
+- A navigation's page starts when its document was requested, as in DevTools
+  HAR exports, and not when Chrome committed it, after the document's
+  response, and its `onContentLoad` and `onLoad` count from then.
+  `onContentLoad` was always 0, and `onLoad` counted from it.
+- Page ids stay unique across a service worker restart, so pages recorded
+  after it no longer replace earlier ones.
+- Tabs the extension already holds, after a service worker restart or when two
+  tab events race, are no longer reported as attach errors and left attached
+  after Stop. A tab whose attach went through is detached at Stop even if
+  recording it failed.
+- Stop detaches every tab the extension holds a debugger session on. A tab a
+  restarted service worker had not taken over yet, or whose attach Chrome
+  carried out only after Stop had detached, stayed attached after Stop.
+- A tab Stop detached while it was still being set up is no longer reported
+  as "could not be attached" with the reason "Detached while handling
+  command.", a notice that stayed until the next Start.
+- A tab created at `about:blank` and navigated afterwards, as automation
+  tools open a new page, is attached before it navigates, so its first load
+  is recorded. It was attached only once that load had begun, and missed its
+  document. The docs now say that the first requests of other tabs opened
+  while recording, such as one opened from a link or by `window.open()`, can
+  be missed.
+- A recorded page that gains another extension's frame, as password managers
+  add, is no longer attached again at once after Chrome detaches it. That
+  could keep the frame from loading, or leave a session Chrome answered no
+  command on, losing response bodies without notice and staying attached
+  after Stop. The tab is now listed with Chrome's reason, and Stop reports a
+  tab it could not detach.
+- A recorded tab that visits a `chrome://` page is no longer reported as
+  "could not be attached" with Chrome's "Cannot access a chrome:// URL", and
+  a tab refused on one page drops off that list once it is recorded on a later
+  one, also after a service worker restart.
+- With **Tabs** set to the active tab, that tab is recorded again once it
+  loads a page Chrome lets the extension debug, after visiting a `chrome://`
+  page or gaining another extension's frame. It was no longer recorded for
+  the rest of the capture.
+- The popup and the docs no longer blame DevTools for a tab that cannot be
+  attached. The popup shows Chrome's reason on hover.
+- A server that accepts the connection and never answers no longer holds the
+  extension for good. Every request it makes is given up after a while: the
+  handshake and the project list after 10 seconds, an upload after 30
+  seconds plus the time its body takes to send at 256 kbit/s. That speed is
+  halved for each chunk given up on, down to 32 kbit/s, so that a large chunk
+  on a slower connection is uploaded on a later attempt. A chunk given up on
+  is sent again later, nothing deleted. An unanswered upload held up every
+  upload after it, and Push now.
+- Uploads the 30-second timer starts while one is still under way are no
+  longer queued behind it. While the server was slow or did not answer, they
+  piled up, and Stop, Push now and the next Start waited for every one.
+- Stop detaches the tabs at once while a Start, or a resume after a service
+  worker restart, is still waiting for the server. It waited for them, for
+  good when the server never answered, with every tab still attached.
+- A tab whose page shows a dialog, such as `alert()`, when recording starts
+  no longer keeps the tabs after it from being attached, or keeps Start, and
+  the popup's button, waiting until the dialog is closed. Chrome answers
+  nothing on such a tab until then. Start now goes on after five seconds at
+  most, and the tab is recorded once its dialog is closed.
+- The extension tests fail when an asynchronous check fails, and `npm test`
+  also runs the upload queue, service worker, concurrent-write and
+  oversized-chunk tests. CI runs the last two against the application too.
+
+### Security
+
+- A project or capture id made only of dots, such as `..`, is refused with
+  `400` on every route, by the application and the reference server. The name
+  pattern admitted such names, and they were used as path segments: with
+  filesystem storage a request with the secret could read, write and delete
+  outside the capture it named, and
+  `DELETE /api/captures?project=..&id=captures` removed every project's
+  captures, and the data directory with them when nothing else was in it. On
+  Vercel Blob such a name could read another capture than it named. Every
+  storage path and key is now also checked to stay inside the capture it
+  names. The protocol reference states the rule as a clarification of
+  version 1, `netcapture verify` checks it under "v1 clarifications", safely
+  against a server that does not follow it yet on some routes or on all of
+  them, which `npm test` checks against a stand-in for each, and
+  `SECURITY.md` has a note for the implementers of other servers. The
+  extension turns such a project name into `default`, as it does an empty
+  one. Objects stored on Vercel Blob under such a name by 1.0.0, if any, are
+  no longer listed or read; delete them from the Blob store. With filesystem
+  storage, captures stored by 1.0.0 under a project made only of dots, such
+  as `captures/.../`, are no longer listed either, since no request can open
+  or delete them; move them to another project's directory or delete them on
+  disk.
+- The extension never records the value of the `x-netcapture-secret` header,
+  which carries a netcapture server's secret. A recorded tab with the
+  server's web UI open sent it with every request, and the capture kept it in
+  plain text: **Redact cookies and auth headers** did not cover it. It is now
+  replaced with `[redacted]` in requests and responses, as is any header whose
+  name contains it, whether redaction is on or off. If you recorded with 1.0.0
+  while the web UI was open, rotate the secret.
+- The extension no longer records the netcapture server it uploads to. A tab
+  showing the server's web UI was recorded like any other, its requests with
+  the secret, and so was the application's secret page, which returns the
+  secret in a response body. A tab showing the server's origin is now not
+  attached, a recorded tab that goes there is let go until it loads a page
+  elsewhere, and a request to the server's origin, or made by a frame of the
+  server in another page, is left out. The extension's own uploads were not
+  recorded, and are not: the service worker that sends them is never
+  attached.
+
 ## [1.0.0] - 2026-09-17
 
 Initial public release.
@@ -28,5 +191,6 @@ Initial public release.
   `status`, `verify`.
 - Protocol specification, conformance suite and a single-file reference server.
 
-[Unreleased]: https://github.com/davidhill-hash/netcapture/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/davidhill-hash/netcapture/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/davidhill-hash/netcapture/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/davidhill-hash/netcapture/releases/tag/v1.0.0

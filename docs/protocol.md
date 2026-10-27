@@ -57,12 +57,36 @@ Three properties are required of every server:
 ^[A-Za-z0-9._-]{1,120}$
 ```
 
-A value that does not match is rejected with `400`. Servers must not sanitise
-or rewrite names. Because names are used as storage path segments, this rule is
-also the defence against path traversal.
+and must not consist only of dots. As one expression:
+
+```
+^(?!\.+$)[A-Za-z0-9._-]{1,120}$
+```
+
+A value that is not a valid name is rejected with `400`, wherever it appears:
+in an upload, a read, a delete, or a listing's `project` or `before`. Servers
+must not sanitise or rewrite names. Because names are used as storage path
+segments, this rule is also the defence against path traversal.
 
 An absent or empty `project` means `default`, for both reads and writes. An
 absent `captureId` is an error.
+
+#### v1 clarification: names made only of dots
+
+The first pattern admits `.`, `..`, `...` and every longer run of dots. None of
+them is a valid name, and a server must reject each with `400`. This is a
+clarification of version 1, not a change to it (see [Versioning](#versioning)):
+no client needs such a name, and none could be served safely. `.` and `..` are
+path segments that a filesystem resolves and that a URL normalises, so a server
+that used them as storage path segments read, wrote and deleted outside the
+capture named. On the reference server and on the application with filesystem
+storage, both of version 1.0.0, `DELETE /api/captures?project=..&id=captures`
+removed every project's captures.
+
+Rejecting these names is required. A server should also check, at the point
+where a name becomes a storage path or key, that the result lies inside that
+capture's own location, so that its storage does not depend on every route
+having checked the name first.
 
 ### Ordering
 
@@ -140,6 +164,11 @@ The protocol version changes only for a change that an existing client cannot
 tolerate, such as renaming an operation or changing how chunks are addressed.
 Adding fields, views or operations does not change the version. Clients and
 servers must ignore fields they do not recognise.
+
+A **clarification** makes a requirement explicit that this document left
+implicit, after servers were found not to meet it. It does not change the
+version either: it concerns only requests that no conforming client sends. The
+conformance suite checks clarifications under the heading `v1 clarifications`.
 
 ## `GET /api/ingest`: capabilities
 
@@ -405,7 +434,7 @@ Content-Disposition: attachment; filename="{id}.har"
 {
   "log": {
     "version": "1.2",
-    "creator": { "name": "netcapture", "version": "1.0.0", "_protocol": 1 },
+    "creator": { "name": "netcapture", "version": "1.0.1", "_protocol": 1 },
     "browser": { "name": "Chrome", "version": "<userAgent from the metadata>" },
     "pages": [],
     "entries": [],

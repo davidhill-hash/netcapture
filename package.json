@@ -1,6 +1,6 @@
 {
   "name": "netcapture",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Record all network traffic from a Chrome browser as HAR captures on a server you run.",
   "license": "MIT",
@@ -19,7 +19,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node extension/tests/capture.test.mjs && node extension/tests/config.test.mjs",
+    "test": "node extension/tests/capture.test.mjs && node extension/tests/config.test.mjs && node extension/tests/store.test.mjs && node extension/tests/background.test.mjs && node lib/tests/storage.test.mjs && node reference-server/tests/write-race.test.mjs && node reference-server/tests/too-large.test.mjs && node reference-server/tests/dot-names.test.mjs && node cli/tests/verify-safety.test.mjs",
     "verify": "node cli/verify.mjs",
     "reference-server": "node reference-server/server.mjs"
   },
