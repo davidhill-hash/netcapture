@@ -222,7 +222,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     const record = await digestHar(stream, rules);
     read.chunks += 1;
     read.bytes += counted.bytes;
-    return [{ seq: 0, key: { har: true }, ...record }];
+    return [{ seq: 0, key: { har: true }, digest: record.digest, state: record.state }];
   }
 
   /**

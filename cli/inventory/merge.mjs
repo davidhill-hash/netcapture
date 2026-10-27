@@ -264,11 +264,11 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
   const counts = { values: 0, siblings: 0, rules: 0 };
   const out = [];
   for (const e of [...final.values()].sort(byEndpoint)) {
+    if (!wanted(e)) continue;
     if (e.template.params.length && e.kind === 'api') {
       const sources = new Set(e.template.params.map((p) => p.source));
       counts[sources.has('rules') ? 'rules' : sources.has('siblings') ? 'siblings' : 'values'] += 1;
     }
-    if (!wanted(e)) continue;
     out.push(endpointJson(e, templates));
   }
   const originsSeen = new Map();
