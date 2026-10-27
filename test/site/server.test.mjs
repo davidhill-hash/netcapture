@@ -533,7 +533,7 @@ try {
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
   });
 
-  await check('/outline/cases holds what an outline is checked against', async () => {
+  await check('/outline/cases holds what an outline is checked against, and /outline/shop a walk in two views with a card frame', async () => {
     const cases = await (await fetch(local('/outline/cases?token=oc'))).text();
     for (const part of [
       '<title>Checkout oc</title>',
@@ -550,6 +550,10 @@ try {
     }
     assert.equal(cases.match(/<tr><td>Order \d+<\/td>/g)?.length, 30);
     assert.equal(cases.match(/<li>Item \d+<\/li>/g)?.length, 60);
+    const shop = await (await fetch(local('/outline/shop/checkout?token=os'))).text();
+    assert.ok(shop.includes('<title>Shop os</title>') && shop.includes(`${site.origin('pay')}/outline/card?token=os`) && shop.includes("history.pushState({}, '', '/outline/shop/checkout?token=os')"), shop);
+    const card = await (await fetch(local('/outline/card?token=os', 'pay'))).text();
+    assert.ok(card.includes('autocomplete="cc-number"') && card.includes('id="check"'), card);
   });
 
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {

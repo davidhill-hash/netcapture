@@ -1688,6 +1688,9 @@
   function outlineAfter(reason, of = undefined) {
     if (state === 'pending' && reason === 'action') deferredOutline = { reason, of };
     if (state !== 'armed' || !config?.outlines || inIgnoredFrame()) return;
+    // What the page changes after an action is its answer to the action, not
+    // to a commit before it, as the commit an action makes first.
+    if (reason === 'action') stopAnswer();
     if (reason === 'manual') {
       endSettle();
       clearTimeout(outlineTimer);

@@ -1556,6 +1556,61 @@ const pages = {
   },
 
   /**
+   * The Standard walk (test/e2e/scenarios/standard-outlines.mjs): a shop's
+   * products, a filter that narrows them once what is typed into it is
+   * committed (an outline after an input), Add to cart, which shows a dialog by changing a class
+   * (after an action), Nothing, which changes nothing (the outline the same
+   * as the one before), Checkout, which moves to a view of its own with
+   * pushState (after a route), with a card form in a frame of pay.example.test
+   * (`cardFrame`) and a password field. Ready when its body's data-ready is
+   * yes; it counts what it did on its body (data-*).
+   */
+  outlineShop: ({ token, cardFrame }) =>
+    html(
+      `Shop ${token}`,
+      `<header><nav aria-label="Shop"><a href="/outline/shop?token=${token}">Products</a></nav></header>
+       <main id="view">
+         <h1>Products</h1>
+         <label>Filter <input type="search" id="filter" name="q"></label>
+         <ul id="products" aria-label="Products">${['Blue mug', 'Red mug', 'Green plate', 'Blue bowl', 'Tea pot'].map((p) => `<li>${p}</li>`).join('')}</ul>
+         <button type="button" id="add">Add to cart</button>
+         <button type="button" id="nothing">Nothing</button>
+         <button type="button" id="checkout">Checkout</button>
+         <div role="dialog" aria-label="Added" id="added" class="closed"><p>Blue mug is in your cart</p><button type="button" id="close">Close</button></div>
+       </main>`,
+      `const style = document.createElement('style');
+       style.textContent = '.closed { display: none; }';
+       document.head.appendChild(style);
+       const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       $('filter').addEventListener('change', () => {
+         const q = $('filter').value.toLowerCase();
+         for (const li of $('products').children) li.hidden = !li.textContent.toLowerCase().includes(q);
+         count('filtered');
+       });
+       $('add').addEventListener('click', () => { $('added').classList.remove('closed'); count('added'); });
+       $('close').addEventListener('click', () => { $('added').classList.add('closed'); count('closed'); });
+       $('nothing').addEventListener('click', () => count('nothing'));
+       $('checkout').addEventListener('click', () => {
+         history.pushState({}, '', '/outline/shop/checkout?token=${token}');
+         document.title = 'Checkout ${token}';
+         $('view').innerHTML = '<h1>Checkout</h1><form aria-label="Pay" method="post" action="/api/sink?kind=outline-pay">' +
+           '<label>Name <input name="name" id="name"></label><label>Password <input type="password" name="password" id="pw"></label>' +
+           '<iframe id="card" src="${cardFrame}" title="Card" width="400" height="120"></iframe><button type="submit">Pay</button></form>';
+         count('routed');
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /** The card form of the Standard walk, in a frame of another origin. */
+  outlineCard: ({ token }) =>
+    html(
+      `Card ${token}`,
+      `<form aria-label="Card"><label>Card number <input name="cardnumber" id="number" autocomplete="cc-number"></label><button type="button" id="check">Check</button><p id="said" role="status"></p></form>`,
+      `document.getElementById('check').addEventListener('click', () => (document.getElementById('said').textContent = 'Card checked'));
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -1837,8 +1892,15 @@ function routes(site) {
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
-  // Outlines (see pages.outlineCases).
+  // Outlines (see pages.outlineCases and pages.outlineShop).
   r.set('/outline/cases', (req, res, url) => sendHtml(res, pages.outlineCases({ token: params(url).text('token', 'outline') })));
+  const shop = (req, res, url) => {
+    const token = params(url).text('token', 'outline');
+    sendHtml(res, pages.outlineShop({ token, cardFrame: `${site.origin('pay')}/outline/card?token=${token}` }));
+  };
+  r.set('/outline/shop', shop);
+  r.set('/outline/shop/checkout', shop);
+  r.set('/outline/card', (req, res, url) => sendHtml(res, pages.outlineCard({ token: params(url).text('token', 'outline') })));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);
