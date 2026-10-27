@@ -559,7 +559,7 @@ download a piece at a time, and keep what they read in a local cache (see
 |---|---|
 | `--project <name>` | The project; not needed when the server has one |
 | `--capture <id>[,<id>]` | Only these captures |
-| `--file <path.har>` | A local HAR file instead, read with no server and no secret |
+| `--file <path.har>` | A local HAR file instead, read with no server and no secret; its project is `--project`, else the one its `log._capture` names when that is a valid name, else the file's name |
 | `--origin <host>` | Only this origin: a host, or an origin |
 | `--rules <file>` | Rules for templates and endpoints ([Rules](export.md#rules)) |
 | `--refresh <id>\|all` | Read these captures again, whatever the cache holds |

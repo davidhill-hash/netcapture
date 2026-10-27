@@ -23,7 +23,8 @@ import { join } from 'node:path';
 
 /** A project or capture name as the protocol allows one, never made only of dots: safe as a directory's name. */
 const NAME = /^[A-Za-z0-9._-]{1,120}$/;
-const safe = (name) => typeof name === 'string' && NAME.test(name) && !/^\.+$/.test(name);
+export const isName = (name) => typeof name === 'string' && NAME.test(name) && !/^\.+$/.test(name);
+const safe = isName;
 const pad = (seq) => String(seq).padStart(6, '0');
 
 /** Where the cache lives: $XDG_CACHE_HOME/netcapture, else ~/.cache/netcapture. */

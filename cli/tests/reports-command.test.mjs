@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -260,6 +260,20 @@ try {
   await writeFile(join(dir, 'odd-times.har'), JSON.stringify({ log: { ...NETWORK.log, _capture: { ...NETWORK.log._capture, startedAt: 1789208120412, endedAt: { at: 'noon' } } } }));
   const oddTimes = await run(['export', '--format', 'openapi', '--origin', 'blog.example.test', '--file', join(dir, 'odd-times.har'), '--out', '-'], { cache: freshCache(), secret: null });
   const oddJson = await run(['endpoints', '--file', join(dir, 'odd-times.har'), '--format', 'json'], { cache: freshCache(), secret: null });
+  // A HAR whose _capture names a project and an id that are no names: a path out, and a terminal's escapes.
+  const work = join(dir, 'work');
+  await mkdir(work);
+  await writeFile(join(dir, 'evil.har'), JSON.stringify({ log: { ...NETWORK.log, _capture: { ...NETWORK.log._capture, project: '../escaped/\u001b]0;pwned\u0007proj', id: '/tmp/\u202eid' } } }));
+  const evil = await run(['export', '--format', 'openapi', '--origin', 'blog.example.test', '--file', '../evil.har'], { cache: freshCache(), secret: null, cwd: work });
+  check('a --file\'s project and id are taken only when they are names, and the default --out is a file of the directory it runs in', () => {
+    assert.equal(evil.code, 0, evil.stderr);
+    assert.deepEqual(readdirSync(work), ['evil-blog.example.test_8790.openapi.json']);
+    assert.ok(!existsSync(join(dir, 'escaped')), 'nothing written outside');
+    assert.equal(evil.stdout, 'wrote evil-blog.example.test_8790.openapi.json (OpenAPI 3.1.0 · 8 paths · 9 operations · examples: none)\n');
+    const doc = JSON.parse(readFileSync(join(work, 'evil-blog.example.test_8790.openapi.json'), 'utf8'));
+    assert.equal(doc['x-netcapture'].project, 'evil');
+    assert.deepEqual(doc['x-netcapture'].captures, ['evil']);
+  });
   check('a --file whose times are not times is read without them', () => {
     assert.equal(oddTimes.code, 0, oddTimes.stderr);
     assert.equal(JSON.parse(oddTimes.stdout).info.version, '0');

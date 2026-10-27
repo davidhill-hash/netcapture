@@ -184,12 +184,14 @@ export async function exportReport(ctx, id) {
   const [origin] = origins;
   const document = openApiDocument(inventory, origin, { examples: examples === 'masked' });
   const text = `${JSON.stringify(document, null, 2)}\n`;
-  const out = flag('out', `${inventory.project}-${new URL(origin).host.replace(/[^A-Za-z0-9.-]/g, '_')}.openapi.json`);
+  // The default is a file of the directory the CLI runs in, whatever a HAR named its project.
+  const fileName = (text) => String(text).replace(/[^A-Za-z0-9._-]/g, '_');
+  const out = flag('out', `${fileName(inventory.project)}-${fileName(new URL(origin).host)}.openapi.json`);
   const paths = Object.keys(document.paths).length;
   const operations = Object.values(document.paths).reduce((n, item) => n + Object.keys(item).filter((k) => k !== 'parameters').length, 0);
   if (out === '-') return process.stdout.write(text);
   writeFileSync(out, text);
-  console.log(`wrote ${out} (OpenAPI ${document.openapi} · ${paths} ${paths === 1 ? 'path' : 'paths'} · ${operations} ${operations === 1 ? 'operation' : 'operations'} · examples: ${examples})`);
+  console.log(`wrote ${plain(out, 1000)} (OpenAPI ${document.openapi} · ${paths} ${paths === 1 ? 'path' : 'paths'} · ${operations} ${operations === 1 ? 'operation' : 'operations'} · examples: ${examples})`);
 }
 
 /** `netcapture cache`: what the reports' cache holds for this server; `--clear <project>|all` removes it. */

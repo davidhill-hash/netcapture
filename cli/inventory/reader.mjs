@@ -28,6 +28,7 @@ import { createReadStream } from 'node:fs';
 
 import { CliError, fail, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
+import { isName } from './cache.mjs';
 import { ALGORITHM, FLOW_WINDOW_MS, createDigester, createSources, primeSources } from './digest.mjs';
 import { harItems } from './har-split.mjs';
 
@@ -280,7 +281,12 @@ export async function digestHar(stream, rules) {
   return { digest: JSON.parse(JSON.stringify(done.digest)), state: done.state, capture };
 }
 
-/** A local HAR file read as a capture: { id, startedAt, endedAt, status, entries, digests }. */
+/**
+ * A local HAR file read as a capture: { id, project, startedAt, endedAt,
+ * status, entries, digests }. A HAR is anyone's: the id and project its
+ * _capture names are taken when they are names as the protocol allows
+ * them, else the id is the file's name and the project null.
+ */
 export async function readHarFile(file, rules) {
   let record;
   try {
@@ -290,7 +296,7 @@ export async function readHarFile(file, rules) {
   }
   const c = record.capture ?? {};
   const name = String(file).split(/[\\/]/).pop().replace(/\.har$/i, '');
-  // A HAR is anyone's: its times are kept only when they are times.
+  // Its times are kept only when they are times.
   const time = (value) => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null);
-  return { id: typeof c.id === 'string' ? c.id : name, project: typeof c.project === 'string' ? c.project : null, startedAt: time(c.startedAt), endedAt: time(c.endedAt), status: 'file', entries: record.digest.entries, digests: [record.digest] };
+  return { id: isName(c.id) ? c.id : name, project: isName(c.project) ? c.project : null, startedAt: time(c.startedAt), endedAt: time(c.endedAt), status: 'file', entries: record.digest.entries, digests: [record.digest] };
 }

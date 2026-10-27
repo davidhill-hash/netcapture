@@ -354,5 +354,7 @@ than one. What it describes is what was recorded, not what the API allows:
 - examples only with `--examples masked`, and then the masked ones the
   inventory holds: `--examples none` is the default.
 
-`--out <file>` names the file, `<project>-<host>.openapi.json` by default;
-`--out -` writes it to standard output.
+`--out <file>` names the file, `<project>-<host>.openapi.json` in the
+directory the CLI runs in by default, with any character of either that is
+not a letter, a digit, `.`, `_` or `-` written `_`; `--out -` writes it to
+standard output.
