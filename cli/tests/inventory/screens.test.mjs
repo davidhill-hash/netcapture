@@ -341,6 +341,18 @@ check('a redirect is no visit: the document it leads to is, without frames as an
   assert.deepEqual(report([captureOf(b.log)]).screens.map((s) => [s.path, s.visits, s.title]), [['/new', 1, 'New']]);
 });
 
+check('a document is one by its HTML when its entry has no _resourceType, as Firefox\'s and a proxy\'s HARs write it', () => {
+  const b = logOf('firefox');
+  const p = b.page(`${BLOG}/home`);
+  b.doc(p, `${BLOG}/home`, '<title>Home</title><a href="/never">Never</a>', { begin: true });
+  b.call(p, 'GET', `${BLOG}/api/feed`);
+  for (const e of b.log.entries) for (const key of ['_resourceType', '_tabId', '_frameId', '_requestId']) delete e[key];
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.inventory.endpoints.filter((e) => e.kind === 'document').map((e) => e.path), ['/home']);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits, s.title]), [['/home', 1, 'Home']]);
+  assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/never']);
+});
+
 check('a query parameter routes a screen when it is on most visits and its values show different titles; one that does not, and a route rule', () => {
   const b = logOf('routes');
   // page= shows a title of its own; lang= is one value; q= a search, whatever the page.

@@ -468,7 +468,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!r) return;
     const { entry, start, end, kind } = r;
     span(start, end);
-    if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined);
+    if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined, kind);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);
     const { method, via, skeleton, url: raw0, post, postText, postValues, op, key } = r;

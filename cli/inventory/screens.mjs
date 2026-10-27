@@ -432,9 +432,15 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     return requestId !== null && tops.get(ref) === requestId;
   }
 
-  /** A document entry, normalised (cli/lib/normalise.mjs): a visit of its screen, with its HTML's facts, when it is top-level. */
-  function document(entry, n, began) {
-    if (String(entry._resourceType ?? '').toLowerCase() !== 'document' || !isObject(entry.request) || typeof entry.request.url !== 'string') return;
+  /**
+   * A document entry, normalised (cli/lib/normalise.mjs): a visit of its
+   * screen, with its HTML's facts, when it is top-level. `kind` is what the
+   * digest classified it as (digest.mjs classify()): a document is one by
+   * its resource type, or by its HTML when its HAR names no type, as
+   * Firefox's and a proxy's do.
+   */
+  function document(entry, n, began, kind = null) {
+    if (!(String(entry._resourceType ?? '').toLowerCase() === 'document' || kind === 'document') || !isObject(entry.request) || typeof entry.request.url !== 'string') return;
     if (entry._prerender === true || !topDocument(entry, began)) return;
     const status = Number.isInteger(entry.response?.status) ? entry.response.status : 0;
     // A redirect shows nothing: the document it leads to is the visit.

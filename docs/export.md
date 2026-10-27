@@ -295,9 +295,11 @@ there:
   showed a screen (a load, a single-page app's route, a page restored from
   the back/forward cache, a tab open when recording started, a page Chrome
   had prerendered once it was shown), the more of the two in each
-  capture. A document is top-level when it is of its tab's main frame, else
-  when it is the one its HAR page began with, so that a frame's documents
-  and a worker's are none. A document Chrome prerendered and never showed
+  capture. A document is an entry of the resource type `document`, or one
+  with HTML when its HAR names no type, as Firefox's and a proxy's do; it
+  is top-level when it is of its tab's main frame, else when it is the one
+  its HAR page began with, so that a frame's documents and a worker's are
+  none. A document Chrome prerendered and never showed
   is no visit, nor a navigation to the screen the tab already showed, as
   an anchor in the page, though the query names of such a route count for
   the [coverage](#coverage) of the links to it.
