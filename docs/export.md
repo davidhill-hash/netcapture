@@ -269,8 +269,8 @@ matches any one segment. `split` and `route` read `body:<$.path>`,
 precedence over `_operation`. `ignore origin` takes a host or an origin.
 `literal`, `split` and `route` decide what a digest holds, so changing them
 reads the project again; `path` and `ignore` do not. A rule that cannot be
-read is an error that names its line. (`attr` rules, for the screen and
-coverage reports, are not read by this version.)
+read is an error that names its line, and so is an `attr` rule: it is for
+the screen and coverage reports, which this version does not have.
 
 ## The inventory format
 

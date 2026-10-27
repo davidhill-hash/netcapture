@@ -484,7 +484,8 @@ project uses [Semantic Versioning](https://semver.org/).
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin
   metrics.example.com`, each matched by an optional method and origin. A rule
-  that cannot be read is an error naming its line.
+  that cannot be read is an error naming its line, as is an `attr` rule, for
+  the screen and coverage reports, which this version does not have.
 - The reports read a capture through the chunk views when a server lists
   them, else its HAR download a piece at a time, so that no capture is held
   whole, and keep each chunk's digest in a cache under
