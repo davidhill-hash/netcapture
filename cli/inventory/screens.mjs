@@ -18,7 +18,8 @@
 // event names it, or the document a page began with names it; without
 // frames, as an imported HAR may be, when it is the document its page began
 // with, or the first of its page. A redirect is no visit: the document it
-// leads to is. A document Chrome prerendered is none either: the navigate
+// leads to is, the same request's next hop, or without request ids, as a
+// DevTools HAR has none, the document its Location names. A document Chrome prerendered is none either: the navigate
 // event of its activation is. A same-document navigation to the screen the
 // tab already showed, as an anchor in the page, is no visit, but the query
 // names it was made with count, as a route's do. The main frame of each
@@ -198,6 +199,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   const tops = new Map(Object.entries(isObject(state?.tops) ? state.tops : {}).filter(([, id]) => id === null || str(id)));
   // The screen each tab showed last, by its navigations, by the key of its record.
   const shown = new Map(Object.entries(isObject(state?.shown) ? state.shown : {}).filter(([, key]) => str(key)));
+  // The pages whose top-level document so far was a redirect without a request id, with the URL its Location names: the next hop.
+  const hops = new Map(Object.entries(isObject(state?.hops) ? state.hops : {}).filter(([, url]) => str(url)));
   const conventions = rules?.conventions ?? null;
 
   const tabKey = (tab) => (tab === undefined || tab === null ? null : String(tab));
@@ -426,10 +429,40 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       tops.set(ref, requestId);
       if (tops.size > TOPS_KEPT) tops.delete(tops.keys().next().value);
       if (tab !== null && frame !== null) frames.set(tab, frame);
+      nextHop(ref, entry, requestId);
       return true;
     }
-    // The next hop of a redirect the page began with.
-    return requestId !== null && tops.get(ref) === requestId;
+    // The next hop of a redirect the page began with: by its request id, or without one by the URL its Location named.
+    if (requestId !== null && tops.get(ref) === requestId) return true;
+    const next = hops.get(ref);
+    if (next === undefined || next !== urlOf(entry.request?.url)) return false;
+    hops.delete(ref);
+    nextHop(ref, entry, requestId);
+    return true;
+  }
+
+  /** A URL without its fragment, as a request is made, or null. */
+  function urlOf(href, base = undefined) {
+    try {
+      const url = new URL(String(href), base);
+      url.hash = '';
+      return url.href;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remember where a top-level redirect without a request id leads, by its Location, for the hop after it. */
+  function nextHop(ref, entry, requestId) {
+    const status = Number.isInteger(entry.response?.status) ? entry.response.status : 0;
+    if (requestId !== null || status < 300 || status >= 400) return;
+    const headers = Array.isArray(entry.response?.headers) ? entry.response.headers : [];
+    const location = str(entry.response?.redirectURL) ? entry.response.redirectURL : headers.find((h) => isObject(h) && String(h.name).toLowerCase() === 'location' && str(h.value))?.value;
+    const to = location ? urlOf(location, entry.request?.url) : null;
+    if (!to) return;
+    hops.delete(ref);
+    hops.set(ref, to);
+    if (hops.size > TOPS_KEPT) hops.delete(hops.keys().next().value);
   }
 
   /**
@@ -577,7 +610,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   }
 
   function finish() {
-    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown) } };
+    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops) } };
   }
 
   return { document, event, finish };

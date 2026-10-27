@@ -353,6 +353,27 @@ check('a document is one by its HTML when its entry has no _resourceType, as Fir
   assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/never']);
 });
 
+check('without request ids, as a DevTools HAR has none, the next hop of a redirect is the document its Location names, hop after hop', () => {
+  const b = logOf('devtools');
+  const p = b.page(`${BLOG}/admin`);
+  const hop = (url, location) => {
+    const e = b.doc(p, url, null, { status: 302, frame: null, tab: null, begin: url === `${BLOG}/admin` });
+    e.response.headers = [{ name: 'Location', value: location }];
+    return e;
+  };
+  hop(`${BLOG}/admin`, '/admin/');
+  hop(`${BLOG}/admin/`, `${BLOG}/admin/dashboard`).response.redirectURL = `${BLOG}/admin/dashboard`;
+  b.doc(p, `${BLOG}/admin/dashboard`, '<title>Dashboard</title><a href="/admin/posts">Posts</a><form method="post" action="/admin/cache"><input name="all"></form>', { frame: null, tab: null });
+  b.doc(p, `${BLOG}/admin/frame`, '<title>Frame</title>', { frame: null, tab: null });
+  for (const e of b.log.entries) for (const key of ['_tabId', '_frameId', '_requestId']) delete e[key];
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits, s.title]), [['/admin/dashboard', 1, 'Dashboard']]);
+  assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/admin/posts']);
+  assert.deepEqual(r.coverage.neverSubmitted.map((x) => [x.method, x.path]), [['POST', '/admin/cache']]);
+  // Cut between the hops, the state carries the hop to come.
+  assert.equal(canonicalJson(report([captureOf(b.log, { cut: 4 })]).screens), canonicalJson(r.screens));
+});
+
 check('a query parameter routes a screen when it is on most visits and its values show different titles; one that does not, and a route rule', () => {
   const b = logOf('routes');
   // page= shows a title of its own; lang= is one value; q= a search, whatever the page.
