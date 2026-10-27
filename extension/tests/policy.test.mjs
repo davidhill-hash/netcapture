@@ -1,7 +1,7 @@
 // What a capture records (extension/policy.js): the presets as data,
 // matchPreset, the record built from the settings of release 1.0, the legacy
-// keys mirrored for a rollback, the body ceiling, the policy pinned at Start
-// and its 4 KB clip, and the line a reader prints for it.
+// keys mirrored for a rollback, the body ceiling, the page sites, the policy
+// pinned at Start and its 4 KB clip, and the line a reader prints for it.
 //
 //   node extension/tests/policy.test.mjs
 
@@ -13,6 +13,7 @@ import {
   CHROME_BODY_CEILING,
   LEGACY_BODY_LIMIT,
   OFFERED_PRESETS,
+  PAGE_IGNORE_MAX,
   POLICY_MAX_BYTES,
   PRESETS,
   PRESET_LABELS,
@@ -21,13 +22,18 @@ import {
   clipPolicy,
   legacyMirror,
   matchPreset,
+  normalizePages,
   normalizeRecord,
+  onPageSites,
+  pageIgnoreList,
   policyLine,
   presetLabel,
   presetRecord,
   recordFromLegacy,
+  pagesLabel,
   recordSummary,
   resolvePolicy,
+  siteOf,
   withSwitches,
 } from '../policy.js';
 
@@ -248,6 +254,96 @@ check("the ceiling is the cap, and never more than Chrome's 32 MiB buffer", () =
   assert.equal(bodyCeiling(32_000_000), 32_000_000);
   assert.equal(bodyCeiling(null), CHROME_BODY_CEILING);
   assert.equal(bodyCeiling(100_000_000), CHROME_BODY_CEILING);
+});
+
+// --- page sites ----------------------------------------------------------------
+
+check('the site proposed for a page is its host, lower-cased, without a leading www.', () => {
+  assert.equal(siteOf('https://www.Blog.Example.com/admin/posts?q=1#top'), 'blog.example.com');
+  assert.equal(siteOf('https://blog.example.com:8443/'), 'blog.example.com');
+  assert.equal(siteOf('http://blog.example.test:8790/activity'), 'blog.example.test');
+  assert.equal(siteOf('https://www.example.com/'), 'example.com');
+  // Only the first www. goes, and only as a whole label.
+  assert.equal(siteOf('https://www2.example.com/'), 'www2.example.com');
+  assert.equal(siteOf('https://www.www.example.com/'), 'www.example.com');
+  assert.equal(siteOf('http://127.0.0.1:8080/'), '127.0.0.1');
+  assert.equal(siteOf('http://[::1]:8080/'), '[::1]');
+  // A name of its own, which www. alone would not be.
+  assert.equal(siteOf('https://www/'), 'www');
+});
+
+check('a page that has no site proposes none', () => {
+  for (const url of ['chrome://newtab/', 'about:blank', 'file:///Users/me/page.html', 'data:text/html,hi', 'chrome-extension://abc/popup.html', '', null, undefined, 'not a url']) {
+    assert.equal(siteOf(url), null, String(url));
+  }
+});
+
+check('page sites are made valid: hosts, lower-cased, each once, from a list or from text', () => {
+  assert.deepEqual(normalizePages(['Blog.Example.com', 'blog.example.com', 'shop.example.org']), ['blog.example.com', 'shop.example.org']);
+  assert.deepEqual(normalizePages('blog.example.com, shop.example.org\napi.example.net  docs.example.com'), ['blog.example.com', 'shop.example.org', 'api.example.net', 'docs.example.com']);
+  // What a person pastes: a URL, a port, a path, a wildcard, a trailing dot.
+  assert.deepEqual(normalizePages(['https://blog.example.com/admin?x=1', 'shop.example.org:8443/cart', '*.example.net', '.example.io', 'example.dev.']), [
+    'blog.example.com',
+    'shop.example.org',
+    'example.net',
+    'example.io',
+    'example.dev',
+  ]);
+  assert.deepEqual(normalizePages(['127.0.0.1', 'http://[::1]:3000/']), ['127.0.0.1', '[::1]']);
+  // An internationalised name, as the URL parser writes it.
+  assert.deepEqual(normalizePages(['bücher.example']), ['xn--bcher-kva.example']);
+  assert.deepEqual(normalizePages('all'), 'all');
+  assert.deepEqual(normalizePages(['blog.example.com', 'all']), 'all');
+});
+
+check('what is no host is dropped, and nothing is no site, not all sites', () => {
+  assert.deepEqual(normalizePages(['', '  ', 'a b', 'chrome://newtab', 'about:blank', 'http://', '*', 'exa_mple.com', 42, null]), []);
+  assert.deepEqual(normalizePages([]), []);
+  assert.deepEqual(normalizePages(''), []);
+  assert.deepEqual(normalizePages(null), []);
+  assert.deepEqual(normalizePages({ sites: ['blog.example.com'] }), []);
+});
+
+check('page sites are kept to 50, each a name of at most 253 characters', () => {
+  const many = Array.from({ length: 60 }, (_, i) => `s${i}.example.com`);
+  assert.equal(normalizePages(many).length, 50);
+  const long = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.example.com`;
+  assert.deepEqual(normalizePages([long, 'blog.example.com']), ['blog.example.com']);
+});
+
+check('a page is on its sites when its host is one of them or under one of them', () => {
+  const pages = ['example.com', 'shop.example.org'];
+  assert.equal(onPageSites('https://example.com/', pages), true);
+  assert.equal(onPageSites('https://www.example.com/a', pages), true);
+  assert.equal(onPageSites('https://blog.Example.com:8443/a', pages), true);
+  assert.equal(onPageSites('https://a.b.example.com/', pages), true);
+  assert.equal(onPageSites('https://shop.example.org/cart', pages), true);
+  assert.equal(onPageSites('https://cdn.shop.example.org/x.js', pages), true);
+  // A suffix is not a subdomain, and a parent is not a child.
+  assert.equal(onPageSites('https://notexample.com/', pages), false);
+  assert.equal(onPageSites('https://example.com.evil.example/', pages), false);
+  assert.equal(onPageSites('https://example.org/', pages), false);
+  assert.equal(onPageSites('https://other.example.org/', pages), false);
+  // The host decides, whatever the scheme, port, path, user or query say.
+  assert.equal(onPageSites('wss://example.com/socket', pages), true);
+  assert.equal(onPageSites('https://evil.example@example.com/', pages), true);
+  assert.equal(onPageSites('https://evil.example/?u=https://example.com/', pages), false);
+});
+
+check('a page without a host is on no list of sites, and on all sites', () => {
+  for (const url of ['about:blank', 'chrome://newtab/', 'data:text/html,x', 'file:///tmp/a.html', '', null, 'not a url']) {
+    assert.equal(onPageSites(url, ['example.com']), false, String(url));
+  }
+  assert.equal(onPageSites('file:///tmp/a.html', 'all'), true);
+  assert.equal(onPageSites('https://anything.example/', 'all'), true);
+  assert.equal(onPageSites('https://example.com/', []), false);
+});
+
+check('page sites as the popup and a reader name them', () => {
+  assert.equal(pagesLabel('all'), 'all sites');
+  assert.equal(pagesLabel(['blog.example.com']), 'blog.example.com');
+  assert.equal(pagesLabel(['blog.example.com', 'shop.example.org']), 'blog.example.com, shop.example.org');
+  assert.equal(pagesLabel([]), 'no site');
 });
 
 // --- the policy ----------------------------------------------------------------
@@ -520,9 +616,35 @@ check('the policy line names what was pinned off, and why', () => {
   assert.equal(policyLine({ policy }), 'Standard · pages all sites · bodies text ≤2M · actions · outlines off (extension) · credentials masked · cookies kept');
 });
 
-check('Light records actions on every site, until page sites can be chosen', () => {
-  const policy = resolvePolicy({ record: presetRecord('light'), settings: SETTINGS });
-  assert.equal(policyLine({ policy }), 'Light · pages all sites · bodies text ≤2M · actions · credentials masked · cookies kept');
+check('the policy line names the page sites: all, those chosen, or none', () => {
+  const light = presetRecord('light');
+  assert.equal(policyLine({ policy: resolvePolicy({ record: light, settings: SETTINGS }) }), 'Light · pages all sites · bodies text ≤2M · actions · credentials masked · cookies kept');
+  assert.equal(
+    policyLine({ policy: resolvePolicy({ record: light, settings: SETTINGS, pages: ['blog.example.com', 'shop.example.org'] }) }),
+    'Light · pages blog.example.com, shop.example.org · bodies text ≤2M · actions · credentials masked · cookies kept',
+  );
+  assert.equal(policyLine({ policy: resolvePolicy({ record: light, settings: SETTINGS, pages: [] }) }), 'Light · pages no site · bodies text ≤2M · actions · credentials masked · cookies kept');
+});
+
+check('the policy counts the selectors never described, with page activity on, and does not list them', () => {
+  const light = presetRecord('light');
+  assert.equal(resolvePolicy({ record: light, settings: { ...SETTINGS, pageIgnore: ['.account', '#billing', '  '] } }).pageIgnore, 2);
+  assert.equal(resolvePolicy({ record: light, settings: SETTINGS }).pageIgnore, 0);
+  assert.equal('pageIgnore' in resolvePolicy({ record: presetRecord('network'), settings: { ...SETTINGS, pageIgnore: ['.account'] } }), false);
+});
+
+check('at most 100 selectors are applied, and the policy counts those, not every one set', () => {
+  const many = Array.from({ length: 120 }, (_, i) => `.private-${i}`);
+  const applied = pageIgnoreList(['  ', ...many, 42]);
+  assert.equal(PAGE_IGNORE_MAX, 100);
+  assert.deepEqual(applied, many.slice(0, 100));
+  assert.equal(resolvePolicy({ record: presetRecord('light'), settings: { ...SETTINGS, pageIgnore: many } }).pageIgnore, 100);
+  assert.deepEqual(pageIgnoreList(undefined), []);
+});
+
+check('the policy pins the page sites made valid', () => {
+  const policy = resolvePolicy({ record: presetRecord('light'), settings: SETTINGS, pages: ['Blog.Example.com', 'https://shop.example.org/cart', 'not a site'] });
+  assert.deepEqual(policy.pages, ['blog.example.com', 'shop.example.org']);
 });
 
 check('a capture without a policy says so, with its legacy bodies field when it has one', () => {

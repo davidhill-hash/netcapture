@@ -312,6 +312,38 @@ try {
     assert.deepEqual(rules, { prerender: [{ source: 'list', urls: ['/activity-next?token=ac&ahead=1'] }] });
   });
 
+  await check("/agent has a control for each part of a descriptor, and frames of pay.example.test and of the site's address, two in an element never described, and one with frames not of the web", async () => {
+    const page = await (await fetch(local('/agent?token=ag'))).text();
+    assert.ok(page.includes('<title>Agent ag</title>'), page);
+    for (const part of ['id="save" data-testid="save-post"', 'aria-label="Close dialog"', 'value="Publish"', 'name="_method" value="patch"', 'type="password"', 'id="remember-text"', 'contenteditable="true"', 'class="private"', 'data-account="12"', 'aria-labelledby="acct"', 'id="acct-details"', "attachShadow({ mode })", 'aria-label="Posts"', 'id="scroller"', 'id="note-link"', '<form-widget id="shadow-form"', "shadow('scroll-widget', 'closed'", 'id="mention" contenteditable="false"', 'aria-labelledby="lab"', 'role="combobox"']) {
+      assert.ok(page.includes(part), part);
+    }
+    assert.ok(page.includes(`src="http://pay.example.test:${site.hosts.pay.port}/agent-frame?token=ag"`), page);
+    assert.ok(page.includes(`src="http://127.0.0.1:${site.hosts.blog.port}/agent-frame?token=ag-other"`), page);
+    assert.ok(page.includes('<div class="private"><iframe id="hidden" src="/agent-frame?token=ag-hidden"'), page);
+    assert.ok(page.includes(`src="http://app.example.test:${site.hosts.app.port}/agent-frame?token=ag-cross"`), page);
+    assert.ok(page.includes(`src="http://cdn.example.test:${site.hosts.cdn.port}/agent-excluded?token=ag"`), page);
+    const excluded = await (await fetch(local('/agent-excluded?token=ag', 'cdn'))).text();
+    assert.ok(excluded.includes('srcdoc="<button id=&quot;inner&quot;>Inner ag</button>"') && excluded.includes('src="data:text/html,'), excluded);
+    const frame = await (await fetch(local('/agent-frame?token=ag', 'pay'))).text();
+    assert.ok(frame.includes('<title>Pay ag</title>') && frame.includes('id="pay-button"') && frame.includes('class="private"') && frame.includes('autocomplete="cc-number"'), frame);
+  });
+
+  await check('/agent-base has a <base> elsewhere, a form with no action and a button with an empty formaction', async () => {
+    const page = await (await fetch(local('/agent-base?token=ab'))).text();
+    assert.ok(page.includes('<title>Base ab</title>') && page.includes('<base href="/elsewhere/">'), page);
+    assert.ok(page.includes('<form id="plain" method="post" aria-label="No action">') && page.includes('formaction=""'), page);
+  });
+
+  await check('/admin/posts renders as many rows as asked for, and /app builds as many cards', async () => {
+    const posts = await (await fetch(local('/admin/posts?token=ps&rows=7'))).text();
+    assert.equal(posts.match(/<tr><td><input type="checkbox"/g)?.length, 7);
+    assert.ok(posts.includes('data-testid="delete-6"') && !posts.includes('data-testid="delete-7"'));
+    const app = await (await fetch(local('/app?token=ap&rows=9', 'app'))).text();
+    assert.ok(app.includes('<title>App ap</title>') && app.includes('i < 9;') && app.includes("customElements.define('app-button'"), app);
+    assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
+  });
+
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
     const page = await (await fetch(local('/activity-leave?token=ac'))).text();
     assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);

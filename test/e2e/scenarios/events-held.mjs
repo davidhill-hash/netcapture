@@ -82,7 +82,8 @@ await h.scenario('events-held', async (t) => {
   const kinds = (saved.har?.log._events ?? []).map((e) => (e.kind === 'navigate' ? `navigate ${e.how}` : e.kind));
   t.check(
     'Save .har carries them as log._events, with the policy, and no request, which the server has',
-    h.canonical(kinds) === h.canonical(['session', 'navigate existing', 'navigate load', 'mark']) &&
+    // The link's click too, which the page agent records.
+    h.canonical(kinds) === h.canonical(['session', 'navigate existing', 'click', 'navigate load', 'mark']) &&
       saved.har.log._events.find((e) => e.kind === 'mark').text === 'kept in the browser' &&
       saved.har.log._capture.policy?.actions === true &&
       saved.har.log.entries.length === 0,

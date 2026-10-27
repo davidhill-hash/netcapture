@@ -131,9 +131,10 @@ export class Extension {
    * chrome://serviceworker-internals does. puppeteer's own session keeps the
    * worker from ever going idle, so real eviction does not happen under the
    * harness. That session is detached before the worker is closed, not after
-   * as puppeteer's WebWorker.close() does: Chrome keeps the target of a
-   * worker that stops with a session attached, and gives it to the worker
-   * when it starts again, so the old target is never destroyed. While
+   * as puppeteer's WebWorker.close() does, and so is any other session
+   * puppeteer holds on it (see detachFromWorker()): Chrome keeps the target
+   * of a worker that stops with a session attached, and gives it to the
+   * worker when it starts again, so the old target is never destroyed. While
    * recording, the offscreen document reconnects about a second later and
    * that starts the worker again (wokenBy 'offscreen'); otherwise, after
    * `naturalMs`, it is woken with a status message (wokenBy 'message'), or
@@ -149,7 +150,7 @@ export class Extension {
     this.worker = null;
     const gone = this.targetGone(target);
     const connection = handle.client.connection();
-    await handle.client.detach();
+    await this.detachFromWorker(target, handle);
     await connection.send('Target.closeTarget', { targetId: target._targetId });
     await gone;
     const isNew = (t) => this.isWorker(t) && t !== target;
@@ -167,13 +168,41 @@ export class Extension {
   }
 
   /**
+   * Detach every session puppeteer holds on the worker `target`: the
+   * harness's own, `handle`'s, and any other. puppeteer detaches at once from
+   * a service worker that a page's auto-attach brings in (the extension's
+   * pages, the offscreen document among them, bring in its worker), except
+   * when that happens while its own attach to the same worker is under way:
+   * it takes the auto-attached session for the one it asked for, and keeps
+   * it. That happens when a capture resumed as the browser starts opens the
+   * offscreen document while the harness first attaches to the worker. A
+   * session on a target that another session auto-attached is detached
+   * through that one, its parent.
+   */
+  async detachFromWorker(target, handle) {
+    const connection = handle.client.connection();
+    await handle.client.detach();
+    const attached = async () =>
+      (await connection.send('Target.getTargets')).targetInfos.some((info) => info.targetId === target._targetId && info.attached);
+    if (!(await attached())) return;
+    for (const session of [...connection._sessions.values()]) {
+      // Answered by the browser, also for a page that is busy or shows a dialog.
+      const info = await withTimeout(session.send('Target.getTargetInfo'), 2000, { fallback: null }).catch(() => null);
+      if (info?.targetInfo?.targetId !== target._targetId) continue;
+      const parent = session.parentSession();
+      const via = parent && parent !== session ? parent : connection;
+      await via.send('Target.detachFromTarget', { sessionId: session.id() }).catch(() => {});
+    }
+  }
+
+  /**
    * Reload the extension, as an update or the reload button of
    * chrome://extensions does: Chrome detaches every debugger session it
    * holds, closes its pages (the popup and the messenger included), clears
    * chrome.storage.session, and starts a new worker. It is loaded again from
    * `path`, its own directory by default, with Extensions.loadUnpacked,
-   * which keeps its id. puppeteer's session on the worker is detached first,
-   * as in restartWorker(), so that Chrome lets the old worker go. Resolves
+   * which keeps its id. puppeteer's sessions on the worker are detached
+   * first, as in restartWorker(), so that Chrome lets the old worker go. Resolves
    * once the new worker answers a message, with { from, to, ms }.
    */
   async reloadExtension({ path = EXTENSION, timeout = 15_000 } = {}) {
@@ -181,7 +210,7 @@ export class Extension {
     const started = Date.now();
     this.worker = null;
     const gone = this.targetGone(target, { timeout });
-    await handle.client.detach();
+    await this.detachFromWorker(target, handle);
     const id = await this.browser.installExtension(resolve(path));
     if (id !== this.id) throw new Error(`reloadExtension: loaded as ${id}, not ${this.id}`);
     await gone;
@@ -319,11 +348,16 @@ export class Extension {
    * close it with closePopup() when the worker has to be left alone.
    */
   async openPopup({ page: asked } = {}) {
+    const latest = lastOpenedPage.get(this.browser);
     if (this.popup && !this.popup.isClosed()) {
-      if (!asked || this.popupOver === asked) return this.popup;
+      // A popup in a window of its own, opened before there was a page, is
+      // only a stand-in: once a page exists, the toolbar popup over it takes
+      // its place, since what the popup proposes depends on its window.
+      const standIn = !this.popupOver && latest && !latest.isClosed();
+      if (!standIn && (!asked || this.popupOver === asked)) return this.popup;
       await this.closePopup();
     }
-    const over = asked ?? lastOpenedPage.get(this.browser);
+    const over = asked ?? latest;
     const usable = over && !over.isClosed() ? over : null;
     const page = usable ? await this.openToolbarPopup(usable) : await this.openExtensionWindow('popup.html', { width: 340, height: 600 });
     this.popupOver = usable;
@@ -434,6 +468,17 @@ export class Extension {
         // Page activity: the events counter, and Mark, shown for a capture
         // that records it; the note that it stays in this browser.
         events: $('#events') && visible('dd.events') ? num('#events') : null,
+        // The Pages line, shown when page activity is recorded; null in a
+        // release without it, or when it is hidden.
+        pages: $('#pages') && visible('#pages')
+          ? {
+              text: $('#pagesText').textContent,
+              change: visible('#pagesChange'),
+              editing: visible('#pagesEdit'),
+              input: $('#pagesInput').value,
+              all: $('#pagesAll').checked,
+            }
+          : null,
         mark: visible('#markRow'),
         pageNote: visible('#pageNote') ? $('#pageNote').textContent : null,
         maskNotice: visible('#maskNotice') ? $('#maskNoticeText').textContent.replace(/\s+/g, ' ').trim() : null,
@@ -548,6 +593,26 @@ export class Extension {
       }, { timeout: 5000, what: `Actions ${actions} saved` });
     }
     return (await this.getSettings(['record'])).record;
+  }
+
+  /**
+   * Choose the sites the next capture records page activity on, in the
+   * popup's Pages line, as a person does: change, then All sites, or the
+   * sites typed in its box (a list, joined with commas). The choice holds
+   * while the popup stays open; resolves to what the popup shows then.
+   */
+  async choosePages(pages, { page: over } = {}) {
+    const page = await this.openPopup(over ? { page: over } : undefined);
+    await this.waitForPopup((p) => p.pages?.change, { what: 'the Pages line' });
+    if (!(await this.readPopup()).pages.editing) await page.click('#pagesChange');
+    const all = pages === 'all';
+    if ((await page.$eval('#pagesAll', (el) => el.checked)) !== all) await page.click('#pagesAll');
+    if (!all) {
+      await page.$eval('#pagesInput', (el) => (el.value = ''));
+      await page.type('#pagesInput', pages.join(', '));
+    }
+    const want = all ? 'all sites' : pages.join(', ');
+    return this.waitForPopup((p) => p.pages?.text === want, { what: `the Pages line showing ${want}` });
   }
 
   /**

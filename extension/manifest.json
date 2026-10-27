@@ -6,6 +6,7 @@
   "description": "Arm it and every network request the browser makes is recorded \u2014 bodies and all \u2014 and streamed to your netcapture server as a HAR, so agents can read it without anyone exporting a file.",
   "permissions": [
     "debugger",
+    "scripting",
     "storage",
     "tabs",
     "alarms",

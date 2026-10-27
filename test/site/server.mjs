@@ -582,6 +582,172 @@ const pages = {
     ),
 
   /**
+   * What the page agent records (page/agent.js), one control for each thing
+   * a descriptor says: a button with a test id, one named by aria-label, an
+   * input button named by its value, plain text, a form with a label, a
+   * password field, a checkbox inside its label, and a _method override (its
+   * submit stays on the page), a table row, a scroller, open, closed and
+   * slotted shadow DOM, a form in an open shadow root and a scroller in a
+   * closed one, elements Settings' pageIgnore keeps out (.private,
+   * [data-account]), and controls beside one, in a table row, a list item
+   * and labelled by one, an editable region with text in it, an editor whose
+   * list item holds a link and a mention chip, a button labelled by an
+   * editable span, a list item with a custom combobox showing its choice,
+   * and frames: one of pay.example.test, which is the same site, one of
+   * the site's own address, another site, so an out-of-process frame, and
+   * inside an element pageIgnore keeps out one of the page's own origin
+   * and one of app.example.test, and one of cdn.example.test, which a
+   * scenario excludes, with a srcdoc and a data: frame of its own (see
+   * agentExcluded). window.fakeClick() clicks Save from the
+   * page's script, an event that is not trusted. The page is tall enough to
+   * scroll. Ready when every frame has loaded (body data-ready).
+   */
+  agent: ({ token, payFrame, otherFrame, hiddenFrame, excludedFrame }) =>
+    html(
+      `Agent ${token}`,
+      `<header><nav aria-label="Primary"><a id="home" href="#top">Home</a></nav></header>
+       <main>
+         <h1>Agent</h1>
+         <p>
+           <button id="save" data-testid="save-post">Save</button>
+           <button id="close" aria-label="Close dialog">x</button>
+           <input type="button" id="publish" value="Publish">
+           <span id="plain">Plain words ${token}</span>
+         </p>
+         <form id="edit" aria-label="Edit post" method="post" action="/agent-post?token=${token}&amp;password=fixture-${token}">
+           <input type="hidden" name="_method" value="patch">
+           <label for="title">Title</label> <input id="title" name="post[title]" placeholder="Post title">
+           <label for="secret">Password</label> <input id="secret" type="password" name="password" autocomplete="current-password">
+           <label id="remember-label"><input type="checkbox" id="remember" name="remember"> <span id="remember-text">Remember me</span></label>
+           <button id="update" type="submit">Update</button>
+         </form>
+         <table aria-label="Posts"><tbody><tr id="row"><td>Spring update</td><td><button id="row-edit">Edit</button></td></tr><tr><td class="private">IBAN of ${token}</td><td><button id="copy">Copy</button></td></tr></tbody></table>
+         <p><span id="acct" class="private">number of ${token}</span> <button id="acct-copy" aria-labelledby="acct">Copy number</button></p>
+         <ul><li><span class="private">item of ${token}</span> <a id="acct-details" href="#acct">details</a></li></ul>
+         <div id="scroller" aria-label="Log" tabindex="0" style="height:80px;width:300px;overflow:auto"><div style="height:2000px">log</div></div>
+         <open-widget id="open" style="display:block;width:200px"></open-widget>
+         <closed-widget id="closed" style="display:block;width:200px"></closed-widget>
+         <slot-widget id="slotted" style="display:block;width:200px"><span>Slotted label</span></slot-widget>
+         <form-widget id="shadow-form" style="display:block"></form-widget>
+         <scroll-widget id="shadow-scroller" style="display:block;width:300px"></scroll-widget>
+         <div class="private"><button id="private">Account ${token}</button></div>
+         <p><button id="account" data-account="12">Account number ${token}</button></p>
+         <div id="editor" contenteditable="true" style="min-height:24px">draft written in ${token}</div>
+         <div id="notes" contenteditable="true"><ul><li>noted in ${token} <a id="note-link" href="#notes">link</a> <span id="mention" contenteditable="false" role="button">@chip-${token}</span></li></ul></div>
+         <span id="lab" contenteditable="true">labelled in ${token}</span> <button id="labelled" aria-labelledby="lab">x</button>
+         <ul><li><span role="combobox" tabindex="0">chosen in ${token}</span> <button id="pick">Pick</button></li></ul>
+         <iframe id="pay" src="${payFrame}" width="320" height="120"></iframe>
+         <iframe id="other" src="${otherFrame}" width="320" height="120"></iframe>
+         <div class="private"><iframe id="hidden" src="/agent-frame?token=${token}-hidden" width="320" height="120"></iframe> <iframe id="hidden-cross" src="${hiddenFrame}" width="320" height="120"></iframe></div>
+         <iframe id="excluded" src="${excludedFrame}" width="660" height="160"></iframe>
+         <div style="height:3000px"></div>
+       </main>`,
+      `const shadow = (name, mode, markup) => customElements.define(name, class extends HTMLElement {
+         constructor() {
+           super();
+           const root = this.attachShadow({ mode });
+           root.innerHTML = markup;
+           // A form in a shadow root submits nowhere: its submit stops at the root.
+           root.addEventListener('submit', (e) => e.preventDefault());
+         }
+       });
+       shadow('open-widget', 'open', '<button style="display:block;width:100%">Open inner</button>');
+       shadow('closed-widget', 'closed', '<button style="display:block;width:100%">Closed inner</button>');
+       shadow('slot-widget', 'open', '<button style="display:block;width:100%"><slot></slot></button>');
+       shadow('form-widget', 'open', '<form aria-label="Shadow search" method="post" action="/agent-post"><input name="q" aria-label="Query"> <button id="find">Find</button></form>');
+       shadow('scroll-widget', 'closed', '<div aria-label="Shadow log" tabindex="0" style="height:80px;overflow:auto"><div style="height:2000px">log</div></div>');
+       document.getElementById('edit').addEventListener('submit', (e) => { e.preventDefault(); document.body.dataset.submitted = String(Number(document.body.dataset.submitted || 0) + 1); });
+       window.fakeClick = () => document.getElementById('save').click();
+       const frames = [...document.querySelectorAll('iframe')];
+       Promise.all(frames.map((f) => new Promise((r) => (f.contentDocument?.readyState === 'complete' && f.src === f.contentWindow?.location.href ? r() : f.addEventListener('load', r, { once: true }))))).then(() => (document.body.dataset.ready = 'yes'));`,
+    ),
+  /**
+   * Forms whose action is the document's URL, under a <base> that points
+   * elsewhere: one with no action, whose fields named ownerDocument and
+   * baseURI shadow the form's own, and a button whose formaction is empty
+   * in a form whose action is another page's. Neither submit leaves the
+   * page. Ready at once (body data-ready).
+   */
+  agentBase: ({ token }) =>
+    html(
+      `Base ${token}`,
+      `<base href="/elsewhere/">
+       <form id="plain" method="post" aria-label="No action"><input type="hidden" name="ownerDocument" value="x"><input type="hidden" name="baseURI" value="x"><input name="q" aria-label="Query"> <button id="send">Send</button></form>
+       <form id="aimed" method="post" action="/agent-post"><button id="send-here" formaction="">Send here</button></form>`,
+      `for (const form of document.forms) form.addEventListener('submit', (e) => e.preventDefault());
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /** A frame of /agent that a scenario excludes, with frames that are not of the web: a srcdoc one and a data: one, each with a button. */
+  agentExcluded: ({ token }) =>
+    html(
+      `Excluded ${token}`,
+      `<iframe id="inner-srcdoc" width="300" height="100" srcdoc="<button id=&quot;inner&quot;>Inner ${token}</button>"></iframe>
+       <iframe id="inner-data" width="300" height="100" src="data:text/html,<button id=&quot;inner&quot;>Data ${token}</button>"></iframe>`,
+    ),
+  /** A frame of /agent: a button in a list item beside text pageIgnore keeps out (.private), and a card number field. */
+  agentFrame: ({ token }) =>
+    html(
+      `Pay ${token}`,
+      `<ul><li><span class="private">card of ${token}</span> <button id="pay-button">Pay now</button></li></ul> <label for="card">Card number</label> <input id="card" name="cardnumber" autocomplete="cc-number">`,
+    ),
+
+  /**
+   * A server-rendered admin page, for what the agent's listeners cost: a
+   * search form and a table of `rows` posts, each with a checkbox, a link,
+   * an author, a status and Edit and Delete buttons in nested markup.
+   */
+  adminPosts: ({ token, rows }) => {
+    const row = (i) =>
+      `<tr><td><input type="checkbox" name="select" value="${i}" aria-label="Select post ${i}"></td>` +
+      `<td><a href="/admin/posts/${i}/edit?token=${token}" class="title"><span class="t">Post ${i} about spring</span></a></td>` +
+      `<td><span class="author"><span class="avatar"></span><span>Author ${i % 17}</span></span></td>` +
+      `<td><span class="badge status-${i % 3}">${['draft', 'published', 'scheduled'][i % 3]}</span></td>` +
+      `<td class="actions"><div class="group"><button class="edit" data-testid="edit-${i}"><span class="icon"></span><span>Edit</span></button>` +
+      `<button class="delete" data-testid="delete-${i}"><span class="icon"></span><span>Delete</span></button></div></td></tr>`;
+    return html(
+      `Posts ${token}`,
+      `<header><nav aria-label="Admin"><a href="/admin?token=${token}">Dashboard</a> <a href="/admin/posts?token=${token}">Posts</a></nav></header>
+       <main><h1>Posts</h1>
+         <form role="search" method="get" action="/admin/posts"><label>Search <input type="search" name="q" id="q"></label><button id="go">Search</button></form>
+         <table aria-label="Posts"><thead><tr><th></th><th>Title</th><th>Author</th><th>Status</th><th></th></tr></thead>
+         <tbody>${Array.from({ length: rows }, (_, i) => row(i)).join('')}</tbody></table>
+       </main>`,
+      `document.querySelector('form[role=search]').addEventListener('submit', (e) => e.preventDefault());
+       document.body.dataset.ready = 'yes';`,
+    );
+  },
+
+  /**
+   * A client-rendered app view, for the same: `rows` cards built by script,
+   * each a chain of nested wrappers around a heading, some text and a
+   * custom button whose open shadow root slots its label, in a scrolling
+   * list.
+   */
+  appView: ({ token, rows }) =>
+    html(
+      `App ${token}`,
+      '<div id="app"></div>',
+      `customElements.define('app-button', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button part="b"><span class="i"></span><slot></slot></button>'; }
+       });
+       const app = document.getElementById('app');
+       const list = document.createElement('div');
+       list.id = 'list';
+       list.setAttribute('role', 'list');
+       list.style.cssText = 'height:600px;overflow:auto';
+       for (let i = 0; i < ${rows}; i++) {
+         let node = document.createElement('div');
+         node.setAttribute('role', 'listitem');
+         node.className = 'card';
+         list.appendChild(node);
+         for (let d = 0; d < 6; d++) { const inner = document.createElement('div'); inner.className = 'wrap-' + d; node.appendChild(inner); node = inner; }
+         node.innerHTML = '<h3>Order ' + i + '</h3><p>Two items, shipped to the office, <b>paid</b>.</p><app-button data-testid="open-' + i + '">Open order ' + i + '</app-button>';
+       }
+       app.appendChild(list);
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded. window.callApis(secret) sends the
    * secret in x-netcapture-secret, as a page that talks to a netcapture
@@ -786,6 +952,28 @@ function routes(site) {
   r.set('/activity-popup', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityPopup({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-ahead', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityAhead({ token: params(url).text('token', 'act') }), cacheable));
   r.set('/activity-leave', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.activityLeave({ token: params(url).text('token', 'act') }), cacheable));
+  // The page agent's pages (see pages.agent).
+  r.set('/agent', (req, res, url, { host }) => {
+    const token = params(url).text('token', 'agent');
+    sendHtml(
+      res,
+      pages.agent({
+        token,
+        payFrame: `${site.origin('pay')}/agent-frame?token=${token}`,
+        // The site's own address: another site than example.test, so Chrome runs it in a process of its own.
+        otherFrame: `http://127.0.0.1:${site.hosts[host].port}/agent-frame?token=${token}-other`,
+        hiddenFrame: `${site.origin('app')}/agent-frame?token=${token}-cross`,
+        excludedFrame: `${site.origin('cdn')}/agent-excluded?token=${token}`,
+      }),
+    );
+  });
+  r.set('/agent-frame', (req, res, url) => sendHtml(res, pages.agentFrame({ token: params(url).text('token', 'agent') })));
+  r.set('/agent-excluded', (req, res, url) => sendHtml(res, pages.agentExcluded({ token: params(url).text('token', 'agent') })));
+  r.set('/agent-base', (req, res, url) => sendHtml(res, pages.agentBase({ token: params(url).text('token', 'agent') })));
+  r.set('/admin/posts', (req, res, url) =>
+    sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
+  );
+  r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

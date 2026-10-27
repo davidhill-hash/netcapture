@@ -57,11 +57,14 @@ before.
 3. Optionally enter a **label** describing the capture.
 4. Optionally choose what to **Record** (see [Settings](#settings)). The
    choice is saved at once, and is also the one in Settings.
-5. Click **Start recording**. Chrome shows a "started debugging this browser"
+5. With **Actions** on, check the **Pages on** line: page activity is
+   recorded on the site of the active tab, or on the sites chosen with
+   **change** (see [Page sites](#page-sites)).
+6. Click **Start recording**. Chrome shows a "started debugging this browser"
    banner on each attached tab. Dismissing the banner detaches that tab.
-6. With **Actions** on, click **Mark** at a moment worth finding again, with
+7. With **Actions** on, click **Mark** at a moment worth finding again, with
    a note if you like (see [Page activity](#page-activity)).
-7. Click **Stop recording** when done. Stop answers once the tabs are
+8. Click **Stop recording** when done. Stop answers once the tabs are
    detached; what has not been uploaded yet goes up afterwards, and the
    capture is finished on the server once it is all there. A new capture can
    be started meanwhile.
@@ -119,11 +122,12 @@ codebases or clients apart on a shared server.
 | Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the three settings below; changing one makes the choice Custom, and picking Network only sets them back. Presets that also record what happens on the page, such as Light (Network only with Actions), come in later versions; until then Actions is a choice of Custom. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
-| Actions | off | Record page activity as Chrome's debugger reports it: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs, and marks (see [Page activity](#page-activity)). |
+| Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys and scrolls, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is not recorded. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
 | Mask credentials | on | Replaces the passwords, one-time codes, card numbers, card security codes and PINs that a person types with `[masked:<reason>]`, in request URLs, headers and bodies and in the WebSocket frames pages send, before anything is stored (see [Credential masking](#credential-masking)). On also in a profile that has never set it. |
+| Never describe elements matching | empty | CSS selectors, one per line. With Actions on, an action on an element that matches one, or is inside one, is recorded with its target only as `{"ignored": true}`: nothing of what the element says or where it is. Its text is in no other element's description either, as the name it labels or the table row or list item it shares with another, and in a frame inside it, of whatever origin, every action is recorded this way. For parts of a page that show what should not be in a capture, such as an account number. Each selector is tested on its own: one the page cannot read is left out, and none can stop another from matching. At most 100: each is tested at every action, and Settings saves no more, saying so. |
 | Redact cookies and auth headers | off | Replaces the values of `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` and `X-CSRF-Token` headers with `[redacted]`. The `x-netcapture-secret` header is redacted whether this is on or off (see [What is never recorded](#what-is-never-recorded)). |
 
 Changes apply to the next capture. A running capture keeps the settings it
@@ -181,12 +185,13 @@ has answered (see [Reliability](#reliability)).
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
 | `actions` | Whether page activity was recorded (**Actions**; see [Page activity](#page-activity)) |
 | `outlines`, `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
-| `pages` | The sites page activity was recorded on, or `"all"`. Present only when page activity was. This version records it on every site, `"all"`; choosing the sites at Start comes later |
+| `pages` | The sites page activity was recorded on (see [Page sites](#page-sites)), or `"all"`. Present only when page activity was |
+| `pageIgnore` | How many selectors of **Never describe elements matching** were applied, at most 100, not the selectors. Present only when page activity was recorded |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
 | `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
 | `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
 | `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
-| `clipped` | How many patterns of each list were left out to keep the policy within the 4,096 bytes a server keeps: present only when some were |
+| `clipped` | How many patterns or sites of each list (`include`, `exclude`, `pages`) were left out of the policy to keep it within the 4,096 bytes a server keeps, the longest list first: present only when some were. The capture applies the whole lists all the same, also after a service worker restart |
 | `server` | What the server offered when recording started: its `policy`, `events` and `blobs` features and its request limit. `"unknown"` when it did not answer, `null` with uploads off |
 | `extension`, `chrome` | The versions that recorded |
 
@@ -254,8 +259,9 @@ Whatever the settings say:
 
 With **Actions** on, a capture also records what happens on the page, as
 **events**: from the debugger connection the extension holds for the network,
-so no script runs in the page for them. [docs/events.md](events.md) describes
-each kind.
+without any script in the page, and from the [page agent](#the-page-agent), a
+script the extension runs in the pages it records, which the pages cannot
+see. [docs/events.md](events.md) describes each kind.
 
 - **Navigations**: the page each tab showed when recording started, every
   document loaded, route changes of single-page apps, pages restored from the
@@ -267,6 +273,11 @@ each kind.
 - **Dialogs** (`alert()`, `confirm()`, `prompt()`, leaving a page), with how
   they were answered. A prompt's answer is masked when the prompt asks for a
   credential.
+- **Actions** a person takes: clicks, form submits, keys such as Enter, Tab,
+  Escape and shortcuts with Ctrl or Meta, and where scrollers came to rest,
+  each with a description of what it was on: its role and name, as a screen
+  reader would give them, its form, the landmarks and the table row it is in,
+  and where it is on the page.
 - **Marks**: while recording, the popup shows **Mark** and a box for a note.
   A mark records that moment, so that it can be found in the capture, and
   the tab the popup was opened over when the capture records that tab.
@@ -274,9 +285,33 @@ each kind.
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.
 
-Clicks and typing are not recorded yet, and page activity is recorded on every
-site a recorded tab shows; later versions add both. The popup counts the
-events recorded.
+What is typed is not recorded yet; a later version adds it, masked. The popup
+counts the events recorded.
+
+### Page sites
+
+Page activity is recorded only in tabs whose top-level page is on the sites
+chosen when recording starts. The network is recorded as **Tabs** and the
+URL filters say, whatever the sites.
+
+- **The Pages line.** With Actions on, the popup shows **Pages on:** and the
+  site of the active tab, its host without a leading `www.`, such as
+  `blog.example.com`. **change** opens a box for other sites, separated by
+  commas, and **All sites**. The choice is for the next capture only: the
+  popup proposes the active tab's site again each time it opens. A tab that
+  shows no site, such as a new tab page, proposes none, and page activity is
+  then recorded nowhere until a site is chosen. While recording, the line
+  shows the sites the capture started with.
+- **Matching.** A site takes in the names under it: `example.com` is
+  `example.com`, `www.example.com` and `shop.example.com`, and not
+  `notexample.com`. The scheme and the port do not count.
+- **What is left out.** In a tab whose page is on another site, nothing of
+  the page is recorded: no navigation, dialog or tab event, and a Mark over
+  it records only the moment and the note. Every frame of a page on the
+  sites is recorded, frames of other sites, such as a payment form,
+  included.
+- **The policy** pins the sites, as `pages`, and a resumed capture keeps
+  them.
 
 **Where they go.** Events are queued with the requests and uploaded with them
 to a server that offers the [`events` feature](protocol.md#events), which
@@ -299,6 +334,129 @@ when that differs from what it offered at Start: a server that did not
 answer at Start, or lists the feature only later, is taken at its word, and
 one that stops listing it after it kept some of the capture's events, as when
 its operator turns the feature off, is sent no more, with a gap to say so.
+
+### The page agent
+
+The agent is a content script: the files `mask.js`, `page/describe.js` and
+`page/agent.js`, which Chrome runs in an isolated world of the extension's
+own, in every frame, so that the page's scripts cannot see it, call it or
+change what it reads, and it cannot change the page.
+
+- **Registered while recording.** With Actions on, Start registers it for
+  every frame of every page, cross-origin, `about:blank` and `srcdoc` frames
+  included, but the netcapture server's, and injects it into the tabs it
+  attaches, which loaded their pages before. Stop unregisters it. Chrome
+  lets any content script of an extension read the extension's local
+  storage, where the ingest secret is, unless told otherwise, so every
+  start of the service worker closes it to them first
+  (`chrome.storage.local.setAccessLevel`); on a Chrome that cannot, the
+  agent is not run, and a `gap` with the reason `agent-unavailable` says
+  that clicks, submits, keys and scrolls are not recorded.
+- **Dormant until armed.** Loaded, a page's top frame listens only for the
+  extension, and asks to be armed. A frame inside a page, in every tab and on
+  every site while a capture records, since it cannot tell where it is, also
+  listens for a first click, key press or focus: on it, it describes that
+  first action, with the text of what it was on, keeps it in memory, and
+  asks to be armed, sending the extension its URL, its place among the
+  page's frames and its parent's origin. The extension
+  arms it only in a tab it records, whose page is on the
+  [page sites](#page-sites), in a frame that is not the netcapture server's and that
+  **Never record URLs matching** does not leave out, by its URL or, for an
+  `about:blank`, `srcdoc`, `data:` or `blob:` frame, which shows what the
+  frame that made it wrote, by its origin, or its parent's when its own is
+  opaque: a pattern that matches an excluded frame's origin, such as its host,
+  keeps such frames out with it. Anywhere else it stays dormant: a frame
+  that asked drops what it kept, and then has no listener on the page either.
+  Before it arms a frame inside the page, with **Never
+  describe elements matching** set, the extension asks every frame of the tab
+  which of its own frames are inside an element never described, since a frame
+  cannot look past a parent of another origin; a frame inside one, or one
+  whose frames above do not answer within 1.5 seconds, describes nothing. A
+  tab let go, as when its debugging banner is dismissed or it goes to the
+  netcapture server, or whose page leaves the sites, has its agents disarmed.
+  A page loaded at a view **Never record URLs matching** leaves out, as a
+  single-page app's sign-in view may be, has its agents asked again when it
+  moves on within its document to a view that is recorded, and its top
+  frame's agent, turned away at the load, is armed there.
+- **Listening.** Armed, it listens on the page's window, before the page's own
+  listeners, and without ever stopping or changing an event. A form's
+  submit and a scroller's scrollend inside a shadow root stop at the root,
+  so it also listens on each shadow root, open or closed, that a person
+  clicks, focuses, presses a key or turns the mouse wheel in. An event a
+  page's script made rather than a person is not recorded, but for a
+  scroll, which Chrome reports alike whoever made it
+  ([Limitations](#limitations)).
+- **Sending.** Each action goes to the service worker over a port: clicks,
+  submits and keys at once, scrolls within 250 milliseconds, and scrolls first
+  when both wait, so that the order holds. A scroller that comes to rest again
+  within a second of its last scroll sent sends where it rests once the second
+  is up, or sooner, before the next action. When the page goes away or out of
+  sight, whatever waits is sent at once. The service worker checks every
+  member it is sent, so that a page cannot put anything else into a capture,
+  and records at most 20 actions a second for a tab, after a burst of 100,
+  with a gap for those over. Each action carries its document's URL when it
+  happened, and is recorded with it, and not at all when that URL is one
+  **Never record URLs matching** leaves out, as after a route change in a
+  frame, or in a page while the service worker was restarting. While the
+  service worker cannot be reached, as while it restarts, the agent holds up
+  to 200 actions and sends them once it is back, reconnecting after half a
+  second, then 1, 2 and every 5 seconds; what it could not hold is a gap.
+- **Worker restarts and extension reloads.** After a service worker restart
+  the agents carry on and reconnect, and the resumed capture registers the
+  script again and injects it into the tabs it takes over, where an agent
+  that is still alive keeps its place. An agent that says hello while its
+  tab is still being attached, at Start or after a restart, is answered
+  once the attach is done, waiting at most 5 seconds, so that it keeps what
+  it held. An extension reload or update cuts
+  every agent off from the extension: each takes itself apart at its next
+  event, and the resumed capture injects new ones.
+- **Stop** asks the armed agents for the actions they still hold, waits at
+  most half a second for them, records them, and disarms every agent.
+
+The agent never records what is typed into a field, a select or an editable
+region, a key that types a character, mouse movement, hover, selection or the
+clipboard. A descriptor never takes a field's value, a select's choice or
+an editable region's text, as a name, a label or the list item or row it is
+in, also when the element acted on is inside the region, as a link or a
+mention chip in an editor is.
+
+#### What the agent costs
+
+The agent works inside the page's own event dispatch, on its main thread, so
+its listeners are kept short: a descriptor's walk up the page, and its read of
+an element's text, stop after a fixed number of elements, and nothing waits on
+the network or the service worker. The `agent-cost` browser test
+([test/e2e/README.md](../test/e2e/README.md)) measures each listener, as the
+time it takes from the event to its return, on two pages of the fixture
+site: a server-rendered table of 500 posts (10,026 elements) and a
+client-rendered app of 2,000 cards with shadow DOM (22,009 elements), over
+150 clicks, 75 keys and about 180 scrolls on each. On an Apple A18 Pro with
+Chrome 155 on macOS, over two runs on 2026-10-25, the ranges of the two:
+
+| Listener | What it does | Table: mean, 95th percentile, largest | App: mean, 95th percentile, largest |
+|---|---|---|---|
+| `pointerdown` | Finds and describes the target | 0.23 to 0.26 ms, 0.4 ms, 3.0 ms | 0.15 ms, 0.3 ms, 1.1 ms |
+| `keydown` | Describes the focused element, for the keys it records | 0.12 to 0.13 ms, 0.3 ms, 0.9 ms | 0.05 ms, 0.1 ms, 0.6 ms |
+| `click` | Sends the click, with what `pointerdown` found | 0.06 ms, 0.1 ms, 0.2 ms | 0.06 ms, 0.2 ms, 0.3 ms |
+| `scrollend` | Describes the scroller, at most once a second | 0.02 ms, 0.1 ms, 0.3 ms | 0.02 to 0.03 ms, 0.1 ms, 1.3 ms |
+| `wheel` | Finds the shadow roots under the pointer, to listen on them | 0.02 ms, 0.1 ms, 0.1 ms | 0.03 to 0.04 ms, 0.2 ms, 0.2 ms |
+| `focusin` | Finds the shadow roots of the element focused, to listen on them, and notes its password fields (200 calls on the table, 108 on the app) | 0.00 ms, 0.0 ms, 0.1 ms | 0.00 to 0.01 ms, 0.1 ms, 0.1 ms |
+
+With the page's main thread slowed four times, as Chrome's developer tools
+emulate a slower machine, `pointerdown` took 0.55 to 0.65 ms on average, at
+most 2.7 ms, `keydown` at most 3.6 ms, and no other call more than 3.0 ms (a
+`scrollend` on the app). That is an estimate for mid-range hardware, not a
+measurement of it: the listeners are still to be measured on a mid-range
+Windows machine, which has to be done before a release records Actions in
+the Light preset, and has not been yet.
+
+A descriptor alone, timed over 600 elements at once, takes 63 to 64 µs on
+the table and 34 µs on the app; `pointerdown` takes longer because reading
+an element's box makes Chrome apply the hover styles the pointer has just
+changed. Chrome gives a page that is not cross-origin isolated
+`performance.now()` in steps of 0.1 ms, so a single call under that reads as
+0, and the means are of such readings. The test fails if a listener's 95th
+percentile is over 8 ms or a call over 100 ms.
 
 ## Credential masking
 
@@ -488,6 +646,7 @@ masked.
 | Permission | Use |
 |---|---|
 | `debugger` | Attach to tabs and read network events through the DevTools protocol |
+| `scripting` | Run the [page agent](#the-page-agent) in the pages recorded, with Actions on. It adds no warning to installing the extension beyond the host access below |
 | `tabs` | Discover tabs to attach to |
 | `storage` | Settings and capture state |
 | `alarms` | Periodic upload of pending entries |
@@ -555,6 +714,22 @@ masked.
 - A navigation's title is the tab's title once the page's head has been read,
   or 3 seconds after the navigation, and a route change's a second after it;
   a page that sets its title later is recorded with the earlier one.
+- The page agent cannot run where Chrome lets no extension script run: the
+  Chrome Web Store, other extensions' pages, error pages. Actions there are
+  not recorded; navigations and dialogs, which the debugger reports, are.
+- A frame's agent arms when the frame is first used, so a frame's first
+  action is recorded once the extension has answered, a few milliseconds
+  later; a top frame's agent arms as its page starts loading, and an action
+  before the extension answers, as during a slow service worker start, is
+  not recorded.
+- An action names the frame it happened in when exactly one frame of the
+  tab shows that frame's URL; for one of two frames showing the same URL, as
+  two ad frames may, `frame` is left out and the action is the tab's.
+- A click inside a closed shadow root is described by the element at the
+  pointer, and a key there by the element with the focus; when neither can
+  be found, by the shadow root's host.
+- A scroll a page makes itself, as `scrollTo()` does, is recorded as one a
+  person made: Chrome reports both alike.
 - Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
@@ -563,8 +738,10 @@ masked.
 |---|---|
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
-| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark` |
-| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, and the tests load it through `node:vm`. Being a classic script, it can also be given to a content script or loaded by the CLI as it is; neither does so yet |
+| `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`) |
+| `page/describe.js` | The page agent's target descriptors: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
+| `page/agent.js` | The page agent: arming, the listeners and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |
+| `mask.js` | Credential masking: the rules, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
 | `store.js` | IndexedDB queue of entries, pages and events awaiting upload, kept per capture |

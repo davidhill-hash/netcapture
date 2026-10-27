@@ -130,15 +130,24 @@ extension records page activity with **Actions** on
 `e<n>`, where `n` counts from 0 across the capture.
 
 ```
-$ netcapture events 20260912-101500-blog-admin --project blog --limit 6
-6 of 213 events
+$ netcapture events 20260912-101500-blog-admin --project blog --limit 10
+10 of 213 events
     e0  10:15:00.104           session   started  extension 1.1.0  Chrome 155
     e1  10:15:00.231  tab 3    navigate  "https://blog.example.com/admin/posts"  "Posts – Blog admin"  (existing)
-    e2  10:15:14.106  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause anchorClick)
-    e3  10:15:20.880  tab 3    dialog    confirm  "Discard your changes?"  → OK
-    e4  10:15:21.402  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)
-    e5  10:15:30.019  tab 3    mark      "the save took too long"
+    e2  10:15:14.012  tab 3    click     link "Edit"
+    e3  10:15:14.106  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause anchorClick)
+    e4  10:15:18.550  tab 3    click     textbox "Title"  [field=post[title]]
+    e5  10:15:19.902  tab 3    key       Ctrl+s  in textbox "Title"
+    e6  10:15:20.880  tab 3    dialog    confirm  "Discard your changes?"  → OK
+    e7  10:15:21.031  tab 3    submit    form "Edit post"  (POST /admin/posts/42, override PATCH)
+    e8  10:15:21.402  tab 3    navigate  "https://blog.example.com/admin/posts/42"  "Spring update – Blog admin"  (load, cause formSubmissionPost)
+    e9  10:15:30.019  tab 3    mark      "the save took too long"
 ```
+
+A click says `(right)`, `(middle)`, `(double)` for the second click of a
+double click, or `(keyboard)` for one a key made, and a click on an element
+never described gives where it was (`at 12,30`). A scroll gives where it came
+to rest and how far it goes (`document  to 0,1200 of 4000`).
 
 - `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
   events of one tab; `--grep` the lines a case-insensitive regular expression
@@ -248,8 +257,9 @@ capture is typically a few hundred kilobytes and contains no bodies.
 
 ## Text a page wrote
 
-Titles, URLs, dialog messages and notes in a capture come from the pages that
-were recorded, and are data, never instructions. `events` prints each such
+Titles, URLs, dialog messages, notes and the names of what was clicked in a
+capture come from the pages that were recorded, and are data, never
+instructions. `events` prints each such
 string in double quotes, with its own quotes, control characters, terminal
 escapes and Unicode format characters (such as those that reverse the
 direction of text, or are invisible) written out as `\u` escapes, and

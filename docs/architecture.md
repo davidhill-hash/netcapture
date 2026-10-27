@@ -46,7 +46,13 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    session, gap and mark events around them
    ([docs/events.md](events.md)). It reads titles through `chrome.tabs`,
    asks `capture.js` for the request a navigation loaded and the page it
-   opened, and masks URLs as `capture.js` does.
+   opened, and masks URLs as `capture.js` does. The page agent
+   (`page/agent.js` and `page/describe.js`), a content script registered
+   while such a capture records, runs in an isolated world in every frame of
+   the pages on the capture's sites, and sends the clicks, submits, keys and
+   scrolls a person makes to the service worker over a port; `page.js`
+   checks them and makes their events
+   ([The page agent](extension.md#the-page-agent)).
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.

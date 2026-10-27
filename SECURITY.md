@@ -42,6 +42,27 @@ usually act as the recorded user until those sessions expire.
   is a page title, by the same rules, as if it were a URL: the credentials
   of a query string in it, such as `?otp=123456`, and nothing else. A
   prompt's answer is masked when the prompt asks for a credential.
+- **The page agent.** With **Actions** on, the extension loads a content
+  script into every frame while the capture records, the netcapture
+  server's pages excepted, in an isolated world that page scripts cannot
+  reach. It is dormant until the extension arms it, which it does only in
+  the tabs recorded whose page is on the sites chosen at Start. Dormant, a
+  page's top frame listens only for the extension. A frame inside a page,
+  in every tab and on every site, also listens for a first click, key press
+  or focus: on it, it describes that first action, with the text of what it
+  was on, keeps it in memory, and sends the extension the frame's URL, its
+  place among the page's frames and its parent's origin, to ask whether to
+  arm; what it keeps is dropped when the extension says no. Armed, it records
+  clicks, form submits, named keys and scrolls, with the text a page shows
+  on the element acted on, and never what is typed, a key that types a
+  character, mouse movement or the clipboard; in a field that holds a
+  credential, only Enter and Tab. **Never describe
+  elements matching** keeps chosen parts of a page out of its descriptions.
+  Chrome lets an extension's content scripts read its local storage, where
+  the ingest secret is, unless told otherwise, so every service worker
+  start closes it to them, and the agent is not run on a Chrome that cannot
+  do that: a page that took over its renderer cannot read the secret
+  through the agent. See [The page agent](docs/extension.md#the-page-agent).
 
 ## What credential masking does not cover
 
@@ -62,8 +83,10 @@ setting says:
 - **Binary request bodies**, other than the text fields of a multipart form.
 - **Page text in page activity**, with **Actions** on: dialog messages, the
   notes added with Mark, the text of a page title outside a query string (a
-  title such as "Your code is 123456" is kept as it is), and a prompt's
-  answer when the prompt does not say it asks for a credential.
+  title such as "Your code is 123456" is kept as it is), a prompt's answer
+  when the prompt does not say it asks for a credential, and the names,
+  labels and table rows in the descriptions of what was clicked, such as a
+  button labelled with an account number.
 - **Captures made with masking off**, and with versions before it (1.0.x).
 
 ## Recommendations

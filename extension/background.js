@@ -13,10 +13,13 @@
 // With Actions on, the same debugger events also make page activity: page.js
 // turns navigations, dialogs and tabs into events, which are queued beside
 // the entries and go with the chunks to a server that keeps them (the events
-// feature), and stay in this browser, for Save .har, otherwise.
+// feature), and stay in this browser, for Save .har, otherwise. The page
+// agent, a content script registered while such a capture records (see
+// page/agent.js), adds what a person does on the page: clicks, submits, keys
+// and scrolls, on the page sites only.
 
 import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { resolvePolicy } from './policy.js';
+import { normalizePages, pageIgnoreList, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { Capture, MASK_RULES, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
@@ -76,6 +79,25 @@ let live = null; // { captureId, config, ctx, capture, attached:Set, inflight:Se
 let lifecycle = Promise.resolve(); // start() and stop() in turn, see serially()
 let stopAsked = new AbortController(); // aborted by each Stop asked for, see unlessStopped()
 let keepalivePort = null;
+
+/**
+ * chrome.storage.local closed to content scripts, at every worker start.
+ * It holds the ingest secret, with which every capture on the server can
+ * be read, and Chrome lets an extension's content scripts read it unless
+ * told otherwise. With Actions on, the page agent is a content script in
+ * every renderer, so a page that took over its renderer could read it as
+ * the extension. Resolves to whether Chrome closed it: the agent is
+ * registered only once it has (see registerAgent()).
+ */
+const storageClosed = Promise.resolve()
+  .then(() => chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }))
+  .then(
+    () => true,
+    (err) => {
+      console.warn('[har] storage access', String(err));
+      return false;
+    },
+  );
 
 // ---------------------------------------------------------------------------
 // State, mirrored to chrome.storage so the popup can read it without waking
@@ -249,7 +271,10 @@ function syncKeepalive() {
 }
 
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === AGENT.port) return agentPort(port);
   if (port.name !== 'har-keepalive') return;
+  // Only the offscreen document: a content script may name a port anything.
+  if (port.sender?.tab || !fromExtensionPage(port.sender)) return port.disconnect();
   keepalivePort = port;
   port.onDisconnect.addListener(() => {
     keepalivePort = null;
@@ -313,6 +338,13 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     await detachTab(tabId);
     return true;
   };
+  // An agent of the tab that says hello meanwhile waits for this, rather
+  // than being turned away (see adoption()).
+  let settle;
+  const attaching = new Promise((resolve) => {
+    settle = resolve;
+  });
+  ctx.attaching.set(tabId, attaching);
   let refusal = null;
   try {
     await attachDebugger({ tabId }).catch((err) => {
@@ -330,7 +362,13 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     await enableDomains({ tabId });
     if (await undoneByStop()) return;
     ctx.attached.add(tabId);
-    ctx.page?.track(tabId);
+    // With the URL it shows, for its tab events to be recorded by until the
+    // debugger reports its page: a tab a resumed capture takes over, which
+    // Start never read, included.
+    ctx.page?.track(tabId, url);
+    // The frames its page loaded before it was attached, for the agent's
+    // actions to name (see PageRecorder.frameOf()). Not waited for.
+    if (ctx.agents) ctx.page.learnFrames(tabId);
     if (existing) await ctx.page?.existing(tabId);
     // Refused on an earlier page, recorded now: the reason no longer applies.
     const listed = ctx.attachErrors.findIndex((e) => e.tabId === tabId);
@@ -344,6 +382,7 @@ async function attachTab(tabId, url, { existing = false } = {}) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       if (tab && ctx.capture.onServer(tab.pendingUrl || tab.url)) await letGo(ctx, tabId);
     }
+    if (ctx.attached.has(tabId)) injectAgent(ctx, tabId, url);
   } catch (err) {
     // Stop's detach fails a command still waiting for an answer ("Detached
     // while handling command."). That is Stop at work, not a tab Chrome
@@ -359,6 +398,9 @@ async function attachTab(tabId, url, { existing = false } = {}) {
       ctx.attachErrors.push({ tabId, url: url && ctx.capture.maskUrl(url), message });
       await writeState({ attachErrors: ctx.attachErrors.slice(-10) }, { captureId: ctx.captureId });
     }
+  } finally {
+    if (ctx.attaching.get(tabId) === attaching) ctx.attaching.delete(tabId);
+    settle();
   }
 }
 
@@ -372,6 +414,7 @@ async function letGo(ctx, tabId) {
   ctx.attached.delete(tabId);
   // Nor is its page activity, its tab events included, until it is attached again.
   ctx.page?.untrack(tabId);
+  disarmTab(ctx, tabId);
   await detachTab(tabId);
 }
 
@@ -472,6 +515,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
     // recorded no more, its page activity included.
     ctx.refused.add(tabId);
     ctx.page?.untrack(tabId);
+    disarmTab(ctx, tabId);
     return;
   }
   // Chrome detaches a tab that gains something this extension may not debug,
@@ -527,6 +571,347 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearTimeout(live.reattach.get(tabId));
   live.reattach.delete(tabId);
 });
+
+// ---------------------------------------------------------------------------
+// The page agent (page/agent.js)
+// ---------------------------------------------------------------------------
+//
+// With a page stream that needs it on (Actions), the agent is registered as a
+// content script for every frame while the capture records, and injected into
+// the tabs attached, whose documents loaded before it was. It does nothing
+// until it says hello and is armed, which only happens in a tab the capture
+// records, on a page of its sites, outside the netcapture server and the
+// excluded documents (see PageRecorder.agentMayArm()). An armed agent opens a
+// port and sends what a person does over it; the page recorder makes the
+// events. Stop asks the agents for what they still hold, disarms them and
+// unregisters the script. A worker restart leaves the agents alive, and they
+// reconnect; an extension reload orphans them, and the resumed capture
+// injects new ones, which a live agent's guard would otherwise keep out.
+
+/** The agent's content script: its id, its port's name, and its files, in order. */
+export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/agent.js']) });
+/** How long Stop waits for the armed agents to hand over what they hold, in milliseconds. */
+const AGENT_FINAL_MS = 500;
+/** The most items of one agent message that are read. */
+const AGENT_ITEMS = 250;
+
+/** Whether `sender` is one of this extension's own pages, such as the popup or Settings, rather than a content script. */
+function fromExtensionPage(sender) {
+  return typeof sender?.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
+}
+
+/** The agent as a content script for every frame of every page, the netcapture server's excepted. */
+function agentScript(run) {
+  const server = run.capture.serverOrigin;
+  return {
+    id: AGENT.id,
+    js: [...AGENT.files],
+    matches: ['<all_urls>'],
+    ...(server ? { excludeMatches: [`${server}/*`] } : {}),
+    allFrames: true,
+    matchOriginAsFallback: true,
+    runAt: 'document_start',
+    world: 'ISOLATED',
+    persistAcrossSessions: false,
+  };
+}
+
+/**
+ * Register the agent for the capture, replacing a registration left by an
+ * earlier worker or version, once chrome.storage.local is closed to content
+ * scripts (see storageClosed), and never where it cannot be. A server
+ * address the match patterns cannot exclude is left out of the pattern: the
+ * worker does not arm an agent there all the same.
+ */
+async function registerAgent(run) {
+  if (!chrome.scripting) return;
+  await unregisterAgent();
+  if (!(await storageClosed)) {
+    // A Chrome that cannot keep the secret from content scripts runs no
+    // agent: nothing a person does is recorded, and a gap says so.
+    run.agents = false;
+    run.page?.gap({ reason: 'agent-unavailable', kinds: ['click', 'submit', 'key', 'scroll'] });
+    return;
+  }
+  const script = agentScript(run);
+  try {
+    await chrome.scripting.registerContentScripts([script]);
+  } catch (err) {
+    if (!script.excludeMatches) return console.warn('[har] agent', String(err));
+    delete script.excludeMatches;
+    await chrome.scripting.registerContentScripts([script]).catch((e) => console.warn('[har] agent', String(e)));
+  }
+}
+
+function unregisterAgent() {
+  return chrome.scripting ? chrome.scripting.unregisterContentScripts({ ids: [AGENT.id] }).catch(() => {}) : Promise.resolve();
+}
+
+/** A message to every frame of a tab's agents, answered or not. */
+function toAgents(tabId, msg) {
+  chrome.tabs.sendMessage?.(tabId, msg)?.catch?.(() => {});
+}
+
+/**
+ * Put the agent into every frame of a tab now recorded, and ask the agents
+ * there to say hello: those injected now, which say it themselves too, and
+ * those the registered script put into documents before the tab was
+ * attached. A tab whose page is on another site is left to the registered
+ * script, should it go to one of the sites. Not awaited: a tab whose page
+ * shows a dialog takes the script once it is closed.
+ */
+function injectAgent(run, tabId, url) {
+  if (!run.agents || live !== run || !chrome.scripting) return;
+  if (url && /^https?:/i.test(url) && !run.page.onSites(url)) return;
+  toAgents(tabId, { t: 'recheck' });
+  chrome.scripting
+    .executeScript({ target: { tabId, allFrames: true }, files: [...AGENT.files], injectImmediately: true })
+    // A page no extension may script, such as an error page, has no agent.
+    .catch(() => {})
+    .then(() => {
+      if (live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'recheck' });
+    });
+}
+
+/**
+ * Whether the agent in the frame `sender` names may arm: the tab is one the
+ * capture records, not refused, the page is not being prerendered, and the
+ * page recorder agrees (see agentMayArm()). Never while Stop runs.
+ */
+function mayArm(run, sender, msg) {
+  if (!run?.page || !run.agents || run.stopping || run.agentsClosed) return false;
+  const tabId = sender?.tab?.id;
+  if (tabId == null || !run.attached.has(tabId) || run.refused.has(tabId)) return false;
+  if (msg?.prerendering === true || sender.documentLifecycle === 'prerender') return false;
+  const top = sender.frameId === 0;
+  const url = helloUrl(sender, msg);
+  const topUrl = top ? url : sender.tab.url || run.page.tabs.get(tabId)?.url;
+  return run.page.agentMayArm({ topUrl, frameUrl: url, frameOrigin: sender.origin, parentOrigin: parentOrigin(msg) });
+}
+
+/**
+ * The URL of the document an agent says hello from, now: the one it read
+ * (`msg.url`), when that is of the origin of the one Chrome gave, and
+ * Chrome's otherwise. Chrome gives a content script's sender the URL its
+ * document was created at, also after the page moved on within it, as a
+ * single-page app's router does with history.pushState(), which cannot leave
+ * the origin. A document of an opaque origin is taken at Chrome's URL.
+ */
+function helloUrl(sender, msg) {
+  const read = msg?.url;
+  if (typeof read !== 'string' || !read || read === sender.url || read.length > 16_384) return sender.url;
+  try {
+    const origin = new URL(sender.url).origin;
+    return origin !== 'null' && new URL(read).origin === origin ? read : sender.url;
+  } catch {
+    return sender.url;
+  }
+}
+
+/** The origin of a frame's parent, as its agent's hello gives it (location.ancestorOrigins), or undefined. */
+function parentOrigin(msg) {
+  const origin = msg?.parent;
+  return typeof origin === 'string' && origin.length <= 2048 && /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+$/i.test(origin) ? origin : undefined;
+}
+
+/** The selectors of Never describe elements matching, as agents are armed with them, and as the policy counts them. */
+function ignoreList(run) {
+  return pageIgnoreList(run.config.pageIgnore);
+}
+
+/** What an agent is armed with: the worker's boot, whether to mask, and what never to describe. */
+function armReply(run) {
+  return {
+    arm: true,
+    boot: BOOT,
+    policy: { actions: true, maskCredentials: run.config.maskCredentials !== false },
+    ignore: ignoreList(run),
+  };
+}
+
+/**
+ * The answer to an agent's hello, or null when it may not arm: armReply(),
+ * and for a frame inside an element never described, in its parent's page
+ * or any above, `frameIgnored`, with which it describes nothing.
+ */
+async function armAnswer(run, sender, msg) {
+  if (!mayArm(run, sender, msg)) return null;
+  const frameIgnored = sender.frameId !== 0 && (await inIgnoredFrame(run, sender.tab.id, msg?.path));
+  // Stop may have begun meanwhile, or the tab been let go.
+  if (live !== run || !mayArm(run, sender, msg)) return null;
+  return frameIgnored ? { ...armReply(run), frameIgnored: true } : armReply(run);
+}
+
+/** How long the frames of a tab have to say which of their own frames are never described, in milliseconds. */
+const AGENT_FRAMES_MS = 1500;
+
+/**
+ * Whether the frame at `path`, its indexes in window.frames from the top as
+ * its hello gives them, is inside an element Never describe keeps out, in
+ * its parent's page or any above. A frame cannot see past a parent of
+ * another origin, so every frame of the tab is asked which of its own
+ * frames are (the agent's frames()). Without an answer from a frame on the
+ * way, as from a page showing a dialog, the frame is taken to be inside
+ * one: a frame is never described for want of an answer. Nothing is asked
+ * with no selectors set.
+ */
+async function inIgnoredFrame(run, tabId, path) {
+  const ignore = ignoreList(run);
+  if (!ignore.length || !chrome.scripting) return false;
+  if (!Array.isArray(path) || !path.length || !path.every((i) => Number.isSafeInteger(i) && i >= 0)) return true;
+  let timer;
+  const results = await Promise.race([
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: reportFrames, args: [ignore] }).catch(() => null),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, AGENT_FRAMES_MS, null);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!Array.isArray(results)) return true;
+  const answered = new Set();
+  const ignored = new Set();
+  for (const report of results) {
+    const result = report?.result;
+    if (!result || !Array.isArray(result.path) || !Array.isArray(result.ignored)) continue;
+    answered.add(result.path.join('.'));
+    for (const i of result.ignored) ignored.add([...result.path, i].join('.'));
+  }
+  for (let n = 0; n < path.length; n++) {
+    if (!answered.has(path.slice(0, n).join('.')) || ignored.has(path.slice(0, n + 1).join('.'))) return true;
+  }
+  return false;
+}
+
+/** Run in every frame of a tab by inIgnoredFrame(): what the frame's agent says of its frames, or null. */
+function reportFrames(selectors) {
+  try {
+    return globalThis.__netcapture?.frames?.(selectors) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** How long an agent's hello waits for its tab to be attached, while that is under way, in milliseconds. */
+const AGENT_ADOPT_MS = 5_000;
+
+/**
+ * Wait, at most AGENT_ADOPT_MS, for the tab of an agent saying hello to be
+ * attached, while that is under way: while the capture starts, or resumes
+ * after a restart, and attaches the tabs open, or while the tab's own
+ * attach runs. Turned away meanwhile, an agent that reconnects after a
+ * worker restart would drop the actions it held across it, and a frame
+ * the first action it made.
+ */
+async function adoption(run, tabId) {
+  if (!run || tabId == null || run.attached.has(tabId)) return;
+  await waitAtMost(AGENT_ADOPT_MS, run.adopting);
+  const attaching = run.attaching.get(tabId);
+  if (attaching && !run.attached.has(tabId)) await waitAtMost(AGENT_ADOPT_MS, attaching);
+}
+
+/** An agent's hello, from runtime.sendMessage: armed, or not. A worker still resuming the capture answers once it has. */
+async function agentHello(sender, msg) {
+  if (!live) await lifecycle.catch(() => {});
+  await adoption(live, sender?.tab?.id);
+  return (await armAnswer(live, sender, msg)) ?? { arm: false };
+}
+
+/**
+ * An armed agent's port: its hello once more, answered as the first was,
+ * then what it records, in order, until it or the worker lets go. A port
+ * from an extension page, or from a frame that may not arm, is refused.
+ */
+function agentPort(port) {
+  const sender = port.sender;
+  if (!sender?.tab || fromExtensionPage(sender)) return port.disconnect();
+  let binding = null;
+  let gone = false;
+  let chain = Promise.resolve();
+  const handle = async (msg) => {
+    if (!binding) {
+      if (msg?.t !== 'hello') return;
+      if (!live) await lifecycle.catch(() => {});
+      const run = live;
+      if (gone) return;
+      await adoption(run, sender.tab.id);
+      if (gone) return;
+      const answer = await armAnswer(run, sender, msg);
+      if (gone) return;
+      if (!answer) return refuseAgent(port);
+      binding = {
+        run,
+        port,
+        tabId: sender.tab.id,
+        frameId: sender.frameId,
+        url: sender.url,
+        origin: sender.origin,
+        parent: parentOrigin(msg),
+        topUrl: sender.tab.url,
+        flushed: null,
+      };
+      run.ports.add(binding);
+      port.postMessage({ t: 'arm', ...answer });
+      return;
+    }
+    if (msg?.t === 'flushed') return binding.flushed?.();
+    const { run } = binding;
+    if (msg?.t !== 'acts' || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
+    // From a tab the capture no longer records, whenever it arrives: dropped.
+    if (!run.attached.has(binding.tabId) || run.refused.has(binding.tabId)) return;
+    for (const item of msg.items.slice(0, AGENT_ITEMS)) run.page.agentAction(binding, item);
+  };
+  port.onMessage.addListener((msg) => {
+    chain = chain.then(() => handle(msg)).catch((err) => console.warn('[har] agent', String(err)));
+  });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    gone = true;
+    if (!binding) return;
+    binding.run.ports.delete(binding);
+    binding.flushed?.();
+    binding = null;
+  });
+}
+
+function refuseAgent(port) {
+  try {
+    port.postMessage({ t: 'disarm' });
+    port.disconnect();
+  } catch {
+    // Gone already.
+  }
+}
+
+/** Disarm a tab's agents: its armed ones over their ports, and any reconnecting meanwhile. */
+function disarmTab(run, tabId) {
+  if (!run?.agents) return;
+  for (const binding of [...run.ports]) {
+    if (binding.tabId !== tabId) continue;
+    run.ports.delete(binding);
+    refuseAgent(binding.port);
+  }
+  toAgents(tabId, { t: 'disarm' });
+}
+
+/**
+ * Stop's first step for the agents: each armed one sends what it still
+ * holds, at most AGENT_FINAL_MS, and from then on nothing an agent sends
+ * is recorded.
+ */
+async function finalAgents(run) {
+  if (!run.agents) return;
+  const flushed = [];
+  for (const binding of run.ports) {
+    flushed.push(new Promise((resolve) => (binding.flushed = resolve)));
+    try {
+      binding.port.postMessage({ t: 'final' });
+    } catch {
+      binding.flushed();
+    }
+  }
+  await waitAtMost(AGENT_FINAL_MS, Promise.all(flushed));
+  run.agentsClosed = true;
+}
 
 // ---------------------------------------------------------------------------
 // Capture lifecycle
@@ -602,7 +987,7 @@ function urlFilter(config) {
   };
 }
 
-async function start({ label, project = null, windowId = null, resume = null, stopSignal = null }) {
+async function start({ label, project = null, windowId = null, resume = null, stopSignal = null, pages = undefined }) {
   if (live) return status();
 
   // The project and the settings are fixed here, and a resume takes them from
@@ -654,6 +1039,14 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // gone it falls back to the active one.
   const startTab =
     resume?.activeTabId != null ? await chrome.tabs.get(resume.activeTabId).catch(() => null) : null;
+  // The sites page activity is recorded on: those the popup asked for, or by
+  // default the site of the active tab, or none when it shows no site, such
+  // as a new tab page. A resumed capture keeps those it started with (see
+  // captureConfig()).
+  if (!resume) {
+    const site = siteOf(activeTab?.url);
+    config.pages = normalizePages(pages ?? (site ? [site] : []));
+  }
 
   /** How this capture is uploaded, while recording and after Stop. See contextFor(). */
   const ctx = {
@@ -691,6 +1084,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
     refused: new Set(),
     /** Tabs Chrome detached, by the timer that attaches them again. */
     reattach: new Map(),
+    /** Attaches under way, by tab: what an agent's hello waits for (see adoption()). */
+    attaching: new Map(),
+    /** Settled once Start, or a resume, has attached the tabs open, or given up on them; see adopted(). */
+    adopting: null,
+    adopted: null,
     /**
      * Tabs Chrome would not let this capture record, as the popup lists them.
      * A resume goes on with the list its predecessor left in the state, so
@@ -707,6 +1105,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
     capture: null,
     /** Page activity, with Actions on (see page.js). */
     page: null,
+    /** Whether the page agent records, with Actions on, and the ports of the armed ones. See injectAgent(). */
+    agents: actions,
+    ports: new Set(),
+    /** Set by Stop once the agents have handed over what they held: nothing they send is recorded after. */
+    agentsClosed: false,
     /** Whether this resumes a capture after a restart. */
     resumed: Boolean(resume),
     /** Events a resumed capture recorded before, for the count the popup shows. */
@@ -714,6 +1117,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
     /** Whether its session event has been recorded. See sendSession(). */
     sessionSent: false,
   };
+  run.adopting = new Promise((resolve) => {
+    run.adopted = resolve;
+  });
   live = run;
 
   run.capture = new Capture({
@@ -764,6 +1170,19 @@ async function start({ label, project = null, windowId = null, resume = null, st
       onServer: (url) => run.capture.onServer(url),
       // The exclude filter leaves out documents too, the include filter only requests.
       excluded: (url) => exclude.some((match) => match(url)),
+      // As Start chose them, from its pinned settings on a resume, as the
+      // exclude filter is: the policy describes them, and a long list there
+      // is clipped, with a count of what it left out (see clipPolicy()).
+      pages: config.pages,
+      agents: true,
+      // A tab whose page leaves them, or goes where nothing is recorded, has its agents disarmed.
+      onLeave: (tabId) => disarmTab(run, tabId),
+      // One whose page moves within its document to a view that is recorded
+      // has them asked to say hello again: its top frame's agent said it at
+      // a view that was not, and was turned away.
+      onEnter: (tabId) => {
+        if (run.agents && live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'recheck' });
+      },
       tabInfo: (tabId) => chrome.tabs.get(tabId),
       // Every command the recorder sends while recording has a time limit.
       send: sendCommandWithin,
@@ -868,12 +1287,16 @@ async function start({ label, project = null, windowId = null, resume = null, st
 
   // After `live` is set, so a drain run ending meanwhile leaves it open.
   await syncKeepalive();
+  // Registered before the tabs are attached, which then get it injected; a
+  // resumed capture registers it again, as an extension reload drops it.
+  if (run.agents) await registerAgent(run);
   // A tab whose page does not answer is attached when it does, and is not
   // waited for: Start, and the Stop or Push now queued behind it, would
   // otherwise wait until its dialog was closed. Stop detaches it meanwhile.
   // The tabs open when a new capture starts have their pages recorded as
   // they are (navigate how existing); a resumed capture recorded them before.
   await unlessStopped(stopSignal, () => waitAtMost(ATTACH_WAIT_MS, attachEverything({ existing: !resume })));
+  run.adopted();
   await scheduleTicks();
 
   // Start answers with the policy pinned, for the popup to show.
@@ -948,6 +1371,8 @@ async function stop() {
   if (!live) return status();
   const ctx = live;
   ctx.stopping = true;
+  // An agent's hello waiting for the tabs to be attached waits no more.
+  ctx.adopted?.();
   // What a socket still open now is taken to have lasted until.
   const endedAt = Date.now();
 
@@ -959,6 +1384,10 @@ async function stop() {
   await writeState({ stopping: true, endedAt }, { now: true });
   for (const timer of ctx.reattach.values()) clearTimeout(timer);
   ctx.reattach.clear();
+  // The armed agents hand over what they still hold, while the tabs are
+  // attached, and are then recorded no more.
+  await finalAgents(ctx);
+  const agentTabs = new Set([...ctx.attached, ...[...ctx.ports].map((binding) => binding.tabId)]);
   // Detaching fails every command still waiting for an answer ("Detached while
   // handling command."), so handlers still reading a body when Stop was clicked
   // get time to finish while the debugger is attached. The wait is bounded so
@@ -969,6 +1398,10 @@ async function stop() {
   await waitAtMost(STOP_GRACE_MS, settled);
   const stuck = await detachAll();
   await settled;
+  if (ctx.agents) {
+    for (const tabId of agentTabs) disarmTab(ctx, tabId);
+    await unregisterAgent();
+  }
   await ctx.capture.drain({ endedAt });
   if (ctx.page) {
     // Recorded before its server answered: the session event goes now.
@@ -1015,6 +1448,7 @@ async function stop() {
  */
 async function finishInterruptedStop(state) {
   await detachAll(new Set());
+  await unregisterAgent();
   await chrome.storage.session?.remove(LIVE_KEY).catch(() => {});
   const record = await store.updateCapture(state.captureId, { stopped: true, endedAt: state.endedAt ?? Date.now() });
   await writeState(
@@ -1241,6 +1675,7 @@ async function pinPolicy(captureId, ctx) {
     settings: maskedThroughout ? ctx.config : { ...ctx.config, maskCredentials: false },
     maskRules: MASK_RULES,
     server: !uploader.enabled ? null : ctx.handshaken ? { features: uploader.features, maxChunkBytes: uploader.maxChunkBytes } : 'unknown',
+    pages: ctx.config.pages,
     extension: chrome.runtime.getManifest().version,
     chrome: chromeVersion(),
   });
@@ -1836,14 +2271,20 @@ async function discard(captureId) {
 // Messages from the popup and options page
 // ---------------------------------------------------------------------------
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // A content script: the page agent, which may say hello and nothing else.
+  if (sender?.tab && !fromExtensionPage(sender)) {
+    if (msg?.t !== 'hello') return false;
+    agentHello(sender, msg).then(sendResponse, () => sendResponse({ arm: false }));
+    return true;
+  }
   (async () => {
     switch (msg?.type) {
       case 'status':
         return status();
       case 'start': {
         const stopSignal = stopAsked.signal;
-        return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, stopSignal }));
+        return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, pages: msg.pages, stopSignal }));
       }
       case 'setProject': {
         // Refused while recording because start() pins the project.
@@ -1907,6 +2348,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const state = await readState();
     if (state.recording && state.stopping) await finishInterruptedStop(state);
     else if (state.recording && !live) await start({ label: state.label, resume: state, stopSignal });
+    // A registration a worker or a version before this one left, with no capture recording page activity.
+    if (!live?.agents) await unregisterAgent();
   })
     .catch((err) => console.warn('[har] resume failed', String(err)))
     .finally(() => drainSoon());

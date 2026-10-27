@@ -137,6 +137,29 @@ check('a capture started by 1.0.0, with no pinned settings, resumes with current
   assert.equal(config.project, 'blog');
 });
 
+check('a new capture records page activity on the sites it was started with, made valid', () => {
+  assert.deepEqual(captureConfig({ ...DEFAULTS }, { pages: ['Blog.Example.com', 'nonsense here'] }).pages, ['blog.example.com']);
+  assert.equal(captureConfig({ ...DEFAULTS }, { pages: 'all' }).pages, 'all');
+  // Asked for none: every site, as before sites could be chosen.
+  assert.equal(captureConfig({ ...DEFAULTS }, {}).pages, 'all');
+  assert.deepEqual(captureConfig({ ...DEFAULTS }, { pages: [] }).pages, []);
+});
+
+check('a resumed capture keeps its page sites, and one that pinned none records every site, as it did', () => {
+  const settings = pinSettings(captureConfig({ ...DEFAULTS }, { pages: ['blog.example.com'] }));
+  assert.deepEqual(settings.pages, ['blog.example.com']);
+  assert.deepEqual(captureConfig({ ...DEFAULTS }, { resume: { project: 'blog', settings }, pages: ['other.example.org'] }).pages, ['blog.example.com']);
+  const { pages, ...before } = settings;
+  assert.equal(captureConfig({ ...DEFAULTS }, { resume: { project: 'blog', settings: before } }).pages, 'all');
+});
+
+check('the selectors never described are a setting, empty by default, pinned for the capture', () => {
+  assert.deepEqual(DEFAULTS.pageIgnore, []);
+  const settings = pinSettings({ ...DEFAULTS, pageIgnore: ['.account'] });
+  assert.deepEqual(settings.pageIgnore, ['.account']);
+  assert.deepEqual(captureConfig({ ...DEFAULTS, pageIgnore: ['.other'] }, { resume: { project: 'blog', settings } }).pageIgnore, ['.account']);
+});
+
 check('the pinned settings never carry the secret', () => {
   assert.ok(!('ingestSecret' in pinSettings({ ...DEFAULTS, ingestSecret: 's' })));
 });

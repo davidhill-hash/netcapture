@@ -1,4 +1,5 @@
 import { DEFAULTS, loadRecord, normalizeProject, recordOf, saveRecord, selectProject } from './config.js';
+import { PAGE_IGNORE_MAX } from './policy.js';
 import { recordAfter, showRecord, switchesOf } from './record-controls.js';
 
 const lines = (value) => value.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -54,6 +55,7 @@ async function load() {
   // On unless turned off: a missing key reads as on (see config.js).
   document.getElementById('maskCredentials').checked = s.maskCredentials !== false;
   document.getElementById('redactSecrets').checked = Boolean(s.redactSecrets);
+  document.getElementById('pageIgnore').value = (s.pageIgnore || []).join('\n');
   paintKnownProjects(s.projects || []);
 
   // Offer projects the server knows about but this browser has never recorded
@@ -76,6 +78,16 @@ function paintKnownProjects(names) {
 }
 
 document.getElementById('save').addEventListener('click', async () => {
+  // More selectors than are applied are not saved, nor is anything else,
+  // and the page says so: a list cut short without a word would have the
+  // elements it names after the first 100 described.
+  const pageIgnore = lines(document.getElementById('pageIgnore').value);
+  const problem = document.getElementById('pageIgnoreProblem');
+  problem.hidden = pageIgnore.length <= PAGE_IGNORE_MAX;
+  problem.textContent = problem.hidden
+    ? ''
+    : `At most ${PAGE_IGNORE_MAX} selectors are applied, and ${pageIgnore.length} are listed. Nothing was saved: remove ${pageIgnore.length - PAGE_IGNORE_MAX} and save again.`;
+  if (!problem.hidden) return;
   await chrome.storage.local.set({
     // A trailing slash would double up when the request path is appended.
     serverBase: document.getElementById('serverBase').value.trim().replace(/\/+$/, ''),
@@ -86,6 +98,7 @@ document.getElementById('save').addEventListener('click', async () => {
     excludeUrls: lines(document.getElementById('excludeUrls').value),
     maskCredentials: document.getElementById('maskCredentials').checked,
     redactSecrets: document.getElementById('redactSecrets').checked,
+    pageIgnore,
   });
   if (recordChanged) await saveRecord(draft);
   // selectProject is the single writer for `project` and its place in the

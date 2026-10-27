@@ -330,6 +330,35 @@ await h.scenario('recording-settings', async (t) => {
       afterOtherSave.bodies === 'all' && afterOtherSave.maxBodyBytes === 2_000_000,
     JSON.stringify({ fromPopup, followed, afterOtherSave }),
   );
+
+  // Never describe elements matching: Settings save no more selectors than
+  // are applied, and say so, rather than cutting the list short.
+  const selectors = Array.from({ length: 101 }, (_, i) => `.private-${i}`);
+  await options.$eval('#pageIgnore', (el, text) => (el.value = text), selectors.join('\n'));
+  await options.click('#save');
+  const refusal = await options
+    .waitForFunction(() => !document.querySelector('#pageIgnoreProblem').hidden, { polling: 50, timeout: 5000 })
+    .then(() => options.$eval('#pageIgnoreProblem', (el) => el.textContent))
+    .catch(() => null);
+  const unchanged = await ext.getSettings(['pageIgnore', 'excludeUrls']);
+  await options.$eval('#pageIgnore', (el, text) => (el.value = text), selectors.slice(0, 100).join('\n'));
+  await options.click('#save');
+  const hundred = await h
+    .waitFor(async () => {
+      const { pageIgnore } = await ext.getSettings(['pageIgnore']);
+      return pageIgnore?.length === 100 ? pageIgnore : null;
+    }, { timeout: 5000, what: '100 selectors saved from Settings' })
+    .catch(() => null);
+  const cleared = await options.$eval('#pageIgnoreProblem', (el) => el.hidden);
+  t.check(
+    'Settings refuse more than 100 selectors never described, saving nothing and saying so, and save 100',
+    refusal?.startsWith('At most 100 selectors are applied, and 101 are listed.') &&
+      (unchanged.pageIgnore ?? []).length === 0 &&
+      unchanged.excludeUrls?.[0] === '/never-requested/' &&
+      hundred?.length === 100 &&
+      cleared === true,
+    JSON.stringify({ refusal, unchanged, saved: hundred?.length, cleared }),
+  );
   await options.close();
 
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');

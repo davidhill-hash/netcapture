@@ -39,11 +39,16 @@ await h.scenario('page-events', async (t) => {
 
   // --- Actions, chosen in the popup -------------------------------------------
   const record = await ext.chooseRecording({ actions: true });
-  const idle = await ext.readPopup();
+  const idle = await ext.waitForPopup((p) => p.pages !== null, { what: 'the Pages line' });
   t.check(
     'Actions is a switch under Streams, and with it the Record choice is Custom; Light is not offered yet',
     record.actions === true && record.preset === 'custom' && idle.record.preset === 'custom' && idle.record.actions === true && !idle.record.presets.includes('light'),
     JSON.stringify({ record, popup: idle.record }),
+  );
+  t.check(
+    "with Actions on, the popup proposes the active tab's site for page activity, which can be changed",
+    idle.pages?.text === 'blog.example.test' && idle.pages.change === true && idle.pages.editing === false,
+    JSON.stringify(idle.pages),
   );
 
   const started = await ext.startCapture({ label: 'page events', project: PROJECT });
@@ -51,16 +56,16 @@ await h.scenario('page-events', async (t) => {
   await ext.waitForAttached([tabId]);
   const policy = started.state.policy;
   t.check(
-    'the policy pins actions on every site, and the server keeps events',
-    policy?.actions === true && policy.pages === 'all' && policy.preset === 'custom' && !policy.off && policy.server?.events === true,
+    "the policy pins actions on the site the popup proposed, and the server keeps events",
+    policy?.actions === true && h.canonical(policy.pages) === h.canonical(['blog.example.test']) && policy.preset === 'custom' && !policy.off && policy.server?.events === true,
     JSON.stringify(policy),
   );
   // Once the popup's refresh has shown the pinned policy, after Start's answer.
   const during = await ext.waitForPopup((p) => p.mark && p.events !== null && p.record.disabled, { what: 'Mark, the events counter and the pinned switches' });
   t.check(
-    'while recording the popup counts events and offers Mark, and the switches show the pinned policy',
-    during.record.disabled && during.record.actions === true && during.pageNote === null,
-    JSON.stringify({ record: during.record, events: during.events, pageNote: during.pageNote }),
+    'while recording the popup counts events and offers Mark, and the switches and the Pages line show the pinned policy',
+    during.record.disabled && during.record.actions === true && during.pageNote === null && during.pages?.text === 'blog.example.test' && during.pages.change === false,
+    JSON.stringify({ record: during.record, events: during.events, pageNote: during.pageNote, pages: during.pages }),
   );
 
   const wait = (match, what) => ext.waitForEvent(match, { server: ref, project: PROJECT, what });
