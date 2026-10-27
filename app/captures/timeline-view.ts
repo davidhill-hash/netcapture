@@ -113,6 +113,21 @@ export function readOnCommand({ id, project, requests, next, around }: { id: str
   return ['netcapture', 'timeline', id, '--project', project, ...place, ...(requests !== 'api' ? ['--requests', requests] : [])].map(shellWord).join(' ');
 }
 
+/**
+ * A line's key among the Timeline's: what it shows, e<n> for an event, r<n>
+ * for a request, a fold by the first request it folds, a channel's frames
+ * by the channel, never its place, which the filters move. React keeps
+ * what is open below a line, and what it has read, while its key stays.
+ */
+export function lineKey(line: TimelineLine): string {
+  if (line.type === 'event' && line.item?.type === 'event') return `e${line.item.e}`;
+  if (line.type === 'request' && line.request) return `r${line.request.r}`;
+  if (line.type === 'background' && line.folded?.length) return `b${line.folded[0]!.r}`;
+  if (line.type === 'frame' && line.item?.type === 'frame') return `f${line.item.request.r}#${line.item.i}`;
+  if (line.type === 'untimed' && line.item?.type === 'untimed') return `u${line.item.request.r}`;
+  return `${line.type}:${line.block}`;
+}
+
 export type LineLook = 'divider' | 'mark' | 'gap' | 'event' | 'request' | 'background' | 'frame';
 
 /** How a line looks: a navigation divides the Timeline, a mark is highlighted, a gap is a warning. */

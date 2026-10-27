@@ -15,7 +15,7 @@
 // or client. The lines are the CLI's, which quote and escape what a page
 // wrote, and everything is rendered as React text, never as markup.
 
-import { Fragment, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { EventRow } from '../../cli/lib/events.mjs';
 import { quote, token } from '../../cli/lib/events.mjs';
@@ -28,6 +28,7 @@ import {
   descriptorRows,
   eventKinds,
   eventRows,
+  lineKey,
   listedUnder,
   lookOf,
   outlineFor,
@@ -208,20 +209,22 @@ export function TimelineTab({
 
       {shown.lines.length ? (
         <div role="list" aria-label="Timeline" style={LINES} data-timeline>
-          {shown.lines.map((line, i) => (
-            <Fragment key={`${line.block}:${i}`}>
-              <Line line={line} open={open} onToggle={toggle} />
-              {open && i === panelAt.at ? (
-                open.type === 'event' ? (
-                  <EventPanel secret={secret} base={base} id={id} timeline={timeline} n={open.n} onRefused={onRefused} />
-                ) : panelAt.request ? (
-                  <div style={{ padding: '0 10px', fontFamily: 'inherit' }}>
+          {/* One keyed list, the panel among the lines: React moves it when the filters move its line, and keeps what it read. */}
+          {shown.lines.flatMap((line, i) => {
+            const drawn = [<Line key={lineKey(line)} line={line} open={open} onToggle={toggle} />];
+            if (open && i === panelAt.at) {
+              if (open.type === 'event') {
+                drawn.push(<EventPanel key={`panel:e${open.n}`} secret={secret} base={base} id={id} timeline={timeline} n={open.n} onRefused={onRefused} />);
+              } else if (panelAt.request) {
+                drawn.push(
+                  <div key={`panel:r${open.r}`} style={{ padding: '0 10px', fontFamily: 'inherit' }}>
                     <EntryPanel secret={secret} base={base} id={id} request={panelAt.request} onClose={() => setOpen(null)} onRefused={onRefused} />
-                  </div>
-                ) : null
-              ) : null}
-            </Fragment>
-          ))}
+                  </div>,
+                );
+              }
+            }
+            return drawn;
+          })}
         </div>
       ) : (
         <p style={NOTE}>No lines {qualifiers.length ? 'match these filters' : 'in this capture'}.</p>
@@ -324,20 +327,33 @@ function EventPanel({
   const [outline, setOutline] = useState<OutlineRead>(null);
   const [error, setError] = useState<string | null>(null);
   const [entry, setEntry] = useState<TimelineRequest | null>(null);
+  // What the reads go by, as values: a Refresh rebuilds the timeline, and a
+  // read is made again only when what it reads has changed. The outline
+  // nearest the event can, when a Refresh brings the one taken after it.
+  const known = row !== null;
+  const near = row ? outlineFor(timeline.events, row) : null;
+  const nearN = near ? (near.row.n as number) : null;
+  const latest = useRef(timeline);
+  latest.current = timeline;
 
-  useEffect(() => {
-    if (!row) return;
-    let live = true;
-    const read = async (k: number) => asEvent((await apiJson<EventResponse>(secret, `${base}&view=event&n=${k}`)).event);
-    /** What a failed read says, or null when it is not for this panel to say: a refused secret ends the view. */
-    const said = (err: unknown): string | null => {
-      if (!live) return null;
+  /** A read of event `k` whole, and what a failed read says, or null when it is not for this panel to say: a refused secret ends the view. */
+  const reader = (live: () => boolean) => ({
+    read: async (k: number) => asEvent((await apiJson<EventResponse>(secret, `${base}&view=event&n=${k}`)).event),
+    said: (err: unknown): string | null => {
+      if (!live()) return null;
       if (err instanceof ApiError && err.status === 401) {
         onRefused();
         return null;
       }
       return err instanceof Error ? err.message : 'failed';
-    };
+    },
+  });
+
+  useEffect(() => {
+    if (!known) return;
+    let live = true;
+    const { read, said } = reader(() => live);
+    setError(null);
     read(n).then(
       (whole) => live && setEvent(whole),
       (err: unknown) => {
@@ -345,31 +361,47 @@ function EventPanel({
         if (why !== null) setError(`The event could not be read: ${why}`);
       },
     );
-    // The outline nearest it: the one its settle produced, or the page at its time.
-    const near = outlineFor(timeline.events, row);
-    if (!near) setOutline('none');
-    else {
-      (async () => {
-        const own = await read(near.row.n as number);
-        // One the same as an earlier one is printed from that one, as the CLI prints it.
-        const sameId = typeof own?.detail?.same === 'string' ? own.detail.same : null;
-        const same = sameId !== null ? (timeline.ids.get(sameId) ?? null) : null;
-        const shown = same !== null ? await read(same) : own;
-        const ofId = typeof near.row.of === 'string' ? near.row.of : null;
-        const ofN = ofId !== null ? timeline.ids.get(ofId) : undefined;
-        const ofRow = ofN !== undefined ? (timeline.events.find((r) => r.n === ofN) ?? null) : null;
-        const lines = outlineLines(near.row, { event: shown ?? near.row, same, ofRow, ids: timeline.ids });
-        if (live) setOutline({ lines, after: near.after });
-      })().catch((err: unknown) => {
-        // Said where the outline goes, so that it does not read as the event's own failure.
-        const why = said(err);
-        if (why !== null) setOutline({ error: why, after: near.after });
-      });
-    }
     return () => {
       live = false;
     };
-  }, [secret, base, n, row, timeline, onRefused]);
+    // reader() is made of what is listed.
+  }, [secret, base, n, known, onRefused]);
+
+  useEffect(() => {
+    if (!known) return;
+    // The outline nearest it: the one its settle produced, or the page at its time.
+    if (nearN === null) {
+      setOutline('none');
+      return;
+    }
+    let live = true;
+    const { read, said } = reader(() => live);
+    const { events, ids } = latest.current;
+    const nearRow = events.find((r) => r.n === nearN) ?? null;
+    const after = near?.after ?? false;
+    setOutline(null);
+    (async () => {
+      if (!nearRow) return;
+      const own = await read(nearN);
+      // One the same as an earlier one is printed from that one, as the CLI prints it.
+      const sameId = typeof own?.detail?.same === 'string' ? own.detail.same : null;
+      const same = sameId !== null ? (ids.get(sameId) ?? null) : null;
+      const shown = same !== null ? await read(same) : own;
+      const ofId = typeof nearRow.of === 'string' ? nearRow.of : null;
+      const ofN = ofId !== null ? ids.get(ofId) : undefined;
+      const ofRow = ofN !== undefined ? (events.find((r) => r.n === ofN) ?? null) : null;
+      const lines = outlineLines(nearRow, { event: shown ?? nearRow, same, ofRow, ids });
+      if (live) setOutline({ lines, after });
+    })().catch((err: unknown) => {
+      // Said where the outline goes, so that it does not read as the event's own failure.
+      const why = said(err);
+      if (why !== null) setOutline({ error: why, after });
+    });
+    return () => {
+      live = false;
+    };
+    // reader() and `near` are made of what is listed.
+  }, [secret, base, nearN, known, onRefused]);
 
   if (!row) return null;
   const value = valueText(row);

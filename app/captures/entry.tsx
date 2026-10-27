@@ -9,7 +9,7 @@
 // or server, and is rendered as React text, its JSON with what would reorder
 // or break a line written out as \u escapes.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { joinChannel } from '../../cli/lib/normalise.mjs';
 import type { TimelineRequest } from '../../cli/timeline.mjs';
@@ -62,7 +62,10 @@ export function EntryPanel({
   const panel = useRef<HTMLDivElement>(null);
   const rows = request.rows;
   const joined = rows.length > 1;
-  const { read, left } = useMemo(() => entryReads(rows), [rows]);
+  const { read, left } = entryReads(rows);
+  // Read again when the rows it reads change, as a Refresh can add a segment,
+  // not whenever a Refresh rebuilds the request they belong to.
+  const reading = read.join(',');
 
   useEffect(() => {
     let live = true;
@@ -89,7 +92,8 @@ export function EntryPanel({
     return () => {
       live = false;
     };
-  }, [secret, base, read, joined, onRefused]);
+    // `read` is what `reading` spells.
+  }, [secret, base, reading, joined, onRefused]);
 
   const trimmed = trimEntry(entry);
   const whole = <code>netcapture entry {id} {request.r}</code>;

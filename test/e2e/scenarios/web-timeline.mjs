@@ -21,7 +21,9 @@
 // `netcapture timeline --limit 0`, navigations dividing it and the mark
 // highlighted; the click's panel shows its target's descriptor, escaped, the
 // requests after it, and the outline after it as `netcapture outline`
-// prints it; the note's panel its value and the request it was sent in. The
+// prints it; the note's panel its value and the request it was sent in. A
+// panel stays open as it was, with no read made again, while a filter
+// moves its line and through a Refresh that brings nothing new. The
 // Requests tab has the op column, and the socket's handshake and segment as
 // one row, which opens as one entry. The second capture opens on Requests.
 // Nothing the page wrote ran, became an element, or reached the screen as an
@@ -179,6 +181,10 @@ await h.scenario('web-timeline', async (t) => {
   });
   const errors = [];
   ui.on('pageerror', (err) => errors.push(String(err)));
+  const uiCalls = [];
+  ui.on('request', (req) => {
+    if (new URL(req.url()).pathname.startsWith('/api/')) uiCalls.push(req.url());
+  });
   /** What the page holds that a recorded page could have put there, and what its policy refused. */
   const domState = () =>
     ui.evaluate(() => ({
@@ -292,6 +298,58 @@ await h.scenario('web-timeline', async (t) => {
   await ui.waitForSelector(`[data-panel=event][data-e="${n(typed)}"] [data-value]`, { timeout: 15_000 });
   const note = await ui.$eval(`[data-panel=event][data-e="${n(typed)}"]`, (el) => ({ value: el.querySelector('[data-value]').textContent, text: el.innerText }));
   t.check("the note's panel shows the value typed, quoted, and the request it was sent in", note.value === `"<svg onload=\\"window.__pwned='typed'\\">"` && /Value sent in\s+r\d+ {2}PUT \S+kind=hostile-note {2}body:\S*note/i.test(note.text), JSON.stringify(note));
+
+  // What is open stays as it is, read once, while the filters change what is
+  // around it, and through a Refresh that brings nothing new.
+  t.section('open panels');
+  const clickPanel = `[data-panel=event][data-e="${n(click)}"]`;
+  const reads = (view) => uiCalls.filter((u) => new URL(u).searchParams.get('view') === view).length;
+  const sameNode = (sel) => ui.evaluate((s) => window.__open !== undefined && document.querySelector(s) === window.__open, sel);
+  /** Refresh, once its reads are answered and what they set has rendered, and anything that would read again has asked. */
+  const refreshed = async () => {
+    const answered = ui.waitForResponse((res) => new URL(res.url()).searchParams.get('view') === 'index', { timeout: 15_000 });
+    await (await findText(ui, 'button', 'Refresh')).click();
+    await answered;
+    await ui.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Refresh' && !b.disabled), { polling: 50, timeout: 15_000 });
+    await h.sleep(500);
+  };
+  await open(new RegExp(`^\\S+ {2}e${n(click)} +click `));
+  await ui.waitForSelector(`${clickPanel} [data-outline]`, { timeout: 15_000 });
+  await ui.evaluate((sel) => (window.__open = document.querySelector(sel)), clickPanel);
+  const eventReads = reads('event');
+  const textFilter = 'input[aria-label="Filter the timeline by text"]';
+  await ui.type(textFilter, 'click', { delay: 20 });
+  // The lines before the click's are gone, so its block is first now.
+  const filtered = await comes(ui, (e) => {
+    const first = document.querySelector('[data-timeline] > [role=listitem]');
+    return first && new RegExp(`^\\S+ {2}e${e} +click `).test(first.textContent);
+  }, n(click));
+  t.check(
+    "typing a filter that moves the click's line keeps its panel open as it was, with no read of it again",
+    filtered && (await sameNode(clickPanel)) && reads('event') === eventReads,
+    `moved ${filtered}; same panel ${await sameNode(clickPanel)}; view=event reads ${eventReads} then ${reads('event')}`,
+  );
+  await ui.focus(textFilter);
+  await ui.keyboard.press('End');
+  for (const _ of 'click') await ui.keyboard.press('Backspace');
+  await comes(ui, (count) => document.querySelectorAll('[data-timeline] > [role=listitem]').length === count, lines.length);
+  await refreshed();
+  t.check(
+    'and a Refresh that brings nothing new reads it no more',
+    (await sameNode(clickPanel)) && reads('event') === eventReads && (await ui.$(`${clickPanel} [data-outline]`)) !== null,
+    `same panel ${await sameNode(clickPanel)}; view=event reads ${eventReads} then ${reads('event')}`,
+  );
+  // The socket's line, which opens its entry: its two entries read, once.
+  await open(new RegExp(`^ +r${socketRows[0]?.[1]} +101 GET `));
+  await ui.waitForSelector('[data-panel=entry] pre', { timeout: 15_000 });
+  await ui.evaluate(() => (window.__open = document.querySelector('[data-panel=entry]')));
+  const entryReads = reads('entry');
+  await refreshed();
+  t.check(
+    "nor a channel's entry, open in the Timeline",
+    entryReads === socketRows.length && (await sameNode('[data-panel=entry]')) && reads('entry') === entryReads,
+    `view=entry reads ${entryReads} then ${reads('entry')} of ${socketRows.length} entries; same panel ${await sameNode('[data-panel=entry]')}`,
+  );
 
   // --- the Requests tab --------------------------------------------------------------------
   t.section('Requests tab');
