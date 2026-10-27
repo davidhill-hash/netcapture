@@ -147,10 +147,12 @@ await h.scenario('screens', async (t) => {
   // The route's outline shows the dashboard's controls too: each is listed once, with both screens.
   const onPaths = (name) => JSON.stringify(coverage.neverClicked.find((c) => c.name === name)?.on.map((o) => o.path));
   t.check(
-    'coverage names the clickable anchor never clicked, and the button only an outline saw, once for the dashboard and its route, and not the anchors that were',
+    'coverage names the clickable anchor never clicked, and the button only an outline saw, once for the dashboard and its route, and not the anchors that were; the rows\' Delete buttons marked destructive',
     has(/^never clicked {4}link "#" "Bulk edit" on \/admin and 1 more screen \(clickable anchor; no click recorded\)$/) &&
       has(/^ {17}button "Export CSV" on \/admin and 1 more screen \(outline; no click recorded\)$/) &&
       has(/^ {17}button "Edit" on \/admin\/posts \(page HTML and outline; no click recorded\)$/) &&
+      has(/^ {17}button "Delete" on \/admin\/posts \(page HTML and outline; no click recorded\) {2}⚠ destructive$/) &&
+      coverage.neverClicked.find((c) => c.name === 'Delete')?.destructive === true &&
       onPaths('Bulk edit') === JSON.stringify(['/admin', '/admin#/stats']) &&
       !coverage.neverClicked.some((c) => c.name === 'Refresh stats' || c.name === 'Preview') &&
       coverage.clicksRecorded === 1 && coverage.controlsNotKnown === 0,

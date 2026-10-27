@@ -712,7 +712,7 @@ of their target and the names of its query; forms, and requests a
 convention makes, never sent; fields of a form never sent; buttons and
 clickable anchors never clicked; and downloads never fetched. Logouts,
 links to other sites, `mailto:` and `tel:` are counted as skipped, and a
-target that deletes is marked `⚠ destructive`. Whether something was
+target or a button that deletes is marked `⚠ destructive`. Whether something was
 clicked needs page activity: without a capture that recorded it (Light or
 Standard), coverage says it is not known.
 
@@ -726,6 +726,7 @@ never submitted  POST /admin/posts/{postId}/archive form "Archive" on /admin/pos
 partly           form "Search" on /admin/posts: field "status" never sent
 never clicked    button "Export CSV" on /admin/posts (outline; no click recorded)
                  link "#" "Bulk edit" on /admin/posts (clickable anchor; no click recorded)
+                 button "Delete" on /admin/posts (page HTML; no click recorded)  ⚠ destructive
 skipped 3 external, 2 mailto:, 1 logout
 ```
 

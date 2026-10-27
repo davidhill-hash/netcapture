@@ -387,10 +387,12 @@ never did:
 
 Links to another origin than the project's pages, unless a request of the
 project reached them, `mailto:` and `tel:` links, and logouts (a path that
-logs or signs out) are counted as skipped and never listed. A target that
-deletes, destroys or removes, by its method or its path, is listed and
-marked `⚠ destructive`: coverage says what was not done, not that it should
-be.
+logs or signs out, or a button or a clickable anchor whose name or the
+element it opens says so: Log out, Sign off) are counted as skipped and
+never listed. A target that deletes, destroys or removes, by its method or
+its path, and a button or a clickable anchor that does by its name or the
+element it opens (Delete, Remove post 3), is listed and marked
+`⚠ destructive`: coverage says what was not done, not that it should be.
 
 ## Live channels
 
@@ -537,7 +539,7 @@ links, `{ origin, path, routing, count }`), `captures`, `destructive`,
 `count`, `on`, `destructive`, `inert`; `partly`, each with `method`,
 `origin`, `path`, `name`, `fields` and `on` (the screens it is on, a
 document's and its routes', `{ origin, path, routing }`); `neverClicked`, each with `role`, `name`, `via`,
-`href`, `opens`, `count`, `from`, `inert` and `on` (the screens it is on,
+`href`, `opens`, `count`, `from`, `destructive`, `inert` and `on` (the screens it is on,
 a document's and its routes', `{ origin, path, routing, count }`);
 `controlsNotKnown`; and `skipped`: `external`, `schemes` and `logout`
 counts.

@@ -600,6 +600,19 @@ check('a form partly sent, on a document and on its route, as their outlines sho
   assert.deepEqual(coverageLines('blog', r.coverage).filter((l) => l.startsWith('partly') || l.startsWith(' '.repeat(17))), ['partly           form "Pin" on /admin and 1 more screen: field "pinned" never sent']);
 });
 
+check('a button or a clickable anchor that deletes is flagged destructive, and one that logs out is skipped, never suggested', () => {
+  const b = logOf('destructive-controls');
+  const p = b.page(`${BLOG}/admin/posts`);
+  b.doc(p, `${BLOG}/admin/posts`, `<title>Posts</title><button type="button">Delete</button> <button type="button">Remove post 3</button> <a href="#" onclick="logout()">Log out</a>
+    <button type="button" data-bs-toggle="modal" data-bs-target="#destroy-all">Clear</button> <a href="javascript:signOut()" aria-label="Sign off"></a> <button type="button">Edit</button>`, { begin: true });
+  b.event('navigate', { url: `${BLOG}/admin/posts`, page: p, how: 'load' });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: 'button', name: 'Edit' });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.neverClicked.map((c) => [c.name, c.destructive]), [['Clear', true], ['Delete', true], ['Remove post 3', true]]);
+  assert.equal(r.coverage.skipped.logout, 2);
+  assert.ok(coverageLines('blog', r.coverage).includes('                 button "Delete" on /admin/posts (page HTML; no click recorded)  ⚠ destructive'), coverageLines('blog', r.coverage).join('\n'));
+});
+
 check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
   const b = logOf('tokens');
   const jwt = `eyJhbGciOiJIUzI1NiJ9.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'.repeat(8)}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;

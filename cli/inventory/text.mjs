@@ -430,7 +430,7 @@ export function coverageLines(project, coverage, { origin = null } = {}) {
     'partly',
     coverage.partly.map((p) => `form${p.name ? ` ${quote(p.name, 60)}` : ''} on ${onText(p.on, base)}: ${p.fields.length === 1 ? 'field' : 'fields'} ${p.fields.slice(0, 6).map((f) => quote(f, 40)).join(', ')}${p.fields.length > 6 ? ', …' : ''} never sent`),
   );
-  const clicked = coverage.neverClicked.map((c) => `${controlText(c)} on ${onText(c.on, base)} (${controlVia(c)}; no click recorded)${c.inert ? '  in a <template>' : ''}`);
+  const clicked = coverage.neverClicked.map((c) => `${controlText(c)} on ${onText(c.on, base)} (${controlVia(c)}; no click recorded)${flagged(c)}`);
   if (!coverage.clicksRecorded) clicked.push('not known: no capture recorded page activity (Light and Standard record clicks)');
   else if (coverage.controlsNotKnown) clicked.push(`${plural(coverage.controlsNotKnown, 'more button')} on screens visited only without page activity, not known`);
   section('never clicked', clicked);

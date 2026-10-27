@@ -27,7 +27,8 @@
 // the screens it is on: a click on one of them still counts on that screen
 // alone. Logouts and targets that delete are flagged and never suggested: a
 // logout is left out, and a target whose method is DELETE, or whose path
-// deletes, destroys or removes, is listed as destructive.
+// deletes, destroys or removes, is listed as destructive; so is a button or
+// a clickable anchor by its name and what it opens (Log out, Delete).
 
 import { splitScreen } from './screens.mjs';
 
@@ -36,6 +37,8 @@ const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const LOGOUT = /(?:^|[^a-z])(?:log-?out|log_out|logoff|log-off|sign-?out|sign_out|signoff)(?:$|[^a-z])/i;
 /** A path that deletes, destroys or removes. */
 const DESTRUCTIVE = /(?:^|[^a-z])(?:delete|destroy|remove)(?:$|[^a-z])/i;
+/** A control's name that signs a person out: Log out, Sign off, logout. */
+const LOGOUT_NAME = /(?:^|[^a-z])(?:log|sign)[\s_-]?(?:out|off)(?:$|[^a-z])/i;
 
 /** Whether `have` holds every name of `want`. */
 const covers = (have, want) => want.every((name) => have.includes(name));
@@ -208,15 +211,22 @@ export function buildCoverage({ screens, inventory, captures }) {
       if (control.clicks > 0) continue;
       // A document's screen and its routes' are one document's: its path without the route.
       const key = `${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}\t${control.key}`;
+      // By its name and what it opens, as a link by its path: a logout is never suggested.
+      const says = [control.name, ...(control.names ?? []).map((n) => n.text), control.opens ?? ''];
+      if (says.some((text) => LOGOUT_NAME.test(text))) {
+        skipped.logout.add(`control\t${key}`);
+        continue;
+      }
       if (!control.seenWithActions) {
         unknownControls.add(key);
         continue;
       }
       let item = neverClicked.get(key);
       if (!item) {
-        item = { count: 0, from: {}, inert: true, on: new Map() };
+        item = { count: 0, from: {}, inert: true, destructive: false, on: new Map() };
         neverClicked.set(key, item);
       }
+      item.destructive ||= says.some((text) => DESTRUCTIVE.test(text));
       // Named as the page's HTML names it, when one screen's does, and as the first screen's otherwise.
       if (!item.via || (item.via === 'outline' && control.via !== 'outline')) Object.assign(item, { role: control.role, name: control.name, via: control.via, href: control.href, opens: control.opens });
       item.count += control.count;
