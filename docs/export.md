@@ -234,7 +234,9 @@ observed:
 
 A body is read as JSON whatever its type says, after an XSSI prefix
 (`)]}'`, `for(;;);`, `while(1);`, `{}&&`), as JSONP, or as NDJSON a line at a
-time. A response with no body stored counts as not seen, never as empty.
+time, each line observed as a body is, in the shapes and as a source of
+data flows. A response with no body stored counts as not seen, never as
+empty.
 
 ## Data flows
 
@@ -335,7 +337,7 @@ An endpoint:
 | `template` | `{ source, params }`: `literal`, `values`, `siblings` or `rules`, and each parameter's `name`, `index` among the path's segments, the `shapes` its values had and the step that made it one |
 | `parameters` | Path, query, header and cookie parameters: `in`, `name`, `types`, `format`, `enum`, `seen`, `of`, `repeated`, `distinct`, `examples` and `flows` |
 | `requestBody` | `kinds` (counts of `json`, `form`, `multipart`, `text`, `none`, ...), the JSON body's `schema` and `leaves`, the form or multipart `fields`, and the JSON leaves' `flows` (each with `at`) |
-| `responses` | By status and type: `count`, `bodiesNotSeen`, `location` (how many had one), `formats`, `schema` and `leaves` |
+| `responses` | By status and type: `count`, `bodiesNotSeen`, `location` (how many had one), `formats` (how the bodies were read: `json`, `jsonp` or `ndjson`, else what they were, as `html` or `text`), `schema` and `leaves` |
 | `auth` | Counts of the authorization schemes sent |
 | `screens`, `background` | `[{ screen, calls }]`, most first, and the calls from no tab |
 | `firstSeen`, `lastSeen` | ISO times |

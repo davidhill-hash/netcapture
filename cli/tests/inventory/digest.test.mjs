@@ -3,13 +3,14 @@
 // point: what an entry is (an API call, a document, a static file, a live
 // channel, a preflight passed over), endpoints keyed by method, skeleton and
 // operation, 304s read as 200s, bodies not seen, a method override, split
-// and route rules; data flows from a list's ids, a created id, a CSRF
-// <meta> tag and a hidden field, within 30 minutes only and never the name
-// of the operation; screens by navigate events, a single-page app's route
-// and a hash route included, and by a page's document without events; the
-// state and the flow sources carried from one seq to the next, or primed by
-// reading the seqs before again; channels by discriminator; and nothing of
-// a password, a CSRF token or a value kept but masked.
+// and route rules, every line of an NDJSON body; data flows from a list's
+// ids, a created id, a CSRF <meta> tag and a hidden field, within 30
+// minutes only and never the name of the operation; screens by navigate
+// events, a single-page app's route and a hash route included, and by a
+// page's document without events; the state and the flow sources carried
+// from one seq to the next, or primed by reading the seqs before again;
+// channels by discriminator; and nothing of a password, a CSRF token or a
+// value kept but masked.
 //
 //   node cli/tests/inventory/digest.test.mjs
 
@@ -343,6 +344,20 @@ check('split and route rules make an endpoint of each value they read; a literal
     'POST https://x.example.com/rpc $.method=cart.add',
     'POST https://x.example.com/rpc $.method=cart.get',
   ]);
+});
+
+check('an NDJSON body is read a line at a time: each line has its part in the shapes and the data flows', () => {
+  const digest = digestEntries([
+    make(0, 'GET', 'https://x.example.com/api/feed', { mime: 'application/x-ndjson', text: '{"id":123456}\n{"id":234567,"next":"page-2"}\n' }),
+    make(50, 'GET', 'https://x.example.com/api/items/234567'),
+    make(60, 'POST', 'https://x.example.com/api/bulk', { post: ['application/x-ndjson', '{"index":{"_id":"a"}}\n{"title":"Spring update"}\n'] }),
+  ]);
+  const feed = digest.endpoints['GET https://x.example.com/api/feed'].responses['200 application/x-ndjson'];
+  assert.deepEqual([feed.node.n, feed.node.po, feed.node.p.id.n, feed.node.p.next?.n], [2, 2, 2, 1]);
+  assert.deepEqual(feed.format, { ndjson: 1 });
+  assert.deepEqual(digest.endpoints['GET https://x.example.com/api/items/{:integer}'].flows['path:2'], { 'GET https://x.example.com/api/feed\t200\t$.id': 1 }, 'the second line\'s id');
+  const bulk = digest.endpoints['POST https://x.example.com/api/bulk'].body;
+  assert.deepEqual([bulk.n, Object.keys(bulk.p).sort()], [2, ['index', 'title']]);
 });
 
 check('a flow needs its source to have ended before, and within 30 minutes', () => {

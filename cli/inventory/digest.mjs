@@ -159,8 +159,11 @@ function at(value, path) {
   return here;
 }
 
-/** The leaves of parsed JSON, as [path, value, name, parent], `[]` for every array index, at most `max`. */
-function jsonLeaves(value, max = LEAVES_MAX) {
+/**
+ * The leaves of a body's JSON values (parseBody()), each read from `$`, as
+ * [path, value, name, parent], `[]` for every array index, at most `max`.
+ */
+function jsonLeaves(values, max = LEAVES_MAX) {
   const out = [];
   const walk = (v, path, name, parent, depth) => {
     if (out.length >= max || depth > 12) return;
@@ -173,7 +176,7 @@ function jsonLeaves(value, max = LEAVES_MAX) {
       }
     } else if (typeof v === 'string' || typeof v === 'number') out.push([path, v, name, parent]);
   };
-  walk(value, '$', '', '', 0);
+  for (const value of values) walk(value, '$', '', '', 0);
   return out;
 }
 
@@ -240,7 +243,7 @@ function expire(sources, t) {
 function responseSources(entry, request, facts) {
   const out = [];
   const response = entry.response ?? {};
-  if (facts.json) for (const [path, value] of jsonLeaves(facts.json)) out.push([value, path]);
+  for (const [path, value] of jsonLeaves(facts.values)) out.push([value, path]);
   if (facts.html) {
     for (const meta of facts.html.metas) out.push([meta.content, `html meta ${clip(meta.name, 40)}`]);
     for (const input of facts.html.inputs) out.push([input.value, `html input ${clip(input.name, 40)}`]);
@@ -374,19 +377,28 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!skeleton) return null;
     const post = isObject(request.postData) ? request.postData : null;
     const postText = typeof post?.text === 'string' ? post.text : '';
-    const postJson = kind === 'api' && postText && post?._encoding !== 'base64' ? parseBody(postText, post.mimeType)?.values?.[0] : undefined;
-    const op = kind === 'api' ? discriminator(entry, method, skeleton.origin, url.pathname, postJson) : null;
+    // A body's JSON: one value, or an NDJSON body's lines, of which a rule
+    // reads the first.
+    const postValues = (kind === 'api' && postText && post?._encoding !== 'base64' ? parseBody(postText, post.mimeType)?.values : null) ?? [];
+    const op = kind === 'api' ? discriminator(entry, method, skeleton.origin, url.pathname, postValues[0]) : null;
     const key = `${method} ${skeleton.origin}${skeleton.path}${op ? ` ${op}` : ''}`;
-    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postJson, op, key };
+    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postValues, op, key };
   }
 
-  /** The facts a response holds for data flows and screens: its JSON, its HTML. */
+  /**
+   * The facts a response holds for data flows and screens: its JSON, each
+   * line of an NDJSON body a value, and how it was read (json, jsonp or
+   * ndjson); its HTML.
+   */
   function responseFacts(kind, content, text) {
-    const facts = { json: undefined, html: null };
+    const facts = { values: [], format: null, html: null };
     if (text && (kind === 'api' || kind === 'document')) {
       const kindOf = bodyKind(content.mimeType, text, content.encoding);
       if (kindOf === 'html') facts.html = htmlFacts(content.encoding === 'base64' ? '' : text);
-      else if (kind === 'api') facts.json = parseBody(text, content.mimeType, content.encoding)?.values?.[0];
+      else if (kind === 'api') {
+        const parsed = parseBody(text, content.mimeType, content.encoding);
+        if (parsed) Object.assign(facts, { values: parsed.values, format: parsed.format });
+      }
     }
     return facts;
   }
@@ -399,7 +411,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const content = isObject(response.content) ? response.content : {};
     const status = Number.isInteger(response.status) ? response.status : 0;
     const facts = responseFacts(r.kind, content, typeof content.text === 'string' ? content.text : '');
-    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postJson);
+    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postValues);
     batch.push({ e: null, start: r.start, end: r.end, targets: [], sources: echoesLeftOut(responseSources(r.entry, r.entry.request, facts), sent), source: `${r.key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
@@ -413,7 +425,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     span(start, end);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);
-    const { method, via, skeleton, url: raw0, post, postText, postJson, op, key } = r;
+    const { method, via, skeleton, url: raw0, post, postText, postValues, op, key } = r;
     const request = entry.request;
     const response = isObject(entry.response) ? entry.response : {};
     const e = endpointOf(key, { method, origin: skeleton.origin, skeleton: skeleton.path, op, via, kind });
@@ -446,9 +458,9 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       const began = ref ? pageStarts.get(ref) : undefined;
       if (ref && READ_METHODS.has(method) && (began === undefined ? !pageDocs.has(ref) : began === entry.startedDateTime)) remember(ref, screenSkeleton(request.url, { rules, method }));
     }
-    if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, post, postJson, facts, status);
+    if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, post, postValues, facts, status);
     // Values for data flows, compared once a batch is complete, in time order.
-    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postJson) : [];
+    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postValues) : [];
     batch.push({ e: kind === 'api' ? e : null, start, end, targets: kind === 'api' ? targets : [], sources: kind === 'static' ? [] : echoesLeftOut(responseSources(entry, request, facts), targets), source: `${key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
@@ -457,7 +469,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (screen) pageDocs.set(pageref, screen);
   }
 
-  function apiFacts(e, entry, request, response, content, text, mime, url, postText, post, postJson, facts, status) {
+  function apiFacts(e, entry, request, response, content, text, mime, url, postText, post, postValues, facts, status) {
     // The path's segments, as values of its parameters. A segment the value
     // shape calls a token is one whatever its length, as invite and reset
     // links carry, and is masked as a value named token is.
@@ -497,9 +509,9 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
             if (part.type) bump(fact.types, clip(part.type, 60));
           } else observeText(fact.node, part.text, part.name, '');
         }
-      } else if (postJson !== undefined) {
+      } else if (postValues.length) {
         e.body ??= newNode();
-        observe(e.body, postJson);
+        for (const value of postValues) observe(e.body, value);
       }
     }
     for (const h of Array.isArray(request.headers) ? request.headers : []) {
@@ -525,17 +537,17 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (header(response.headers, 'location') !== undefined) r.location += 1;
     if (!text) {
       if (status !== 204 && status !== 304 && !(status >= 300 && status < 400) && request.method !== 'HEAD') r.unseen += 1;
-    } else if (facts.json !== undefined) {
+    } else if (facts.values.length) {
       r.node ??= newNode();
-      observe(r.node, facts.json);
-      bump(r.format, 'json');
+      for (const value of facts.values) observe(r.node, value);
+      bump(r.format, facts.format);
     } else {
       bump(r.format, bodyKind(content.mimeType, text, content.encoding));
     }
   }
 
   /** The values a request sends, for data flows: [target, value], target as path:2, query:q, form:x, part:x, body:$.a, header:x, cookie:x. */
-  function requestTargets(request, url, post, postText, postJson) {
+  function requestTargets(request, url, post, postText, postValues) {
     const out = [];
     url.pathname.split('/').slice(1).forEach((segment, i) => out.push([`path:${i}`, decode(segment)]));
     for (const [name, value] of url.searchParams) out.push([`query:${name}`, value]);
@@ -543,7 +555,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       const type = baseMime(post.mimeType);
       if (type === 'application/x-www-form-urlencoded') for (const [name, value] of new URLSearchParams(postText)) out.push([`form:${name}`, value]);
       else if (type === 'multipart/form-data') for (const part of Array.isArray(post.params) && post.params.length ? post.params.map((p) => ({ name: p.name, fileName: p.fileName ?? null, text: p.value })) : multipartParts(postText, post.mimeType)) if (part.fileName === null) out.push([`part:${part.name}`, part.text]);
-      if (postJson !== undefined) for (const [path, value] of jsonLeaves(postJson)) out.push([`body:${path}`, value]);
+      for (const [path, value] of jsonLeaves(postValues)) out.push([`body:${path}`, value]);
     }
     for (const h of Array.isArray(request.headers) ? request.headers : []) {
       if (!isObject(h) || typeof h.name !== 'string') continue;
