@@ -61,17 +61,45 @@ const FIELD_ROLES = { textbox: 'text', searchbox: 'search', combobox: 'select', 
 /** A word that is a token, as a link's text can be an invite's: one masked as a token, or a JWT clipped after its header. */
 const tokenWord = (word) => looksLikeToken(word.replace(/…$/, '')) || /^eyJ[\w-]{4,}\.[\w-]/.test(word);
 
+/** A piece of a name, a word or a value of a URL in it, as a report keeps it: masked as a value sent under `name` is, or as a token whatever its name. */
+function maskedPiece(name, piece) {
+  if (!piece) return piece;
+  const masked = maskedValue(name, '', piece);
+  if (masked.masked) return String(masked.value);
+  return tokenWord(piece) || segmentShape(piece) === 'token' ? '[masked:token]' : piece;
+}
+
+/**
+ * A word of a name, as a report keeps it: a token or a card number masked;
+ * and of a URL or a query written as text, as an invite or a reset link
+ * shows itself, each of its path segments that is a token, and each value
+ * of its query and fragment that is one or is sent under a name that says
+ * so (`?token=`, `#access_token=`), its names kept.
+ */
+function maskedWord(word) {
+  const whole = maskedPiece('name', word);
+  if (whole !== word || !/[/?#&=]/.test(word)) return whole;
+  return word
+    .split(/([/?#&])/)
+    .map((part, i) => {
+      if (i % 2) return part;
+      const eq = part.indexOf('=');
+      return eq === -1 ? maskedPiece('', part) : `${part.slice(0, eq)}=${maskedPiece(part.slice(0, eq), part.slice(eq + 1))}`;
+    })
+    .join('');
+}
+
 /**
  * A name a page gave, as a report may keep it: whitespace collapsed,
- * masked whole as a value is, and each word that is a token masked, then
- * clipped.
+ * masked whole as a value is, and each word masked as maskedWord() says,
+ * then clipped.
  */
 export function maskedName(text, max = 80) {
   const collapsed = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!collapsed) return '';
   const whole = maskedValue('name', '', collapsed);
   if (whole.masked) return String(whole.value);
-  return clip(collapsed.split(' ').map((word) => (tokenWord(word) ? '[masked:token]' : word)).join(' '), max);
+  return clip(collapsed.split(' ').map(maskedWord).join(' '), max);
 }
 
 /**

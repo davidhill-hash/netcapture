@@ -486,6 +486,25 @@ check('a mailto: or a tel: link is kept by its scheme only: neither its address 
   assert.deepEqual(r.screens[0].links.map((l) => [l.scheme, l.count, l.texts]), [['mailto', 2, []], ['tel', 1, []]]);
 });
 
+check('a URL a page wrote in a name keeps its path and its query names, its values masked when they are tokens; a card number among words is masked', () => {
+  const b = logOf('url-texts');
+  const invite = 'Zx8kQ2mP9vL4rT7wY1bN3cF6';
+  const code = 'Qw3rTy8uIo9pAs2dFg4hJk';
+  b.doc(b.page(`${BLOG}/team`), `${BLOG}/team`, `<title>Team</title><a href="/join?token=${invite}">blog.example.com/join?token=${invite}</a>
+    <a href="/reset">/r/${code}#access_token=${code}&amp;p=2</a> <a href="/x">ref=${code}</a>
+    <button aria-label="Copy ?invite=${code}"></button> <button>Card 4111111111111111 on file</button>`, { begin: true });
+  const capture = captureOf(b.log);
+  const team = report([capture]).screens[0];
+  const json = [canonicalJson(team), canonicalJson(capture.digests)].join('\n');
+  for (const secret of [invite, code, '4111111111111111']) assert.ok(!json.includes(secret), `${secret} in ${json}`);
+  assert.deepEqual(team.links.map((l) => l.texts.map((t) => t.text)).flat().sort(), [
+    '/r/[masked:token]#access_token=[masked:token]&p=2',
+    'blog.example.com/join?token=[masked:token]',
+    'ref=[masked:token]',
+  ]);
+  assert.deepEqual(team.controls.map((c) => c.name), ['Card [masked:card] on file', 'Copy ?invite=[masked:token]']);
+});
+
 check('the same report, byte for byte, whatever order the captures come in', () => {
   const a = captureOf(walk);
   const b = captureOf(adminWalk({ id: '20261027-090000-network', events: false }));

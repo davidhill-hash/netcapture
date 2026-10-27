@@ -357,8 +357,11 @@ that is a number, an id or a token never routes.
 What a page wrote is kept as a report may keep it: names and texts with
 their whitespace collapsed, clipped to 80 characters (60 for a link's
 text), a digest keeping at most 5 distinct ones of each, masked as [digests](#digests) mask
-values, a word of them that is a token masked whatever its length, and
-printed escaped ([Text a page wrote](cli.md#text-a-page-wrote)); a field
+values, a word of them that is a token or a card number masked whatever
+its length, and of a URL or a query written as text (an invite link shown
+as `blog.example.com/join?token=...`) each path segment and each value that
+is a token or is sent under a name that says so (`token=`,
+`#access_token=`), its names kept; and printed escaped ([Text a page wrote](cli.md#text-a-page-wrote)); a field
 by its name and type, never its value; a CSRF field by its name.
 
 ## Coverage
