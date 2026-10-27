@@ -383,8 +383,11 @@ than one. What it describes is what was recorded, not what the API allows:
   `Location` as a header;
 - a GraphQL or JSON-RPC endpoint, whose operations share one URL, is one
   operation with each of them, its calls, bodies and responses, in
-  `x-netcapture-operations`, and its bodies and responses as `anyOf`
-  theirs, as two operations can send or answer bodies of one shape;
+  `x-netcapture-operations`. Its parameters, bodies and responses are all
+  of theirs: what only some sent is there, required when every one
+  required it; a status is seen as often as all of them saw it; and the
+  schemas of one place are `anyOf` theirs, as two operations can send or
+  answer bodies of one shape;
 - `securitySchemes` inferred from names only: an `Authorization` scheme, a
   header such as `X-API-Key`, a session cookie;
 - `x-netcapture` on each operation: `calls`, `captures`, `screens`,

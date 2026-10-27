@@ -8,9 +8,9 @@
 // the screens it was called from, its data flows, where an optional member
 // was present, and evidence. A GraphQL or JSON-RPC endpoint is one
 // operation, with each operation it was sent under in
-// `x-netcapture-operations`, and its bodies and responses as any of theirs
-// (`anyOf`: two operations' bodies can have one shape, which `oneOf`
-// rejects). Form bodies are application/x-www-form-urlencoded or
+// `x-netcapture-operations`, and its parameters, bodies and responses all
+// of theirs, its schemas any of theirs (`anyOf`: two operations' bodies
+// can have one shape, which `oneOf` rejects). Form bodies are application/x-www-form-urlencoded or
 // multipart/form-data, a query name or a field a call sent more than once
 // an array, a redirect's Location a header of its response, and security
 // schemes are inferred from the names of headers and cookies, and an
@@ -136,23 +136,54 @@ function requestBodyOf(e, examples) {
   return { required: withBody >= e.calls, content };
 }
 
-/** An endpoint's responses, by status. */
-function responsesOf(e, examples) {
-  const out = {};
-  for (const r of e.responses ?? []) {
-    if (!r.status) continue;
-    const key = String(r.status);
-    const item = (out[key] ??= { description: '' , count: 0 });
-    item.count += r.count;
-    if (r.location) item.headers = { Location: { description: 'Where the redirect went', schema: { type: 'string' } } };
-    if (r.mime !== 'none') {
-      item.content ??= dict();
-      setOwn(item.content, r.mime, { schema: r.schema ? schemaFor(r.schema, examples) : r.mime.includes('json') ? {} : { type: 'string' } });
+/**
+ * Schemas made one: the schema when they are all alike, else `anyOf`
+ * them. Not `oneOf`, which accepts what exactly one of them does: the
+ * operations of one URL describe what each was seen with, and a body of
+ * one can be of another's shape too.
+ */
+function anyOf(schemas) {
+  const distinct = [];
+  for (const schema of schemas) if (!distinct.some((s) => JSON.stringify(s) === JSON.stringify(schema))) distinct.push(schema);
+  return distinct.length === 1 ? distinct[0] : { anyOf: distinct };
+}
+
+/** Media types' schemas, several `{ [mime]: { schema } }` made one: each type's schemas as anyOf(). */
+function mergedContent(contents) {
+  const schemas = dict();
+  for (const content of contents) {
+    for (const mime of Object.keys(content)) {
+      if (!own(schemas, mime)) setOwn(schemas, mime, []);
+      schemas[mime].push(content[mime].schema);
     }
   }
-  for (const item of Object.values(out)) {
-    item.description = `Seen ${item.count} ${item.count === 1 ? 'time' : 'times'}`;
-    delete item.count;
+  const out = dict();
+  for (const mime of Object.keys(schemas)) setOwn(out, mime, { schema: anyOf(schemas[mime]) });
+  return out;
+}
+
+/** The responses of the endpoints of one operation, by status: how often each was seen in all of them, and their bodies' schemas. */
+function responsesOf(list, examples) {
+  const statuses = new Map();
+  for (const e of list) {
+    for (const r of e.responses ?? []) {
+      if (!r.status) continue;
+      const item = statuses.get(r.status) ?? { count: 0, location: false, contents: [] };
+      statuses.set(r.status, item);
+      item.count += r.count;
+      if (r.location) item.location = true;
+      if (r.mime !== 'none') {
+        const content = dict();
+        setOwn(content, r.mime, { schema: r.schema ? schemaFor(r.schema, examples) : r.mime.includes('json') ? {} : { type: 'string' } });
+        item.contents.push(content);
+      }
+    }
+  }
+  const out = {};
+  for (const [status, item] of [...statuses].sort((a, b) => a[0] - b[0])) {
+    const response = (out[String(status)] = { description: `Seen ${item.count} ${item.count === 1 ? 'time' : 'times'}` });
+    if (item.location) response.headers = { Location: { description: 'Where the redirect went', schema: { type: 'string' } } };
+    if (item.contents.length) response.content = mergedContent(item.contents);
   }
   if (!Object.keys(out).length) out.default = { description: 'No response was recorded' };
   return out;
@@ -185,7 +216,7 @@ function operationOf(e, examples) {
     operationId: operationId(e.method, e.path, null),
     summary: `${e.method} ${e.path}`,
     parameters,
-    responses: responsesOf(e, examples),
+    responses: responsesOf([e], examples),
     'x-netcapture': {
       calls: e.calls,
       captures: e.captures,
@@ -202,7 +233,13 @@ function operationOf(e, examples) {
   return op;
 }
 
-/** Endpoints of one method and path merged into one operation, each in x-netcapture-operations. */
+/**
+ * Endpoints of one method and path merged into one operation, each in
+ * x-netcapture-operations. Its parameters, body and responses are all of
+ * theirs: what one operation sent and another did not is there, required
+ * only when every operation required it, and a response is seen as often
+ * as all of them saw it.
+ */
 function mergedOperation(list, examples) {
   if (list.length === 1 && !list[0].operation) return operationOf(list[0], examples);
   const ops = list.map((e) => ({ e, op: operationOf(e, examples) }));
@@ -211,34 +248,23 @@ function mergedOperation(list, examples) {
   merged.summary = `${first.e.method} ${first.e.path} (${list.map((e) => e.operation ?? 'none').join(', ')})`;
   merged['x-netcapture'] = { ...first.op['x-netcapture'], calls: list.reduce((n, e) => n + e.calls, 0), captures: Math.max(...list.map((e) => e.captures)) };
   merged['x-netcapture-operations'] = ops.map(({ e, op }) => ({ name: e.operation, calls: e.calls, ...(op.requestBody ? { requestBody: op.requestBody } : {}), responses: op.responses, 'x-netcapture': op['x-netcapture'] }));
-  // The bodies and responses as any of the operations': `anyOf`, as a body
-  // of one can be of another's shape too, and `oneOf` accepts what exactly
-  // one of them does.
-  const bodies = ops.map(({ op }) => op.requestBody).filter(Boolean);
-  if (bodies.length > 1) {
-    const content = dict();
-    for (const body of bodies) {
-      for (const [mime, { schema }] of Object.entries(body.content)) {
-        if (!own(content, mime)) setOwn(content, mime, { schema: { anyOf: [] } });
-        content[mime].schema.anyOf.push(schema);
-      }
-    }
-    merged.requestBody = { required: bodies.every((b) => b.required), content };
-  }
-  const responses = {};
+  const parameters = new Map();
   for (const { op } of ops) {
-    for (const [status, r] of Object.entries(op.responses)) {
-      const have = (responses[status] ??= { description: r.description });
-      if (r.headers) have.headers = r.headers;
-      for (const [mime, { schema }] of Object.entries(r.content ?? {})) {
-        have.content ??= dict();
-        const there = own(have.content, mime);
-        if (!there) setOwn(have.content, mime, { schema });
-        else there.schema = { anyOf: [...(there.schema.anyOf ?? [there.schema]), schema] };
-      }
+    for (const p of op.parameters ?? []) {
+      const key = `${p.in}\t${p.name}`;
+      const have = parameters.get(key) ?? { ...p, of: 0, schemas: [] };
+      parameters.set(key, have);
+      have.of += 1;
+      have.required &&= p.required;
+      have.schemas.push(p.schema);
     }
   }
-  merged.responses = responses;
+  delete merged.parameters;
+  if (parameters.size) merged.parameters = [...parameters.values()].map(({ of, schemas, ...p }) => ({ ...p, required: p.in === 'path' || (p.required && of === ops.length), schema: anyOf(schemas) }));
+  const bodies = ops.map(({ op }) => op.requestBody).filter(Boolean);
+  delete merged.requestBody;
+  if (bodies.length) merged.requestBody = { required: bodies.length === ops.length && bodies.every((b) => b.required), content: mergedContent(bodies.map((b) => b.content)) };
+  merged.responses = responsesOf(list, examples);
   return merged;
 }
 

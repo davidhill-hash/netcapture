@@ -3,7 +3,8 @@
 // capture whose start is not a time gives the document no version from it,
 // a body member called examples, or a form field or response type called
 // __proto__, is described as any other, the operations of one URL whose
-// bodies look alike accept every body recorded, and a query name, a form
+// bodies look alike accept every body recorded and are described with all
+// that each of them sent and was answered, and a query name, a form
 // field or a multipart part sent twice in one call is required only when
 // every call sent it, and is an array of its values.
 //
@@ -220,6 +221,21 @@ check('a query name, a form field or a part sent twice in a call is an array of 
     assert.equal(parts.title.type, 'string');
     assert.deepEqual(openApiProblems(doc), []);
   }
+});
+
+check('operations of one URL: a status counts every operation\'s calls, and what only the less called sent is kept, not required', () => {
+  const op = (ms, name, url, extra = {}) => ({ ...call(ms, 'POST', `${ORIGIN}${url}`, { text: '{"ok":true}', ...extra }), _operation: `jsonrpc:${name}` });
+  const ping = (ms) => op(ms, 'cart.ping', '/rpc', { headers: [{ name: 'X-Client', value: 'web' }] });
+  const entries = [ping(0), ping(10), ping(20), op(30, 'cart.add', '/rpc?trace=1', { post: ['application/json', '{"sku":"a-1","qty":2}'] })];
+  const doc = openApiDocument(inventoryOf([{ id: 'a', entries }]), ORIGIN);
+  assert.deepEqual(openApiProblems(doc), []);
+  const rpc = doc.paths['/rpc'].post;
+  assert.equal(rpc.responses['200'].description, 'Seen 4 times');
+  assert.equal(rpc.requestBody?.required, false, 'cart.ping sent none');
+  const schema = rpc.requestBody.content['application/json'].schema;
+  assert.ok(schemaAccepts(schema, { sku: 'a-1', qty: 2 }));
+  assert.deepEqual(schema.required, ['qty', 'sku']);
+  assert.deepEqual(rpc.parameters.map((p) => [p.in, p.name, p.required]), [['header', 'X-Client', false], ['query', 'trace', false]]);
 });
 
 console.log('openapi');
