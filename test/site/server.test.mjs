@@ -549,6 +549,7 @@ try {
       assert.ok(cases.includes(part), part);
     }
     assert.equal(cases.match(/<tr><td>Order \d+<\/td>/g)?.length, 30);
+    assert.equal(cases.match(/<tr><th scope="row">Invoice \d+<\/th>/g)?.length, 30);
     assert.equal(cases.match(/<li>Item \d+<\/li>/g)?.length, 60);
     const shop = await (await fetch(local('/outline/shop/checkout?token=os'))).text();
     assert.ok(shop.includes('<title>Shop os</title>') && shop.includes(`${site.origin('pay')}/outline/card?token=os`) && shop.includes("history.pushState({}, '', '/outline/shop/checkout?token=os')"), shop);

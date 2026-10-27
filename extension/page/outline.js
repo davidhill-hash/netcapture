@@ -182,6 +182,21 @@
     return Boolean(role) && (CONTROLS.has(role) || CONTAINERS.has(role) || LANDMARKS.has(role) || LIVE.has(role) || DIALOGS.has(role) || ['heading', 'form', 'row', 'listitem', 'group', 'iframe'].includes(role));
   }
 
+  /**
+   * Whether a row of a table is a header row: in its <thead>, or all of
+   * header cells. A body row that begins with a row header (<th
+   * scope="row">) is not one, and counts toward the rows a table keeps.
+   */
+  function headerRow(row) {
+    if (row.parentElement?.localName === 'thead') return true;
+    let header = false;
+    for (const cell of row.children) {
+      if (cell.localName === 'td') return false;
+      if (cell.localName === 'th') header = true;
+    }
+    return header;
+  }
+
   /** A table's name: its label, else its caption. */
   function tableName(el, ignore) {
     const [name] = D.nameOf(el, 'table', ignore);
@@ -453,7 +468,7 @@
       // Past the first siblings of one role, and the first rows of a table,
       // the rest are counted, not walked: a list of 20,000 items costs no
       // more than one of 50 but for the count.
-      const header = role === 'row' && ctx.table ? el.parentElement?.localName === 'thead' || el.firstElementChild?.localName === 'th' : false;
+      const header = role === 'row' && ctx.table ? headerRow(el) : false;
       const counted = role === 'row' && ctx.table ? !header && ctx.table.rows >= limits.rows : keptRole(role) && (frame.roles?.get(role) ?? 0) >= limits.siblings;
       if (counted) {
         const table = role === 'row' ? ctx.table : null;

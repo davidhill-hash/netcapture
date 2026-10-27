@@ -1481,7 +1481,8 @@ const pages = {
    * What an outline is checked against, element by element
    * (test/e2e/scenarios/outline.mjs): landmarks and headings, a named form
    * with every kind of field, credentials among them, filled in by script,
-   * a table of 30 rows and a list of 60 items, a dialog and a status, open
+   * a table of 30 rows, one of 30 rows that begin with a row header, and a
+   * list of 60 items, a dialog and a status, open
    * and closed shadow roots and a slot, a form-associated custom element, two
    * custom listboxes, one whose choices are credentials, an editable region,
    * a frame, links that run a script, an element Settings never describe
@@ -1490,6 +1491,8 @@ const pages = {
    */
   outlineCases: ({ token }) => {
     const rows = Array.from({ length: 30 }, (_, i) => `<tr><td>Order ${i + 1}</td><td>$${i + 1}.00</td></tr>`).join('');
+    // Body rows that begin with a row header, as WAI recommends.
+    const invoices = Array.from({ length: 30 }, (_, i) => `<tr><th scope="row">Invoice ${i + 1}</th><td>$${i + 1}.00</td></tr>`).join('');
     const items = Array.from({ length: 60 }, (_, i) => `<li>Item ${i + 1}</li>`).join('');
     return html(
       `Checkout ${token}`,
@@ -1522,6 +1525,7 @@ const pages = {
          </form>
          <a href="#" id="undo">Undo</a> <span onclick="void 0">Clear all</span>
          <table aria-label="Orders"><thead><tr><th>Order</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table>
+         <table aria-label="Invoices"><tr><th>Invoice</th><th>Total</th></tr>${invoices}</table>
          <ul aria-label="Items">${items}</ul>
          <div role="dialog" aria-label="Coupon"><p>Enter a coupon code</p><button type="button">Apply</button></div>
          <shop-card><button type="button">Slotted buy</button></shop-card>

@@ -166,6 +166,13 @@ await h.scenario('outline', async (t) => {
     rows.length === 22 && rows[0].name === 'Order Total' && rows[1].name === 'Order 1 $1.00' && rows[20].name === 'Order 20 $20.00' && same(rows[21], { d: table.d + 1, role: 'row', more: 10 }),
     JSON.stringify(rows.map((r) => r.name ?? r.more)),
   );
+  const invoices = find({ role: 'table', name: 'Invoices' });
+  const invoiceRows = under(invoices ?? {});
+  t.check(
+    'one whose rows begin with a row header, and whose header row is in no thead, the same: its header row and first 20 rows',
+    invoiceRows.length === 22 && invoiceRows[0].name === 'Invoice Total' && invoiceRows[1].name === 'Invoice 1 $1.00' && invoiceRows[20].name === 'Invoice 20 $20.00' && same(invoiceRows[21], { d: invoices.d + 1, role: 'row', more: 10 }),
+    JSON.stringify(invoiceRows.map((r) => r.name ?? r.more)),
+  );
   const list = find({ role: 'list', name: 'Items' });
   const items = under(list ?? {});
   t.check(
