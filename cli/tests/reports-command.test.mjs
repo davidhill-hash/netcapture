@@ -435,7 +435,7 @@ try {
   const doc = JSON.parse(await readFile(out, 'utf8'));
   const withExamples = JSON.parse((await at(['export', '--format', 'openapi', '--origin', 'blog.example.test', '--out', '-', '--examples', 'masked'])).stdout);
   const twoOrigins = await at(['export', '--format', 'openapi']);
-  const wacz = await at(['export', NET_ID, '--format', 'wacz']);
+  const bundle = await at(['export', '--format', 'bundle']);
   check('export --format openapi writes one origin\'s API as OpenAPI 3.1.0', () => {
     assert.equal(exported.code, 0, exported.stderr);
     assert.equal(exported.stdout, `wrote ${out} (OpenAPI 3.1.0 · 8 paths · 9 operations · examples: none)\n`);
@@ -467,8 +467,8 @@ try {
   check('export names the origins to choose from, and what it does not write', () => {
     assert.equal(twoOrigins.code, 1);
     assert.equal(twoOrigins.stderr, `an OpenAPI document describes one origin; pass --origin with one of: ${BLOG}, http://cdn.example.test:8792\n`);
-    assert.equal(wacz.code, 1);
-    assert.equal(wacz.stderr, 'export --format wacz is not in this version of netcapture; --format openapi is\n');
+    assert.equal(bundle.code, 1);
+    assert.equal(bundle.stderr, 'export --format bundle is not in this version of netcapture; --format openapi and --format wacz are\n');
   });
 
   // --- options -----------------------------------------------------------------

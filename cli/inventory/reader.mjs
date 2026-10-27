@@ -27,6 +27,10 @@
 // read 4 seqs ahead of the one being digested, and held only until it is,
 // so that a capture of any size is never held whole; a chunk's bodies are
 // read again before the chunks after it.
+//
+// items() reads one capture the same way and gives its pages, entries and
+// events as they are, for the WACZ export (cli/commands/wacz.mjs), which
+// reads every body stored as a blob reference again.
 
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
@@ -160,11 +164,11 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
    * entries, and `n` then names another request. Such a body stays a blob
    * reference, not seen, and `stale` says the seq is not to be cached.
    */
-  async function rehydrate(id, project, entries, offset) {
+  async function rehydrate(id, project, entries, offset, want = (entry) => wanted(entry, maxBody)) {
     const jobs = [];
     let stale = false;
     entries.forEach((entry, i) => {
-      if (wanted(entry, maxBody)) {
+      if (want(entry)) {
         jobs.push(
           getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true }).then((body) => {
             if (sameRequest(entry, body?.entry)) {
@@ -314,7 +318,64 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     return out;
   }
 
-  return { listing, readCaptures, read };
+  /**
+   * Every page, entry and event of capture `row` of `project`, in seq order,
+   * as harItems() gives a HAR's (har-split.mjs): { kind, value, n }, an
+   * entry's `n` its place in the capture, as view=index numbers it. Through
+   * the chunk views when the server offers them, read READ_AHEAD seqs ahead,
+   * each chunk's pages, then its entries, then its events, an entry for
+   * which `want(entry)` is true read again with view=entry when it is the
+   * chunk's request (see rehydrate()); else through the HAR download, read a
+   * piece at a time. onStart({ via, chunks }) is told which, before the
+   * first item. The export of a capture reads it so.
+   */
+  async function* items(row, project, { want = (entry) => wanted(entry, maxBody), onStart = () => {} } = {}) {
+    if (!(await chunkViews())) {
+      onStart({ via: 'har', chunks: null });
+      const res = await run(() => get(withProject(row.id, project)));
+      async function* counted() {
+        for await (const piece of res.body) {
+          read.bytes += piece.byteLength;
+          yield piece;
+        }
+      }
+      try {
+        yield* harItems(counted());
+      } catch (err) {
+        if (err instanceof CliError) throw err;
+        fail(`the HAR download of ${plain(row.id, 120)}: ${printable(err.message, 300)}`);
+      }
+      read.chunks += 1;
+      return;
+    }
+    const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'));
+    const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
+    onStart({ via: 'chunks', chunks: list.length });
+    const fetching = new Map();
+    const readAhead = (k) => {
+      if (k >= list.length || fetching.has(k)) return;
+      const chunk = getJson(withProject(row.id, project, `&view=chunk&seq=${list[k].seq}`));
+      chunk.catch(() => {});
+      fetching.set(k, chunk);
+    };
+    for (let k = 0; k < READ_AHEAD; k++) readAhead(k);
+    let offset = 0;
+    for (let k = 0; k < list.length; k++) {
+      readAhead(k);
+      const chunk = await fetching.get(k);
+      fetching.delete(k);
+      readAhead(k + READ_AHEAD);
+      read.chunks += 1;
+      read.bytes += (list[k].bytes ?? 0) + (list[k].pages ?? 0) + (list[k].events ?? 0);
+      for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) yield { kind: 'page', value: page };
+      const { entries } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset, want);
+      for (let i = 0; i < entries.length; i++) yield { kind: 'entry', value: entries[i], n: offset + i };
+      for (const event of Array.isArray(chunk.events) ? chunk.events : []) yield { kind: 'event', value: event };
+      offset += entries.length;
+    }
+  }
+
+  return { listing, readCaptures, items, read };
 }
 
 const meta = (row) => ({ id: row.id, startedAt: row.startedAt ?? null, endedAt: row.endedAt ?? null, status: row.status ?? null, entries: row.entries ?? null, policy: row.policy ?? null });

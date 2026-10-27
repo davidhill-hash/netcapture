@@ -606,7 +606,7 @@ export const SKIP_LABELS = Object.freeze({
   failed: 'failed',
   preflight: 'preflight',
   'too-large': 'too large',
-  binary: 'not text (Text only)',
+  binary: 'binary (Text only)',
   'body-skipped': 'body not kept',
   'body-unavailable': 'body unavailable',
   'body-unread': 'body not read',
@@ -616,7 +616,7 @@ export const SKIP_LABELS = Object.freeze({
   ping: 'beacon',
   eventsource: 'event stream',
   websocket: 'WebSocket',
-  scheme: 'data:/blob:',
+  scheme: 'not http(s)',
   invalid: 'not a request',
 });
 
