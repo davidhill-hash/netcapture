@@ -421,6 +421,7 @@ const recordPage = async (p) => store.appendPage(await shown(), p);
 /** How many entries a capture has queued: the shown capture's unless another is named. */
 const queuedFor = async (captureId) => (await store.counts(captureId ?? (await shown()))).entries;
 const upload = await import('../upload.js');
+const { OUTLINE_LIMITS } = await import('../page.js');
 const defaultTimeouts = { ...upload.TIMEOUTS };
 /** How `promise` settled within `ms`: { settled, value }, settled false if it had not. */
 const within = (promise, ms) => {
@@ -4271,6 +4272,42 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.equal(refused.error, undefined);
     assert.equal(finishOf(captureId)?.events, kinds.length);
   });
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // The cap of outlines a capture records holds across a worker restart:
+  // the resumed worker counts on from the outlines recorded before it.
+  server.features = ['policy', 'events'];
+  storage.record = { ...ACTIONS, actions: false, outlines: true };
+  const capture = await send({ type: 'start', label: 'outline-cap-restart', project: 'blog' });
+  const { captureId } = capture;
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const oldPort = await agentPortFrom(contentScript());
+  const item = (n) => ({ at: Date.now(), url: 'https://example.com/', reason: 'manual', title: 'Example', viewport: { w: 800, h: 600, dpr: 1, x: 0, y: 0 }, total: n, nodes: [{ d: 0, role: 'main' }] });
+  const outlines = async () => [...sentEvents(captureId), ...(await queuedEvents(captureId))].filter((e) => e.kind === 'outline');
+  for (let n = 0; n < OUTLINE_LIMITS.perCapture - 1; n++) oldPort.post({ t: 'outline', item: item(n) });
+  const recordedBefore = OUTLINE_LIMITS.perCapture - 1;
+  await until(() => (storage.recorderState?.events ?? 0) >= recordedBefore + 1, 'the outlines before the restart counted in the state', 20_000);
+  registered.clear();
+  const handshakes = server.handshakes;
+  await import('../background.js?outline-cap-restart');
+  oldPort.drop();
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const port = await agentPortFrom(contentScript());
+  for (let n = 0; n < 4; n++) port.post({ t: 'outline', item: item(5000 + n) });
+  // Until one is said to be skipped, or 2 s, and time for the last of them to be recorded, or not.
+  for (const deadline = Date.now() + 2000; Date.now() < deadline && !(await outlines()).some((e) => e.skipped); ) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await stopAndDrain();
+  // Once each: a chunk the restart left pinned is sent again.
+  const all = [...new Map(sentEvents(captureId).filter((e) => e.kind === 'outline').map((e) => [e.id, e])).values()];
+  check('a capture resumed after a worker restart records outlines up to its cap counted from before, not afresh', () => {
+    assert.equal(all.filter((e) => !e.skipped).length, OUTLINE_LIMITS.perCapture);
+    assert.equal(all.filter((e) => !e.skipped && e.total >= 5000).length, 1);
+  });
+  check('and past it, the outlines of a frame are said to be skipped once a minute, not each', () => assert.equal(all.filter((e) => e.skipped === 'cap').length, 1));
   storage.record = null;
   server.features = null;
 }

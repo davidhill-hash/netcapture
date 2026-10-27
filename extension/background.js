@@ -123,6 +123,8 @@ const EMPTY_STATE = {
   events: 0,
   /** Value links made (see links.js), which a resume counts on from, so that a capture's cap holds across restarts. */
   links: 0,
+  /** Outlines recorded (see page.js), which a resume counts on from, for the same reason. */
+  outlines: 0,
   uploadEnabled: false,
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
@@ -1459,6 +1461,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
       synced: () => syncAgents(run),
       onEvent: (event) => queueEvent(run, event),
     });
+    // A resumed capture counts on from the outlines it recorded before, for
+    // its cap (OUTLINE_LIMITS.perCapture), as its links are.
+    if (resume) run.page.outlineCount = Number(resume.outlines) || 0;
   }
   // The armed agents' ports went with the old worker: they are asked back now.
   if (resume && run.agents) recallAgents(run);
@@ -1612,7 +1617,7 @@ function queueEvent(run, event) {
   const { captureId, ctx } = run;
   run.writes = run.writes.then(async () => {
     await store.appendEvent(captureId, event);
-    await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0 }, { captureId });
+    await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0, outlines: run.page.outlineCount }, { captureId });
     if (!sendsEvents(ctx)) return;
     // Counted once stored, so that the upload it calls for finds it queued.
     ctx.pendingEvents += 1;

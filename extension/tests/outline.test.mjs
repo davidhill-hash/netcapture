@@ -216,13 +216,25 @@ const SAVE = { role: 'button', name: 'Save', tag: 'button', rect: [120, 340, 64,
 }
 
 {
-  // The cap: after OUTLINE_LIMITS.perCapture, each is recorded as skipped.
-  const { recorder, events } = makeRecorder();
+  // The cap: after OUTLINE_LIMITS.perCapture, one is recorded as skipped.
+  const { recorder, events, env } = makeRecorder();
   for (let i = 0; i < OUTLINE_LIMITS.perCapture; i++) await recorder.agentOutline(TOP, outlineItem({ total: i }));
   const over = await recorder.agentOutline(TOP, outlineItem({ total: 9999 }));
-  check(`after ${OUTLINE_LIMITS.perCapture} outlines a capture records each as skipped, with no detail`, () => {
+  check(`after ${OUTLINE_LIMITS.perCapture} outlines a capture records one as skipped, with no detail`, () => {
     assert.equal(events.filter((e) => e.kind === 'outline' && e.detail).length, OUTLINE_LIMITS.perCapture);
     assert.deepEqual(over, { id: over.id, kind: 'outline', t: over.t, tab: 7, frame: 'MAIN', top: true, url: 'https://blog.example.com/admin/posts', page: 'page_a1b2c3d4_1', reason: 'action', skipped: 'cap' });
+  });
+  // More past the cap: a frame's are said to be skipped once a minute, each frame's on its own.
+  const at = outlineItem().at;
+  const within = [];
+  for (let i = 1; i <= 5; i++) within.push(await recorder.agentOutline(TOP, outlineItem({ at: at + i * 1000 })));
+  const inFrame = await recorder.agentOutline(FRAME, outlineItem({ url: 'https://pay.example.test/card', at: at + 6000 }));
+  env.clock += OUTLINE_LIMITS.skippedMs;
+  const later = await recorder.agentOutline(TOP, outlineItem({ at: at + OUTLINE_LIMITS.skippedMs }));
+  check(`past the cap, at most one outline of a frame every ${OUTLINE_LIMITS.skippedMs / 1000} s is recorded as skipped`, () => {
+    assert.deepEqual(within, [null, null, null, null, null]);
+    assert.equal(inFrame?.skipped, 'cap');
+    assert.equal(later?.skipped, 'cap');
   });
 }
 

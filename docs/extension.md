@@ -549,8 +549,10 @@ it, call it or change what it reads, and it cannot change the page.
   action it followed by the name the agent gave the action when it sent it,
   which the service worker turns into the action's event id. The service
   worker records an outline the same as its frame's last as `{same}`, and at
-  most 1,000 a capture. With Outlines and without Actions, the agent records
-  no action, and takes only the load, route, Snapshot now and Stop outlines.
+  most 1,000 a capture, counted on after a worker restart, and then says one
+  of a frame was skipped at most once a minute. With Outlines and without
+  Actions, the agent records no action, and takes only the load, route,
+  Snapshot now and Stop outlines.
 - **Stop** asks the armed agents for the actions they still hold, the field
   being edited committed, and with Outlines on for an outline of each frame
   as it is then, waits at most half a second for them, 1.5 seconds with

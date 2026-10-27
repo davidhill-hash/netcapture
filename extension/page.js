@@ -37,13 +37,14 @@ export const EVENT_MAX_BYTES = 16_384;
 /** The most an outline takes, its detail included (docs/protocol.md): the larger limit of its kind. */
 export const OUTLINE_MAX_BYTES = 262_144;
 /**
- * Outlines: at most `perCapture` a capture, then each is recorded as
- * skipped; at most `nodes` nodes each; the latest outline of at most
- * `frames` frames kept, for one the same as the one before; the latest
- * `refs` actions of a tab kept, for an outline to name the one it followed;
- * a manual outline (Snapshot now) taken within `manualMs` of the click.
+ * Outlines: at most `perCapture` a capture, then one of a frame at most
+ * every `skippedMs` is recorded as skipped; at most `nodes` nodes each; the
+ * latest outline of at most `frames` frames kept, for one the same as the
+ * one before; the latest `refs` actions of a tab kept, for an outline to
+ * name the one it followed; a manual outline (Snapshot now) taken within
+ * `manualMs` of the click.
  */
-export const OUTLINE_LIMITS = Object.freeze({ perCapture: 1000, nodes: 2000, frames: 200, refs: 200, manualMs: 10_000 });
+export const OUTLINE_LIMITS = Object.freeze({ perCapture: 1000, skippedMs: 60_000, nodes: 2000, frames: 200, refs: 200, manualMs: 10_000 });
 /**
  * The kinds of the Actions stream: what a capture records only with
  * Actions on. The others, session and gap, which describe the recording,
@@ -562,8 +563,14 @@ export class PageRecorder {
     this.agents = Boolean(agents);
     this.actions = Boolean(actions);
     this.outlines = Boolean(outlines);
-    /** Outlines recorded, for their cap; the latest of each frame, for one the same; the event ids of the agents' actions, for those an outline follows. */
+    /**
+     * Outlines recorded, for their cap, which a resumed capture sets to
+     * those it recorded before; when each frame's last was said to be
+     * skipped past it; the latest of each frame, for one the same; the event
+     * ids of the agents' actions, for those an outline follows.
+     */
     this.outlineCount = 0;
+    this.skippedAt = new Map();
     this.lastOutlines = new Map();
     this.actionIds = new Map();
     this.limits = limits;
@@ -1296,7 +1303,7 @@ export class PageRecorder {
     this.known.delete(tabId);
     this.tabs.delete(tabId);
     const ofTab = (key) => key.startsWith(`${tabId}:`);
-    for (const map of [this.dialogs, this.requested, this.started, this.prerenders, this.lastOutlines, this.actionIds]) {
+    for (const map of [this.dialogs, this.requested, this.started, this.prerenders, this.lastOutlines, this.skippedAt, this.actionIds]) {
       for (const key of [...map.keys()]) if (ofTab(key)) map.delete(key);
     }
   }
@@ -1778,7 +1785,16 @@ export class PageRecorder {
       reason,
       of,
     };
-    if (this.outlineCount >= OUTLINE_LIMITS.perCapture) return this.emit({ ...base, skipped: 'cap' });
+    const frameKey = `${source.tabId}:${top ? 0 : source.frameId}`;
+    // Past the cap: said once a minute for each frame, as nothing more of it is recorded.
+    if (this.outlineCount >= OUTLINE_LIMITS.perCapture) {
+      const said = this.skippedAt.get(frameKey);
+      if (said !== undefined && t - said < OUTLINE_LIMITS.skippedMs) return null;
+      this.skippedAt.delete(frameKey);
+      this.skippedAt.set(frameKey, t);
+      if (this.skippedAt.size > OUTLINE_LIMITS.frames) this.skippedAt.delete(this.skippedAt.keys().next().value);
+      return this.emit({ ...base, skipped: 'cap' });
+    }
     const live = this.mask ? this.liveText() : null;
     const nodes = [];
     for (const raw of item.nodes.slice(0, OUTLINE_LIMITS.nodes)) {
@@ -1816,7 +1832,6 @@ export class PageRecorder {
       }
     }
     // The same as its frame's outline before: named, rather than sent again.
-    const frameKey = `${source.tabId}:${top ? 0 : source.frameId}`;
     const key = JSON.stringify([event.url, title, viewport, nodes]);
     const before = this.lastOutlines.get(frameKey);
     if (before?.key === key) {

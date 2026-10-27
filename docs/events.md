@@ -358,7 +358,7 @@ a person has acted in it ([docs/extension.md](extension.md#the-page-agent)).
 | `nodes` | How many nodes it has |
 | `total` | How many elements the frame's document has, those of the shadow roots walked into included: `nodes` of `total` were kept |
 | `truncated` | `elements`, `nodes`, `bytes` or `time`, when the walk reached that budget and stopped there: 20,000 elements walked, 2,000 nodes, about 250 KB of nodes, 30 ms. The nodes it has are those before |
-| `skipped` | `cap`, for an outline past the capture's 1,000th, which has no detail |
+| `skipped` | `cap`, for an outline past the capture's 1,000th, which has no detail: one of a frame a minute at most, the rest of that minute not recorded at all. The count holds across a worker restart |
 | `detail.format` | `outline/1`, the shape of the nodes |
 | `detail.viewport` | The frame's viewport: its width and height (`w`, `h`) in CSS pixels, its `dpr`, and how far it was scrolled (`x`, `y`) |
 | `detail.nodes` | The nodes, in document order, each at its depth `d`: the number of nodes it is in |
