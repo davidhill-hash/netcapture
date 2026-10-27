@@ -406,7 +406,8 @@ async function runMode(t, mode, { ref, site, proxy }) {
     const tagsAfter = new Set();
     const pageProblems = [];
     for (const l of expected) {
-      const page = har.log.pages.find((p) => p.title === l.urls.doc);
+      // Found by its document's entry: a page is titled with its document's title.
+      const page = pagesById.get(byUrl.get(l.urls.doc)?.[0]?.pageref);
       if (!page) {
         pageProblems.push(`no page for ${l.tab}/${l.phase}`);
         continue;

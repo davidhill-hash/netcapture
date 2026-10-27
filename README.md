@@ -18,8 +18,9 @@ It consists of three parts:
 
 ## Features
 
-- Records the whole browser, not a single tab. Popups, iframes, service workers
-  and WebSocket frames are included.
+- Records the whole browser, not a single tab. Popups, iframes, service
+  workers, WebSocket frames and server-sent events are included, recorded as
+  they happen.
 - A capture spans navigations and reloads. It runs from Start to Stop.
 - Request and response headers are the values sent on the wire, including
   cookies. Response bodies and POST data are included.

@@ -459,9 +459,93 @@ project uses [Semantic Versioning](https://semver.org/).
   without the server holding its index, and within Vercel's 4.5 MB limit on
   responses that are not streamed. Their totals (`count`, `scanned`, `hits`)
   now follow the rows in the JSON.
+- **Text only** keeps the bodies of more types of text, which it skipped as
+  `binary`: scripts served as `application/x-javascript` or
+  `application/ecmascript`, every type with a `+json` or `+xml` suffix (such
+  as `application/problem+json`, `application/manifest+json` and
+  `application/atom+xml`), newline-delimited JSON (`application/x-ndjson`),
+  and a body of no type at all, up to 64 KB, when its bytes are UTF-8 text.
+  Chrome hands such a body over as base64, and one of newline-delimited
+  JSON too; both are kept as text.
+- A response that revalidated a cached one is recorded as the `304` the
+  server sent, with the body Chrome kept and its type in
+  `content.mimeType`. It was recorded as the `200` Chrome reports for it,
+  with the `304`'s headers, which have no `Content-Type`.
+- A capture's pages are titled with their documents' titles, as the tab
+  shows them once the page's head has been read, at `DOMContentLoaded`, or
+  at once for a page restored from the back/forward cache. They were titled
+  with their URLs, as a page whose document has no title still is: Chrome
+  titles such a document with its URL as it shows URLs, without `http://`
+  and with escapes decoded (`localhost:3000/login?password=päss%21word`),
+  which is no title, and so is not taken for one. A title is masked as a
+  URL is, the credentials of a query string in it, whatever comes before
+  it, a host and a port included, and clipped to 300 characters. It is
+  read only from a document whose URL the URL filters let through: one
+  **Only record URLs matching** leaves out keeps its URL.
+- A tab open when recording starts, on a URL the URL filters let through,
+  gets a page of the capture at once, a baseline page marked
+  `_baseline: true`, titled as the tab shows it, and its requests are filed
+  under it until it navigates. Such a tab had no
+  page until then, and its requests none. With **Actions** on, its
+  `navigate` event, how `existing`, names that page.
+- A WebSocket is recorded as it happens, as a handshake entry
+  (`_segment: 0`), filed when the handshake completes, with the request and
+  response headers Chrome reports for it, then segments (`_segment: 1, 2,
+  ...`) of the frames since the one before, each filed 10 seconds after its
+  first frame, at 500 frames or 256 KB of them, and at the close or Stop.
+  Readers join them by `_requestId`, and `netcapture entry` prints any of
+  them as the whole socket, on a server with the events feature, whose
+  index rows name requests, so that `fields`, which lists a value sent over
+  a socket under its handshake row, leads to the frame. A socket was one
+  entry, filed only when it closed or at Stop, with no headers, so a socket
+  open for long sat in the service worker's memory and could make an entry
+  too large to upload. A socket that fails before its handshake completes
+  is one entry of status `0` with Chrome's error in `_error`, where it was
+  `101`: Chrome's words, up to the first value its message quotes, which
+  can be the server's response headers as they were sent; the error frame
+  keeps the whole message.
+- A WebSocket frame larger than 65,536 bytes is clipped to them and marked
+  `_truncated: true`, with its length in `_bytes`; a binary frame's base64
+  is clipped to whole bytes. A frame over 64,000 characters had
+  `…[truncated]` appended, which made a binary frame's base64 undecodable.
+- The messages of a page's `EventSource` (server-sent events) are recorded,
+  in `_eventSourceMessages`, as `{time, eventName, eventId, data}`, as a
+  WebSocket's frames are: its request is its handshake entry, filed once its
+  response has come and without a body, and its messages go in segments
+  until the stream ends. They were not recorded, and the request was filed
+  only when the stream ended.
+- The CLI is a directory of modules: `cli/netcapture.mjs` runs the commands
+  in `cli/commands/`, which share the modules of `cli/lib/`. It is run from a
+  clone or through `npm link`, as before, and every command takes the same
+  arguments and prints what it printed.
+- `cli/lib/normalise.mjs`, a shared reader of a capture's entries, reads
+  them as a reader means them: a live channel's handshake entry and
+  segments joined by `_requestId` into one, as release 1.0 recorded a
+  socket, with each frame an upload left out as `{"_dropped": true}` in its
+  place, so that a frame is where value links and `_masked` say it is, and
+  a `304` with the body Chrome kept read as the `200` it stands for, with a
+  `Content-Type` from Chrome's `mimeType` where the response has none.
+  `netcapture entry` reads a live channel through it; the other commands
+  and the web UI show entries as stored, a channel's segments each as an
+  entry of its own. docs/cli.md, under Reading entries, says how a script
+  can read a downloaded HAR with it. Each module of `cli/lib` comes with a
+  hand-written `.d.mts`, for the web UI.
 
 ### Fixed
 
+- A document the **Never record URLs matching** filter leaves out has a page
+  of the capture with an empty title. Its page was titled with its URL, so
+  the URL of a page the filter was to keep out was uploaded all the same.
+  What its tab requests that the filters let through is still filed under
+  it, as when a single-page app's sign-in view moves on within it to views
+  that are recorded.
+- `netcapture index` and `search` print a request's URL as it is only when
+  it is printable ASCII with no space, its error only when it is printable
+  ASCII, and its method and status only when each is a single word, as
+  they print what Chrome and the extension write; anything else quoted,
+  with control characters and terminal escapes written out, and clipped.
+  They printed them as stored, so an imported HAR could send escape
+  sequences to the terminal, or text that passed for the CLI's own.
 - With **Tabs** set to the active tab, Start records the active tab of the
   window whose toolbar popup was used. It took the active tab of the last
   focused window, which is the same window when the popup is opened with a

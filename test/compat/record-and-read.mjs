@@ -3,6 +3,7 @@
 // pushed as one chunk; a page with a WebSocket; Stop. Then the capture is
 // read back with this checkout's CLI, and every count must agree.
 
+import { normaliseEntries } from '../../cli/lib/normalise.mjs';
 import * as h from '../e2e/lib/index.mjs';
 
 export async function recordAndRead(t, { ext, browser, site, server, label, project = 'acme-shop' }) {
@@ -22,10 +23,13 @@ export async function recordAndRead(t, { ext, browser, site, server, label, proj
   await page.goto(site.url(`/fetch-page?token=${token}`));
   await h.pageDone(page);
   await ext.waitForEntries(3);
+  // This checkout's extension sent a chunk at Start, with the page of the
+  // tab open then (a baseline page); release 1.0.0's had none to send.
+  const before = await ext.status();
   const pushed = await ext.pushNow();
   t.check(
     'Push now uploads the first page as a chunk',
-    pushed.uploaded === 3 && pushed.pending === 0 && pushed.seq === 1 && pushed.lastError === null,
+    pushed.uploaded === 3 && pushed.pending === 0 && pushed.seq === (before.seq ?? 0) + 1 && pushed.lastError === null,
     JSON.stringify({ uploaded: pushed.uploaded, pending: pushed.pending, seq: pushed.seq, lastError: pushed.lastError }),
   );
 
@@ -40,7 +44,7 @@ export async function recordAndRead(t, { ext, browser, site, server, label, proj
   const st = stopped.state;
   t.check(
     'Stop uploads everything, with no error',
-    st.pending === 0 && st.lastError === null && st.uploaded === st.entries && st.seq === 2 && (await ext.queueCounts()).entries === 0,
+    st.pending === 0 && st.lastError === null && st.uploaded === st.entries && st.seq === pushed.seq + 1 && (await ext.queueCounts()).entries === 0,
     JSON.stringify({ entries: st.entries, uploaded: st.uploaded, pending: st.pending, seq: st.seq, lastError: st.lastError }),
   );
 
@@ -63,7 +67,9 @@ export async function recordAndRead(t, { ext, browser, site, server, label, proj
     t.check('cli entry has the response body', JSON.parse(entry.response.content.text).token === token, entry.response.content.text?.slice(0, 80));
   }
   const har = await h.cliGetHar(captureId, { url: server.url, project });
-  const ws = har.log.entries.find((e) => e.request.url.includes(`token=${wsToken}`) && e._resourceType === 'WebSocket');
+  // One entry for the socket from release 1.0.0's extension; a handshake
+  // entry and segments from this checkout's, which readers join into one.
+  const ws = normaliseEntries(har.log.entries).find((e) => e.request.url.includes(`token=${wsToken}`) && e._resourceType === 'WebSocket');
   t.check(
     'cli get writes a HAR with every entry, the socket with its frames',
     har.log.version === '1.2' &&

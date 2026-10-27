@@ -114,6 +114,8 @@ compatible: existing extensions must continue to work with newer servers.
 ## Guidelines
 
 - Keep the CLI, the reference server and the extension free of dependencies.
+- A module of `cli/lib/` has a hand-written `.d.mts` beside it that declares
+  its exports, which `npm test` and `npm run typecheck` check.
 - Do not commit captures, HAR files or secrets.
 - Use neutral names in examples and tests (`acme-shop`, `example.com`).
 - Describe the reason for a change in the commit message.

@@ -1,0 +1,31 @@
+// Types of client.mjs, written by hand (see normalise.d.mts).
+
+import type { Flag } from './args.mjs';
+
+export declare const PROTOCOL_VERSION: 1;
+
+/** A failure the CLI reports with its message alone, and exit status 1. */
+export declare class CliError extends Error {}
+export declare function fail(message: string): never;
+/** The path of a capture's read route, with its project and further query (`&view=…`). */
+export declare const withProject: (id: string, project: string, extra?: string) => string;
+
+/** A row of the capture listing (docs/protocol.md). */
+export interface CaptureRow {
+  id: string;
+  project: string;
+  [member: string]: unknown;
+}
+
+export interface Client {
+  base: string;
+  secret: string | null;
+  auth: { 'x-netcapture-secret': string };
+  api(path: string, init?: RequestInit): Promise<Response>;
+  captures(project: string | null, options?: { limit?: string | number | null; before?: string | null }): Promise<CaptureRow[]>;
+  projectOf(id: string): Promise<string>;
+  capabilities(): Promise<Record<string, unknown> | null>;
+  requireEvents(): Promise<void>;
+}
+
+export declare function createClient(options: { base: string; secret: string | null; flag: Flag }): Client;

@@ -20,6 +20,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
@@ -202,13 +203,27 @@ await h.scenario('value-links', async (t) => {
     said([...linkTo(caption, 'kind=links-upload'), ...linkTo(file, 'kind=links-upload')]),
   );
   const message = commit('say');
-  const socket = entries.find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-links`));
+  // The socket's handshake entry and segments, read as one: a link counts
+  // a frame among all of the socket's.
+  const socket = joinChannel(entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-links`)));
   const frameLinks = links.filter((l) => message && l.e === message.id && l.req === socket?._requestId);
   const sentAt = (l) => Number(/^ws:(\d+):/.exec(l.at)?.[1]);
   t.check(
     "a WebSocket frame: ws:<i>:$.text, by the socket's request id, where <i> is the frame's place among the socket's frames",
     frameLinks.length === 1 && /^ws:\d+:\$\.text$/.test(frameLinks[0].at) && socket?._webSocketMessages?.[sentAt(frameLinks[0])]?.type === 'send' && JSON.parse(socket._webSocketMessages[sentAt(frameLinks[0])].data).text === TYPED.message,
     JSON.stringify({ frameLinks, frames: socket?._webSocketMessages?.map((m) => m.type) }),
+  );
+  // The path docs/cli.md gives: fields names the socket's handshake row,
+  // and entry prints that row as the whole socket, frame <i> in its place.
+  const sentOn = (r) => r.fields.find((f) => message && f.id === message.id && /^ws:\d+:/.test(f.at));
+  const wsRequest = fieldsJson.requests.find(sentOn);
+  const wsAt = wsRequest ? sentOn(wsRequest).at : null;
+  const printed = wsRequest ? JSON.parse(await h.cli(['entry', captureId, String(wsRequest.n), '--project', PROJECT], { url: ref.url })) : null;
+  const printedFrame = printed?._webSocketMessages?.[Number(/^ws:(\d+):/.exec(wsAt ?? '')?.[1])];
+  t.check(
+    "fields names the socket's row, and entry prints it whole, with the frame the link names in its place",
+    printed?._segments >= 2 && printed._requestId === socket?._requestId && printedFrame?.type === 'send' && JSON.parse(printedFrame.data).text === TYPED.message,
+    JSON.stringify({ n: wsRequest?.n, at: wsAt, segments: printed?._segments, frame: printedFrame }),
   );
   const tag = commit('tag');
   t.check('a GraphQL mutation: its variables, body:$.variables.name', linkTo(tag, 'kind=links-tag').some((l) => l.at === 'body:$.variables.name' && l.match === 'exact'), said(linkTo(tag, 'kind=links-tag')));

@@ -2,16 +2,17 @@
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
 on a netcapture server, and reads the page activity they recorded. It is a
-Node.js program with no dependencies, run from a clone of the repository, or
-through `npm link` as below. It is not a single file to copy:
-`cli/netcapture.mjs` imports `cli/lib/events.mjs`, which prints page
-activity, and the extension's `extension/policy.js`, which defines the
-recording policy it prints.
+directory of Node.js modules with no dependencies, run from a clone of the
+repository, or through `npm link` as below. It is not a single file to copy:
+`cli/netcapture.mjs` runs the commands in `cli/commands/`, which share the
+modules in `cli/lib/`, and imports the extension's `extension/policy.js`,
+which defines the recording policy it prints.
 
 - [Install](#install)
 - [Configure](#configure)
 - [Commands](#commands)
 - [Working with large captures](#working-with-large-captures)
+- [Reading entries](#reading-entries)
 - [Text a page wrote](#text-a-page-wrote)
 - [Exit status](#exit-status)
 
@@ -120,6 +121,15 @@ policy: Network only · bodies text ≤2M · credentials masked · cookies kept
 Prints one HAR entry as JSON, including headers, POST data and the response
 body. `<n>` is the index shown by `index` and `search`.
 
+A row of a live channel, a WebSocket's or an `EventSource`'s handshake entry
+or any of its segments, prints the whole channel: its entries joined as
+[Reading entries](#reading-entries) says, with `_segments` the number joined,
+so that frame `i` of its `_webSocketMessages` is the frame a value link
+names `ws:<i>`. It finds them by the index rows that share the channel's
+request id (`req`), tab and type, which a server with the
+[`events` feature](protocol.md#events) gives; on a server without it, the
+row prints as stored.
+
 ### `events <id> [--kind <list>] [--tab <n>] [--grep <regex>] [--after <n>] [--limit <n>] [--format text|json]`
 
 Prints a capture's page activity, one line per event, in the order recorded:
@@ -208,7 +218,9 @@ r640  GET     wss://blog.example.com/live
 
 Where a value went is as [docs/events.md](events.md#link) names it:
 `query:<name>`, `path:<i>`, `form:<name>`, `part:<name>`, `body:<path>`, `body`,
-`ws:<i>:<path>` for the `i`-th frame of a WebSocket. A value the request sent
+`ws:<i>:<path>` for the `i`-th frame of a WebSocket, counted across its
+segments: such a value is listed under the socket's handshake row, which
+`entry` prints with every frame of the socket. A value the request sent
 other than exactly as it was entered says how: `(other case)`, `(digits
 only)`, `(while typing)` for one the field held while it was typed into, as
 an autosave sends, `(prefix while typing)` for its start, as a typeahead
@@ -325,6 +337,50 @@ To find a specific request, use `index` or `search` to locate it and `entry` to
 read it, rather than downloading the whole file with `get`. The index of a
 capture is typically a few hundred kilobytes and contains no bodies.
 
+## Reading entries
+
+`index`, `search` and `get` give entries as the server stores them, as the
+extension recorded them, and so does the web UI: a live channel's handshake
+entry and each of its segments as entries of their own, and a revalidated
+response as the `304`. Two kinds of entry are recorded as facts that a
+reader means otherwise, and `cli/lib/normalise.mjs`, the CLI's shared
+reader, reads them as such: `entry` prints a live channel through it,
+whole, and a script can read a downloaded HAR with it (below).
+
+- **Live channels.** A WebSocket, or the stream of an `EventSource`, is
+  recorded as it happens: a handshake entry (`_segment: 0`), then segments
+  of its frames or messages (`_segment: 1, 2, ...`), all with the channel's
+  `_requestId` (see [Live channels](extension.md#live-channels)). `index`
+  lists each of them, a row per entry, and `entry` prints any of them as the
+  whole channel. Read whole, they are one entry: the
+  handshake's request and response, every frame or message in order, in
+  `_webSocketMessages` or `_eventSourceMessages`, and a `time` to the end of
+  the last segment, with `_segments` the number of entries joined and
+  `_segmentsMissing` how many were not there. A segment's `_masked` places
+  name its own frames; joined, they count from the channel's first frame. A
+  frame an upload left out of a segment, cut to fit after a `413` and
+  counted in `_webSocketMessagesDropped` or `_eventSourceMessagesDropped`,
+  is `{"_dropped": true}` in its place, after the frames the segment kept,
+  so that frame `i` of the joined list is the channel's frame `i`, as
+  `_masked` places and value links (`ws:<i>`) count them.
+- **Revalidated responses.** A `304` that revalidated a cached response
+  carries the body Chrome kept, and Chrome reports no `Content-Type` for it.
+  With a body, it reads as the `200` it stands for, marked `_revalidated:
+  true`. A response with a body and no `Content-Type` reads as having the
+  type Chrome gave it (`content.mimeType`), with `charset=utf-8` for a text
+  body, which Chrome has already decoded.
+
+`normaliseHar(har)`, `normaliseEntries(entries)` and `normaliseEntry(entry)`
+give a reader's view and leave what they are given as it was, so a script
+can read a HAR from `get` with them:
+
+```js
+import { readFileSync } from 'node:fs';
+import { normaliseHar } from './cli/lib/normalise.mjs';
+
+const har = normaliseHar(JSON.parse(readFileSync('capture.har', 'utf8')));
+```
+
 ## Text a page wrote
 
 Titles, URLs, dialog messages, notes and the names of what was clicked in a
@@ -343,7 +399,12 @@ digits and `_ . : @ + - [ ]`, and quoted like a title otherwise. Where a
 link says a value went (`form:post[title]`), which holds the names of form
 fields and JSON keys a page chose, and a request's URL in `fields`, are
 printed as they are only when they are printable ASCII with no space, quote,
-backslash or parenthesis, and quoted otherwise.
+backslash or parenthesis, and quoted otherwise. `index` and `search` print a
+request's URL as it is when it is printable ASCII with no space, its error
+when it is printable ASCII, and its method and status as such a member, as
+they print what Chrome and the extension write (`net::ERR_ABORTED`, `still
+in flight when the recording stopped`), and quote anything else an entry
+holds, as an imported HAR can.
 
 ## Exit status
 

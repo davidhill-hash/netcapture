@@ -14,7 +14,9 @@
 //     response on the next requestWillBeSent, so each hop ends at that point
 //     and a new one starts.
 
-import { byteSize } from './batch.js';
+import { byteSize, utf8Length } from './batch.js';
+// Whether a tab's document has a title of its own, and its title masked.
+import { documentTitle, maskTitle } from './title.js';
 // A classic script that defines globalThis.netcaptureMask (see its header).
 import './mask.js';
 
@@ -44,15 +46,38 @@ const ORPHAN_EXTRA_INFO_MS = 30_000;
 /** The most live values a capture keeps for the URLs of the documents they masked. See Capture.pinned. */
 const PINNED_MAX = 100;
 
-/** The most characters of a WebSocket frame that are kept. */
-const FRAME_CHARS = 64_000;
+/**
+ * A live channel's frames go out as a segment once there are `frames` of
+ * them, or `bytes` of their data, or `ms` after the first of them, and a
+ * frame larger than `frameBytes` bytes is clipped to them. See queueFrame().
+ */
+export const SEGMENTS = Object.freeze({ ms: 10_000, bytes: 262_144, frames: 500, frameBytes: 65_536 });
 
-/** A frame's text cut to FRAME_CHARS, once it is masked if it was sent. */
-function clipFrame(message) {
-  if (message.data.length > FRAME_CHARS) message.data = `${message.data.slice(0, FRAME_CHARS)}…[truncated]`;
-}
+/** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
+const PAGE_TITLE_MAX_CHARS = 300;
+/**
+ * How long a read of a tab (chrome.tabs.get, for its title) is waited for,
+ * in milliseconds. Chrome answers at once; one that does not is given up, so
+ * that neither the page's timings nor Stop wait on it.
+ */
+const TAB_READ_MS = 2000;
 
-const TEXTUAL = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded|graphql|ld\+json|xhtml\+xml)|image\/svg)/i;
+/**
+ * The response types whose bodies are text, which bodies: 'text' keeps:
+ * every text/ type; JSON and JavaScript under their every name; XML, forms
+ * and GraphQL; newline-delimited JSON; and every type with a +json or +xml
+ * suffix, such as application/problem+json, application/manifest+json,
+ * application/atom+xml and image/svg+xml. Chrome gives a response's type
+ * without its parameters.
+ */
+const TEXTUAL =
+  /^(?:text\/|application\/(?:json|javascript|x-javascript|ecmascript|x-ecmascript|xml|x-www-form-urlencoded|graphql|(?:x-)?ndjson)|[\w.+-]+\/[\w.+-]*\+(?:json|xml)\s*(?:;|$))/i;
+/**
+ * A body of no type at all is read up to this size, and kept as text when
+ * its bytes are text (see readBody()): a server that sends JSON or a script
+ * without a Content-Type is common, and such a body is small.
+ */
+const UNTYPED_TEXT_MAX_BYTES = 65_536;
 
 /**
  * The origin of `url`, such as https://example.com:8443, or null for a URL
@@ -81,6 +106,43 @@ function originOf(url) {
  * is covered too.
  */
 const SECRET_HEADER = 'x-netcapture-secret';
+
+const withoutHash = (url) => {
+  const text = String(url ?? '');
+  const hash = text.indexOf('#');
+  return hash === -1 ? text : text.slice(0, hash);
+};
+
+/** `text` cut to at most `max` characters, never inside a surrogate pair. */
+function clipChars(text, max) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/** How long the `_error` of a WebSocket that failed is, in characters. */
+const SOCKET_ERROR_MAX_CHARS = 200;
+
+/**
+ * What `_error` says of a WebSocket that failed, from Chrome's message for
+ * it (Network.webSocketFrameError): the message, up to the colon before the
+ * first value it quotes, or before a control or format character. Chrome
+ * quotes in it the server's response headers as they were sent, bytes and
+ * all ("Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header
+ * value '…' in response does not match any of sent values"), which the
+ * error frame keeps; `_error` holds Chrome's own words, clipped, as it does
+ * Chrome's error names for a request that failed.
+ */
+function socketError(message) {
+  if (typeof message !== 'string' || !message) return undefined;
+  let end = message.search(/['"\p{Cc}\p{Cf}]/u);
+  if (end !== -1) {
+    const colon = message.lastIndexOf(':', end);
+    if (colon > 0) end = colon;
+  }
+  const text = clipChars((end === -1 ? message : message.slice(0, end)).trimEnd(), SOCKET_ERROR_MAX_CHARS);
+  return text || undefined;
+}
 
 /** CDP returns headers as an object whose values may be "\n"-joined duplicates. */
 function headerArray(headers, redact) {
@@ -175,6 +237,16 @@ function bytesToBase64(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(binary);
+}
+
+/** What `base64` decodes to, as text, when it is UTF-8 with no NUL character in it; else null. */
+function utf8Text(base64) {
+  try {
+    const text = utf8Strict.decode(base64ToBytes(base64));
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
 }
 
 /** The number of bytes base64 `text` holds. */
@@ -528,6 +600,8 @@ export class Capture {
    * @param {object} opts
    * @param {object} opts.config          resolved config (see config.js)
    * @param {(url: string) => boolean} opts.matches  URL filter
+   * @param {(url: string) => boolean} [opts.excluded]  whether the exclude
+   *        filter leaves out a document at `url`, whose page is then untitled
    * @param {(entry: object) => void} opts.onEntry
    * @param {(page: object) => void} opts.onPage
    * @param {(target: object, method: string, params?: object) => Promise<any>} opts.send
@@ -542,16 +616,30 @@ export class Capture {
    *        value links (links.js), handed each entry and each text frame a
    *        page sends as they were sent, so that what a person typed is
    *        found in them, with where masking replaced values in them
+   * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]
+   *        chrome.tabs.get, which gives a page its document's title
+   * @param {number} [opts.tabReadMs]  see TAB_READ_MS
+   * @param {{ms: number, bytes: number, frames: number, frameBytes: number}} [opts.segments]  see SEGMENTS
    */
-  constructor({ config, matches, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null }) {
+  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS }) {
     this.config = config;
     this.matches = matches;
+    this.excluded = excluded;
     this.onEntry = onEntry;
     this.onPage = onPage;
     this.send = send;
     this.secrets = secrets;
     this.synced = synced;
     this.links = links;
+    this.tabInfo = tabInfo;
+    this.tabReadMs = tabReadMs;
+    this.segments = segments;
+    /**
+     * The URL each page was opened at, as the tab reported it, unmasked: a
+     * title is taken only while the tab still shows it. Kept apart from the
+     * page, which is stored and uploaded as it is.
+     */
+    this.pageUrls = new WeakMap();
     /**
      * The values that masked the URL of a document, and their reasons, at
      * most PINNED_MAX. They stay masked for the rest of the capture: what
@@ -569,8 +657,10 @@ export class Capture {
     this.requests = new Map();
     /** tabId to current page ref, so entries can be grouped by navigation. */
     this.pages = new Map();
-    /** Open websockets, emitted with their frames on close or at stop. */
+    /** Open WebSockets, as live channels (see queueFrame()). */
     this.sockets = new Map();
+    /** Open EventSource streams, as live channels, by the key of their request. */
+    this.streams = new Map();
     /**
      * The targets Chrome auto-attached in recorded tabs (out-of-process
      * frames, workers, prerendering pages), by `${tabId}:${sessionId}`, as
@@ -628,6 +718,11 @@ export class Capture {
   /** A URL as the capture records it: masked, unless masking is off. */
   maskUrl(url) {
     return this.mask ? this.mask.maskUrl(url, this.liveValues()) : url;
+  }
+
+  /** A page's title masked as a URL is (see maskTitle() in title.js). */
+  maskTitle(title) {
+    return maskTitle(title, (url) => this.maskUrl(url));
   }
 
   /**
@@ -763,8 +858,11 @@ export class Capture {
         return this.onLoadingFailed(source, params);
       case 'Network.requestServedFromCache':
         return this.onServedFromCache(source, params);
+      case 'Network.eventSourceMessageReceived':
+        return this.onEventSourceMessage(source, params);
       case 'Network.webSocketCreated':
       case 'Network.webSocketWillSendHandshakeRequest':
+      case 'Network.webSocketHandshakeResponseReceived':
       case 'Network.webSocketFrameSent':
       case 'Network.webSocketFrameReceived':
       case 'Network.webSocketFrameError':
@@ -913,6 +1011,12 @@ export class Capture {
       this.pages.delete(source.tabId);
       return;
     }
+    // A document the exclude filter leaves out is a page of the capture
+    // still, which what its tab requests that the filters let through is
+    // filed under, as a single-page app's sign-in view moves on to views
+    // that are recorded within it; but its page holds nothing of it, its URL
+    // nor its title, as it is no navigate event (page.js).
+    const excluded = this.excluded(frame.url || '');
     // The document this navigation loaded was requested, and got its
     // response, before the page existed. Its request id is the navigation's
     // loader id, and it is still in flight: the body reaches the page after
@@ -937,17 +1041,56 @@ export class Capture {
       _startTs: document?.startTs ?? null,
     };
     this.pages.set(source.tabId, page);
+    this.pageUrls.set(page, frame.url || 'about:blank');
     if (document) document.pageref = page.id;
     // The URL may carry a value a page agent sent before the navigation:
     // the page is recorded once the agents have handed them over (see
-    // agentsSynced()), and its timings wait for it.
+    // agentsSynced()), and its timings wait for it. Its document's title may
+    // have been read meanwhile (see onPageTiming), and is kept.
     const synced = this.agentsSynced();
     if (synced) await synced;
-    page.title = this.maskUrl(frame.url || 'about:blank');
+    page.title ??= excluded ? '' : this.maskUrl(frame.url || 'about:blank');
+    // A page restored from the back/forward cache fires no DOMContentLoaded:
+    // its document, title included, is there already.
+    if (params.type === 'BackForwardCacheRestore') await this.readTitle(source.tabId, page);
     this.onPage({ ...page });
   }
 
-  onPageTiming(source, method, params) {
+  /**
+   * Open a page for a tab that was open when recording started, marked
+   * `_baseline: true`: it loaded its document before the debugger was
+   * attached, so no navigation opens one, and what it requests from now on
+   * is filed under it. Titled with its document's title, else its URL, as
+   * chrome.tabs.get gives them. None for an empty tab, one on the netcapture
+   * server, one whose URL the URL filters leave out, whose document the
+   * capture would not have recorded, one that cannot be read, or one whose
+   * navigation the debugger reported first, which opened its page. Returns
+   * the page, or null.
+   */
+  async baseline(tabId) {
+    if (this.pages.has(tabId)) return null;
+    const at = Date.now();
+    const info = await this.readTab(tabId);
+    const url = typeof info?.url === 'string' ? info.url : '';
+    if (!url || url === 'about:blank' || this.onServer(url) || !this.matches(url) || this.pages.has(tabId)) return null;
+    this.pageSeq += 1;
+    const title = documentTitle(info);
+    const page = {
+      id: `page_${this.pageTag}_${this.pageSeq}`,
+      startedDateTime: new Date(at).toISOString(),
+      title: title === null ? this.maskUrl(url) : clipChars(this.maskTitle(title), PAGE_TITLE_MAX_CHARS),
+      pageTimings: { onContentLoad: -1, onLoad: -1 },
+      _baseline: true,
+      _tabId: tabId,
+      _startTs: null,
+    };
+    this.pages.set(tabId, page);
+    this.pageUrls.set(page, url);
+    this.onPage({ ...page });
+    return page;
+  }
+
+  async onPageTiming(source, method, params) {
     // Only the tab's own page times its HAR page. An out-of-process frame
     // fires DOMContentLoaded and load of its own, and so does a page Chrome
     // is prerendering, on their sessions: taken here, they would replace the
@@ -959,8 +1102,50 @@ export class Capture {
     const ms = Math.max(0, (params.timestamp - page._startTs) * 1000);
     if (method === 'Page.domContentEventFired') page.pageTimings.onContentLoad = ms;
     else page.pageTimings.onLoad = ms;
+    // The document's head has been read by DOMContentLoaded, its title with it.
+    if (method === 'Page.domContentEventFired') await this.readTitle(source.tabId, page);
     // Re-emitted under the same id, once it has its title. The server keeps the last version.
     if (page.title != null) this.onPage({ ...page });
+  }
+
+  /** What chrome.tabs.get says of a tab, or null when it fails or does not answer within tabReadMs. */
+  readTab(tabId) {
+    let timer;
+    return Promise.race([
+      Promise.resolve()
+        .then(() => this.tabInfo(tabId))
+        .catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), this.tabReadMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * Title `page` with the title of the document its tab shows, masked like a
+   * URL, as page.js masks a navigate event's: while it is still the tab's
+   * page, and the tab still shows the URL it was opened at, apart from the
+   * fragment. A document without a title of its own keeps its URL. One
+   * whose URL the URL filters leave out keeps what it has, its URL, or
+   * nothing when the exclude filter left it out: the capture takes what is
+   * a document's own only from one it records, as it records its request.
+   * Like the URL, it is masked once the page agents have handed over what
+   * they sent (see agentsSynced()). Returns whether the title changed.
+   */
+  async readTitle(tabId, page) {
+    if (!this.matches(this.pageUrls.get(page) ?? '')) return false;
+    const info = await this.readTab(tabId);
+    const current = () => this.pages.get(tabId) === page && withoutHash(info.url) === withoutHash(this.pageUrls.get(page));
+    if (!info || !current()) return false;
+    const raw = documentTitle(info);
+    if (raw === null) return false;
+    const synced = this.agentsSynced();
+    if (synced) await synced;
+    if (!current()) return false;
+    const title = clipChars(this.maskTitle(raw), PAGE_TITLE_MAX_CHARS);
+    if (title === page.title) return false;
+    page.title = title;
+    return true;
   }
 
   // --- requests ------------------------------------------------------------
@@ -1131,6 +1316,9 @@ export class Capture {
       if (!hop.pageref) hop.pageref = this.pageRef(source.tabId);
     }
     this.learnExtraInfo(req, hop, params.hasExtraInfo);
+    // An EventSource whose stream has begun: a live channel, whose messages
+    // come as they are sent, until it ends.
+    if (!hop.skipped && hop.resourceType === 'EventSource' && params.response?.status === 200) this.openStream(req, hop, params.timestamp);
   }
 
   onDataReceived(source, params) {
@@ -1162,6 +1350,7 @@ export class Capture {
     const req = this.requests.get(this.key(source, params.requestId));
     const hop = req && this.end(req);
     if (!hop) return;
+    if (hop.live) return this.closeStream(req, hop, params.timestamp);
     hop.endTs = params.timestamp;
     if (params.encodedDataLength) hop.encodedLength = params.encodedDataLength;
     await this.finish(req, hop);
@@ -1171,6 +1360,7 @@ export class Capture {
     const req = this.requests.get(this.key(source, params.requestId));
     const hop = req && this.end(req);
     if (!hop) return;
+    if (hop.live) return this.closeStream(req, hop, params.timestamp, params.errorText || 'failed');
     hop.endTs = params.timestamp;
     hop.error = params.errorText || 'failed';
     hop.blockedReason = params.blockedReason;
@@ -1232,6 +1422,284 @@ export class Capture {
     }
   }
 
+  // --- live channels ---------------------------------------------------------
+  //
+  // A WebSocket, and an EventSource's stream (see openStream()), is recorded
+  // as it happens, so that a channel open for an hour never sits in the
+  // worker's memory, never makes one entry too large to upload, and survives
+  // a worker restart up to its last segment. Its handshake entry
+  // (_segment: 0) goes out when the handshake completes, with the request
+  // and response headers Chrome reports for it; then segments (_segment: 1,
+  // 2, ...), each with the frames since the one before, in
+  // _webSocketMessages or _eventSourceMessages (see segmentOut()). Readers
+  // concatenate them by _requestId (cli/lib/normalise.mjs). 1.0.1 emitted
+  // one entry per socket, at its close or at Stop, with no headers, and
+  // dropped an event stream's messages.
+  //
+  // A channel is { kind, key, requestId, tabId, url, method, httpVersion,
+  // status, statusText, resourceType, mimeType, pageref, madeBy, madeByUrl,
+  // prerender, clock, open, segment, from, lastTs, seg, frames, timer,
+  // masking, out, maskedUrl, urlMasked }: `open` once its segments can be
+  // cut, a socket's once its handshake completed, a stream's from its
+  // start; `segment` the number of the next segment, `from` the monotonic
+  // time it starts at, `seg` its frames so far, as { messages, masked,
+  // bytes }, `masked` their _masked items by their place in it; `frames` how
+  // many frames the channel has had in all; `masking` the masking of the
+  // frames sent that wait for the page agents (see onWebSocket()); `out` its
+  // entries on their way out, in order, the handshake entry first; and
+  // `maskedUrl` its URL as its handshake entry has it, masked, which its
+  // segments repeat, with `urlMasked`, the _masked items of it.
+
+  /** A frame's place, a monotonic time, as seconds since the epoch through the channel's clock. */
+  wallOf(channel, ts) {
+    const { clock } = channel;
+    return clock && ts != null ? clock.wall + (ts - clock.ts) : Date.now() / 1000;
+  }
+
+  /** Run `step` once a channel's entries before it have gone out, and return its promise, which never rejects. */
+  channelOut(channel, step) {
+    channel.out = Promise.resolve(channel.out)
+      .then(step)
+      .catch((err) => console.warn('[har] live channel', String(err)));
+    return channel.out;
+  }
+
+  /**
+   * Add a frame to a channel's next segment, and send the segment once it
+   * holds `segments.frames` frames or `segments.bytes` bytes; otherwise
+   * `segments.ms` after its first frame. A channel whose handshake has not
+   * completed yet keeps them. A frame counts as its size clipped (see
+   * clipFrame()), which a frame the page sent that waits to be masked is
+   * not yet: a binary frame's base64 at whole bytes of `segments.frameBytes`.
+   */
+  queueFrame(channel, message, ts) {
+    if (ts != null) channel.lastTs = Math.max(channel.lastTs ?? ts, ts);
+    const seg = channel.seg;
+    seg.messages.push(message);
+    channel.frames += 1;
+    const kept = message.opcode === 2 ? Math.floor(this.segments.frameBytes / 3) * 4 : this.segments.frameBytes;
+    seg.bytes += Math.min(utf8Length(message.data ?? ''), kept) + utf8Length(message.eventName ?? '') + utf8Length(message.eventId ?? '');
+    this.segmentDue(channel);
+  }
+
+  /** Send a channel's next segment if it is full, or set its timer if it is not. */
+  segmentDue(channel) {
+    if (!channel.open || !channel.seg.messages.length) return;
+    const limits = this.segments;
+    if (channel.seg.messages.length >= limits.frames || channel.seg.bytes >= limits.bytes) {
+      this.segmentOut(channel, channel.lastTs);
+      return;
+    }
+    if (!channel.timer) channel.timer = setTimeout(() => this.segmentOut(channel, channel.lastTs), limits.ms);
+  }
+
+  /**
+   * End a channel's next segment: the frames since the last, from where
+   * that one ended (or the handshake did) to `endTs`, a monotonic time, the
+   * time of its last frame unless the channel closed or the recording
+   * stopped. It goes out once the frames it holds that the page sent are
+   * masked. A segment with no frames goes out only as the `last`, which says
+   * when the channel ended; `error` is why it did, when it failed. Returns
+   * the promise of its going out.
+   */
+  segmentOut(channel, endTs, { last = false, error } = {}) {
+    clearTimeout(channel.timer);
+    channel.timer = null;
+    if (!channel.open || (!last && !channel.seg.messages.length)) return channel.out;
+    const { seg, segment, from } = channel;
+    const end = endTs == null ? from : from == null ? endTs : Math.max(endTs, from);
+    channel.seg = { messages: [], masked: [], bytes: 0 };
+    channel.segment += 1;
+    channel.from = end;
+    const masking = channel.masking;
+    return this.channelOut(channel, async () => {
+      if (masking) await masking;
+      this.emitSegment(channel, seg, { segment, from, end, error });
+    });
+  }
+
+  /** Emit segment number `segment` of a channel, the frames of `seg`, which lasted from `from` to `end`. */
+  emitSegment(channel, seg, { segment, from, end, error }) {
+    const time = end != null && from != null ? (end - from) * 1000 : 0;
+    const url = channel.maskedUrl ?? channel.url;
+    // Frames were stamped on the monotonic clock. Move them to seconds since
+    // the epoch, as DevTools does in its own HAR exports.
+    const frames = seg.messages.map((m) => ({ ...m, time: this.wallOf(channel, m.time) }));
+    const entry = {
+      pageref: channel.pageref || undefined,
+      startedDateTime: new Date(this.wallOf(channel, from) * 1000).toISOString(),
+      time,
+      request: {
+        method: channel.method,
+        url,
+        httpVersion: channel.httpVersion,
+        headers: [],
+        queryString: queryString(url),
+        cookies: [],
+        headersSize: -1,
+        bodySize: -1,
+      },
+      response: {
+        status: channel.status,
+        statusText: channel.statusText,
+        httpVersion: channel.httpVersion,
+        headers: [],
+        cookies: [],
+        content: { size: 0, mimeType: channel.mimeType },
+        redirectURL: '',
+        headersSize: -1,
+        bodySize: -1,
+      },
+      cache: {},
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
+      _resourceType: channel.resourceType,
+      _requestId: channel.requestId,
+      _tabId: channel.tabId,
+      _target: targetField(channel.madeBy, channel.madeByUrl),
+      _prerender: (channel.prerender ?? this.prerendering(channel.madeBy)) || undefined,
+      _segment: segment,
+      [channel.kind === 'ws' ? '_webSocketMessages' : '_eventSourceMessages']: frames,
+      _error: error,
+    };
+    // Its frames were masked as they arrived, and value links had them
+    // then, and the channel's URL with its handshake entry, masked there,
+    // which is the URL it repeats, with where it was masked: a value that
+    // masked it then masks it in every segment, whatever the live values
+    // are by now.
+    const masked = [...seg.masked, ...(channel.urlMasked ?? [])];
+    if (masked.length) entry._masked = masked;
+    this.maskEntry(entry, { frames: false });
+    this.stats.entries += 1;
+    this.onEntry(entry);
+  }
+
+  /**
+   * `data`, a frame's payload, clipped to `segments.frameBytes` bytes: the
+   * bytes of its text in UTF-8, cut between characters, or for a binary
+   * frame (base64) the bytes it decodes to, cut at whole bytes so that it
+   * still decodes. Returns { data, bytes }, `bytes` its length before, or
+   * null when it fits.
+   */
+  clipFrame(data, binary) {
+    const max = this.segments.frameBytes;
+    if (binary) {
+      const bytes = base64Bytes(data);
+      return bytes <= max ? null : { data: data.slice(0, Math.floor(max / 3) * 4), bytes };
+    }
+    const bytes = utf8Length(data);
+    if (bytes <= max) return null;
+    let used = 0;
+    let i = 0;
+    while (i < data.length) {
+      const c = data.charCodeAt(i);
+      const pair = c >= 0xd800 && c <= 0xdbff && (data.charCodeAt(i + 1) & 0xfc00) === 0xdc00;
+      const size = c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+      if (used + size > max) break;
+      used += size;
+      i += pair ? 2 : 1;
+    }
+    return { data: data.slice(0, i), bytes };
+  }
+
+  /** Clip a frame's or a message's data in place (see clipFrame()), marking it _truncated with its length in bytes. */
+  clipped(message, binary) {
+    const cut = this.clipFrame(message.data, binary);
+    if (!cut) return message;
+    message.data = cut.data;
+    message._truncated = true;
+    message._bytes = cut.bytes;
+    return message;
+  }
+
+  // --- event streams --------------------------------------------------------
+  //
+  // An EventSource's request is an ordinary one until its stream begins, a
+  // 200 response: its entry, with the request and response headers, goes
+  // out then as its handshake entry (_segment: 0), once Chrome's ExtraInfo
+  // events have given the headers on the wire (see release()) and the page
+  // agents have handed over what they sent before it (see agentsSynced()),
+  // and without a body: the messages Chrome reports one by one, as they are
+  // sent, go in segments after it, in _eventSourceMessages, until the stream
+  // ends, which Chrome reports as the request finishing, or failing when the
+  // page closed it. Segments are cut from the start of the stream, and go
+  // out once its handshake entry has.
+
+  /** The stream of `hop`'s EventSource began at `ts`: it is a live channel from here. */
+  async openStream(req, hop, ts) {
+    if (hop.live) return;
+    let filed;
+    const live = {
+      kind: 'sse',
+      key: hop.key,
+      requestId: hop.requestId,
+      tabId: hop.tabId,
+      url: hop.url,
+      method: hop.method,
+      httpVersion: hop.response?.protocol || 'HTTP/1.1',
+      status: hop.response.status,
+      statusText: hop.response.statusText || '',
+      resourceType: 'EventSource',
+      mimeType: hop.response.mimeType || 'text/event-stream',
+      pageref: hop.pageref,
+      madeBy: hop.madeBy,
+      madeByUrl: hop.madeByUrl,
+      prerender: hop.prerender,
+      clock: hop.wallTime != null && hop.startTs != null ? { ts: hop.startTs, wall: hop.wallTime } : null,
+      open: true,
+      segment: 1,
+      from: ts ?? hop.startTs,
+      lastTs: ts ?? null,
+      seg: { messages: [], masked: [], bytes: 0 },
+      frames: 0,
+      timer: null,
+      masking: null,
+      // Its segments go out after its handshake entry, which emit() files.
+      out: new Promise((resolve) => (filed = resolve)),
+      filed,
+      maskedUrl: null,
+      urlMasked: null,
+      /** How the stream ended, { ts, error }, once it has. */
+      ended: null,
+    };
+    hop.live = live;
+    this.streams.set(hop.key, live);
+    // Its handshake entry: the request until its response, whose body is
+    // the messages. Its URL may carry a value a page agent sent before it.
+    hop.endTs = ts;
+    const synced = this.agentsSynced();
+    if (synced) await synced;
+    hop.ready = true;
+    this.release(req, hop);
+  }
+
+  onEventSourceMessage(source, params) {
+    const stream = this.streams.get(this.key(source, params.requestId));
+    if (!stream || stream.ended) return;
+    const message = { time: params.timestamp, eventName: params.eventName ?? '', eventId: params.eventId ?? '', data: params.data ?? '' };
+    this.queueFrame(stream, this.clipped(message, false), params.timestamp);
+  }
+
+  /**
+   * A stream ended at `ts`, as the server ended it, or failed with `error`,
+   * as when the page closed it: its handshake entry goes out, at once should
+   * it still wait for its headers, and its last segment after it. Returns
+   * the promise of that.
+   */
+  closeStream(req, hop, ts, error) {
+    const stream = hop.live;
+    if (stream.ended) return stream.out;
+    stream.ended = { ts, error };
+    this.release(req, hop, { force: true });
+    return this.endStream(stream);
+  }
+
+  /** Send the last segment of a stream, once, ending as `stream.ended` says. */
+  endStream(stream) {
+    if (this.streams.get(stream.key) !== stream) return stream.out;
+    this.streams.delete(stream.key);
+    return this.segmentOut(stream, stream.ended.ts, { last: true, error: stream.ended.error });
+  }
+
   // --- websockets ----------------------------------------------------------
 
   onWebSocket(source, method, params) {
@@ -1240,26 +1708,42 @@ export class Capture {
       if (this.onServer(params.url) || !this.matches(params.url || '')) return;
       const made = this.sessionTarget(source);
       this.sockets.set(key, {
+        kind: 'ws',
         key,
         requestId: params.requestId,
         madeBy: made,
         madeByUrl: made?.url,
         prerender: this.prerendering(made),
         url: params.url,
+        method: 'GET',
+        httpVersion: 'HTTP/1.1',
+        status: 101,
+        statusText: 'Switching Protocols',
+        resourceType: 'WebSocket',
+        mimeType: 'x-unknown',
         tabId: source.tabId,
         pageref: this.pageRef(source.tabId),
         startedDateTime: new Date().toISOString(),
-        /** The handshake's monotonic time, which the duration is measured from. */
+        /** The handshake request's monotonic time, which its entry is measured from. */
         startTs: null,
         /** A monotonic time and the wall-clock time it was, to convert frame times. */
         clock: null,
+        /** The headers of the handshake request, as Chrome reported them. */
+        requestHeaders: [],
+        /** Why Chrome said it failed, from a frame error. */
+        error: undefined,
+        open: false,
+        segment: 0,
+        from: null,
         /** The latest monotonic time any of its events carried. */
         lastTs: null,
-        messages: [],
-        /** Where masking replaced values in the frames sent, as _masked items. */
-        masked: [],
-        /** The masking of the frames sent that wait for the page agents, in order, or null. See onWebSocket(). */
+        seg: { messages: [], masked: [], bytes: 0 },
+        frames: 0,
+        timer: null,
         masking: null,
+        out: null,
+        maskedUrl: null,
+        urlMasked: null,
       });
       return;
     }
@@ -1274,6 +1758,7 @@ export class Capture {
       socket.startTs = params.timestamp;
       socket.clock = { ts: params.timestamp, wall: params.wallTime };
       socket.startedDateTime = new Date(params.wallTime * 1000).toISOString();
+      socket.requestHeaders = headerArray(params.request?.headers, this.config.redactSecrets);
       return;
     }
     if (!socket.clock && params.timestamp != null) {
@@ -1285,50 +1770,61 @@ export class Capture {
       // is handled, which is late only by the time Chrome took to deliver it.
       socket.clock = { ts: params.timestamp, wall: Date.now() / 1000 };
     }
+    if (method === 'Network.webSocketHandshakeResponseReceived') return this.openSocket(socket, params.timestamp, params.response);
     if (method === 'Network.webSocketClosed') {
       this.sockets.delete(key);
-      return this.emitWebSocket(socket, params.timestamp);
+      if (socket.open) return this.segmentOut(socket, params.timestamp, { last: true });
+      return this.unopenedSocket(socket, params.timestamp);
     }
     if (method === 'Network.webSocketFrameError') {
-      socket.messages.push({ type: 'error', time: params.timestamp, data: params.errorMessage });
+      socket.error = socketError(params.errorMessage) ?? socket.error;
+      const message = { type: 'error', time: params.timestamp, data: params.errorMessage ?? '' };
+      this.queueFrame(socket, this.clipped(message, false), params.timestamp);
       return;
     }
+    // A frame sent or received: the socket is open, whatever Chrome said of
+    // its handshake.
+    if (!socket.open) this.openSocket(socket, params.timestamp, null);
     const message = {
       type: method === 'Network.webSocketFrameSent' ? 'send' : 'receive',
       time: params.timestamp,
       opcode: params.response?.opcode,
       data: params.response?.payloadData ?? '',
     };
-    const index = socket.messages.length;
-    socket.messages.push(message);
+    const binary = message.opcode === 2;
     if (message.type !== 'send') {
-      clipFrame(message);
+      this.queueFrame(socket, this.clipped(message, binary), params.timestamp);
       return;
     }
+    // Value links count a frame among all the socket's frames, as a reader
+    // does once the segments are concatenated; its _masked items count it
+    // among those of its segment, so that each entry stands alone.
+    const at = { index: socket.frames, place: socket.seg.messages.length, seg: socket.seg };
     // When the page sent it, on the entries' clock, for value links.
-    const clock = socket.clock;
-    const t = clock && params.timestamp != null ? (clock.wall + (params.timestamp - clock.ts)) * 1000 : Date.now();
+    at.t = params.timestamp != null ? this.wallOf(socket, params.timestamp) * 1000 : Date.now();
     if (!this.mask) {
-      this.linkFrame(socket, message, index, t);
-      clipFrame(message);
+      this.linkFrame(socket, message, at.index, at.t);
+      this.queueFrame(socket, this.clipped(message, binary), params.timestamp);
       return;
     }
     // A frame the page sent is masked whole, before it is clipped, with the
     // values the page agents had sent before it arrived: once they have
-    // handed them over, in its place among the socket's frames, which the
-    // socket's entry waits for (see agentsSynced()). Until then it is held
-    // in memory only, as a request body is until its response, and value
-    // links are handed it then, as it was sent, with where it was masked.
+    // handed them over, in its place among the socket's frames, which its
+    // segment waits for (see agentsSynced()). Until then it is held in
+    // memory only, as a request body is until its response, and value links
+    // are handed it then, as it was sent, with where it was masked.
     const synced = this.agentsSynced();
     if (!synced && !socket.masking) {
-      this.maskSent(socket, message, index, t);
-      return;
+      this.maskSent(socket, message, at);
+    } else {
+      const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, at));
+      socket.masking = masking;
+      masking.then(() => {
+        if (socket.masking === masking) socket.masking = null;
+      });
     }
-    const masking = Promise.all([socket.masking, synced]).then(() => this.maskSent(socket, message, index, t));
-    socket.masking = masking;
-    masking.then(() => {
-      if (socket.masking === masking) socket.masking = null;
-    });
+    // In its place, masked or to be.
+    this.queueFrame(socket, message, params.timestamp);
   }
 
   /**
@@ -1342,11 +1838,12 @@ export class Capture {
   }
 
   /**
-   * Mask frame `index` of `socket`, one the page sent at `t`, with the live
-   * values known now, then clip it. Value links are handed it as it was
-   * sent, with where it was masked.
+   * Mask a frame the page sent at `at.t`, frame `at.index` of `socket` and
+   * `at.place` of the segment `at.seg`, with the live values known now, then
+   * clip it. Value links are handed it as it was sent, with where it was
+   * masked.
    */
-  maskSent(socket, message, index, t) {
+  maskSent(socket, message, { index, place, seg, t }) {
     const text = message.data;
     let masked = null;
     try {
@@ -1360,34 +1857,20 @@ export class Capture {
     let places = [];
     if (masked) {
       message.data = masked.text;
-      places = masked.masked.map((hit) => `frame:${index}${hit.path ? `:${hit.path}` : ''}`);
-      for (const [i, hit] of masked.masked.entries()) {
-        if (socket.masked.length >= this.mask.MAX_MASKED) break;
-        socket.masked.push({ at: places[i], reason: hit.reason });
+      const where = (i, hit) => `frame:${i}${hit.path ? `:${hit.path}` : ''}`;
+      places = masked.masked.map((hit) => where(index, hit));
+      for (const hit of masked.masked) {
+        if (seg.masked.length >= this.mask.MAX_MASKED) break;
+        seg.masked.push({ at: where(place, hit), reason: hit.reason });
       }
     }
     this.linkFrame(socket, message, index, t, text, places);
-    clipFrame(message);
+    this.clipped(message, message.opcode === 2);
   }
 
-  async emitWebSocket(socket, endTs) {
-    // The frames it sent that wait to be masked, masked.
-    while (socket.masking) await socket.masking;
-    // Its URL may carry a value a page agent sent before the page opened it,
-    // as a socket refused at once, which sends no frame, has only in its
-    // URL: masked once the agents have handed over what they sent before it
-    // closed (see agentsSynced()).
-    const synced = this.agentsSynced();
-    if (synced) await synced;
-    // A socket that never reached its handshake (blocked, or failed to
-    // connect) has nothing to measure from, so it gets 0 rather than NaN.
-    const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
-    // Frames were stamped on the monotonic clock. Move them to seconds since
-    // the epoch, as DevTools does in its own HAR exports. Every socket with a
-    // frame has a clock, since the first frame sets one if nothing did.
-    const { clock } = socket;
-    if (clock) for (const m of socket.messages) m.time = clock.wall + (m.time - clock.ts);
-    const entry = {
+  /** A handshake entry: the request, and the response's status and headers. */
+  handshakeEntry(socket, { status, statusText, responseHeaders, requestHeaders, time, frames, masked, error }) {
+    return {
       pageref: socket.pageref || undefined,
       startedDateTime: socket.startedDateTime,
       time,
@@ -1395,37 +1878,110 @@ export class Capture {
         method: 'GET',
         url: socket.url,
         httpVersion: 'HTTP/1.1',
-        headers: [],
+        headers: requestHeaders,
         queryString: queryString(socket.url),
-        cookies: [],
-        headersSize: -1,
+        cookies: parseRequestCookies(requestHeaders),
+        headersSize: requestHeaders.length ? headersSize(requestHeaders) : -1,
         bodySize: -1,
       },
       response: {
-        status: 101,
-        statusText: 'Switching Protocols',
+        status,
+        statusText,
         httpVersion: 'HTTP/1.1',
-        headers: [],
-        cookies: [],
+        headers: responseHeaders,
+        cookies: parseResponseCookies(responseHeaders),
         content: { size: 0, mimeType: 'x-unknown' },
         redirectURL: '',
-        headersSize: -1,
+        headersSize: responseHeaders.length ? headersSize(responseHeaders) : -1,
         bodySize: -1,
       },
       cache: {},
-      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: time },
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: time, receive: 0 },
       _resourceType: 'WebSocket',
       _requestId: socket.requestId,
       _tabId: socket.tabId,
       _target: targetField(socket.madeBy, socket.madeByUrl),
       _prerender: (socket.prerender ?? this.prerendering(socket.madeBy)) || undefined,
-      _webSocketMessages: socket.messages,
-      _masked: socket.masked.length ? socket.masked : undefined,
+      _segment: 0,
+      _webSocketMessages: frames,
+      _masked: masked?.length ? masked : undefined,
+      _error: error,
     };
-    // Its frames sent were linked and masked, each on its own; its URL is now.
-    this.maskAndLink(entry, { frames: false });
-    this.stats.entries += 1;
-    this.onEntry(entry);
+  }
+
+  /**
+   * Emit a socket's handshake entry once the page agents have handed over
+   * what they sent before it: its URL may carry a value one sent before the
+   * page opened it. Its URL is masked, and value links are handed it, as
+   * any request's.
+   */
+  emitHandshake(socket, entry) {
+    const synced = this.agentsSynced();
+    return this.channelOut(socket, async () => {
+      if (synced) await synced;
+      this.maskAndLink(entry, { frames: false });
+      socket.maskedUrl = entry.request.url;
+      socket.urlMasked = (entry._masked ?? []).filter((item) => item.at.startsWith('url'));
+      this.stats.entries += 1;
+      this.onEntry(entry);
+    });
+  }
+
+  /**
+   * The handshake completed, at `ts`: emit the socket's handshake entry,
+   * with `response` as Chrome reported it (WebSocketResponse), or, when it
+   * reported none and frames came, as 101 with no response headers. The
+   * socket's segments start here.
+   */
+  openSocket(socket, ts, response) {
+    if (socket.open) return socket.out;
+    // The headers on the wire, cookies included, when Chrome reports them
+    // with the response; otherwise those it said it would send.
+    const wire = response?.requestHeaders && Object.keys(response.requestHeaders).length ? headerArray(response.requestHeaders, this.config.redactSecrets) : null;
+    socket.status = response?.status ?? 101;
+    socket.statusText = response?.statusText || (socket.status === 101 ? 'Switching Protocols' : '');
+    const out = this.emitHandshake(
+      socket,
+      this.handshakeEntry(socket, {
+        status: socket.status,
+        statusText: socket.statusText,
+        responseHeaders: headerArray(response?.headers, this.config.redactSecrets),
+        requestHeaders: wire ?? socket.requestHeaders,
+        time: ts != null && socket.startTs != null ? Math.max(0, (ts - socket.startTs) * 1000) : 0,
+      }),
+    );
+    socket.open = true;
+    socket.segment = 1;
+    socket.from = ts ?? socket.startTs;
+    this.segmentDue(socket);
+    return out;
+  }
+
+  /**
+   * A socket that closed at `endTs`, or that the recording stopped, before
+   * its handshake completed: one entry, of status 0, with the frame errors
+   * Chrome reported and the error it gave, as a request that failed.
+   */
+  unopenedSocket(socket, endTs, error = socket.error) {
+    clearTimeout(socket.timer);
+    // A socket that never sent its handshake has nothing to measure from,
+    // so it gets 0 rather than NaN.
+    const time = endTs != null && socket.startTs != null ? Math.max(0, (endTs - socket.startTs) * 1000) : 0;
+    const { seg } = socket;
+    const frames = seg.messages.map((m) => ({ ...m, time: this.wallOf(socket, m.time) }));
+    return this.emitHandshake(
+      socket,
+      this.handshakeEntry(socket, {
+        status: 0,
+        statusText: '',
+        responseHeaders: [],
+        requestHeaders: socket.requestHeaders,
+        time,
+        frames: frames.length ? frames : undefined,
+        masked: seg.masked,
+        error,
+      }),
+    );
   }
 
   // --- entry emission ------------------------------------------------------
@@ -1436,8 +1992,9 @@ export class Capture {
     if (size > this.config.maxBodyBytes) return false;
     // A cache hit reports no transferred bytes but still has a body.
     if (record.fromCache) return true;
+    if (this.config.bodies !== 'text') return true;
     const mime = record.response?.mimeType || '';
-    return this.config.bodies !== 'text' || TEXTUAL.test(mime);
+    return TEXTUAL.test(mime) || (!mime && size <= UNTYPED_TEXT_MAX_BYTES);
   }
 
   async fetchBody(record) {
@@ -1456,7 +2013,20 @@ export class Capture {
 
   /** The response body as emit() files it: its text, or why there is none. */
   async readBody(record) {
-    if (this.shouldFetchBody(record)) return (await this.fetchBody(record)) ?? { unavailable: true };
+    if (this.shouldFetchBody(record)) {
+      const body = await this.fetchBody(record);
+      // Chrome hands over as base64 a body of no type, whatever it holds, and
+      // one of some types of text, such as application/x-ndjson: it is kept
+      // as text when its bytes are text, UTF-8 with no NUL in it. One of no
+      // type that is not is binary.
+      const mime = record.response?.mimeType || '';
+      if (body?.base64 && (!mime || TEXTUAL.test(mime))) {
+        const text = utf8Text(body.text);
+        if (text !== null) return { text, base64: false };
+        if (!mime && this.config.bodies === 'text' && !record.fromCache) return { skipped: 'binary' };
+      }
+      return body ?? { unavailable: true };
+    }
     if (this.config.bodies === 'none') return undefined;
     return { skipped: record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary' };
   }
@@ -1479,6 +2049,12 @@ export class Capture {
   /** Build the HAR entry for a hop. Its body, if wanted, has been read. */
   emit(record) {
     const response = record.response || {};
+    // A response that revalidated a cached one: Chrome reports it as the 200
+    // it serves from its cache, with the body it kept and the 304's headers,
+    // which have no Content-Type, and its ExtraInfo the 304 the server sent.
+    // The entry keeps what was on the wire, which readers take for the 200
+    // it stands for (cli/lib/normalise.mjs).
+    const revalidated = record.extraStatus === 304 && response.status === 200;
     const requestHeaders = record.extraRequestHeaders?.length
       ? record.extraRequestHeaders
       : record.requestHeaders || [];
@@ -1525,8 +2101,8 @@ export class Capture {
         postData,
       },
       response: {
-        status: response.status ?? record.extraStatus ?? 0,
-        statusText: response.statusText || (record.error ? 'Failed' : ''),
+        status: revalidated ? 304 : (response.status ?? record.extraStatus ?? 0),
+        statusText: revalidated ? 'Not Modified' : response.statusText || (record.error ? 'Failed' : ''),
         httpVersion: response.protocol || 'HTTP/1.1',
         headers: responseHeaders,
         cookies: parseResponseCookies(responseHeaders),
@@ -1558,6 +2134,8 @@ export class Capture {
       _error: record.error,
       _blockedReason: record.blockedReason,
       _redirect: record.redirect || undefined,
+      // An event stream's request is its handshake entry (see openStream()).
+      _segment: record.live ? 0 : undefined,
     };
     // Last, so that what is read from the request above (its operation and
     // method override), and what value links compare, is what was sent.
@@ -1566,6 +2144,14 @@ export class Capture {
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;
     this.onEntry(entry);
+    const { live } = record;
+    if (live) {
+      // Its URL as it was masked, which its segments repeat (see
+      // emitSegment()), and they go out after it.
+      live.maskedUrl = entry.request.url;
+      live.urlMasked = (entry._masked ?? []).filter((item) => item.at.startsWith('url'));
+      live.filed();
+    }
   }
 
   /**
@@ -1578,6 +2164,7 @@ export class Capture {
    */
   async drain({ endedAt = Date.now() } = {}) {
     const requests = [...this.requests.values()];
+    const streams = [...this.streams.values()];
     this.requests.clear();
     for (const req of requests) {
       this.disarm(req);
@@ -1586,7 +2173,9 @@ export class Capture {
         if (hop.skipped || hop.emitted) continue;
         if (!hop.ready) {
           hop.endTs = hop.endTs ?? hop.startTs;
-          hop.error = hop.error ?? 'still in flight when the recording stopped';
+          // An event stream's request was answered: it is its handshake
+          // entry, which waited for the agents, as they have answered now.
+          if (!hop.live) hop.error = hop.error ?? 'still in flight when the recording stopped';
           hop.ready = true;
         }
         this.release(req, hop, { force: true });
@@ -1594,20 +2183,31 @@ export class Capture {
     }
     const sockets = [...this.sockets.values()];
     this.sockets.clear();
-    for (const socket of sockets) await this.emitWebSocket(socket, this.openSocketEnd(socket, endedAt));
+    for (const socket of sockets) {
+      if (socket.open) await this.segmentOut(socket, this.openSocketEnd(socket, endedAt), { last: true });
+      else await this.unopenedSocket(socket, null, 'still in flight when the recording stopped');
+    }
+    // Each stream's handshake entry went out with its request above, or
+    // goes out once the agents have answered, and its last segment after it,
+    // ending at Stop.
+    for (const stream of streams) {
+      if (!stream.ended) stream.ended = { ts: this.openSocketEnd(stream, endedAt) };
+      await this.endStream(stream);
+    }
+    this.streams.clear();
   }
 
   /**
-   * The monotonic time a socket still open at Stop is taken to end at: when
-   * the recording stopped, read on Chrome's clock through the socket's
-   * handshake anchor. The clocks can drift apart, so never before its last
-   * event, which would leave frames after the entry's end. A socket that never
-   * reached its handshake has nothing to measure from and stays at 0.
+   * The monotonic time a live channel still open at Stop is taken to end
+   * at: when the recording stopped, read on Chrome's clock through the
+   * channel's anchor (a socket's handshake, a stream's request). The clocks
+   * can drift apart, so never before its last event, which would leave
+   * frames after its end.
    */
-  openSocketEnd(socket, endedAt) {
-    if (socket.startTs == null || !socket.clock) return null;
-    const stoppedTs = socket.clock.ts + (endedAt / 1000 - socket.clock.wall);
-    return Math.max(stoppedTs, socket.lastTs ?? socket.startTs);
+  openSocketEnd(channel, endedAt) {
+    if (!channel.clock || channel.from == null) return null;
+    const stoppedTs = channel.clock.ts + (endedAt / 1000 - channel.clock.wall);
+    return Math.max(stoppedTs, channel.lastTs ?? channel.from);
   }
 }
 
@@ -1619,8 +2219,8 @@ export class Capture {
  * one that is over the limit by itself: it would be refused on every retry
  * and hold up everything recorded after it. Instead the request is kept and
  * the parts that can be large are given up, stopping as soon as it fits: the
- * response body, then the request body, then the WebSocket frames that do
- * not fit. Each body given up is marked `_bodySkipped: reason`: by default
+ * response body, then the request body, then the WebSocket frames or the
+ * event stream's messages that do not fit. Each body given up is marked `_bodySkipped: reason`: by default
  * 'too-large', as after a 413, and 'too-large-for-server' when the server's
  * limit was known before the send. The input is not modified.
  */
@@ -1645,14 +2245,17 @@ export function fitEntry(entry, maxBytes, reason = 'too-large') {
     if (byteSize(out) <= maxBytes) return out;
   }
 
-  const frames = out._webSocketMessages;
-  if (Array.isArray(frames) && frames.length) {
+  // A live channel's frames, or an event stream's messages.
+  for (const key of ['_webSocketMessages', '_eventSourceMessages']) {
+    const frames = out[key];
+    if (!Array.isArray(frames) || !frames.length) continue;
     // A copy cut once already is cut again when a smaller limit refuses it,
     // so the frames it dropped before still count.
-    const droppedBefore = out._webSocketMessagesDropped || 0;
+    const dropped = `${key}Dropped`;
+    const droppedBefore = out[dropped] || 0;
     // Measured with the count at its largest, so the result can only be smaller.
-    out._webSocketMessages = [];
-    out._webSocketMessagesDropped = droppedBefore + frames.length;
+    out[key] = [];
+    out[dropped] = droppedBefore + frames.length;
     let size = byteSize(out);
     let kept = 0;
     while (kept < frames.length) {
@@ -1661,8 +2264,8 @@ export function fitEntry(entry, maxBytes, reason = 'too-large') {
       size += next;
       kept += 1;
     }
-    out._webSocketMessages = frames.slice(0, kept);
-    out._webSocketMessagesDropped = droppedBefore + frames.length - kept;
+    out[key] = frames.slice(0, kept);
+    out[dropped] = droppedBefore + frames.length - kept;
   }
   return out;
 }

@@ -48,6 +48,7 @@
 // capture with the setting off, which records the same kinds of request as
 // they were sent.
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'acme-shop';
@@ -318,13 +319,14 @@ await h.scenario('masking', async (t) => {
   const doc = find((e) => e.request.url.startsWith(`${origin}/welcome?`));
   const img = find((e) => e.request.url === `${origin}/image.png`);
   const items = find((e) => e.request.url === `${origin}/api/items.json?token=welcome`);
-  const welcomePage = har.log.pages.find((p) => p.title.startsWith(`${origin}/welcome?`));
+  // Its page is titled with its document's title, which holds no password.
+  const welcomePage = har.log.pages.find((p) => p.id === doc?.pageref);
   t.check(
-    "the GET login's URL, query string and page title are masked",
+    "the GET login's URL and query string are masked, and its page is titled with its document's title",
     rowOf(site, (r) => r.path === welcomeSent.slice(origin.length)) &&
       doc?.request.url === welcomeMasked &&
       doc.request.queryString.find((q) => q.name === 'password')?.value === '[masked:password]' &&
-      welcomePage?.title === welcomeMasked &&
+      ['loading', 'done'].includes(welcomePage?.title) &&
       maskedList(doc).includes('url:password password'),
     `url ${doc?.request.url}, page "${welcomePage?.title}", _masked ${JSON.stringify(doc?._masked)}`,
   );
@@ -427,7 +429,8 @@ await h.scenario('masking', async (t) => {
       maskedList(basic).includes('header:authorization password'),
     `authorization ${header(basic, 'authorization')}`,
   );
-  const socket = find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(on.wsToken));
+  // The socket's handshake entry and segments, read as one.
+  const socket = joinChannel(entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(on.wsToken)));
   const frame = socket?._webSocketMessages?.find((m) => m.type === 'send');
   t.check(
     'a WebSocket frame the page sent is masked, its large integer and the security code after the card number as sent',
@@ -601,7 +604,7 @@ await h.scenario('masking', async (t) => {
   const xmlOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=xml-off'));
   const verifyOff = findOff((e) => e.request.url.includes('kind=verify-off'));
   const basicOff = findOff((e) => e.request.url.endsWith('/api/sink?kind=basic-off'));
-  const socketOff = findOff((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken));
+  const socketOff = joinChannel(harOff.log.entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(off.wsToken)));
   const docOff = findOff((e) => e.request.url.startsWith(`${origin}/welcome?`));
   t.check(
     'with Mask credentials off, the values are recorded as they were sent',

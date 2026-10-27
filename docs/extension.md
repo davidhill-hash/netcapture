@@ -120,7 +120,7 @@ codebases or clients apart on a shared server.
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
 | Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Custom** is any other choice of the three settings below; changing one makes the choice Custom, and picking Network only sets them back. Presets that also record what happens on the page, such as Light (Network only with Actions), come in later versions; until then Actions is a choice of Custom. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
-| Response bodies | Text only | Text only (JSON, HTML, JavaScript, XML), everything (including images and binaries), or none (headers and timings only). |
+| Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
@@ -199,18 +199,19 @@ has answered (see [Reliability](#reliability)).
 
 | | |
 |---|---|
-| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop) and WebSocket connections with their frames |
+| Requests | XHR, fetch, documents, subresources, redirects (one entry per hop), and WebSocket connections and `EventSource` streams with their frames and messages, as they happen (see [Live channels](#live-channels)) |
 | Targets | All tabs, including out-of-process iframes, popups and workers |
 | Headers | The values sent on the wire, taken from the `Network.*ExtraInfo` events, including cookies |
-| Bodies | Response bodies and request POST data, subject to the settings above |
+| Bodies | Response bodies and request POST data, subject to the settings above. A response that revalidated a cached one is recorded as the `304` the server sent, which Chrome reports as a `200`, with the body Chrome kept and its type in `content.mimeType`: a `304` has no `Content-Type` (see [Reading entries](cli.md#reading-entries)) |
 | Timings | DNS, connect, TLS, send, wait and receive |
+| Pages | One HAR page for each document a tab loads, from when the document was requested, titled with the document's title as the tab shows it once the page's head has been read (at `DOMContentLoaded`), or with its URL when it has none, which Chrome then titles it with, as it shows URLs. Masked like a URL (see [Credential masking](#credential-masking)) and clipped to 300 characters. A document's title is taken only when the URL filters let its URL through, as they let its request through: a document **Only record URLs matching** leaves out is titled with its URL, and one **Never record URLs matching** leaves out has an empty title, nothing of it recorded, its requests that the filters let through still filed under its page. A tab open when recording starts, on a URL the filters let through, gets a page at once, marked `_baseline: true`, from the moment it was attached and titled as the tab showed it then: what the page loaded before is not in the capture, and its requests from then on are filed under it |
 
 Entries follow HAR 1.2 with additional fields, including:
 
 | Field | Description |
 |---|---|
 | `_resourceType` | Chrome's resource type (`XHR`, `Fetch`, `Document`, `WebSocket`, ...) |
-| `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. A WebSocket's entry has the id of its socket |
+| `_requestId` | Chrome's id for the request. The hops of a redirect share it, and `_redirect` marks every hop but the last. The entries of a WebSocket have the id of its socket |
 | `_loaderId` | Chrome's id for the document load the request belongs to. A document's request and the requests its page makes share it, and a document's own `_requestId` is the same id, which joins a navigation to its document. Absent for requests that belong to no document load, such as a worker's |
 | `_tabId` | Id of the tab that made the request |
 | `_target` | `{type, url}` of the out-of-process iframe or the worker that made the request: `type` is the target's kind as Chrome reports it, such as `iframe`, `worker`, `shared_worker` or `service_worker`, and `url` is the frame's or the worker script's URL when the request started. Absent for requests of the tab's own page, including those of frames Chrome runs in the page's process |
@@ -220,13 +221,54 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_initiator` | What triggered the request, as reported by Chrome |
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
-| `_webSocketMessages` | Frames sent and received on a WebSocket, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports |
+| `_segment` | The place of an entry among those of a [live channel](#live-channels): `0` for its handshake entry, then `1`, `2`, ... for its segments |
+| `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
+| `_eventSourceMessages` | A segment's messages of an `EventSource` stream since the segment before, as `{time, eventName, eventId, data}`, `time` in seconds since the epoch. A message larger than 65,536 bytes is clipped as a text frame is, and marked `_truncated` and `_bytes` |
+| `_eventSourceMessagesDropped` | Number of messages left out of `_eventSourceMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
-| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` |
+| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` (a type that is not text, under Text only) |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
+
+### Live channels
+
+A WebSocket, and the stream of a page's `EventSource` (server-sent events),
+is recorded as it happens, rather than as one entry when it ends:
+
+- **The handshake entry** (`_segment: 0`) is filed when the handshake
+  completes, with the request and response headers Chrome reports for it:
+  status `101`, the `Sec-WebSocket-*` headers, and the cookies, which
+  **Redact cookies and auth headers** covers as it covers any request's. Its
+  `time` is the handshake's.
+- **Segments** (`_segment: 1, 2, ...`) follow, each with the frames since
+  the one before, in `_webSocketMessages`. A segment repeats the URL, method
+  and status, without headers, and lasts from where the one before ended,
+  the handshake for the first, to its last frame. A segment is filed 10
+  seconds after its first frame, or once it holds 500 frames or 256 KB of
+  them, whichever comes first, and the last when the socket closes or at
+  **Stop recording**, with no frames if none came since, to say when the
+  socket ended.
+- An `EventSource`'s request is its handshake entry, filed once its response
+  has come, with the headers on the wire and without a body; its messages,
+  as Chrome reports them, go in its segments, in `_eventSourceMessages`.
+  Its last segment is filed when the stream ends: when the server ends it,
+  or with the `_error` Chrome gives (`net::ERR_ABORTED`) when the page
+  closes it. An `EventSource` whose response is not `200` is an entry as any
+  request's.
+- A socket that fails before its handshake completes, as one refused or to a
+  name that does not resolve, is one entry of status `0`, with the errors
+  Chrome reported as frames and the last in `_error`: Chrome's words, up to
+  the first value its message quotes, which can be the server's response
+  headers as they were sent, and which the frame keeps. One still in its
+  handshake at **Stop recording** has the `_error` `still in flight when the
+  recording stopped`.
+
+A channel open for an hour is therefore uploaded as it goes, never as one
+entry too large for the server. Read whole, its entries are joined by
+`_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's shared
+reader joins them (see [Reading entries](cli.md#reading-entries)).
 
 ## What is never recorded
 
@@ -597,13 +639,18 @@ them in headers.
   and `Location`, `Content-Location` and `Link` of responses, with
   `response.redirectURL`;
 - `_initiator.url` and the URLs of its stack frames, `_target.url`, and the
-  titles of the capture's pages, which are their URLs. A login form sent with
-  GET puts the password in the next page's URL, and so in the `Referer` and
-  initiator of everything that page loads;
-- the URLs in [page activity](#page-activity), and a navigation's title by
-  the same rules, as if it were a URL: the credentials of a query string in
-  it, and nothing else of its text; and a prompt's answer when the prompt
-  asks for a credential;
+  titles of the capture's pages: a document's title by the same rules, as if
+  it were a URL (the credentials of a query string in it, whatever comes
+  before it, and nothing else of its text), and the URL of a page whose
+  document has none. Chrome titles such a document with its URL as it shows
+  URLs, without `http://` or a user name and password and with escapes
+  decoded, as `localhost:3000/login?password=päss%21word` for
+  `http://localhost:3000/login?password=p%C3%A4ss%21word`, which is taken
+  for no title, and the page keeps its URL, masked. A login form
+  sent with GET puts the password in the next page's URL, and so in the
+  `Referer` and initiator of everything that page loads;
+- the URLs in [page activity](#page-activity), and a navigation's title as
+  a page's is; and a prompt's answer when the prompt asks for a credential;
 - request headers: the password of `Basic` credentials in `Authorization` and
   `Proxy-Authorization`, which are encoded again as
   `user:[masked:password]`, and the value of a header that is not a standard
@@ -627,7 +674,7 @@ them in headers.
   bytes are not UTF-8, and are read byte by byte, since such charsets keep
   ASCII as it is. Other binary bodies are left as they are;
 - the text frames a page sends over a WebSocket, each whole, before it is
-  truncated;
+  clipped;
 - with [Actions](#page-activity) on, the values typed into credential fields
   on the page, whatever name a request sends them under: see **Typed
   values** below.
@@ -778,7 +825,7 @@ cannot be read from them.
 | `body:<path>` | The request body: `body:$.user.password` in JSON, `body:password` for a form field, `body:/Login/@password` in XML, `body:$.query>password` for a GraphQL argument, `body:$.payload>$.pin` for JSON inside a string, `body` for a card number or a typed value found in unstructured text, or a binary body left out whole |
 | `response.body:<path>` | A typed value given back whole in a response body, such as `response.body:$.received.code`. `{"at": "response.header:content-length", "reason": "length"}` says the response's `Content-Length` was reduced to match |
 | `initiator`, `target` | A URL of `_initiator` or `_target` |
-| `frame:<n>:<path>` | The frame at index `n` of `_webSocketMessages` |
+| `frame:<n>:<path>` | The frame at index `n` of the entry's own `_webSocketMessages`, a segment's |
 
 **What is not masked.** Response bodies, but for a typed value given back
 whole (see **Typed values**), so a page that shows a secret back in its
@@ -915,8 +962,8 @@ masked.
   the files it uploads: Chrome reports the body with each file's part empty.
   A file a page uploads with `fetch()` is recorded.
 - Chrome reports no close for a WebSocket still open when its page navigates
-  away or reloads, so the socket is filed at **Stop recording**, with a
-  duration that runs until then.
+  away or reloads, so the socket's last segment is filed at **Stop
+  recording**, with a duration that runs until then.
 - The document of an out-of-process frame and the script of a dedicated
   worker are filed at **Stop recording** with the `_error` `still in flight
   when the recording stopped`: the frame's document without its body, the
@@ -926,7 +973,16 @@ masked.
   (seen in Chrome 155). Should the extension's service worker restart before
   Stop, such a request is not recorded at all. What the frame or the worker
   requests afterwards is recorded as usual.
-- WebSocket frames are truncated to 64,000 characters.
+- A WebSocket frame larger than 65,536 bytes is clipped to them, and marked
+  `_truncated`.
+- An event stream a page reads with `fetch()` rather than `EventSource` is a
+  request as any other, filed when it ends, with its body: Chrome reports
+  messages one by one only for an `EventSource`.
+- The frames of a WebSocket, and the messages of an `EventSource`, that have
+  not gone out in a segment yet, at most 10 seconds of them, are lost when
+  the extension's service worker restarts, and so is the rest of a channel
+  open across the restart: Chrome does not say again which channel its
+  frames belong to.
 - Chrome does not prerender pages in a tab that is being recorded. While an
   extension debugs a tab, Chrome turns down the prerenders its speculation
   rules ask for, as "disabled by DevTools", and loads such a page only when it
@@ -941,7 +997,9 @@ masked.
   recorded.
 - A navigation's title is the tab's title once the page's head has been read,
   or 3 seconds after the navigation, and a route change's a second after it;
-  a page that sets its title later is recorded with the earlier one.
+  a page that sets its title later is recorded with the earlier one. A
+  capture's page is titled once, at `DOMContentLoaded`, and keeps its URL as
+  its title when the tab shows another document by then, or does not say.
 - The page agent cannot run where Chrome lets no extension script run: the
   Chrome Web Store, other extensions' pages, error pages. Actions there are
   not recorded; navigations and dialogs, which the debugger reports, are.
@@ -985,6 +1043,7 @@ masked.
 | `background.js` | Capture lifecycle, tab attachment, upload scheduling |
 | `capture.js` | Converts DevTools protocol events to HAR entries |
 | `page.js` | Converts DevTools protocol events and tab events to page activity events (`navigate`, `tab`, `dialog`), and records `session`, `gap` and `mark`; checks what the page agent reports, and makes its events (`click`, `submit`, `key`, `scroll`, `input`, `file`, `drag`); keeps the live values of the fields being edited, in memory only, for the capture to mask with and for value links |
+| `title.js` | A document's title as a tab shows it: whether it has one of its own, or is its URL as Chrome shows URLs, and the title masked as a URL is. Pure, shared by `capture.js` and `page.js` |
 | `links.js` | Value links: reads what each request and frame sends, compares it with what was committed, and makes `link` events. Pure, in memory only |
 | `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
 | `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, and the port to the service worker. A classic script run after `mask.js` and `page/describe.js` |

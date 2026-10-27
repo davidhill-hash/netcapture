@@ -904,7 +904,8 @@ export class Extension {
    * The entries waiting in the IndexedDB queue (not yet acknowledged by the
    * server), of every capture, summarised: { captureId (null in version 1),
    * url, status, type, bodyUnavailable, bodySkipped, error, bytes (of the
-   * entry as JSON), text (body length), frames, dropped }.
+   * entry as JSON), text (body length), frames, dropped, segment (a live
+   * channel's, or null), messages (an event stream's) }.
    * Read-only, like queueCounts().
    */
   async queuedEntries() {
@@ -938,6 +939,8 @@ export class Extension {
           text: e.response?.content?.text?.length ?? null,
           frames: e._webSocketMessages?.length ?? null,
           dropped: e._webSocketMessagesDropped ?? null,
+          segment: e._segment ?? null,
+          messages: e._eventSourceMessages?.length ?? null,
         }));
       } finally {
         db.close();

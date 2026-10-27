@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 
 import { Capture, fitEntry } from '../capture.js';
+import { documentTitle, maskTitle } from '../title.js';
 import { DEFAULTS } from '../config.js';
 import { ValueLinker } from '../links.js';
 
@@ -28,14 +29,22 @@ const check = (name, fn) => {
   }
 };
 
-function makeCapture(overrides = {}, bodies = {}) {
+/**
+ * A Capture with a stand-in for Chrome. `options` are more of its
+ * constructor's, such as `tabInfo`; `tabs`, by id, are what chrome.tabs.get
+ * says of a tab ({url, title}) unless `options` has a tabInfo of its own.
+ */
+function makeCapture(overrides = {}, bodies = {}, options = {}) {
   const entries = [];
   const pages = [];
+  const tabs = new Map();
   const capture = new Capture({
     config: { ...DEFAULTS, ...overrides },
     matches: overrides.matches ?? (() => true),
     onEntry: (e) => entries.push(e),
     onPage: (p) => pages.push(p),
+    tabInfo: async (tabId) => tabs.get(tabId) ?? null,
+    ...options,
     send: async (_target, method, params) => {
       if (method === 'Network.getResponseBody') {
         const body = bodies[params.requestId];
@@ -46,7 +55,7 @@ function makeCapture(overrides = {}, bodies = {}) {
       return {};
     },
   });
-  return { capture, entries, pages };
+  return { capture, entries, pages, tabs };
 }
 
 const TAB = { tabId: 7 };
@@ -123,6 +132,14 @@ async function xhr(capture, { id = '100.1', url = 'https://api.example.com/v1/or
 
 /** Longer than a finished request waits for its ExtraInfo events. */
 const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600));
+
+/** The frames of a live channel across its segments, in order, as a reader concatenates them. */
+const framesOf = (entries, requestId, key = '_webSocketMessages') =>
+  entries
+    .filter((e) => e._requestId === requestId && e._segment > 0)
+    .sort((a, b) => a._segment - b._segment)
+    .flatMap((e) => e[key] ?? []);
+const segmentsOf = (entries, requestId) => entries.filter((e) => e._requestId === requestId);
 
 // --- a plain XHR ------------------------------------------------------------
 {
@@ -1014,6 +1031,162 @@ const pastExtraInfoWait = () => new Promise((resolve) => setTimeout(resolve, 600
 }
 
 {
+  // Which types count as text under bodies: 'text'. Each response is read
+  // as Chrome hands it over: `base64` says whether Chrome gave its body as
+  // base64, which it does for a body that is not text.
+  const responses = [
+    // type, body size in bytes, base64, status
+    ['text/javascript', 30],
+    ['application/javascript', 30],
+    ['application/x-javascript', 30],
+    ['application/ecmascript', 30],
+    ['application/json', 30],
+    ['application/problem+json', 30],
+    ['application/vnd.api+json', 30],
+    ['application/manifest+json', 30],
+    ['application/x-ndjson', 30],
+    ['application/atom+xml', 30],
+    ['application/rss+xml', 30],
+    ['image/svg+xml', 30],
+    ['text/event-stream', 30],
+    ['image/png', 30, true],
+    ['font/woff2', 30, true],
+    ['application/octet-stream', 30, true],
+    ['application/pdf', 30, true],
+    ['application/json-seq', 30],
+    ['', 30],
+    ['', 30, true],
+    ['', 70_000],
+    // As Chrome hands over a body of no type: as base64, whatever it holds.
+    ['', 30, 'text'],
+    ['', 30, 'latin1'],
+    // Chrome hands over newline-delimited JSON as base64 too.
+    ['application/x-ndjson', 30, 'text'],
+  ];
+  const id = (i) => `textual.${i}`;
+  const entries = [];
+  const fetched = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS, bodies: 'text' },
+    matches: () => true,
+    onEntry: (e) => entries.push(e),
+    onPage: () => {},
+    send: async (_target, method, params) => {
+      if (method !== 'Network.getResponseBody') return {};
+      fetched.push(params.requestId);
+      const i = Number(params.requestId.split('.')[1]);
+      const as = responses[i][2];
+      if (as === 'text') return { body: Buffer.from(`{"body": ${i}, "é": "✓"}`).toString('base64'), base64Encoded: true };
+      if (as === 'latin1') return { body: Buffer.from('caf\xe9', 'latin1').toString('base64'), base64Encoded: true };
+      return as ? { body: 'AAEC', base64Encoded: true } : { body: `body ${i}`, base64Encoded: false };
+    },
+  });
+  for (const [i, [mimeType, size]] of responses.entries()) {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id(i),
+      wallTime: 1_756_000_300,
+      timestamp: 4000,
+      request: { url: `https://cdn.example/file-${i}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id(i), response: { status: 200, mimeType, headers: {} } });
+    await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id(i), dataLength: size, encodedDataLength: size });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id(i), timestamp: 4000.1 });
+  }
+  const of = (mime, i = responses.findIndex(([m]) => m === mime)) => entries.find((e) => e._requestId === id(i))?.response.content;
+  const kept = (mime) => of(mime)?.text === `body ${responses.findIndex(([m]) => m === mime)}`;
+  check('bodies:text keeps scripts of every JavaScript type, x-javascript and ecmascript among them', () => {
+    for (const mime of ['text/javascript', 'application/javascript', 'application/x-javascript', 'application/ecmascript']) assert.ok(kept(mime), mime);
+  });
+  check('and every +json and +xml type, newline-delimited JSON and web app manifests', () => {
+    for (const mime of ['application/problem+json', 'application/vnd.api+json', 'application/manifest+json', 'application/x-ndjson', 'application/atom+xml', 'application/rss+xml', 'image/svg+xml']) {
+      assert.ok(kept(mime), mime);
+    }
+  });
+  check('and JSON, JSON text sequences and event streams, as before', () => assert.ok(kept('application/json') && kept('application/json-seq') && kept('text/event-stream')));
+  check('binary types are skipped as binary, unread', () => {
+    for (const mime of ['image/png', 'font/woff2', 'application/octet-stream', 'application/pdf']) {
+      assert.equal(of(mime)?._bodySkipped, 'binary', mime);
+      assert.ok(!fetched.includes(id(responses.findIndex(([m]) => m === mime))), `${mime} was read`);
+    }
+  });
+  check('a small body with no type at all is kept when Chrome hands it over as text', () => assert.equal(of('', 18)?.text, 'body 18'));
+  check('and kept as text when Chrome hands it over as base64 of UTF-8 text, as it does every body of no type', () => {
+    assert.equal(of('', 21)?.text, '{"body": 21, "é": "✓"}');
+    assert.equal(of('', 21)?.encoding, undefined);
+  });
+  check('so is a body of a type of text that Chrome hands over as base64', () => {
+    assert.equal(of('application/x-ndjson', 23)?.text, '{"body": 23, "é": "✓"}');
+    assert.equal(of('application/x-ndjson', 23)?.encoding, undefined);
+  });
+  check('and skipped as binary when its bytes are not text: a NUL among them, or bytes that are not UTF-8', () => {
+    for (const i of [19, 22]) {
+      assert.equal(of('', i)?._bodySkipped, 'binary', String(i));
+      assert.equal(of('', i)?.text, undefined, String(i));
+    }
+  });
+  check('a large one with no type is skipped as binary, unread', () => {
+    assert.equal(of('', 20)?._bodySkipped, 'binary');
+    assert.ok(!fetched.includes(id(20)));
+  });
+}
+
+{
+  // A response that revalidated a cached one: Chrome reports the 304 with no
+  // Content-Type, its mimeType from the cached resource, and hands over the
+  // cached body.
+  const { capture, entries } = makeCapture({ bodies: 'text' }, { 'reval.1': 'body { color: teal }' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'reval.1',
+    wallTime: 1_756_000_310,
+    timestamp: 4010,
+    type: 'Stylesheet',
+    request: { url: 'https://cdn.example/site.css', method: 'GET', headers: { 'If-None-Match': '"v1"' } },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'reval.1',
+    type: 'Stylesheet',
+    response: { status: 304, statusText: 'Not Modified', mimeType: 'text/css', headers: { etag: '"v1"' } },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'reval.1', timestamp: 4010.05, encodedDataLength: 120 });
+  const [entry] = entries;
+  check('a revalidated 304 keeps its status, the body Chrome hands over and its mimeType', () => {
+    assert.equal(entry.response.status, 304);
+    assert.equal(entry.response.content.text, 'body { color: teal }');
+    assert.equal(entry.response.content.mimeType, 'text/css');
+    assert.equal(entry.response.headers.some((h) => h.name.toLowerCase() === 'content-type'), false);
+  });
+}
+
+{
+  // As Chrome 155 reports a revalidation: a 200, served from its cache with
+  // the 304's headers and the body it kept, and the 304 itself only in the
+  // response's ExtraInfo, which is what the server sent.
+  const { capture, entries } = makeCapture({ bodies: 'text' }, { 'reval.2': 'body { color: navy }' });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'reval.2',
+    wallTime: 1_756_000_320,
+    timestamp: 4020,
+    type: 'Fetch',
+    request: { url: 'https://cdn.example/next.css', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: 'reval.2', headers: { 'if-none-match': '"v2"' } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'reval.2',
+    type: 'Fetch',
+    hasExtraInfo: true,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/css', headers: { etag: '"v2"', 'cache-control': 'no-cache' } },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', { requestId: 'reval.2', statusCode: 304, headers: { etag: '"v2"', 'cache-control': 'no-cache' } });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'reval.2', timestamp: 4020.05, encodedDataLength: 90 });
+  const [entry] = entries;
+  check('a revalidation Chrome reports as a 200 with its 304 in ExtraInfo is the 304 that was on the wire, with the body', () => {
+    assert.deepEqual([entry.response.status, entry.response.statusText], [304, 'Not Modified']);
+    assert.equal(entry.response.content.text, 'body { color: navy }');
+    assert.equal(entry.response.content.mimeType, 'text/css');
+  });
+}
+
+{
   const big = 'x'.repeat(100);
   const { capture, entries } = makeCapture({ maxBodyBytes: 10 }, { '600.1': big });
   await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
@@ -1305,23 +1478,28 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   // Longer than a frame is kept: masked whole, then clipped.
   await sent(7003, JSON.stringify({ pin: '9876', pad: 'x'.repeat(70_000) }));
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'mws.1', timestamp: 7004 });
-  const frames = entries[0]._webSocketMessages.map((m) => m.data);
+  const kept = framesOf(entries, 'mws.1');
+  const frames = kept.map((m) => m.data);
   check('a frame the page sends is masked as it arrives, its other bytes as they were', () =>
     assert.equal(frames[0], '{"type":"auth","password":"[masked:password]","n":12345678901234567890}'));
   check('frames received are not masked', () => assert.equal(frames[1], 'echo:{"password":"hunter2-ws"}'));
   check('a frame too long to keep is masked whole before it is clipped', () => {
     assert.ok(frames[2].startsWith('{"pin":"[masked:pin]","pad":"xxx'));
-    assert.ok(frames[2].endsWith('…[truncated]'));
+    assert.equal(kept[2]._truncated, true);
   });
-  check("the socket's entry lists each frame it masked, and its URL", () =>
-    assert.deepEqual(JSON.parse(JSON.stringify(entries[0]._masked)), [
+  check("the socket's segment lists each frame it masked, and its URL; its handshake entry, its URL", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(entries[1]._masked)), [
       { at: 'frame:0:$.password', reason: 'password' },
       { at: 'frame:2:$.pin', reason: 'pin' },
       { at: 'url:otp', reason: 'one-time-code' },
-    ]));
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(entries[0]._masked)), [{ at: 'url:otp', reason: 'one-time-code' }]);
+  });
   check("and its URL and query string are masked", () => {
-    assert.equal(entries[0].request.url, 'wss://app.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D');
-    assert.deepEqual(entries[0].request.queryString, [{ name: 'otp', value: '[masked:one-time-code]' }]);
+    for (const entry of entries) {
+      assert.equal(entry.request.url, 'wss://app.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D');
+      assert.deepEqual(entry.request.queryString, [{ name: 'otp', value: '[masked:one-time-code]' }]);
+    }
   });
 }
 
@@ -1373,20 +1551,20 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   check('and each text frame the page sends, unmasked, with its index among the frames and when it was sent', () => {
     const frames = seen.filter((s) => s.kind === 'frame');
     assert.deepEqual(frames, [{ kind: 'frame', tabId: 7, req: 'lnws.1', index: 1, text: '{"password":"hunter2-ws-link"}', t: 1_756_000_601_250, places: ['frame:1:$.password'] }]);
-    assert.equal(entries[1]._webSocketMessages[1].data, '{"password":"[masked:password]"}');
+    assert.equal(framesOf(entries, 'lnws.1')[1].data, '{"password":"[masked:password]"}');
   });
-  check("and the socket's entry, for its URL, once it is filed", () => {
-    const socket = seen.findLast((s) => s.kind === 'entry');
-    assert.equal(socket.entry.request.url, 'wss://app.example.test/socket?pin=4321');
-    assert.equal(socket.entry._requestId, 'lnws.1');
+  check("and the socket's handshake entry, for its URL, once, and none of its segments", () => {
+    const sockets = seen.filter((s) => s.kind === 'entry' && s.entry._requestId === 'lnws.1');
+    assert.deepEqual(sockets.map((s) => s.entry.request.url), ['wss://app.example.test/socket?pin=4321']);
   });
   check('each with where it was masked: an entry by its _masked places, a frame by its own', () => {
     assert.deepEqual(
       seen.map((s) => [s.kind, s.kind === 'entry' ? s.entry._requestId : s.index, s.places]),
       [
         ['entry', 'ln.1', ['url:password', 'body:$.password']],
+        // The first frame says the socket is open: its handshake entry goes out then.
+        ['entry', 'lnws.1', ['url:pin']],
         ['frame', 1, ['frame:1:$.password']],
-        ['entry', 'lnws.1', ['frame:1:$.password', 'url:pin']],
       ],
     );
   });
@@ -1624,19 +1802,20 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   const asked = syncs.length;
   valueArrives();
   await Promise.all([closed, finished]);
-  const [frames, request] = [entries.find((e) => e._resourceType === 'WebSocket'), entries.find((e) => e._resourceType === 'Fetch')];
+  const [segment, request] = [entries.find((e) => e._requestId === 'race.1' && e._segment === 1), entries.find((e) => e._resourceType === 'Fetch')];
   check('a frame and a request that arrive before the value they carry wait for the agents, and leave nothing meanwhile', () => {
     assert.equal(held, 0);
-    // Each frame sent, and the request.
-    assert.equal(asked, 3);
+    // The socket's handshake entry, each frame sent, and the request.
+    assert.equal(asked, 4);
   });
   check('then the frame is masked by it, the long one whole before it is clipped, each in its place', () => {
-    const data = frames._webSocketMessages.map((m) => m.data);
+    const kept = framesOf(entries, 'race.1');
+    const data = kept.map((m) => m.data);
     assert.equal(data[0], MASKED);
     assert.equal(data[1], 'ok');
     assert.ok(data[2].startsWith(`{"v":"[masked:one-time-code]","pad":"xxx`), data[2].slice(0, 40));
-    assert.ok(data[2].endsWith('…[truncated]'));
-    assert.deepEqual(JSON.parse(JSON.stringify(frames._masked)), [
+    assert.equal(kept[2]._truncated, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(segment._masked)), [
       { at: 'frame:0:$.code', reason: 'one-time-code' },
       { at: 'frame:2:$.v', reason: 'one-time-code' },
     ]);
@@ -1656,7 +1835,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   answer();
   await Promise.all([closedAfter, finishedAfter]);
   check('a value that arrives first masks them as well', () => {
-    assert.equal(entries.find((e) => e._resourceType === 'WebSocket')._webSocketMessages[0].data, MASKED);
+    assert.equal(framesOf(entries, 'race.3')[0].data, MASKED);
     assert.equal(entries.find((e) => e._resourceType === 'Fetch').request.postData.text, MASKED);
   });
 
@@ -1696,7 +1875,7 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   await now.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'now.1', url: 'wss://app.example.test/socket' });
   await now.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'now.1', timestamp: 9001, response: { opcode: 1, payloadData: `{"code":"${CODE}"}` } });
   check('with no agent armed in the tab, a frame is masked as it arrives', () =>
-    assert.equal(now.sockets.get(now.key(TAB, 'now.1')).messages[0].data, MASKED));
+    assert.equal(now.sockets.get(now.key(TAB, 'now.1')).seg.messages[0].data, MASKED));
 }
 
 // --- value links, once the agents have synced -----------------------------------
@@ -1774,11 +1953,14 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.deepEqual(before, { seen: 0, entries: 0 }));
   check('then the frame and the request, each unmasked, with where it was masked, by the value the sync brought', () => {
     const of = (req) => seen.filter((s) => s[1] === req);
-    assert.deepEqual(of('vls.1')[0], ['frame', 'vls.1', 0, true, ['frame:0:$.n']]);
+    // The socket's handshake entry, for its URL, and its frame.
+    assert.deepEqual(of('vls.1').filter((s) => s[0] === 'frame'), [['frame', 'vls.1', 0, true, ['frame:0:$.n']]]);
+    assert.deepEqual(of('vls.1').filter((s) => s[0] === 'entry'), [['entry', 'vls.1', false, []]]);
     assert.deepEqual(of('vls.2'), [['entry', 'vls.2', true, ['body:$.n']]]);
   });
   check('and nothing unmasked was filed', () => {
-    assert.equal(entries.length, 2);
+    // The socket's handshake entry and its segment, and the request.
+    assert.equal(entries.length, 3);
     assert.equal(JSON.stringify(entries).includes(CODE), false);
   });
 
@@ -2013,76 +2195,484 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     assert.notEqual(first.pages[0].id, second.pages[0].id));
 }
 
-// --- websockets -------------------------------------------------------------
+// --- the pages of tabs open at Start ----------------------------------------
+{
+  // A tab open when recording starts loaded its page before; it gets a page
+  // at once, marked _baseline, with its document's title, and what it
+  // requests from then on is filed under it.
+  const { capture, entries, pages, tabs } = makeCapture({ serverBase: 'https://captures.example.test' }, { 'base.1': '{}' });
+  tabs.set(7, { url: 'https://app.example.test/orders', title: 'Orders – Acme Shop' });
+  tabs.set(8, { url: 'https://app.example.test/plain', title: 'https://app.example.test/plain' });
+  tabs.set(9, { url: 'https://app.example.test/session?user=jane&password=hunter22', title: '' });
+  tabs.set(10, { url: 'about:blank', title: '' });
+  tabs.set(11, { url: '', title: '' });
+  tabs.set(12, { url: 'https://captures.example.test/captures', title: 'netcapture' });
+  const before = Date.now();
+  const opened = [];
+  for (const tabId of [7, 8, 9, 10, 11, 12, 13]) opened.push(await capture.baseline(tabId));
+  await xhr(capture, { id: 'base.1' });
+  const byTab = (tabId) => pages.find((p) => p._tabId === tabId);
+
+  check('a tab open at Start gets a page at once, marked _baseline, titled with its document', () => {
+    const page = byTab(7);
+    assert.match(page.id, /^page_\w+_\d+$/);
+    assert.equal(page._baseline, true);
+    assert.equal(page.title, 'Orders – Acme Shop');
+    assert.ok(Date.parse(page.startedDateTime) >= before - 1 && Date.parse(page.startedDateTime) <= Date.now());
+    assert.deepEqual(page.pageTimings, { onContentLoad: -1, onLoad: -1 });
+  });
+  check('and what it requests after that is filed under it', () => assert.equal(entries[0].pageref, byTab(7).id));
+  check('a document with no title of its own is titled with its URL, masked', () => {
+    assert.equal(byTab(8).title, 'https://app.example.test/plain');
+    assert.equal(byTab(9).title, 'https://app.example.test/session?user=jane&password=%5Bmasked%3Apassword%5D');
+  });
+  check('an empty tab, a tab on the netcapture server and one that cannot be read get none', () => {
+    assert.deepEqual(pages.map((p) => p._tabId), [7, 8, 9]);
+    assert.deepEqual(opened.map((p) => p?._tabId ?? null), [7, 8, 9, null, null, null, null]);
+  });
+
+  // The debugger reported a navigation before the tab was read: that page is the tab's.
+  const raced = makeCapture();
+  let answer;
+  raced.capture.tabInfo = () => new Promise((resolve) => (answer = resolve));
+  const pending = raced.capture.baseline(7);
+  await raced.capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', url: 'https://app.example.test/next' } });
+  answer({ url: 'https://app.example.test/next', title: 'Next' });
+  await pending;
+  await raced.capture.baseline(7);
+  check('a tab whose navigation opened its page meanwhile gets no other', () =>
+    assert.deepEqual(raced.pages.map((p) => [p.title, p._baseline ?? false]), [['https://app.example.test/next', false]]));
+}
+
+// --- the URL filters and pages ------------------------------------------------
+{
+  // Never record URLs matching mail.example.com, with every tab: a webmail
+  // tab is open at Start, and navigates on; another tab loads a document
+  // the filters let through. A document the exclude filter leaves out has
+  // nothing of it in the capture's pages, its URL nor its title: a tab open
+  // at Start on one gets no page, and one loaded since an untitled page.
+  const never = (url) => url.includes('mail.example.com');
+  const { capture, pages, entries, tabs } = makeCapture({ matches: (url) => !never(url) }, { 'cdn.1': '{}' }, { excluded: never });
+  tabs.set(7, { url: 'https://mail.example.com/inbox', title: 'Inbox (3) - alice@example.com - Mail' });
+  const opened = await capture.baseline(7);
+  tabs.set(7, { url: 'https://mail.example.com/msg/42', title: 'Re: your bank PIN reset - Mail' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'M1', url: 'https://mail.example.com/msg/42' } });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 7000 });
+  await xhr(capture, { id: 'cdn.1', url: 'https://cdn.example.test/avatar.json' });
+  const other = { tabId: 8 };
+  tabs.set(8, { url: 'https://app.example.test/orders', title: 'Orders – Acme Shop' });
+  await capture.handleEvent(other, 'Page.frameNavigated', { frame: { id: 'G1', loaderId: 'A1', url: 'https://app.example.test/orders' } });
+  await capture.handleEvent(other, 'Page.domContentEventFired', { timestamp: 7001 });
+  check('a tab open at Start on a URL the exclude filter leaves out gets no page, and nothing of its document is recorded', () => {
+    assert.equal(opened, null);
+    assert.ok(!/mail\.example\.com|Inbox|alice|PIN/.test(JSON.stringify(pages)), JSON.stringify(pages));
+  });
+  check('a navigation to one opens an untitled page, which what its tab requests after is filed under', () => {
+    const latest = [...new Map(pages.map((p) => [p.id, p])).values()];
+    assert.deepEqual(latest.map((p) => [p._tabId, p.title]), [[7, ''], [8, 'Orders – Acme Shop']]);
+    assert.equal(entries[0].pageref, latest[0].id);
+    assert.ok(latest[0].pageTimings.onContentLoad >= 0);
+  });
+
+  // Only record URLs matching acme-shop: the include filter filters
+  // requests, so a navigation it leaves out still opens the page its tab's
+  // requests are filed under, titled with its URL; nothing of the
+  // document's own is read, nor is a page made at Start for a tab it leaves
+  // out, whose document the capture would not have recorded.
+  const only = (url) => url.includes('acme-shop');
+  let reads = 0;
+  const narrowed = makeCapture({ matches: only }, {}, { tabInfo: async (tabId) => (reads++, narrowed.tabs.get(tabId) ?? null) });
+  narrowed.tabs.set(7, { url: 'https://mail.example.com/inbox', title: 'Inbox (3) - alice@example.com - Mail' });
+  narrowed.tabs.set(9, { url: 'https://acme-shop.example.test/cart', title: 'Cart – Acme Shop' });
+  const outside = await narrowed.capture.baseline(7);
+  const inside = await narrowed.capture.baseline(9);
+  const readsAtStart = reads;
+  narrowed.tabs.set(7, { url: 'https://mail.example.com/msg/42', title: 'Re: your bank PIN reset - Mail' });
+  await narrowed.capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'M2', url: 'https://mail.example.com/msg/42' } });
+  await narrowed.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 7100 });
+  check('with an include filter, a tab open at Start whose URL it leaves out gets no page, and one whose URL it keeps does', () => {
+    assert.equal(outside, null);
+    assert.equal(inside?.title, 'Cart – Acme Shop');
+  });
+  check("a navigation it leaves out opens a page titled with its URL, and its document's title is not read", () => {
+    const latest = [...new Map(narrowed.pages.map((p) => [p.id, p])).values()];
+    assert.deepEqual(latest.map((p) => [p._tabId, p.title]), [[9, 'Cart – Acme Shop'], [7, 'https://mail.example.com/msg/42']]);
+    assert.equal(reads, readsAtStart);
+    assert.ok(!/Inbox|alice|PIN/.test(JSON.stringify(narrowed.pages)), JSON.stringify(narrowed.pages));
+  });
+}
+
+// --- page titles ------------------------------------------------------------
+{
+  // A page is titled with its document's title once its head has been read,
+  // at DOMContentLoaded, as chrome.tabs.get gives it; until then with its URL.
+  const navigate = async (capture, url, extra = {}) =>
+    capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: `L-${url}`, url }, ...extra });
+  const last = (pages) => pages.at(-1);
+
+  const titled = makeCapture();
+  titled.tabs.set(7, { url: 'https://app.example.test/orders#open', title: 'Orders – Acme Shop' });
+  await navigate(titled.capture, 'https://app.example.test/orders');
+  const before = structuredClone(titled.pages);
+  await titled.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6000 });
+  const atContentLoad = structuredClone(last(titled.pages));
+  await titled.capture.handleEvent(TAB, 'Page.loadEventFired', { timestamp: 6001.2 });
+  check('a page is titled with its URL until its document has been read', () =>
+    assert.deepEqual(before.map((p) => p.title), ['https://app.example.test/orders']));
+  check("then with its document's title, re-emitted under the same id at DOMContentLoaded", () => {
+    assert.equal(atContentLoad.id, before[0].id);
+    assert.equal(atContentLoad.title, 'Orders – Acme Shop');
+    assert.ok(atContentLoad.pageTimings.onContentLoad >= 0);
+  });
+  check('which the load timing after it keeps', () => {
+    assert.equal(last(titled.pages).title, 'Orders – Acme Shop');
+    assert.ok(last(titled.pages).pageTimings.onLoad >= 0);
+  });
+
+  // Chrome titles a document without a title with its URL, with or without
+  // the scheme: that is no title, and the URL stays.
+  const untitled = makeCapture();
+  for (const [i, title] of ['https://app.example.test/plain', 'app.example.test/plain', ''].entries()) {
+    untitled.tabs.set(7, { url: 'https://app.example.test/plain', title });
+    await navigate(untitled.capture, 'https://app.example.test/plain', { frame: { id: 'F1', loaderId: `P${i}`, url: 'https://app.example.test/plain' } });
+    await untitled.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6100 + i });
+  }
+  check('a document with no title of its own leaves its page titled with its URL', () =>
+    assert.deepEqual([...new Set(untitled.pages.map((p) => p.title))], ['https://app.example.test/plain']));
+
+  // The tab shows another document by the time it is read.
+  const moved = makeCapture();
+  moved.tabs.set(7, { url: 'https://app.example.test/next', title: 'Next' });
+  await navigate(moved.capture, 'https://app.example.test/first');
+  await moved.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6200 });
+  check('a title the tab shows for another document is not taken', () => assert.equal(last(moved.pages).title, 'https://app.example.test/first'));
+
+  // Masked as a URL is: the credentials of a query string in it, and
+  // nothing else of its text; with masking off, as it is.
+  const masked = makeCapture();
+  masked.tabs.set(7, { url: 'https://app.example.test/session', title: 'Session ?user=jane&password=hunter22' });
+  await navigate(masked.capture, 'https://app.example.test/session');
+  await masked.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6300 });
+  const clear = makeCapture({ maskCredentials: false });
+  clear.tabs.set(7, { url: 'https://app.example.test/session', title: 'Session ?user=jane&password=hunter22' });
+  await navigate(clear.capture, 'https://app.example.test/session');
+  await clear.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6300 });
+  check('a title is masked like a URL', () => {
+    assert.equal(last(masked.pages).title, 'Session ?user=jane&password=%5Bmasked%3Apassword%5D');
+    assert.ok(!JSON.stringify(masked.pages).includes('hunter22'));
+  });
+  check('and kept as it is with Mask credentials off', () => assert.equal(last(clear.pages).title, 'Session ?user=jane&password=hunter22'));
+
+  const long = makeCapture();
+  long.tabs.set(7, { url: 'https://app.example.test/long', title: 'T'.repeat(5000) });
+  await navigate(long.capture, 'https://app.example.test/long');
+  await long.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6400 });
+  check('a long title is clipped, as a navigate event clips it', () => assert.equal(last(long.pages).title, 'T'.repeat(300)));
+
+  // A page restored from the back/forward cache fires no DOMContentLoaded:
+  // it has its title already.
+  const restored = makeCapture();
+  restored.tabs.set(7, { url: 'https://app.example.test/orders', title: 'Orders – Acme Shop' });
+  await navigate(restored.capture, 'https://app.example.test/orders', { type: 'BackForwardCacheRestore' });
+  check('a page restored from the back/forward cache is titled at once', () => assert.equal(last(restored.pages).title, 'Orders – Acme Shop'));
+
+  // A read of the tab that is never answered holds nothing up.
+  const stuck = makeCapture({}, {}, { tabInfo: () => new Promise(() => {}), tabReadMs: 50 });
+  await navigate(stuck.capture, 'https://app.example.test/stuck');
+  const t0 = Date.now();
+  await stuck.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6500 });
+  const waited = Date.now() - t0;
+  check('a read of the tab that is never answered is given up, and the page keeps its URL', () => {
+    assert.ok(waited < 1000, `${waited} ms`);
+    assert.equal(last(stuck.pages).title, 'https://app.example.test/stuck');
+    assert.ok(last(stuck.pages).pageTimings.onContentLoad >= 0);
+  });
+
+  // Chrome titles an untitled document with its URL as it shows URLs: no
+  // http://, no user name and password, its escapes of UTF-8 and of spaces
+  // decoded. These are the titles headless Chrome gives untitled pages at
+  // these URLs. Each is no title, and the page keeps its URL, masked.
+  const shown = [
+    ['http://localhost:3000/verify?otp=482913&note=a%20b', 'localhost:3000/verify?otp=482913&note=a b', 'http://localhost:3000/verify?otp=%5Bmasked%3Aone-time-code%5D&note=a%20b'],
+    ['http://localhost:3000/login?user=a&password=p%C3%A4ss%21word', 'localhost:3000/login?user=a&password=päss%21word', 'http://localhost:3000/login?user=a&password=%5Bmasked%3Apassword%5D'],
+    ['http://localhost:3000/caf%C3%A9/login?password=hunter22', 'localhost:3000/café/login?password=hunter22', 'http://localhost:3000/caf%C3%A9/login?password=%5Bmasked%3Apassword%5D'],
+    ['http://jane:pw@app.example.test:8080/session?pin=4321', 'app.example.test:8080/session?pin=4321', 'http://jane:%5Bmasked%3Apassword%5D@app.example.test:8080/session?pin=%5Bmasked%3Apin%5D'],
+  ];
+  for (const [i, [url, title, masked]] of shown.entries()) {
+    const shownAs = makeCapture();
+    shownAs.tabs.set(7, { url, title });
+    await navigate(shownAs.capture, url, { frame: { id: 'F1', loaderId: `S${i}`, url } });
+    await shownAs.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6700 + i });
+    const opened = makeCapture();
+    opened.tabs.set(7, { url, title });
+    await opened.capture.baseline(7);
+    check(`an untitled page Chrome titles "${title}" keeps its URL, masked, at a navigation and at Start`, () => {
+      assert.deepEqual([...new Set(shownAs.pages.map((p) => p.title))], [masked]);
+      assert.equal(opened.pages[0].title, masked);
+      assert.ok(!/482913|päss|p%C3%A4ss|hunter22|4321/.test(JSON.stringify([shownAs.pages, opened.pages])));
+    });
+  }
+
+  // A title of a document's own that begins with a host and a port, which a
+  // URL masker would read as a scheme, is masked as a URL is all the same.
+  const hosted = makeCapture();
+  hosted.tabs.set(7, { url: 'http://localhost:3000/reset?step=2', title: 'localhost:3000/reset?step=2&password=hunter22' });
+  await navigate(hosted.capture, 'http://localhost:3000/reset?step=2');
+  await hosted.capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 6800 });
+  check('a title that begins with a host and a port has the credentials of its query masked', () => {
+    assert.equal(last(hosted.pages).title, 'localhost:3000/reset?step=2&password=%5Bmasked%3Apassword%5D');
+  });
+
+  // An out-of-process frame's DOMContentLoaded is its own, and reads nothing.
+  let reads = 0;
+  const framed = makeCapture({}, {}, { tabInfo: async () => (reads++, { url: 'https://app.example.test/x', title: 'X' }) });
+  await navigate(framed.capture, 'https://app.example.test/x');
+  await framed.capture.handleEvent({ tabId: 7, sessionId: 'S-frame' }, 'Page.domContentEventFired', { timestamp: 6600 });
+  check("a frame's DOMContentLoaded reads no title", () => assert.equal(reads, 0));
+}
+
+// --- titles: a document's own, or its URL as Chrome shows it ------------------
+{
+  const own = (url, title) => documentTitle({ url, title });
+  check('Chrome titles an untitled document with its URL as it shows URLs, which is no title', () => {
+    assert.equal(own('https://app.example.test/plain', 'https://app.example.test/plain'), null);
+    assert.equal(own('https://app.example.test/plain', 'app.example.test/plain'), null);
+    assert.equal(own('https://app.example.test/p?q=%C3%A4#top', 'https://app.example.test/p?q=ä'), null);
+    assert.equal(own('http://localhost:3000/', 'localhost:3000'), null);
+    assert.equal(own('http://xn--caf-dma.example.test/menu', 'café.example.test/menu'), null);
+    assert.equal(own('http://example.test/%D7%A9%D7%9C%D7%95%D7%9D?otp=123456', '\u202aexample.test/שלום?otp=123456\u202c'), null);
+    assert.equal(own('https://app.example.test/', ''), null);
+  });
+  check('a title of its own is one, also one that is a URL other than the tab\'s', () => {
+    assert.equal(own('https://app.example.test/orders', 'Orders – Acme Shop'), 'Orders – Acme Shop');
+    assert.equal(own('http://localhost:3000/a', 'localhost:3000/b'), 'localhost:3000/b');
+    assert.equal(own('https://app.example.test/a', 'Admin'), 'Admin');
+  });
+  const mask = globalThis.netcaptureMask.maskUrl;
+  check('a title is masked as a URL, whatever reads as a scheme at its start', () => {
+    assert.equal(maskTitle('Session ?user=jane&password=hunter22', mask), 'Session ?user=jane&password=%5Bmasked%3Apassword%5D');
+    assert.equal(maskTitle('https://app.example.test/?password=hunter22', mask), 'https://app.example.test/?password=%5Bmasked%3Apassword%5D');
+    assert.equal(maskTitle('app.example.test:8080/x?otp=482913', mask), 'app.example.test:8080/x?otp=%5Bmasked%3Aone-time-code%5D');
+    assert.equal(maskTitle('Error: see ?password=hunter22', mask), 'Error: see ?password=%5Bmasked%3Apassword%5D');
+    assert.equal(maskTitle('Orders – Acme Shop', mask), 'Orders – Acme Shop');
+    assert.equal(maskTitle('localhost:3000/x?password=hunter22', (url) => url), 'localhost:3000/x?password=hunter22');
+  });
+}
+
+// --- live channels: WebSockets ----------------------------------------------
+//
+// A WebSocket is recorded as it happens: a handshake entry (_segment 0) when
+// its handshake completes, with the headers Chrome reports for it, then
+// segments of its frames (_segment 1, 2, ...), each from where the one before
+// ended. Readers concatenate them by _requestId (cli/lib/normalise.mjs).
+
+
+/** A socket's handshake, as Chrome reports it: the request it sends, then the response it got. */
+async function handshake(capture, id, { url = 'wss://chat.example.test/socket', ts = 7000, wall = 1_756_000_600, response = true, source = TAB } = {}) {
+  await capture.handleEvent(source, 'Network.webSocketCreated', { requestId: id, url });
+  await capture.handleEvent(source, 'Network.webSocketWillSendHandshakeRequest', {
+    requestId: id,
+    timestamp: ts,
+    wallTime: wall,
+    request: {
+      headers: {
+        Upgrade: 'websocket',
+        Origin: 'https://chat.example.test',
+        Cookie: 'session=abc123',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'x-netcapture-secret': 'leaked',
+      },
+    },
+  });
+  if (!response) return;
+  await capture.handleEvent(source, 'Network.webSocketHandshakeResponseReceived', {
+    requestId: id,
+    timestamp: ts + 0.04,
+    response: {
+      status: 101,
+      statusText: 'Switching Protocols',
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Accept': 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=', 'Set-Cookie': 'seen=1; Path=/' },
+    },
+  });
+}
+const frame = (capture, id, type, ts, payloadData, opcode = 1) =>
+  capture.handleEvent(TAB, type === 'send' ? 'Network.webSocketFrameSent' : 'Network.webSocketFrameReceived', {
+    requestId: id,
+    timestamp: ts,
+    response: { opcode, payloadData },
+  });
+const header = (list, name) => list.find((h) => h.name.toLowerCase() === name)?.value;
+
 {
   const { capture, entries } = makeCapture();
-  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
-    requestId: '900.1',
-    url: 'wss://chat.example.test/socket', // no timestamp: CDP does not send one here
-  });
-  await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
-    requestId: '900.1',
-    timestamp: 7000,
-    wallTime: 1_756_000_600,
-    request: { headers: {} },
-  });
-  await capture.handleEvent(TAB, 'Network.webSocketFrameSent', {
-    requestId: '900.1',
-    timestamp: 7001,
-    response: { opcode: 1, payloadData: 'hello' },
-  });
-  await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
-    requestId: '900.1',
-    timestamp: 7002,
-    response: { opcode: 1, payloadData: 'hi' },
-  });
+  await handshake(capture, '900.1');
+  const atHandshake = structuredClone(entries);
+  await frame(capture, '900.1', 'send', 7001, 'hello');
+  await frame(capture, '900.1', 'receive', 7002, 'hi');
+  const beforeClose = entries.length;
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '900.1', timestamp: 7003 });
-  check("a socket's entry carries the socket's request id", () => assert.equal(entries[0]._requestId, '900.1'));
-  check('a socket becomes one entry carrying its frames', () => {
-    assert.equal(entries.length, 1);
-    assert.equal(entries[0]._resourceType, 'WebSocket');
-    assert.deepEqual(
-      entries[0]._webSocketMessages.map((m) => [m.type, m.data]),
-      [
-        ['send', 'hello'],
-        ['receive', 'hi'],
-      ],
-    );
+  const [shake, segment] = entries;
+
+  check("a socket's handshake entry goes out once its handshake completes, before any frame", () => {
+    assert.equal(atHandshake.length, 1);
+    assert.equal(atHandshake[0]._segment, 0);
+    assert.equal(beforeClose, 1);
   });
-  check('a socket lasts from its handshake to its close', () => {
-    assert.equal(Math.round(entries[0].time), 3000);
-    assert.ok(Number.isFinite(entries[0].timings.receive));
+  check('with status 101 and the headers of the handshake as Chrome reported them', () => {
+    assert.equal(shake.response.status, 101);
+    assert.equal(shake.response.statusText, 'Switching Protocols');
+    assert.equal(header(shake.request.headers, 'sec-websocket-key'), 'dGhlIHNhbXBsZSBub25jZQ==');
+    assert.equal(header(shake.request.headers, 'origin'), 'https://chat.example.test');
+    assert.equal(header(shake.response.headers, 'sec-websocket-accept'), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
+    assert.deepEqual(shake.request.cookies, [{ name: 'session', value: 'abc123' }]);
+    assert.equal(shake.response.cookies[0]?.name, 'seen');
   });
-  check('a socket starts at its handshake wall time', () =>
-    assert.equal(entries[0].startedDateTime, new Date(1_756_000_600_000).toISOString()));
+  check('the netcapture secret header of a handshake is redacted, whatever the settings', () =>
+    assert.equal(header(shake.request.headers, 'x-netcapture-secret'), '[redacted]'));
+  check('the handshake entry starts at the handshake and lasts until its response', () => {
+    assert.equal(shake.startedDateTime, new Date(1_756_000_600_000).toISOString());
+    assert.equal(Math.round(shake.time), 40);
+    assert.equal(shake.timings.wait, shake.time);
+    assert.equal(shake._webSocketMessages, undefined);
+  });
+  check('every entry of a socket carries its request id and type', () =>
+    assert.deepEqual(entries.map((e) => [e._requestId, e._resourceType, e._segment]), [['900.1', 'WebSocket', 0], ['900.1', 'WebSocket', 1]]));
+  check('a segment carries the frames since, from the end of the handshake to the close', () => {
+    assert.deepEqual(segment._webSocketMessages.map((m) => [m.type, m.data]), [['send', 'hello'], ['receive', 'hi']]);
+    assert.equal(segment.startedDateTime, new Date(1_756_000_600_040).toISOString());
+    assert.equal(Math.round(segment.time), 2960);
+    assert.equal(segment.timings.receive, segment.time);
+  });
+  check('a segment repeats the URL, method and status, with no headers', () => {
+    assert.deepEqual([segment.request.method, segment.request.url, segment.response.status], ['GET', 'wss://chat.example.test/socket', 101]);
+    assert.deepEqual([segment.request.headers, segment.response.headers], [[], []]);
+  });
   check('frame times are wall-clock seconds, as in DevTools HAR exports', () =>
-    assert.deepEqual(
-      entries[0]._webSocketMessages.map((m) => m.time),
-      [1_756_000_601, 1_756_000_602],
-    ));
+    assert.deepEqual(segment._webSocketMessages.map((m) => m.time), [1_756_000_601, 1_756_000_602]));
+}
+
+{
+  // Redact cookies and auth headers covers the handshake's too.
+  const { capture, entries } = makeCapture({ redactSecrets: true });
+  await handshake(capture, '900.2');
+  check("with redaction on, a handshake's cookies are redacted both ways", () => {
+    assert.equal(header(entries[0].request.headers, 'cookie'), '[redacted]');
+    assert.equal(header(entries[0].response.headers, 'set-cookie'), '[redacted]');
+    assert.deepEqual([entries[0].request.cookies, entries[0].response.cookies], [[], []]);
+  });
+}
+
+{
+  // A segment goes out after so many frames, so many bytes, or so long after
+  // its first frame; the limits are small here.
+  const segments = { ms: 60, bytes: 100, frames: 3, frameBytes: 65_536 };
+  const byCount = makeCapture({}, {}, { segments });
+  await handshake(byCount.capture, 'cnt.1');
+  for (let i = 0; i < 5; i++) await frame(byCount.capture, 'cnt.1', 'receive', 7001 + i, `f${i}`);
+  const afterFive = byCount.entries.length;
+  await byCount.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'cnt.1', timestamp: 7010 });
+  check('a segment goes out once it holds as many frames as the limit', () => {
+    assert.equal(afterFive, 2);
+    assert.deepEqual(segmentsOf(byCount.entries, 'cnt.1').map((e) => (e._webSocketMessages ?? []).map((m) => m.data)), [[], ['f0', 'f1', 'f2'], ['f3', 'f4']]);
+  });
+  check('and each starts where the one before ended, the last at the close', () => {
+    const [shake, first, second] = segmentsOf(byCount.entries, 'cnt.1');
+    const end = (e) => Date.parse(e.startedDateTime) + e.time;
+    assert.ok(Math.abs(end(shake) - Date.parse(first.startedDateTime)) <= 1);
+    assert.ok(Math.abs(end(first) - Date.parse(second.startedDateTime)) <= 1);
+    assert.equal(end(first), Date.parse(new Date(1_756_000_603_000).toISOString()));
+    assert.ok(Math.abs(end(second) - 1_756_000_610_000) <= 1);
+  });
+  check('segments are numbered in order', () => assert.deepEqual(segmentsOf(byCount.entries, 'cnt.1').map((e) => e._segment), [0, 1, 2]));
+
+  const bySize = makeCapture({}, {}, { segments });
+  await handshake(bySize.capture, 'size.1');
+  await frame(bySize.capture, 'size.1', 'receive', 7001, 'x'.repeat(60));
+  const one = bySize.entries.length;
+  await frame(bySize.capture, 'size.1', 'receive', 7002, 'y'.repeat(60));
+  check('or once its frames reach the byte limit', () => {
+    assert.equal(one, 1);
+    assert.equal(bySize.entries.length, 2);
+    assert.equal(bySize.entries[1]._webSocketMessages.length, 2);
+  });
+
+  const byTime = makeCapture({}, {}, { segments });
+  await handshake(byTime.capture, 'time.1');
+  await frame(byTime.capture, 'time.1', 'receive', 7001, 'tick');
+  const before = byTime.entries.length;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const after = byTime.entries.length;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  check('or so long after its first frame, even with no frame after it', () => {
+    assert.equal(before, 1);
+    assert.equal(after, 2);
+    assert.deepEqual(byTime.entries[1]._webSocketMessages.map((m) => m.data), ['tick']);
+  });
+  check('ending at its last frame; no segment goes out with nothing in it while the socket is open', () => {
+    assert.equal(byTime.entries.length, 2);
+    assert.equal(Date.parse(byTime.entries[1].startedDateTime) + byTime.entries[1].time, 1_756_000_601_000);
+  });
+  await byTime.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'time.1', timestamp: 7005 });
+  check('the close still sends a last segment, empty, which says when the socket closed', () => {
+    const last = byTime.entries.at(-1);
+    assert.deepEqual([last._segment, last._webSocketMessages], [2, []]);
+    assert.equal(Date.parse(last.startedDateTime) + last.time, 1_756_000_605_000);
+  });
+}
+
+{
+  // A frame larger than a frame is kept is clipped, and says so, rather than
+  // having text appended to it, which broke a binary frame's base64.
+  const { capture, entries } = makeCapture();
+  await handshake(capture, 'big.1');
+  const binary = Buffer.alloc(100_000, 7).toString('base64');
+  await frame(capture, 'big.1', 'receive', 7001, 'x'.repeat(70_000));
+  await frame(capture, 'big.1', 'receive', 7002, '中'.repeat(30_000));
+  await frame(capture, 'big.1', 'receive', 7003, binary, 2);
+  await frame(capture, 'big.1', 'receive', 7004, 'small');
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'big.1', timestamp: 7005 });
+  const [ascii, wide, bin, small] = framesOf(entries, 'big.1');
+  check('a text frame over 65,536 bytes is clipped to them, marked _truncated with its length in bytes', () => {
+    assert.equal(ascii.data, 'x'.repeat(65_536));
+    assert.deepEqual([ascii._truncated, ascii._bytes], [true, 70_000]);
+    assert.ok(!ascii.data.includes('[truncated]'));
+  });
+  check('a text frame is clipped between characters, never inside one', () => {
+    assert.equal(wide.data, '中'.repeat(21_845));
+    assert.ok(Buffer.byteLength(wide.data) <= 65_536);
+    assert.deepEqual([wide._truncated, wide._bytes], [true, 90_000]);
+  });
+  check("a binary frame's base64 is clipped to whole bytes, and still decodes", () => {
+    assert.equal(bin.data.length % 4, 0);
+    const bytes = Buffer.from(bin.data, 'base64');
+    assert.ok(bytes.length <= 65_536 && bytes.length > 65_000, String(bytes.length));
+    assert.ok(bytes.every((b) => b === 7));
+    assert.equal(bin.data, binary.slice(0, bin.data.length));
+    assert.deepEqual([bin._truncated, bin._bytes], [true, 100_000]);
+  });
+  check('a frame that fits is kept whole, with no mark', () => {
+    assert.equal(small.data, 'small');
+    assert.equal('_truncated' in small || '_bytes' in small, false);
+  });
 }
 
 {
   // A socket that never got as far as its handshake (blocked, or failed to
   // connect) has no wall time to anchor it.
   const { capture, entries } = makeCapture();
-  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
-    requestId: '901.1',
-    url: 'wss://chat.example.test/socket',
-  });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '901.1', url: 'wss://chat.example.test/socket' });
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '901.1', timestamp: 7100 });
-  check('a socket closed before its handshake has a duration of 0', () =>
-    assert.equal(entries[0].time, 0));
+  check('a socket closed before its handshake is one entry, of status 0 and a duration of 0', () => {
+    assert.equal(entries.length, 1);
+    assert.deepEqual([entries[0]._segment, entries[0].response.status, entries[0].time], [0, 0, 0]);
+  });
 }
 
 {
   // A connection that fails before its handshake is sent: Chrome reports the
   // failure as a frame error, then the close, on the monotonic clock alone.
   const { capture, entries } = makeCapture();
-  await capture.handleEvent(TAB, 'Network.webSocketCreated', {
-    requestId: '902.1',
-    url: 'wss://chat.example.test/socket',
-  });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '902.1', url: 'wss://chat.example.test/socket' });
   const before = Date.now() / 1000;
   await capture.handleEvent(TAB, 'Network.webSocketFrameError', {
     requestId: '902.1',
@@ -2091,52 +2681,403 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
   const after = Date.now() / 1000;
   await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '902.1', timestamp: 84_512.4 });
-  check('a socket that failed before its handshake has its error at a wall-clock time', () => {
+  check('a socket that failed before its handshake is one entry, of status 0, with the error', () => {
+    assert.equal(entries.length, 1);
+    assert.deepEqual([entries[0]._segment, entries[0].response.status], [0, 0]);
+    assert.equal(entries[0]._error, 'Error in connection establishment: net::ERR_NAME_NOT_RESOLVED');
+  });
+  check('its error frame is at a wall-clock time', () => {
     const [error] = entries[0]._webSocketMessages;
     assert.equal(error.type, 'error');
     assert.ok(error.time >= before && error.time <= after, `${error.time} is not between ${before} and ${after}`);
   });
-  check('and still a duration of 0', () => assert.equal(entries[0].time, 0));
+  check('and it lasts 0', () => assert.equal(entries[0].time, 0));
 }
 
 {
-  // A socket still open when the recording stops is emitted by drain(). Its
-  // frames must fall within the time the entry says it lasted.
+  // A handshake Chrome refuses quotes the server's response headers in its
+  // error as they were sent: here terminal escapes, which `_error`, Chrome's
+  // own words, leaves out, and the error frame keeps.
+  const { capture, entries } = makeCapture();
+  const quoted =
+    "Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header value '\u001b[31mEVIL\u001b]0;pwned\u0007' in response does not match any of sent values";
+  await handshake(capture, '903.1', { response: false });
+  await capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.1', timestamp: 7000.1, errorMessage: quoted });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.1', timestamp: 7000.2 });
+  check("a handshake's error is Chrome's message up to the first value it quotes, which the error frame keeps", () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.status, 0);
+    assert.equal(entries[0]._error, 'Error during WebSocket handshake');
+    assert.equal(entries[0]._webSocketMessages[0].data, quoted);
+  });
+
+  const unquoted = makeCapture();
+  await handshake(unquoted.capture, '903.2', { response: false });
+  const said = (message) => unquoted.capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.2', timestamp: 7000.1, errorMessage: message });
+  await said('Error during WebSocket handshake: Unexpected response code: 403');
+  await unquoted.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.2', timestamp: 7000.2 });
+  const controls = makeCapture();
+  await handshake(controls.capture, '903.3', { response: false });
+  await controls.capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.3', timestamp: 7000.1, errorMessage: `Error during WebSocket handshake: Invalid status line \u001b]52;c;${'A'.repeat(400)}\u0007` });
+  await controls.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.3', timestamp: 7000.2 });
+  const long = makeCapture();
+  await handshake(long.capture, '903.4', { response: false });
+  await long.capture.handleEvent(TAB, 'Network.webSocketFrameError', { requestId: '903.4', timestamp: 7000.1, errorMessage: `Error during WebSocket handshake: ${'x'.repeat(500)}` });
+  await long.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '903.4', timestamp: 7000.2 });
+  check('one that quotes nothing is kept whole, up to 200 characters; one with a control character, up to the colon before it', () => {
+    assert.equal(unquoted.entries[0]._error, 'Error during WebSocket handshake: Unexpected response code: 403');
+    assert.equal(long.entries[0]._error, `Error during WebSocket handshake: ${'x'.repeat(200 - 34)}`);
+    assert.equal(controls.entries[0]._error, 'Error during WebSocket handshake');
+  });
+}
+
+{
+  // Chrome reported no handshake response, but frames came: the socket is open.
+  const { capture, entries } = makeCapture();
+  await handshake(capture, '904.1', { response: false });
+  await frame(capture, '904.1', 'receive', 7000.5, 'welcome');
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: '904.1', timestamp: 7001 });
+  check('a socket whose frames come before any handshake response gets its handshake entry at the first, as 101', () => {
+    assert.deepEqual(entries.map((e) => [e._segment, e.response.status]), [[0, 101], [1, 101]]);
+    assert.equal(header(entries[0].request.headers, 'sec-websocket-key'), 'dGhlIHNhbXBsZSBub25jZQ==');
+    assert.deepEqual(entries[0].response.headers, []);
+    assert.deepEqual(framesOf(entries, '904.1').map((m) => m.data), ['welcome']);
+  });
+}
+
+{
+  // A socket still open when the recording stops: Stop sends its last
+  // segment, ending at Stop. Its frames must fall within the time it lasted.
   const open = async (capture) => {
-    await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: '903.1', url: 'wss://chat.example.test/socket' });
-    await capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', {
-      requestId: '903.1',
-      timestamp: 7000,
-      wallTime: 1_756_000_600,
-      request: { headers: {} },
-    });
-    await capture.handleEvent(TAB, 'Network.webSocketFrameReceived', {
-      requestId: '903.1',
-      timestamp: 7000.51,
-      response: { opcode: 1, payloadData: 'tick' },
-    });
+    await handshake(capture, '903.1');
+    await frame(capture, '903.1', 'receive', 7000.51, 'tick');
   };
-  const within = (entry) => {
-    const start = Date.parse(entry.startedDateTime) / 1000;
-    return entry._webSocketMessages.every((m) => m.time >= start && m.time <= start + entry.time / 1000 + 1e-9);
+  const span = (entries) => {
+    const all = segmentsOf(entries, '903.1');
+    const start = Date.parse(all[0].startedDateTime);
+    const end = Math.max(...all.map((e) => Date.parse(e.startedDateTime) + e.time));
+    return { start, end, frames: framesOf(entries, '903.1') };
   };
+  const within = ({ start, end, frames }) => frames.every((m) => m.time * 1000 >= start - 1 && m.time * 1000 <= end + 1);
 
   const stopped = makeCapture();
   await open(stopped.capture);
   await stopped.capture.drain({ endedAt: 1_756_000_602_000 });
   check('a socket still open at Stop lasts until Stop', () => {
-    assert.equal(Math.round(stopped.entries[0].time), 2000);
-    assert.equal(stopped.entries[0].timings.receive, stopped.entries[0].time);
+    const { start, end } = span(stopped.entries);
+    assert.equal(Math.round(end - start), 2000);
+    assert.equal(stopped.entries.at(-1).timings.receive, stopped.entries.at(-1).time);
   });
-  check('and its frames fall within that time', () => assert.ok(within(stopped.entries[0])));
+  check('and its frames fall within that time', () => assert.ok(within(span(stopped.entries))));
 
   // The wall clock and Chrome's monotonic clock can disagree by a little.
   const skewed = makeCapture();
   await open(skewed.capture);
   await skewed.capture.drain({ endedAt: 1_756_000_600_200 });
   check('a socket open at Stop never ends before its last frame', () => {
-    assert.equal(Math.round(skewed.entries[0].time), 510);
-    assert.ok(within(skewed.entries[0]));
+    const s = span(skewed.entries);
+    assert.equal(Math.round(s.end - s.start), 510);
+    assert.ok(within(s));
+  });
+
+  const shaking = makeCapture();
+  await handshake(shaking.capture, '905.1', { response: false });
+  await shaking.capture.drain({ endedAt: 1_756_000_602_000 });
+  check('a socket still in its handshake at Stop is one entry, of status 0, still in flight', () => {
+    assert.deepEqual(shaking.entries.map((e) => [e._segment, e.response.status, e._error]), [[0, 0, 'still in flight when the recording stopped']]);
+  });
+}
+
+{
+  // A binary frame counts towards its segment's size as it is kept: its
+  // base64 clipped at whole bytes, 87,380 characters of 65,536 bytes.
+  const { capture, entries } = makeCapture({}, {}, { segments: { ms: 10_000, bytes: 150_000, frames: 500, frameBytes: 65_536 } });
+  await handshake(capture, 'bin.1');
+  const big = Buffer.alloc(100_000, 7).toString('base64');
+  await frame(capture, 'bin.1', 'receive', 7001, big, 2);
+  const afterOne = entries.length;
+  await frame(capture, 'bin.1', 'receive', 7002, big, 2);
+  check('binary frames fill a segment by the size of the base64 they keep', () => {
+    assert.equal(afterOne, 1);
+    assert.deepEqual(entries.map((e) => [e._segment, e._webSocketMessages?.map((m) => m.data.length)]), [[0, undefined], [1, [87_380, 87_380]]]);
+  });
+}
+
+{
+  // Frames are masked and linked as they arrive; a segment's _masked names
+  // its own frames, by their place in it.
+  const seen = [];
+  const { capture, entries } = makeCapture({}, {}, {
+    segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 },
+    links: { entry: (e, places) => seen.push(['entry', e._requestId, places]), frame: (f) => seen.push(['frame', f.index, f.places]) },
+  });
+  await handshake(capture, 'm.1', { url: 'wss://chat.example.test/socket?otp=123456' });
+  await frame(capture, 'm.1', 'send', 7001, '{"hello":1}');
+  await frame(capture, 'm.1', 'receive', 7002, '{"ok":1}');
+  await frame(capture, 'm.1', 'send', 7003, '{"password":"hunter2-seg"}');
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'm.1', timestamp: 7004 });
+  const [, first, second] = entries;
+  check("a segment's _masked names the frames by their place in that segment, and its URL", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(second._masked)), [{ at: 'frame:0:$.password', reason: 'password' }, { at: 'url:otp', reason: 'one-time-code' }]);
+    assert.equal(second._webSocketMessages[0].data, '{"password":"[masked:password]"}');
+    assert.deepEqual(JSON.parse(JSON.stringify(first._masked)), [{ at: 'url:otp', reason: 'one-time-code' }]);
+  });
+  check("value links are handed the handshake entry once, and each frame by its place among the socket's frames", () =>
+    assert.deepEqual(seen, [
+      ['entry', 'm.1', ['url:otp']],
+      ['frame', 0, []],
+      ['frame', 2, ['frame:2:$.password']],
+    ]));
+  check('every entry of the socket has its URL masked', () => assert.ok(entries.every((e) => e.request.url === 'wss://chat.example.test/socket?otp=%5Bmasked%3Aone-time-code%5D')));
+}
+
+// --- live channels: server-sent events ---------------------------------------
+//
+// An EventSource's stream is a live channel too: its request, with the
+// response's headers, is its handshake entry once the response has come,
+// and the messages Chrome reports (Network.eventSourceMessageReceived) go
+// out in segments, in _eventSourceMessages. 1.0.1 dropped the messages.
+
+/** An EventSource's request and its response, as Chrome reports them; the ExtraInfo `late` comes after the messages. */
+async function stream(capture, id, { status = 200, mimeType = 'text/event-stream', late = false } = {}) {
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: id,
+    loaderId: 'L-sse',
+    frameId: 'F1',
+    wallTime: 1_756_000_800,
+    timestamp: 8000,
+    type: 'EventSource',
+    initiator: { type: 'script' },
+    request: { url: `https://app.example.test/api/stream?id=${id}`, method: 'GET', headers: { Accept: 'text/event-stream' } },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', { requestId: id, headers: { accept: 'text/event-stream', cookie: 'session=abc123' } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: id,
+    type: 'EventSource',
+    timestamp: 8000.05,
+    hasExtraInfo: true,
+    response: { status, statusText: status === 200 ? 'OK' : 'Error', mimeType, protocol: 'http/1.1', headers: { 'content-type': mimeType } },
+  });
+  const extra = () =>
+    capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', { requestId: id, statusCode: status, headers: { 'content-type': mimeType, 'cache-control': 'no-store' } });
+  if (!late) await extra();
+  return extra;
+}
+const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
+  capture.handleEvent(TAB, 'Network.eventSourceMessageReceived', { requestId: id, timestamp: ts, eventName: 'tick', eventId: String(i), data });
+
+{
+  const { capture, entries } = makeCapture({}, { 'sse.1': 'id: 0\ndata: never read\n\n' });
+  const reads = [];
+  const send = capture.send;
+  capture.send = async (target, method, params) => (method === 'Network.getResponseBody' && reads.push(params.requestId), send(target, method, params));
+  await stream(capture, 'sse.1');
+  const atResponse = entries.length;
+  for (let i = 0; i < 3; i++) await message(capture, 'sse.1', 8001 + i, i);
+  const beforeClose = entries.length;
+  // The page closes it: Chrome reports the request as failed, aborted.
+  await capture.handleEvent(TAB, 'Network.loadingFailed', { requestId: 'sse.1', timestamp: 8004, errorText: 'net::ERR_ABORTED', canceled: true });
+  const [shake, segment] = entries;
+
+  check("an event stream's request is its handshake entry, filed once the response has come, before any message", () => {
+    assert.deepEqual([atResponse, beforeClose], [1, 1]);
+    assert.deepEqual([shake._segment, shake._resourceType, shake.response.status], [0, 'EventSource', 200]);
+  });
+  check('with the headers on the wire, cookies included, and no body, which is in the segments', () => {
+    assert.equal(header(shake.request.headers, 'cookie'), 'session=abc123');
+    assert.equal(header(shake.response.headers, 'cache-control'), 'no-store');
+    assert.equal(shake.response.content.mimeType, 'text/event-stream');
+    assert.equal(shake.response.content.text, undefined);
+    assert.equal(shake.response.content._bodySkipped, undefined);
+    assert.deepEqual(reads, []);
+  });
+  check('lasting from the request to its response', () => {
+    assert.equal(shake.startedDateTime, new Date(1_756_000_800_000).toISOString());
+    assert.equal(Math.round(shake.time), 50);
+  });
+  check('its messages go out in a segment, with their names, ids and data, at wall-clock times', () => {
+    assert.deepEqual(segment._eventSourceMessages, [0, 1, 2].map((i) => ({ time: 1_756_000_801 + i, eventName: 'tick', eventId: String(i), data: JSON.stringify({ i }) })));
+    assert.equal(segment._webSocketMessages, undefined);
+    assert.deepEqual([segment._segment, segment._resourceType, segment._requestId, segment.response.status], [1, 'EventSource', 'sse.1', 200]);
+  });
+  check('the last ends when the stream did, with why', () => {
+    assert.equal(segment.startedDateTime, new Date(1_756_000_800_050).toISOString());
+    assert.equal(Math.round(segment.time), 3950);
+    assert.equal(segment._error, 'net::ERR_ABORTED');
+    assert.equal(entries.length, 2);
+  });
+}
+
+{
+  // The server ends the stream; segments by count; a long message.
+  const { capture, entries } = makeCapture({}, {}, { segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 16 } });
+  await stream(capture, 'sse.2');
+  for (let i = 0; i < 3; i++) await message(capture, 'sse.2', 8001 + i, i);
+  await message(capture, 'sse.2', 8004, 3, 'x'.repeat(40));
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'sse.2', timestamp: 8005, encodedDataLength: 400 });
+  check("an event stream's messages go out in segments, as a WebSocket's frames do", () =>
+    assert.deepEqual(segmentsOf(entries, 'sse.2').map((e) => [e._segment, (e._eventSourceMessages ?? []).map((m) => m.eventId)]), [[0, []], [1, ['0', '1']], [2, ['2', '3']], [3, []]]));
+  check('a stream the server ended has a last segment with no error', () => assert.equal(entries.at(-1)._error, undefined));
+  check('a message longer than a frame is kept is clipped, and says so', () => {
+    const long = framesOf(entries, 'sse.2', '_eventSourceMessages').at(-1);
+    assert.deepEqual([long.data, long._truncated, long._bytes], ['x'.repeat(16), true, 40]);
+  });
+}
+
+{
+  // Messages before the response's ExtraInfo: the handshake entry waits
+  // for it, and the messages wait for the handshake entry.
+  const { capture, entries } = makeCapture({}, {}, { segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 } });
+  const extra = await stream(capture, 'sse.3', { late: true });
+  for (let i = 0; i < 3; i++) await message(capture, 'sse.3', 8001 + i, i);
+  const waiting = entries.length;
+  await extra();
+  await capture.drain({ endedAt: 1_756_000_810_000 });
+  check("a stream's handshake entry waits for its wire headers, and its messages for it", () => {
+    assert.equal(waiting, 0);
+    assert.deepEqual(entries.map((e) => e._segment), [0, 1, 2]);
+    assert.equal(header(entries[0].response.headers, 'cache-control'), 'no-store');
+  });
+  check('a stream open at Stop has its last segment end at Stop', () => {
+    const last = entries.at(-1);
+    assert.equal(Date.parse(last.startedDateTime) + last.time, 1_756_000_810_000);
+    assert.deepEqual(framesOf(entries, 'sse.3', '_eventSourceMessages').map((m) => m.eventId), ['0', '1', '2']);
+  });
+}
+
+{
+  // An EventSource whose response is no event stream is a request as any other.
+  const { capture, entries } = makeCapture({}, { 'sse.4': 'gone' });
+  await stream(capture, 'sse.4', { status: 503, mimeType: 'text/plain' });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'sse.4', timestamp: 8000.1, encodedDataLength: 4 });
+  check('an EventSource refused by its server is one entry, with its body', () => {
+    assert.equal(entries.length, 1);
+    assert.deepEqual([entries[0]._segment, entries[0].response.status, entries[0].response.content.text], [undefined, 503, 'gone']);
+  });
+}
+
+// --- live channels, while the page agents sync -------------------------------
+//
+// A frame the page sent waits for the agents' sync before it is masked
+// (agentsSynced()), and so does the URL of a channel's handshake entry: a
+// segment that falls due meanwhile, by its count, its size or its timer,
+// goes out once its frames are masked, and every entry of a channel goes out
+// in order, its handshake entry first.
+{
+  const CODE = '274913';
+  let secrets = [];
+  const syncs = [];
+  const answer = () => {
+    secrets = [{ value: CODE, reason: 'one-time-code' }];
+    for (const resolve of syncs.splice(0)) resolve();
+  };
+  const turn = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+  const syncing = () => ({ secrets: () => secrets, synced: () => new Promise((resolve) => syncs.push(resolve)) });
+
+  // By count: two frames make a segment, the first of them sent with the code.
+  const counted = makeCapture({}, {}, { ...syncing(), segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 } });
+  // Its handshake event settles once its entry is filed, which waits for the agents.
+  const shaken = handshake(counted.capture, 'sync.1', { url: `wss://chat.example.test/socket?c=${CODE}` });
+  await turn();
+  await frame(counted.capture, 'sync.1', 'send', 7001, `{"n":"${CODE}"}`);
+  await frame(counted.capture, 'sync.1', 'receive', 7002, '{"ok":true}');
+  await frame(counted.capture, 'sync.1', 'receive', 7003, '{"ok":2}');
+  await turn();
+  const heldCounted = counted.entries.length;
+  answer();
+  await turn();
+  const closed = counted.capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'sync.1', timestamp: 7004 });
+  await turn();
+  answer();
+  await Promise.all([shaken, closed]);
+  check('a segment due by its count while a frame in it waits for the agents goes out once it is masked, after the handshake entry', () => {
+    assert.equal(heldCounted, 0);
+    assert.deepEqual(counted.entries.map((e) => e._segment), [0, 1, 2]);
+    assert.deepEqual(framesOf(counted.entries, 'sync.1').map((m) => m.data), ['{"n":"[masked:one-time-code]"}', '{"ok":true}', '{"ok":2}']);
+    assert.deepEqual(JSON.parse(JSON.stringify(counted.entries[1]._masked)), [
+      { at: 'frame:0:$.n', reason: 'one-time-code' },
+      { at: 'url:c', reason: 'one-time-code' },
+    ]);
+    assert.equal(JSON.stringify(counted.entries).includes(CODE), false);
+  });
+  check("and each of its segments repeats the URL as its handshake entry masked it", () =>
+    assert.ok(counted.entries.every((e) => e.request.url === 'wss://chat.example.test/socket?c=%5Bmasked%3Aone-time-code%5D'), counted.entries.map((e) => e.request.url).join(' ')));
+
+  // By its timer.
+  secrets = [];
+  const timed = makeCapture({}, {}, { ...syncing(), segments: { ms: 20, bytes: 262_144, frames: 500, frameBytes: 65_536 } });
+  const timedShaken = handshake(timed.capture, 'sync.2');
+  await turn();
+  answer();
+  await timedShaken;
+  secrets = [];
+  await frame(timed.capture, 'sync.2', 'send', 7001, `{"n":"${CODE}"}`);
+  await turn(60);
+  const heldTimed = timed.entries.map((e) => e._segment);
+  answer();
+  await turn();
+  check("a segment due by its timer while a frame in it waits for the agents goes out once it is masked", () => {
+    assert.deepEqual(heldTimed, [0]);
+    assert.deepEqual(timed.entries.map((e) => e._segment), [0, 1]);
+    assert.equal(timed.entries[1]._webSocketMessages[0].data, '{"n":"[masked:one-time-code]"}');
+  });
+  await timed.capture.drain({ endedAt: 1_756_000_610_000 });
+  check('Stop sends the last segment after it', () => assert.deepEqual(timed.entries.map((e) => e._segment), [0, 1, 2]));
+
+  // An event stream whose URL carries the code, which ends before the agents answer.
+  secrets = [];
+  const streamed = makeCapture({}, {}, { ...syncing(), segments: { ms: 10_000, bytes: 262_144, frames: 2, frameBytes: 65_536 } });
+  await streamed.capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'sync.3',
+    wallTime: 1_756_000_800,
+    timestamp: 8000,
+    type: 'EventSource',
+    request: { url: `https://app.example.test/api/stream?c=${CODE}`, method: 'GET', headers: { Accept: 'text/event-stream' } },
+  });
+  await streamed.capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'sync.3',
+    type: 'EventSource',
+    timestamp: 8000.05,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/event-stream', headers: { 'content-type': 'text/event-stream' } },
+  });
+  for (let i = 0; i < 3; i++) await message(streamed.capture, 'sync.3', 8001 + i, i);
+  const ended = streamed.capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'sync.3', timestamp: 8004, encodedDataLength: 200 });
+  await turn();
+  const heldStream = streamed.entries.length;
+  answer();
+  await ended;
+  await turn();
+  check("an event stream's handshake entry waits for the agents, and its segments, the last too, for it", () => {
+    assert.equal(heldStream, 0);
+    assert.deepEqual(streamed.entries.map((e) => e._segment), [0, 1, 2]);
+    assert.deepEqual(framesOf(streamed.entries, 'sync.3', '_eventSourceMessages').map((m) => m.eventId), ['0', '1', '2']);
+    assert.ok(streamed.entries.every((e) => e.request.url === 'https://app.example.test/api/stream?c=%5Bmasked%3Aone-time-code%5D'));
+  });
+
+  // A stream still waiting for the agents at Stop.
+  secrets = [];
+  const stopped = makeCapture({}, {}, syncing());
+  await stopped.capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'sync.4',
+    wallTime: 1_756_000_900,
+    timestamp: 9000,
+    type: 'EventSource',
+    request: { url: 'https://app.example.test/api/stream', method: 'GET', headers: {} },
+  });
+  await stopped.capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: 'sync.4',
+    type: 'EventSource',
+    timestamp: 9000.05,
+    response: { status: 200, statusText: 'OK', mimeType: 'text/event-stream', headers: {} },
+  });
+  await message(stopped.capture, 'sync.4', 9001, 0);
+  const drained = stopped.capture.drain({ endedAt: 1_756_000_905_000 });
+  await turn();
+  answer();
+  await drained;
+  check('a stream whose handshake entry waits for the agents at Stop is filed whole by it, with no error on its request', () => {
+    assert.deepEqual(stopped.entries.map((e) => [e._segment, e._error]), [[0, undefined], [1, undefined]]);
+    assert.equal(stopped.entries[1]._eventSourceMessages.length, 1);
   });
 }
 
@@ -2345,6 +3286,21 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     const again = fitEntry(cut, 300_000);
     assert.ok(utf8(again) <= 300_000, `${utf8(again)} bytes`);
     assert.equal(again._webSocketMessagesDropped, 70 - again._webSocketMessages.length);
+  });
+
+  const sse = {
+    request: { method: 'GET', url: 'https://example.com/stream' },
+    response: { status: 200, content: { size: 0, mimeType: 'text/event-stream' } },
+    _resourceType: 'EventSource',
+    _segment: 1,
+    _eventSourceMessages: Array.from({ length: 70 }, (_, i) => ({ time: i, eventName: 'tick', eventId: String(i), data: 'x'.repeat(64_000) })),
+  };
+  const cutSse = fitEntry(sse, 750_000);
+  check("a segment of an event stream keeps the messages that fit and counts the rest", () => {
+    assert.ok(utf8(cutSse) <= 750_000, `${utf8(cutSse)} bytes`);
+    assert.ok(cutSse._eventSourceMessages.length > 0 && cutSse._eventSourceMessages.length < 70);
+    assert.deepEqual(cutSse._eventSourceMessages, sse._eventSourceMessages.slice(0, cutSse._eventSourceMessages.length));
+    assert.equal(cutSse._eventSourceMessagesDropped, 70 - cutSse._eventSourceMessages.length);
   });
 
   const small = { request: { url: 'https://example.com/' }, response: { status: 200, content: { size: 2, text: 'ok' } } };

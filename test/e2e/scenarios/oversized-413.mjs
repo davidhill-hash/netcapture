@@ -19,12 +19,14 @@
 //      A2  Another 600 KB body and small requests, left to the flush alarm
 //          (every 30 s): the body is cut before it is sent, with the limit
 //          the 413 named, and the alarm alone uploads it, refused nowhere.
-//      A3  Stop with the large socket still open: it is filed at Stop, and
-//          nothing is left in the queue.
-//    On the server the oversized entries arrive cut (_bodySkipped
-//    "too-large-for-server", _webSocketMessagesDropped with as many leading
-//    frames as fit), the requests after them keep their bodies, nothing is
-//    there twice.
+//      A3  Stop with the large socket still open: its last segment is filed
+//          at Stop, and nothing is left in the queue.
+//    A socket is a handshake entry and segments of its frames, each segment
+//    filed once its frames reach 256 KB: six frames of 50 KB, more than the
+//    server takes. On the server the oversized entries arrive cut
+//    (_bodySkipped "too-large-for-server", and each segment with
+//    _webSocketMessagesDropped and as many of its leading frames as fit),
+//    the requests after them keep their bodies, nothing is there twice.
 // B. A plain HTTP proxy in front of a second reference server, refusing any
 //    request body over 150,000 bytes (compressed, as sent) with an HTML 413
 //    that names no limit. The same page without the open socket: Push now
@@ -48,7 +50,14 @@ const PROXY_LIMIT = 150_000; // the proxy, compressed bytes on the wire
 const PROJECT = 'acme-shop';
 const BIG = 600_000;
 const FRAMES = 6; // frames sent per socket; each is echoed, so 12 per socket
-const FRAME = 50_000; // characters per frame, below capture.js's 64,000 cut
+const FRAME = 50_000; // characters per frame, below capture.js's 65,536-byte cut
+// The entries of a socket that sends FRAMES frames and gets each echoed: its
+// handshake entry; segments of six frames, each filed once its frames reach
+// 256 KB; and, once it is closed, the last, then empty.
+const SOCKET_ENTRIES = 1 + (2 * FRAMES) / 6 + 1;
+const OPEN_SOCKET_ENTRIES = 1 + (2 * FRAMES) / 6;
+/** Every entry a socket is, and none twice: a URL with the segment of a live channel's entry. */
+const entryKey = (e) => `${e.request.url}#${e._segment ?? ''}`;
 const GAP = 400; // ms between frames on the socket that closes
 const SMALL = 5;
 const SETTINGS = { bodies: 'all', maxBodyBytes: 10_000_000 };
@@ -150,20 +159,57 @@ async function serverChunks(dataDir, captureId) {
 }
 const chunkBytes = (captureId, c) => byteSize({ op: 'chunk', captureId, project: PROJECT, seq: c.seq, entries: c.entries, pages: c.pages });
 
-/** A socket entry cut to fit: some frames dropped, the kept ones the page's first, unchanged. */
-function checkCutSocket(t, name, entry, pageEvents) {
-  const frames = entry?._webSocketMessages || [];
-  const dropped = entry?._webSocketMessagesDropped ?? 0;
-  const same = frames.every((f, i) => pageEvents[i] && f.type === pageEvents[i].type && f.data === pageEvents[i].data);
+/**
+ * A socket's entries, `entries`, its segments cut to fit: in some of them
+ * frames dropped, and in each the frames kept the first of those the page
+ * exchanged in it, unchanged. Resolves to { segments: [{ entry, frames,
+ * dropped, next }] }, `next` the page's frame after those a cut segment kept.
+ */
+function checkCutSocket(t, name, entries, pageEvents) {
+  const segments = (entries ?? []).filter((e) => e._segment > 0).sort((a, b) => a._segment - b._segment);
+  let at = 0;
+  let same = true;
+  const out = [];
+  for (const entry of segments) {
+    const frames = entry._webSocketMessages || [];
+    const dropped = entry._webSocketMessagesDropped ?? 0;
+    same &&= frames.every((f, i) => pageEvents[at + i] && f.type === pageEvents[at + i].type && f.data === pageEvents[at + i].data);
+    out.push({ entry, frames, dropped, next: dropped ? pageEvents[at + frames.length] : null });
+    at += frames.length + dropped;
+  }
+  const kept = out.reduce((n, s) => n + s.frames.length, 0);
+  const dropped = out.reduce((n, s) => n + s.dropped, 0);
   t.check(
-    `${name} arrives cut, keeping its first frames unchanged`,
-    entry && dropped > 0 && frames.length + dropped === pageEvents.length && same,
-    entry
-      ? `${frames.length} kept + ${dropped} dropped of the ${pageEvents.length} the page exchanged; kept frames identical: ${same}; ` +
-          `entry ${byteSize(entry)} bytes`
+    `${name} arrives cut, each segment keeping its first frames unchanged`,
+    segments.length > 0 && dropped > 0 && at === pageEvents.length && same,
+    segments.length
+      ? `${kept} kept + ${dropped} dropped of the ${pageEvents.length} the page exchanged, in ${segments.length} segments ` +
+          `(${out.map((s) => `${s.frames.length}+${s.dropped}`).join(', ')}); kept frames identical: ${same}; ` +
+          `entries ${out.map((s) => byteSize(s.entry)).join(', ')} bytes`
       : 'missing on the server',
   );
-  return { frames, dropped };
+  return { segments: out };
+}
+
+/**
+ * Each cut segment of `cut` keeps as many frames as the room its chunk left
+ * holds: the frames it kept fit, and the next would not.
+ */
+function checkRoom(t, name, cut, chunks, captureId) {
+  const rows = cut.segments
+    .filter((s) => s.dropped)
+    .map(({ entry, frames, next }) => {
+      const carrier = chunks.find((c) => c.entries.some((e) => e.request?.url === entry.request.url && e._segment === entry._segment));
+      const room = LIMIT - (carrier ? chunkBytes(captureId, { ...carrier, entries: [] }) : NaN);
+      const size = byteSize(entry);
+      const nextBytes = next ? byteSize({ type: next.type, time: frames.at(-1)?.time ?? 0, opcode: 1, data: next.data }) + 1 : Infinity;
+      return { segment: entry._segment, kept: frames.length, size, room, nextBytes, fits: frames.length > 0 && size <= room && size + nextBytes > room };
+    });
+  t.check(
+    name,
+    rows.length > 0 && rows.every((r) => r.fits),
+    rows.map((r) => `segment ${r.segment}: ${r.kept} frames, ${r.size} bytes in ${r.room}; the next frame, ${r.nextBytes} bytes, would not fit`).join('; '),
+  );
 }
 
 await h.scenario('oversized-413', async (t) => {
@@ -214,15 +260,22 @@ await h.scenario('oversized-413', async (t) => {
     `body ${pageA.big}; socket one ${pageA.one.length} frames over ${pageA.oneClosedAt - pageA.oneOpenAt} ms, close ${pageA.oneClose}; ` +
       `socket two ${pageA.two.length} frames, open`,
   );
-  // Recorded: the document, the body, socket one, 5 GETs and the POST.
-  const before = await extA.waitForEntries(2 + 1 + SMALL + 1);
+  // Recorded: the document, the body, socket one, socket two so far, 5 GETs and the POST.
+  const before = await extA.waitForEntries(2 + SOCKET_ENTRIES + OPEN_SOCKET_ENTRIES + SMALL + 1);
   const queued = await extA.queuedEntries();
   const qBig = queued.find((e) => e.url?.includes(`/random?bytes=${BIG}&token=${tokA}`));
-  const qOne = queued.find((e) => e.url?.includes(`token=${tokA}-one`));
+  const qOne = queued.filter((e) => e.url?.includes(`token=${tokA}-one`));
+  const qOneFrames = qOne.reduce((n, e) => n + (e.frames ?? 0), 0);
   t.check(
     'the oversized entries are kept whole in the queue; the cut happens only at upload',
-    qBig?.text >= BIG && qBig.bodySkipped == null && qBig.bytes > LIMIT && qOne?.frames === 2 * FRAMES && !qOne.dropped && qOne.bytes > LIMIT,
-    `body entry ${qBig?.bytes} bytes (body ${qBig?.text}), socket one ${qOne?.bytes} bytes with ${qOne?.frames} frames`,
+    qBig?.text >= BIG &&
+      qBig.bodySkipped == null &&
+      qBig.bytes > LIMIT &&
+      qOne.length === SOCKET_ENTRIES &&
+      qOneFrames === 2 * FRAMES &&
+      qOne.every((e) => !e.dropped) &&
+      qOne.some((e) => e.bytes > LIMIT),
+    `body entry ${qBig?.bytes} bytes (body ${qBig?.text}), socket one ${qOne.map((e) => `#${e.segment} ${e.bytes} bytes, ${e.frames ?? 0} frames`).join('; ')}`,
   );
 
   // --- A1: Push now until the queue is empty ------------------------------------
@@ -308,7 +361,7 @@ await h.scenario('oversized-413', async (t) => {
   const sA = stoppedA.state;
   const qA = await extA.queueCounts();
   t.check(
-    'the socket open at Stop is filed by Stop',
+    'the last segment of the socket open at Stop is filed by Stop',
     sA.entries === preStop.entries + 1,
     `entries ${preStop.entries} before Stop, ${sA.entries} after`,
   );
@@ -338,7 +391,7 @@ await h.scenario('oversized-413', async (t) => {
   const harA = await h.cliGetHar(idA, { url: ref.url });
   const entriesA = harA.log.entries;
   const chunksA = await serverChunks(ref.dataDir, idA);
-  const urlsA = entriesA.map((e) => e.request.url);
+  const urlsA = entriesA.map(entryKey);
   t.check(
     'the server holds every request once, in chunks within its limit',
     entriesA.length === sA.entries && new Set(urlsA).size === urlsA.length && chunksA.every((c) => chunkBytes(idA, c) <= LIMIT),
@@ -356,27 +409,15 @@ await h.scenario('oversized-413', async (t) => {
       e ? JSON.stringify({ size: c.size, _bodySkipped: c._bodySkipped, text: c.text != null, entryBytes: byteSize(e) }) : 'missing',
     );
   }
-  const oneA = entriesA.find((e) => e.request.url.includes(`token=${tokA}-one`));
+  const oneA = entriesA.filter((e) => e.request.url.includes(`token=${tokA}-one`));
   const cut = checkCutSocket(t, 'socket one (closed while recording)', oneA, pageA.one);
-  {
-    // As many frames as fit: the room the 413 left holds the kept frames but
-    // not the next one.
-    const carrier = chunksA.find((c) => c.entries.some((e) => e.request?.url === oneA?.request.url));
-    const overhead = carrier ? chunkBytes(idA, { ...carrier, entries: [] }) : NaN;
-    const size = oneA ? byteSize(oneA) : NaN;
-    const next = pageA.one[cut.frames.length];
-    const nextBytes = next ? byteSize({ type: next.type, time: cut.frames.at(-1)?.time ?? 0, opcode: 1, data: next.data }) + 1 : Infinity;
-    const room = LIMIT - overhead;
-    t.check(
-      "socket one keeps as many frames as the server's limit has room for",
-      cut.frames.length > 0 && size <= room && size + nextBytes > room,
-      `entry ${size} bytes in ${room}; the next frame, ${nextBytes} bytes, would not fit`,
-    );
-  }
+  // As many frames as fit: the room the 413 left holds the kept frames but
+  // not the next one.
+  checkRoom(t, "socket one keeps as many frames as the server's limit has room for", cut, chunksA, idA);
   checkCutSocket(
     t,
     'socket two (open at Stop)',
-    entriesA.find((e) => e.request.url.includes(`token=${tokA}-two`)),
+    entriesA.filter((e) => e.request.url.includes(`token=${tokA}-two`)),
     pageA.two,
   );
   const small = [...Array(SMALL).keys()].map((i) => `${tokA}-after-${i}`).concat([0, 1, 2].map((i) => `${tokA2}-after-${i}`));
@@ -434,7 +475,7 @@ await h.scenario('oversized-413', async (t) => {
     pageB.big === BIG && pageB.one.length === 2 * FRAMES && pageB.oneClose === 1000,
     `body ${pageB.big}, socket ${pageB.one.length} frames`,
   );
-  const beforeB = await extB.waitForEntries(2 + 1 + SMALL + 1);
+  const beforeB = await extB.waitForEntries(2 + SOCKET_ENTRIES + SMALL + 1);
 
   const pushesB = await pushUntilEmpty(t, extB, { max: 12, tag: 'B', proxy });
   const chunkRows = proxy.rows.filter((r) => r.method === 'POST' && r.op === 'chunk');
@@ -470,7 +511,7 @@ await h.scenario('oversized-413', async (t) => {
     `pending ${sB.pending}, uploaded ${sB.uploaded} of ${sB.entries}, lastError ${JSON.stringify(sB.lastError)}`,
   );
   const harB = await h.cliGetHar(idB, { url: backend.url });
-  const urlsB = harB.log.entries.map((e) => e.request.url);
+  const urlsB = harB.log.entries.map(entryKey);
   t.check(
     'the server behind the proxy holds every request once',
     urlsB.length === sB.entries && new Set(urlsB).size === urlsB.length && harB.log._capture?.status === 'finished',
@@ -485,7 +526,7 @@ await h.scenario('oversized-413', async (t) => {
   checkCutSocket(
     t,
     'the socket (proxy halving)',
-    harB.log.entries.find((e) => e.request.url.includes(`token=${tokB}-one`)),
+    harB.log.entries.filter((e) => e.request.url.includes(`token=${tokB}-one`)),
     pageB.one,
   );
   const smallB = [...Array(SMALL).keys()].map((i) => `${tokB}-after-${i}`);
@@ -520,7 +561,7 @@ await h.scenario('oversized-413', async (t) => {
     pageC.big === BIG && pageC.one.length === 2 * FRAMES && pageC.oneClose === 1000,
     `body ${pageC.big}, socket ${pageC.one.length} frames`,
   );
-  await extC.waitForEntries(2 + 1 + SMALL + 1);
+  await extC.waitForEntries(2 + SOCKET_ENTRIES + SMALL + 1);
   const pushesC = await pushUntilEmpty(t, extC, { max: 3, tag: 'C' });
   await ingestC.settled();
   t.check(
@@ -538,7 +579,7 @@ await h.scenario('oversized-413', async (t) => {
   const harC = await h.cliGetHar(idC, { url: refC.url });
   const entriesC = harC.log.entries;
   const chunksC = await serverChunks(refC.dataDir, idC);
-  const urlsC = entriesC.map((e) => e.request.url);
+  const urlsC = entriesC.map(entryKey);
   t.check(
     'the server holds every request once, in chunks within its limit, and refused nothing',
     entriesC.length === sC.entries &&
@@ -558,21 +599,9 @@ await h.scenario('oversized-413', async (t) => {
       bigC.response.content.size >= BIG,
     JSON.stringify(bigC?.response.content ?? null).slice(0, 200),
   );
-  const oneC = entriesC.find((e) => e.request.url.includes(`token=${tokC}-one`));
+  const oneC = entriesC.filter((e) => e.request.url.includes(`token=${tokC}-one`));
   const cutC = checkCutSocket(t, 'the socket (cut before the send)', oneC, pageC.one);
-  {
-    const carrier = chunksC.find((c) => c.entries.some((e) => e.request?.url === oneC?.request.url));
-    const overhead = carrier ? chunkBytes(idC, { ...carrier, entries: [] }) : NaN;
-    const size = oneC ? byteSize(oneC) : NaN;
-    const next = pageC.one[cutC.frames.length];
-    const nextBytes = next ? byteSize({ type: next.type, time: cutC.frames.at(-1)?.time ?? 0, opcode: 1, data: next.data }) + 1 : Infinity;
-    const room = LIMIT - overhead;
-    t.check(
-      "the socket keeps as many frames as the server's limit has room for",
-      cutC.frames.length > 0 && size <= room && size + nextBytes > room,
-      `entry ${size} bytes in ${room}; the next frame, ${nextBytes} bytes, would not fit`,
-    );
-  }
+  checkRoom(t, "the socket keeps as many frames as the server's limit has room for", cutC, chunksC, idC);
   const smallC = [...Array(SMALL).keys()].map((i) => `${tokC}-after-${i}`);
   const missingC = smallC.filter(
     (tok) => !entriesC.find((x) => x.request.url.includes(`token=${tok}`) && x.response.content.text?.includes(tok)),

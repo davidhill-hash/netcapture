@@ -27,6 +27,8 @@
 // there, a tab showing one, are not recorded.
 
 import { onPageSites } from './policy.js';
+// Whether a tab's document has a title of its own, and its title masked.
+import { documentTitle, maskTitle } from './title.js';
 
 /** The most a row (an event without its detail) takes, in UTF-8 bytes of its JSON. */
 export const EVENT_ROW_MAX_BYTES = 2048;
@@ -603,7 +605,8 @@ export class PageRecorder {
    * The title of a tab's document, masked like a URL, when the tab still
    * shows `url`, apart from its fragment. Read through chrome.tabs, so
    * nothing runs in the page. Chrome titles a page without a title with its
-   * URL; that is no title.
+   * URL, as it shows URLs; that is no title (see documentTitle() in
+   * title.js).
    */
   async titleOf(tabId, url = null) {
     const info = await this.readTab(tabId);
@@ -613,11 +616,8 @@ export class PageRecorder {
   }
 
   cleanTitle(info) {
-    const title = typeof info?.title === 'string' ? info.title : '';
-    const url = String(info?.url ?? '');
-    const bare = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
-    if (!title || title === url || title === bare || title === withoutHash(bare)) return undefined;
-    return clip(this.maskUrl(title), TITLE_MAX_CHARS);
+    const title = documentTitle(info);
+    return title === null ? undefined : clip(maskTitle(title, this.maskUrl), TITLE_MAX_CHARS);
   }
 
   /** Hold a navigation until its title can be read, at most `ms`. */

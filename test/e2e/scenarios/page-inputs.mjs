@@ -38,6 +38,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
+import { joinChannel } from '../../../cli/lib/normalise.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
@@ -772,11 +773,11 @@ await h.scenario('page-inputs', async (t) => {
   const images = har.log.entries.filter((e) => e.request.url.endsWith('/image.png'));
   const OTP_URL = '%5Bmasked%3Aone-time-code%5D';
   t.check(
-    'a one-time code joined from its boxes is masked in a JSON body, an X-Verify header, the next page\'s URL and title, and the Referer of what that page loads',
+    "a one-time code joined from its boxes is masked in a JSON body, an X-Verify header, the next page's URL, and the Referer of what that page loads, whose page is titled with its document's title",
     otpEntry?.request.postData?.text === '{"code":"[masked:one-time-code]"}' &&
       header(otpEntry, 'x-verify') === '[masked:one-time-code]' &&
       welcome?.request.url.endsWith(`/welcome?c=${OTP_URL}`) &&
-      har.log.pages.some((p) => p.title.endsWith(`/welcome?c=${OTP_URL}`)) &&
+      ['loading', 'done'].includes(har.log.pages.find((p) => p.id === welcome.pageref)?.title) &&
       images.length >= 1 &&
       images.every((e) => header(e, 'referer')?.endsWith(`/welcome?c=${OTP_URL}`)) &&
       row((p) => p === `/welcome?c=${S.otp}`),
@@ -803,7 +804,8 @@ await h.scenario('page-inputs', async (t) => {
     JSON.stringify({ url: verified?.request.url, headers: verified?.response.headers, redirectURL: verified?.response.redirectURL, masked: verified?._masked }),
   );
   const autoSent = site.sockets.find((l) => l.path.includes(`token=${token}-otp`));
-  const autoSocket = har.log.entries.find((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-otp`));
+  // The socket's handshake entry and segments, read as one.
+  const autoSocket = joinChannel(har.log.entries.filter((e) => e._resourceType === 'WebSocket' && e.request.url.includes(`token=${token}-otp`)));
   const autoPosts = ['typed', 'dropped'].map((how) => entry((u) => u.endsWith(`kind=otp-auto&how=${how}`)));
   const CODE_MASKED = '{"code":"[masked:one-time-code]"}';
   t.check(
