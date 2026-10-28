@@ -853,8 +853,9 @@ refers to it, as clients do, can lose it to such a sweep while it records.
   uploaded to it, a blob it has already included, while the sweep runs, the
   sweep removes nothing and answers
   `409 { "error": "project written during sweep", "retryAfter": 600 }` with
-  `Retry-After`. A project that is being recorded is therefore never swept.
-  The servers in this repository list the project's objects, read every
+  `Retry-After`. A sweep of a project that is being recorded therefore
+  usually removes nothing, and one that runs between two of its uploads
+  removes no blob uploaded within the grace, as its newest are. The servers in this repository list the project's objects, read every
   reference their listing names, choose the blobs to remove, and list the
   project again immediately before they remove anything: an object added or
   written again between the two listings, or a write still in progress

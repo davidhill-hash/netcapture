@@ -146,8 +146,9 @@ project uses [Semantic Versioning](https://semver.org/).
   file, and lists the project again just before it removes anything; when a
   capture was started, sent a chunk or finished, or a blob was uploaded,
   while it ran, or a write is still in progress, it removes nothing and
-  answers `409` with `Retry-After`, so that a project being recorded is
-  never swept, and a blob a new chunk refers to is never removed. A refs
+  answers `409` with `Retry-After`, so that a blob a chunk stored meanwhile
+  refers to is never removed, and a project being recorded is not swept
+  but between its uploads, of blobs older than the grace. A refs
   file that cannot be read fails the sweep before anything is removed. The
   one race left, a chunk sent just after a sweep that removed a blob its
   client's `have` had found, reads as `_blobMissing`, never as other bytes.
