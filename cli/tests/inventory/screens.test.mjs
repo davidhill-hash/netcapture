@@ -489,6 +489,21 @@ check('a query parameter routes a screen when it is on most visits and its value
   assert.deepEqual(report([captureOf(one.log, { rules })], rules).screens.map((s) => [s.path, s.routing]), [['/search', 'tab=all']]);
 });
 
+check('a field a person types into a GET form never routes its screen, whatever titles its values show, unless a route rule names it', () => {
+  const b = logOf('search');
+  const search = (q) => `<title>Results for ${q} – CRM</title><form role="search" method="get" action="/customers"><input type="hidden" name="tab" value="all"><input type="search" name="q"></form>`;
+  for (const q of ['smith', 'jones', 'smith']) b.doc(b.page(`${BLOG}/customers`), `${BLOG}/customers?q=${q}`, search(q), { begin: true });
+  // A header's search box on another screen sends its query to the results too.
+  b.doc(b.page(`${BLOG}/results`), `${BLOG}/results?term=smith`, '<title>Smith</title>', { begin: true });
+  b.doc(b.page(`${BLOG}/results`), `${BLOG}/results?term=jones`, '<title>Jones</title>', { begin: true });
+  b.doc(b.page(`${BLOG}/home`), `${BLOG}/home`, '<title>Home</title><form action="/results"><input name="term"></form>', { begin: true });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.routing, s.visits]), [['/customers', null, 3], ['/home', null, 1], ['/results', null, 2]]);
+  assert.ok(!canonicalJson(r.screens.map((s) => [s.path, s.routing])).includes('smith'));
+  const rules = parseRules('route /customers by query:q');
+  assert.deepEqual(report([captureOf(b.log, { rules })], rules).screens.filter((s) => s.path === '/customers').map((s) => [s.routing, s.visits]), [['q=jones', 1], ['q=smith', 2]]);
+});
+
 check('cut into seqs, with the state carried, the screens are the same, events named by their n across the capture', () => {
   const whole = report([captureOf(walk)]);
   const cut = report([captureOf(walk, { cut: 4 })]);

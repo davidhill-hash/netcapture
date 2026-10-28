@@ -676,6 +676,8 @@ const sortedCounts = (counts) => Object.fromEntries(Object.entries(counts ?? {})
 const textsOf = (counts, max = SCREEN_LIMITS.texts) => ranked(counts).slice(0, max).map(([text, count]) => ({ text, count }));
 /** How many queries of visits at least must carry a parameter for it to route a screen, of all its visits. */
 const ROUTE_SHARE = 0.8;
+/** The types of a form's fields a person types into, whose values are theirs: no route. */
+const FREE_TEXT = new Set(['text', 'search', 'email', 'tel', 'url', 'number', 'textarea', 'password', 'date', 'datetime-local', 'month', 'week', 'time', 'color', 'range']);
 
 /** A screen's URL parts: { origin, path, route }, `route` its hash route with its # (or ''). */
 export function splitScreen(screen) {
@@ -959,14 +961,33 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
     }
   }
 
+  // The fields a person types into a GET form, by the screen the form
+  // sends them to: what they typed never routes it, whatever titles it
+  // shows (a search's "Results for smith").
+  const typed = new Map();
+  for (const group of groups.values()) {
+    for (const part of group.values()) {
+      for (const form of Object.values(part.forms)) {
+        if (form.method !== 'GET') continue;
+        const to = screenTemplate(form.action, templates);
+        for (const [name, field] of Object.entries(form.fields)) {
+          if (!FREE_TEXT.has(top(field.types) ?? 'text')) continue;
+          if (!typed.has(to)) typed.set(to, new Set());
+          typed.get(to).add(name);
+        }
+      }
+    }
+  }
+
   // Query routing: a parameter that is on 80% of a screen's visits at
-  // least, takes from 2 to 12 values, and whose values show different
-  // titles or forms; or one a route rule names.
+  // least, takes from 2 to 12 values, whose values show different titles
+  // or forms, and that is no field a person types into a GET form sent
+  // to it; or one a route rule names.
   const screens = [];
   for (const [template, group] of groups) {
     const { origin, path } = splitScreen(template);
     const ruled = new Set((rules?.route ?? []).filter((r) => r.by.in === 'query' && ruleMatchesPath(r, 'GET', origin, path.split('#')[0])).map((r) => r.by.at));
-    const routing = routingNames(group, ruled);
+    const routing = routingNames(group, ruled, typed.get(template) ?? new Set());
     const byRoute = new Map();
     for (const [query, part] of group) {
       const params = new URLSearchParams(query === '*' ? '' : query);
@@ -1017,8 +1038,8 @@ function onSites(origin, pages) {
   return pages.some((site) => typeof site === 'string' && (host === site.toLowerCase() || host.endsWith(`.${site.toLowerCase()}`)));
 }
 
-/** The query parameters that route the screens of one template (see buildScreens()). */
-function routingNames(group, ruled) {
+/** The query parameters that route the screens of one template (see buildScreens()); `typed` the fields typed into a GET form sent to it. */
+function routingNames(group, ruled, typed) {
   let visits = 0;
   const names = new Map();
   for (const [query, part] of group) {
@@ -1038,7 +1059,7 @@ function routingNames(group, ruled) {
       out.push(name);
       continue;
     }
-    if (group.has('*') || n.values.size < 2 || n.values.size > SCREEN_LIMITS.routes || n.visits < visits * ROUTE_SHARE) continue;
+    if (typed.has(name) || group.has('*') || n.values.size < 2 || n.values.size > SCREEN_LIMITS.routes || n.visits < visits * ROUTE_SHARE) continue;
     const titleOf = (parts) => top(parts.reduce((all, p) => addCounts(addCounts(all, p.titles), p.ntitles), dict()));
     const formsOf = (parts) => [...new Set(parts.flatMap((p) => Object.keys(p.forms)))].sort().join('\n');
     const values = [...n.values.values()];
