@@ -1195,14 +1195,24 @@ async function captureRoute(req, res, url, rawId) {
       yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
       let n = 0;
       let hits = 0;
+      const matches = (entry) => {
+        const url_ = entry.request?.url ?? '';
+        const post = entry.request?.postData?.text ?? '';
+        const body = entry.response?.content?.text ?? '';
+        const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
+        return hay.toLowerCase().includes(needle);
+      };
       for await (const entries of chunkEntriesOf(capture)) {
-        const inline = entries.map((entry) => {
-          const url_ = entry.request?.url ?? '';
-          const post = entry.request?.postData?.text ?? '';
-          const body = entry.response?.content?.text ?? '';
-          const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
-          return hay.toLowerCase().includes(needle);
-        });
+        if (!blobSearch) {
+          let rows = '';
+          for (const entry of entries) {
+            if (hits < limit && matches(entry)) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
+            n += 1;
+          }
+          if (rows) yield rows;
+          continue;
+        }
+        const inline = entries.map((entry) => hits < limit && matches(entry));
         // The blobs of the entries whose inline text does not match, read
         // before the chunk's rows are written.
         for (const [k, entry] of entries.entries()) {

@@ -372,8 +372,18 @@ export async function GET(
           let i = 0;
           let hits = 0;
           let tried = 0;
+          const matches = (entry: HarEntry) => haystack(entry, where).toLowerCase().includes(needle);
           for await (const chunk of readInOrder(keys, (k) => store.readChunk(k))) {
-            const inline = chunk.map((entry) => haystack(entry, where).toLowerCase().includes(needle));
+            if (!blobSearch) {
+              let rows = '';
+              for (const entry of chunk) {
+                if (hits < limit && matches(entry)) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, i, events, blobs));
+                i += 1;
+              }
+              if (rows) yield rows;
+              continue;
+            }
+            const inline = chunk.map((entry) => hits < limit && matches(entry));
             // The blobs of the entries whose inline text does not match, read
             // a few at a time before the chunk's rows are written.
             const reads: string[] = [];
