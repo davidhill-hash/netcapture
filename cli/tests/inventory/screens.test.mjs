@@ -50,9 +50,14 @@ const SHOP = 'http://blog.example.test:8790';
 const BLOG = 'https://blog.example.com';
 const fixture = (name) => JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url)), 'utf8'));
 
-/** A HAR's log as one capture's digests, its entries cut into `cut` seqs, each with its own events. */
+/**
+ * A HAR's log as one capture's digests, its entries cut into `cut` seqs,
+ * each with its own events; `cached` is the JSON of what the reader caches
+ * of each seq (cli/inventory/reader.mjs): its digest and its state.
+ */
 function captureOf(log, { id = log._capture?.id ?? 'capture', rules = NONE, cut = 1, policy = log._capture?.policy ?? null, eventsLast = false } = {}) {
   const digests = [];
+  const cached = [];
   let state = null;
   let offset = 0;
   const entries = log.entries;
@@ -69,9 +74,10 @@ function captureOf(log, { id = log._capture?.id ?? 'capture', rules = NONE, cut 
     const done = d.finish();
     digests.push(JSON.parse(JSON.stringify(done.digest)));
     state = JSON.parse(JSON.stringify(done.state));
+    cached.push(JSON.stringify({ seq: k + 1, digest: done.digest, state: done.state }));
     offset += done.digest.entries;
   }
-  return { id, startedAt: log._capture?.startedAt ?? '2026-10-27T10:00:00.000Z', endedAt: null, status: 'finished', policy, digests };
+  return { id, startedAt: log._capture?.startedAt ?? '2026-10-27T10:00:00.000Z', endedAt: null, status: 'finished', policy, digests, cached };
 }
 
 /** The screens and coverage of `captures`, as the commands build them. */
@@ -841,6 +847,39 @@ check('a URL a page wrote in a name keeps its path and its query names, its valu
     'ref=[masked:token]',
   ]);
   assert.deepEqual(team.controls.map((c) => c.name), ['Card [masked:card] on file', 'Copy ?invite=[masked:token]']);
+});
+
+check('a one-time code or a token in a page\'s URL, a redirect\'s, a link\'s or a form\'s never reaches the digest, the cache or the output, the state that carries them from seq to seq included', () => {
+  const CODE = '482913';
+  const TOKEN = 'Kq7RzT2mWx9PbN4vLc8Y';
+  const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const b = logOf('magic');
+  // A DevTools HAR, without frames or request ids, its page titled with its URL: a magic link's redirect, followed by the URL its Location names.
+  const p1 = b.page(`${BLOG}/sign-in?otp=${CODE}&token=${TOKEN}`);
+  b.doc(p1, `${BLOG}/sign-in?otp=${CODE}&token=${TOKEN}`, null, { status: 302, frame: null, tab: null, begin: true }).response.headers = [{ name: 'Location', value: `/magic/${TOKEN}?code=${CODE}&id_token=${JWT}` }];
+  b.doc(p1, `${BLOG}/magic/${TOKEN}?code=${CODE}&id_token=${JWT}`, `<title>Welcome</title><a href="/verify/${CODE}?otp=${CODE}">Verify</a> <form method="post" action="/magic/${TOKEN}/confirm?otp=${CODE}"><input name="name"></form> <div data-next="/reset/${TOKEN}?token=${TOKEN}"></div>`, { frame: null, tab: null });
+  b.doc(p1, `${BLOG}/magic/frame`, '<title>Frame</title>', { frame: null, tab: null });
+  for (const e of b.log.entries) for (const key of ['_tabId', '_frameId', '_requestId']) delete e[key];
+  // Release 1.0.0's: the document of the URL a page is titled with, filed under no page.
+  const p2 = b.page(`${BLOG}/verify/${CODE}?otp=${CODE}&token=${TOKEN}`);
+  const old = b.doc(null, `${BLOG}/verify/${CODE}?otp=${CODE}&token=${TOKEN}`, '<title>Verify</title>', { tab: 9, frame: 'MAIN' });
+  delete old.pageref;
+  delete old._requestId;
+  // And with page activity: a navigation, a submit, an outline's link and form.
+  const p3 = b.page(`${BLOG}/account`);
+  b.doc(p3, `${BLOG}/account?token=${TOKEN}`, '<title>Account</title>', { begin: true });
+  b.event('navigate', { url: `${BLOG}/account?token=${TOKEN}#/codes/${TOKEN}?otp=${CODE}`, page: p3, how: 'load' });
+  b.event('outline', { url: `${BLOG}/account?token=${TOKEN}`, page: p3, reason: 'load', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'link', name: 'Again', href: `/magic/${TOKEN}?code=${CODE}` }, { d: 0, role: 'form', method: 'POST', action: `/codes/${TOKEN}?otp=${CODE}` }] } });
+  b.event('submit', { url: `${BLOG}/account?token=${TOKEN}`, page: p3, method: 'POST', action: `/codes/${TOKEN}?otp=${CODE}` });
+  const whole = captureOf(b.log);
+  const cut = captureOf(b.log, { cut: b.log.entries.length });
+  const r = report([cut]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits, s.title]), [['/account', 1, 'Account'], ['/account#/codes/{token}', 1, null], ['/magic/{token}', 1, 'Welcome'], ['/verify/{verifyId}', 1, 'Verify']]);
+  assert.equal(canonicalJson(r.screens), canonicalJson(report([whole]).screens), 'the hop to come carried from seq to seq');
+  const out = [canonicalJson(r.screens), canonicalJson(r.coverage), canonicalJson(r.inventory), ...screensLines('blog', r.inventory.captures, r.screens, r.coverage), ...coverageLines('blog', r.coverage), ...r.screens.flatMap((s) => screenLines(s))].join('\n');
+  for (const [where, text] of [['the digests', canonicalJson([...whole.digests, ...cut.digests])], ['the cache', [...whole.cached, ...cut.cached].join('\n')], ['the output', out]]) {
+    for (const secret of [CODE, TOKEN, JWT, JWT.split('.')[2]]) assert.ok(!text.includes(secret), `${secret} in ${where}: ${text.slice(Math.max(0, text.indexOf(secret) - 120), text.indexOf(secret) + 40)}`);
+  }
 });
 
 check('the same report, byte for byte, whatever order the captures come in', () => {

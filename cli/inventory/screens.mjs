@@ -29,7 +29,10 @@
 // whose first document was read, the families of siblings whose facts were
 // kept, and how many events the capture had before, are carried from one
 // seq to the next in the state createScreenDigest() finishes with, so that
-// an event is named by its `n` (e<n>), as view=events numbers it.
+// an event is named by its `n` (e<n>), as view=events numbers it. The state
+// is cached with the digest, and keeps a URL, a redirect's next hop or one a
+// page is titled with, as the digest keys one: by its skeleton and its query
+// names, never the values in it.
 
 import { pageFacts } from './html.mjs';
 import { looksLikeToken, maskedValue } from './mask.mjs';
@@ -265,9 +268,9 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   const tops = new Map(Object.entries(isObject(state?.tops) ? state.tops : {}).filter(([, id]) => id === null || str(id)));
   // The screen each tab showed last, by its navigations, by the key of its record.
   const shown = new Map(Object.entries(isObject(state?.shown) ? state.shown : {}).filter(([, key]) => str(key)));
-  // The pages whose top-level document so far was a redirect without a request id, with the URL its Location names: the next hop.
+  // The pages whose top-level document so far was a redirect without a request id, with the key of the URL its Location names (urlKey()): the next hop.
   const hops = new Map(Object.entries(isObject(state?.hops) ? state.hops : {}).filter(([, url]) => str(url)));
-  // The URLs pages were titled with, the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
+  // The keys of the URLs pages were titled with (urlKey()), the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
   const titled = new Set((Array.isArray(state?.titled) ? state.titled : []).filter(str));
   // The screens of each family of siblings whose facts were kept, across the capture (FAMILY_KEPT), each by a short hash of its skeleton.
   const families = new Map(
@@ -579,7 +582,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     // with the frame's URL, and filed the document under the page before
     // it, the first under none: a document of a tab whose main frame is not
     // known yet, of a URL a page was titled with, is of that main frame.
-    if (main === undefined && tab !== null && frame !== null && titled.has(urlOf(entry.request?.url))) {
+    if (main === undefined && tab !== null && frame !== null && titled.has(urlKey(entry.request?.url))) {
       frames.set(tab, frame);
       return true;
     }
@@ -597,18 +600,24 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     // The next hop of a redirect the page began with: by its request id, or without one by the URL its Location named.
     if (requestId !== null && tops.get(ref) === requestId) return true;
     const next = hops.get(ref);
-    if (next === undefined || next !== urlOf(entry.request?.url)) return false;
+    if (next === undefined || next !== urlKey(entry.request?.url)) return false;
     hops.delete(ref);
     nextHop(ref, entry, requestId);
     return true;
   }
 
-  /** A URL without its fragment, as a request is made, or null. */
-  function urlOf(href, base = undefined) {
+  /**
+   * A URL as the state remembers it, to know it again in a later seq: by
+   * its key as a form's action is (actionOf()), its origin, the skeleton of
+   * its path and its query names, as the digest keys every URL, never a
+   * value of its query nor a segment of its path that is surely a value, so
+   * that a one-time code or a token in a page's URL or a redirect's never
+   * reaches the cache. Its fragment is no part of it, as a request is made
+   * without one. Null for one that is no http(s) URL.
+   */
+  function urlKey(href, base = undefined) {
     try {
-      const url = new URL(String(href), base);
-      url.hash = '';
-      return url.href;
+      return actionOf(new URL(String(href), base).href, 'GET', rules)?.key ?? null;
     } catch {
       return null;
     }
@@ -620,7 +629,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     if (requestId !== null || status < 300 || status >= 400) return;
     const headers = Array.isArray(entry.response?.headers) ? entry.response.headers : [];
     const location = str(entry.response?.redirectURL) ? entry.response.redirectURL : headers.find((h) => isObject(h) && String(h.name).toLowerCase() === 'location' && str(h.value))?.value;
-    const to = location ? urlOf(location, entry.request?.url) : null;
+    const to = location ? urlKey(location, entry.request?.url) : null;
     if (!to) return;
     hops.delete(ref);
     hops.set(ref, to);
@@ -630,7 +639,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   /** A page of the capture, as its HAR gives it: the URL it is titled with, when it is one. */
   function page(p) {
     if (!isObject(p) || !str(p.title) || !/^https?:\/\//i.test(p.title)) return;
-    const url = urlOf(p.title);
+    const url = urlKey(p.title);
     if (!url) return;
     titled.delete(url);
     titled.add(url);
