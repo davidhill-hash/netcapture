@@ -60,10 +60,12 @@ await h.scenario('screens', async (t) => {
   await beat();
   await page.click('#stats-link');
   await counted(page, 'routed');
-  await beat();
+  // The route's outline, which the coverage checks need, whenever the page settles: no fixed pause can promise it. A
+  // trigger the agent folded into a later outline is recorded as skipped (docs/events.md): the outline taken is waited for.
+  await outlineOf((e) => !e.skipped && /#\/stats$/.test(e.url ?? ''), "the route's outline");
   await page.click('#refresh');
   await counted(page, 'refreshed');
-  await beat();
+  await ext.waitForEvent((e) => e.kind === 'click' && e.name === 'Refresh stats', { server: ref, project: PROJECT, what: "the refresh's click", timeout: 20_000 });
   await Promise.all([page.waitForNavigation(), page.click('#posts')]);
   await ready(page);
   await outlineOf((e) => e.reason === 'load' && /\/admin\/posts\?/.test(e.url ?? ''), "the posts' load outline");
