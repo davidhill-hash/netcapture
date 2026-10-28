@@ -161,9 +161,11 @@ setting says:
   stored as a blob is kept once for the whole project, under `blobs/` beside
   the captures, and outlives the deletion of every capture that refers to
   it, until a sweep removes it: run `netcapture gc --project <name>` once
-  captures are deleted (`--grace 0` to remove what no capture refers to at
-  once), since nothing sweeps on its own. Captures and `blobs/` both hold
-  credentials.
+  captures are deleted, since nothing sweeps on its own. `--grace 0`
+  removes what no capture refers to at once, however new, a blob a
+  recording to the project has just uploaded and not yet referred to
+  included, which that recording then lacks: use it when nothing is
+  recording to the project. Captures and `blobs/` both hold credentials.
 - Leave **Mask credentials** on. Turn it off only to record a login that has
   to be replayed, with test credentials.
 - Enable **Redact cookies and auth headers** in the extension when recorded

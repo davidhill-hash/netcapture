@@ -204,9 +204,12 @@ were stored more than its grace ago. Nothing else removes a blob: not
 deleting a capture, and not a timer. On a filesystem or an object store,
 list the project's objects, its captures' and its blobs', read every refs
 object the listing names, choose, and immediately before you remove
-anything list the project again. When an object was added or written again
-between the two listings, or the second finds a write still in progress,
-remove nothing and answer `409` with `Retry-After`. Compare a version that
+anything list the project again. Choose only blobs stored before the sweep
+began, with `grace=0` too. When an object was stored at or after the
+moment the sweep began, by its time, as one the first listing found
+already can have been, was added or written again between the two
+listings, or the second finds a write still in progress, remove nothing
+and answer `409` with `Retry-After`. Compare a version that
 every write changes, the same bytes written again included: the size, the
 modification time in nanoseconds and the inode on a filesystem, where a
 rename into place gives a name a new inode, and the upload time and ETag on

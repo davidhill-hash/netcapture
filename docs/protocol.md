@@ -834,8 +834,9 @@ With the [`blobs`](#blobs) feature.
 the project's blobs that no capture of the project refers to and that were
 stored more than `grace` seconds before the sweep began, a day when the
 request gives no `grace`. `grace=0` removes every blob no capture refers
-to, however recent: a client that uploads a blob before the chunk that
-refers to it, as clients do, can lose it to such a sweep while it records.
+to that was stored before the sweep began, however recent: a client that
+uploads a blob before the chunk that refers to it, as clients do, can lose
+it to such a sweep while it records.
 
 ```
 200 { "ok": true, "removed": 88, "bytes": 42991616, "kept": 1124, "keptBytes": 273050009 }
@@ -850,16 +851,17 @@ refers to it, as clients do, can lose it to such a sweep while it records.
 - A sweep removes blobs of its project alone.
 - **A project that is written while a sweep runs is not swept.** When a
   capture of the project is started, sent a chunk or finished, or a blob is
-  uploaded to it, a blob it has already included, while the sweep runs, the
-  sweep removes nothing and answers
+  uploaded to it, a blob it has already included, from the moment the sweep
+  begins, the sweep removes nothing and answers
   `409 { "error": "project written during sweep", "retryAfter": 600 }` with
   `Retry-After`. A sweep of a project that is being recorded therefore
   usually removes nothing, and one that runs between two of its uploads
   removes no blob uploaded within the grace, as its newest are. The servers in this repository list the project's objects, read every
   reference their listing names, choose the blobs to remove, and list the
-  project again immediately before they remove anything: an object added or
-  written again between the two listings, or a write still in progress
-  when the second is made, is a write. Writing each chunk's references
+  project again immediately before they remove anything: an object stored
+  at or after the moment the sweep began, by the storage's time, an object
+  added or written again between the two listings, or a write still in
+  progress when the second is made, is a write. Writing each chunk's references
   before the chunk makes a chunk that refers to a blob the sweep chose one
   such write.
 - A write that comes after that last check is not seen. A client that

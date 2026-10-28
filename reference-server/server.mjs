@@ -685,10 +685,11 @@ const blobHeaders = (hex) => ({
 //
 // A sweep removes nothing while the project is being written. It lists every
 // file the project has, its captures' and its blobs', reads every refs file
-// that listing names, chooses the blobs none lists, and immediately before it
-// removes them, lists the project again: if a file was added, or written
-// again, a rename into place gives the name a new inode, it removes nothing
-// and answers 409. A chunk writes its refs file before itself (the chunk op),
+// that listing names, chooses the blobs none lists that were uploaded before
+// it began (more than the grace before), and immediately before it removes
+// them, lists the project again: if a file was written since it began, by
+// its time, or was added, or written again, between the listings, a rename
+// into place gives the name a new inode, it removes nothing and answers 409. A chunk writes its refs file before itself (the chunk op),
 // so a chunk stored while the sweep ran, one that refers to a blob it chose
 // included, shows in the second listing; so does a start, and a blob
 // uploaded, or uploaded again. Temporary files are listed too, and one the
@@ -819,8 +820,8 @@ async function census(project, files) {
   return { files, blobs, referenced, gone };
 }
 
-/** Whether an unreferenced blob is old enough to remove: uploaded more than `grace` seconds before `start`; with a grace of 0, whenever. */
-const pastGrace = (file, grace, start) => grace === 0 || file.written < start - grace * 1000;
+/** Whether an unreferenced blob is old enough to remove: uploaded more than `grace` seconds before `start`; with a grace of 0, before it. */
+const pastGrace = (file, grace, start) => file.written < start - grace * 1000;
 
 async function blobReport(project, grace) {
   const start = Date.now();
@@ -852,7 +853,8 @@ async function sweepBlobs(project, grace) {
   // The check, immediately before anything is removed.
   const after = await projectFiles(project);
   const versions = new Map(before.files.map((file) => [file.key, file.version]));
-  if (after.some((file) => file.pending || versions.get(file.key) !== file.version || before.gone.includes(file.key))) return { written: true };
+  const written = (file) => file.pending || file.written >= start || versions.get(file.key) !== file.version || before.gone.includes(file.key);
+  if (after.some(written)) return { written: true };
   let removed = 0;
   let bytes = 0;
   for (const [digest, file] of chosen) {

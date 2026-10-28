@@ -76,6 +76,17 @@ const utf8 = (text) => Buffer.from(text, 'utf8');
 /** Bytes unique to the run and to `name`. */
 const content = (name, size = 2000) => utf8(`${name} ${RUN} `.padEnd(size, name.slice(0, 1)));
 
+/** When the test's last write was answered, by the clock, in milliseconds. */
+let lastWrite = 0;
+/**
+ * Waits until the clock has passed the millisecond of the last write: a
+ * sweep that begins in the millisecond of a write takes that write for one
+ * made while it runs, as a store's time is no finer than that.
+ */
+async function afterWrites() {
+  while (Date.now() <= lastWrite) await new Promise((done) => setTimeout(done, 1));
+}
+
 function client(base) {
   const headers = { 'x-netcapture-secret': SECRET };
   const ingest = async (payload) => {
@@ -84,7 +95,9 @@ function client(base) {
       headers: { ...headers, 'x-netcapture-encoding': 'gzip', 'x-netcapture-protocol': '1' },
       body: gzipSync(JSON.stringify(payload)),
     });
-    return { status: res.status, body: await res.json().catch(() => null) };
+    const body = await res.json().catch(() => null);
+    if (payload.op !== 'have') lastWrite = Date.now();
+    return { status: res.status, body };
   };
   const call = async (method, query) => {
     const res = await fetch(`${base}/api/captures?${query}`, { method, headers });
@@ -120,8 +133,15 @@ function client(base) {
   const finish = (project, id) => ingest({ op: 'finish', captureId: id, project, entries: 1, chunks: 1 });
   const report = (project, grace) => call('GET', `view=blobs&project=${project}${grace === undefined ? '' : `&grace=${grace}`}`);
   const totals = () => call('GET', 'view=blobs');
-  const sweep = (project, grace) => call('DELETE', `view=blobs&project=${project}${grace === undefined ? '' : `&grace=${grace}`}`);
-  const remove = (project, id) => call('DELETE', `id=${id}&project=${project}`);
+  const sweep = async (project, grace) => {
+    await afterWrites();
+    return call('DELETE', `view=blobs&project=${project}${grace === undefined ? '' : `&grace=${grace}`}`);
+  };
+  const remove = async (project, id) => {
+    const res = await call('DELETE', `id=${id}&project=${project}`);
+    lastWrite = Date.now();
+    return res;
+  };
   const download = async (project, id) => {
     const res = await fetch(`${base}/api/captures/${id}?project=${project}`, { headers });
     return res.json();
@@ -148,6 +168,7 @@ const exists = (path) => stat(path).then(() => true, () => false);
 async function age(dir, project, digest, seconds) {
   const when = new Date(Date.now() - seconds * 1000);
   await utimes(blobFile(dir, project, digest), when, when);
+  lastWrite = Date.now();
 }
 
 /** Every file under `path`, relative to it, sorted. */
@@ -477,6 +498,28 @@ async function featureChecks(label, base, dir, { events }) {
       });
       check(`${label}: ... and one that finds what a write of ${what} that never finished left, over an hour ago, goes on`, () =>
         assert.deepEqual([later.status, later.body?.removed], [200, 1], JSON.stringify(later.body)));
+    }
+
+    {
+      // A blob uploaded once a sweep has begun, before its first listing
+      // reaches it, is the same in both of its listings: by its time it was
+      // stored while the sweep ran, which with grace=0 too is a write, and
+      // it is not a blob the sweep may choose. Its time is set ahead here,
+      // as the sweep sees such a blob's.
+      const { project: R, digest } = await chosenIn('after-start');
+      const late = await api.upload(R, content(`late in ${R}`));
+      const ahead = new Date(Date.now() + 60_000);
+      await utimes(blobFile(dir, R, late), ahead, ahead);
+      const res = await api.sweep(R, 0);
+      const report = await api.report(R, 0);
+      const present = await api.have(R, [digest, late]);
+      await age(dir, R, late, 60).catch(() => {});
+      check(`${label}: a sweep that finds a blob stored after it began, by its time, removes nothing, with grace=0 too, and answers 409`, () => {
+        assert.equal(res.status, 409, JSON.stringify(res.body));
+        assert.deepEqual(present, []);
+      });
+      check(`${label}: ... and the report does not count that blob as one a sweep with grace=0 removes`, () =>
+        assert.deepEqual([report.body?.unreferenced, report.body?.removable], [2, 1], JSON.stringify(report.body)));
     }
 
     {

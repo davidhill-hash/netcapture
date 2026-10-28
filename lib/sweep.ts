@@ -7,9 +7,11 @@
 // A sweep removes nothing while the project is being written. It lists every
 // object stored for the project, its captures' and its blobs, reads every
 // refs file the listing names, and chooses the blobs none of them lists that
-// are older than the grace it is given. Immediately before it removes them,
-// it lists the project again, and if anything was added or written again in
-// between, it removes nothing: the route answers 409. A chunk stores its refs
+// were uploaded more than the grace it is given before it began, with a grace
+// of 0 before it began. Immediately before it removes them, it lists the
+// project again, and if anything was stored since it began, by the storage's
+// clock, or added or written again between the two listings, it removes
+// nothing: the route answers 409. A chunk stores its refs
 // file before itself (app/api/ingest), so a chunk stored while the sweep ran,
 // one that refers to a blob it chose included, is in the second listing and
 // not the first; so is a start, and a blob uploaded or uploaded again. On the
@@ -87,9 +89,9 @@ async function census(store: CaptureStore, project: string): Promise<Census> {
 /**
  * Whether an unreferenced blob is old enough to remove, for a report or a
  * sweep that began at `start`: uploaded more than `grace` seconds before
- * it, and with a grace of 0, whenever it was, since it was listed.
+ * it, and with a grace of 0, before it, never while it runs.
  */
-const pastGrace = (blob: StoredObject, grace: number, start: number) => grace === 0 || blob.written < start - grace * 1000;
+const pastGrace = (blob: StoredObject, grace: number, start: number) => blob.written < start - grace * 1000;
 
 /** The report of view=blobs with a project. */
 export interface BlobReport {
@@ -146,18 +148,22 @@ export type SweepOutcome =
   | { written: true };
 
 /**
- * Whether anything was stored for the project between the census and
- * `after`, a listing made since, or is being stored as it is made: an object
- * added, or written again, which changes its version, or a write in
- * progress (`pending`), which lands after the check. An object removed is
- * not a write that adds a reference, as a capture deleted meanwhile, and is
- * not counted; a refs file that was gone when it was read, and is listed
- * again, was written again.
+ * Whether anything was stored for the project since the sweep began at
+ * `start`, by `after`, a listing made since the census, or is being stored
+ * as it is made: an object written at or after `start`, by the storage's
+ * clock, which the census can have listed already; an object added, or
+ * written again, which changes its version, between the census and
+ * `after`; or a write in progress (`pending`), which lands after the check.
+ * An object removed is not a write that adds a reference, as a capture
+ * deleted meanwhile, and is not counted; a refs file that was gone when it
+ * was read, and is listed again, was written again.
  */
-function writtenSince(before: Census, after: StoredObject[]): boolean {
+function writtenSince(before: Census, after: StoredObject[], start: number): boolean {
   const versions = new Map(before.objects.map((object) => [object.key, object.version]));
   const gone = new Set(before.gone);
-  return after.some((object) => object.pending || versions.get(object.key) !== object.version || gone.has(object.key));
+  return after.some(
+    (object) => object.pending || object.written >= start || versions.get(object.key) !== object.version || gone.has(object.key),
+  );
 }
 
 /**
@@ -175,7 +181,7 @@ export async function sweepBlobs(store: CaptureStore, project: string, grace: nu
   }
   // The check, immediately before the removal: nothing removed so far.
   const after = await store.projectObjects(project);
-  if (writtenSince(before, after)) return { written: true };
+  if (writtenSince(before, after, start)) return { written: true };
   const removed = new Set(await store.removeBlobs(project, chosen.map(([digest]) => digest)));
   let bytes = 0;
   for (const [digest, blob] of chosen) if (removed.has(digest)) bytes += blob.size;

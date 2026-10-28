@@ -139,13 +139,15 @@ project uses [Semantic Versioning](https://semver.org/).
   those whose captures are all deleted included, which no other listing
   shows. `DELETE /api/captures?view=blobs&project=<p>` sweeps the project:
   it removes the blobs none of its captures refers to that were uploaded
-  more than `grace` seconds before (a day unless it says; `grace=0` removes
-  every one), and says how many it removed and kept, and their size. A
+  more than `grace` seconds before it began (a day unless it says;
+  `grace=0` removes every one uploaded before it began), and says how many
+  it removed and kept, and their size. A
   sweep runs only when it is asked for: deleting a capture leaves its blobs,
   which other captures may refer to. It lists the project, reads every refs
   file, and lists the project again just before it removes anything; when a
   capture was started, sent a chunk or finished, or a blob was uploaded,
-  while it ran, or a write is still in progress, it removes nothing and
+  from the moment it began, by the storage's time or between the two
+  listings, or a write is still in progress, it removes nothing and
   answers `409` with `Retry-After`, so that a blob a chunk stored meanwhile
   refers to is never removed, and a project being recorded is not swept
   but between its uploads, of blobs older than the grace. A refs
