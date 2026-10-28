@@ -159,7 +159,11 @@ project uses [Semantic Versioning](https://semver.org/).
   file that cannot be read fails the sweep before anything is removed. The
   one race left, a chunk stored after that last listing that refers to a
   blob the sweep then removes, as one sent just after a `have` found it,
-  reads as `_blobMissing`, never as other bytes.
+  reads as `_blobMissing`, never as other bytes. On Vercel Blob a refs
+  object, whose key names its bytes, is written to be cached and read
+  through the cache, so that a report or a sweep spends no simple operation
+  on one an earlier read brought into it; docs/self-hosting.md says what a
+  report and a sweep cost there, and not to sweep on a schedule on Hobby.
   The handshake lists `view=blobs` with the feature; a server without it
   answers the report as the listing and the sweep as a delete without an
   id, `400`. docs/protocol.md defines both, and the `409` in its errors

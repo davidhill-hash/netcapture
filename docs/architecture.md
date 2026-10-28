@@ -207,10 +207,11 @@ A backend must provide:
   read a blob, and a rate limit then breaks them off, as any failure of a
   streamed read does;
 - for the blobs feature's report and sweep (`lib/sweep.ts`), a listing of
-  every object of a project, its captures' and its blobs', with a version
-  that every write of an object changes, and the writes in progress where
-  the backend can see them (`projectObjects`), a read of a refs object that
-  throws for one it cannot read or parse (`readRefs`), the totals of every
+  every object of a project, its blobs' and then its captures', with a
+  version that every write of an object changes, and the writes in progress
+  where the backend can see them (`projectObjects`), a read of a refs object
+  that throws for one it cannot read or parse, through a cache allowed,
+  since a refs object's key names its bytes (`readRefs`), the totals of every
   project's blobs (`blobTotals`), and the removal of blobs (`removeBlobs`);
 - chunk and events listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);

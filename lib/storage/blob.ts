@@ -129,7 +129,9 @@ function readFailure(err: unknown): unknown {
 // its pathname, so a retried chunk replaces itself instead of adding a copy.
 // With `compress`, the object is the gzip of the JSON, and says so in its
 // type; a read tells the two forms apart by their bytes, not by the type.
-async function writeJson(pathname: string, value: unknown, compress = false): Promise<void> {
+// `cacheSeconds` is how long a read through the cache may be answered from
+// it: 0 but for an object whose pathname names its bytes (BLOB_CACHE_SECONDS).
+async function writeJson(pathname: string, value: unknown, compress = false, cacheSeconds = 0): Promise<void> {
   const data = await jsonAtRest(value, compress);
   try {
     await put(pathname, data, {
@@ -137,7 +139,7 @@ async function writeJson(pathname: string, value: unknown, compress = false): Pr
       contentType: compress ? 'application/gzip' : 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      cacheControlMaxAge: 0,
+      cacheControlMaxAge: cacheSeconds,
     });
   } catch (err) {
     throw blobFailure(err);
@@ -154,10 +156,11 @@ async function remove(pathname: string): Promise<void> {
 }
 
 /**
- * How long a blob may be cached, in seconds. A blob's address is the digest
- * of its bytes, so what is stored there never changes, and a read the CDN
- * answers costs no operation. Chunks, events and metadata, which do change,
- * are written with 0 and read past the cache.
+ * How long a blob, or a refs object, may be cached, in seconds. A blob's
+ * address is the digest of its bytes, and a refs object's names the digest
+ * of the list it holds, so what is stored at either never changes, and a
+ * read the CDN answers costs no operation. Chunks, events and metadata,
+ * which do change, are written with 0 and read past the cache.
  */
 const BLOB_CACHE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -230,11 +233,12 @@ export const blobStore: CaptureStore = {
   },
 
   // One put, of an object no other list is ever written to: no read before
-  // it, and no delete when a seq is sent again without references.
+  // it, and no delete when a seq is sent again without references. Its key
+  // names its bytes, so it may be cached as a blob is (readRefs()).
   async writeRefs(project, id, seq, digests) {
     if (!digests.length) return;
     const refs = refsObject(project, id, seq, digests);
-    await writeJson(refs.key, refs.digests);
+    await writeJson(refs.key, refs.digests, false, BLOB_CACHE_SECONDS);
   },
 
   async finishCapture(project, id, patch) {
@@ -305,11 +309,16 @@ export const blobStore: CaptureStore = {
     return [...blobs, ...(await objectsUnder(`${projectKey(project)}/`))];
   },
 
+  // Read through the cache, as a blob is: the bytes at a refs object's key
+  // never change, so a cached copy is the same list, and a sweep's reads cost
+  // no operation once the CDN has them. The listing says which refs objects
+  // there are; a cached copy of one deleted since is never asked for, and a
+  // read that finds none of one listed counts as a write (lib/sweep.ts).
   async readRefs(key) {
     if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
     let result;
     try {
-      result = await get(key, { access: 'private', useCache: false });
+      result = await get(key, { access: 'private', useCache: true });
     } catch (err) {
       if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
       throw readFailure(err);

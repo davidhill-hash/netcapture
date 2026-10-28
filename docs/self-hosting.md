@@ -69,9 +69,19 @@ On Vercel Blob storage they are to stay off unless listed, whatever clients
 come to do. They multiply the storage operations a recording costs about
 tenfold, and on a Vercel Hobby plan, a store that goes over its monthly
 allowance is locked, for every capture in it, for 30 days, so one person
-recording a whole site could lock everyone out. A sweep costs operations
-too: two listings of the project and a read of every reference its
-captures keep.
+recording a whole site could lock everyone out. Reports and sweeps cost
+operations too. A listing of a project costs an advanced operation for
+every 1,000 of its objects, its blobs and its captures' chunks, events,
+references and metadata: `gc --dry-run` lists the project once, and a
+sweep twice, one sweep for every 1,000 blobs `gc` removes. Each also reads
+every reference object the project's captures keep, one for each seq that
+refers to a blob, a simple operation unless the CDN still has it from an
+earlier read: they never change, and are cached for a year. A project of
+30,000 objects with 1,500 reference objects costs about 30 advanced
+operations a report and 60 a sweep, and up to 1,500 simple operations
+when its references were not read before: on Hobby, a sweep a day spends
+most of the month's advanced operations, so do not sweep on a schedule
+there.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
@@ -302,8 +312,10 @@ project may refer to as well. `netcapture gc --project <name>` sweeps the
 project: it removes the blobs that none of its captures refers to and that
 were uploaded more than a day ago (`--grace` for another time), and nothing
 while the project is being recorded, when it says to try again later.
-Nothing sweeps on its own: run it when you want the space back, by hand or
-from a scheduled job. `--dry-run` says what it would remove, and
+Nothing sweeps on its own: run it when you want the space back, by hand,
+or on filesystem storage from a scheduled job; on Vercel Blob every report
+and sweep costs operations ([Blobs on Vercel](#blobs-on-vercel)), so do not
+schedule them on Hobby. `--dry-run` says what it would remove, and
 `netcapture gc --list` which projects have blobs, those whose captures are
 all deleted included. It asks the server for
 `DELETE /api/captures?view=blobs&project=<name>`
