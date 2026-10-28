@@ -103,7 +103,8 @@ project uses [Semantic Versioning](https://semver.org/).
   back. `view=entry&blobs=refs` and the chunk views give entries as stored;
   `view=blob&digest=sha256:<hex>` serves a blob of the capture's project,
   its bytes as uploaded, with `application/octet-stream`, `attachment`, a
-  `sandbox` policy, a private cache of a day and `Repr-Digest`;
+  `sandbox` policy and `Repr-Digest`, and never cached, as no response of
+  the API is;
   `view=search&blobs=on` searches the text blobs refer to too, each once,
   at most 200 of them and 50 MB a request by what their references say,
   none further than its reference says, and only for entries that can

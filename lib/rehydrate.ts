@@ -267,11 +267,14 @@ export async function blobHas(open: OpenBlob, digest: string, needle: string, mo
 
 /**
  * The headers of view=blob, besides the protocol's: bytes of no type, which
- * a browser saves rather than shows, runs nothing of in a sandbox with
- * nothing allowed, and keeps in its own cache, since what is at a digest
- * never changes; and the digest, as Repr-Digest gives one, so that a client
- * can check what it was sent. The policy is the one next.config.mjs gives
- * such a response in place of a route's.
+ * a browser saves rather than shows, and runs nothing of in a sandbox with
+ * nothing allowed; and the digest, as Repr-Digest gives one, so that a
+ * client can check what it was sent. The policy is the one next.config.mjs
+ * gives such a response in place of a route's. Never cached, as no response
+ * of the API is (RESPONSE_HEADERS): the secret is a header, and a browser's
+ * cache keys a response on its URL, so a blob it kept would be given to a
+ * request without the secret, and a Vary on the secret's header would have
+ * the cache store the secret, or its hash, beside it.
  */
 export function blobHeaders(digest: string): Record<string, string> {
   const hex = digest.slice('sha256:'.length);
@@ -279,7 +282,6 @@ export function blobHeaders(digest: string): Record<string, string> {
     'Content-Type': 'application/octet-stream',
     'Content-Disposition': `attachment; filename="${hex}"`,
     'Content-Security-Policy': BLOB_CSP,
-    'Cache-Control': 'private, max-age=86400, immutable',
     'Repr-Digest': `sha-256=:${Buffer.from(hex, 'hex').toString('base64')}:`,
   };
 }

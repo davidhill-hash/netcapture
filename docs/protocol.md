@@ -104,7 +104,7 @@ carries:
 | Header | Value |
 |---|---|
 | `x-netcapture-protocol` | `1` |
-| `Cache-Control` | `no-store`, but on a blob's bytes ([`view=blob`](#viewblob)), which never change |
+| `Cache-Control` | `no-store` |
 
 JSON responses use `Content-Type: application/json`. Clients send
 `x-netcapture-protocol: 1` on uploads; servers are not required to check it.
@@ -971,7 +971,7 @@ or is not a digest is `400`, and a blob the project does not have is `404`.
 | `Content-Type` | `application/octet-stream`: a blob has no type, and what refers to it says what it is |
 | `Content-Disposition` | `attachment` |
 | `Content-Security-Policy` | A policy with `sandbox` and `default-src 'none'`, such as `sandbox; default-src 'none'`: opened as a page, it runs and loads nothing, and has no origin |
-| `Cache-Control` | `private, max-age=86400, immutable`: what is stored at a digest never changes |
+| `Cache-Control` | `no-store`, as on every response of the API, though a blob never changes: the secret is a header, and a cache keys a response on its URL, so a browser that kept a blob would give it to a later request without the secret. A `Vary` on the secret's header would have the cache store the secret, or its hash, beside the blob. |
 | `Repr-Digest` | `sha-256=:<the digest in base64>:` (RFC 9530), which a client checks the bytes against |
 | `X-Content-Type-Options` | `nosniff` |
 | `x-netcapture-protocol` | `1` |

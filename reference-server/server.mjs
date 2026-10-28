@@ -661,15 +661,16 @@ async function blobHas(project, digest, needle, most = Infinity) {
 
 /**
  * The headers of view=blob: bytes of no type, which a browser saves rather
- * than shows, runs nothing of in a sandbox with nothing allowed, and keeps
- * in its own cache, since what is at a digest never changes; and the digest,
- * as Repr-Digest gives one, so that a client can check what it was sent.
+ * than shows, and runs nothing of in a sandbox with nothing allowed; and the
+ * digest, as Repr-Digest gives one, so that a client can check what it was
+ * sent. Never cached, as no response of the API is (API_HEADERS): the
+ * secret is a header, and a browser's cache keys a response on its URL, so
+ * a blob it kept would be given to a request without the secret.
  */
 const blobHeaders = (hex) => ({
   'content-type': 'application/octet-stream',
   'content-disposition': `attachment; filename="${hex}"`,
   'content-security-policy': "sandbox; default-src 'none'",
-  'cache-control': 'private, max-age=86400, immutable',
   'repr-digest': `sha-256=:${Buffer.from(hex, 'hex').toString('base64')}:`,
 });
 

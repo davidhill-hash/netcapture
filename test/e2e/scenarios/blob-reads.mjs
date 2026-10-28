@@ -10,8 +10,9 @@
 // that Chrome saves it, whole, under its digest's name, and never shows it
 // as a page of the server's origin: a tab sent to it with the secret, as
 // the web UI's fetch of one sends it, downloads the file and stays where it
-// was, and nothing of the document runs or loads. Against the reference
-// server, and the application when it is built.
+// was, and nothing of the document runs or loads. Chrome keeps none in its
+// cache, which would give it to a later request without the secret. Against
+// the reference server, and the application when it is built.
 //
 // The application's web UI reads an entry with view=entry, which the server
 // answers with the bodies blobs hold put back: a capture uploaded with its
@@ -126,6 +127,32 @@ await h.scenario('blob-reads', async (t) => {
       await page.close();
       await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
       await cdp.detach();
+
+      // --- view=blob and Chrome's cache ----------------------------------------------------
+      // The secret is a header, and a cache keys a response on its URL: a
+      // blob kept in Chrome's cache would be given to a later request
+      // without the secret, by any page of the server's origin: here the
+      // web UI's page, whose policy lets it fetch the API, or the reference
+      // server's handshake.
+      const origin = await h.openPage(browser);
+      await origin.goto(`${server.url}${name === 'application' ? '/captures' : '/api/ingest'}`, { timeout: 15_000 });
+      const cached = await origin.evaluate(
+        async (url, secret) => {
+          const withSecret = await fetch(url, { headers: { 'x-netcapture-secret': secret } });
+          await withSecret.arrayBuffer();
+          const without = await fetch(url);
+          await without.arrayBuffer();
+          return { withSecret: withSecret.status, without: without.status, cacheControl: withSecret.headers.get('cache-control') };
+        },
+        blobUrl,
+        h.SECRET,
+      );
+      t.check(
+        "Chrome keeps no blob in its cache: a fetch of view=blob without the secret, after one with it, is 401",
+        cached.withSecret === 200 && cached.without === 401,
+        JSON.stringify(cached),
+      );
+      await origin.close();
 
       // --- the web UI's entry panel --------------------------------------------------------
       if (name === 'application') {

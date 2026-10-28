@@ -283,13 +283,13 @@ async function featureChecks(label, base, dir, { events }) {
       }
     });
     const h = served.text.headers;
-    check(`${label}: with octet-stream, nosniff, attachment, a sandbox policy, a private immutable cache, Repr-Digest and the protocol's header`, () => {
+    check(`${label}: with octet-stream, nosniff, attachment, a sandbox policy, no-store, Repr-Digest and the protocol's header`, () => {
       assert.equal(h.get('content-type'), 'application/octet-stream');
       assert.equal(h.get('x-content-type-options'), 'nosniff');
       assert.match(h.get('content-disposition') ?? '', /^attachment\b/);
       assert.match(h.get('content-security-policy') ?? '', /(^|[;,]\s*)sandbox\s*(;|,|$)/);
       assert.match(h.get('content-security-policy') ?? '', /default-src 'none'/);
-      assert.equal(h.get('cache-control'), 'private, max-age=86400, immutable');
+      assert.equal(h.get('cache-control'), 'no-store');
       assert.equal(h.get('repr-digest'), `sha-256=:${createHash('sha256').update(BLOBS.text).digest('base64')}:`);
       assert.equal(h.get('x-netcapture-protocol'), '1');
       assert.equal(served.empty.headers.get('repr-digest'), `sha-256=:${createHash('sha256').update(EMPTY).digest('base64')}:`);

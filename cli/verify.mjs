@@ -1225,6 +1225,8 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
         hasProtocolHeader(served),
       JSON.stringify(Object.fromEntries(served.headers)).slice(0, 400),
     );
+    // A browser's cache keys a response on its URL, not on the secret's header: a blob it kept would be given to a request without the secret.
+    ok('view=blob is never cached: Cache-Control no-store', /(^|,)\s*no-store\s*(,|$)/i.test(h('cache-control')), h('cache-control'));
     const emptyServed = await fetch(`${BASE}${blobPath(EMPTY_DIGEST)}`, { headers: { 'x-netcapture-secret': secret } });
     ok('view=blob of the empty blob is 200 with no bytes', emptyServed.status === 200 && (await emptyServed.arrayBuffer()).byteLength === 0, emptyServed.status);
     const [noSecret] = await Promise.all([fetch(`${BASE}${blobPath(READ_DIGEST)}`)]);
