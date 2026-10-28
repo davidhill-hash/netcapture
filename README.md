@@ -15,8 +15,9 @@ It consists of three parts:
 - A **server** that stores captures and serves them. It runs on Vercel, in
   Docker, or as a plain Node.js process.
 - A **CLI** for listing, searching and downloading captures, for reports
-  across a project's captures: its endpoints and live channels, and its API
-  as OpenAPI, and for exporting a capture as a WACZ file to replay offline.
+  across a project's captures: its endpoints and live channels, its API as
+  OpenAPI, its screens and their coverage, and for exporting a capture as a
+  WACZ file to replay offline.
 
 ## Features
 
@@ -64,7 +65,11 @@ It consists of three parts:
   sent came from (the order list, the order just placed, the page's CSRF
   token); `netcapture channels` its WebSockets and event streams by message;
   and `netcapture export --format openapi` one origin as an OpenAPI 3.1
-  document. Computed by the CLI, with a local cache, from any server.
+  document. `netcapture screens` lists the pages a person saw, a
+  single-page app's routes included, with their forms, links and buttons
+  and what each called, and `netcapture coverage` what they offered and no
+  capture did: links never followed, forms never sent, buttons never
+  clicked. Computed by the CLI, with a local cache, from any server.
 - `netcapture export <id> --format wacz` writes a capture as a WACZ 1.1.1
   file, which ReplayWeb.page opens offline to click through its pages as
   they were recorded, with cookies and authorization headers left out by
@@ -152,7 +157,7 @@ netcapture get 20260909-164200-checkout --out checkout.har
 | [Extension](docs/extension.md) | Installation, settings, projects, what is recorded, limitations |
 | [CLI](docs/cli.md) | Installation, configuration and command reference |
 | [Events](docs/events.md) | The page activity a capture records with Actions or Outlines on: every kind of event, and how events join to requests |
-| [Reports and export](docs/export.md) | How the endpoint and channel reports are computed, what they keep, the rules file, the inventory format, the OpenAPI export, and the WACZ export and what it can replay |
+| [Reports and export](docs/export.md) | How the endpoint, channel, screen and coverage reports are computed, what they keep, the rules file, the inventory format, the OpenAPI export, and the WACZ export and what it can replay |
 | [Protocol](docs/protocol.md) | HTTP API reference: endpoints, authentication, errors |
 | [Architecture](docs/architecture.md) | How the parts fit together; adding a storage backend |
 | [Implementing a server](docs/implementing-a-server.md) | Notes for writing a compatible server in another stack |
