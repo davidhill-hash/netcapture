@@ -367,19 +367,47 @@ is already there is not an error: the digest names the same bytes. Set
 `uploaded_at` again when it is uploaded again, so that a sweep's grace
 counts from its last upload.
 
-A sweep is then one statement, in a transaction that takes a lock that
-the project's `chunk` and `blob` writes take too, such as
-`pg_advisory_xact_lock(hashtext(project))`, so that a chunk being written
-when it starts is either committed before it, its references with it, or
-written after:
+A sweep removes nothing when the project was written while it ran, as on
+any storage ([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)):
+count the project's writes, and take a lock that every write of the
+project takes too, such as `pg_advisory_xact_lock(hashtext(project))`, so
+that a write being made when the sweep checks is committed before it, its
+references with it, or made after. Every `start`, `chunk`, `finish` and
+`blob` of the project, in its transaction:
 
 ```sql
-DELETE FROM blobs b
- WHERE b.project = $1
-   AND b.uploaded_at < now() - make_interval(secs => $2)
-   AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.project = b.project AND r.digest = b.digest)
+SELECT pg_advisory_xact_lock(hashtext($1));
+INSERT INTO project_writes (project, writes) VALUES ($1, 1)
+  ON CONFLICT (project) DO UPDATE SET writes = project_writes.writes + 1;
+```
+
+with `project_writes (project text PRIMARY KEY, writes bigint NOT NULL)`,
+a count that nothing lists projects from. A sweep reads the project's
+`writes` when it begins, 0 when it has no row, and then, in one
+transaction, takes the lock and reads it again: when it differs, a write
+was committed since the sweep began, so roll back and answer `409` with
+`Retry-After`. Otherwise remove, in the same transaction, the oldest blobs
+no reference lists that were uploaded more than the grace before the
+sweep began (`$3`), at most 1,000, and answer `more: true` when it removed
+that many, as there may be more:
+
+```sql
+WITH chosen AS (
+  SELECT b.digest FROM blobs b
+   WHERE b.project = $1
+     AND b.uploaded_at < $3 - make_interval(secs => $2)
+     AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.project = b.project AND r.digest = b.digest)
+   ORDER BY b.uploaded_at, b.digest
+   LIMIT 1000)
+DELETE FROM blobs b USING chosen c
+ WHERE b.project = $1 AND b.digest = c.digest
 RETURNING b.digest, octet_length(b.data);
 ```
+
+A write that arrives while the sweep holds the lock waits for it, and is
+the write after the last check that no sweep sees, as on the other
+storages: a chunk then refers to a blob the project lacks, which reads
+mark `_blobMissing`.
 
 ## Web UI
 
