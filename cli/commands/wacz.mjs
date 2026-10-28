@@ -15,7 +15,7 @@ import { plain, printable } from '../lib/events.mjs';
 import { fmtBytes } from '../lib/format.mjs';
 import { isName } from '../inventory/cache.mjs';
 import { harItems } from '../inventory/har-split.mjs';
-import { isBlobReference, createReader } from '../inventory/reader.mjs';
+import { blobBodies, createReader } from '../inventory/reader.mjs';
 import { parseRules } from '../inventory/rules.mjs';
 import { SKIP_LABELS, createWaczWriter, fileSink, streamSink } from '../wacz.mjs';
 
@@ -72,9 +72,6 @@ async function captureOfFile(file) {
   const meta = found && typeof found === 'object' && !Array.isArray(found) ? found : {};
   return { ...meta, id: isName(meta.id) ? meta.id : basename(String(file)).replace(/\.har$/i, ''), project: isName(meta.project) ? meta.project : null };
 }
-
-/** Whether an entry holds a body stored as a blob reference, which the export reads again whatever its type. */
-const holdsBlob = (entry) => isBlobReference(entry?.response?.content) || isBlobReference(entry?.request?.postData);
 
 /** The lines the export prints once it has written `out`. */
 export function summaryLines(summary, { out, secrets, events }) {
@@ -159,7 +156,8 @@ export async function exportWacz({ client, flag }, id) {
     const reader = createReader({ client, cache: null, rules: parseRules('') });
     const requests = Number.isSafeInteger(capture.entries) ? `${counted(capture.entries, 'request')} ` : '';
     items = reader.items(capture, project, {
-      want: holdsBlob,
+      // Every body stored as a blob reference, whatever its type.
+      bodies: blobBodies,
       onStart: ({ via, chunks }) => say(via === 'chunks' ? `reading ${requests}in ${counted(chunks, 'chunk')}` : `reading ${requests}through the HAR download`),
     });
   }

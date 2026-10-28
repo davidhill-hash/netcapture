@@ -597,9 +597,10 @@ project uses [Semantic Versioning](https://semver.org/).
   out storage and log events
   (`--secrets keep` and `--events all` keep them, and say the file is then a
   credential); the `x-netcapture-secret` header is never written. It reads
-  the capture through the chunk views, else its HAR download a piece at a
-  time, or a local HAR with `--file`, writes as it reads, and gives the same
-  bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
+  the capture through the chunk views, every body a chunk view gives as a
+  blob reference from its blob, whatever its type, else its HAR download a
+  piece at a time, or a local HAR with `--file`, writes as it reads, and
+  gives the same bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
   to standard output. CI checks the files it writes with py-wacz's `wacz
   validate` and `warcio check`, in a job of their own that does not block a
   merge.
@@ -621,12 +622,15 @@ project uses [Semantic Versioning](https://semver.org/).
   values only as a few masked examples, and where a value came from, never
   the value, and the cache keeps the URLs a later seq is compared with, as
   a redirect's `Location`, by their templates and query names only. A body
-  that a chunk view gives as a blob reference is read
-  again with `view=entry`, so the reports lose no body on a server that
-  stores large bodies once. At most 4 requests are in flight, and a `429` or
-  `503` is sent again after its `Retry-After`. `netcapture cache` says what
-  the cache holds and `cache --clear <project>|all` removes it, `rm`
-  removes a capture's, and `status` names it. `npm run test:compat` also
+  that a chunk view gives as a blob reference is read from its blob with
+  `view=blob`, on a server that lists it, and checked against its digest,
+  so the reports lose no body on a server that stores large bodies once; a
+  blob the server lacks, or one longer than its reference says, is a body
+  not seen, and a blob whose bytes do not hash to its digest is an error.
+  At most 4 requests are in flight, and a `429` or `503` is sent again
+  after its `Retry-After`. `netcapture cache` says what the cache holds and
+  `cache --clear <project>|all` removes it, `rm` removes a capture's, and
+  `status` names it. `npm run test:compat` also
   runs the reports against release 1.0.0's reference server.
 - The conformance suite checks that a server accepts a `start` and a `chunk`
   with a field it does not recognise, and that the field does not reach the

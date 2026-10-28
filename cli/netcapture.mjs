@@ -85,7 +85,7 @@ Report options:
   --origin <host>      Only this origin
   --rules <file>       Rules for templates, endpoints and screens (docs/export.md)
   --refresh <id>|all   Read these captures again, whatever the cache holds
-  --max-body <size>    The largest blob body read again (default 5M)
+  --max-body <size>    The largest body read from a blob (default 5M)
 
 Environment:
   NETCAPTURE_URL       Server address

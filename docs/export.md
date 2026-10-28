@@ -55,26 +55,29 @@ secret.
 
 Chunk views return entries as stored. A body stored as a blob reference
 (an entry's `response.content` or `request.postData` with a `_blob` and no
-`text`), as a server that stores large bodies once may hold it, is read
-again whole with `view=entry&n=<n>`, which puts it back, when it is a body
-the reports read, of at most `--max-body` bytes, 5 MB by default: an API
+`text`), as a server with the [`blobs`](protocol.md#blobs) feature holds
+one, is read from its blob with `view=blob`, and put back as the body's
+text, as the server's HAR download puts it back, when it is a body the
+reports read, of at most `--max-body` bytes, 5 MB by default: an API
 call's request body, and its response whatever its type says but an
 image, audio, video or a font, since JSON is read whatever the type says
 ([Shapes](#shapes)); a document's HTML; never a static file's, as a
-stylesheet or an SVG image. `n` counts entries across the chunks in seq
-order, as `view=index` does. Other bodies, and larger ones, count as not
+stylesheet or an SVG image. Other bodies, and larger ones, count as not
 seen. So the reports lose no body they read, at one more request per such
-entry. The entry `view=entry` gives is taken only when it is the chunk's,
-by its start, method, URL and request id: an earlier seq that a capture
-still recording sends again with other entries moves the `n` of those
-after it. Its body then counts as not seen, and its seq is not cached, so
-that the next run reads it again.
+body, which a server that caches blobs, as one on Vercel Blob does,
+answers from its cache. A blob's bytes are checked against its digest
+before they are taken: a server that gives other bytes is an error, since
+a server never stores a blob it has not checked, and one that gives more
+bytes than the reference says is read no further, and its body counts as
+not seen. So does a body whose blob the server lacks, which is marked
+`_blobMissing`, as the server's download marks it, and every reference of
+a server that does not list `view=blob`, as its download gives it.
 
 At most 4 requests are in flight at once. Chunks are read 4 seqs ahead of
 the one being digested, and no more than 64 MB of them past the first by
 the sizes the chunk list gives, and each is held only until it is, so that
 a capture is never held whole through the chunk views either; the bodies a
-chunk needs read again come before the chunks after it. A request the
+chunk needs read from their blobs come before the chunks after it. A request the
 server answers with `429` or `503`, or that does not connect, is sent
 again after the server's `Retry-After`, or after a backoff, up to 5 times,
 and so is one for which the server sent nothing for 60 seconds, its head
@@ -654,10 +657,11 @@ reads it for the reports ([Reading](#reading)), or from a local HAR with
 `--file`, with no server or secret. The file is written as it is read, so
 that memory holds the body being written, the chunks read ahead
 ([Reading](#reading)), and the index's lines. A body a chunk view gives as
-a blob reference is read again with `view=entry`, whatever its type, as
-its entry comes, at most 4 ahead of the one being written, and let go of
-once it is: never all of a chunk's bodies at once. It is taken only when
-it is the chunk's request; one that is not is left out as not read. A capture's id, which record ids
+a blob reference is read from its blob with `view=blob`, whatever its type
+and size, as its entry comes, at most 4 entries ahead of the one being
+written, and let go of once it is: never all of a chunk's bodies at once.
+One the server lacks is left out as not read, and `skipped.jsonl` says
+its blob is not on the server. A capture's id, which record ids
 derive from, is its listing's, or the `_capture.id` of a HAR, wherever
 `_capture` is in its `log` (a server's download gives it before the
 entries, the extension's **Save .har** after them), when it is a name as
@@ -807,7 +811,7 @@ when they started, is not always its place on the server.
 | `binary` | A body of a type that is not text, under Text only |
 | `body-skipped` | A body not kept for another reason, which `detail` gives |
 | `body-unavailable` | A body Chrome had discarded |
-| `body-unread` | A body stored as a blob reference that was not read again |
+| `body-unread` | A body stored as a blob reference that was not read: its blob is not on the server, or the server does not serve blobs; `detail` says which |
 | `no-body` | A response with no body recorded, although it had one |
 | `not-modified` | A `304` without the body it revalidated |
 | `partial` | A `206` that is part of a body |

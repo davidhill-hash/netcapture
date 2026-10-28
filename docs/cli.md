@@ -572,7 +572,7 @@ download a piece at a time, and keep what they read in a local cache (see
 | `--origin <host>` | Only this origin: a host, or an origin |
 | `--rules <file>` | Rules for templates, endpoints and screens ([Rules](export.md#rules)) |
 | `--refresh <id>\|all` | Read these captures again, whatever the cache holds |
-| `--max-body <size>` | The largest body read again from a blob reference, `5M` by default |
+| `--max-body <size>` | The largest body read from a blob, `5M` by default |
 | `--format text\|json` | `json` prints the [inventory format](export.md#the-inventory-format) |
 
 #### `endpoints [--types api|all] [report flags]`
