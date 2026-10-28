@@ -93,18 +93,42 @@ async function readText(pathname: string): Promise<string | null> {
   return storedText(Buffer.from(await new Response(result.stream).arrayBuffer()));
 }
 
+/**
+ * A blob call's failure, as the route should answer it: Vercel Blob's rate
+ * limit becomes StorageBusy, which the route answers with 503 and
+ * Retry-After while it offers blobs, so that a client waits rather than
+ * retries at once.
+ */
+function blobFailure(err: unknown): unknown {
+  return err instanceof BlobServiceRateLimited ? new StorageBusy(Math.max(1, err.retryAfter || 1), err) : err;
+}
+
 // addRandomSuffix:false with allowOverwrite:true makes a write idempotent on
 // its pathname, so a retried chunk replaces itself instead of adding a copy.
 // With `compress`, the object is the gzip of the JSON, and says so in its
 // type; a read tells the two forms apart by their bytes, not by the type.
 async function writeJson(pathname: string, value: unknown, compress = false): Promise<void> {
-  await put(pathname, await jsonAtRest(value, compress), {
-    access: 'private',
-    contentType: compress ? 'application/gzip' : 'application/json',
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    cacheControlMaxAge: 0,
-  });
+  const data = await jsonAtRest(value, compress);
+  try {
+    await put(pathname, data, {
+      access: 'private',
+      contentType: compress ? 'application/gzip' : 'application/json',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 0,
+    });
+  } catch (err) {
+    throw blobFailure(err);
+  }
+}
+
+/** Deletes objects of the upload route, failing as writeJson() does. */
+async function remove(pathname: string): Promise<void> {
+  try {
+    await del(pathname);
+  } catch (err) {
+    throw blobFailure(err);
+  }
 }
 
 /**
@@ -117,15 +141,6 @@ const BLOB_CACHE_SECONDS = 365 * 24 * 60 * 60;
 
 /** How many lookups one `have` keeps in flight: Hobby allows about 20 a second. */
 const HAVE_CONCURRENCY = 10;
-
-/**
- * A blob call's failure, as the route should answer it: Vercel Blob's rate
- * limit becomes StorageBusy, which the route answers with 503 and
- * Retry-After, so that a client waits rather than retries at once.
- */
-function blobFailure(err: unknown): unknown {
-  return err instanceof BlobServiceRateLimited ? new StorageBusy(Math.max(1, err.retryAfter || 1), err) : err;
-}
 
 async function listUnder(prefix: string) {
   const found: { pathname: string; size: number }[] = [];
@@ -160,19 +175,23 @@ export const blobStore: CaptureStore = {
     // operation that Vercel bills, so a seq sent without events needs no
     // listing first to find out whether it had some.
     if (events.length) await writeJson(pathname, events, Boolean(options?.compress));
-    else await del(pathname);
+    else await remove(pathname);
   },
 
   async readRefs(project, id, seq) {
     const pathname = refsPath(project, id, seq);
-    return storedRefs(await readText(pathname), pathname);
+    try {
+      return storedRefs(await readText(pathname), pathname);
+    } catch (err) {
+      throw blobFailure(err);
+    }
   },
 
   async writeRefs(project, id, seq, digests) {
     const pathname = refsPath(project, id, seq);
     // As writeEvents: a delete of what is not stored succeeds, unbilled.
     if (digests.length) await writeJson(pathname, digests);
-    else await del(pathname);
+    else await remove(pathname);
   },
 
   async finishCapture(project, id, patch) {

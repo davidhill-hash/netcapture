@@ -181,11 +181,12 @@ A backend must provide:
 
 - replacement writes at `(project, id, seq)`, of a chunk's entries and pages,
   of its events, which a seq sent again without events no longer has, and
-  of its references, the `blobs` feature's refs;
+  of its references, the `blobs` feature's refs, read back by `readRefs`;
 - blobs of a project, looked up by digest and written to their address only
-  whole (`missingBlobs`, `writeBlob`; keys from `blobKey()`), with a rate
-  limit of the storage thrown as `StorageBusy`, which the route answers with
-  `503` and `Retry-After`;
+  whole (`missingBlobs`, `writeBlob`; keys from `blobKey()`);
+- a rate limit of the storage, on these writes and lookups, thrown as
+  `StorageBusy`, which the route answers with `503` and `Retry-After` while
+  it offers blobs;
 - chunk and events listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);
 - reads that tell an object that is not stored from one that could not be

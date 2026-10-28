@@ -647,8 +647,10 @@ With the [`blobs`](#blobs) feature: uploads one blob to the project.
 ```
 
 A server whose storage limits the rate of its requests, such as Vercel
-Blob, can answer `have` and `blob` with `503` and `Retry-After` (see
-[Errors](#errors)).
+Blob, can answer `have` and `blob`, and any other operation, with `503` and
+`Retry-After` (see [Errors](#errors)). The application does so for every
+operation while it offers blobs, and answers a rate-limited write with
+`502`, as any other failure, without them.
 
 ## `GET /api/captures`: list captures
 

@@ -241,8 +241,11 @@ export async function POST(req: Request): Promise<Response> {
         return Response.json({ error: 'unknown op' }, { status: 400, headers: RESPONSE_HEADERS });
     }
   } catch (err) {
-    // Vercel Blob's rate limit: the client is told when to come back.
-    if (err instanceof StorageBusy) {
+    // Vercel Blob's rate limit, on any op: the client is told when to come
+    // back. Only while this server offers blobs, which multiply what a
+    // recording asks of the store; a deployment that does not answers as it
+    // did before them, with 502.
+    if (err instanceof StorageBusy && blobsAdvertised()) {
       const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
       return Response.json(
         { error: 'storage is busy', retryAfter },
