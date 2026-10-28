@@ -230,11 +230,14 @@ server lists it.
 - A server that implements a feature but does not list it, for example
   because its operator turned it off, behaves as a server without it.
 - The conformance suite checks each feature in a section of its own, run only
-  when the server lists the feature, or when `--assume` names it. Since no
-  request removes a blob yet, its `blobs` section uploads two blobs a server
-  must keep, in its own project, at the same addresses on every run: the
-  empty one, and one of 70 bytes of text that names the suite, which it
-  reads back. Every other blob it sends is one a server must refuse.
+  when the server lists the feature, or when `--assume` names it. Its
+  `blobs` section uploads two blobs a server must keep, in its own project,
+  at the same addresses on every run: the empty one, and one of 70 bytes of
+  text that names the suite, which it reads back. It does not sweep that
+  project, where another run's blob could be between its upload and the
+  chunk that refers to it: it checks the report and the sweep in a project
+  of the run's own, which it leaves with no blob. Every other blob it sends
+  is one a server must refuse.
 
 | Feature | What it adds |
 |---|---|

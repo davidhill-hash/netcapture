@@ -239,8 +239,10 @@ do. It creates captures whose names start with `zzzz-verify` and deletes them
 at the end of the run, including when checks fail. On a server with the
 `blobs` feature it stores two blobs in the project `zzzz-verify`, the empty
 one and 70 bytes of text that name the suite, at the same addresses on every
-run, since no request removes a blob yet; every other blob it sends is one
-the server must refuse. It exits
+run; every other blob it sends there is one the server must refuse. It
+sweeps only a project of the run's own, `zzzz-verify-sweep-<random>`, which
+it leaves with no blob, and on filesystem storage with the empty directories
+that held them. It exits
 with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.

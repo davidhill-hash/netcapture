@@ -128,10 +128,9 @@ project uses [Semantic Versioning](https://semver.org/).
   suite checks it under `blobs`, or with `--assume blobs`, with uploads a
   server must refuse, references to blobs no one uploads, and two uploads
   it must keep, which it reads back, the two blobs a run leaves on a server
-  that conforms, in the project `zzzz-verify`, the same on every run since
-  no request removes a blob yet: the empty blob and 70 bytes of text that
-  name the suite; and that the handshake lists `view=blob` with the
-  feature.
+  that conforms, in the project `zzzz-verify`, the same on every run: the
+  empty blob and 70 bytes of text that name the suite; and that the
+  handshake lists `view=blob` and `view=blobs` with the feature.
 - The `blobs` feature's report and sweep, on both servers.
   `GET /api/captures?view=blobs&project=<p>` reports a project's blobs: how
   many, their stored size, how many its captures refer to, by the refs kept
@@ -156,7 +155,12 @@ project uses [Semantic Versioning](https://semver.org/).
   answers the report as the listing and the sweep as a delete without an
   id, `400`. docs/protocol.md defines both, and the `409` in its errors
   table; docs/implementing-a-server.md says how to build a sweep that never
-  removes a blob a capture refers to, on files, objects or a database.
+  removes a blob a capture refers to, on files, objects or a database. The
+  conformance suite checks the report and sweeps under `blobs`, in a project
+  of the run's own, which it leaves with no blob: a sweep without a grace
+  keeps a blob just uploaded, one with `grace=0` removes the blob no capture
+  refers to and keeps the one a capture does, and once that capture is
+  deleted removes that one too, each checked with `have`.
 - On a server with the `blobs` feature, `netcapture index` marks a request
   whose body the server keeps as a blob `(blob)`, `entry` and `get` give
   such bodies whole, as the server puts them back, and `netcapture search

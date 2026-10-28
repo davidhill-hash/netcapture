@@ -26,7 +26,10 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
 removes everything it creates but two blobs, on a server with the `blobs`
 feature: the empty one and one of 70 bytes of text that names the suite, in
-its project `zzzz-verify`, the same on every run.
+its project `zzzz-verify`, the same on every run. It sweeps only a project of
+the run's own, `zzzz-verify-sweep-<random>`, which it leaves with no blob,
+and, on a filesystem server such as this repository's, with the empty
+directories that held them.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with
@@ -53,12 +56,17 @@ last line names what the run exercised.
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
 | 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows; `view=blobs`, and the sweep, which removes nothing while its project is written | `handshake`, `blobs` (`--assume blobs`) |
 
-No request removes a blob yet, so the `blobs` section uploads only two blobs
-a server must keep, which every run stores at the same addresses: the empty
-one, as text and as data, and a short text it reads back in the download,
+The `blobs` section uploads two blobs a server must keep to the suite's
+project, which every run stores at the same addresses: the empty one, as
+text and as data, and a short text it reads back in the download,
 `view=entry`, a search and `view=blob`. Otherwise it checks what a server
 must refuse, the references a chunk counts, and references to blobs no one
-uploads. Check that blobs of every size and kind you accept are stored, at
+uploads, and, in a project of the run's own, `view=blobs` and sweeps: one
+without a grace, which keeps a blob just uploaded, one with `grace=0`,
+which removes the blob no capture refers to and keeps the one a capture
+does, and one after that capture is deleted, which removes that blob too.
+It checks what a sweep removed with `have`. It cannot make a write land
+while a sweep runs, so test the `409` yourself. Check that blobs of every size and kind you accept are stored, at
 their address and whole, and read back, with tests of your own, as
 `reference-server/tests/blobs.test.mjs` and
 `reference-server/tests/blob-reads.test.mjs` do for the servers in this

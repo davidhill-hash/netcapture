@@ -553,7 +553,7 @@ try {
       check('blobs advertised and not implemented: the section fails', () => assert.ok(failing(section).length >= 10, section.join('\n')));
       check("blobs advertised and not implemented: nothing outside the section fails but the handshake's check of the feature's view", () => {
         const outside = failing(result.lines).filter((line) => !failing(section).includes(line));
-        assert.deepEqual(outside.map((line) => line.replace(/:.*$/, '')), ['  FAIL views includes blob when features includes blobs']);
+        assert.deepEqual(outside.map((line) => line.replace(/:.*$/, '')), ['  FAIL views includes blob and blobs when features includes blobs']);
       });
     } finally {
       await p.close();
@@ -621,7 +621,12 @@ try {
     [
       'a server whose have answers for one project whatever the request names',
       { upload: (payload) => (payload.op === 'have' && payload.project !== '..' ? { ...payload, project: 'zzzz-verify' } : null) },
-      ['  FAIL a blob uploaded to one project is missing in another'],
+      // The sweep's checks ask `have` what a sweep of the run's own project removed.
+      [
+        '  FAIL a blob uploaded to one project is missing in another',
+        '  FAIL a sweep without a grace keeps a blob uploaded just now',
+        '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
+      ],
     ],
     [
       'a server whose chunk reply has no refs count',
@@ -648,6 +653,64 @@ try {
         },
       },
       [],
+    ],
+    [
+      // As a server of 1.0 answers a view it does not know: with the listing.
+      'a server whose view=blobs is the listing of captures',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'GET' || url.pathname !== '/api/captures' || url.searchParams.get('view') !== 'blobs') return null;
+          const query = new URLSearchParams(url.search);
+          query.delete('view');
+          const res = await fetch(`${reference.base}/api/captures?${query}`, { headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' } });
+          return [res.status, await res.json()];
+        },
+      },
+      [
+        '  FAIL view=blobs reports blob counts',
+        '  FAIL view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
+        '  FAIL view=blobs without a project lists every project that has blobs',
+        '  FAIL a project whose blobs a sweep removed is no longer in view=blobs',
+      ],
+    ],
+    [
+      'a server whose sweep answers as one and removes nothing',
+      {
+        answer: async (method, url) =>
+          method === 'DELETE' && url.searchParams.get('view') === 'blobs' ? [200, { ok: true, removed: 0, bytes: 0, kept: 2, keptBytes: 200 }] : null,
+      },
+      [
+        '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
+        "  FAIL a capture's references are deleted with it, so that a sweep then removes the blobs only it referred to",
+        '  FAIL a project whose blobs a sweep removed is no longer in view=blobs',
+      ],
+    ],
+    [
+      'a server whose sweep takes no grace for a grace of 0',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || url.searchParams.has('grace')) return null;
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}&grace=0`, { method: 'DELETE', headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' } });
+          return [res.status, await res.json()];
+        },
+      },
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now', '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones'],
+    ],
+    [
+      // As one that counted no reference, or read a refs file as listing none.
+      'a server whose sweep removes the blobs captures refer to too',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs') return null;
+          const secret = { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' };
+          const project = url.searchParams.get('project');
+          const { captures: rows } = await (await fetch(`${reference.base}/api/captures?project=${project}`, { headers: secret })).json();
+          for (const row of rows ?? []) await fetch(`${reference.base}/api/captures?id=${row.id}&project=${project}`, { method: 'DELETE', headers: secret });
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { method: 'DELETE', headers: secret });
+          return [res.status, await res.json()];
+        },
+      },
+      ['  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones'],
     ],
     [
       'a server that counts every digest a chunk carries as a reference',
@@ -698,7 +761,11 @@ try {
       await fresh.stop();
     }
   }
-  /** What a run leaves in a server's data directory: two blobs in the suite's project, the empty one among them, and nothing else. */
+  /**
+   * What a run leaves in a server's data directory: two blobs in the suite's
+   * project, the empty one among them, and nothing else, the blobs of the
+   * project of its own that it sweeps included.
+   */
   const LEFT = KEPT_BLOBS.map((digest) => join('blobs', 'zzzz-verify', 'sha256', digest.slice(7, 9), digest.slice(7))).sort();
   check('a run leaves the empty blob, and one more', () => assert.ok(KEPT_BLOBS.length === 2 && KEPT_BLOBS.includes(EMPTY)));
   {
@@ -729,8 +796,8 @@ try {
   }
   {
     // A run against a server that conforms leaves two blobs, the same on
-    // every run, in the suite's project, and nothing else: nothing removes
-    // a blob yet.
+    // every run, in the suite's project, and nothing else: it sweeps only a
+    // project of its own, and leaves that one with no blob.
     const fresh = await startReferenceServer({
       secret: SECRET,
       env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
