@@ -24,13 +24,13 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 ```
 
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
-removes everything it creates.
+removes everything it creates, and stores no blob on a server that conforms.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with
-`--assume`: `--assume policy` or `--assume events` for a feature,
-`--assume chunks` for the chunk views. When every check passes, the last line
-names what the run exercised.
+`--assume`: `--assume policy`, `--assume events` or `--assume blobs` for a
+feature, `--assume chunks` for the chunk views. When every check passes, the
+last line names what the run exercised.
 
 ## Suggested order
 
@@ -49,6 +49,14 @@ names what the run exercised.
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
+| 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept | `handshake`, `blobs` (`--assume blobs` before you list it) |
+
+The `blobs` section stores no blob: no request removes one, so a run would
+leave every blob it uploaded behind. It checks what a server must refuse and
+the references a chunk counts. Check that a blob you accept is stored, at
+its address and whole, with tests of your own, as
+`reference-server/tests/blobs.test.mjs` does for the servers in this
+repository.
 
 The `v1 clarifications` section checks requirements that the protocol
 reference made explicit after servers were found not to meet them (see
@@ -89,6 +97,47 @@ join fields on index rows (`page`, `frame`, `req`, `initiator`, `op`,
 `target`) are what lets a reader match events to requests: leave out a
 field the entry does not have, rather than sending `null`. A capture
 without events downloads without `_events`.
+
+**Check a blob before you store it, never after.** With the `blobs`
+feature, decode `text` as UTF-8 or `data` as base64, check the length
+against `bytes` and the SHA-256 against `digest`, and only then write the
+bytes to the blob's address. Refuse a `text` that is not well-formed
+Unicode, and a request with both `text` and `data`, or neither. A blob is
+stored once, so one stored wrong stays wrong: every later `have` reports
+it present. Write it so that it is never at its address half written: on a
+filesystem, to a temporary file renamed into place; on an object store, with
+a single write. Accept a digest in one form only, `sha256:` and 64
+lowercase hex digits, and check that form before the digest becomes part of
+a path. Keep blobs per project: `have` answers for the request's project
+alone, and an upload to one project is not found in another. Do not require
+the capture to exist.
+
+**Count references where the protocol defines them, and nowhere else.** A
+reference is a `_blob` object with a well-formed digest and a `bytes`, on an
+object that has no `text` member at all, in an entry's `response.content`
+or `request.postData`, or anywhere under an event's `detail`. A `_blob`
+beside a `text`, even `""` or `null`, in pages, or on the entry itself, is
+not one. Put `refs`, the number of distinct digests, in every chunk reply,
+`0` when there are none, and store a chunk with references to blobs you do
+not have as it came.
+
+**Keep each `seq`'s references, written before its chunk.** They are how a
+server knows which blobs its captures still refer to. Replace them with the
+chunk, and remove them with the capture. Write them before the chunk, and
+remove them, when a `seq` is sent again without references, only after its
+chunk is stored: a failure in between then leaves a capture listing more
+references than it has, never fewer.
+
+**Keep blobs beside the captures.** Store them under a root of their own,
+such as `blobs/<project>/`, never below `captures/<project>/`, where a
+listing would take them for a capture; never name a file below a capture
+`meta.json`. Blobs do not make a project: a project is listed while it has
+captures.
+
+**Read what you store in either form.** If you compress objects at rest, as
+the application does while it offers blobs, tell the forms apart by gzip's
+magic number, `1f 8b`, which JSON never begins with, and store a blob whose
+own bytes begin so compressed, so that reading it does not unpack it.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -199,6 +248,32 @@ HAR download can concatenate them without re-serialising. Set `events` to
 NULL when a chunk arrives without events. Derive the project list from
 `captures`; do not maintain a separate projects table. A `start`'s `policy`
 and a `finish`'s `events` count are part of `meta`.
+
+With the `blobs` feature, two more tables: the blobs of each project, and
+the digests each chunk refers to, replaced with the chunk in the same
+transaction.
+
+```sql
+CREATE TABLE blobs (
+  project      text NOT NULL,
+  digest       text NOT NULL,   -- sha256:<64 lowercase hex>
+  bytes        bigint NOT NULL,
+  data         bytea NOT NULL,  -- written only once checked against digest and bytes
+  uploaded_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project, digest)
+);
+
+CREATE TABLE refs (
+  project  text NOT NULL,
+  id       text NOT NULL,
+  seq      integer NOT NULL,
+  digest   text NOT NULL,
+  PRIMARY KEY (project, id, seq, digest)
+);
+```
+
+`have` is a lookup in `blobs` by `(project, digest)`. Inserting a blob that
+is already there is not an error: the digest names the same bytes.
 
 ## Web UI
 

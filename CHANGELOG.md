@@ -72,6 +72,37 @@ project uses [Semantic Versioning](https://semver.org/).
   with it. It sends no more events, and warns, when a reply does not count
   the ones it was sent, and says so when the server does not offer the
   feature.
+- The `blobs` feature's uploads, on both servers, for content stored once
+  per project by its SHA-256: `have` asks which of up to 100 digests a
+  project lacks, and `blob` uploads one, as text or as base64 data, which
+  the server checks for its length and digest before it stores anything,
+  and refuses with 400 when it fails, so that no wrong bytes are ever kept
+  under a digest. Blobs belong to a project, need no capture, and are stored
+  beside the captures, at `blobs/<project>/sha256/<hh>/<hex>`; on the
+  filesystem each is written whole and renamed into place. A chunk may
+  refer to a blob from an entry's `response.content` or `request.postData`,
+  or from anywhere under an event's `detail`, with a `_blob` and no `text`;
+  every chunk reply of a server with the feature counts the blobs the chunk
+  refers to (`"refs": 3`), and the server keeps each seq's references, as
+  `refs/<seq>.json` in the capture. A store that rate-limits the server, as
+  Vercel Blob does, is answered with 503 and `Retry-After`. No client uses
+  the feature yet. It is on by default with filesystem storage and on the
+  reference server, and off on Vercel Blob unless `NETCAPTURE_FEATURES`
+  lists it, since one person recording a whole site can otherwise lock a
+  Hobby store for 30 days; docs/self-hosting.md says what it costs there.
+  docs/protocol.md defines the feature, the ops and what a reference is.
+  The conformance suite checks it under `blobs`, or with `--assume blobs`,
+  with uploads a server must refuse and references to blobs no one uploads,
+  so that it stores no blob on a server that conforms.
+- Gzip at rest: while it offers the `blobs` feature, the application stores
+  chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
+  cent of their size, and a capture's listed size is what is stored. Both
+  servers read stored objects in either form, told apart by gzip's magic
+  number, so that data stored before, or by the other server, which stores
+  everything as it is, reads as it did. A deployment without blobs, as on
+  Vercel by default, stores what it stored before, and can still be rolled
+  back to an earlier release; one that has offered blobs cannot
+  (docs/self-hosting.md, Upgrades).
 - The popup chooses what to **Record**: Network only, Light, which adds
   **Actions** (below), Standard, which adds **Outlines** (below) to Light,
   or Custom, with **Streams** for the body settings, Bodies (Text, All or

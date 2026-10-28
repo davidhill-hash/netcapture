@@ -6,6 +6,7 @@ shared secret.
 
 - [Requirements](#requirements)
 - [Deploy on Vercel](#deploy-on-vercel)
+- [Blobs on Vercel](#blobs-on-vercel)
 - [Deploy with Docker](#deploy-with-docker)
 - [Run with Node.js](#run-with-nodejs)
 - [Configuration](#configuration)
@@ -44,6 +45,55 @@ Notes:
   extension sizes its uploads accordingly; no configuration is needed.
 - The extension download is configured with the address the front page is
   requested from. Set `NETCAPTURE_PUBLIC_URL` to override it.
+- The protocol's `blobs` feature is off on Vercel Blob storage unless you
+  turn it on; see [Blobs on Vercel](#blobs-on-vercel).
+
+## Blobs on Vercel
+
+The [`blobs` feature](protocol.md#blobs) stores large content once per
+project, under the digest of its bytes. It is for recording whole sites,
+every body of every type and snapshots and screenshots of the pages, and it
+multiplies the storage operations a recording costs about tenfold. The
+extension does not upload blobs yet, but what a server offers decides what
+it may be asked to store. On a Vercel Hobby plan, a store
+that goes over its monthly allowance is locked, for every capture in it, for
+30 days, so one person recording a whole site could lock everyone out. The
+server therefore offers blobs on Vercel Blob storage only when you list them
+in `NETCAPTURE_FEATURES`, with the features it offers by default:
+
+```
+NETCAPTURE_FEATURES=policy,events,blobs
+```
+
+With filesystem storage, in Docker or with Node.js, blobs are on by default.
+
+Listing `blobs` changes what the server stores, from then on: chunks and
+events are stored gzip-compressed, at 15 to 30 per cent of their size, as
+are blobs uploaded as text. Captures stored before stay as they are, and
+both forms are read. A deployment that has listed `blobs` cannot be rolled
+back to a release without the feature; see [Upgrades](#upgrades).
+
+What blobs cost, estimated for one hour of recording a server-rendered site
+(about 4,000 requests and 150 page loads) with every body, snapshots and
+screenshots kept:
+
+- **Pro** ($5 per million advanced operations, $0.40 per million simple
+  operations, $0.023 per GB-month): about $0.008 in operations, and about
+  $0.003 a month in storage, under 2 cents in all. Reads are billed as data
+  transfer too, at a price Vercel's pricing page and its documentation do
+  not agree on; your project's usage page shows what you pay.
+- **Hobby** (2,000 advanced operations, 10,000 simple operations, 1 GB of
+  storage and 10 GB of transfer a month): the hours of recording a month
+  that fit in the allowance.
+
+| Recording | Hours a month on Hobby |
+|---|---|
+| Network only, blobs off (the default) | about 20 |
+| Standard (actions and outlines), blobs off | about 14 |
+| Every body, snapshots and screenshots, blobs off: no snapshots or screenshots, and no body larger than one request carries, about 3 to 4 MB | about 12 |
+| Every body, snapshots and screenshots, blobs on | about 1.5 |
+
+To record whole sites, use a Pro plan or filesystem storage.
 
 ## Deploy with Docker
 
@@ -125,7 +175,7 @@ All configuration is through environment variables.
 | `BLOB_READ_WRITE_TOKEN` | One of these two | none | Vercel Blob credentials. Set automatically when a Blob store is connected to the Vercel project. |
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
-| `NETCAPTURE_FEATURES` | No | every feature the server implements: `policy,events` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it, and without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again). A name the server does not implement is ignored, with a warning in its log. |
+| `NETCAPTURE_FEATURES` | No | `policy,events,blobs` with filesystem storage; `policy,events` on Vercel Blob | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Blobs are off on Vercel Blob unless listed, for the reason in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -170,9 +220,11 @@ server advertises a limit it can honour.
 
 The conformance suite exercises every endpoint the way the extension and CLI
 do. It creates captures whose names start with `zzzz-verify` and deletes them
-at the end of the run, including when checks fail. It exits with a non-zero
-status on failure. It does not read or modify other captures, so it can be run
-against a server that holds real data.
+at the end of the run, including when checks fail. On a server with the
+`blobs` feature it stores no blob: every blob it sends is one the server must
+refuse. It exits with a non-zero status on failure. It does not read or
+modify other captures, so it can be run against a server that holds real
+data.
 
 ```bash
 NETCAPTURE_SECRET=... node cli/verify.mjs https://netcapture.example.com
@@ -184,7 +236,7 @@ checked, which are those the server offers: a feature turned off with
 `NETCAPTURE_FEATURES` is reported as skipped.
 
 ```
-All 151 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk; ui).
+All 173 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events, blobs; views: chunks, chunk; ui).
 ```
 
 ## Upgrades
@@ -196,8 +248,15 @@ All 151 checks passed. https://netcapture.example.com conforms to netcapture pro
   `docker compose pull && docker compose up -d`.
 - **Node.js:** `git pull && npm ci && npm run build`, then restart the process.
 
-The on-disk layout does not change within a major version of the server.
-Release notes are in [CHANGELOG.md](../CHANGELOG.md).
+The on-disk layout does not change within a major version of the server:
+releases only add to it. Release notes are in [CHANGELOG.md](../CHANGELOG.md).
+
+A server that has offered `blobs` stores what a release without the feature
+cannot read in full: chunks and events compressed, which such a release
+cannot read at all, and bodies kept as blobs, which it returns without their
+content. Do not roll a deployment that has offered blobs back to such a
+release. A deployment that has never listed them, as one on Vercel Blob by
+default, can be rolled back as before.
 
 After upgrading the server, download the extension again from the front page
 and reload it in `chrome://extensions` to get the matching version. Older
@@ -207,14 +266,18 @@ version 1.
 ## Backups and retention
 
 - **Filesystem storage:** back up `NETCAPTURE_DIR` (the `/data` volume in
-  Docker). Each capture is a directory under `captures/<project>/<id>/` and can
-  be copied or removed independently. Writes are atomic, so a live copy is
-  consistent per file.
+  Docker), `captures/` and `blobs/` both. Each capture is a directory under
+  `captures/<project>/<id>/` and can be removed independently, but the
+  bodies it keeps as blobs are under `blobs/<project>/`, shared by the
+  project's captures: a capture directory copied on its own lacks them.
+  Writes are atomic, so a live copy is consistent per file.
 - **Vercel Blob:** captures are stored under the `captures/` prefix of the
-  connected store.
+  connected store, and blobs under `blobs/`.
 
 netcapture does not delete captures automatically. Remove them with
 `netcapture rm <id>`, from the web UI, or by deleting capture directories.
+Deleting a capture leaves the blobs it refers to, which other captures of the
+project may refer to as well.
 Because captures contain session credentials, delete them when they are no
 longer needed.
 

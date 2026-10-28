@@ -204,7 +204,13 @@ a single mistyped command was enough. Check that your server:
 - checks each storage path or key where it is built: on a filesystem, that it
   resolves inside the capture's own directory; in an object store, that it has
   no `.` or `..` segment, since the store's API resolves those in the URL it
-  puts the key in. This includes keys returned by a listing.
+  puts the key in. This includes keys returned by a listing;
+- with the `blobs` feature, where a project's name and a blob's digest become
+  a path, checks the digest's form, `sha256:` and 64 lowercase hex digits,
+  before it is used, and holds the path inside that project's own blobs, as
+  inside a capture's directory. Blobs are a root of their own: a path that
+  leads from there into the captures, or out of the data directory, is
+  refused.
 
 `netcapture verify <url>` checks the first point under **v1 clarifications**.
 Those checks are safe to run against a server that still accepts such names:
