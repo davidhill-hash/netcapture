@@ -196,8 +196,10 @@ export interface CaptureStore {
 
   // --- the blobs feature's report and sweep (lib/sweep.ts) -------------------
   /**
-   * Every object stored for the project, from one listing of its captures
-   * and one of its blobs, with their sizes and versions: nothing is read.
+   * Every object stored for the project, from one listing of its blobs and
+   * then one of its captures, in that order, so that a refs object written
+   * while the blobs are listed is in it, with their sizes and versions:
+   * nothing is read.
    * A write in progress is listed too, where the backend can see one (a
    * file under its temporary name, `pending`), so that two listings tell
    * whether anything was written between them. A listing that fails throws: one

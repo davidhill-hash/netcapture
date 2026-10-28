@@ -143,17 +143,23 @@ project uses [Semantic Versioning](https://semver.org/).
   `grace=0` removes every one uploaded before it began), and says how many
   it removed and kept, and their size. A
   sweep runs only when it is asked for: deleting a capture leaves its blobs,
-  which other captures may refer to. It lists the project, reads every refs
-  file, and lists the project again just before it removes anything; when a
+  which other captures may refer to. It lists the project, its blobs and
+  then its captures, reads every refs file, and lists the project so again
+  just before it removes anything; when a
   capture was started, sent a chunk or finished, or a blob was uploaded,
   from the moment it began, by the storage's time or between the two
   listings, or a write is still in progress, it removes nothing and
-  answers `409` with `Retry-After`, so that a blob a chunk stored meanwhile
-  refers to is never removed, and a project being recorded is not swept
-  but between its uploads, of blobs older than the grace. A refs
+  answers `409` with `Retry-After`, so that a blob a chunk stored before
+  that last listing refers to is never removed, and a project being
+  recorded is not swept but between its uploads, of blobs older than the
+  grace. A sweep removes at most 1,000 blobs, the oldest it chose, and
+  says `more: true` when it left some, for the next sweep, which checks
+  again: the time in which a write goes unseen is that of one such batch,
+  however much a project has to remove. A refs
   file that cannot be read fails the sweep before anything is removed. The
-  one race left, a chunk sent just after a sweep that removed a blob its
-  client's `have` had found, reads as `_blobMissing`, never as other bytes.
+  one race left, a chunk stored after that last listing that refers to a
+  blob the sweep then removes, as one sent just after a `have` found it,
+  reads as `_blobMissing`, never as other bytes.
   The handshake lists `view=blobs` with the feature; a server without it
   answers the report as the listing and the sweep as a delete without an
   id, `400`. docs/protocol.md defines both, and the `409` in its errors
@@ -190,11 +196,13 @@ project uses [Semantic Versioning](https://semver.org/).
   `blobs` feature: it removes the blobs none of its captures refers to,
   uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or
   `--grace 0` ago, and says what it removed and kept (`swept blobs/blog:
-  removed 88 (41.0M) · kept 1,124 (260.4M)`). `--dry-run` says what it
+  removed 88 (41.0M) · kept 1,124 (260.4M)`), sweeping again while the
+  server says it left blobs for the next sweep. `--dry-run` says what it
   would remove, and removes nothing; `gc --list` lists every project that
   has blobs, marking those with no capture left. A sweep the server did not
   make, because the project was written while it ran or the storage was
-  busy, is said with when to retry, and exits 1; so does `gc` on a server
+  busy, is said with when to retry, and what the sweeps before it removed,
+  and exits 1; so does `gc` on a server
   without the feature. `--dry-run` and `--list` are the CLI's first flags
   that take no value, and only `gc` takes them: `rm --dry-run <id>` and
   `import --dry-run <file>` are refused, and do nothing.

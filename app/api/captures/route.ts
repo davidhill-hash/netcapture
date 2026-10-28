@@ -64,7 +64,8 @@ async function reportBlobs(params: URLSearchParams): Promise<Response> {
 /**
  * The sweep: removes the project's blobs that none of its captures refers
  * to and that were uploaded more than `grace` seconds ago, a day unless it
- * says, or 409 and nothing removed when the project was written while it
+ * says, at most SWEEP_LIMIT of them, with `more: true` when it left some for
+ * the next, or 409 and nothing removed when the project was written while it
  * ran (lib/sweep.ts). The project is never a default: a sweep removes
  * blobs, of the project it names.
  */
@@ -81,8 +82,8 @@ async function sweep(params: URLSearchParams): Promise<Response> {
         { status: 409, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(WRITTEN_RETRY_AFTER) } },
       );
     }
-    const { removed, bytes, kept, keptBytes } = outcome;
-    return Response.json({ ok: true, removed, bytes, kept, keptBytes }, { headers: RESPONSE_HEADERS });
+    const { removed, bytes, kept, keptBytes, more } = outcome;
+    return Response.json({ ok: true, removed, bytes, kept, keptBytes, ...(more ? { more: true } : {}) }, { headers: RESPONSE_HEADERS });
   } catch (err) {
     return failed(err, 'sweep');
   }

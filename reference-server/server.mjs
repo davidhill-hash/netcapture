@@ -695,15 +695,26 @@ const blobHeaders = (hex) => ({
 // uploaded, or uploaded again. Temporary files are listed too, and one the
 // second listing finds that is less than an hour old is a write in progress,
 // which a rename puts in place after the check: it counts as a write, even
-// one the first listing found too. What no check sees is a write after the
-// second listing, such as a chunk from a client a `have` answered before the
-// blob it asked about was removed: that chunk then refers to a blob the
-// project lacks, which its reads mark `_blobMissing`, never as other bytes.
+// one the first listing found too. The listings walk the blobs first and
+// the captures last, so that a refs file written while the blobs are walked
+// is in the second. A sweep removes at most SWEEP_LIMIT blobs, and says
+// `more: true` when it chose more, for the client to sweep again. What no
+// check sees is a write after the second listing, such as a chunk from a
+// client a `have` answered before the blob it asked about was removed: that
+// chunk then refers to a blob the project lacks, which its reads mark
+// `_blobMissing`, never as other bytes.
 
 /** How long a blob is kept after it was uploaded, in seconds, when a report or a sweep is not given a grace. */
 const DEFAULT_GRACE = 86_400;
 /** What a sweep that found its project written answers in retryAfter, in seconds: such a project is usually being recorded. */
 const WRITTEN_RETRY_AFTER = 600;
+/**
+ * The most blobs one sweep removes, the oldest it chose; it says `more: true`
+ * when it chose more, and the client sweeps again. Each sweep checks before
+ * it removes, so a write while blobs are removed goes unseen for one batch
+ * of removals at most.
+ */
+const SWEEP_LIMIT = 1000;
 /** A refs file's path below the data directory, as the chunk op writes one. */
 const REFS_KEY = /^captures\/([^/]+)\/([^/]+)\/refs\/\d{6,}\/[0-9a-f]{64}\.json$/;
 /** A blob's path below the data directory, as blobPath() makes one. */
@@ -769,12 +780,16 @@ async function filesUnder(dir) {
   return found;
 }
 
-/** Every file of a project, its captures' and its blobs', or null for a name that is not one. */
+/**
+ * Every file of a project, its blobs' and then its captures', in that order,
+ * so that a refs file written while the blobs are walked is in it, or null
+ * for a name that is not one.
+ */
 async function projectFiles(project) {
   const own = blobsOf(project);
   const captures = resolve(CAPTURES, project);
   if (!own || captures !== `${CAPTURES}${sep}${project}`) return null;
-  return [...(await filesUnder(captures)), ...(await filesUnder(own))];
+  return [...(await filesUnder(own)), ...(await filesUnder(captures))];
 }
 
 /**
@@ -847,9 +862,12 @@ async function blobReport(project, grace) {
 async function sweepBlobs(project, grace) {
   const start = Date.now();
   const before = await census(project, await projectFiles(project));
-  const chosen = [...before.blobs].filter(([digest, file]) => !before.referenced.has(digest) && pastGrace(file, grace, start));
+  const removable = [...before.blobs].filter(([digest, file]) => !before.referenced.has(digest) && pastGrace(file, grace, start));
   const sizes = (files) => files.reduce((sum, file) => sum + file.size, 0);
-  if (!chosen.length) return { removed: 0, bytes: 0, kept: before.blobs.size, keptBytes: sizes([...before.blobs.values()]) };
+  if (!removable.length) return { removed: 0, bytes: 0, kept: before.blobs.size, keptBytes: sizes([...before.blobs.values()]) };
+  // The oldest SWEEP_LIMIT, and `more` for the rest.
+  removable.sort(([a, x], [b, y]) => x.written - y.written || (a < b ? -1 : a > b ? 1 : 0));
+  const chosen = removable.slice(0, SWEEP_LIMIT);
   // The check, immediately before anything is removed.
   const after = await projectFiles(project);
   const versions = new Map(before.files.map((file) => [file.key, file.version]));
@@ -868,7 +886,8 @@ async function sweepBlobs(project, grace) {
     }
   }
   const blobsAfter = after.filter((file) => blobAt(file.key, project));
-  return { removed, bytes, kept: blobsAfter.length - removed, keptBytes: sizes(blobsAfter) - bytes };
+  const more = removable.length > chosen.length ? { more: true } : {};
+  return { removed, bytes, kept: blobsAfter.length - removed, keptBytes: sizes(blobsAfter) - bytes, ...more };
 }
 
 /** Every project that has blobs, with how many and their size, by name: from blobs/ alone, since a project need have no capture. */

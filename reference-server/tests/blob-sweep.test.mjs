@@ -501,6 +501,43 @@ async function featureChecks(label, base, dir, { events }) {
     }
 
     {
+      // A sweep removes at most 1,000 blobs, the oldest it chose, and says
+      // there are more, so that the time between its check and its last
+      // removal stays short however much a project has to remove: the next
+      // checks again. The blobs are written straight into the directory,
+      // as uploads leave them, each a second newer than the one before.
+      const R = newProject('large');
+      const since = Date.now() - 2 * DAY * 1000;
+      const made = [];
+      for (let n = 0; n < 1500; n++) {
+        const bytes = utf8(`large ${RUN} ${n}`);
+        const digest = sha(bytes);
+        const path = blobFile(dir, R, digest);
+        await mkdir(join(path, '..'), { recursive: true });
+        await writeFile(path, bytes);
+        const when = new Date(since + n * 1000);
+        await utimes(path, when, when);
+        made.push(digest);
+      }
+      lastWrite = Date.now();
+      const first = await api.sweep(R, DAY);
+      const oldestGone = await api.have(R, made.slice(0, 100));
+      const newestKept = await api.have(R, made.slice(-100));
+      const second = await api.sweep(R, DAY);
+      const allGone = await api.have(R, made.slice(-100));
+      check(`${label}: a sweep that chose more than 1,000 blobs removes the oldest 1,000, and says there are more`, () => {
+        assert.equal(first.status, 200, JSON.stringify(first.body));
+        assert.deepEqual([first.body.removed, first.body.kept, first.body.more], [1000, 500, true]);
+        assert.equal(oldestGone.length, 100);
+        assert.deepEqual(newestKept, []);
+      });
+      check(`${label}: ... and the next removes the rest, and says no more`, () => {
+        assert.deepEqual([second.status, second.body?.removed, second.body?.kept, second.body?.more], [200, 500, 0, undefined]);
+        assert.equal(allGone.length, 100);
+      });
+    }
+
+    {
       // A blob uploaded once a sweep has begun, before its first listing
       // reaches it, is the same in both of its listings: by its time it was
       // stored while the sweep ran, which with grace=0 too is a write, and

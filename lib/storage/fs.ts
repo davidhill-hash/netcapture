@@ -408,8 +408,10 @@ export function createFsStore(rootDir: string): CaptureStore {
       return unpacked(handle.createReadStream());
     },
 
+    // The blobs first and the captures last: a refs file written while the
+    // blobs are walked is then in the listing (lib/sweep.ts).
     async projectObjects(project) {
-      return [...(await objectsUnder(pathOf(projectKey(project)))), ...(await objectsUnder(blobsDir(project)))];
+      return [...(await objectsUnder(blobsDir(project))), ...(await objectsUnder(pathOf(projectKey(project))))];
     },
 
     async readRefs(key) {

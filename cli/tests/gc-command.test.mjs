@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, stat, utimes } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -106,6 +106,31 @@ async function proxy(target, answer) {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   return {
     base: `http://127.0.0.1:${server.address().port}`,
+    close: () => {
+      server.closeAllConnections();
+      return new Promise((done) => server.close(done));
+    },
+  };
+}
+
+/** A proxy in front of `target` that answers each DELETE view=blobs with the next of `answers`, [status, headers, body]. */
+async function sequence(target, answers) {
+  const next = [...answers];
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'DELETE' && url.searchParams.get('view') === 'blobs') {
+      const [status, headers, body] = next.shift() ?? [500, {}, { error: 'asked once too often' }];
+      res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', ...headers });
+      return res.end(JSON.stringify(body));
+    }
+    const upstream = await fetch(`${target}${req.url}`, { headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
+    res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
+    res.end(Buffer.from(await upstream.arrayBuffer()));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    left: () => next.length,
     close: () => {
       server.closeAllConnections();
       return new Promise((done) => server.close(done));
@@ -236,6 +261,52 @@ try {
       await busy.close();
     }
   }
+  // --- sweeps of more blobs than a server removes at once ------------------------------
+  {
+    // 1,500 blobs no capture refers to, written straight into the directory
+    // as uploads leave them, two days old: the server removes 1,000 a sweep
+    // and says there are more, and gc sweeps until there are none.
+    const since = new Date(Date.now() - 2 * DAY * 1000);
+    for (let n = 0; n < 1500; n++) {
+      const text = `large-shop ${n}`;
+      const hex = sha(text).slice(7);
+      const path = join(server.dir, 'blobs', 'large-shop', 'sha256', hex.slice(0, 2), hex);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, text);
+      await utimes(path, since, since);
+    }
+    const large = await run(server.base, 'gc', '--project', 'large-shop');
+    const after = await run(server.base, 'gc', '--project', 'large-shop', '--dry-run');
+    check('gc sweeps again while the server says it left blobs for the next sweep, and says what all its sweeps removed', () => {
+      assert.equal(large.code, 0, large.stderr);
+      assert.match(out(large), /^swept blobs\/large-shop: removed 1,500 \([\d.]+K\) · kept 0$/);
+      assert.equal(out(after), 'blobs/large-shop: no blobs');
+    });
+
+    const refusedLater = await sequence(server.base, [
+      [200, {}, { ok: true, removed: 1000, bytes: 2_048_000, kept: 700, keptBytes: 1_433_600, more: true }],
+      [409, { 'retry-after': '600' }, { error: 'project written during sweep', retryAfter: 600 }],
+    ]);
+    const stuck = await sequence(server.base, [[200, {}, { ok: true, removed: 0, bytes: 0, kept: 700, keptBytes: 1_433_600, more: true }]]);
+    try {
+      const partly = await run(refusedLater.base, 'gc', '--project', 'acme-shop');
+      const once = await run(stuck.base, 'gc', '--project', 'acme-shop');
+      check('a sweep refused after earlier sweeps removed blobs says what they removed, with when to retry, and exits 1', () => {
+        assert.equal(partly.code, 1);
+        assert.equal(partly.stdout, '');
+        assert.equal(partly.stderr.trim(), 'not swept to the end: acme-shop was written during the sweep (it may be recording), after it removed 1,000 (2.0M); retry in 10 min');
+      });
+      check('a sweep that says there are more but removed none is not sent again', () => {
+        assert.equal(once.code, 0, once.stderr);
+        assert.equal(out(once), 'swept blobs/acme-shop: removed 0 · kept 700 (1.4M)');
+        assert.equal(stuck.left(), 0);
+      });
+    } finally {
+      await refusedLater.close();
+      await stuck.close();
+    }
+  }
+
   const stillThere = await stat(join(server.dir, 'blobs', 'old-project')).then(() => true, () => false);
   check('gc of one project leaves another project as it was', () => assert.ok(stillThere));
 } finally {

@@ -297,12 +297,12 @@ export const blobStore: CaptureStore = {
     return unpacked(Readable.fromWeb(result.stream as WebReadableStream<Uint8Array>));
   },
 
-  // Two listings, the project's captures and its blobs: the refs files are
-  // read past the cache, as every capture object is, so that the sweep never
-  // works from a copy older than the listing.
+  // Two listings, the project's blobs and then its captures, one after the
+  // other: a refs object written while the blobs are listed is then in the
+  // listing of the captures (lib/sweep.ts).
   async projectObjects(project) {
-    const [captures, blobs] = await Promise.all([objectsUnder(`${projectKey(project)}/`), objectsUnder(blobsPrefix(project))]);
-    return [...captures, ...blobs];
+    const blobs = await objectsUnder(blobsPrefix(project));
+    return [...blobs, ...(await objectsUnder(`${projectKey(project)}/`))];
   },
 
   async readRefs(key) {

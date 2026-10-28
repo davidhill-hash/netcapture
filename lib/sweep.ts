@@ -21,6 +21,13 @@
 // (docs/design/page-activity-and-full-site.md, section 17): it covers the
 // same races with one rule, and costs one listing more.
 //
+// The second listing lists the blobs first and the captures last, so that
+// a refs file written while the blobs are listed is in it. A sweep removes
+// at most SWEEP_LIMIT blobs, the oldest it chose, and says when it chose
+// more, for the client to sweep again: the next makes the check again, so
+// that the time in which a write goes unseen, from the check to the last
+// removal, stays that of one batch of removals.
+//
 // What no check sees is a write that comes after the second listing, such as
 // a chunk from a client that a `have` answered before the sweep removed what
 // it asked about: that chunk then refers to a blob the project lacks, which
@@ -43,6 +50,15 @@ export const WRITTEN_RETRY_AFTER = 600;
 
 /** How many refs objects a report or a sweep reads at once. */
 const REFS_READS = 8;
+
+/**
+ * The most blobs one sweep removes. A sweep that chose more removes the
+ * oldest of them and says there are more (`more: true`), and the client
+ * sweeps again: every sweep makes its check before it removes anything, so
+ * that the time between the check and the last removal, in which a write
+ * goes unseen, does not grow with what the project has to remove.
+ */
+export const SWEEP_LIMIT = 1000;
 
 /**
  * A `grace` parameter, in seconds: DEFAULT_GRACE when there is none, an
@@ -142,9 +158,13 @@ export async function blobReport(store: CaptureStore, project: string, grace: nu
   return report;
 }
 
-/** A sweep's outcome: what it removed and kept, or that the project was written while it ran, and it removed nothing. */
+/**
+ * A sweep's outcome: what it removed and kept, and whether it chose more
+ * than SWEEP_LIMIT and left the rest for the next, or that the project was
+ * written while it ran, and it removed nothing.
+ */
 export type SweepOutcome =
-  | { written: false; removed: number; bytes: number; kept: number; keptBytes: number }
+  | { written: false; removed: number; bytes: number; kept: number; keptBytes: number; more: boolean }
   | { written: true };
 
 /**
@@ -168,17 +188,20 @@ function writtenSince(before: Census, after: StoredObject[], start: number): boo
 
 /**
  * Removes the project's blobs that no refs file of its captures lists and
- * that were uploaded more than `grace` seconds before the sweep began, unless
- * anything is written to the project while it runs (see the header).
+ * that were uploaded more than `grace` seconds before the sweep began, the
+ * oldest SWEEP_LIMIT of them, unless anything is written to the project
+ * while it runs (see the header).
  */
 export async function sweepBlobs(store: CaptureStore, project: string, grace: number): Promise<SweepOutcome> {
   const start = Date.now();
   const before = await census(store, project);
-  const chosen = [...before.blobs].filter(([digest, blob]) => !before.referenced.has(digest) && pastGrace(blob, grace, start));
-  if (!chosen.length) {
+  const removable = [...before.blobs].filter(([digest, blob]) => !before.referenced.has(digest) && pastGrace(blob, grace, start));
+  if (!removable.length) {
     const keptBytes = [...before.blobs.values()].reduce((sum, blob) => sum + blob.size, 0);
-    return { written: false, removed: 0, bytes: 0, kept: before.blobs.size, keptBytes };
+    return { written: false, removed: 0, bytes: 0, kept: before.blobs.size, keptBytes, more: false };
   }
+  removable.sort(([a, x], [b, y]) => x.written - y.written || (a < b ? -1 : a > b ? 1 : 0));
+  const chosen = removable.slice(0, SWEEP_LIMIT);
   // The check, immediately before the removal: nothing removed so far.
   const after = await store.projectObjects(project);
   if (writtenSince(before, after, start)) return { written: true };
@@ -192,5 +215,5 @@ export async function sweepBlobs(store: CaptureStore, project: string, grace: nu
     blobs += 1;
     total += object.size;
   }
-  return { written: false, removed: removed.size, bytes, kept: blobs - removed.size, keptBytes: total - bytes };
+  return { written: false, removed: removed.size, bytes, kept: blobs - removed.size, keptBytes: total - bytes, more: removable.length > chosen.length };
 }

@@ -202,9 +202,15 @@ blob say `hasBody` or `posted`, and `blob: true`.
 sweep removes the project's blobs that no reference it keeps lists and that
 were stored more than its grace ago. Nothing else removes a blob: not
 deleting a capture, and not a timer. On a filesystem or an object store,
-list the project's objects, its captures' and its blobs', read every refs
-object the listing names, choose, and immediately before you remove
-anything list the project again. Choose only blobs stored before the sweep
+list the project's objects, its blobs' and then its captures', read every
+refs object the listing names, choose, and immediately before you remove
+anything list the project again, in the same order: a refs object written
+while you list the blobs is then in your listing of the captures. Remove
+a bounded number of the blobs you chose a request, the oldest first, and
+answer `more: true` when you left some (both servers here remove at most
+1,000), so that the time from your check to your last removal, in which a
+write goes unseen, does not grow with what the project has to remove.
+Choose only blobs stored before the sweep
 began, with `grace=0` too. When an object was stored at or after the
 moment the sweep began, by its time, as one the first listing found
 already can have been, was added or written again between the two

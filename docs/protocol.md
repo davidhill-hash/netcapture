@@ -845,6 +845,14 @@ it to such a sweep while it records.
 `removed` and `bytes` count the blobs removed, and their stored size;
 `kept` and `keptBytes` those the project has after the sweep.
 
+A server can remove only some of the blobs a sweep chose, the oldest first,
+so that one request does a bounded amount of work: it then adds
+`"more": true`, and counts what it left in `kept`. A client that wants the
+project swept to the end sends the sweep again until a reply has no `more`,
+or one that removed nothing. The servers in this repository remove at most
+1,000 blobs a sweep. Each sweep makes its own check (below) before it
+removes anything, so a write while one removes blobs is seen by the next.
+
 - `project` is required: a sweep without one, or with one that is not a
   valid name, is `400`. There is no default project. `grace` is read as for
   the report.
@@ -856,9 +864,11 @@ it to such a sweep while it records.
   `409 { "error": "project written during sweep", "retryAfter": 600 }` with
   `Retry-After`. A sweep of a project that is being recorded therefore
   usually removes nothing, and one that runs between two of its uploads
-  removes no blob uploaded within the grace, as its newest are. The servers in this repository list the project's objects, read every
+  removes no blob uploaded within the grace, as its newest are. The servers in this repository list the project's objects, its blobs and then its captures, read every
   reference their listing names, choose the blobs to remove, and list the
-  project again immediately before they remove anything: an object stored
+  project again, in the same order, immediately before they remove
+  anything, so that a reference written while the blobs are listed is in
+  the listing of the captures: an object stored
   at or after the moment the sweep began, by the storage's time, an object
   added or written again between the two listings, or a write still in
   progress when the second is made, is a write. Writing each chunk's references

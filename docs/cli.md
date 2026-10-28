@@ -621,7 +621,9 @@ that time, in seconds or with a unit, as in `--grace 90m` or `--grace 7d`;
 `--grace 0` removes every blob no capture refers to, however new, which a
 client recording to the project can be about to refer to. `--dry-run` says
 what a sweep would remove, and removes nothing. `--project` is required:
-there is no default project to sweep.
+there is no default project to sweep. A server removes a bounded number of
+blobs a sweep, and says when it left some; `gc` then sweeps again, until it
+has removed them all, and says what all its sweeps removed.
 
 ```
 $ netcapture gc --project blog --dry-run
@@ -632,7 +634,8 @@ swept blobs/blog: removed 88 (41.0M) · kept 1,124 (260.4M)
 
 A project that is written while the sweep runs, as one that is being
 recorded is, is not swept: the server removes nothing, and `gc` says when to
-ask again and exits 1, as it does when the server is too busy to sweep.
+ask again and exits 1, as it does when the server is too busy to sweep. When
+earlier sweeps of the same `gc` removed blobs, it says how many.
 
 ```
 $ netcapture gc --project blog

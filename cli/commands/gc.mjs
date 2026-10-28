@@ -8,9 +8,12 @@
 // A sweep removes the project's blobs that none of its captures refers to
 // and that were uploaded more than the grace ago, a day unless --grace says.
 // It writes on the server; --dry-run asks what it would remove, and removes
-// nothing. A server that finds the project written while it sweeps, as one
-// that is being recorded is, removes nothing: gc then says when to retry,
-// and exits 1, as for any sweep that did not happen.
+// nothing. A server removes a bounded number of blobs a request and says
+// when there are more, and gc asks again until there are none. A server
+// that finds the project written while it sweeps, as one that is being
+// recorded is, removes nothing: gc then says when to retry, and what the
+// requests before removed, and exits 1, as for any sweep that did not
+// happen.
 
 import { fail, fetchIdle, jsonOf, refused } from '../lib/client.mjs';
 import { fmtBytes, fmtCount } from '../lib/format.mjs';
@@ -77,18 +80,32 @@ export async function gc({ client, flag, has }) {
     return;
   }
 
+  // A server removes a bounded number of blobs a sweep, and says `more`
+  // when it left some: gc sweeps again until it has none, or it removed
+  // nothing, so that a server that says more and removes nothing cannot
+  // keep it asking.
   const path = `/api/captures?${query}`;
-  const res = await fetchIdle(`${client.base}${path}`, { method: 'DELETE', headers: client.auth }, { what: path });
-  if (res.status === 409 || res.status === 503) {
-    const body = await res.json().catch(() => null);
-    const wait = retryAfter(res, body);
-    const when = wait ? `; retry in ${waitText(wait)}` : '; retry later';
-    if (res.status === 409) fail(`not swept: ${project} was written during the sweep (it may be recording)${when}`);
-    fail(`not swept: the server is busy${when}`);
+  let removed = 0;
+  let bytes = 0;
+  for (;;) {
+    const res = await fetchIdle(`${client.base}${path}`, { method: 'DELETE', headers: client.auth }, { what: path });
+    if (res.status === 409 || res.status === 503) {
+      const body = await res.json().catch(() => null);
+      const wait = retryAfter(res, body);
+      const when = wait ? `; retry in ${waitText(wait)}` : '; retry later';
+      const so = removed ? `, after it removed ${fmtCount(removed)}${sized(bytes)}` : '';
+      const not = removed ? 'not swept to the end' : 'not swept';
+      if (res.status === 409) fail(`${not}: ${project} was written during the sweep (it may be recording)${so}${when}`);
+      fail(`${not}: the server is busy${so}${when}`);
+    }
+    if (!res.ok) await refused(res);
+    const swept = await jsonOf(res, path);
+    removed += Number(swept.removed) || 0;
+    bytes += Number(swept.bytes) || 0;
+    if (swept.more === true && swept.removed > 0) continue;
+    console.log(`swept blobs/${project}: removed ${fmtCount(removed)}${sized(bytes)} · kept ${fmtCount(swept.kept)}${sized(swept.keptBytes)}`);
+    return;
   }
-  if (!res.ok) await refused(res);
-  const swept = await jsonOf(res, path);
-  console.log(`swept blobs/${project}: removed ${fmtCount(swept.removed)}${sized(swept.bytes)} · kept ${fmtCount(swept.kept)}${sized(swept.keptBytes)}`);
 }
 
 /** Every project that has blobs, and those of them that have no capture left, which view=projects does not list. */
