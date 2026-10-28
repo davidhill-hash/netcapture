@@ -253,6 +253,12 @@ export async function storedText(bytes: Buffer): Promise<string> {
   return (isGzip(bytes) ? await gunzipped(bytes) : bytes).toString('utf8');
 }
 
+/** What is stored for a JSON value: its text, or with `compress` the gzip of it. */
+export async function jsonAtRest(value: unknown, compress: boolean): Promise<string | Buffer> {
+  const text = JSON.stringify(value);
+  return compress ? gzipped(text) : text;
+}
+
 /**
  * What is stored for a blob: its gzip when `compress` asks for it, as the
  * application stores a blob uploaded as text, and its bytes otherwise. A blob

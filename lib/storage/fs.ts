@@ -25,6 +25,7 @@ import {
   eventRows,
   isName,
   isStorageKey,
+  jsonAtRest,
   pad,
   pageOf,
   projectKey,
@@ -98,7 +99,8 @@ export function createFsStore(rootDir: string): CaptureStore {
     }
   }
 
-  async function writeJson(path: string, value: unknown): Promise<void> {
+  async function writeJson(path: string, value: unknown, compress = false): Promise<void> {
+    const data = await jsonAtRest(value, compress);
     await mkdir(dirname(path), { recursive: true });
     // Written to a temp file and renamed into place: rename is atomic within a
     // filesystem, so a reader polling a live capture never sees a partial file.
@@ -108,7 +110,7 @@ export function createFsStore(rootDir: string): CaptureStore {
     // write, each renames a complete file and the last one wins.
     const tmp = `${path}.${randomUUID()}.tmp`;
     try {
-      await writeFile(tmp, JSON.stringify(value));
+      await writeFile(tmp, data);
       await rename(tmp, path);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
@@ -178,14 +180,14 @@ export function createFsStore(rootDir: string): CaptureStore {
       return doc;
     },
 
-    async writeChunk(project, id, seq, entries, pages) {
-      await writeJson(chunkPath(project, id, seq), entries);
+    async writeChunk(project, id, seq, entries, pages, options) {
+      await writeJson(chunkPath(project, id, seq), entries, Boolean(options?.compress));
       if (pages?.length) await writeJson(pagePath(project, id, seq), pages);
     },
 
-    async writeEvents(project, id, seq, events) {
+    async writeEvents(project, id, seq, events, options) {
       const path = eventsPath(project, id, seq);
-      if (events.length) await writeJson(path, events);
+      if (events.length) await writeJson(path, events, Boolean(options?.compress));
       else await rm(path, { force: true });
     },
 

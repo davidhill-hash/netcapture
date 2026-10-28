@@ -49,6 +49,14 @@ export interface HarEntry {
   [key: string]: unknown;
 }
 
+/**
+ * The form an object is written in. `compress` stores it gzipped, which the
+ * application does while it offers the blobs feature (see app/api/ingest).
+ */
+export interface AtRest {
+  compress?: boolean;
+}
+
 /** One stored chunk as view=chunks lists it. */
 export interface ChunkInfo {
   seq: number;
@@ -91,20 +99,26 @@ export interface CaptureStore {
   // --- writes (the ingest route) --------------------------------------------
   /** Creates the meta record for a new capture, in status 'recording'. */
   startCapture(meta: Omit<CaptureMeta, 'status'>): Promise<CaptureMeta>;
-  /** Stores one batch of entries and its pages. Idempotent on (project,id,seq). */
+  /**
+   * Stores one batch of entries and its pages. Idempotent on (project,id,seq).
+   * With `compress`, the entries are stored gzipped, and the pages, which
+   * are small, as they are; every read takes either form.
+   */
   writeChunk(
     project: string,
     id: string,
     seq: number,
     entries: unknown[],
     pages: unknown[],
+    options?: AtRest,
   ): Promise<void>;
   /**
    * Stores the events sent with one seq (the `events` feature), as sent,
    * replacing any stored at (project, id, seq). An empty list removes them:
-   * a seq sent again without events has none.
+   * a seq sent again without events has none. With `compress`, they are
+   * stored gzipped.
    */
-  writeEvents(project: string, id: string, seq: number, events: unknown[]): Promise<void>;
+  writeEvents(project: string, id: string, seq: number, events: unknown[], options?: AtRest): Promise<void>;
   /** Marks a capture finished. Returns null if no such capture is stored. */
   finishCapture(project: string, id: string, patch: Partial<CaptureMeta>): Promise<CaptureMeta | null>;
 
@@ -121,7 +135,7 @@ export interface CaptureStore {
    * checked that `bytes` hash to `digest`. With `compress`, the blob is
    * stored gzipped. Throws StorageBusy as missingBlobs does.
    */
-  writeBlob(project: string, digest: string, bytes: Uint8Array, options?: { compress?: boolean }): Promise<void>;
+  writeBlob(project: string, digest: string, bytes: Uint8Array, options?: AtRest): Promise<void>;
   /**
    * Stores the digests one seq's chunk references, as refs/<seq>.json in the
    * capture, replacing what that seq had; an empty list removes them. They

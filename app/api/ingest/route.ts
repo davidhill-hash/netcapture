@@ -164,10 +164,17 @@ export async function POST(req: Request): Promise<Response> {
         const blobs = blobsAdvertised();
         const refs = blobs ? chunkReferences(entries, events ?? []) : [];
         if (refs.length) await store.writeRefs(project, id, seq, refs);
+        // While this server offers blobs, it stores entries and events
+        // gzipped, which keeps 15 to 30 per cent of their size: storage is
+        // what runs out first on Vercel Hobby. Every read takes either form,
+        // but a server of a release before blobs reads only the plain one,
+        // so a deployment that has not turned blobs on keeps storing that,
+        // and can still be rolled back.
+        const atRest = { compress: blobs };
         // Different objects, so they go out together.
         await Promise.all([
-          store.writeChunk(project, id, seq, entries, pages),
-          events ? store.writeEvents(project, id, seq, events) : null,
+          store.writeChunk(project, id, seq, entries, pages, atRest),
+          events ? store.writeEvents(project, id, seq, events, atRest) : null,
         ]);
         if (blobs && !refs.length) await store.writeRefs(project, id, seq, []);
         return Response.json(

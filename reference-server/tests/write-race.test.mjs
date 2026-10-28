@@ -21,7 +21,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 const results = [];
 const check = (name, fn) => {
@@ -117,9 +117,10 @@ try {
   const stored = [];
   for (let round = 0; round < ROUNDS; round += 1) {
     statuses.push(await Promise.all([post(original), post(resend)]));
-    const text = await readFile(join(dir, 'captures', PROJECT, ID, 'chunks', '000004.json'), 'utf8');
+    // The application stores a chunk gzipped while it offers blobs.
+    const bytes = await readFile(join(dir, 'captures', PROJECT, ID, 'chunks', '000004.json'));
     try {
-      stored.push(JSON.parse(text));
+      stored.push(JSON.parse((bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes).toString('utf8')));
     } catch {
       stored.push(null);
     }
@@ -129,7 +130,7 @@ try {
     const failed = statuses.filter(([a, b]) => a !== 200 || b !== 200);
     assert.equal(failed.length, 0, `${failed.length} of ${ROUNDS} pairs: ${JSON.stringify(failed)}`);
   });
-  check('the chunk on disk always parses', () => {
+  check('the chunk on disk always parses, gzipped or not', () => {
     const torn = stored.filter((s) => s === null).length;
     assert.equal(torn, 0, `${torn} of ${ROUNDS} rounds left a chunk that is not JSON`);
   });

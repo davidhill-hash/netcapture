@@ -25,6 +25,7 @@ import {
   dedupePages,
   eventRows,
   isStorageKey,
+  jsonAtRest,
   pad,
   pageOf,
   projectKey,
@@ -93,10 +94,12 @@ async function readText(pathname: string): Promise<string | null> {
 
 // addRandomSuffix:false with allowOverwrite:true makes a write idempotent on
 // its pathname, so a retried chunk replaces itself instead of adding a copy.
-async function writeJson(pathname: string, value: unknown): Promise<void> {
-  await put(pathname, JSON.stringify(value), {
+// With `compress`, the object is the gzip of the JSON, and says so in its
+// type; a read tells the two forms apart by their bytes, not by the type.
+async function writeJson(pathname: string, value: unknown, compress = false): Promise<void> {
+  await put(pathname, await jsonAtRest(value, compress), {
     access: 'private',
-    contentType: 'application/json',
+    contentType: compress ? 'application/gzip' : 'application/json',
     addRandomSuffix: false,
     allowOverwrite: true,
     cacheControlMaxAge: 0,
@@ -145,17 +148,17 @@ export const blobStore: CaptureStore = {
     return doc;
   },
 
-  async writeChunk(project, id, seq, entries, pages) {
-    await writeJson(chunkPath(project, id, seq), entries);
+  async writeChunk(project, id, seq, entries, pages, options) {
+    await writeJson(chunkPath(project, id, seq), entries, Boolean(options?.compress));
     if (pages?.length) await writeJson(pagePath(project, id, seq), pages);
   },
 
-  async writeEvents(project, id, seq, events) {
+  async writeEvents(project, id, seq, events, options) {
     const pathname = eventsPath(project, id, seq);
     // A delete of an object that is not stored succeeds, and costs no
     // operation that Vercel bills, so a seq sent without events needs no
     // listing first to find out whether it had some.
-    if (events.length) await writeJson(pathname, events);
+    if (events.length) await writeJson(pathname, events, Boolean(options?.compress));
     else await del(pathname);
   },
 

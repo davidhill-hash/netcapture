@@ -1,24 +1,26 @@
 // Objects at rest, gzipped or not. The application stores a capture's chunks
-// and events gzip-compressed while it offers the blobs feature, and the
-// reference server stores them as they are; a data directory can hold both,
-// as one written before compression at rest, or by the other server, does.
-// Every read of either server must give the same capture whichever form each
-// file is in: a stored object that begins with gzip's magic number, 1f 8b, is
-// the gzip of its text, and any other is the text. JSON never begins so.
+// and events gzip-compressed while it offers the blobs feature, and as they
+// are without it, and the reference server stores them as they are; a data
+// directory can hold both, as one written before compression at rest, or by
+// the other server, does. Every read of either server must give the same
+// capture whichever form each file is in: a stored object that begins with
+// gzip's magic number, 1f 8b, is the gzip of its text, and any other is the
+// text. JSON never begins so.
 //
 //   node reference-server/tests/at-rest.test.mjs
 //   node reference-server/tests/at-rest.test.mjs <base-url> <data-dir>
 //
 // With no argument it starts the reference server on a free port of
 // 127.0.0.1, in a temporary directory it removes; and, when it has been built
-// (`npm run build`), the application, the same way. Given the address of a
+// (`npm run build`), the application, the same way, as it is and without the
+// blobs feature. Given the address of a
 // running server and the directory it stores captures in (NETCAPTURE_DIR for
 // the application), it tests that server instead, with the secret in
 // NETCAPTURE_SECRET, and deletes the capture it wrote.
 //
-// It uploads a capture, reads it through every view, then compresses some of
-// its files in place, and the others, and then none, reading it again each
-// time.
+// It uploads a capture, checks the form each of its files was stored in,
+// reads it through every view, then compresses some of its files in place,
+// and the others, and then none, reading it again each time.
 
 import assert from 'node:assert/strict';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
@@ -155,11 +157,16 @@ async function sizes(api, dir) {
   return { listed, disk };
 }
 
+/**
+ * `compressed` is what the server stores gzipped: chunks and events when it
+ * is the application and offers blobs, nothing otherwise.
+ */
 async function serverChecks(label, base, dir) {
   const api = client(base);
   try {
     const caps = await (await fetch(`${base}/api/ingest`)).json();
     const events = Array.isArray(caps.features) && caps.features.includes('events');
+    const compressed = caps.server === 'netcapture' && caps.features?.includes('blobs') ? ['chunks', 'events'] : [];
     await api.ingest({ op: 'start', captureId: ID, project: PROJECT, label: 'at rest', startedAt: new Date(Date.UTC(2026, 9, 28, 12)).toISOString() });
     for (const chunk of CHUNKS) {
       const reply = await api.ingest({ op: 'chunk', captureId: ID, project: PROJECT, ...chunk });
@@ -167,6 +174,16 @@ async function serverChecks(label, base, dir) {
     }
     await api.ingest({ op: 'finish', captureId: ID, project: PROJECT, entries: 4, chunks: 3, events: 3 });
     const files = await filesOf(dir);
+    const forms = {};
+    for (const path of files) {
+      const kind = /[\\/](chunks|pages|events)[\\/]/.exec(path)?.[1] ?? 'meta';
+      (forms[kind] ??= new Set()).add(gzipped(await readFile(path)) ? 'gzip' : 'plain');
+    }
+    check(`${label}: ${compressed.length ? 'chunks and events are stored gzipped, pages and metadata as they are' : 'every file is stored as it is'}`, () =>
+      assert.deepEqual(
+        Object.fromEntries(Object.entries(forms).map(([kind, set]) => [kind, [...set]])),
+        Object.fromEntries(['meta', 'chunks', 'pages', ...(events ? ['events'] : [])].sort().map((kind) => [kind, [compressed.includes(kind) ? 'gzip' : 'plain']])),
+      ));
     const first = await views(api, events);
     check(`${label}: the capture reads back whole, as stored`, () => {
       assert.equal(first.index.body?.count, 4, JSON.stringify(first.index.body));
@@ -214,6 +231,15 @@ try {
         await serverChecks('application', app.base, app.dir);
       } finally {
         await app.stop();
+      }
+      // Without blobs, as on Vercel by default, the application stores
+      // everything as it did before compression at rest, which a server of
+      // an earlier release still reads.
+      const off = await startApplication({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events' }, name: 'netcapture-at-rest-app-' });
+      try {
+        await serverChecks('application, NETCAPTURE_FEATURES="policy,events"', off.base, off.dir);
+      } finally {
+        await off.stop();
       }
     } else {
       results.push('  skip the application: it is not built (npm run build)');
