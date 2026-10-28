@@ -17,18 +17,19 @@
 // A document is top-level when it is of its tab's main frame, as a navigate
 // event names it, or the document a page began with names it, or, as
 // release 1.0.0 filed a document under the page before it, the document of
-// the URL a page is titled with; without
-// frames, as an imported HAR may be, when it is the document its page began
-// with, or the first of its page. A redirect is no visit: the document it
-// leads to is, the same request's next hop, or without request ids, as a
-// DevTools HAR has none, the document its Location names. A document Chrome prerendered is none either: the navigate
-// event of its activation is. A same-document navigation to the screen the
-// tab already showed, as an anchor in the page, is no visit, but the query
-// names it was made with count, as a route's do. The main frame of each
-// tab, the screen it showed, the pages whose first document was read, and
-// how many events the capture had before, are carried from one seq to the
-// next in the state createScreenDigest() finishes with, so that an event is
-// named by its `n` (e<n>), as view=events numbers it.
+// the URL a page is titled with; without frames, as an imported HAR may be,
+// when it is the document its page began with, or the first of its page. A
+// redirect is no visit: the document it leads to is, the same request's
+// next hop, or without request ids, as a DevTools HAR has none, the
+// document its Location names. A document Chrome prerendered is none
+// either: the navigate event of its activation is. A same-document
+// navigation to the screen the tab already showed, as an anchor in the
+// page, is no visit, but the query names it was made with count, as a
+// route's do. The main frame of each tab, the screen it showed, the pages
+// whose first document was read, the families of siblings whose facts were
+// kept, and how many events the capture had before, are carried from one
+// seq to the next in the state createScreenDigest() finishes with, so that
+// an event is named by its `n` (e<n>), as view=events numbers it.
 
 import { pageFacts } from './html.mjs';
 import { looksLikeToken, maskedValue } from './mask.mjs';
