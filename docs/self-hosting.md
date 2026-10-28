@@ -291,9 +291,10 @@ version 1.
 netcapture does not delete captures automatically. Remove them with
 `netcapture rm <id>`, from the web UI, or by deleting capture directories.
 Deleting a capture leaves the blobs it refers to, which other captures of the
-project may refer to as well.
-Because captures contain session credentials, delete them when they are no
-longer needed.
+project may refer to as well, and no request removes a blob yet: remove a
+project's blobs by hand, under `blobs/<project>/`, once none of its captures
+is needed. Because captures, and the bodies kept as blobs, contain session
+credentials, delete them when they are no longer needed.
 
 ## Reference server
 

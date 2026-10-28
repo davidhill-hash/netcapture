@@ -156,7 +156,13 @@ setting says:
   auth headers** did not cover it.
 - Leave `NETCAPTURE_REVEAL_PASSWORD` unset unless you need it, and use a strong
   value if you do.
-- Delete captures when they are no longer needed.
+- Delete captures when they are no longer needed. On a server that offers
+  the `blobs` feature, which is off unless its operator lists it, a body
+  stored as a blob is kept once for the whole project, under `blobs/` beside
+  the captures, and outlives the deletion of every capture that refers to
+  it: no request removes a blob yet. Remove a project's blobs by hand, from
+  `blobs/<project>/` on disk or in the Blob store, once its captures are
+  deleted. Captures and `blobs/` both hold credentials.
 - Leave **Mask credentials** on. Turn it off only to record a login that has
   to be replayed, with test credentials.
 - Enable **Redact cookies and auth headers** in the extension when recorded
