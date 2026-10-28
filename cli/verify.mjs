@@ -952,18 +952,22 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     const have = (digests) => op({ op: 'have', digests });
     const blob = (fields) => op({ op: 'blob', ...fields });
     const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((x) => sha(`zzzz-verify ${x} ${RUN}`));
+    // `missing` is read as a set, as a client reads it: its order, and
+    // whether a digest asked twice is listed twice, are the server's.
+    const sameSet = (list, expected) =>
+      Array.isArray(list) && list.every((digest) => expected.includes(digest)) && expected.every((digest) => list.includes(digest));
 
     const [h1, h1Body] = await have([B, A, B, C]);
     ok(
-      'have reports unknown digests as missing, each once, in the order given',
-      h1 === 200 && h1Body.ok === true && sameJson(h1Body.missing, [B, A, C]),
+      'have reports unknown digests as missing',
+      h1 === 200 && h1Body.ok === true && sameSet(h1Body.missing, [A, B, C]),
       `${h1} ${JSON.stringify(h1Body).slice(0, 200)}`,
     );
     const [h0, h0Body] = await have([]);
-    ok('have with no digests reports none missing', h0 === 200 && sameJson(h0Body.missing, []), `${h0} ${JSON.stringify(h0Body)}`);
+    ok('have with no digests reports none missing', h0 === 200 && sameSet(h0Body.missing, []), `${h0} ${JSON.stringify(h0Body)}`);
     const hundred = Array.from({ length: 100 }, (_, i) => sha(`zzzz-verify ${i} ${RUN}`));
     const [h100, h100Body] = await have(hundred);
-    ok('have takes 100 digests', h100 === 200 && sameJson(h100Body.missing, hundred), `${h100} ${h100Body.missing?.length} missing`);
+    ok('have takes 100 digests', h100 === 200 && sameSet(h100Body.missing, hundred), `${h100} ${h100Body.missing?.length} missing`);
     const [h101] = await have([...hundred, A]);
     ok('have with more than 100 digests is 400', h101 === 400, h101);
     const notRefused = [];
@@ -980,7 +984,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     const [, afterMismatch] = await have([A]);
     ok(
       'a digest mismatch is 400 and the digest stays missing',
-      mismatch === 400 && typeof mismatchBody.error === 'string' && sameJson(afterMismatch.missing, [A]),
+      mismatch === 400 && typeof mismatchBody.error === 'string' && sameSet(afterMismatch.missing, [A]),
       `${mismatch} ${JSON.stringify(mismatchBody).slice(0, 120)}; have ${JSON.stringify(afterMismatch)}`,
     );
     const [longer] = await blob({ digest: DIGEST, bytes: BYTES + 1, text: TEXT });

@@ -572,6 +572,19 @@ try {
       ['  FAIL a digest mismatch is 400 and the digest stays missing', '  FAIL a malformed digest is 400'],
     ],
     [
+      // The protocol asks for the digests a project lacks, not an order:
+      // a client reads them as a set.
+      'a server whose have lists what is missing in another order, and a digest asked twice twice',
+      {
+        reply: (payload, body) => {
+          if (payload.op !== 'have' || !Array.isArray(body.missing)) return body;
+          const missing = new Set(body.missing);
+          return { ...body, missing: payload.digests.filter((digest) => missing.has(digest)).reverse() };
+        },
+      },
+      [],
+    ],
+    [
       'a server whose chunk reply has no refs count',
       { reply: (payload, body) => (payload.op === 'chunk' ? { ...body, refs: undefined } : body) },
       [
@@ -598,7 +611,7 @@ try {
     try {
       const result = await run(p.base);
       const section = sectionOf(result.lines, 'blobs') ?? [];
-      check(`${label}: fails under "blobs"`, () => assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), expected));
+      check(`${label}: ${expected.length ? 'fails under "blobs"' : 'passes "blobs"'}`, () => assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), expected));
       check(`${label}: and nowhere else`, () => assert.deepEqual(failing(result.lines), failing(section)));
     } finally {
       await p.close();

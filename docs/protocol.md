@@ -600,8 +600,11 @@ lacks.
 200 { "ok": true, "missing": ["sha256:<64 lowercase hex>"] }
 ```
 
-`missing` lists each digest of the request for which the project has no
-blob, once, in the order in which the request first gives it.
+`missing` lists the digests of the request for which the project has no
+blob. A client reads it as a set: its order, and whether a digest the
+request gives twice is listed twice, are the server's. The servers in this
+repository list each once, in the order in which the request first gives
+it.
 
 ### `op: "blob"`
 
