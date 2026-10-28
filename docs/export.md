@@ -62,8 +62,10 @@ reports read, of at most `--max-body` bytes, 5 MB by default: an API
 call's request body, and its response whatever its type says but an
 image, audio, video or a font, since JSON is read whatever the type says
 ([Shapes](#shapes)); a document's HTML; never a static file's, as a
-stylesheet or an SVG image. Other bodies, and larger ones, count as not
-seen. So the reports lose no body they read, at one more request per such
+stylesheet or an SVG image, but for the end of a script or a stylesheet,
+whose last 1 KB names its source map: its blob is read and hashed as it
+comes, and only its last 1,024 bytes kept. Other bodies, and larger ones,
+count as not seen. So the reports lose no body they read, at one more request per such
 body, which a server that caches blobs, as one on Vercel Blob does,
 answers from its cache. A body the same as one read lately, as a polled
 response is, which a blob stores once for the project, is read once: the
@@ -537,7 +539,9 @@ A channel has `kind` (`websocket` or `eventsource`), `origin`, `path`,
 `leaves` and `samples`. `endpoint --format json` prints `{ format, project,
 endpoint }`, and `channels --format json` `{ format, project, channels }`.
 A static file's endpoint has `sourceMaps`, the templates of the source
-maps it names, or `data:` for one inlined, when it names any.
+maps it names, or `data:` for one inlined, when it names any: by its
+`SourceMap` header, or by the `sourceMappingURL` in the last 1 KB of its
+text, or of its blob, read within `--max-body`.
 
 `screens --format json` prints `{ format, project, captures, screens }`,
 `screen --format json` `{ format, project, screen }`. A screen:

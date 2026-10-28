@@ -42,8 +42,8 @@
 // and submits recorded, is the digest's `screens` (screens.mjs), with how
 // many actions, navigations and outlines the seq held (`activity`). A
 // script's or a stylesheet's source map, named by a SourceMap header or the
-// sourceMappingURL in the last 1 KB of its text, is kept as its template
-// (`maps`).
+// sourceMappingURL in the last 1 KB of its text, or of the blob it is stored
+// in (BODY_TAIL), is kept as its template (`maps`).
 
 import { normaliseEntry } from '../lib/normalise.mjs';
 import { htmlFacts } from './html.mjs';
@@ -55,6 +55,13 @@ import { screenSkeleton, shapeOf, skeletonOf, tailOf } from './templates.mjs';
 
 /** The version of what a digest holds: a cached digest of another is read again. */
 export const ALGORITHM = 2;
+/**
+ * On a response's content that holds no text, the end of the text it
+ * stands for, as a string: the reader (reader.mjs) puts the end of a
+ * script's or a stylesheet's blob here, where its sourceMappingURL is,
+ * without reading the rest into memory. A symbol, which no HAR can hold.
+ */
+export const BODY_TAIL = Symbol('netcapture.bodyTail');
 /** How far back a data flow's source may be, and how many entries are compared at once. */
 export const FLOW_WINDOW_MS = 30 * 60_000;
 const FLOW_BATCH = 500;
@@ -557,8 +564,9 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const refs = [];
     const named = header(response.headers, 'sourcemap') ?? header(response.headers, 'x-sourcemap');
     if (named) refs.push(named.trim());
-    if (text && content.encoding !== 'base64') {
-      const found = [...text.slice(-1024).matchAll(/[#@]\s*sourceMappingURL=([^\s*'"]+)/g)];
+    const tail = text ? (content.encoding !== 'base64' ? text.slice(-1024) : '') : typeof content[BODY_TAIL] === 'string' ? content[BODY_TAIL].slice(-1024) : '';
+    if (tail) {
+      const found = [...tail.matchAll(/[#@]\s*sourceMappingURL=([^\s*'"]+)/g)];
       if (found.length) refs.push(found[found.length - 1][1]);
     }
     for (const ref of refs.slice(0, 2)) {

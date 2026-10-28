@@ -19,8 +19,11 @@
 // a body the digests read and no larger than --max-body: an API call's
 // request body, and its response whatever its type says but an image,
 // audio, video or a font, as JSON is sniffed whatever the type
-// (digest.mjs), and a document's HTML; never a static file's. So a report
-// loses no body on a server with blobs, at one more request per such body.
+// (digest.mjs), and a document's HTML; never a static file's, but for the
+// last 1 KB of a script or a stylesheet, where it names its source map,
+// which is read from the rest of its blob as it comes and nothing else of
+// it kept (BODY_TAIL). So a report loses no body on a server with blobs, at
+// one more request per such body.
 // A body polled again, which blobs exist to store once, is read once while
 // the reader holds it, and every entry that has it is given the same text:
 // the bodies read lately are kept, up to BODY_CACHE_BYTES. A blob's bytes
@@ -55,7 +58,7 @@ import { createReadStream } from 'node:fs';
 import { CliError, IDLE_MS, StalledError, fail, fetchIdle, jsonOf, refused, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
 import { isName } from './cache.mjs';
-import { ALGORITHM, FLOW_WINDOW_MS, classify, createDigester, createSources } from './digest.mjs';
+import { ALGORITHM, BODY_TAIL, FLOW_WINDOW_MS, classify, createDigester, createSources } from './digest.mjs';
 import { harItems } from './har-split.mjs';
 
 /** How many requests are in flight at once, and how often one is sent again. */
@@ -134,6 +137,9 @@ function readingAhead(list, fetchChunk) {
   };
 }
 
+/** Whether a body's blob holds bytes its text gives in base64: a response's content says so by `encoding`, a request's postData by `_encoding`. */
+const isBase64 = (holder) => holder.encoding === 'base64' || holder._encoding === 'base64';
+
 /** Whether `holder` (a response's content or a request's postData) is a blob reference, as docs/protocol.md defines one. */
 export function isBlobReference(holder) {
   if (!holder || typeof holder !== 'object' || Array.isArray(holder) || Object.hasOwn(holder, 'text')) return false;
@@ -158,13 +164,30 @@ export function wantedBodies(entry, maxBody) {
   return wanted;
 }
 
+/** How much of the end of a script's or a stylesheet's text the reports keep: where it names its source map (digest.mjs). */
+const TAIL_BYTES = 1024;
+
+/**
+ * The response of `entry` that is a script or a stylesheet stored as a blob
+ * reference within `maxBody`, of which the reports read the end (see the
+ * header), as a list of none or one.
+ */
+export function wantedTails(entry, maxBody) {
+  if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request !== 'object' || typeof entry.request.url !== 'string') return [];
+  if (classify(entry) !== 'static') return [];
+  const content = entry.response?.content;
+  if (!isBlobReference(content) || content._blob.bytes > maxBody || isBase64(content)) return [];
+  const type = String(entry._resourceType ?? '').toLowerCase();
+  const mime = String(content.mimeType ?? '');
+  return type === 'script' || type === 'stylesheet' || /javascript|ecmascript|\btext\/css\b/i.test(mime) ? [content] : [];
+}
+
 /** Every body of `entry` stored as a blob reference, whatever its type and size: those the WACZ export reads. */
 export function blobBodies(entry) {
   return [entry?.request?.postData, entry?.response?.content].filter(isBlobReference);
 }
 
-/** Whether a body's blob holds bytes its text gives in base64: a response's content says so by `encoding`, a request's postData by `_encoding`. */
-const isBase64 = (holder) => holder.encoding === 'base64' || holder._encoding === 'base64';
+
 
 /**
  * The body of `res` as one Buffer, or null once it has sent more than
@@ -181,6 +204,25 @@ async function bounded(res, most) {
     pieces.push(piece);
   }
   return Buffer.concat(pieces);
+}
+
+/**
+ * The last TAIL_BYTES of the body of `res`, its whole length hashed as it
+ * comes and nothing more of it held: { tail, digest }, or null once it has
+ * sent more than `most` bytes, when the rest is not read.
+ */
+async function tailOf(res, most) {
+  const hash = createHash('sha256');
+  let tail = Buffer.alloc(0);
+  let length = 0;
+  for await (const piece of res.body ?? []) {
+    length += piece.byteLength;
+    if (length > most) return null;
+    hash.update(piece);
+    const joined = Buffer.concat([tail, piece]);
+    tail = Buffer.from(joined.subarray(Math.max(0, joined.length - TAIL_BYTES)));
+  }
+  return { tail, digest: `sha256:${hash.digest('hex')}`, length };
 }
 
 /**
@@ -267,12 +309,26 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
     const path = withProject(id, project, `&view=blob&digest=${digest}`);
     const bytes = await run(() => get(path, { signal, notFound: false, read: (res) => bounded(res, length) }), { first: true });
     if (bytes === false || bytes === null) return bytes;
-    if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== digest) {
-      fail(`the server's blob ${digest} of ${plain(id, 120)} does not hash to its digest: the server is storing other bytes at that digest`);
-    }
+    if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== digest) corrupt(id, digest);
     read.blobs += 1;
     read.blobBytes += bytes.length;
     return base64 ? bytes.toString('base64') : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  }
+
+  /** As blobText(), but the end of the text only, TAIL_BYTES of it, the rest read as it comes and let go of (tailOf()). */
+  async function blobTail(id, project, digest, length, signal) {
+    const path = withProject(id, project, `&view=blob&digest=${digest}`);
+    const read_ = await run(() => get(path, { signal, notFound: false, read: (res) => tailOf(res, length) }), { first: true });
+    if (read_ === false || read_ === null) return read_;
+    if (read_.digest !== digest) corrupt(id, digest);
+    read.blobs += 1;
+    read.blobBytes += read_.length;
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(read_.tail);
+  }
+
+  /** The error of a server whose blob is not the bytes of its digest. */
+  function corrupt(id, digest) {
+    fail(`the server's blob ${digest} of ${plain(id, 120)} does not hash to its digest: the server is storing other bytes at that digest`);
   }
 
   // The bodies read from blobs lately, by project (a blob is a project's,
@@ -281,39 +337,47 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
   // blobText() gives, its blob's size counted once it is in, while they come
   // to no more than BODY_CACHE_BYTES. One being read is shared too, so that
   // the entries of a chunk that poll one body ask for it once.
-  const bodies = new Map();
+  const bodyCache = new Map();
   let bodyBytes = 0;
-  function bodyOf(id, project, holder, signal) {
-    const { digest, bytes: length } = holder._blob;
-    const base64 = isBase64(holder);
-    const key = JSON.stringify([project, digest, length, base64]);
-    const kept = bodies.get(key);
+  /** What `read()` gives, kept as `key`, `size` bytes of it once it is in. */
+  function keep(key, size, read) {
+    const kept = bodyCache.get(key);
     if (kept) {
-      bodies.delete(key);
-      bodies.set(key, kept);
+      bodyCache.delete(key);
+      bodyCache.set(key, kept);
       return kept.text;
     }
-    const slot = { text: blobText(id, project, digest, length, base64, signal), bytes: 0 };
-    bodies.set(key, slot);
+    const slot = { text: read(), bytes: 0 };
+    bodyCache.set(key, slot);
     slot.text.then(
       (text) => {
-        if (typeof text !== 'string' || bodies.get(key) !== slot) return;
-        slot.bytes = length;
-        bodyBytes += length;
-        for (const [k, s] of bodies) {
+        if (bodyCache.get(key) !== slot) return;
+        // A blob the server lacks, or one longer than its reference, is kept as one byte.
+        slot.bytes = typeof text === 'string' ? size : 1;
+        bodyBytes += slot.bytes;
+        for (const [k, s] of bodyCache) {
           if (bodyBytes <= BODY_CACHE_BYTES) break;
           if (!s.bytes) continue;
-          bodies.delete(k);
+          bodyCache.delete(k);
           bodyBytes -= s.bytes;
         }
       },
       // Not kept: the next to ask reads it again, and the failure is its caller's.
       () => {
-        if (bodies.get(key) === slot) bodies.delete(key);
+        if (bodyCache.get(key) === slot) bodyCache.delete(key);
       },
     );
     return slot.text;
   }
+  const bodyOf = (id, project, holder, signal) => {
+    const { digest, bytes: length } = holder._blob;
+    const base64 = isBase64(holder);
+    return keep(JSON.stringify([project, digest, length, base64]), length, () => blobText(id, project, digest, length, base64, signal));
+  };
+  const tailOfBlob = (id, project, holder, signal) => {
+    const { digest, bytes: length } = holder._blob;
+    return keep(JSON.stringify([project, digest, length, 'tail']), TAIL_BYTES, () => blobTail(id, project, digest, length, signal));
+  };
 
   /**
    * `holder`, a body stored as a blob reference of capture `id` of
@@ -327,15 +391,22 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
     else if (text !== null) holder.text = text;
   }
 
+  /** The end of the text of `holder`'s blob put on it as its BODY_TAIL, which no JSON shows (tailOfBlob()). */
+  async function putTail(id, project, holder, signal) {
+    const tail = await tailOfBlob(id, project, holder, signal);
+    if (typeof tail === 'string') holder[BODY_TAIL] = tail;
+  }
+
   /**
    * `entries`, a chunk's, one at a time, in order, each with the bodies
    * `bodies(entry)` gives of it, blob references, put back from their
-   * blobs (see putBack()) on a server that offers view=blob, and on another
-   * left as they are, bodies not seen: those of the next CONCURRENCY
-   * entries read while one is taken, and each entry let go of by the list
-   * once it is given, so that a chunk's bodies are never held at once.
+   * blobs (see putBack()), and the end of those `tails(entry)` gives
+   * (putTail()), on a server that offers view=blob, and on another left as
+   * they are, bodies not seen: those of the next CONCURRENCY entries read
+   * while one is taken, and each entry let go of by the list once it is
+   * given, so that a chunk's bodies are never held at once.
    */
-  async function* withBodies(id, project, entries, bodies = (entry) => wantedBodies(entry, maxBody), signal = undefined) {
+  async function* withBodies(id, project, entries, { bodies = (entry) => wantedBodies(entry, maxBody), tails = (entry) => wantedTails(entry, maxBody), signal = undefined } = {}) {
     const blobs = (await offered()).blob;
     const pending = new Map();
     let next = 0;
@@ -343,8 +414,9 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
       while (blobs && next < entries.length && pending.size < CONCURRENCY) {
         const j = next++;
         const wanted = bodies(entries[j]);
-        if (!wanted.length) continue;
-        const reading = Promise.all(wanted.map((holder) => putBack(id, project, holder, signal)));
+        const ends = tails(entries[j]);
+        if (!wanted.length && !ends.length) continue;
+        const reading = Promise.all([...wanted.map((holder) => putBack(id, project, holder, signal)), ...ends.map((holder) => putTail(id, project, holder, signal))]);
         reading.catch(() => {});
         pending.set(j, reading);
       }
@@ -394,7 +466,8 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
         read.chunks += 1;
         read.bytes += (r.key.bytes ?? 0) + (r.key.events ?? 0);
         const primer = createDigester({ rules, sources });
-        for await (const entry of withBodies(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [])) primer.prime(entry);
+        // A static file holds no value a flow follows: its end is not read.
+        for await (const entry of withBodies(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], { tails: () => [] })) primer.prime(entry);
         primer.finish();
       }
     }
@@ -523,7 +596,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
         for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) yield { kind: 'page', value: page };
         const entries = Array.isArray(chunk.entries) ? chunk.entries : [];
         let i = 0;
-        for await (const entry of withBodies(row.id, project, entries, bodies, signal)) yield { kind: 'entry', value: entry, n: offset + i++ };
+        for await (const entry of withBodies(row.id, project, entries, { bodies, tails: () => [], signal })) yield { kind: 'entry', value: entry, n: offset + i++ };
         for (const event of Array.isArray(chunk.events) ? chunk.events : []) yield { kind: 'event', value: event };
         offset += entries.length;
         ahead.done(k);

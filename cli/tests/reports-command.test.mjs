@@ -321,9 +321,9 @@ try {
     proxy.log.filter((u) => u.startsWith(`/api/captures/${id}?`) && u.includes('view=blob')).map((u) => new URL(u, 'http://x').searchParams.get('digest')).sort();
   /**
    * The digests of the bodies of the HARs the reports read, as the proxy
-   * gives them: bodies of JSON, HTML, XML, forms and text, each once, as a
-   * body the same as another, polled or in another capture of the project,
-   * is read once in a run.
+   * gives them: bodies of JSON, HTML, XML, forms and text, and the ends of
+   * scripts and stylesheets, each once, as a body the same as another,
+   * polled or in another capture of the project, is read once in a run.
    */
   const wantedOf = (...hars) =>
     [
@@ -331,7 +331,7 @@ try {
         hars
           .flatMap(({ log }) => log.entries)
           .flatMap((e) => [e.request?.postData, e.response?.content])
-          .filter((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain/.test(h.mimeType ?? ''))
+          .filter((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain|javascript|^text\/css/.test(h.mimeType ?? ''))
           .map((h) => `sha256:${createHash('sha256').update(Buffer.from(h.text, h.encoding === 'base64' || h._encoding === 'base64' ? 'base64' : 'utf8')).digest('hex')}`),
       ),
     ].sort();
@@ -341,7 +341,7 @@ try {
     assert.deepEqual([...askedBlobs(blobby, NET_ID), ...askedBlobs(blobby, LIGHT_ID)].sort(), wantedOf(NETWORK, LIGHT));
     const css = NETWORK.log.entries.find((e) => /shop\.css/.test(e.request.url))?.response.content;
     assert.ok(css?.text, 'the walk has a stylesheet with a body');
-    assert.ok(!askedBlobs(blobby, NET_ID).includes(`sha256:${createHash('sha256').update(css.text).digest('hex')}`), 'a stylesheet is not read');
+    assert.ok([...askedBlobs(blobby, NET_ID), ...askedBlobs(blobby, LIGHT_ID)].includes(`sha256:${createHash('sha256').update(css.text).digest('hex')}`), 'a stylesheet is read, for its end');
     assert.ok(!blobby.log.some((u) => u.includes('view=entry')), 'no entry is read again');
   });
   await upload(withBlobs.base, NET_ID, NETWORK);
@@ -391,6 +391,38 @@ try {
     const without = (out) => JSON.parse(out.stdout).endpoints.filter((e) => e.path !== '/api/avatar');
     assert.deepEqual(without(typedBlobs), without(typedDirect));
     assert.ok(without(typedDirect).find((e) => e.path === '/api/octet').responses[0].schema.properties.kind, 'the JSON was read');
+  });
+
+  // A script and a stylesheet that name their source maps in their last
+  // lines, as a bundler writes them: the reports read the end of each from
+  // its blob, as they read it from an inline body, and no more of it.
+  const MAPPED = '20261027-094000-source-maps';
+  const mappedScript = `${'var a = 1;\n'.repeat(3000)}//# sourceMappingURL=app.bundle.js.map\n`;
+  const mappedSheet = `${'.cart { color: red }\n'.repeat(500)}/*# sourceMappingURL=shop.css.map */`;
+  const bigScript = `${'var b = 2;\n'.repeat(4000)}//# sourceMappingURL=big.js.map`;
+  await upload(
+    extra.base,
+    MAPPED,
+    harOf([
+      entryAt(0, 'GET', `${SHOP}/assets/app.bundle.js`, { type: 'Script', mime: 'application/javascript', text: mappedScript }),
+      entryAt(10, 'GET', `${SHOP}/assets/shop.css`, { type: 'Stylesheet', mime: 'text/css', text: mappedSheet }),
+      entryAt(20, 'GET', `${SHOP}/assets/big.js`, { type: 'Script', mime: 'text/javascript', text: bigScript }),
+    ]),
+    { size: 3 },
+  );
+  const mapping = await startProxy(extra.base, { blobs: true });
+  proxies.push(mapping);
+  const mapsOf = (out) => Object.fromEntries(JSON.parse(out.stdout).endpoints.map((e) => [e.path, e.sourceMaps ?? null]));
+  const mappedDirect = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', MAPPED, '--max-body', '40000'], { base: extra.base, cache: freshCache() });
+  const mappedBlobs = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', MAPPED, '--max-body', '40000'], { base: mapping.base, cache: freshCache() });
+  check("a script's and a stylesheet's source maps are found at the end of their blobs, as in their inline text", () => {
+    assert.equal(mappedBlobs.code, 0, mappedBlobs.stderr);
+    assert.deepEqual(mapsOf(mappedDirect), { '/assets/app.bundle.js': ['https://shop.example.test/assets/app.bundle.js.map'], '/assets/shop.css': ['https://shop.example.test/assets/shop.css.map'], '/assets/big.js': ['https://shop.example.test/assets/big.js.map'] });
+    assert.deepEqual(JSON.parse(mappedBlobs.stdout).endpoints, JSON.parse(mappedDirect.stdout).endpoints.map((e) => (e.path === '/assets/big.js' ? { ...e, sourceMaps: undefined } : e)).map((e) => JSON.parse(JSON.stringify(e))));
+  });
+  check('within --max-body only, as a body is read: a script larger than it is not read, its source map not found', () => {
+    assert.equal(mapsOf(mappedBlobs)['/assets/big.js'], null);
+    assert.equal(askedBlobs(mapping, MAPPED).length, 2);
   });
 
   // A body polled every two seconds, the same each time, which a blob stores
