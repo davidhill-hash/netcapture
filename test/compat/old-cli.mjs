@@ -14,7 +14,16 @@
 // new capture. Its index and search are streamed now, with their
 // totals after the rows, which a reader of 1.0.0 must not notice. Needs the
 // application built; no browser.
+//
+// Each server is also run with the blobs feature listed, and the capture
+// uploaded to it with its bodies stored as blobs, a JSON response, a POST's
+// body and an image, as a client of a later release stores them: release
+// 1.0.0's entry and get must still read every body whole, as the server
+// puts them back, and its import of that HAR, whose bodies are inline beside
+// their `_blob`, must upload them inline. Its search, which asks for no
+// blob, finds what the URLs and the inline bodies hold.
 
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Uploader } from '../../extension/upload.js';
@@ -126,9 +135,31 @@ function sampleCapture(token) {
   return { entries, pages };
 }
 
-async function upload(server, captureId, label, { entries, pages }) {
+/**
+ * `entries` with the bodies of the JSON response, the POST and the image
+ * uploaded as blobs and referred to, as a client of a later release stores
+ * them on a server with the blobs feature.
+ */
+async function asBlobs(uploader, captureId, entries) {
+  const out = JSON.parse(JSON.stringify(entries));
+  const holders = [out[1].response.content, out[2].request.postData, out[3].response.content];
+  for (const holder of holders) {
+    const base64 = holder.encoding === 'base64';
+    const bytes = Buffer.from(holder.text, base64 ? 'base64' : 'utf8');
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    const reply = await uploader.post({ op: 'blob', captureId, project: PROJECT, digest, bytes: bytes.length, ...(base64 ? { data: bytes.toString('base64') } : { text: holder.text }) });
+    if (reply?.digest !== digest) throw new Error(`the server did not keep a blob: ${JSON.stringify(reply)}`);
+    holder._blob = { digest, bytes: bytes.length };
+    delete holder.text;
+  }
+  return out;
+}
+
+async function upload(server, captureId, label, { entries, pages }, { blobs = false } = {}) {
   const uploader = new Uploader({ serverBase: server.url, ingestSecret: h.SECRET, project: PROJECT, uploadEnabled: true, flushBytes: 1_500_000 });
   await uploader.handshake();
+  if (blobs && !uploader.features.includes('blobs')) throw new Error(`the server does not list the blobs feature: ${JSON.stringify(uploader.features)}`);
+  if (blobs) entries = await asBlobs(uploader, captureId, entries);
   await uploader.start({
     captureId,
     label,
@@ -150,16 +181,19 @@ async function upload(server, captureId, label, { entries, pages }) {
 await h.scenario('compat-old-cli', async (t) => {
   const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), h.RELEASE_CLI_PATHS);
   const old = join(release, 'cli', 'netcapture.mjs');
+  const withBlobs = { NETCAPTURE_FEATURES: 'policy,events,blobs' };
   const servers = [
-    ['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') })],
-    ['application', await h.startApp({ dataDir: await h.newDir('app') })],
+    ['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') }), false],
+    ['application', await h.startApp({ dataDir: await h.newDir('app') }), false],
+    ['reference server with blobs', await h.startReferenceServer({ dataDir: await h.newDir('reference-blobs'), env: withBlobs }), true],
+    ['application with blobs', await h.startApp({ dataDir: await h.newDir('app-blobs'), env: withBlobs }), true],
   ];
-  for (const [name, server] of servers) {
+  for (const [name, server, blobs] of servers) {
     t.section(name);
     const token = h.token('compat');
     const captureId = `20261015-120001-${token}`;
     const capture = sampleCapture(token);
-    await upload(server, captureId, 'compat', capture);
+    await upload(server, captureId, 'compat', capture, { blobs });
     const n = capture.entries.length;
     const run = (args) => h.cli(args, { url: server.url, script: old });
 
@@ -183,11 +217,23 @@ await h.scenario('compat-old-cli', async (t) => {
       entry?.response.content.text,
     );
     const search = await run(['search', captureId, token]);
-    t.check('search finds the token in URLs, bodies and frames', Number(search.match(/^(\d+) hits/m)?.[1]) >= 4, search.split('\n')[0]);
+    // With blobs, the JSON response and the POST's body are blobs, which a search asks to read only with blobs=on.
+    t.check(
+      blobs ? 'search finds the token in URLs, inline bodies and frames' : 'search finds the token in URLs, bodies and frames',
+      Number(search.match(/^(\d+) hits/m)?.[1]) >= (blobs ? 3 : 4),
+      search.split('\n')[0],
+    );
 
     const out = join(await h.runDir(), `${captureId}.${name.replace(/ /g, '-')}.har`);
     await run(['get', captureId, '--out', out]);
     const har = JSON.parse(await readFile(out, 'utf8'));
+    if (blobs) {
+      t.check(
+        "the bodies the server keeps as blobs are inline in the download, beside the _blob 1.0.0's reader ignores",
+        har.log.entries[1].response.content._blob?.digest?.startsWith('sha256:') && har.log.entries[3].response.content.encoding === 'base64',
+        JSON.stringify(har.log.entries[1].response.content).slice(0, 200),
+      );
+    }
     const same = har.log.entries.map((e) => ({
       url: e.request.url,
       text: e.response.content.text ?? null,
@@ -232,5 +278,11 @@ await h.scenario('compat-old-cli', async (t) => {
       back?.requests === n && backIndex.length === n,
       `${imported.trim().split('\n').at(-1)}; listed ${JSON.stringify(back)}`,
     );
+    if (blobs && importedId) {
+      // A body beside its _blob is no reference: the import stored it inline.
+      const chunk = await (await fetch(`${server.url}/api/captures/${importedId}?project=${IMPORTED}&view=chunk&seq=1`, { headers: { 'x-netcapture-secret': h.SECRET } })).json();
+      const stored = chunk.entries?.find((e) => e.request.url.includes('/api/items.json'))?.response?.content;
+      t.check('and stores the bodies it read from blobs inline', JSON.parse(stored?.text ?? 'null')?.token === token, JSON.stringify(stored).slice(0, 200));
+    }
   }
 });
