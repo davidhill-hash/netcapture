@@ -319,18 +319,26 @@ try {
   /** The digests of the blobs the proxy was asked for through capture `id`, sorted, each as often as it was asked. */
   const askedBlobs = (proxy, id) =>
     proxy.log.filter((u) => u.startsWith(`/api/captures/${id}?`) && u.includes('view=blob')).map((u) => new URL(u, 'http://x').searchParams.get('digest')).sort();
-  /** The digests of the bodies of `har` the reports read, as the proxy gives them: bodies of JSON, HTML, XML, forms and text. */
-  const wantedOf = ({ log }) =>
-    log.entries
-      .flatMap((e) => [e.request?.postData, e.response?.content])
-      .filter((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain/.test(h.mimeType ?? ''))
-      .map((h) => `sha256:${createHash('sha256').update(Buffer.from(h.text, h.encoding === 'base64' || h._encoding === 'base64' ? 'base64' : 'utf8')).digest('hex')}`)
-      .sort();
+  /**
+   * The digests of the bodies of the HARs the reports read, as the proxy
+   * gives them: bodies of JSON, HTML, XML, forms and text, each once, as a
+   * body the same as another, polled or in another capture of the project,
+   * is read once in a run.
+   */
+  const wantedOf = (...hars) =>
+    [
+      ...new Set(
+        hars
+          .flatMap(({ log }) => log.entries)
+          .flatMap((e) => [e.request?.postData, e.response?.content])
+          .filter((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain/.test(h.mimeType ?? ''))
+          .map((h) => `sha256:${createHash('sha256').update(Buffer.from(h.text, h.encoding === 'base64' || h._encoding === 'base64' ? 'base64' : 'utf8')).digest('hex')}`),
+      ),
+    ].sort();
   check('bodies a chunk view gives as blob references are read from their blobs with view=blob, and the report is the same', () => {
     assert.equal(viaBlobs.code, 0, viaBlobs.stderr);
     assert.deepEqual(JSON.parse(viaBlobs.stdout), inventory);
-    assert.deepEqual(askedBlobs(blobby, NET_ID), wantedOf(NETWORK));
-    assert.deepEqual(askedBlobs(blobby, LIGHT_ID), wantedOf(LIGHT));
+    assert.deepEqual([...askedBlobs(blobby, NET_ID), ...askedBlobs(blobby, LIGHT_ID)].sort(), wantedOf(NETWORK, LIGHT));
     const css = NETWORK.log.entries.find((e) => /shop\.css/.test(e.request.url))?.response.content;
     assert.ok(css?.text, 'the walk has a stylesheet with a body');
     assert.ok(!askedBlobs(blobby, NET_ID).includes(`sha256:${createHash('sha256').update(css.text).digest('hex')}`), 'a stylesheet is not read');
@@ -383,6 +391,23 @@ try {
     const without = (out) => JSON.parse(out.stdout).endpoints.filter((e) => e.path !== '/api/avatar');
     assert.deepEqual(without(typedBlobs), without(typedDirect));
     assert.ok(without(typedDirect).find((e) => e.path === '/api/octet').responses[0].schema.properties.kind, 'the JSON was read');
+  });
+
+  // A body polled every two seconds, the same each time, which a blob stores
+  // once: one chunk of 200 entries that refer to it, read from it once and
+  // held once, every entry given the same text.
+  const POLL = '20261027-095000-poll';
+  const polled = JSON.stringify({ items: Array.from({ length: 2000 }, (_, i) => ({ id: i, state: 'queued' })) });
+  await upload(extra.base, POLL, harOf(Array.from({ length: 200 }, (_, i) => entryAt(i * 2000, 'GET', `${SHOP}/api/queue`, { text: polled }))), { size: 200 });
+  const polling = await startProxy(extra.base, { blobs: true });
+  proxies.push(polling);
+  const pollDirect = await run(['endpoints', '--format', 'json', '--capture', POLL], { base: extra.base, cache: freshCache() });
+  const pollBlobs = await run(['endpoints', '--format', 'json', '--capture', POLL], { base: polling.base, cache: freshCache() });
+  check('a body polled again and again, a blob referred to by every entry of a chunk, is read from its blob once', () => {
+    assert.equal(pollBlobs.code, 0, pollBlobs.stderr);
+    assert.deepEqual(JSON.parse(pollBlobs.stdout).endpoints, JSON.parse(pollDirect.stdout).endpoints);
+    assert.equal(JSON.parse(pollBlobs.stdout).endpoints[0].calls, 200);
+    assert.equal(askedBlobs(polling, POLL).length, 1, `${askedBlobs(polling, POLL).length} reads of one blob`);
   });
 
   // Blobs a server lacks, gives other bytes for, or gives more of than their references say; and a server that serves none.

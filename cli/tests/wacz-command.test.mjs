@@ -290,7 +290,8 @@ try {
     assert.equal(viaBlobs.code, 0, viaBlobs.stderr);
     sameTraffic(netWacz, readWacz(readFileSync(join(dir, 'via-blobs.wacz'))));
     const asked = blobs.log.filter((u) => /view=blob/.test(u)).map((u) => new URL(u, 'http://x').searchParams.get('digest'));
-    assert.deepEqual(asked.sort(), withBodies.sort());
+    // Each once: a body the same as another's is read once.
+    assert.deepEqual(asked.sort(), [...new Set(withBodies)].sort());
     assert.ok(!blobs.log.some((u) => /view=entry/.test(u)), 'no entry is read again');
   });
   // The first JSON response's blob, which the server lacks.

@@ -639,6 +639,8 @@ project uses [Semantic Versioning](https://semver.org/).
   that a chunk view gives as a blob reference is read from its blob with
   `view=blob`, on a server that lists it, and checked against its digest,
   so the reports lose no body on a server that stores large bodies once; a
+  body polled again is read once, the last 32 MB of bodies read kept, and
+  a chunk's entries are digested as their bodies come, a few at a time; a
   blob the server lacks, or one longer than its reference says, is a body
   not seen, and a blob whose bytes do not hash to its digest is an error.
   At most 4 requests are in flight, and a `429` or `503` is sent again

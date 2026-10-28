@@ -65,7 +65,10 @@ image, audio, video or a font, since JSON is read whatever the type says
 stylesheet or an SVG image. Other bodies, and larger ones, count as not
 seen. So the reports lose no body they read, at one more request per such
 body, which a server that caches blobs, as one on Vercel Blob does,
-answers from its cache. A blob's bytes are checked against its digest
+answers from its cache. A body the same as one read lately, as a polled
+response is, which a blob stores once for the project, is read once: the
+reader keeps the bodies it read last, up to 32 MB of them, and gives every
+entry that has one the same text. A blob's bytes are checked against its digest
 before they are taken: a server that gives other bytes is an error, since
 a server never stores a blob it has not checked, and one that gives more
 bytes than the reference says is read no further, and its body counts as
@@ -76,8 +79,11 @@ a server that does not list `view=blob`, as its download gives it.
 At most 4 requests are in flight at once. Chunks are read 4 seqs ahead of
 the one being digested, and no more than 64 MB of them past the first by
 the sizes the chunk list gives, and each is held only until it is, so that
-a capture is never held whole through the chunk views either; the bodies a
-chunk needs read from their blobs come before the chunks after it. A request the
+a capture is never held whole through the chunk views either. The bodies
+a chunk needs read from their blobs come before the chunks after it, each
+entry's as it comes, at most 4 entries ahead of the one being digested,
+which is let go of once it is, so that a chunk's bodies are never held at
+once. A request the
 server answers with `429` or `503`, or that does not connect, is sent
 again after the server's `Retry-After`, or after a backoff, up to 5 times,
 and so is one for which the server sent nothing for 60 seconds, its head
