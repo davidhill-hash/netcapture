@@ -14,9 +14,22 @@
 // recorded is, removes nothing: gc then says when to retry, and what the
 // requests before removed, and exits 1, as for any sweep that did not
 // happen.
+//
+// A report or a sweep reads every refs file of the project before the
+// server answers, and sends nothing until then: gc waits for one as long as
+// the application may take to answer it (REPORT_IDLE_MS), not the minute it
+// gives any other request.
 
 import { fail, fetchIdle, jsonOf, refused } from '../lib/client.mjs';
 import { fmtBytes, fmtCount } from '../lib/format.mjs';
+
+/**
+ * How long gc waits for the server to send something of a report, a sweep
+ * or the listing of every project's blobs, in milliseconds: longer than the
+ * 300 seconds the application's route may run on Vercel (maxDuration in
+ * app/api/captures/route.ts), since it sends nothing until it is done.
+ */
+export const REPORT_IDLE_MS = 330_000;
 
 /** A size in parentheses after a count, or nothing for none. */
 const sized = (bytes) => (bytes ? ` (${fmtBytes(bytes)})` : '');
@@ -68,7 +81,7 @@ export async function gc({ client, flag, has }) {
   const query = `view=blobs&project=${encodeURIComponent(project)}${grace === null ? '' : `&grace=${grace}`}`;
   if (has('dry-run')) {
     const path = `/api/captures?${query}`;
-    const report = await jsonOf(await client.api(path), path);
+    const report = await jsonOf(await client.api(path, {}, { idleMs: REPORT_IDLE_MS }), path);
     const within = report.unreferenced - report.removable;
     const after = report.grace ? ` for more than ${graceText(report.grace)}` : '';
     if (!report.blobs) return console.log(`blobs/${project}: no blobs`);
@@ -88,7 +101,7 @@ export async function gc({ client, flag, has }) {
   let removed = 0;
   let bytes = 0;
   for (;;) {
-    const res = await fetchIdle(`${client.base}${path}`, { method: 'DELETE', headers: client.auth }, { what: path });
+    const res = await fetchIdle(`${client.base}${path}`, { method: 'DELETE', headers: client.auth }, { what: path, idleMs: REPORT_IDLE_MS });
     if (res.status === 409 || res.status === 503) {
       const body = await res.json().catch(() => null);
       const wait = retryAfter(res, body);
@@ -111,7 +124,7 @@ export async function gc({ client, flag, has }) {
 /** Every project that has blobs, and those of them that have no capture left, which view=projects does not list. */
 async function listProjects(client) {
   const path = '/api/captures?view=blobs';
-  const { projects: rows } = await jsonOf(await client.api(path), path);
+  const { projects: rows } = await jsonOf(await client.api(path, {}, { idleMs: REPORT_IDLE_MS }), path);
   if (!rows?.length) return console.log('no project has blobs');
   const caps = await client.capabilities();
   let withCaptures = null;

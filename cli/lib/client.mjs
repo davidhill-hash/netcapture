@@ -124,8 +124,9 @@ async function eachLimited(items, limit, fn) {
 export function createClient({ base, secret, flag }) {
   const auth = { 'x-netcapture-secret': secret ?? '' };
 
-  async function api(path, init = {}) {
-    const res = await fetchIdle(`${base}${path}`, { ...init, headers: auth }, { what: path });
+  /** A request of the read API, with the secret; `idleMs` as for fetchIdle(). A refusal stops the command. */
+  async function api(path, init = {}, { idleMs = IDLE_MS } = {}) {
+    const res = await fetchIdle(`${base}${path}`, { ...init, headers: auth }, { what: path, idleMs });
     if (!res.ok) await refused(res);
     return res;
   }

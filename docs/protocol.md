@@ -825,7 +825,10 @@ does not list:
 
 Both read every blob's listing, and the report every reference its project
 keeps, so a client asks for them when a person does, not on every page it
-shows.
+shows. A server sends nothing of a report, or of a sweep, until it has
+read them all, which for a large project can take minutes: a client waits
+for one longer than for other requests (`netcapture gc` waits 330 seconds
+for a server to send something, as the application may run for 300).
 
 ## `DELETE /api/captures?view=blobs`: sweep blobs
 

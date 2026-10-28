@@ -81,7 +81,12 @@ earlier read: they never change, and are cached for a year. A project of
 operations a report and 60 a sweep, and up to 1,500 simple operations
 when its references were not read before: on Hobby, a sweep a day spends
 most of the month's advanced operations, so do not sweep on a schedule
-there.
+there. A report or a sweep reads the references in one request, eight at a
+time, and the application gives it 300 seconds: a project whose captures
+keep more than about 15,000 reference objects that were not read before
+(an estimate, at about 50 reads a second) cannot be reported or swept in
+that time, and `gc` gets the `504` Vercel answers. The references it read
+are cached, so running it again gets further.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as

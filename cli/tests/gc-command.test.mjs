@@ -315,6 +315,80 @@ try {
   await rm(cacheDir, { recursive: true, force: true });
 }
 
+// --- how long gc waits for a report or a sweep ---------------------------------------
+// A server sends nothing of a report or a sweep until it has read every refs
+// file of the project, which the application may take 300 seconds to do. gc
+// runs here in this process, with a stand-in for fetch() that answers when
+// the test says, and the timers mocked, so that minutes pass at once.
+{
+  const { mock } = await import('node:test');
+  const { gc } = await import('../commands/gc.mjs');
+  const { createClient } = await import('../lib/client.mjs');
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  const printed = [];
+  /** The requests made, each with `answer(body)` and whether it was given up. */
+  const asked = [];
+  globalThis.fetch = (url, init = {}) => {
+    const path = String(url).replace(/^http:\/\/[^/]+/, '');
+    if (path === '/api/ingest') return Promise.resolve(Response.json({ protocol: 1, features: ['blobs'], views: ['blobs'] }));
+    return new Promise((resolve, reject) => {
+      const request = { method: init.method ?? 'GET', path, abandoned: false, answer: (body) => resolve(Response.json(body)) };
+      init.signal?.addEventListener('abort', () => {
+        request.abandoned = true;
+        reject(init.signal.reason);
+      });
+      asked.push(request);
+    });
+  };
+  console.log = (...args) => printed.push(args.join(' '));
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = () => new Promise((done) => setImmediate(done));
+  const runGc = (flags, switches = []) => {
+    const flag = (name) => flags[name] ?? null;
+    const client = createClient({ base: 'http://netcapture.example.test', secret: SECRET, flag });
+    return gc({ client, flag, has: (name) => switches.includes(name) }).then(() => 'done', (err) => err);
+  };
+  const waited = [];
+  try {
+    for (const [what, flags, switches, body] of [
+      ['a sweep', { project: 'blog' }, [], { ok: true, removed: 0, bytes: 0, kept: 0, keptBytes: 0 }],
+      ['a dry run', { project: 'blog' }, ['dry-run'], { project: 'blog', blobs: 0, bytes: 0, referenced: 0, unreferenced: 0, unreferencedBytes: 0, grace: DAY, removable: 0, removableBytes: 0 }],
+      ['--list', {}, ['list'], { projects: [] }],
+    ]) {
+      const from = asked.length;
+      const outcome = runGc(flags, switches);
+      await settle();
+      mock.timers.tick(299_000);
+      await settle();
+      const stillWaiting = asked.length === from + 1 && !asked[from].abandoned;
+      asked[from]?.answer(body);
+      waited.push([what, stillWaiting, await outcome]);
+    }
+    const from = asked.length;
+    const givenUp = runGc({ project: 'blog' });
+    await settle();
+    mock.timers.tick(331_000);
+    await settle();
+    waited.push(['a sweep past 330 s', asked[from]?.abandoned, await givenUp]);
+  } finally {
+    mock.timers.reset();
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+  }
+  check('gc waits for a report, a sweep or the list of projects for as long as the server may take, past the minute other requests wait', () => {
+    for (const [what, stillWaiting, outcome] of waited.slice(0, 3)) {
+      assert.ok(stillWaiting, `${what} was given up within 299 s`);
+      assert.equal(outcome, 'done', `${what}: ${outcome?.message ?? outcome}`);
+    }
+  });
+  check('... and gives one up once the server has sent nothing for 330 s', () => {
+    const [, abandoned, outcome] = waited[3];
+    assert.ok(abandoned);
+    assert.match(String(outcome?.message), /^the server sent nothing for 330 seconds: \/api\/captures\?view=blobs&project=blog/);
+  });
+}
+
 console.log('gc command');
 console.log(results.join('\n'));
 console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

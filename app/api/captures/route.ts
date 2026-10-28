@@ -14,7 +14,8 @@ import { blobReport, graceOf, sweepBlobs, WRITTEN_RETRY_AFTER } from '../../../l
 
 export const dynamic = 'force-dynamic';
 // A sweep and a report read every refs file of a project, as many as the
-// project's captures have seqs: the time a download is given.
+// project's captures have seqs: the time a download is given. `netcapture
+// gc` waits longer than this for one (REPORT_IDLE_MS in cli/commands/gc.mjs).
 export const maxDuration = 300;
 
 const refused = (error: string) => Response.json({ error }, { status: 400, headers: RESPONSE_HEADERS });

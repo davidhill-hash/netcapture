@@ -623,7 +623,10 @@ client recording to the project can be about to refer to. `--dry-run` says
 what a sweep would remove, and removes nothing. `--project` is required:
 there is no default project to sweep. A server removes a bounded number of
 blobs a sweep, and says when it left some; `gc` then sweeps again, until it
-has removed them all, and says what all its sweeps removed.
+has removed them all, and says what all its sweeps removed. A server sends
+nothing of a report or a sweep until it has read every reference the
+project keeps, so `gc` waits 330 seconds for it to send something, where
+other commands wait a minute.
 
 ```
 $ netcapture gc --project blog --dry-run

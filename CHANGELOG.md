@@ -201,8 +201,10 @@ project uses [Semantic Versioning](https://semver.org/).
   uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or
   `--grace 0` ago, and says what it removed and kept (`swept blobs/blog:
   removed 88 (41.0M) · kept 1,124 (260.4M)`), sweeping again while the
-  server says it left blobs for the next sweep. `--dry-run` says what it
-  would remove, and removes nothing; `gc --list` lists every project that
+  server says it left blobs for the next sweep, and waits 330 seconds for
+  a server to send something of a report or a sweep, which it sends only
+  once it has read every refs file, as the application may take 300
+  seconds to. `--dry-run` says what it would remove, and removes nothing; `gc --list` lists every project that
   has blobs, marking those with no capture left. A sweep the server did not
   make, because the project was written while it ran or the storage was
   busy, is said with when to retry, and what the sweeps before it removed,
