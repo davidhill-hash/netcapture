@@ -8,7 +8,7 @@
 // This file has no dependencies and runs on its own, so a server can be checked
 // without the rest of the repository:
 //
-//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787 [--assume policy,events,chunks]
+//   NETCAPTURE_SECRET=… node verify.mjs http://localhost:8787 [--assume policy,events,blobs,chunks]
 //
 // Every assertion here is something docs/protocol.md requires and the recorder
 // depends on, so a server that passes can be used by the extension.
@@ -17,8 +17,9 @@
 // repeated chunk to show retries do not duplicate entries, finish. It then
 // reads the capture back through every view, checks that projects stay
 // separate, and deletes what it created. The captures it makes are named
-// `zzzz-verify…` and are removed before it returns, so it is safe to run
-// against production. It exits non-zero if any check fails.
+// `zzzz-verify…` and are removed before it returns, and it stores no blob on
+// a server that conforms, so it is safe to run against production. It exits
+// non-zero if any check fails.
 //
 // A section for an optional view or feature runs only when the handshake
 // advertises it, and is otherwise reported as skipped: a server need not
@@ -32,7 +33,7 @@
 // "unrecognised fields" test a rule of version 1 that earlier versions of
 // this suite did not: that a server ignores fields it does not recognise.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
@@ -55,6 +56,8 @@ const POLICY_DROPPED_ID = 'zzzz-verify-policy-dropped-delete-me';
 const EVENTS_ID = 'zzzz-verify-events-delete-me';
 /** In every event's detail, so that a detail that reaches a row shows. */
 const DETAIL_MARKER = 'zzzz-verify-event-detail';
+/** Sent chunks that refer to blobs no one uploads, for the blobs feature; its blob ops name it too, and need no capture. */
+const BLOBS_ID = 'zzzz-verify-blobs-delete-me';
 /** Started and sent a chunk with fields no version of the protocol defines. */
 const FIELDS_ID = 'zzzz-verify-fields-delete-me';
 /** In those fields, so that one that reaches the index shows. */
@@ -105,7 +108,7 @@ const sameJson = (a, b) => canonical(a) === canonical(b);
  * The optional sections --assume can run, by the name it takes: a feature,
  * or `chunks` for the chunk views.
  */
-const ASSUMABLE = ['policy', 'events', 'chunks'];
+const ASSUMABLE = ['policy', 'events', 'blobs', 'chunks'];
 
 /**
  * The names an --assume value lists, comma separated. Throws for a name
@@ -926,6 +929,140 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     );
   });
 
+  // --- the blobs feature (optional) ----------------------------------------
+  //
+  // A client stores large bodies, snapshots and screenshots once per project
+  // as blobs, by the SHA-256 of their bytes: `have` asks which digests a
+  // project lacks, and `blob` uploads one, which the server checks against
+  // its length and digest before it stores it. Chunks then refer to blobs,
+  // and every chunk reply of a server with the feature counts the distinct
+  // blobs that chunk references, as `refs`.
+  //
+  // Nothing removes a blob but a sweep of its project, so this section
+  // stores none on a server that conforms: every blob it sends is one the
+  // server must refuse, each for one reason, and its references name blobs
+  // no one uploads, which a server accepts all the same. The content and
+  // the digests are unique to the run, so that even a server that stores a
+  // blob it should have refused stores one no capture shares.
+  await guarded(async () => {
+    if (!runs('blobs', features().includes('blobs'), 'blobs', { features: ['blobs'] })) return;
+    const RUN = randomUUID();
+    const sha = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+    const op = (fields) => post({ captureId: BLOBS_ID, project: PROJECT, ...fields });
+    const have = (digests) => op({ op: 'have', digests });
+    const blob = (fields) => op({ op: 'blob', ...fields });
+    const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((x) => sha(`zzzz-verify ${x} ${RUN}`));
+
+    const [h1, h1Body] = await have([B, A, B, C]);
+    ok(
+      'have reports unknown digests as missing, each once, in the order given',
+      h1 === 200 && h1Body.ok === true && sameJson(h1Body.missing, [B, A, C]),
+      `${h1} ${JSON.stringify(h1Body).slice(0, 200)}`,
+    );
+    const [h0, h0Body] = await have([]);
+    ok('have with no digests reports none missing', h0 === 200 && sameJson(h0Body.missing, []), `${h0} ${JSON.stringify(h0Body)}`);
+    const hundred = Array.from({ length: 100 }, (_, i) => sha(`zzzz-verify ${i} ${RUN}`));
+    const [h100, h100Body] = await have(hundred);
+    ok('have takes 100 digests', h100 === 200 && sameJson(h100Body.missing, hundred), `${h100} ${h100Body.missing?.length} missing`);
+    const [h101] = await have([...hundred, A]);
+    ok('have with more than 100 digests is 400', h101 === 400, h101);
+    const notRefused = [];
+    for (const digests of [['sha256:abc'], [A.toUpperCase()], [A.slice(7)], [42], A, undefined]) {
+      const [status] = await have(digests);
+      if (status !== 400) notRefused.push(`${JSON.stringify(digests)?.slice(0, 40)}: ${status}`);
+    }
+    ok('a malformed have list is 400', notRefused.length === 0, notRefused.join(', '));
+
+    const TEXT = `zzzz-verify ${RUN} café "quoted"`;
+    const BYTES = Buffer.byteLength(TEXT);
+    const DIGEST = sha(TEXT);
+    const [mismatch, mismatchBody] = await blob({ digest: A, bytes: BYTES, text: TEXT });
+    const [, afterMismatch] = await have([A]);
+    ok(
+      'a digest mismatch is 400 and the digest stays missing',
+      mismatch === 400 && typeof mismatchBody.error === 'string' && sameJson(afterMismatch.missing, [A]),
+      `${mismatch} ${JSON.stringify(mismatchBody).slice(0, 120)}; have ${JSON.stringify(afterMismatch)}`,
+    );
+    const [longer] = await blob({ digest: DIGEST, bytes: BYTES + 1, text: TEXT });
+    const [chars] = await blob({ digest: DIGEST, bytes: TEXT.length, text: TEXT });
+    ok('a length mismatch is 400, the length being in bytes', longer === 400 && chars === 400, `${longer}, ${chars}`);
+    const accepted = [];
+    for (const digest of [DIGEST.toUpperCase(), DIGEST.slice(7), DIGEST.slice(0, -1), `sha512:${DIGEST.slice(7)}`, undefined, 42]) {
+      const [status] = await blob({ digest, bytes: BYTES, text: TEXT });
+      if (status !== 400) accepted.push(`${JSON.stringify(digest)}: ${status}`);
+    }
+    ok('a malformed digest is 400', accepted.length === 0, accepted.join(', '));
+    const [both] = await blob({ digest: DIGEST, bytes: BYTES, text: TEXT, data: Buffer.from(TEXT).toString('base64') });
+    ok('text and data together is 400', both === 400, both);
+    const [neither] = await blob({ digest: DIGEST, bytes: BYTES });
+    ok('a blob with neither text nor data is 400', neither === 400, neither);
+    // A lone surrogate, which JSON carries and UTF-8 cannot, claimed under
+    // the digest of the replacement character a lenient encoder writes for it.
+    const lone = `zzzz-verify ${RUN} \ud800`;
+    const [loneStatus] = await blob({ digest: sha(Buffer.from(lone)), bytes: Buffer.byteLength(lone), text: lone });
+    ok('a text that is not well-formed Unicode is 400', loneStatus === 400, loneStatus);
+    const max = Number(caps?.maxChunkBytes) || 0;
+    if (max > 0 && max <= 128_000_000) {
+      // Over the limit, and refused for its digest and length too, should
+      // the limit not be checked.
+      const [big, bigBody] = await blob({ digest: A, bytes: 1, text: 'a'.repeat(max + 1) });
+      ok('a blob request over maxChunkBytes is 413, with the limit', big === 413 && Number(bigBody.maxChunkBytes) === max, `${big} ${JSON.stringify(bigBody).slice(0, 120)}`);
+    }
+
+    // References, in a capture of their own, to blobs no one uploads.
+    made.add(BLOBS_ID);
+    const ref = (digest, extra = {}) => ({ size: 12, mimeType: 'text/css', _blob: { digest, bytes: 12 }, ...extra });
+    const referring = (n, content, postData) => {
+      const base = entry(n, `https://app.example.test/blobs/${n}`, 200, '{}');
+      return { ...base, request: { ...base.request, postData }, response: { ...base.response, content } };
+    };
+    const chunk = (seq, fields) => op({ op: 'chunk', seq, pages: [], ...fields });
+    const plain = entry(3, 'https://app.example.test/blobs/3', 200, '{}');
+    const SENT = {
+      1: [referring(0, ref(A), ref(B)), referring(1, ref(A))],
+      3: [referring(2, ref(C, { text: '' }), ref(D, { text: null }))],
+      4: [{ ...plain, _blob: { digest: C, bytes: 1 }, request: { ...plain.request, _blob: { digest: D, bytes: 1 } }, response: { ...plain.response, _blob: { digest: D, bytes: 1 } } }],
+      5: [
+        referring(4, { _blob: { digest: C.toUpperCase(), bytes: 12 } }, { _blob: { digest: C, bytes: -1 } }),
+        referring(5, { _blob: { digest: D } }, { _blob: D }),
+        referring(6, { _blob: { digest: D, bytes: '12' } }, { _blob: [D, 12] }),
+      ],
+    };
+    await post({ op: 'start', captureId: BLOBS_ID, project: PROJECT, label: 'verify' });
+    const [c1, c1Body] = await chunk(1, { entries: SENT[1] });
+    ok('the chunk reply echoes refs, counting a digest once', c1 === 200 && c1Body.refs === 2, `${c1} ${JSON.stringify(c1Body)}`);
+    ok('a dangling reference is accepted', c1 === 200 && c1Body.entries === 2, `${c1} ${JSON.stringify(c1Body)}`);
+    // Counted in events too, where a server keeps them.
+    if (features().includes('events') || assume.includes('events')) {
+      const events = [
+        { id: 'zzzzverify.blob.1', kind: 'snapshot', t: 1756000000000, detail: { doc: ref(C), parts: [{ sheet: ref(A) }] } },
+        { id: 'zzzzverify.blob.2', kind: 'click', t: 1756000000001, _blob: { digest: D, bytes: 1 }, target: ref(D) },
+      ];
+      const [c2, c2Body] = await chunk(2, { entries: [], events });
+      ok("references anywhere under an event's detail are counted, and elsewhere on an event not", c2 === 200 && c2Body.refs === 2, `${c2} ${JSON.stringify(c2Body)}`);
+    }
+    const [, c3Body] = await chunk(3, { entries: SENT[3] });
+    ok('a _blob with text "" or text null is not a reference', c3Body.refs === 0, JSON.stringify(c3Body));
+    const [, c4Body] = await chunk(4, { entries: SENT[4], pages: [{ ...page(900), _blob: { digest: C, bytes: 1 } }] });
+    ok('a _blob in pages, or elsewhere on an entry, is not a reference', c4Body.refs === 0, JSON.stringify(c4Body));
+    const [, c5Body] = await chunk(5, { entries: SENT[5] });
+    ok('a malformed _blob is not a reference', c5Body.refs === 0, JSON.stringify(c5Body));
+    await chunk(6, { entries: [referring(7, ref(A))] });
+    const [, c6Body] = await chunk(6, { entries: [referring(7, { text: '{}' })] });
+    ok('a chunk sent again counts its own references, not those it had', c6Body.refs === 0, JSON.stringify(c6Body));
+    const [, index] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=index`);
+    const count = Object.values(SENT).flat().length + 1;
+    ok('a capture with references to blobs it lacks reads back whole', index?.count === count, `${index?.count} entries indexed, ${count} sent`);
+    if (views().includes('chunks') || assume.includes('chunks')) {
+      const asStored = [];
+      for (const seq of [1, 3, 5]) {
+        const [, stored] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=chunk&seq=${seq}`);
+        if (!sameJson(stored?.entries, SENT[seq])) asStored.push(`seq ${seq}: ${String(JSON.stringify(stored?.entries)).slice(0, 120)}`);
+      }
+      ok('chunk returns references as stored', asStored.length === 0, asStored.join('; '));
+    }
+  });
+
   // --- unrecognised fields --------------------------------------------------
   //
   // Version 1 has always required servers to ignore fields they do not
@@ -1043,11 +1180,13 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       [PROJECT, POLICY_DROPPED_ID, 1],
       [PROJECT, EVENTS_ID, 7],
       [OTHER_PROJECT, EVENTS_ID, 2],
+      // The metadata, five or six chunks, and a pages file.
+      [PROJECT, BLOBS_ID, 7],
     ]) {
       const res = await del(project, id);
       // A capture of a section that did not run is deleted all the same, in
       // case an earlier run left it, and not checked.
-      const optional = [POLICY_ID, POLICY_DROPPED_ID, EVENTS_ID].includes(id);
+      const optional = [POLICY_ID, POLICY_DROPPED_ID, EVENTS_ID, BLOBS_ID].includes(id);
       if (optional && !made.has(project === PROJECT ? id : `${project}/${id}`)) continue;
       const body = await res.json().catch(() => ({}));
       ok(`delete removes ${id}${optional && project !== PROJECT ? ` in ${project}` : ''}`, body.ok && body.removed >= expect, JSON.stringify(body));
