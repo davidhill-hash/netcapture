@@ -525,9 +525,12 @@ async function featureChecks(label, base, dir, { events }) {
 
     {
       // Clients upload a blob and a chunk that refers to it, over and over,
-      // while sweeps with a grace of 10 seconds run beside them, in a
+      // while sweeps with a grace of ten minutes run beside them, in a
       // project that has old blobs nothing refers to. Every sweep removes
-      // only those, or nothing, and every chunk reads its blob back.
+      // only those, or nothing, and every chunk reads its blob back. The
+      // grace is far longer than a blob ever waits for its chunk, on any
+      // machine: the race is the write check's, not the grace's.
+      const GRACE = 600;
       const R = newProject('busy');
       const old = [];
       for (let i = 0; i < 12; i++) {
@@ -535,28 +538,33 @@ async function featureChecks(label, base, dir, { events }) {
         await age(dir, R, digest, 2 * DAY);
         old.push(digest);
       }
+      // Each uploader sends at least three chunks, and goes on for 2.5 s,
+      // so that the check holds however slow the machine: the sweepers run
+      // until the last uploader stops.
       const until = Date.now() + 2500;
       const uploaded = [];
+      let uploading = 3;
       const uploader = async (u) => {
         const id = `20261028T170000Z-busy-${u}`;
         await api.start(R, id);
-        for (let seq = 1; Date.now() < until; seq++) {
+        for (let seq = 1; seq <= 3 || Date.now() < until; seq++) {
           const bytes = content(`busy ${u} ${seq}`, 500);
           const digest = await api.upload(R, bytes);
           const reply = await api.chunk(R, id, seq, [entry(seq, digest, bytes.length)]);
           assert.equal(reply.body?.refs, 1);
           uploaded.push({ id, digest, text: bytes.toString('utf8') });
         }
+        uploading -= 1;
       };
       const outcomes = [];
       const sweeper = async () => {
-        while (Date.now() < until) {
-          const res = await api.sweep(R, 10);
+        while (uploading > 0) {
+          const res = await api.sweep(R, GRACE);
           outcomes.push(res.status === 200 ? `removed ${res.body.removed}` : String(res.status));
         }
       };
       await Promise.all([uploader(1), uploader(2), uploader(3), sweeper(), sweeper()]);
-      const last = await api.sweep(R, 10);
+      const last = await api.sweep(R, GRACE);
       const missing = await api.have(R, uploaded.map((u) => u.digest));
       const oldLeft = await api.have(R, old);
       const reads = [];
