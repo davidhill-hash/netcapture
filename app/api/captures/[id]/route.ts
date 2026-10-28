@@ -17,7 +17,7 @@
 import { isDigest, referenceDigest } from '../../../../lib/blobs';
 import { blobsAdvertised, eventsAdvertised } from '../../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../../lib/protocol';
-import { MAX_BLOB_SEARCHES, blobHas, blobHeaders, entryReferences, rehydrated, type OpenBlob } from '../../../../lib/rehydrate';
+import { MAX_BLOB_SEARCHES, blobHas, blobHeaders, entryReferences, filled, openSources, rehydrated, type OpenBlob } from '../../../../lib/rehydrate';
 import {
   authorized,
   DEFAULT_PROJECT,
@@ -332,13 +332,24 @@ export async function GET(
           // The blobs feature: the bodies blobs hold put back, streamed from
           // the blobs; with blobs=refs, the entry as stored, so that a
           // reader that reads what it needs of a body with view=blob never
-          // pulls one of megabytes only to show its start.
-          if (blobs && query.get('blobs') !== 'refs' && entryReferences(entry).length) {
+          // pulls one of megabytes only to show its start. The blobs are
+          // opened before the status goes out, so that a storage that is
+          // busy is answered with 503 and Retry-After (the catch below),
+          // not with a body broken off.
+          const refs = blobs && query.get('blobs') !== 'refs' ? entryReferences(entry) : [];
+          if (refs.length) {
+            const sources = await openSources(refs, open);
             return streamed(
               (async function* () {
-                yield `{"capture":${JSON.stringify(id)},"n":${wanted},"entry":`;
-                yield* rehydrated(entry, open);
-                yield '}';
+                // Inside the try that filled() is, so that a client that
+                // goes before its first part still has the blobs closed.
+                try {
+                  yield `{"capture":${JSON.stringify(id)},"n":${wanted},"entry":`;
+                  yield* filled(entry, refs, sources);
+                  yield '}';
+                } finally {
+                  for (const source of sources) source?.destroy();
+                }
               })(),
             );
           }

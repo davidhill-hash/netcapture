@@ -108,8 +108,10 @@ project uses [Semantic Versioning](https://semver.org/).
   index rows of an entry with a body in a blob say `hasBody` or `posted`,
   and `blob: true`. While the application offers blobs, a store that
   rate-limits it, as Vercel Blob does, is answered with 503 and
-  `Retry-After`, on every upload, a chunk's included, and on a read of a
-  blob. The feature is not complete: neither server removes the blobs no
+  `Retry-After`, on every upload, a chunk's included, and on `view=blob`
+  and `view=entry`, which open their blobs before they answer; the
+  download and a search with `blobs=on`, which have sent their 200 by then,
+  are broken off, as when any read fails part way. The feature is not complete: neither server removes the blobs no
   capture refers to yet, and no client uploads any. Both servers therefore
   offer it, on any storage, only when `NETCAPTURE_FEATURES` lists it, to
   test it; on Vercel Blob it is to stay so, since one person recording a

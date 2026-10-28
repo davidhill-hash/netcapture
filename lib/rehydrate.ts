@@ -86,23 +86,41 @@ export async function* blobText(source: AsyncIterable<Uint8Array>, base64: boole
   if (rest) yield JSON.stringify(rest).slice(1, -1);
 }
 
+/** Destroys each of `sources` that is a stream. */
+function destroyAll(sources: readonly (Readable | null | undefined)[]): void {
+  for (const source of sources) source?.destroy();
+}
+
 /**
- * An entry as JSON, piece by piece, with the content of each blob it refers
- * to put back as the reference's `text`, streamed from the blob, so that a
- * body of any size is never held whole. The reference keeps its `_blob`; one
- * to a blob the project lacks gains `_blobMissing: true` instead. The entry
- * is written with a marker in each text's place, which no entry can hold,
- * and the blob's text is written where the marker is.
+ * The blobs `refs` refer to (entryReferences()), opened in order: each a
+ * stream of its bytes, or null for one the project lacks. A failure to open
+ * one destroys those opened before it, and is thrown, so that a caller can
+ * open an entry's blobs before it answers, and answer a storage that is busy
+ * with its 503 rather than with a body broken off.
  */
-export async function* rehydrated(entry: unknown, open: OpenBlob): AsyncGenerator<string> {
-  const refs = entryReferences(entry);
-  if (!refs.length) {
-    yield JSON.stringify(entry);
-    return;
-  }
+export async function openSources(refs: readonly EntryReference[], open: OpenBlob): Promise<(Readable | null)[]> {
   const sources: (Readable | null)[] = [];
   try {
     for (const ref of refs) sources.push(await open(ref.digest));
+    return sources;
+  } catch (err) {
+    destroyAll(sources);
+    throw err;
+  }
+}
+
+/**
+ * An entry as JSON, piece by piece, with the content of each blob it refers
+ * to put back as the reference's `text`, streamed from `sources`, the blobs
+ * of `refs`, its references, as openSources() opens them, so that a body of
+ * any size is never held whole. The reference keeps its `_blob`; one to a
+ * blob the project lacks gains `_blobMissing: true` instead. The entry is
+ * written with a marker in each text's place, which no entry can hold, and
+ * the blob's text is written where the marker is. The sources are destroyed
+ * once written, or when the reader stops.
+ */
+export async function* filled(entry: unknown, refs: readonly EntryReference[], sources: readonly (Readable | null)[]): AsyncGenerator<string> {
+  try {
     let json: string;
     let markers: (string | null)[];
     do {
@@ -131,8 +149,18 @@ export async function* rehydrated(entry: unknown, open: OpenBlob): AsyncGenerato
     }
     yield json.slice(from);
   } finally {
-    for (const source of sources) source?.destroy();
+    destroyAll(sources);
   }
+}
+
+/** An entry as JSON, piece by piece, as filled() writes it, its blobs opened first. */
+export async function* rehydrated(entry: unknown, open: OpenBlob): AsyncGenerator<string> {
+  const refs = entryReferences(entry);
+  if (!refs.length) {
+    yield JSON.stringify(entry);
+    return;
+  }
+  yield* filled(entry, refs, await openSources(refs, open));
 }
 
 /**

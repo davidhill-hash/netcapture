@@ -197,7 +197,11 @@ A backend must provide:
   blob never changes;
 - a rate limit of the storage, on these writes, lookups and reads, thrown as
   `StorageBusy`, which the routes answer with `503` and `Retry-After` while
-  they offer blobs;
+  they offer blobs, when it comes before their status: on every upload, and
+  on `view=blob` and `view=entry`, which open their blobs before they answer.
+  The download and `view=search&blobs=on` have sent their `200` when they
+  read a blob, and a rate limit then breaks them off, as any failure of a
+  streamed read does;
 - chunk and events listing in sequence order;
 - reads that reflect completed writes immediately (disable caching);
 - reads that tell an object that is not stored from one that could not be
