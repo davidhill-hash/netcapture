@@ -13,8 +13,8 @@ import { useEffect, useRef, useState } from 'react';
 
 import { joinChannel } from '../../cli/lib/normalise.mjs';
 import type { TimelineRequest } from '../../cli/timeline.mjs';
-import { ApiError, apiJson } from './api';
-import { BODY_LIMIT, ENTRIES_READ, FRAME_LIMIT, FRAMES_SHOWN, entryReads, entryText, trimEntry } from './entry-view';
+import { ApiError, apiJson, apiStart } from './api';
+import { BLOB_READ_BYTES, BODY_LIMIT, ENTRIES_READ, FRAME_LIMIT, FRAMES_SHOWN, blobBodies, entryReads, entryText, putBackStart, trimEntry } from './entry-view';
 import { ErrorLine, NOTE, QUIET_BUTTON } from './ui';
 
 /** How many of a channel's entries are read at once. */
@@ -26,6 +26,43 @@ interface EntryResponse {
   entry: unknown;
 }
 
+/**
+ * Whether the server lists view=blob, by its handshake, which needs no
+ * secret: asked once a page, and only once an entry refers to a blob. A
+ * server without it would answer view=blob with the HAR download.
+ */
+let blobView: Promise<boolean> | null = null;
+function hasBlobView(): Promise<boolean> {
+  blobView ??= fetch('/api/ingest')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((caps: unknown) => {
+      const views = caps && typeof caps === 'object' ? (caps as { views?: unknown }).views : undefined;
+      return Array.isArray(views) && views.includes('blob');
+    })
+    .catch(() => {
+      blobView = null;
+      return false;
+    });
+  return blobView;
+}
+
+/**
+ * The entry of row `n`, as stored (blobs=refs), with the start of each body
+ * a blob holds read with view=blob and put back: no more of a blob than the
+ * panel shows (BLOB_READ_BYTES), never the body of megabytes that
+ * view=entry would put back whole only for the panel to cut it.
+ */
+async function readEntry(secret: string, base: string, n: number): Promise<unknown> {
+  const { entry } = await apiJson<EntryResponse>(secret, `${base}&view=entry&n=${n}&blobs=refs`);
+  const bodies = blobBodies(entry);
+  if (!bodies.length || !(await hasBlobView())) return entry;
+  for (const body of bodies) {
+    const start = await apiStart(secret, `${base}&view=blob&digest=${body.digest}`, BLOB_READ_BYTES);
+    putBackStart(body, start?.bytes ?? null, start?.whole ?? true);
+  }
+  return entry;
+}
+
 /** The entries of rows `ns`, in their order, at most READS read at once. */
 async function readEntries(secret: string, base: string, ns: readonly number[]): Promise<unknown[]> {
   const out: unknown[] = new Array(ns.length);
@@ -33,7 +70,7 @@ async function readEntries(secret: string, base: string, ns: readonly number[]):
   const worker = async () => {
     while (next < ns.length) {
       const i = next++;
-      out[i] = (await apiJson<EntryResponse>(secret, `${base}&view=entry&n=${ns[i]}`)).entry;
+      out[i] = await readEntry(secret, base, ns[i]!);
     }
   };
   await Promise.all(Array.from({ length: Math.min(READS, ns.length) }, worker));

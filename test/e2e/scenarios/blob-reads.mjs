@@ -14,11 +14,12 @@
 // cache, which would give it to a later request without the secret. Against
 // the reference server, and the application when it is built.
 //
-// The application's web UI reads an entry with view=entry, which the server
-// answers with the bodies blobs hold put back: a capture uploaded with its
-// JSON response and its document stored as blobs shows both in the entry
-// panel of its Requests tab, as text, the document's script and image never
-// run or loaded. The extension uploads no blob yet, so the capture is
+// The application's web UI reads an entry as stored, with view=entry and
+// blobs=refs, and the start of each body a blob holds with view=blob, no more
+// of it than it shows: a capture uploaded with its JSON response and its
+// document stored as blobs shows both in the entry panel of its Requests tab,
+// as text, the document's script and image never run or loaded, and of a
+// body of megabytes its start, with its size. The extension uploads no blob yet, so the capture is
 // uploaded through the protocol, as a later client will upload one.
 
 import { createHash } from 'node:crypto';
@@ -66,7 +67,9 @@ await h.scenario('blob-reads', async (t) => {
       const captureId = `20261028-120000-${token}`;
       const json = JSON.stringify({ token, items: [{ id: 1, name: 'alpha' }] });
       const html = `<!doctype html><title>pwned</title><img src="${beaconUrl}/img?${token}"><script>window.__pwned = 1; fetch('${beaconUrl}/script?${token}');</script><p>${token}</p>`;
-      const blobs = { json: Buffer.from(json), html: Buffer.from(html) };
+      // A body of megabytes, of which the entry panel shows the start only.
+      const large = JSON.stringify({ token, rows: Array.from({ length: 60_000 }, (_, i) => ({ id: i, note: 'é'.repeat(20) })) });
+      const blobs = { json: Buffer.from(json), html: Buffer.from(html), large: Buffer.from(large) };
       for (const bytes of Object.values(blobs)) {
         await ingest(server, { op: 'blob', captureId, digest: `sha256:${sha(bytes)}`, bytes: bytes.length, text: bytes.toString('utf8') });
       }
@@ -87,9 +90,13 @@ await h.scenario('blob-reads', async (t) => {
         captureId,
         seq: 1,
         pages: [],
-        entries: [entry(0, `https://shop.example.com/page?token=${token}`, 'text/html', ref(blobs.html, 'text/html')), entry(1, `https://shop.example.com/api/items?token=${token}`, 'application/json', ref(blobs.json, 'application/json'))],
+        entries: [
+          entry(0, `https://shop.example.com/page?token=${token}`, 'text/html', ref(blobs.html, 'text/html')),
+          entry(1, `https://shop.example.com/api/items?token=${token}`, 'application/json', ref(blobs.json, 'application/json')),
+          entry(2, `https://shop.example.com/api/rows?token=${token}`, 'application/json', ref(blobs.large, 'application/json')),
+        ],
       });
-      await ingest(server, { op: 'finish', captureId, entries: 2, chunks: 1 });
+      await ingest(server, { op: 'finish', captureId, entries: 3, chunks: 1 });
 
       // --- view=blob, opened in a tab ------------------------------------------------------
       const downloads = await h.newDir(`downloads-${name.replace(/\s+/g, '-')}`);
@@ -162,7 +169,7 @@ await h.scenario('blob-reads', async (t) => {
         const reads = [];
         ui.on('request', (req) => {
           const url = new URL(req.url());
-          if (url.pathname.startsWith('/api/captures/')) reads.push(url.searchParams.get('view'));
+          if (url.pathname.startsWith('/api/captures/')) reads.push({ view: url.searchParams.get('view'), blobs: url.searchParams.get('blobs'), digest: url.searchParams.get('digest') });
         });
         const findText = async (selector, text) =>
           (
@@ -187,7 +194,13 @@ await h.scenario('blob-reads', async (t) => {
           return ui.$eval('[data-panel=entry] pre', (el) => el.textContent);
         };
         const jsonPanel = await panel(1, '/api/items');
-        t.check('the entry panel shows a body a blob holds, which view=entry puts back', jsonPanel.includes(JSON.stringify(json).slice(1, -1)) && jsonPanel.includes('"_blob"'), jsonPanel.slice(0, 400));
+        t.check('the entry panel shows a body a blob holds, read with view=blob', jsonPanel.includes(JSON.stringify(json).slice(1, -1)) && jsonPanel.includes('"_blob"'), jsonPanel.slice(0, 400));
+        const largePanel = await panel(2, '/api/rows');
+        t.check(
+          'and of a body of megabytes its start only, saying how large it is and that the rest is not read',
+          largePanel.includes(JSON.stringify(large.slice(0, 1000)).slice(1, -1)) && largePanel.includes(`${blobs.large.length.toLocaleString('en-US')} bytes in all, the rest not read in this view`),
+          largePanel.slice(-300),
+        );
         const htmlPanel = await panel(0, '/page?token');
         await h.observationWindow(500); // time for anything the document would load to be asked for
         const dom = await ui.evaluate(() => ({ pwned: window.__pwned ?? null, elements: document.querySelectorAll('main img, main script:not([src]):not([nonce]), main iframe').length }));
@@ -196,7 +209,14 @@ await h.scenario('blob-reads', async (t) => {
           htmlPanel.includes('<script>window.__pwned = 1;') && dom.pwned === null && dom.elements === 0 && errors.length === 0,
           `${JSON.stringify(dom)}; errors ${errors.join(' | ')}; ${htmlPanel.slice(0, 200)}`,
         );
-        t.log(`the web UI's reads: ${reads.join(', ')}`);
+        const entryReads = reads.filter((r) => r.view === 'entry');
+        const blobReads = reads.filter((r) => r.view === 'blob').map((r) => r.digest);
+        t.check(
+          'the web UI reads entries as stored, with blobs=refs, and what it shows of their blobs with view=blob',
+          entryReads.length >= 3 && entryReads.every((r) => r.blobs === 'refs') && [blobs.json, blobs.html, blobs.large].every((bytes) => blobReads.includes(`sha256:${sha(bytes)}`)),
+          JSON.stringify(reads),
+        );
+        t.log(`the web UI's reads: ${reads.map((r) => [r.view, r.blobs].filter(Boolean).join('&')).join(', ')}`);
         await ui.close();
       }
       t.check('nothing of the document ran or loaded, in a tab or in the web UI', hits.length === 0, hits.join(', ') || 'no request');

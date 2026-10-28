@@ -104,24 +104,27 @@ project uses [Semantic Versioning](https://semver.org/).
   `view=blob&digest=sha256:<hex>` serves a blob of the capture's project,
   its bytes as uploaded, with `application/octet-stream`, `attachment`, a
   `sandbox` policy and `Repr-Digest`, and never cached, as no response of
-  the API is;
-  `view=search&blobs=on` searches the text blobs refer to too, each once,
-  at most 200 of them and 50 MB a request by what their references say,
-  none further than its reference says, and only for entries that can
-  still be rows, as `blobsSearched` and `blobsSkipped` say; and
-  index rows of an entry with a body in a blob say `hasBody` or `posted`,
-  and `blob: true`. While the application offers blobs, a store that
-  rate-limits it, as Vercel Blob does, is answered with 503 and
-  `Retry-After`, on every upload, a chunk's included, and on `view=blob`
-  and `view=entry`, which open their blobs before they answer; the
-  download and a search with `blobs=on`, which have sent their 200 by then,
-  are broken off, as when any read fails part way. The feature is not complete: neither server removes the blobs no
-  capture refers to yet, and no client uploads any. Both servers therefore
-  offer it, on any storage, only when `NETCAPTURE_FEATURES` lists it, to
-  test it; on Vercel Blob it is to stay so, since one person recording a
-  whole site can otherwise lock a Hobby store for 30 days, and
-  docs/self-hosting.md says what it costs there. docs/protocol.md defines
-  the feature, the ops, what a reference is and the reads. The conformance
+  the API is; `view=search&blobs=on` searches the text blobs refer to too,
+  each once, at most 200 of them and 50 MB a request by what their
+  references say, none further than its reference says, and only for
+  entries that can still be rows, as `blobsSearched` and `blobsSkipped`
+  say; and index rows of an entry with a body in a blob say `hasBody` or
+  `posted`, and `blob: true`. The web UI's entry panel reads an entry as
+  stored, with `blobs=refs`, and no more of a body a blob holds than it
+  shows, with `view=blob`, saying how large the body is when it shows its
+  start only. While the application offers blobs, a store that rate-limits
+  it, as Vercel Blob does, is answered with 503 and `Retry-After`, on every
+  upload, a chunk's included, and on `view=blob` and `view=entry`, which
+  open their blobs before they answer; the download and a search with
+  `blobs=on`, which have sent their 200 by then, are broken off, as when
+  any read fails part way. The feature is not complete: neither server
+  removes the blobs no capture refers to yet, and no client uploads any.
+  Both servers therefore offer it, on any storage, only when
+  `NETCAPTURE_FEATURES` lists it, to test it; on Vercel Blob it is to stay
+  so, since one person recording a whole site can otherwise lock a Hobby
+  store for 30 days, and docs/self-hosting.md says what it costs there.
+  docs/protocol.md defines the feature, the ops, what a reference is and the
+  reads. The conformance
   suite checks it under `blobs`, or with `--assume blobs`, with uploads a
   server must refuse, references to blobs no one uploads, and two uploads
   it must keep, which it reads back, the two blobs a run leaves on a server
