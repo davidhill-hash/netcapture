@@ -86,6 +86,9 @@ export async function* blobText(source: AsyncIterable<Uint8Array>, base64: boole
   if (rest) yield JSON.stringify(rest).slice(1, -1);
 }
 
+/** How many blobs the HAR download opens ahead of the one it writes (rehydratedAll()). */
+export const BLOBS_AHEAD = 4;
+
 /** Destroys each of `sources` that is a stream. */
 function destroyAll(sources: readonly (Readable | null | undefined)[]): void {
   for (const source of sources) source?.destroy();
@@ -161,6 +164,58 @@ export async function* rehydrated(entry: unknown, open: OpenBlob): AsyncGenerato
     return;
   }
   yield* filled(entry, refs, await openSources(refs, open));
+}
+
+/**
+ * `entries`, a chunk's, as the inside of a JSON array, piece by piece: each
+ * written as rehydrated() writes it, with a comma between them. The blobs of
+ * the entries after the one being written are opened while it is written, in
+ * order, `ahead` at most opened and not yet written at any time, so that the
+ * round trip a storage takes to open a blob overlaps the writing of others
+ * rather than adding to it, and no more than a few blobs are held open. One
+ * opened ahead is destroyed when the reader stops, or a read fails, before it
+ * is written.
+ */
+export async function* rehydratedAll(entries: readonly unknown[], open: OpenBlob, ahead = BLOBS_AHEAD): AsyncGenerator<string> {
+  const refs = entries.map(entryReferences);
+  const digests = refs.flat().map((ref) => ref.digest);
+  const opening: (Promise<Readable | null> | undefined)[] = [];
+  let next = 0;
+  let taken = 0;
+  const topUp = () => {
+    while (next < digests.length && next - taken < ahead) {
+      const pending = open(digests[next]!);
+      // A failure waits for its turn to be thrown, by the await below.
+      pending.catch(() => {});
+      opening[next++] = pending;
+    }
+  };
+  try {
+    for (let i = 0; i < entries.length; i++) {
+      if (i) yield ',';
+      const mine = refs[i]!;
+      if (!mine.length) {
+        yield JSON.stringify(entries[i]);
+        continue;
+      }
+      const sources: (Readable | null)[] = [];
+      try {
+        for (let k = 0; k < mine.length; k++) {
+          topUp();
+          const pending = opening[taken]!;
+          opening[taken++] = undefined;
+          sources.push(await pending);
+        }
+      } catch (err) {
+        destroyAll(sources);
+        throw err;
+      }
+      topUp();
+      yield* filled(entries[i], mine, sources);
+    }
+  } finally {
+    for (let k = taken; k < next; k++) opening[k]?.then((source) => source?.destroy(), () => {});
+  }
 }
 
 /**

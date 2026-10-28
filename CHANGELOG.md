@@ -96,6 +96,7 @@ project uses [Semantic Versioning](https://semver.org/).
   `response.content` or `request.postData` refers to back as its `text`,
   as UTF-8, or as base64 when the body says it is (`encoding`, or a
   request's `_encoding`), written as the blob is read, never held whole,
+  the download opening the next few blobs of a chunk while it writes one,
   and keep its `_blob`; a blob the project lacks reads as `_blobMissing:
   true`. A chunk that names no `_blob` is still spliced into the download
   as it is stored, and the references under events' `detail` are never put

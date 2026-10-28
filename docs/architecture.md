@@ -155,11 +155,13 @@ as it is read, and the HAR download concatenates the stored chunk text, then
 the stored events text, without parsing it. While the server offers blobs, a
 chunk that names a `_blob` is parsed instead, and the download and
 `view=entry` write each body a blob holds as the blob is read
-(`lib/rehydrate.ts`); `view=blob` streams a blob's bytes. Each of these is a stream whose next part is
+(`lib/rehydrate.ts`), the download opening the blobs of the next few entries
+(`BLOBS_AHEAD`) while it writes one, so that their round trips to the
+storage overlap rather than add up; `view=blob` streams a blob's bytes. Each of these is a stream whose next part is
 produced only once the client has taken the last, so memory use depends
 neither on the capture's size nor on how fast the client reads. A chunk, an
 events file or a blob that cannot be read breaks the stream off, so that the
-client sees an error rather than a capture that only looks complete.
+client sees an error rather than a capture that only looks complete; `view=entry` opens its blobs before it answers, and answers such a failure with an error status instead.
 
 **Extension download.** The archive is built on request from `extension/`. The
 server's public address is written into `baked.js` inside the archive, taken

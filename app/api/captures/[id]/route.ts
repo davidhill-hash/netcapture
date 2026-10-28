@@ -17,7 +17,7 @@
 import { isDigest, referenceDigest } from '../../../../lib/blobs';
 import { blobsAdvertised, eventsAdvertised } from '../../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../../lib/protocol';
-import { MAX_BLOB_SEARCHES, blobHas, blobHeaders, entryReferences, filled, openSources, rehydrated, type OpenBlob } from '../../../../lib/rehydrate';
+import { MAX_BLOB_SEARCHES, blobHas, blobHeaders, entryReferences, filled, openSources, rehydratedAll, type OpenBlob } from '../../../../lib/rehydrate';
 import {
   authorized,
   DEFAULT_PROJECT,
@@ -448,16 +448,17 @@ export async function GET(
           if (raw === null) continue;
           const stored = arrayText(raw, 'chunk');
           // The blobs feature: a chunk that refers to blobs is read, and its
-          // entries written with the bodies the blobs hold put back. Only a
-          // chunk whose text names a `_blob` can, so no other is parsed.
+          // entries written with the bodies the blobs hold put back, the
+          // next few blobs opened while one is written (rehydratedAll()),
+          // so that a capture of thousands of them is not as many round
+          // trips to the storage one after another. Only a chunk whose text
+          // names a `_blob` can, so no other is parsed.
           if (blobs && stored.includes('"_blob"')) {
             const entries = JSON.parse(stored) as unknown[];
             if (entries.some((entry) => entryReferences(entry).length)) {
-              for (const entry of entries) {
-                if (!first) yield ',';
-                first = false;
-                yield* rehydrated(entry, open);
-              }
+              if (!first) yield ',';
+              first = false;
+              yield* rehydratedAll(entries, open);
               continue;
             }
           }
