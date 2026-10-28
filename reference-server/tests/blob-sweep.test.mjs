@@ -26,9 +26,14 @@
 // removes the pipe's name, so that it is not in the second listing, writes a
 // refs list into it and closes it, and the sweep goes on to its check. A sweep
 // paused so while nothing is written removes what it chose; one paused while
-// a chunk, a start, a finish or a blob upload is stored removes nothing. A
-// sweep that runs while clients upload and sweeps run beside it is checked
-// too: every blob a stored chunk refers to is kept.
+// a chunk, a start, a finish or a blob upload is stored removes nothing.
+// Those paused sweeps are what tests the write check: each fails without it.
+// Sweeps that run while clients upload, beside each other, are checked too,
+// for what load does: every sweep answers, with 200 or 409, every blob a
+// stored chunk refers to is kept, and the old blobs go once the clients
+// stop. The blobs those clients send are kept by the grace and by the rule
+// that a sweep never chooses a blob stored after it began, so that check
+// passes with the write check removed.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -627,10 +632,17 @@ async function featureChecks(label, base, dir, { events }) {
     {
       // Clients upload a blob and a chunk that refers to it, over and over,
       // while sweeps with a grace of ten minutes run beside them, in a
-      // project that has old blobs nothing refers to. Every sweep removes
-      // only those, or nothing, and every chunk reads its blob back. The
-      // grace is far longer than a blob ever waits for its chunk, on any
-      // machine: the race is the write check's, not the grace's.
+      // project that has old blobs nothing refers to. Every sweep answers,
+      // and removes only those, or nothing, and every chunk reads its blob
+      // back. This is a check of sweeps under load, not of the write check:
+      // the grace is far longer than a blob ever waits for its chunk, on any
+      // machine, so the grace alone keeps the clients' blobs, and this
+      // passes with the write check removed. The paused sweeps above test
+      // the check, each of them failing without it. Making the clients refer
+      // to the old blobs instead would not test it either: a chunk stored
+      // after a sweep's second listing that refers to a blob the sweep then
+      // removes is the race no check sees, and from outside the server a
+      // test cannot tell such a chunk from one stored before that listing.
       const GRACE = 600;
       const R = newProject('busy');
       const old = [];
