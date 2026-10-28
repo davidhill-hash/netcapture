@@ -495,7 +495,7 @@ bytes for the same captures and rules whatever order they are read in.
 ```json
 {
   "format": "netcapture-inventory/1",
-  "generator": { "algorithm": 2, "name": "netcapture", "version": "1.2.0" },
+  "generator": { "algorithm": 3, "name": "netcapture", "version": "1.2.0" },
   "project": "acme-shop",
   "captures": [{ "endedAt": "...", "entries": 1204, "id": "20260909-164200-checkout", "startedAt": "...", "status": "finished" }],
   "requests": 18412,

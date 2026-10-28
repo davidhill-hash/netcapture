@@ -53,8 +53,8 @@ import { ruleMatchesPath } from './rules.mjs';
 import { createScreenDigest } from './screens.mjs';
 import { screenSkeleton, shapeOf, skeletonOf, tailOf } from './templates.mjs';
 
-/** The version of what a digest holds: a cached digest of another is read again. */
-export const ALGORITHM = 2;
+/** The version of what a digest holds: a cached digest of another is read again (3: source maps named in a blob's tail). */
+export const ALGORITHM = 3;
 /**
  * On a response's content that holds no text, the end of the text it
  * stands for, as a string: the reader (reader.mjs) puts the end of a
