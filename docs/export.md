@@ -325,7 +325,8 @@ there:
     token or a page's view state, by their names only; a form in a
     `<template>` is marked as such;
   - its links, by the template of where they go and the names of their
-    query, never its values, with their texts, `rel`, `download`, and the
+    query, never its values but the value of a parameter that routes the
+    screen they lead to (`?page=settings`), with their texts, `rel`, `download`, and the
     method or the request a [convention](#conventions) gives them (Rails'
     `data-method="delete"`, htmx's `hx-post`); a `mailto:` or a `tel:` link
     by its scheme only, neither its address nor its text;
@@ -382,7 +383,7 @@ never did:
 
 | Section | What it lists |
 |---|---|
-| never visited | A link whose target's template no visit showed, and no GET requested, with the names of its query: a visit with every name the link has follows it, whatever their values, so that `?page=2` no visit carried is a page never seen. A link to a hash route (`#/orders`) of a page that only captures without page activity visited is not known, and counted as such: a document's request never carries its fragment, and only a navigation shows a route |
+| never visited | A link whose target's template no visit showed, and no GET requested, with the names of its query: a visit with every name the link has follows it, whatever their values, so that `?page=2` no visit carried is a page never seen; but when its target's screens are routed by a query parameter, a visit of the screen of the link's value, so that `?page=settings` is never visited while `?page=list` was. A link to a hash route (`#/orders`) of a page that only captures without page activity visited is not known, and counted as such: a document's request never carries its fragment, and only a navigation shows a route |
 | never submitted | A form whose method (its `_method`'s when it has one) and action's template no request was made with, and for a GET form none that sent one of its fields; a submitter that sends it elsewhere; a link or an element that a convention makes a request (`data-method=delete`, `hx-post`) none was made with. A form a submit was recorded of counts as submitted |
 | partly | A form that was submitted, but some of whose fields no request of it sent, as its query names for a GET, its form or multipart fields for a POST; listed once for a document and its routes |
 | never clicked | A button or a clickable anchor of a screen on which no click of its role and its name was recorded, its numbers and its case set aside: a link's role (a clickable anchor to `#` or `javascript:`) or one pressed (a button, a menu item, a tab, an element a script answers), so that a link and a button named alike are two; an outline's implicit button, which may be either, is the one the page's HTML names alike, else clicked by a click of either. One never clicked on a document's screen and on its routes', whose outlines show the same document, is listed once with each screen it is on; a click counts on the screen it was made on, and on the document's, and one made on the document's own screen counts on its routes too. This needs page activity: without a capture that recorded it, the section says it is not known, and a control seen only on screens visited without it, by captures that recorded none or on a site that was none of their page sites ([docs/events.md](events.md)), is counted as not known |
@@ -522,7 +523,7 @@ maps it names, or `data:` for one inlined, when it names any.
 | `from` | How many documents' HTML (`html`) and outlines (`outlines`) its facts were read from |
 | `queries` | The query names its visits had, each a sorted list |
 | `forms` | `name`, `method`, `override` (a `_method`'s), `action` (`{ origin, path, query }`), `enctype`, `count`, `inert`, `from`, `fields` (`name`, `type`, `seen`, `required`, `multiple`, `accept`, `options`), `submitters` (`name`, `text`, and a `method` and `action` of their own) and `tokens` |
-| `links` | `method`, `origin`, `path`, `query` (names), or `scheme` for a `mailto:` or a `tel:`, whose `texts` are always empty; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
+| `links` | `method`, `origin`, `path`, `query` (names), `routing` (the query that routes the screen it leads to, `page=settings`, `*` for one of more values than a digest kept, or null), or `scheme` for a `mailto:` or a `tel:`, whose `texts` are always empty; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
 | `controls` | `key` (its role's class, `link` or `press`, or `any` for an outline's implicit button the HTML does not name, and its name, as clicks are matched by them), `role`, `name`, `names`, `via` (`button`, `anchor`, `role`, `onclick`, `outline` or an attribute), `opens`, `href` (an anchor's `#`, `#!` or `javascript:`), `count`, `clicks` (on it and, for a document's screen, on its routes), `clicksHere` (while it showed itself), `seenWithActions`, `inert`, `from` |
 | `attrs` | URL attributes: `element`, `attr`, `origin`, `path`, `query`, `count` |
 | `clicks`, `submits` | How many clicks were recorded on it; its submits by `method`, `origin` and `path`, with `count` |
@@ -535,7 +536,7 @@ maps it names, or `data:` for one inlined, when it names any.
 `captures`, `screens` and `clicksRecorded` (the captures that recorded page
 activity); `routesNotKnown` (the links to hash routes counted as not known);
 `neverVisited` and `downloads`, each target with `method`,
-`origin`, `path`, `query`, `links`, `texts`, `on` (the screens with the
+`origin`, `path`, `query`, `routing`, `links`, `texts`, `on` (the screens with the
 links, `{ origin, path, routing, count }`), `captures`, `destructive`,
 `inert`; `neverSubmitted`, each with `kind` (`form`, `submitter` or
 `link`), `method`, `origin`, `path`, `via`, `text`, `form`, `fields`,

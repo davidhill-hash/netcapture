@@ -133,7 +133,32 @@ function queryNames(url) {
   return [...new Set([...url.searchParams.keys()].map((name) => clip(name, 40)))].sort();
 }
 
-/** A URL's target as the facts key it: its screen skeleton (a hash route kept) and its query names; null for one that is not http(s). */
+/**
+ * The query parameters of `url` that may route the screen it shows, as
+ * [name, value] pairs sorted by name: each of words, its value neither
+ * masked, a number, an id nor a token, or one a route rule names.
+ */
+function routePairs(url, rules) {
+  const ruled = new Set((rules?.route ?? []).filter((r) => r.by.in === 'query' && ruleMatchesPath(r, 'GET', url.origin, url.pathname)).map((r) => r.by.at));
+  const pairs = [];
+  const seen = new Set();
+  for (const [name, value] of url.searchParams) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const masked = maskedValue(name, '', value);
+    if (!ruled.has(name) && (masked.masked || !ROUTE_WORD.test(value) || segmentShape(value) !== null)) continue;
+    pairs.push([clip(name, 40), clip(String(masked.value), 40)]);
+  }
+  return { pairs: pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)), ruled };
+}
+
+/**
+ * A URL's target as the facts key it: its screen skeleton (a hash route
+ * kept), its query names, and the parameters that may route the screen it
+ * leads to, with their values (routePairs()), which the screens it is
+ * linked from keep until routing is decided; null for one that is not
+ * http(s).
+ */
 function targetOf(href, rules) {
   let url;
   try {
@@ -145,8 +170,10 @@ function targetOf(href, rules) {
   const screen = screenSkeleton(href, { rules, method: 'GET' });
   if (!screen) return null;
   // A hash route is the screen whatever the query of the document it is in.
-  const names = /^#!?\//.test(url.hash) ? [] : queryNames(url);
-  return { screen, query: names, key: `${screen}${names.length ? `?${names.join('&')}` : ''}` };
+  const route = /^#!?\//.test(url.hash);
+  const names = route ? [] : queryNames(url);
+  const { pairs, ruled } = route ? { pairs: [], ruled: new Set() } : routePairs(url, rules);
+  return { screen, query: names, routes: pairs, ruled, key: `${screen}${names.length ? `?${names.join('&')}` : ''}` };
 }
 
 /** An action's target as forms key it: its origin and skeleton path, and its query names. */
@@ -221,8 +248,9 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   // The URLs pages were titled with, the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
   const titled = new Set((Array.isArray(state?.titled) ? state.titled : []).filter(str));
   const conventions = rules?.conventions ?? null;
-  // The values of each query parameter of words a screen was visited with, by its skeleton, for screenOf().
+  // The values of each query parameter of words a screen was visited with, by its skeleton, for screenOf(); and a link's target, by its target.
   const candidates = new Map();
+  const linkCandidates = new Map();
 
   const tabKey = (tab) => (tab === undefined || tab === null ? null : String(tab));
 
@@ -237,37 +265,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     const screen = screenSkeleton(href, { rules, method: 'GET' });
     if (!screen) return null;
-    const path = url.pathname;
-    const ruled = new Set((rules?.route ?? []).filter((r) => r.by.in === 'query' && ruleMatchesPath(r, 'GET', url.origin, path)).map((r) => r.by.at));
-    const pairs = [];
-    const seen = new Set();
-    for (const [name, value] of url.searchParams) {
-      if (seen.has(name)) continue;
-      seen.add(name);
-      const masked = maskedValue(name, '', value);
-      if (!ruled.has(name) && (masked.masked || !ROUTE_WORD.test(value) || segmentShape(value) !== null)) continue;
-      pairs.push([clip(name, 40), clip(String(masked.value), 40)]);
-    }
-    pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    // Values are counted per parameter: one that takes more than
-    // SCREEN_LIMITS.routes routes nothing, and its values are `*` from then
-    // on, whatever the others' are. A rule's parameter is always kept.
-    let names = candidates.get(screen);
-    if (!names) {
-      names = new Map();
-      candidates.set(screen, names);
-    }
-    for (const pair of pairs) {
-      if (ruled.has(pair[0])) continue;
-      let seen = names.get(pair[0]);
-      if (!seen) {
-        seen = { values: new Set(), over: false };
-        names.set(pair[0], seen);
-      }
-      if (!seen.over && !seen.values.has(pair[1]) && seen.values.size >= SCREEN_LIMITS.routes) seen.over = true;
-      if (seen.over) pair[1] = '*';
-      else seen.values.add(pair[1]);
-    }
+    const { pairs, ruled } = routePairs(url, rules);
+    const names = capped(candidates, screen, pairs, ruled);
     const queryOf = () => pairs.map(([n, v]) => `${encodeURIComponent(n)}=${encodeURIComponent(v)}`).join('&');
     let query = queryOf();
     // So many ways their values combine are no routes either: the parameter
@@ -284,6 +283,33 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     let record = own(screens, key);
     if (!record) record = setOwn(screens, key, blankScreen(screen, query))[key];
     return record;
+  }
+
+  /**
+   * Values are counted per parameter, of a screen or of a link's target:
+   * one that takes more than SCREEN_LIMITS.routes routes nothing, and its
+   * values are `*` from then on, whatever the others' are. A rule's
+   * parameter is always kept. `pairs` are changed in place; returns the
+   * values seen of each parameter of `key`.
+   */
+  function capped(seenBy, key, pairs, ruled) {
+    let names = seenBy.get(key);
+    if (!names) {
+      names = new Map();
+      seenBy.set(key, names);
+    }
+    for (const pair of pairs) {
+      if (ruled.has(pair[0])) continue;
+      let seen = names.get(pair[0]);
+      if (!seen) {
+        seen = { values: new Set(), over: false };
+        names.set(pair[0], seen);
+      }
+      if (!seen.over && !seen.values.has(pair[1]) && seen.values.size >= SCREEN_LIMITS.routes) seen.over = true;
+      if (seen.over) pair[1] = '*';
+      else seen.values.add(pair[1]);
+    }
+    return names;
   }
 
   /** The key of a screen's record: its skeleton and routing query. */
@@ -387,6 +413,12 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       if (!target) return null;
       key = `${method} ${target.key}`;
       fields = { method, url: target.screen ?? target.url, query: target.query };
+      // A GET's parameters that may route its target, with their values, for buildScreens() to name the screen it leads to.
+      if (target.routes?.length) {
+        capped(linkCandidates, key, target.routes, target.ruled);
+        key = `${key}\t${target.routes.map(([n, v]) => `${encodeURIComponent(n)}=${encodeURIComponent(v)}`).join('&')}`;
+        fields.routes = target.routes;
+      }
     }
     let l = own(record.links, key);
     if (!l) {
@@ -804,6 +836,20 @@ function mergeForm(into, f) {
   }
 }
 
+/** A link's facts, copied to be merged into. */
+const copyLink = (l) => ({ ...l, texts: addCounts(dict(), l.texts), via: addCounts(dict(), l.via), rel: addCounts(dict(), l.rel), from: addCounts(dict(), l.from), captures: new Set(l.captures ?? []) });
+
+/** Merge a link's facts into `have`'s. */
+function mergeLink(have, l) {
+  have.n += l.n;
+  have.most = Math.max(have.most ?? 0, l.most ?? 0);
+  have.download += l.download;
+  have.remote += l.remote;
+  have.inert += l.inert;
+  for (const field of ['texts', 'via', 'rel', 'from']) addCounts(have[field], l[field]);
+  for (const c of l.captures ?? []) have.captures.add(c);
+}
+
 /** A control's facts, copied to be merged into. */
 const copyControl = (c) => ({ ...c, names: addCounts(dict(), c.names), roles: addCounts(dict(), c.roles), via: addCounts(dict(), c.via), opens: addCounts(dict(), c.opens), from: addCounts(dict(), c.from), seenWithActions: c.seenWithActions ?? 0 });
 
@@ -836,16 +882,8 @@ function mergeFacts(into, from) {
   }
   for (const [key, l] of Object.entries(from.links)) {
     const have = own(into.links, key);
-    if (!have) setOwn(into.links, key, { ...l, texts: addCounts(dict(), l.texts), via: addCounts(dict(), l.via), rel: addCounts(dict(), l.rel), from: addCounts(dict(), l.from), captures: new Set(l.captures ?? []) });
-    else {
-      have.n += l.n;
-      have.most = Math.max(have.most ?? 0, l.most ?? 0);
-      have.download += l.download;
-      have.remote += l.remote;
-      have.inert += l.inert;
-      for (const field of ['texts', 'via', 'rel', 'from']) addCounts(have[field], l[field]);
-      for (const c of l.captures ?? []) have.captures.add(c);
-    }
+    if (!have) setOwn(into.links, key, copyLink(l));
+    else mergeLink(have, l);
   }
   for (const [key, c] of Object.entries(from.controls)) {
     const have = own(into.controls, key);
@@ -1013,10 +1051,13 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
   // or forms, and that is no field a person types into a GET form sent
   // to it; or one a route rule names.
   const screens = [];
+  // The parameters that route each template's screens, for the links to them.
+  const routingOf = new Map();
   for (const [template, group] of groups) {
     const { origin, path } = splitScreen(template);
     const ruled = new Set((rules?.route ?? []).filter((r) => r.by.in === 'query' && ruleMatchesPath(r, 'GET', origin, path.split('#')[0])).map((r) => r.by.at));
     const routing = routingNames(group, ruled, typed.get(template) ?? new Set());
+    routingOf.set(template, routing);
     const byRoute = new Map();
     for (const [query, part] of group) {
       const params = new URLSearchParams(query === '*' ? '' : query);
@@ -1050,7 +1091,7 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
     extra.get(key).add(path);
   }
   const target = createTargets(templates, extra);
-  const out = screens.map(({ template, routing, part }) => screenJson(template, routing, part, { inventory, target })).sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? ''));
+  const out = screens.map(({ template, routing, part }) => screenJson(template, routing, part, { inventory, target, routingOf })).sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? ''));
   return { screens: out, captures: sorted.map((c) => ({ id: c.id, actions: recorded.get(c.id).actions, navigations: recorded.get(c.id).navigates > 0 })), target };
 }
 
@@ -1100,7 +1141,7 @@ function routingNames(group, ruled, typed) {
 }
 
 /** One screen as the screens report gives it (docs/export.md, The inventory format). */
-function screenJson(template, routing, p, { inventory, target }) {
+function screenJson(template, routing, p, { inventory, target, routingOf }) {
   const parts = splitScreen(template);
   const { origin } = parts;
   const path = `${parts.path}${parts.route}`;
@@ -1142,17 +1183,30 @@ function screenJson(template, routing, p, { inventory, target }) {
       };
     })
     .sort((a, b) => cmp(a.action.origin, b.action.origin) || cmp(a.action.path, b.action.path) || cmp(a.method, b.method) || cmp(a.name ?? '', b.name ?? ''));
-  const links = Object.values(p.links)
-    .map((l) => {
-      const where = l.scheme ? { scheme: l.scheme } : (() => {
-        const parts = splitScreen(l.url);
-        const t = target(l.method, `${parts.origin}${parts.path}`);
-        const hash = parts.route ? `#${screenTemplateOfRoute(parts.route.slice(1), parts.origin)}` : '';
-        return { method: l.method, origin: t.origin, path: `${t.path}${hash}`, query: l.query };
-      })();
-      return { ...where, count: l.n, most: l.most ?? 0, captures: l.captures.size, texts: l.scheme ? [] : textsOf(l.texts), via: top(l.via), rel: top(l.rel), download: l.download > 0, remote: l.remote > 0, inert: l.inert === l.n, from: sortedCounts(l.from) };
-    })
-    .sort((a, b) => cmp(a.scheme ?? '', b.scheme ?? '') || cmp(a.origin ?? '', b.origin ?? '') || cmp(a.path ?? '', b.path ?? '') || cmp((a.query ?? []).join('&'), (b.query ?? []).join('&')) || cmp(a.method ?? '', b.method ?? ''));
+  // Links by where they go: the template of their target and, when its
+  // screens are routed by a query parameter, the value they route it by
+  // (`page=settings`), `*` for one of more values than a digest kept.
+  const byTarget = new Map();
+  for (const l of Object.values(p.links)) {
+    let where;
+    if (l.scheme) where = { scheme: l.scheme };
+    else {
+      const parts = splitScreen(l.url);
+      const t = target(l.method, `${parts.origin}${parts.path}`);
+      const hash = parts.route ? `#${screenTemplateOfRoute(parts.route.slice(1), parts.origin)}` : '';
+      const names = l.method === 'GET' ? (routingOf.get(`${t.origin}${t.path}${hash}`) ?? []) : [];
+      const pairs = (l.routes ?? []).filter(([n]) => names.includes(n));
+      const routed = pairs.some(([, v]) => v === '*') ? '*' : pairs.map(([n, v]) => `${encodeURIComponent(n)}=${encodeURIComponent(v)}`).join('&');
+      where = { method: l.method, origin: t.origin, path: `${t.path}${hash}`, query: l.query, routing: routed || null };
+    }
+    const key = where.scheme ? `scheme ${where.scheme}` : `${where.method} ${where.origin}${where.path}?${where.query.join('&')}\t${where.routing ?? ''}`;
+    const have = byTarget.get(key);
+    if (have) mergeLink(have.l, l);
+    else byTarget.set(key, { where, l: copyLink(l) });
+  }
+  const links = [...byTarget.values()]
+    .map(({ where, l }) => ({ ...where, count: l.n, most: l.most ?? 0, captures: l.captures.size, texts: l.scheme ? [] : textsOf(l.texts), via: top(l.via), rel: top(l.rel), download: l.download > 0, remote: l.remote > 0, inert: l.inert === l.n, from: sortedCounts(l.from) }))
+    .sort((a, b) => cmp(a.scheme ?? '', b.scheme ?? '') || cmp(a.origin ?? '', b.origin ?? '') || cmp(a.path ?? '', b.path ?? '') || cmp((a.query ?? []).join('&'), (b.query ?? []).join('&')) || cmp(a.routing ?? '', b.routing ?? '') || cmp(a.method ?? '', b.method ?? ''));
   // A form's submitter that an outline saw outside any form, as one in a form whose role is search: no control of its own.
   const submitterKeys = new Set(Object.values(p.forms).flatMap((f) => Object.values(f.submitters).flatMap((s) => Object.keys(s.texts).map((text) => controlKey('button', text)))));
   // An outline's implicit button is the clickable anchor or the element a

@@ -10,7 +10,9 @@
 // A link is followed when a screen of its target's template was visited
 // with every query name the link has, or a GET of it was requested; its
 // query's values do not count, its names do, so that ?page=2 that no visit
-// carried is a page never seen. A link to a hash route of a page that was
+// carried is a page never seen; when the screens of its target are routed
+// by a query parameter (?page=edit), by a visit of the screen of the
+// link's value of it. A link to a hash route of a page that was
 // visited, but by no capture that recorded navigations there, is not known
 // to be followed or not, and counted as such: only a navigation shows a
 // route. A form is submitted when a request of its
@@ -54,13 +56,14 @@ export const screenName = (s) => `${s.path}${s.routing ? `?${s.routing}` : ''}`;
  */
 export function buildCoverage({ screens, inventory, captures }) {
   const pageOrigins = new Set(screens.map((s) => s.origin));
-  // What was visited, by template: each screen's query names; each GET's.
+  // What was visited, by template: each screen's query names, with the
+  // query that routes it; each GET's names, whatever would route it.
   const visited = new Map();
-  const see = (key, names) => {
+  const see = (key, names, routing = undefined) => {
     if (!visited.has(key)) visited.set(key, []);
-    visited.get(key).push(names);
+    visited.get(key).push({ names, routing });
   };
-  for (const s of screens) for (const names of s.queries.length ? s.queries : [[]]) see(`${s.origin}${s.path}`, names);
+  for (const s of screens) for (const names of s.queries.length ? s.queries : [[]]) see(`${s.origin}${s.path}`, names, s.routing ?? null);
   const screenPaths = new Set(screens.map((s) => `${s.origin}${s.path}`));
   const requested = new Map();
   for (const e of inventory.endpoints) {
@@ -73,7 +76,9 @@ export function buildCoverage({ screens, inventory, captures }) {
     if (e.kind === 'api') see(`${e.origin}${e.path}`, (e.parameters ?? []).filter((p) => p.in === 'query').map((p) => p.name));
     else if (!screenPaths.has(`${e.origin}${e.path}`)) see(`${e.origin}${e.path}`, null);
   }
-  const followed = (origin, path, query) => (visited.get(`${origin}${path}`) ?? []).some((names) => names === null || covers(names, query));
+  // A link to a routed screen is followed by a visit of the screen of its routing value; `*`, one of many, by any.
+  const followed = (origin, path, query, routing = null) =>
+    (visited.get(`${origin}${path}`) ?? []).some((v) => (v.names === null || covers(v.names, query)) && (v.routing === undefined || routing === '*' || v.routing === routing));
   // A document's request never carries its fragment: its hash routes are
   // seen by navigations alone. The documents a capture recorded navigations
   // on, whose routes are known; the others visited, whose routes are not.
@@ -152,7 +157,7 @@ export function buildCoverage({ screens, inventory, captures }) {
         skipped.schemes.set(link.scheme, (skipped.schemes.get(link.scheme) ?? 0) + 1);
         continue;
       }
-      const key = `${link.method} ${link.origin}${link.path}${link.query.length ? `?${link.query.join('&')}` : ''}`;
+      const key = `${link.method} ${link.origin}${link.path}${link.query.length ? `?${link.query.join('&')}` : ''}${link.routing ? `\t${link.routing}` : ''}`;
       if (LOGOUT.test(link.path)) {
         skipped.logout.add(key);
         continue;
@@ -166,7 +171,7 @@ export function buildCoverage({ screens, inventory, captures }) {
         unsent({ kind: 'link', method: link.method, origin: link.origin, path: link.path, via: link.via, text: link.texts[0]?.text ?? '', form: null, fields: [], inert: link.inert }, s, link.count);
         continue;
       }
-      if (followed(link.origin, link.path, link.query)) continue;
+      if (followed(link.origin, link.path, link.query, link.routing ?? null)) continue;
       const hash = link.path.indexOf('#');
       if (hash !== -1 && documents.has(`${link.origin}${link.path.slice(0, hash)}`) && !routesKnown.has(`${link.origin}${link.path.slice(0, hash)}`)) {
         routesNotKnown.add(key);
@@ -175,7 +180,7 @@ export function buildCoverage({ screens, inventory, captures }) {
       const into = link.download ? downloads : neverVisited;
       let item = into.get(key);
       if (!item) {
-        item = { method: 'GET', origin: link.origin, path: link.path, query: link.query, links: 0, texts: new Map(), on: new Map(), captures: 0, destructive: DESTRUCTIVE.test(link.path), inert: true };
+        item = { method: 'GET', origin: link.origin, path: link.path, query: link.query, routing: link.routing ?? null, links: 0, texts: new Map(), on: new Map(), captures: 0, destructive: DESTRUCTIVE.test(link.path), inert: true };
         into.set(key, item);
       }
       // A link to one target on several screens, as a page's and its route's, is one link.
@@ -203,7 +208,7 @@ export function buildCoverage({ screens, inventory, captures }) {
         const calls = requested.get(`${t.method} ${t.origin}${t.path}`) ?? [];
         let sent = calls.length > 0;
         // A GET form is sent when a request carried one of its fields: a load of its action alone is a visit.
-        if (sent && t.method === 'GET' && fieldNames.length) sent = (visited.get(`${t.origin}${t.path}`) ?? []).some((names) => names === null || names.some((n) => fieldNames.includes(n)));
+        if (sent && t.method === 'GET' && fieldNames.length) sent = (visited.get(`${t.origin}${t.path}`) ?? []).some(({ names }) => names === null || names.some((n) => fieldNames.includes(n)));
         if (!sent && !submitted.has(`${t.method} ${t.origin}${t.path}`)) {
           if (!pageOrigins.has(t.origin) && !calls.length) {
             skipped.external.add(`${t.method} ${t.origin}${t.path}`);
@@ -223,7 +228,7 @@ export function buildCoverage({ screens, inventory, captures }) {
           for (const f of e.requestBody?.fields ?? []) names.add(f.name);
           if (t.method === 'GET' || Object.keys(e.requestBody?.kinds ?? {}).some((k) => k === 'form' || k === 'multipart')) readable = true;
         }
-        if (t.method === 'GET') for (const q of visited.get(`${t.origin}${t.path}`) ?? []) for (const n of q ?? []) names.add(n);
+        if (t.method === 'GET') for (const q of visited.get(`${t.origin}${t.path}`) ?? []) for (const n of q.names ?? []) names.add(n);
         if (!readable) continue;
         const missing = fieldNames.filter((name) => !names.has(name));
         if (missing.length) partlySent(t, form, missing, s);
@@ -268,7 +273,7 @@ export function buildCoverage({ screens, inventory, captures }) {
         texts: [...item.texts].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0])).slice(0, 3).map(([text, count]) => ({ text, count })),
         on: [...item.on.values()].sort((a, b) => b.count - a.count || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '')),
       }))
-      .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.query.join('&'), b.query.join('&')));
+      .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.query.join('&'), b.query.join('&')) || cmp(a.routing ?? '', b.routing ?? ''));
   const where = (x) => `${x.on.origin}${x.on.path}${x.on.routing ?? ''}`;
   return {
     clicksRecorded: captures.filter((c) => c.actions).length,

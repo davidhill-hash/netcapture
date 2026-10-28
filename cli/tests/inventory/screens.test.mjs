@@ -525,6 +525,31 @@ check('a parameter that routes a screen still does beside a free-text one with m
   assert.deepEqual(report([captureOf(many.log)]).screens.map((s) => [s.path, s.routing, s.visits]), [['/list', null, 200]]);
 });
 
+check('a link to a routed screen is followed when a screen of its routing value was visited: one no visit showed is never visited', () => {
+  const b = logOf('routed-links');
+  const nav = '<a href="?page=list">Posts</a> <a href="/index.php?page=new">New</a> <a href="/index.php?page=settings&amp;tab=mail">Settings</a> <a href="/index.php?page=users">Users</a> <a href="/index.php?sort=asc">Sorted</a>';
+  for (const [page, title] of [['list', 'Posts'], ['new', 'New post'], ['list', 'Posts'], ['new', 'New post']]) b.doc(b.page(`${BLOG}/index.php`), `${BLOG}/index.php?page=${page}`, `<title>${title}</title>${nav}`, { begin: true });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.routing]), [['/index.php', 'page=list'], ['/index.php', 'page=new']]);
+  assert.deepEqual(r.screens[0].links.map((l) => [l.path, l.routing, l.query, l.texts.map((t) => t.text)]), [
+    ['/index.php', 'page=list', ['page'], ['Posts']],
+    ['/index.php', 'page=new', ['page'], ['New']],
+    ['/index.php', 'page=users', ['page'], ['Users']],
+    ['/index.php', 'page=settings', ['page', 'tab'], ['Settings']],
+    ['/index.php', null, ['sort'], ['Sorted']],
+  ]);
+  assert.deepEqual(r.coverage.neverVisited.map((v) => [v.path, v.routing, v.query, v.on.map((o) => o.routing)]), [
+    ['/index.php', 'page=users', ['page'], ['page=list', 'page=new']],
+    ['/index.php', 'page=settings', ['page', 'tab'], ['page=list', 'page=new']],
+    ['/index.php', null, ['sort'], ['page=list', 'page=new']],
+  ]);
+  assert.deepEqual(coverageLines('blog', r.coverage).slice(1, 4), [
+    'never visited    GET /index.php?page=users         link "Users" on /index.php?page=list and 1 more screen (1 capture)',
+    '                 GET /index.php?page=settings ?tab link "Settings" on /index.php?page=list and 1 more screen (1 capture)',
+    '                 GET /index.php ?sort              link "Sorted" on /index.php?page=list and 1 more screen (1 capture)',
+  ]);
+});
+
 check('cut into seqs, with the state carried, the screens are the same, events named by their n across the capture', () => {
   const whole = report([captureOf(walk)]);
   const cut = report([captureOf(walk, { cut: 4 })]);

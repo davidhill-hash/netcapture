@@ -243,8 +243,10 @@ function screenPath(s, origin = s.origin) {
 
 /** A target's method, path (relative to `origin` when it is on it) and query names: GET /admin/posts ?page. */
 function targetText(t, origin) {
-  const names = (t.query ?? []).map((n) => plain(n, 40));
-  return `${token(t.method, 10)} ${where(t.origin, t.path, origin)}${names.length ? ` ?${names.join('&')}` : ''}`;
+  // The query that routes the screen it leads to, with its values, then the names of the rest.
+  const routes = new Set(t.routing ? new URLSearchParams(t.routing).keys() : []);
+  const names = (t.query ?? []).filter((n) => !routes.has(n)).map((n) => plain(n, 40));
+  return `${token(t.method, 10)} ${where(t.origin, t.path, origin)}${t.routing ? plain(`?${t.routing}`, 60) : ''}${names.length ? ` ?${names.join('&')}` : ''}`;
 }
 
 /** A form, in a few words: its name, where it goes when that is not its own screen, the method _method asks for, its fields. */
