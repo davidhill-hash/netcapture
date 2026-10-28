@@ -53,9 +53,9 @@ Notes:
 The [`blobs` feature](protocol.md#blobs) stores large content once per
 project, under the digest of its bytes. It is for recording whole sites,
 every body of every type and snapshots and screenshots of the pages. It is
-not complete yet: the server stores blobs and the references to them, but
-does not yet put their content back into downloads, nor remove the blobs no
-capture refers to, and no client uses them. The server, on any storage,
+not complete yet: the server stores blobs and the references to them, and
+puts their content back into downloads, but does not yet remove the blobs
+no capture refers to, and no client uploads them. The server, on any storage,
 offers blobs only when you list them in `NETCAPTURE_FEATURES`, with the
 features it offers by default, to test them:
 
@@ -233,9 +233,10 @@ server advertises a limit it can honour.
 The conformance suite exercises every endpoint the way the extension and CLI
 do. It creates captures whose names start with `zzzz-verify` and deletes them
 at the end of the run, including when checks fail. On a server with the
-`blobs` feature it stores one blob, the empty one, in the project
-`zzzz-verify`, at the same address on every run, since no request removes a
-blob yet; every other blob it sends is one the server must refuse. It exits
+`blobs` feature it stores two blobs in the project `zzzz-verify`, the empty
+one and 70 bytes of text that name the suite, at the same addresses on every
+run, since no request removes a blob yet; every other blob it sends is one
+the server must refuse. It exits
 with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.
@@ -250,7 +251,7 @@ checked, which are those the server offers: a feature turned off with
 `NETCAPTURE_FEATURES` is reported as skipped.
 
 ```
-All 151 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk; ui).
+All 152 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk; ui).
 ```
 
 ## Upgrades

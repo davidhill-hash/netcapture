@@ -23,7 +23,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { assumeArg, conformanceLine, parseAssume, verify } from '../verify.mjs';
+import { KEPT_BLOBS, assumeArg, conformanceLine, parseAssume, verify } from '../verify.mjs';
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
 
 const results = [];
@@ -117,7 +117,7 @@ async function proxy(target, hooks = {}) {
         body = Buffer.from(JSON.stringify(hooks.reply(payload, JSON.parse(body.toString('utf8')))));
       }
       const out = {};
-      for (const name of ['content-type', 'content-disposition', 'x-netcapture-protocol', 'cache-control']) {
+      for (const name of ['content-type', 'content-disposition', 'x-netcapture-protocol', 'cache-control', 'x-content-type-options', 'content-security-policy', 'repr-digest']) {
         const value = upstream.headers.get(name);
         if (value) out[name] = value;
       }
@@ -526,7 +526,7 @@ try {
   // --- the blobs feature, on servers that differ -------------------------------
   {
     // As it starts, the reference server does not list blobs: it does not
-    // read them back yet.
+    // remove the ones no capture refers to yet.
     const plain = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000' }, name: 'netcapture-verify-sections-' });
     try {
       const result = await run(plain.base);
@@ -551,8 +551,10 @@ try {
       const result = await run(p.base);
       const section = sectionOf(result.lines, 'blobs') ?? [];
       check('blobs advertised and not implemented: the section fails', () => assert.ok(failing(section).length >= 10, section.join('\n')));
-      check('blobs advertised and not implemented: nothing outside the section fails', () =>
-        assert.deepEqual(failing(result.lines), failing(section)));
+      check("blobs advertised and not implemented: nothing outside the section fails but the handshake's check of the feature's view", () => {
+        const outside = failing(result.lines).filter((line) => !failing(section).includes(line));
+        assert.deepEqual(outside.map((line) => line.replace(/:.*$/, '')), ['  FAIL views includes blob when features includes blobs']);
+      });
     } finally {
       await p.close();
       await off.stop();
@@ -563,7 +565,7 @@ try {
     const bytes = typeof payload.text === 'string' ? Buffer.from(payload.text, 'utf8') : typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : null;
     return bytes ? `sha256:${createHash('sha256').update(bytes).digest('hex')}` : payload.digest;
   };
-  /** The digest of no bytes: the one blob the suite uploads, and a server keeps. */
+  /** The digest of no bytes: one of the two blobs the suite uploads, and a server keeps (KEPT_BLOBS). */
   const EMPTY = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
   /** Every well-formed digest a chunk carries, wherever it is. */
   const anyDigest = (payload) => new Set(JSON.stringify(payload).match(/sha256:[0-9a-f]{64}/g) ?? []).size;
@@ -603,8 +605,13 @@ try {
       // An extension would rewrite every body it meant to store as a blob
       // to _bodySkipped: 'blob-rejected'.
       'a server that refuses every blob it should store',
-      { upload: (payload) => (payload.op === 'blob' && payload.digest === EMPTY ? [400, { error: 'refused' }] : null) },
-      ['  FAIL a text blob uploads, and have then finds it', '  FAIL a binary blob uploads, as data', '  FAIL a repeated upload returns 200'],
+      { upload: (payload) => (payload.op === 'blob' && KEPT_BLOBS.includes(payload.digest) ? [400, { error: 'refused' }] : null) },
+      [
+        '  FAIL a text blob uploads, and have then finds it',
+        '  FAIL a binary blob uploads, as data',
+        '  FAIL a repeated upload returns 200',
+        '  FAIL the blob the reads read uploads',
+      ],
     ],
     [
       'a server that refuses a blob sent as data',
@@ -650,8 +657,9 @@ try {
     }
   }
   {
-    // Answers a blob with 200 and keeps none. On a server that has stored
-    // the empty blob before, it would pass: the suite uploads that one only.
+    // Answers the empty blob with 200 and keeps none. On a server that has
+    // stored it before, it would pass: the suite uploads it again each run,
+    // and reads it back, as the download's body and with view=blob.
     const fresh = await startReferenceServer({
       secret: SECRET,
       env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
@@ -664,7 +672,11 @@ try {
       const result = await run(p.base);
       const section = sectionOf(result.lines, 'blobs') ?? [];
       check('a server that answers a blob with 200 and keeps none: fails under "blobs", and nowhere else', () => {
-        assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), ['  FAIL a text blob uploads, and have then finds it']);
+        assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), [
+          '  FAIL a text blob uploads, and have then finds it',
+          '  FAIL the download rehydrates content and postData, and keeps _blob',
+          '  FAIL view=blob of the empty blob is 200 with no bytes',
+        ]);
         assert.deepEqual(failing(result.lines), failing(section));
       });
     } finally {
@@ -672,8 +684,9 @@ try {
       await fresh.stop();
     }
   }
-  /** What a run leaves in a server's data directory: the empty blob in the suite's project, and nothing else. */
-  const LEFT = [join('blobs', 'zzzz-verify', 'sha256', EMPTY.slice(7, 9), EMPTY.slice(7))];
+  /** What a run leaves in a server's data directory: two blobs in the suite's project, the empty one among them, and nothing else. */
+  const LEFT = KEPT_BLOBS.map((digest) => join('blobs', 'zzzz-verify', 'sha256', digest.slice(7, 9), digest.slice(7))).sort();
+  check('a run leaves the empty blob, and one more', () => assert.ok(KEPT_BLOBS.length === 2 && KEPT_BLOBS.includes(EMPTY)));
   {
     // A server whose JSON parser writes U+FFFD for a lone surrogate, as Go's
     // encoding/json does when it decodes a string: it never sees one, and
@@ -691,9 +704,9 @@ try {
     try {
       const result = await run(p.base);
       const left = (await readdir(lenient.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => relative(lenient.dir, join(item.parentPath, item.name)));
-      check('a server whose parser writes U+FFFD for a lone surrogate passes, and is left no blob but the empty one', () => {
+      check('a server whose parser writes U+FFFD for a lone surrogate passes, and is left no blob but the two every run leaves', () => {
         assert.deepEqual(failing(result.lines), []);
-        assert.deepEqual(left, LEFT);
+        assert.deepEqual(left.sort(), LEFT);
       });
     } finally {
       await p.close();
@@ -701,8 +714,9 @@ try {
     }
   }
   {
-    // A run against a server that conforms leaves the empty blob, in the
-    // suite's project, and nothing else: nothing removes a blob yet.
+    // A run against a server that conforms leaves two blobs, the same on
+    // every run, in the suite's project, and nothing else: nothing removes
+    // a blob yet.
     const fresh = await startReferenceServer({
       secret: SECRET,
       env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
@@ -712,11 +726,11 @@ try {
       const result = await run(fresh.base);
       const again = await run(fresh.base);
       const left = (await readdir(fresh.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => relative(fresh.dir, join(item.parentPath, item.name)));
-      check('a run against a server with every feature passes, and leaves no file in its data directory but the empty blob, after two runs as after one', () => {
+      check('a run against a server with every feature passes, and leaves no file in its data directory but those two blobs, after two runs as after one', () => {
         assert.deepEqual(failing(result.lines), []);
         assert.deepEqual(failing(again.lines), []);
         assert.ok(sectionOf(result.lines, 'blobs'), 'the blobs section ran');
-        assert.deepEqual(left, LEFT);
+        assert.deepEqual(left.sort(), LEFT);
       });
     } finally {
       await fresh.stop();

@@ -8,13 +8,16 @@
 //   GET /api/captures/<id>?view=chunk&seq=4   one chunk's entries, pages and events, as stored
 //   GET /api/captures/<id>?view=events        one row per event, without its detail, streamed
 //   GET /api/captures/<id>?view=event&n=12    a single event, whole
+//   GET /api/captures/<id>?view=blob&digest=… a blob of the capture's project, its bytes
 //
 // All take &project= (defaulting to "default") and the shared secret. The JSON
 // views let a reader work through a capture without downloading the HAR: an
 // 11 MB capture's index is a few hundred KB.
 
-import { eventsAdvertised } from '../../../../lib/features';
+import { isDigest, referenceDigest } from '../../../../lib/blobs';
+import { blobsAdvertised, eventsAdvertised } from '../../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../../lib/protocol';
+import { MAX_BLOB_SEARCHES, blobHas, blobHeaders, entryReferences, rehydrated, type OpenBlob } from '../../../../lib/rehydrate';
 import {
   authorized,
   DEFAULT_PROJECT,
@@ -22,6 +25,7 @@ import {
   readInOrder,
   safeName,
   store,
+  StorageBusy,
   type HarEntry,
 } from '../../../../lib/store';
 
@@ -36,10 +40,14 @@ function typeOf(value: unknown): unknown {
 /**
  * One row of `view=index`: everything about a request except its bodies.
  * With the events feature, also what joins it to the events, each when the
- * entry has it: events name a page, a frame and a request by these.
+ * entry has it: events name a page, a frame and a request by these. With
+ * the blobs feature, a body a blob holds is a body, which the reads put
+ * back, and `blob` says the row has one.
  */
-function summarise(entry: HarEntry, i: number, joins: boolean) {
+function summarise(entry: HarEntry, i: number, joins: boolean, blobs: boolean) {
   const content = entry.response?.content;
+  const inBlob = (holder: unknown) => blobs && referenceDigest(holder) !== null;
+  const blob = inBlob(content) || inBlob(entry.request?.postData);
   return {
     n: i,
     at: entry.startedDateTime,
@@ -50,8 +58,8 @@ function summarise(entry: HarEntry, i: number, joins: boolean) {
     type: entry._resourceType,
     mime: content?.mimeType,
     size: content?.size ?? entry.response?.bodySize,
-    hasBody: Boolean(content?.text),
-    posted: Boolean(entry.request?.postData?.text),
+    hasBody: Boolean(content?.text) || inBlob(content),
+    posted: Boolean(entry.request?.postData?.text) || inBlob(entry.request?.postData),
     tab: entry._tabId,
     error: entry._error,
     ...(joins
@@ -64,6 +72,7 @@ function summarise(entry: HarEntry, i: number, joins: boolean) {
           target: typeOf(entry._target),
         }
       : {}),
+    ...(blob ? { blob: true } : {}),
   };
 }
 
@@ -95,14 +104,14 @@ function eventRow(event: unknown, n: number, seq: number): Record<string, unknow
  * body is ended with an error instead, so that the client sees a broken
  * response, never one that only looks complete.
  */
-function streamed(parts: AsyncGenerator<string>, headers: Record<string, string> = {}): Response {
+function streamed(parts: AsyncGenerator<string | Uint8Array>, headers: Record<string, string> = {}): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { value, done } = await parts.next();
         if (done) controller.close();
-        else controller.enqueue(encoder.encode(value));
+        else controller.enqueue(typeof value === 'string' ? encoder.encode(value) : value);
       } catch (err) {
         console.error('[captures] read failed while streaming', err);
         controller.error(err);
@@ -161,9 +170,11 @@ export async function GET(
   if (!id || !project) return Response.json({ error: 'bad id' }, { status: 400, headers: RESPONSE_HEADERS });
 
   const view = query.get('view');
-  // A server that does not advertise the feature behaves as one without it:
-  // no events in its views, and no views of its own.
+  // A server that does not advertise a feature behaves as one without it:
+  // no events in its views, no blob put back, and no views of their own.
   const events = eventsAdvertised();
+  const blobs = blobsAdvertised();
+  const open: OpenBlob = (digest) => store.readBlob(project, digest);
 
   // readMeta is inside the try with the rest of the storage work, so a backend
   // outage becomes a retryable 502 rather than an unhandled rejection.
@@ -183,7 +194,7 @@ export async function GET(
           let i = 0;
           for await (const chunk of readInOrder(keys, (k) => store.readChunk(k))) {
             let rows = '';
-            for (const entry of chunk) rows += (i ? ',' : '') + JSON.stringify(summarise(entry, i++, events));
+            for (const entry of chunk) rows += (i ? ',' : '') + JSON.stringify(summarise(entry, i++, events, blobs));
             if (rows) yield rows;
           }
           yield `],"count":${i}}`;
@@ -274,6 +285,35 @@ export async function GET(
       return Response.json({ error: 'out of range', count: i }, { status: 404, headers: RESPONSE_HEADERS });
     }
 
+    // The blobs feature: a blob of the capture's project, by its digest,
+    // whether or not this capture refers to it, streamed as stored but for
+    // the gzip it may be stored in. It needs a capture that exists, as every
+    // view does, which keeps the route's checks the same.
+    if (view === 'blob' && blobs) {
+      // next.config.mjs gives the response its sandbox by the last `view`
+      // of the query, and this route reads the first: a query with two
+      // could be served a blob's bytes without it.
+      if (query.getAll('view').length > 1) {
+        return Response.json({ error: 'view must be given once' }, { status: 400, headers: RESPONSE_HEADERS });
+      }
+      const digest = query.get('digest');
+      if (!isDigest(digest)) {
+        return Response.json({ error: 'digest must be sha256: and 64 lowercase hex digits' }, { status: 400, headers: RESPONSE_HEADERS });
+      }
+      const source = await store.readBlob(project, digest);
+      if (!source) return Response.json({ error: 'no such blob' }, { status: 404, headers: RESPONSE_HEADERS });
+      return streamed(
+        (async function* () {
+          try {
+            for await (const piece of source) yield piece as Uint8Array;
+          } finally {
+            source.destroy();
+          }
+        })(),
+        blobHeaders(digest),
+      );
+    }
+
     if (view === 'entry') {
       // `n` is checked for presence separately: Number(null) is 0, so a missing
       // n would otherwise mean entry 0. A chunk that cannot be read is a 502
@@ -288,7 +328,21 @@ export async function GET(
       for (const key of await store.chunkKeys(project, id)) {
         const entries = await store.readChunk(key);
         if (wanted < i + entries.length) {
-          return Response.json({ capture: id, n: wanted, entry: entries[wanted - i] }, { headers: RESPONSE_HEADERS });
+          const entry = entries[wanted - i];
+          // The blobs feature: the bodies blobs hold put back, streamed from
+          // the blobs; with blobs=refs, the entry as stored, so that a
+          // reader that reads what it needs of a body with view=blob never
+          // pulls one of megabytes only to show its start.
+          if (blobs && query.get('blobs') !== 'refs' && entryReferences(entry).length) {
+            return streamed(
+              (async function* () {
+                yield `{"capture":${JSON.stringify(id)},"n":${wanted},"entry":`;
+                yield* rehydrated(entry, open);
+                yield '}';
+              })(),
+            );
+          }
+          return Response.json({ capture: id, n: wanted, entry }, { headers: RESPONSE_HEADERS });
         }
         i += entries.length;
       }
@@ -302,22 +356,53 @@ export async function GET(
       const limit = Math.min(500, Number(query.get('limit')) || 50);
       const needle = q.toLowerCase();
       const keys = await store.chunkKeys(project, id);
+      // The blobs feature: with blobs=on, the text bodies blobs hold are
+      // searched too, unless only URLs are: each blob once, at most
+      // MAX_BLOB_SEARCHES a request, the others counted as skipped, as is a
+      // blob the project lacks. Base64 bodies are not searched, inline or
+      // not.
+      const blobSearch = blobs && query.get('blobs') === 'on';
+      const found = new Map<string, boolean>();
+      const skipped = new Set<string>();
+      const textBlobs = (entry: HarEntry) =>
+        blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64).map((ref) => ref.digest) : [];
       return streamed(
         (async function* () {
           yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
           let i = 0;
           let hits = 0;
+          let tried = 0;
           for await (const chunk of readInOrder(keys, (k) => store.readChunk(k))) {
-            let rows = '';
-            for (const entry of chunk) {
-              if (hits < limit && haystack(entry, where).toLowerCase().includes(needle)) {
-                rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, i, events));
+            const inline = chunk.map((entry) => haystack(entry, where).toLowerCase().includes(needle));
+            // The blobs of the entries whose inline text does not match, read
+            // a few at a time before the chunk's rows are written.
+            const reads: string[] = [];
+            chunk.forEach((entry, k) => {
+              if (inline[k] || hits >= limit) return;
+              for (const digest of textBlobs(entry)) {
+                if (found.has(digest) || skipped.has(digest) || reads.includes(digest)) continue;
+                if (tried >= MAX_BLOB_SEARCHES) skipped.add(digest);
+                else {
+                  tried += 1;
+                  reads.push(digest);
+                }
               }
-              i += 1;
+            });
+            const read = async (digest: string) => ({ digest, has: await blobHas(open, digest, needle) });
+            for await (const { digest, has } of readInOrder(reads, read)) {
+              if (has === null) skipped.add(digest);
+              else found.set(digest, has);
             }
+            let rows = '';
+            chunk.forEach((entry, k) => {
+              const match = inline[k] || textBlobs(entry).some((digest) => found.get(digest) === true);
+              if (hits < limit && match) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, i, events, blobs));
+              i += 1;
+            });
             if (rows) yield rows;
           }
-          yield `],"scanned":${i},"hits":${hits}}`;
+          const searched = blobSearch ? `,"blobsSearched":${found.size},"blobsSkipped":${skipped.size}` : '';
+          yield `],"scanned":${i},"hits":${hits}${searched}}`;
         })(),
       );
     }
@@ -340,7 +425,22 @@ export async function GET(
         let first = true;
         for await (const raw of readInOrder(paths, (k) => store.readChunkText(k))) {
           if (raw === null) continue;
-          const inner = arrayText(raw, 'chunk').slice(1, -1).trim();
+          const stored = arrayText(raw, 'chunk');
+          // The blobs feature: a chunk that refers to blobs is read, and its
+          // entries written with the bodies the blobs hold put back. Only a
+          // chunk whose text names a `_blob` can, so no other is parsed.
+          if (blobs && stored.includes('"_blob"')) {
+            const entries = JSON.parse(stored) as unknown[];
+            if (entries.some((entry) => entryReferences(entry).length)) {
+              for (const entry of entries) {
+                if (!first) yield ',';
+                first = false;
+                yield* rehydrated(entry, open);
+              }
+              continue;
+            }
+          }
+          const inner = stored.slice(1, -1).trim();
           if (!inner) continue;
           yield first ? inner : `,${inner}`;
           first = false;
@@ -359,6 +459,16 @@ export async function GET(
       { 'Content-Disposition': `attachment; filename="${id}.har"` },
     );
   } catch (err) {
+    // Vercel Blob's rate limit, which a read of a blob can meet: the client
+    // is told when to come back, as the upload route tells it. Only while
+    // this server offers blobs; reads of anything else fail as before.
+    if (err instanceof StorageBusy && blobs) {
+      const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
+      return Response.json(
+        { error: 'storage is busy', retryAfter },
+        { status: 503, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(retryAfter) } },
+      );
+    }
     console.error('[captures] read', project, id, err);
     return Response.json({ error: 'read failed' }, { status: 502, headers: RESPONSE_HEADERS });
   }

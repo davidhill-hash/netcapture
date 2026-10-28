@@ -216,7 +216,13 @@ a single mistyped command was enough. Check that your server:
   before it is used, and holds the path inside that project's own blobs, as
   inside a capture's directory. Blobs are a root of their own: a path that
   leads from there into the captures, or out of the data directory, is
-  refused.
+  refused;
+- with the `blobs` feature, serves `view=blob` as
+  `application/octet-stream`, as an attachment, with `nosniff` and a policy
+  with `sandbox` (see [`view=blob`](docs/protocol.md#viewblob)): a blob is
+  what a recorded page sent, its HTML and scripts among them, and a browser
+  must never run it as a page of your server's origin, where it could read
+  what the web UI keeps.
 
 `netcapture verify <url>` checks the first point under **v1 clarifications**,
 and under **blobs**, for a server with that feature, that a `have` with such

@@ -3,8 +3,9 @@
 // rest.
 
 import { createHash } from 'node:crypto';
+import { Readable, pipeline } from 'node:stream';
 import { promisify } from 'node:util';
-import { gunzip, gzip } from 'node:zlib';
+import { createGunzip, gunzip, gzip } from 'node:zlib';
 
 import { PROTOCOL_VERSION } from '../protocol';
 import type { CaptureMeta, ChunkInfo, EventsKey } from './types';
@@ -291,6 +292,49 @@ export async function jsonAtRest(value: unknown, compress: boolean): Promise<str
  */
 export async function blobAtRest(bytes: Uint8Array, compress: boolean): Promise<Buffer> {
   return compress || isGzip(bytes) ? gzipped(bytes) : Buffer.from(bytes);
+}
+
+/**
+ * A stored blob's bytes, as `source` reads them, unpacked from gzip when they
+ * begin as gzip does: the stream of the bytes that were uploaded (see
+ * blobAtRest()). The first bytes are read to tell, and given again first.
+ * Destroying what it returns destroys `source`, whether or not it was read.
+ */
+export async function unpacked(source: Readable): Promise<Readable> {
+  const pieces = source[Symbol.asyncIterator]();
+  let head = Buffer.alloc(0);
+  let ended = false;
+  try {
+    while (head.length < 2) {
+      const step = await pieces.next();
+      if (step.done) {
+        ended = true;
+        break;
+      }
+      head = Buffer.concat([head, step.value as Uint8Array]);
+    }
+  } catch (err) {
+    source.destroy();
+    throw err;
+  }
+  async function* rest(): AsyncGenerator<Uint8Array> {
+    if (head.length) yield head;
+    if (ended) return;
+    for (;;) {
+      const step = await pieces.next();
+      if (step.done) return;
+      yield step.value as Uint8Array;
+    }
+  }
+  const bytes = Readable.from(rest(), { objectMode: false });
+  // A stream destroyed before it is read never starts rest(), whose own end
+  // would not then run: the source is let go of when this one closes.
+  bytes.once('close', () => source.destroy());
+  if (!isGzip(head)) return bytes;
+  const out = createGunzip();
+  // A failure of either ends the other, and the reader of `out` sees it.
+  pipeline(bytes, out, () => {});
+  return out;
 }
 
 /**

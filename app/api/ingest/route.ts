@@ -44,7 +44,16 @@ export async function GET(): Promise<Response> {
     storage: store.name,
     maxChunkBytes: MAX_CHUNK_BYTES,
     encodings: ['gzip', 'identity'],
-    views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk', ...(eventsAdvertised() ? ['events', 'event'] : [])],
+    views: [
+      'index',
+      'entry',
+      'search',
+      'projects',
+      'chunks',
+      'chunk',
+      ...(eventsAdvertised() ? ['events', 'event'] : []),
+      ...(blobsAdvertised() ? ['blob'] : []),
+    ],
     features: advertisedFeatures(),
     ui: '/captures',
   };

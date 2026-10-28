@@ -13,18 +13,19 @@
 //
 // Blobs are listed only when the operator names them, on every storage. A
 // server lists a feature only when it implements the whole of it, and this
-// one stores blobs and the references to them but does not yet put them back
-// into the reads, nor remove the ones no capture refers to: a client that
-// used them would download captures without those bodies (docs/protocol.md,
-// Feature `blobs`). Named, they can be tested before that. On Vercel Blob
+// one stores blobs and the references to them, and puts them back into the
+// reads, but does not yet remove the ones no capture refers to: nothing
+// would free the space a client's blobs took (docs/protocol.md, Feature
+// `blobs`). Named, they can be tested before that. On Vercel Blob
 // they are to stay off unless named even then: they multiply the storage
 // operations a recording costs, and a Hobby store that goes over its monthly
 // allowance is locked for 30 days (docs/self-hosting.md, Blobs on Vercel).
 //
 // A feature that is not advertised is not used either: the server behaves as
 // one without it, which ignores a start's policy and a chunk's events, as it
-// ignores any field it does not recognise, does not know the views events and
-// event, and answers the ops have and blob as ops it does not know.
+// ignores any field it does not recognise, does not know the views events,
+// event and blob, puts no blob back into a read, and answers the ops have and
+// blob as ops it does not know.
 
 import { MAX_POLICY_BYTES } from './protocol';
 

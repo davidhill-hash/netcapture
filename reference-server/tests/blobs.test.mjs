@@ -19,7 +19,7 @@
 // 127.0.0.1, in a temporary directory it removes, with the feature listed and
 // once for each NETCAPTURE_FEATURES setting below; and, when it has been built
 // (`npm run build`), the application, the same way. Both list blobs only when
-// NETCAPTURE_FEATURES names them: they do not read blobs back yet. Given the
+// NETCAPTURE_FEATURES names them: they do not remove blobs yet. Given the
 // address of a running server that advertises the feature, and the directory
 // it stores captures in (NETCAPTURE_DIR for the application), it tests that
 // server instead, with the secret in NETCAPTURE_SECRET. No request removes a

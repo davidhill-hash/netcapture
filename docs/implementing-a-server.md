@@ -24,8 +24,9 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 ```
 
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
-removes everything it creates but one blob, on a server with the `blobs`
-feature: the empty one, in its project `zzzz-verify`, the same on every run.
+removes everything it creates but two blobs, on a server with the `blobs`
+feature: the empty one and one of 70 bytes of text that names the suite, in
+its project `zzzz-verify`, the same on every run.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with
@@ -50,14 +51,17 @@ last line names what the run exercised.
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
-| 14 | Feature `blobs` (optional, and not complete: [do not list it yet](protocol.md#blobs)): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept | `handshake`, `blobs` (`--assume blobs`) |
+| 14 | Feature `blobs` (optional, and not complete: [do not list it yet](protocol.md#blobs)): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows | `handshake`, `blobs` (`--assume blobs`) |
 
-No request removes a blob yet, so the `blobs` section uploads only one blob
-a server must keep, the empty one, as text and as data, which every run
-stores at one address, and otherwise checks what a server must refuse and
-the references a chunk counts. Check that a blob with content you accept is
-stored, at its address and whole, with tests of your own, as
-`reference-server/tests/blobs.test.mjs` does for the servers in this
+No request removes a blob yet, so the `blobs` section uploads only two blobs
+a server must keep, which every run stores at the same addresses: the empty
+one, as text and as data, and a short text it reads back in the download,
+`view=entry`, a search and `view=blob`. Otherwise it checks what a server
+must refuse, the references a chunk counts, and references to blobs no one
+uploads. Check that blobs of every size and kind you accept are stored, at
+their address and whole, and read back, with tests of your own, as
+`reference-server/tests/blobs.test.mjs` and
+`reference-server/tests/blob-reads.test.mjs` do for the servers in this
 repository.
 
 The `v1 clarifications` section checks requirements that the protocol
@@ -160,6 +164,25 @@ captures.
 the application does while it offers blobs, tell the forms apart by gzip's
 magic number, `1f 8b`, which JSON never begins with, and store a blob whose
 own bytes begin so compressed, so that reading it does not unpack it.
+
+**Put bodies back where clients of 1.0 read them, and only there.** With the
+`blobs` feature, the HAR download and `view=entry` give each reference in an
+entry's `response.content` or `request.postData` a `text`: the blob's bytes
+as UTF-8, or in base64 when the object has `encoding: "base64"` or, as a
+request's `postData` marks a binary body, `_encoding: "base64"`. Keep its
+`_blob`, and for a blob the project lacks add `_blobMissing: true` and no
+`text`. Leave references under events' `detail`, and everything in the
+chunk views and with `view=entry&blobs=refs`, as stored. Write a body as you
+read its blob, never whole: decode UTF-8 with a streaming decoder, which
+keeps a character cut across two pieces for the next, keeps a byte order
+mark (`ignoreBOM: true` in JavaScript), and escape each piece as JSON
+escapes a string, which comes to escaping the whole text; write base64 in
+groups of three bytes. Parse only a chunk whose text holds `"_blob"`, and
+splice every other as it is stored. Answer `view=blob` with the headers the
+protocol reference lists, its `sandbox` policy among them, and a search
+with `blobs=on` with `blobsSearched` and `blobsSkipped`, reading each blob
+once and at most 200 a request. Index rows of an entry with a body in a
+blob say `hasBody` or `posted`, and `blob: true`.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational

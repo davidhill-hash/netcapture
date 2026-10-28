@@ -18,8 +18,9 @@
 // reads the capture back through every view, checks that projects stay
 // separate, and deletes what it created. The captures it makes are named
 // `zzzz-verify…` and are removed before it returns, and on a server with
-// the blobs feature it stores one blob, the empty one, in the project
-// zzzz-verify, the same on every run, since no request removes a blob yet.
+// the blobs feature it stores two blobs, the empty one and a short text
+// that names it (KEPT_BLOBS), in the project zzzz-verify, the same on every
+// run, since no request removes a blob yet.
 // It is safe to run against production. It exits non-zero if any check
 // fails.
 //
@@ -61,11 +62,20 @@ const DETAIL_MARKER = 'zzzz-verify-event-detail';
 /** Sent chunks that refer to blobs no one uploads, for the blobs feature; its blob ops name it too, and need no capture. */
 const BLOBS_ID = 'zzzz-verify-blobs-delete-me';
 /**
- * The digest of no bytes: the one blob the blobs section uploads, to
- * PROJECT, where a server with the feature keeps it. Nothing removes a
+ * The digest of no bytes: one of the two blobs the blobs section uploads, to
+ * PROJECT, where a server with the feature keeps them. Nothing removes a
  * blob yet; this one holds no data, and every run stores it at one address.
  */
 const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+/**
+ * The other: text the reads put back, search and serve, the same on every
+ * run, so that runs leave it at one address too. It names the suite, and
+ * holds a word that nothing else the suite sends does, for the search.
+ */
+const READ_BLOB = 'zzzz-verify: a body stored once and read back, zzzzverifyneedle, café';
+const READ_NEEDLE = 'zzzzverifyneedle';
+/** The digests of the blobs a run leaves on a server with the feature, in the project zzzz-verify. */
+export const KEPT_BLOBS = [EMPTY_DIGEST, `sha256:${createHash('sha256').update(READ_BLOB).digest('hex')}`];
 /** Started and sent a chunk with fields no version of the protocol defines. */
 const FIELDS_ID = 'zzzz-verify-fields-delete-me';
 /** In those fields, so that one that reaches the index shows. */
@@ -305,6 +315,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       !features().includes('events') || (views().includes('events') && views().includes('event')),
       JSON.stringify(caps?.views),
     );
+    ok('views includes blob when features includes blobs', !features().includes('blobs') || views().includes('blob'), JSON.stringify(caps?.views));
     if (caps) {
       log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'} · features: ${features().length ? features().join(', ') : 'none'}`);
     }
@@ -947,9 +958,10 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   // blobs that chunk references, as `refs`.
   //
   // Nothing removes a blob but a sweep of its project, which is still to be
-  // defined, so this section stores one blob on a server that conforms, the
-  // empty one, in its own project: it holds no data, and every run stores it
-  // at the same address. Every other blob it sends is one the server must
+  // defined, so this section stores two blobs on a server that conforms, in
+  // its own project, which every run stores at the same addresses: the
+  // empty one, which holds no data, and READ_BLOB, a text that names the
+  // suite, which the reads read back. Every other blob it sends is one the server must
   // refuse, each for one reason, and its references name blobs no one
   // uploads, which a server accepts all the same. The content and the
   // digests of those are unique to the run, so that even a server that
@@ -1019,12 +1031,13 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('text and data together is 400', both === 400, both);
     const [neither] = await blob({ digest: DIGEST, bytes: BYTES });
     ok('a blob with neither text nor data is 400', neither === 400, neither);
-    // Uploads a server must keep. Nothing removes a blob yet, so the one
-    // blob uploaded is the empty one, in this suite's project: it holds no
-    // data, and every run stores it at the same address, so that runs leave
-    // that one blob of no bytes behind, and nothing else. It tells a server
-    // that refuses what it must accept, as text or as data, or does not keep
-    // it, or keeps one set of blobs for every project.
+    // Uploads a server must keep. Nothing removes a blob yet, so the blob
+    // uploaded here is the empty one, in this suite's project: it holds no
+    // data, and every run stores it at the same address, as it does
+    // READ_BLOB below, so that runs leave those two behind, and nothing
+    // else. It tells a server that refuses what it must accept, as text or
+    // as data, or does not keep it, or keeps one set of blobs for every
+    // project.
     const [sentText, sentTextBody] = await blob({ digest: EMPTY_DIGEST, bytes: 0, text: '' });
     const [, afterText] = await have([EMPTY_DIGEST, A]);
     ok(
@@ -1107,6 +1120,125 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       }
       ok('chunk returns references as stored', asStored.length === 0, asStored.join('; '));
     }
+
+    // --- reads ---------------------------------------------------------------
+    // The reads that predate the feature give bodies whole: the download and
+    // view=entry put a referenced blob's content back as the reference's
+    // text, as UTF-8 or as base64 by what the body says, so that a client of
+    // 1.0 reads every body. The blob they read is READ_BLOB, which every run
+    // stores at the same address; the dangling references above read as
+    // missing.
+    const READ_BYTES = Buffer.byteLength(READ_BLOB);
+    const READ_DIGEST = sha(READ_BLOB);
+    const [sentRead, sentReadBody] = await blob({ digest: READ_DIGEST, bytes: READ_BYTES, text: READ_BLOB });
+    ok('the blob the reads read uploads', sentRead === 200 && sentReadBody.digest === READ_DIGEST, `${sentRead} ${JSON.stringify(sentReadBody).slice(0, 160)}`);
+    const READS = {
+      text: referring(8, ref(READ_DIGEST, { size: READ_BYTES, mimeType: 'application/json' }), ref(READ_DIGEST, { size: READ_BYTES, mimeType: 'text/plain' })),
+      base64: referring(9, ref(READ_DIGEST, { size: READ_BYTES, mimeType: 'image/png', encoding: 'base64' }), ref(READ_DIGEST, { size: READ_BYTES, mimeType: 'application/octet-stream', _encoding: 'base64' })),
+      empty: referring(10, ref(EMPTY_DIGEST, { size: 0, mimeType: 'text/plain' })),
+    };
+    for (const holder of [READS.text.response.content, READS.text.request.postData, READS.base64.response.content, READS.base64.request.postData]) holder._blob.bytes = READ_BYTES;
+    READS.empty.response.content._blob.bytes = 0;
+    delete READS.empty.request.postData;
+    await chunk(7, { entries: Object.values(READS) });
+    const [download, har] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}`);
+    const got = Array.isArray(har?.log?.entries) ? har.log.entries : [];
+    const at = (n) => got.find((e) => e?.request?.url === `https://app.example.test/blobs/${n}`);
+    const base64 = Buffer.from(READ_BLOB).toString('base64');
+    ok('a download with references is valid JSON with an unchanged entry count', download.status === 200 && got.length === count + 3, `${download.status}, ${got.length} entries, ${count + 3} sent`);
+    const textBack = at(8);
+    ok(
+      'the download rehydrates content and postData, and keeps _blob',
+      textBack?.response?.content?.text === READ_BLOB &&
+        textBack?.request?.postData?.text === READ_BLOB &&
+        textBack?.response?.content?._blob?.digest === READ_DIGEST &&
+        at(10)?.response?.content?.text === '',
+      JSON.stringify(textBack)?.slice(0, 300),
+    );
+    ok(
+      'the download rehydrates a base64 body as base64',
+      at(9)?.response?.content?.text === base64 && at(9)?.request?.postData?.text === base64,
+      JSON.stringify(at(9))?.slice(0, 300),
+    );
+    const dangling = at(0);
+    ok(
+      'a dangling reference downloads with _blobMissing',
+      dangling?.response?.content?._blobMissing === true && !('text' in (dangling?.response?.content ?? {})) && dangling?.request?.postData?._blobMissing === true,
+      JSON.stringify(dangling)?.slice(0, 300),
+    );
+    ok(
+      'what is not a reference downloads as stored',
+      sameJson(at(2), SENT[3][0]) && sameJson(at(4), SENT[5][0]) && sameJson(at(3), SENT[4][0]),
+      `${JSON.stringify(at(2))?.slice(0, 160)}; ${JSON.stringify(at(4))?.slice(0, 160)}`,
+    );
+    if (features().includes('events') || assume.includes('events')) {
+      const events = Array.isArray(har?.log?._events) ? har.log._events : [];
+      const doc = events.find((e) => e?.id === 'zzzzverify.blob.1')?.detail?.doc;
+      ok('the download leaves event references as references', doc && !('text' in doc) && !('_blobMissing' in doc) && doc._blob?.digest === C, JSON.stringify(events).slice(0, 200));
+    }
+
+    const [, readIndex] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=index`);
+    const rows = Array.isArray(readIndex?.entries) ? readIndex.entries : [];
+    const rowOf = (n) => rows.find((r) => r?.url === `https://app.example.test/blobs/${n}`);
+    ok(
+      'index rows report hasBody, posted and blob for blob bodies',
+      rowOf(8)?.hasBody === true && rowOf(8)?.posted === true && rowOf(8)?.blob === true && rowOf(10)?.blob === true && rowOf(7)?.blob === undefined,
+      JSON.stringify([rowOf(8), rowOf(7)]).slice(0, 300),
+    );
+    ok("index rows never carry a blob's content", !JSON.stringify(readIndex).includes(READ_NEEDLE));
+    const n = rowOf(8)?.n;
+    const [, whole] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=entry&n=${n}`);
+    const [, refs] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=entry&n=${n}&blobs=refs`);
+    ok(
+      'view=entry rehydrates; view=entry with blobs=refs does not',
+      Number.isInteger(n) && whole?.entry?.response?.content?.text === READ_BLOB && whole?.entry?.request?.postData?.text === READ_BLOB && sameJson(refs?.entry, READS.text),
+      `${JSON.stringify(whole)?.slice(0, 160)}; ${JSON.stringify(refs)?.slice(0, 160)}`,
+    );
+
+    const search = async (query) => (await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=search&${query}`))[1];
+    const found = await search(`q=${READ_NEEDLE.toUpperCase()}&blobs=on`);
+    const unread = await search(`q=${READ_NEEDLE}`);
+    const urls = await search(`q=${READ_NEEDLE}&blobs=on&in=url`);
+    const hitsOf = (body) => (Array.isArray(body?.entries) ? body.entries.map((r) => r?.url) : null);
+    ok(
+      'search with blobs=on finds text inside a blob, and reports the blobs it searched',
+      sameJson(hitsOf(found), ['https://app.example.test/blobs/8']) && Number.isSafeInteger(found?.blobsSearched) && Number.isSafeInteger(found?.blobsSkipped),
+      JSON.stringify(found)?.slice(0, 300),
+    );
+    ok('search does not read a base64 body', !hitsOf(found)?.includes('https://app.example.test/blobs/9'), JSON.stringify(hitsOf(found)));
+    ok('search without blobs=on leaves blobs out', sameJson(hitsOf(unread), []) && unread?.blobsSearched === undefined, JSON.stringify(unread)?.slice(0, 200));
+    ok('search in URLs reads no blob', sameJson(hitsOf(urls), []) && urls?.blobsSearched === 0, JSON.stringify(urls)?.slice(0, 200));
+
+    // view=blob: a blob's bytes, as uploaded, never shown as a page.
+    const blobPath = (digest, id = BLOBS_ID, project = PROJECT) => `/api/captures/${id}?project=${project}&view=blob&digest=${digest}`;
+    const served = await fetch(`${BASE}${blobPath(READ_DIGEST)}`, { headers: { 'x-netcapture-secret': secret } });
+    const servedBytes = Buffer.from(await served.arrayBuffer());
+    const h = (name) => served.headers.get(name) ?? '';
+    ok('view=blob returns the bytes', served.status === 200 && servedBytes.equals(Buffer.from(READ_BLOB)), `${served.status}, ${servedBytes.length} bytes`);
+    ok(
+      'view=blob returns them with octet-stream, nosniff, attachment, a sandbox CSP and Repr-Digest',
+      h('content-type') === 'application/octet-stream' &&
+        h('x-content-type-options') === 'nosniff' &&
+        /^attachment\b/.test(h('content-disposition')) &&
+        /(^|[;,]\s*)sandbox\s*([;,]|$)/.test(h('content-security-policy')) &&
+        h('repr-digest') === `sha-256=:${createHash('sha256').update(READ_BLOB).digest('base64')}:` &&
+        hasProtocolHeader(served),
+      JSON.stringify(Object.fromEntries(served.headers)).slice(0, 400),
+    );
+    const emptyServed = await fetch(`${BASE}${blobPath(EMPTY_DIGEST)}`, { headers: { 'x-netcapture-secret': secret } });
+    ok('view=blob of the empty blob is 200 with no bytes', emptyServed.status === 200 && (await emptyServed.arrayBuffer()).byteLength === 0, emptyServed.status);
+    const [noSecret] = await Promise.all([fetch(`${BASE}${blobPath(READ_DIGEST)}`)]);
+    await noSecret.body?.cancel();
+    ok('view=blob without the secret is 401', noSecret.status === 401, noSecret.status);
+    const [unknownBlob] = await api(blobPath(A));
+    ok('an unknown blob is 404', unknownBlob.status === 404, unknownBlob.status);
+    const [badDigest] = await api(blobPath(READ_DIGEST.toUpperCase()));
+    const [noDigest] = await api(`/api/captures/${BLOBS_ID}?project=${PROJECT}&view=blob`);
+    ok('view=blob with a malformed digest, or none, is 400', badDigest.status === 400 && noDigest.status === 400, `${badDigest.status}, ${noDigest.status}`);
+    const [inOtherProject] = await api(blobPath(READ_DIGEST, OTHER_ID, OTHER_PROJECT));
+    ok('view=blob does not resolve a blob in another project', inOtherProject.status === 404, inOtherProject.status);
+    const [noCapture] = await api(blobPath(READ_DIGEST, GHOST_ID));
+    ok('view=blob needs a capture that exists', noCapture.status === 404, noCapture.status);
   });
 
   // --- unrecognised fields --------------------------------------------------

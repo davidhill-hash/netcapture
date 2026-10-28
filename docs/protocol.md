@@ -30,7 +30,7 @@ requirement in this document. Where the two differ, the suite is authoritative.
 | `POST` | `/api/ingest` | Upload: `start`, `chunk`, `finish`, and with the `blobs` feature `have` and `blob`. |
 | `GET` | `/api/captures` | List captures, or projects with `view=projects`. |
 | `DELETE` | `/api/captures` | Delete one capture. |
-| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, its `chunks` or one `chunk`, its `events` or one `event`, or `search` it. |
+| `GET` | `/api/captures/{id}` | Download a capture, or read its `index`, one `entry`, its `chunks` or one `chunk`, its `events` or one `event`, or `search` it; with the `blobs` feature, read a `blob` of its project. |
 
 A **capture** is one recording session, identified by a capture id and belonging
 to one **project**. A capture is uploaded incrementally: one `start`, a sequence
@@ -104,7 +104,7 @@ carries:
 | Header | Value |
 |---|---|
 | `x-netcapture-protocol` | `1` |
-| `Cache-Control` | `no-store` |
+| `Cache-Control` | `no-store`, but on a blob's bytes ([`view=blob`](#viewblob)), which never change |
 
 JSON responses use `Content-Type: application/json`. Clients send
 `x-netcapture-protocol: 1` on uploads; servers are not required to check it.
@@ -197,7 +197,7 @@ together. What each combination does with what was added after release 1.0:
 
 | Client | Server | Behaviour |
 |---|---|---|
-| Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use, `policy` and `events` in metadata, the `events` and `refs` counts in a chunk's reply, the fields index rows gain with `events`, and a download's `log._events`. The index and search write their totals after their rows, which a JSON parser does not notice. |
+| Extension or CLI of 1.0 | Later | Unchanged. They ignore `features`, the views they do not use, `policy` and `events` in metadata, the `events` and `refs` counts in a chunk's reply, the fields index rows gain with `events` and `blobs`, and a download's `log._events`. The index and search write their totals after their rows, which a JSON parser does not notice. A body a later client stored in a blob they read whole, in the download and `view=entry`, where a server with the `blobs` feature puts it back as its `text`, beside a `_blob` they ignore; `import` of such a download uploads it inline. |
 | Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent: the extension keeps the events it records in the browser, for **Save .har**. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
 | Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture; the extension keeps them in the browser. |
@@ -227,15 +227,16 @@ server lists it.
   because its operator turned it off, behaves as a server without it.
 - The conformance suite checks each feature in a section of its own, run only
   when the server lists the feature, or when `--assume` names it. Since no
-  request removes a blob yet, its `blobs` section uploads one blob a server
-  must keep, the empty one, in its own project, at the same address on
-  every run, and otherwise only blobs a server must refuse.
+  request removes a blob yet, its `blobs` section uploads two blobs a server
+  must keep, in its own project, at the same addresses on every run: the
+  empty one, and one of 70 bytes of text that names the suite, which it
+  reads back. Every other blob it sends is one a server must refuse.
 
 | Feature | What it adds |
 |---|---|
 | `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
 | `events` | A `chunk` carries page activity as events, which the server keeps by `seq` and serves as `view=events`, `view=event` and the download's `log._events`; index rows carry the fields that join an entry to the events |
-| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`) |
+| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs |
 
 ### `policy`
 
@@ -348,14 +349,12 @@ content. A server with the feature checks each blob against its digest
 before it stores it, and counts in every chunk's reply the blobs that chunk
 refers to.
 
-**Not complete yet.** This document defines the feature's uploads and
-references. Its reads, which put a blob's content back in place of the
-references to it in the HAR download and `view=entry` and serve a blob of
-its own, and the removal of the blobs no capture refers to any more, are
-part of the feature too, and are still to be defined here. Until they are,
-a server lists `blobs` only to be tested, and a client does not use it: the
-captures it uploaded with references would download without those bodies.
-The servers in this repository list it only when their operator names it in
+**Not complete yet.** This document defines the feature's uploads,
+references and [reads](#reads). The removal of the blobs no capture refers
+to any more is part of the feature too, and is still to be defined here.
+Until it is, a server lists `blobs` only to be tested, and a client does not
+use it: nothing would ever free the space its blobs take. The servers in
+this repository list it only when their operator names it in
 `NETCAPTURE_FEATURES`.
 
 - **Digest.** `sha256:` followed by the 64 lowercase hex digits of the
@@ -395,7 +394,8 @@ A **reference** is an object that meets all three conditions:
 ```
 
 A body's blob is the UTF-8 encoding of the text it stands for, or, when the
-object has `"encoding": "base64"`, the decoded bytes. A `_blob` anywhere
+object has `"encoding": "base64"`, or `"_encoding": "base64"` as a
+request's `postData` says it is binary, the decoded bytes. A `_blob` anywhere
 else, such as in pages or on an entry itself, is not a reference, and
 neither is a malformed one or one next to a `text`: each is stored as sent,
 as any member is. A reference to a blob the project does not have is
@@ -419,10 +419,45 @@ accepted and stored all the same.
    layout](#storage-layout) shows how the servers in this repository keep
    them.
 5. **Returns references as stored** in the [chunk views](#viewchunks-and-viewchunk).
+6. **Puts entries' bodies back** in the HAR download and `view=entry`, and
+   serves blobs with [`view=blob`](#viewblob) (see [Reads](#reads)).
+7. **Searches text blobs** with [`view=search&blobs=on`](#viewsearch).
+8. **Says which index rows have a body in a blob** ([Index rows](#index-rows)).
 
 A server without the feature, or whose operator turned it off, answers
 `have` and `blob` as operations it does not know, with `400`, and has no
-`refs` in its chunks' replies: a `_blob` is then a member like any other.
+`refs` in its chunks' replies: a `_blob` is then a member like any other,
+which every read gives as it was stored, and `view=blob` is a view it does
+not know.
+
+#### Reads
+
+The reads that predate the feature give a body whole, so that a client
+written before it, which reads `text`, reads every body:
+
+- **The HAR download and `view=entry` put entries' bodies back.** A
+  reference in an entry's `response.content` or `request.postData` gains a
+  `text`: the blob's bytes decoded as UTF-8, a byte order mark kept and
+  bytes that are not UTF-8 read as U+FFFD, or, when the object says it is
+  base64 (above), the bytes in base64. The reference keeps its `_blob`, so
+  that the object is no longer a reference: a client that uploads it again
+  uploads the body inline. A reference to a blob the project lacks gains
+  `"_blobMissing": true` instead, and no `text`.
+- **`view=entry&blobs=refs` and the [chunk views](#viewchunks-and-viewchunk)
+  give entries as stored**, so that a reader that reads what it needs of a
+  body itself, with [`view=blob`](#viewblob), never pulls a body of
+  megabytes it would not show.
+- **References under an event's `detail` are never put back**, in the
+  download's `log._events` or in `view=event`: a client of 1.0 does not read
+  events, and inlining a capture's snapshots and screenshots would add tens
+  of megabytes an hour to every download. A reader of events reads them with
+  [`view=blob`](#viewblob).
+
+A blob is put back as it is read, never held whole, so that a download stays
+streamed (see [Streaming](#streaming)): only a chunk that names a `_blob`
+somewhere in its text needs to be read as JSON, and any other is spliced into
+the download as it is stored. A blob that cannot be read breaks the response
+off, as a chunk that cannot be read does.
 
 ## `GET /api/ingest`: capabilities
 
@@ -449,7 +484,7 @@ secret from an address that is not a netcapture server.
 | `server`, `storage` | Free-form descriptions for display |
 | `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
 | `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
-| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional; and `events` and `event` of a capture, which a server lists with the [`events`](#events) feature. A client checks this list before it uses an optional view. |
+| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional; `events` and `event` of a capture, which a server lists with the [`events`](#events) feature; and `blob`, which it lists with the [`blobs`](#blobs) feature. A client checks this list before it uses an optional view. |
 | `features` | Optional. The [features](#features) the server offers. Absent means none. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
 
@@ -735,11 +770,12 @@ All forms accept `project` (default `default`). An unknown capture is `404`.
 | none | The capture as a HAR file |
 | `view=index` | `{ "capture": {metadata}, "count": n, "entries": [row, ...] }` |
 | `view=entry&n={n}` | `{ "capture": "{id}", "n": n, "entry": {HAR entry} }` |
-| `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }` |
+| `view=search&q={text}` | `{ "capture": "{id}", "q", "in", "scanned", "hits", "entries": [row, ...] }`, and `blobsSearched` and `blobsSkipped` with `blobs=on` |
 | `view=chunks` | `{ "capture": "{id}", "chunks": [{ "seq", "bytes", "pages", "events" }, ...] }` (optional) |
 | `view=chunk&seq={seq}` | `{ "capture": "{id}", "seq": seq, "entries": [...], "pages": [...] }`, and `"events": [...]` with the `events` feature (optional) |
 | `view=events` | `{ "capture": "{id}", "count": n, "events": [row, ...] }` (with the `events` feature) |
 | `view=event&n={n}` | `{ "capture": "{id}", "n": n, "event": {event} }` (with the `events` feature) |
+| `view=blob&digest={digest}` | A blob of the capture's project: its bytes (with the `blobs` feature) |
 
 `capture` is the metadata object in `view=index` and the id string in the other
 views.
@@ -754,17 +790,19 @@ A capture can hold tens of thousands of entries, and of events, so servers
 should produce the HAR download, `view=index`, `view=search` and
 `view=events` incrementally: write each row, entry or event into the
 response as its chunk or its events are read, rather than build the whole
-response in memory first. Hosting platforms limit responses that are
-not streamed (Vercel refuses a buffered response over 4.5 MB, which an index
-reaches at about 10,000 rows), and a buffered response holds the whole result
-in the server's memory.
+response in memory first. With the [`blobs`](#blobs) feature, a body a blob
+holds can be as large as a request, so the download and `view=entry` should
+write it as the blob is read too, and `view=blob` the blob itself. Hosting
+platforms limit responses that are not streamed (Vercel refuses a buffered
+response over 4.5 MB, which an index reaches at about 10,000 rows), and a
+buffered response holds the whole result in the server's memory.
 
 A server that fails after it has sent the status line must break off the
 response, for example by closing the connection, rather than end it, so that
 the client sees an error and not a response that only looks complete. A chunk
 that cannot be read is such a failure. It must not be passed over as if it
 were empty: the response would lack its entries, and every later `n` would
-name another entry. The same holds of a `seq`'s events.
+name another entry. The same holds of a `seq`'s events, and of a blob.
 
 ### Index rows
 
@@ -787,8 +825,8 @@ name another entry. The same holds of a `seq`'s events.
 | `type` | `_resourceType` |
 | `mime` | `response.content.mimeType` |
 | `size` | `response.content.size`, falling back to `response.bodySize` |
-| `hasBody` | `response.content.text` is non-empty |
-| `posted` | `request.postData.text` is non-empty |
+| `hasBody` | `response.content.text` is non-empty, or, with the [`blobs`](#blobs) feature, `response.content` is a reference |
+| `posted` | `request.postData.text` is non-empty, or, with the `blobs` feature, `request.postData` is a reference |
 | `tab`, `error` | `_tabId`, `_error` |
 
 A server with the [`events`](#events) feature adds the fields that join an
@@ -803,6 +841,10 @@ entry to the events, each only when the entry has the field it comes from:
 | `op` | `_operation` |
 | `target` | `_target.type`, the type alone |
 
+A server with the [`blobs`](#blobs) feature adds `"blob": true` to the row
+of an entry whose `response.content` or `request.postData` is a
+[reference](#references), and nothing to the others.
+
 The rows of `view=search` are index rows too. Index rows must never include
 request or response bodies.
 
@@ -810,6 +852,10 @@ request or response bodies.
 
 `n` is required and must be an integer ≥ 0; otherwise `400`. An `n` beyond the
 last entry is `404` with the body `{ "error": "...", "count": <entries> }`.
+
+With the [`blobs`](#blobs) feature, the entry's bodies that blobs hold are
+put back ([Reads](#reads)), unless `blobs=refs` is given, which returns the
+entry as stored.
 
 ### `view=search`
 
@@ -820,9 +866,24 @@ Case-insensitive substring match.
 | `q` | Required. Missing `q` is `400`. |
 | `in` | `url` (request URL), `body` (POST data and response body) or `all` (default) |
 | `limit` | Maximum rows. Default 50, maximum 500. |
+| `blobs` | `on` searches the text bodies blobs hold too, with the [`blobs`](#blobs) feature |
 
 `entries` and `hits` are limited by `limit`. `scanned` is always the total
 number of entries in the capture. No match is `200` with `"hits": 0`.
+
+Without `blobs=on`, a body a blob holds is not searched: a search reads the
+capture's chunks and nothing else. With it, on a server with the `blobs`
+feature, an entry whose URL and inline bodies do not match is matched by the
+text of the blobs its `response.content` and `request.postData` refer to,
+unless `in` is `url`, and the reply adds two counts:
+
+| Field | Description |
+|---|---|
+| `blobsSearched` | The blobs whose text was searched. Each is read once, however many entries refer to it. |
+| `blobsSkipped` | The blobs not searched: those past the 200 a search reads at most, and those the project lacks |
+
+A body that is base64, inline or in a blob, is not searched. A server without
+the feature ignores `blobs`, as any parameter it does not know.
 
 ### `view=chunks` and `view=chunk`
 
@@ -888,6 +949,31 @@ and of the HAR download, in the same order: entry `n` is the `n`th of them.
 Their events, likewise, are the events of `view=events` and of the
 download's `log._events`.
 
+### `view=blob`
+
+With the [`blobs`](#blobs) feature: `view=blob&digest=sha256:<64 lowercase
+hex>` returns the bytes of that blob of the capture's project, as they were
+uploaded, whether or not the capture refers to it. The capture must exist,
+as for every view: an unknown capture is `404`. A `digest` that is missing
+or is not a digest is `400`, and a blob the project does not have is `404`.
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `application/octet-stream`: a blob has no type, and what refers to it says what it is |
+| `Content-Disposition` | `attachment` |
+| `Content-Security-Policy` | A policy with `sandbox` and `default-src 'none'`, such as `sandbox; default-src 'none'`: opened as a page, it runs and loads nothing, and has no origin |
+| `Cache-Control` | `private, max-age=86400, immutable`: what is stored at a digest never changes |
+| `Repr-Digest` | `sha-256=:<the digest in base64>:` (RFC 9530), which a client checks the bytes against |
+| `X-Content-Type-Options` | `nosniff` |
+| `x-netcapture-protocol` | `1` |
+
+The bytes are the blob's, whatever form it is stored in; a server streams
+them. A client checks them against the digest before it keeps them.
+
+A server whose storage caches reads, as the application does on Vercel Blob,
+can serve a blob for a short time after it was removed. Blobs never change,
+so this is the one exception to reads reflecting completed writes.
+
 ### `view=events`
 
 With the [`events`](#events) feature. Every event of the capture as a row,
@@ -949,11 +1035,14 @@ Content-Disposition: attachment; filename="{id}.har"
 }
 ```
 
-- `entries` contains the entries of every chunk, in `seq` order.
+- `entries` contains the entries of every chunk, in `seq` order. On a server
+  with the [`blobs`](#blobs) feature, their bodies that blobs hold are put
+  back ([Reads](#reads)), so that the file is a HAR whole in itself.
 - `pages` contains the last received version of each page id, with the internal
   fields `_tabId` and `_startTs` removed.
 - `_events`, on a server with the [`events`](#events) feature, contains the
-  events of every chunk, in `seq` order, as stored, `detail` included. It
+  events of every chunk, in `seq` order, as stored, `detail` included, and
+  their references to blobs as references. It
   follows `entries`, so that a download ends `...],"_events":[...]}}`. A
   capture without events has no `_events`, and downloads as it would from a
   server without the feature.
@@ -964,7 +1053,9 @@ Content-Disposition: attachment; filename="{id}.har"
 Servers should stream the file rather than assemble it in memory (see
 [Streaming](#streaming)). Because each stored chunk is already a JSON array,
 the file can be produced by concatenating chunk contents without parsing them,
-and each `seq`'s stored events in the same way.
+and each `seq`'s stored events in the same way. A chunk whose bodies a blob
+holds is the exception: it is read, and its entries are written with the
+blobs' content in their place.
 
 ## Web UI (optional)
 
