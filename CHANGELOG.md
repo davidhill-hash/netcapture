@@ -72,8 +72,8 @@ project uses [Semantic Versioning](https://semver.org/).
   with it. It sends no more events, and warns, when a reply does not count
   the ones it was sent, and says so when the server does not offer the
   feature.
-- The `blobs` feature's uploads, on both servers, for content stored once
-  per project by its SHA-256: `have` asks which of up to 100 digests a
+- The `blobs` feature's uploads and reads, on both servers, for content
+  stored once per project by its SHA-256: `have` asks which of up to 100 digests a
   project lacks, and `blob` uploads one, as text or as base64 data, which
   the server checks for its length and digest before it stores anything,
   and refuses with 400 when it fails, so that no wrong bytes are ever kept
