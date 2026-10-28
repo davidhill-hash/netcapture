@@ -34,6 +34,11 @@
 // stop. The blobs those clients send are kept by the grace and by the rule
 // that a sweep never chooses a blob stored after it began, so that check
 // passes with the write check removed.
+//
+// A sweep then removes the directories it left empty, which an upload to the
+// project may be making at that moment. The servers this test starts are
+// given dir-race-preload.mjs, which makes that happen to an upload on
+// demand: the upload must make them again and store its blob.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -44,6 +49,9 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 import { applicationBuilt, makeUnreadable, startApplication, startReferenceServer, waitUp } from './helpers.mjs';
+
+/** Makes the first mkdir() of each blob directory of a project named dir-race-* fail as a sweep's removal of it would. */
+const DIR_RACE = new URL('./dir-race-preload.mjs', import.meta.url).href;
 
 const results = [];
 const check = (name, fn) => {
@@ -714,6 +722,24 @@ async function featureChecks(label, base, dir, { events }) {
   }
 }
 
+/**
+ * On a server started with dir-race-preload.mjs: an upload whose directories
+ * are removed while it makes them, as a sweep removes those it left empty,
+ * its shard's first and then its tmp/. It makes them again, three times at
+ * most, and stores the blob, rather than failing with 500.
+ */
+async function dirRaceChecks(label, base) {
+  const api = client(base);
+  const R = `dir-race-${RUN}`;
+  const bytes = content('dir race');
+  const reply = await api.ingest({ op: 'blob', captureId: 'blob-sweep', project: R, digest: sha(bytes), bytes: bytes.length, text: bytes.toString('utf8') });
+  const missing = await api.have(R, [sha(bytes)]);
+  check(`${label}: an upload whose directories are removed while it makes them, as a sweep removes those it left empty, makes them again and stores its blob`, () => {
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    assert.deepEqual(missing, []);
+  });
+}
+
 /** A server without the feature knows no view=blobs: GET is the listing, and DELETE a delete that names no capture. */
 async function offChecks(label, base) {
   const caps = await (await fetch(`${base}/api/ingest`)).json();
@@ -738,9 +764,10 @@ try {
       ['reference server', { NETCAPTURE_FEATURES: 'policy,events,blobs' }, true],
       ['reference server, blobs without events', { NETCAPTURE_FEATURES: 'blobs' }, false],
     ]) {
-      const server = await startReferenceServer({ secret: SECRET, env, name: 'netcapture-blob-sweep-' });
+      const server = await startReferenceServer({ secret: SECRET, env, imports: [DIR_RACE], name: 'netcapture-blob-sweep-' });
       try {
         await featureChecks(label, server.base, server.dir, { events });
+        await dirRaceChecks(label, server.base);
       } finally {
         await server.stop();
       }
@@ -752,9 +779,15 @@ try {
       await off.stop();
     }
     if (applicationBuilt()) {
-      const app = await startApplication({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-blob-sweep-app-' });
+      const app = await startApplication({
+        secret: SECRET,
+        env: { NETCAPTURE_FEATURES: 'policy,events,blobs' },
+        imports: [DIR_RACE],
+        name: 'netcapture-blob-sweep-app-',
+      });
       try {
         await featureChecks('application', app.base, app.dir, { events: true });
+        await dirRaceChecks('application', app.base);
       } finally {
         await app.stop();
       }

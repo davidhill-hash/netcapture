@@ -29,7 +29,10 @@ feature: the empty one and one of 70 bytes of text that names the suite, in
 its project `zzzz-verify`, the same on every run. It sweeps only a project of
 the run's own, `zzzz-verify-sweep-<random>`, which it leaves with no blob.
 On a filesystem, remove the directories a sweep leaves empty, as both
-servers here do, or every run leaves a few more, under a name of its own.
+servers here do, or every run leaves a few more, under a name of its own;
+an upload to the project can be making them at that moment, and its
+`mkdir`, open or rename then fails with `ENOENT` (or `ENOTDIR`), so make
+them and write again when it does.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with

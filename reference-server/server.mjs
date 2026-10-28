@@ -468,16 +468,18 @@ async function writeBlob(project, digest, bytes) {
   const tmp = join(own, 'tmp', `${randomUUID()}.tmp`);
   // A blob is at its address whole or not at all, after a crash too, and two
   // uploads of one digest each rename a whole file. A sweep removes the
-  // directories it leaves empty (removeEmptied()): one removed between its
-  // mkdir and the write is made again.
+  // directories it leaves empty (removeEmptied()), which can be while this
+  // makes them or writes in them: mkdir() itself then fails, with ENOENT, or
+  // on macOS ENOTDIR, as the open or the rename does, and the directories
+  // are made and the write made again.
   for (let attempt = 1; ; attempt++) {
-    await mkdir(dirname(path), { recursive: true });
-    await mkdir(dirname(tmp), { recursive: true });
     try {
+      await mkdir(dirname(path), { recursive: true });
+      await mkdir(dirname(tmp), { recursive: true });
       await writeDurably(tmp, data, path);
       return;
     } catch (err) {
-      if (err.code !== 'ENOENT' || attempt === 3) throw err;
+      if (!['ENOENT', 'ENOTDIR'].includes(err.code) || attempt === 3) throw err;
     }
   }
 }
@@ -872,7 +874,7 @@ async function blobReport(project, grace) {
  * empty: their shards, then sha256/, tmp/ and the project's own, each only
  * when it is empty, so that a project swept of every blob, as a conformance
  * run's project of its own is, leaves no directory behind. An upload that
- * finds a directory gone between making it and writing in it makes it again
+ * finds a directory gone while it makes it or writes in it makes it again
  * (writeBlob()). One that cannot be removed for another reason is left, with
  * a warning: its blobs are removed by then.
  */
