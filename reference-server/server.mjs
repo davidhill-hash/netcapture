@@ -487,6 +487,13 @@ async function writeBlob(project, digest, bytes) {
 
 /** The most blobs one view=search&blobs=on reads. */
 const MAX_BLOB_SEARCHES = 200;
+/**
+ * The most bytes of blobs one view=search&blobs=on reads, by the `bytes`
+ * their references give: 50 MB, which bounds a search's time. A blob is read
+ * no further than its reference says, so a reference that says less than
+ * its blob holds cannot take a search past it.
+ */
+const MAX_BLOB_SEARCH_BYTES = 50_000_000;
 
 /**
  * A project's blob as a stream of the bytes uploaded, unpacked from the gzip
@@ -530,8 +537,8 @@ const isBase64 = (holder) => holder.encoding === 'base64' || holder._encoding ==
 
 /**
  * The references of an entry that reads put back, request.postData first,
- * as { at, member, holder, digest, base64 }: references (referenceDigest())
- * in the two places a body is, and nowhere else.
+ * as { at, member, holder, digest, bytes, base64 }: references
+ * (referenceDigest()) in the two places a body is, and nowhere else.
  */
 function entryReferences(entry) {
   const found = [];
@@ -539,7 +546,7 @@ function entryReferences(entry) {
   for (const [at, member] of [['request', 'postData'], ['response', 'content']]) {
     const holder = isObject(entry[at]) ? entry[at][member] : undefined;
     const digest = referenceDigest(holder);
-    if (digest) found.push({ at, member, holder, digest, base64: isBase64(holder) });
+    if (digest) found.push({ at, member, holder, digest, bytes: holder._blob.bytes, base64: isBase64(holder) });
   }
   return found;
 }
@@ -622,11 +629,14 @@ async function* rehydrated(entry, project) {
  * Whether a blob's text holds `needle`, already in lower case, whatever the
  * case of the text: read piece by piece, the end of each piece, as long as
  * the needle less one character, kept to be searched with the next, so that
- * a needle cut across two pieces is found. Null for a blob the project lacks.
+ * a needle cut across two pieces is found. Null for a blob the project
+ * lacks, and for one that holds more than `most` bytes, which is read no
+ * further once it has.
  */
-async function blobHas(project, digest, needle) {
+async function blobHas(project, digest, needle, most = Infinity) {
   const source = await openBlob(project, digest);
   if (!source) return null;
+  let length = 0;
   try {
     const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     const keep = needle.length - 1;
@@ -638,7 +648,11 @@ async function blobHas(project, digest, needle) {
       if (/^[\udc00-\udfff]/.test(carry)) carry = text.slice(-keep - 1);
       return false;
     };
-    for await (const piece of source) if (has(carry + decoder.decode(piece, { stream: true }))) return true;
+    for await (const piece of source) {
+      length += piece.length;
+      if (length > most) return null;
+      if (has(carry + decoder.decode(piece, { stream: true }))) return true;
+    }
     return has(carry + decoder.decode());
   } finally {
     source.destroy();
@@ -1184,8 +1198,9 @@ async function captureRoute(req, res, url, rawId) {
     const needle = q.toLowerCase();
     // The blobs feature: with blobs=on, the text bodies blobs hold are
     // searched too, unless only URLs are: each blob once, at most
-    // MAX_BLOB_SEARCHES a request, the others counted as skipped, as is a
-    // blob the project lacks. A blob is read only for an entry that can
+    // MAX_BLOB_SEARCHES and MAX_BLOB_SEARCH_BYTES a request, the others
+    // counted as skipped, as is a blob the project lacks or one that holds
+    // more than its reference says. A blob is read only for an entry that can
     // still be a row: one whose URL and inline bodies do not match, while
     // the hits before it are below the limit. Base64 bodies are not
     // searched, inline or not.
@@ -1193,7 +1208,8 @@ async function captureRoute(req, res, url, rawId) {
     const found = new Map();
     const skipped = new Set();
     let tried = 0;
-    const textBlobs = (entry) => (blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64).map((ref) => ref.digest) : []);
+    let asked = 0;
+    const textRefs = (entry) => (blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64) : []);
     return stream(res, (async function* () {
       yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
       let n = 0;
@@ -1212,14 +1228,15 @@ async function captureRoute(req, res, url, rawId) {
        */
       const inBlobs = async (entry) => {
         let any = false;
-        for (const digest of textBlobs(entry)) {
+        for (const { digest, bytes } of textRefs(entry)) {
           if (!found.has(digest) && !skipped.has(digest)) {
-            if (tried >= MAX_BLOB_SEARCHES) {
+            if (tried >= MAX_BLOB_SEARCHES || asked + bytes > MAX_BLOB_SEARCH_BYTES) {
               skipped.add(digest);
               continue;
             }
             tried += 1;
-            const has = await blobHas(project, digest, needle);
+            asked += bytes;
+            const has = await blobHas(project, digest, needle, bytes);
             if (has === null) skipped.add(digest);
             else found.set(digest, has);
           }

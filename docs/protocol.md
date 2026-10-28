@@ -883,7 +883,13 @@ counts:
 | Field | Description |
 |---|---|
 | `blobsSearched` | The blobs whose text was searched. Each is read once, however many entries refer to it. A server that reads a few ahead of the entry it tests counts those too. |
-| `blobsSkipped` | The blobs not searched: those past the 200 a search reads at most, and those the project lacks |
+| `blobsSkipped` | The blobs not searched: those past what a search reads at most, those that hold more bytes than their reference says, and those the project lacks |
+
+A server bounds what one search reads, in blobs and in their bytes, and
+counts what is past its bounds as skipped. Both servers here read at most
+200 blobs, of 50,000,000 bytes in all by the `bytes` their references give,
+and read no blob further than its reference says, so that a reference that
+says less than its blob holds cannot take a search past them.
 
 A body that is base64, inline or in a blob, is not searched. A server without
 the feature ignores `blobs`, as any parameter it does not know.

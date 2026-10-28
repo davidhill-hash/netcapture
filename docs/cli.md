@@ -529,8 +529,9 @@ to 50 and is capped at 500.
 
 A body a server with the [`blobs` feature](protocol.md#blobs) keeps as a
 blob is searched only with `--blobs on`, which reads each blob a request
-refers to, at most 200 a search: the first line then says how many it read,
-and how many it did not, past those 200 or not on the server. A server
+refers to, at most 200 and 50 MB of them a search on these servers: the first
+line then says how many it read, and how many it did not, past those bounds
+or not on the server. A server
 without the feature keeps no blob, and searches as it would without
 `--blobs on`.
 

@@ -181,7 +181,9 @@ groups of three bytes. Parse only a chunk whose text holds `"_blob"`, and
 splice every other as it is stored. Answer `view=blob` with the headers the
 protocol reference lists, its `sandbox` policy among them, and a search
 with `blobs=on` with `blobsSearched` and `blobsSkipped`, reading each blob
-once and at most 200 a request. Index rows of an entry with a body in a
+once, only for an entry that can still be a row, and within bounds of your
+own, in blobs and in bytes (both servers here read at most 200 blobs and 50
+MB a request, and no blob further than its reference says). Index rows of an entry with a body in a
 blob say `hasBody` or `posted`, and `blob: true`.
 
 **Replace chunks; never append.** Store each chunk at

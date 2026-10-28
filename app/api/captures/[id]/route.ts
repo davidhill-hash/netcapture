@@ -17,7 +17,7 @@
 import { isDigest, referenceDigest } from '../../../../lib/blobs';
 import { blobsAdvertised, eventsAdvertised } from '../../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../../lib/protocol';
-import { MAX_BLOB_SEARCHES, SEARCH_AHEAD, blobHas, blobHeaders, entryReferences, filled, openSources, rehydratedAll, type OpenBlob } from '../../../../lib/rehydrate';
+import { MAX_BLOB_SEARCHES, MAX_BLOB_SEARCH_BYTES, SEARCH_AHEAD, blobHas, blobHeaders, entryReferences, filled, openSources, rehydratedAll, type OpenBlob } from '../../../../lib/rehydrate';
 import {
   authorized,
   DEFAULT_PROJECT,
@@ -369,8 +369,9 @@ export async function GET(
       const keys = await store.chunkKeys(project, id);
       // The blobs feature: with blobs=on, the text bodies blobs hold are
       // searched too, unless only URLs are: each blob once, at most
-      // MAX_BLOB_SEARCHES a request, the others counted as skipped, as is a
-      // blob the project lacks. A blob is read only for an entry that can
+      // MAX_BLOB_SEARCHES and MAX_BLOB_SEARCH_BYTES a request, the others
+      // counted as skipped, as is a blob the project lacks or one that holds
+      // more than its reference says. A blob is read only for an entry that can
       // still be a row: one whose URL and inline bodies do not match, while
       // the hits before it are below the limit. Base64 bodies are not
       // searched, inline or not.
@@ -378,16 +379,18 @@ export async function GET(
       /** Every blob read, by digest: whether its text has the needle, or null for one the project lacks. */
       const reads = new Map<string, Promise<boolean | null>>();
       const capped = new Set<string>();
-      const textBlobs = (entry: HarEntry) =>
-        blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64).map((ref) => ref.digest) : [];
+      let asked = 0;
+      const textRefs = (entry: HarEntry) => (blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64) : []);
+      const textBlobs = (entry: HarEntry) => textRefs(entry).map((ref) => ref.digest);
       const readBlobs = (entry: HarEntry) => {
-        for (const digest of textBlobs(entry)) {
+        for (const { digest, bytes } of textRefs(entry)) {
           if (reads.has(digest) || capped.has(digest)) continue;
-          if (reads.size >= MAX_BLOB_SEARCHES) {
+          if (reads.size >= MAX_BLOB_SEARCHES || asked + bytes > MAX_BLOB_SEARCH_BYTES) {
             capped.add(digest);
             continue;
           }
-          const has = blobHas(open, digest, needle);
+          asked += bytes;
+          const has = blobHas(open, digest, needle, bytes);
           // A failure waits for its entry's turn to be thrown.
           has.catch(() => {});
           reads.set(digest, has);
@@ -412,7 +415,7 @@ export async function GET(
             const inline = chunk.map(matches);
             let rows = '';
             // How far the chunk's entries have had their blobs asked for.
-            let asked = 0;
+            let queued = 0;
             for (let k = 0; k < chunk.length; k++, i++) {
               if (hits >= limit) continue;
               // The blobs of this entry and of the next few, read ahead, but
@@ -420,9 +423,9 @@ export async function GET(
               let before = hits;
               for (let j = k; j < chunk.length && j < k + SEARCH_AHEAD && before < limit; j++) {
                 if (inline[j]) before += 1;
-                else if (j >= asked) {
+                else if (j >= queued) {
                   readBlobs(chunk[j]!);
-                  asked = j + 1;
+                  queued = j + 1;
                 }
               }
               let match = inline[k]!;

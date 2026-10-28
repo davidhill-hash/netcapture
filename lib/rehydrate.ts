@@ -23,6 +23,15 @@ export type OpenBlob = (digest: string) => Promise<Readable | null>;
 /** The most blobs one view=search&blobs=on reads. */
 export const MAX_BLOB_SEARCHES = 200;
 
+/**
+ * The most bytes of blobs one view=search&blobs=on reads, by the `bytes`
+ * their references give: 50 MB, which a storage that bills transfer, as
+ * Vercel Blob does, and a search's time both bound. A blob is read no
+ * further than its reference says, so a reference that says less than its
+ * blob holds cannot take a search past it.
+ */
+export const MAX_BLOB_SEARCH_BYTES = 50_000_000;
+
 /** How many entries' blobs, at most two each, a search reads ahead of the entry it tests. */
 export const SEARCH_AHEAD = 3;
 
@@ -32,12 +41,13 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 /** Whether a body's blob holds bytes its text gives in base64: a response's content says so by `encoding`, a request's postData by `_encoding`. */
 export const isBase64 = (holder: Record<string, unknown>): boolean => holder.encoding === 'base64' || holder._encoding === 'base64';
 
-/** A reference that a read puts back: where it is in its entry, the object, its digest, and how its text is written. */
+/** A reference that a read puts back: where it is in its entry, the object, its digest and the bytes it says the blob holds, and how its text is written. */
 export interface EntryReference {
   at: 'request' | 'response';
   member: 'postData' | 'content';
   holder: Record<string, unknown>;
   digest: string;
+  bytes: number;
   base64: boolean;
 }
 
@@ -56,7 +66,7 @@ export function entryReferences(entry: unknown): EntryReference[] {
     const parent = entry[at];
     const holder = isObject(parent) ? parent[member] : undefined;
     const digest = referenceDigest(holder);
-    if (digest && isObject(holder)) found.push({ at, member, holder, digest, base64: isBase64(holder) });
+    if (digest && isObject(holder)) found.push({ at, member, holder, digest, bytes: (holder._blob as { bytes: number }).bytes, base64: isBase64(holder) });
   }
   return found;
 }
@@ -226,11 +236,13 @@ export async function* rehydratedAll(entries: readonly unknown[], open: OpenBlob
  * the case of the text: read piece by piece, the end of each piece, as long
  * as the needle less one character, kept to be searched with the next, so
  * that a needle cut across two pieces is found. Null for a blob the project
- * lacks.
+ * lacks, and for one that holds more than `most` bytes, which is read no
+ * further once it has.
  */
-export async function blobHas(open: OpenBlob, digest: string, needle: string): Promise<boolean | null> {
+export async function blobHas(open: OpenBlob, digest: string, needle: string, most = Infinity): Promise<boolean | null> {
   const source = await open(digest);
   if (!source) return null;
+  let length = 0;
   try {
     const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     const keep = needle.length - 1;
@@ -242,7 +254,11 @@ export async function blobHas(open: OpenBlob, digest: string, needle: string): P
       if (/^[\udc00-\udfff]/.test(carry)) carry = text.slice(-keep - 1);
       return false;
     };
-    for await (const piece of source) if (has(carry + decoder.decode(piece as Uint8Array, { stream: true }))) return true;
+    for await (const piece of source) {
+      length += (piece as Uint8Array).byteLength;
+      if (length > most) return null;
+      if (has(carry + decoder.decode(piece as Uint8Array, { stream: true }))) return true;
+    }
     return has(carry + decoder.decode());
   } finally {
     source.destroy();

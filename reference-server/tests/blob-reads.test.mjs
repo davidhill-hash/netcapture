@@ -4,7 +4,8 @@
 // view=entry, which a client of release 1.0 reads bodies from, and left as
 // stored by view=entry&blobs=refs and the chunk views; index rows that say a
 // body is a blob's; and view=search&blobs=on, which searches text blobs too,
-// each once, at most 200 a request:
+// each once, at most 200 and 50 MB of them a request, only for entries that
+// can still be rows:
 //
 //   GET /api/captures/<id>?project=<p>&view=blob&digest=sha256:<hex>
 //   GET /api/captures/<id>?project=<p>&view=entry&n=<n>[&blobs=refs]
@@ -77,6 +78,10 @@ const ID = `20261028T100000Z-blob-reads-${RUN.slice(0, 8)}`;
 const MANY_ID = `20261028T100001Z-blob-cap-${RUN.slice(0, 8)}`;
 /** A capture whose first entry matches inline, and whose others match by their blobs. */
 const LIMIT_ID = `20261028T100003Z-blob-limit-${RUN.slice(0, 8)}`;
+/** A capture whose blobs come to more than a search reads. */
+const BYTES_ID = `20261028T100004Z-blob-bytes-${RUN.slice(0, 8)}`;
+/** The size of each of its blobs: three fit in the 50 MB a search reads, and four do not. */
+const LARGE = 15_000_000;
 /** A capture in OTHER, through which a blob of PROJECT is not served. */
 const OTHER_ID = `20261028T100002Z-blob-other-${RUN.slice(0, 8)}`;
 /** The most text blobs one search reads. */
@@ -425,8 +430,26 @@ async function featureChecks(label, base, dir, { events }) {
       assert.deepEqual([three.hits, three.entries.map((r) => r.n), three.scanned], [3, [0, 1, 2], 21]);
       assert.ok(three.blobsSearched >= 2 && three.blobsSearched <= 2 + 2 * 3, `${three.blobsSearched} blobs searched`);
     });
+
+    // At most 50 MB of blobs a search, by what their references say, and
+    // no blob read further than its reference says: a reference that says
+    // the long text holds no bytes, then four of 15 MB, of which three fit.
+    // Once a server, as they are large.
+    if (events) {
+      const large = Array.from({ length: 4 }, (_, i) => utf8(`${'x'.repeat(LARGE - 48)}${`large ${i} ${RUN}`.padStart(48, ' ')}`));
+      for (const [i, bytes] of large.entries()) await upload(api, PROJECT, `large ${i}`, bytes);
+      await api.ingest({ op: 'start', captureId: BYTES_ID, project: PROJECT, label: 'bytes' });
+      const says = (bytes, n, said = bytes.length) => entry(n, { content: { size: bytes.length, mimeType: 'text/plain', _blob: { digest: sha(bytes), bytes: said } } });
+      await api.ingest({ op: 'chunk', captureId: BYTES_ID, project: PROJECT, seq: 1, entries: [says(BLOBS.long, 0, 0), ...large.map((bytes, i) => says(bytes, i + 1))], pages: [] });
+      const budget = JSON.parse((await api.json(api.capture(`&view=search&q=${RUN}&blobs=on`, BYTES_ID))).text);
+      check(`${label}: a search reads at most 50 MB of blobs, by what their references say, and skips the rest`, () => {
+        assert.equal(large[0].length, LARGE);
+        assert.deepEqual([budget.hits, budget.entries.map((r) => r.n), budget.blobsSearched, budget.blobsSkipped], [3, [1, 2, 3], 3, 2]);
+      });
+      check(`${label}: and a blob that holds more than its reference says is skipped, not searched`, () => assert.equal(budget.entries.some((r) => r.n === 0), false));
+    }
   } finally {
-    for (const [project, id] of [[PROJECT, ID], [PROJECT, MANY_ID], [PROJECT, LIMIT_ID], [OTHER, OTHER_ID]]) {
+    for (const [project, id] of [[PROJECT, ID], [PROJECT, MANY_ID], [PROJECT, LIMIT_ID], [PROJECT, BYTES_ID], [OTHER, OTHER_ID]]) {
       await fetch(`${base}/api/captures?id=${id}&project=${project}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).catch(() => {});
     }
     await removeUploaded(dir);

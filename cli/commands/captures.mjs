@@ -104,7 +104,8 @@ export async function entry({ client }, id, n) {
 /**
  * The requests whose URL or bodies hold `q`, as the server finds them. With
  * --blobs on, a server with the blobs feature searches the text bodies it
- * keeps as blobs too, at most 200 a search, and says how many it read; a
+ * keeps as blobs too, within the bounds it sets (200 blobs and 50 MB on
+ * the servers here), and says how many it read; a
  * server without the feature, which keeps none, ignores it.
  */
 export async function search({ client, flag }, id, q) {
