@@ -105,7 +105,8 @@ project uses [Semantic Versioning](https://semver.org/).
   its bytes as uploaded, with `application/octet-stream`, `attachment`, a
   `sandbox` policy, a private cache of a day and `Repr-Digest`;
   `view=search&blobs=on` searches the text blobs refer to too, each once
-  and at most 200 a request, as `blobsSearched` and `blobsSkipped` say; and
+  and at most 200 a request, and only for entries that can still be rows,
+  as `blobsSearched` and `blobsSkipped` say; and
   index rows of an entry with a body in a blob say `hasBody` or `posted`,
   and `blob: true`. While the application offers blobs, a store that
   rate-limits it, as Vercel Blob does, is answered with 503 and

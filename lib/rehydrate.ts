@@ -23,6 +23,9 @@ export type OpenBlob = (digest: string) => Promise<Readable | null>;
 /** The most blobs one view=search&blobs=on reads. */
 export const MAX_BLOB_SEARCHES = 200;
 
+/** How many entries' blobs, at most two each, a search reads ahead of the entry it tests. */
+export const SEARCH_AHEAD = 3;
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 

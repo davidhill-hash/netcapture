@@ -1185,7 +1185,10 @@ async function captureRoute(req, res, url, rawId) {
     // The blobs feature: with blobs=on, the text bodies blobs hold are
     // searched too, unless only URLs are: each blob once, at most
     // MAX_BLOB_SEARCHES a request, the others counted as skipped, as is a
-    // blob the project lacks. Base64 bodies are not searched, inline or not.
+    // blob the project lacks. A blob is read only for an entry that can
+    // still be a row: one whose URL and inline bodies do not match, while
+    // the hits before it are below the limit. Base64 bodies are not
+    // searched, inline or not.
     const blobSearch = BLOBS && url.searchParams.get('blobs') === 'on';
     const found = new Map();
     const skipped = new Set();
@@ -1202,23 +1205,15 @@ async function captureRoute(req, res, url, rawId) {
         const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
         return hay.toLowerCase().includes(needle);
       };
-      for await (const entries of chunkEntriesOf(capture)) {
-        if (!blobSearch) {
-          let rows = '';
-          for (const entry of entries) {
-            if (hits < limit && matches(entry)) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
-            n += 1;
-          }
-          if (rows) yield rows;
-          continue;
-        }
-        const inline = entries.map((entry) => hits < limit && matches(entry));
-        // The blobs of the entries whose inline text does not match, read
-        // before the chunk's rows are written.
-        for (const [k, entry] of entries.entries()) {
-          if (inline[k] || hits >= limit) continue;
-          for (const digest of textBlobs(entry)) {
-            if (found.has(digest) || skipped.has(digest)) continue;
+      /**
+       * Whether one of the text blobs of `entry` holds the needle, each read
+       * once a request: all of an entry's are read, as the application reads
+       * them, so that both count the same blobs searched.
+       */
+      const inBlobs = async (entry) => {
+        let any = false;
+        for (const digest of textBlobs(entry)) {
+          if (!found.has(digest) && !skipped.has(digest)) {
             if (tried >= MAX_BLOB_SEARCHES) {
               skipped.add(digest);
               continue;
@@ -1228,11 +1223,14 @@ async function captureRoute(req, res, url, rawId) {
             if (has === null) skipped.add(digest);
             else found.set(digest, has);
           }
+          if (found.get(digest) === true) any = true;
         }
+        return any;
+      };
+      for await (const entries of chunkEntriesOf(capture)) {
         let rows = '';
-        for (const [k, entry] of entries.entries()) {
-          const match = inline[k] || textBlobs(entry).some((digest) => found.get(digest) === true);
-          if (hits < limit && match) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
+        for (const entry of entries) {
+          if (hits < limit && (matches(entry) || (blobSearch && (await inBlobs(entry))))) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
           n += 1;
         }
         if (rows) yield rows;

@@ -17,7 +17,7 @@
 import { isDigest, referenceDigest } from '../../../../lib/blobs';
 import { blobsAdvertised, eventsAdvertised } from '../../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../../lib/protocol';
-import { MAX_BLOB_SEARCHES, blobHas, blobHeaders, entryReferences, filled, openSources, rehydratedAll, type OpenBlob } from '../../../../lib/rehydrate';
+import { MAX_BLOB_SEARCHES, SEARCH_AHEAD, blobHas, blobHeaders, entryReferences, filled, openSources, rehydratedAll, type OpenBlob } from '../../../../lib/rehydrate';
 import {
   authorized,
   DEFAULT_PROJECT,
@@ -370,19 +370,34 @@ export async function GET(
       // The blobs feature: with blobs=on, the text bodies blobs hold are
       // searched too, unless only URLs are: each blob once, at most
       // MAX_BLOB_SEARCHES a request, the others counted as skipped, as is a
-      // blob the project lacks. Base64 bodies are not searched, inline or
-      // not.
+      // blob the project lacks. A blob is read only for an entry that can
+      // still be a row: one whose URL and inline bodies do not match, while
+      // the hits before it are below the limit. Base64 bodies are not
+      // searched, inline or not.
       const blobSearch = blobs && query.get('blobs') === 'on';
-      const found = new Map<string, boolean>();
-      const skipped = new Set<string>();
+      /** Every blob read, by digest: whether its text has the needle, or null for one the project lacks. */
+      const reads = new Map<string, Promise<boolean | null>>();
+      const capped = new Set<string>();
       const textBlobs = (entry: HarEntry) =>
         blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64).map((ref) => ref.digest) : [];
+      const readBlobs = (entry: HarEntry) => {
+        for (const digest of textBlobs(entry)) {
+          if (reads.has(digest) || capped.has(digest)) continue;
+          if (reads.size >= MAX_BLOB_SEARCHES) {
+            capped.add(digest);
+            continue;
+          }
+          const has = blobHas(open, digest, needle);
+          // A failure waits for its entry's turn to be thrown.
+          has.catch(() => {});
+          reads.set(digest, has);
+        }
+      };
       return streamed(
         (async function* () {
           yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
           let i = 0;
           let hits = 0;
-          let tried = 0;
           const matches = (entry: HarEntry) => haystack(entry, where).toLowerCase().includes(needle);
           for await (const chunk of readInOrder(keys, (k) => store.readChunk(k))) {
             if (!blobSearch) {
@@ -394,35 +409,41 @@ export async function GET(
               if (rows) yield rows;
               continue;
             }
-            const inline = chunk.map((entry) => hits < limit && matches(entry));
-            // The blobs of the entries whose inline text does not match, read
-            // a few at a time before the chunk's rows are written.
-            const reads: string[] = [];
-            chunk.forEach((entry, k) => {
-              if (inline[k] || hits >= limit) return;
-              for (const digest of textBlobs(entry)) {
-                if (found.has(digest) || skipped.has(digest) || reads.includes(digest)) continue;
-                if (tried >= MAX_BLOB_SEARCHES) skipped.add(digest);
-                else {
-                  tried += 1;
-                  reads.push(digest);
+            const inline = chunk.map(matches);
+            let rows = '';
+            // How far the chunk's entries have had their blobs asked for.
+            let asked = 0;
+            for (let k = 0; k < chunk.length; k++, i++) {
+              if (hits >= limit) continue;
+              // The blobs of this entry and of the next few, read ahead, but
+              // not of one that the inline matches before it put past the limit.
+              let before = hits;
+              for (let j = k; j < chunk.length && j < k + SEARCH_AHEAD && before < limit; j++) {
+                if (inline[j]) before += 1;
+                else if (j >= asked) {
+                  readBlobs(chunk[j]!);
+                  asked = j + 1;
                 }
               }
-            });
-            const read = async (digest: string) => ({ digest, has: await blobHas(open, digest, needle) });
-            for await (const { digest, has } of readInOrder(reads, read)) {
-              if (has === null) skipped.add(digest);
-              else found.set(digest, has);
+              let match = inline[k]!;
+              for (const digest of match ? [] : textBlobs(chunk[k]!)) {
+                if ((await reads.get(digest)) === true) {
+                  match = true;
+                  break;
+                }
+              }
+              if (match) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(chunk[k]!, i, events, blobs));
             }
-            let rows = '';
-            chunk.forEach((entry, k) => {
-              const match = inline[k] || textBlobs(entry).some((digest) => found.get(digest) === true);
-              if (hits < limit && match) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, i, events, blobs));
-              i += 1;
-            });
             if (rows) yield rows;
           }
-          const searched = blobSearch ? `,"blobsSearched":${found.size},"blobsSkipped":${skipped.size}` : '';
+          let searched = '';
+          if (blobSearch) {
+            // Those read ahead past the last row, which are few, are counted too.
+            const results = await Promise.allSettled(reads.values());
+            const read = results.filter((r) => r.status === 'fulfilled' && r.value !== null).length;
+            const lacking = results.filter((r) => r.status === 'fulfilled' && r.value === null).length;
+            searched = `,"blobsSearched":${read},"blobsSkipped":${lacking + capped.size}`;
+          }
           yield `],"scanned":${i},"hits":${hits}${searched}}`;
         })(),
       );

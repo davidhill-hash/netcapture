@@ -875,11 +875,14 @@ Without `blobs=on`, a body a blob holds is not searched: a search reads the
 capture's chunks and nothing else. With it, on a server with the `blobs`
 feature, an entry whose URL and inline bodies do not match is matched by the
 text of the blobs its `response.content` and `request.postData` refer to,
-unless `in` is `url`, and the reply adds two counts:
+unless `in` is `url`. A server reads them only for an entry that can still
+be a row, while the rows before it are fewer than `limit`, so that a search
+whose inline matches fill its limit reads no blob. The reply adds two
+counts:
 
 | Field | Description |
 |---|---|
-| `blobsSearched` | The blobs whose text was searched. Each is read once, however many entries refer to it. |
+| `blobsSearched` | The blobs whose text was searched. Each is read once, however many entries refer to it. A server that reads a few ahead of the entry it tests counts those too. |
 | `blobsSkipped` | The blobs not searched: those past the 200 a search reads at most, and those the project lacks |
 
 A body that is base64, inline or in a blob, is not searched. A server without

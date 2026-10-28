@@ -75,6 +75,8 @@ const RUN = randomUUID();
 const ID = `20261028T100000Z-blob-reads-${RUN.slice(0, 8)}`;
 /** A capture of one entry a blob, more than one search reads. */
 const MANY_ID = `20261028T100001Z-blob-cap-${RUN.slice(0, 8)}`;
+/** A capture whose first entry matches inline, and whose others match by their blobs. */
+const LIMIT_ID = `20261028T100003Z-blob-limit-${RUN.slice(0, 8)}`;
 /** A capture in OTHER, through which a blob of PROJECT is not served. */
 const OTHER_ID = `20261028T100002Z-blob-other-${RUN.slice(0, 8)}`;
 /** The most text blobs one search reads. */
@@ -409,8 +411,22 @@ async function featureChecks(label, base, dir, { events }) {
       assert.deepEqual([capped.blobsSearched, capped.blobsSkipped, capped.hits, capped.scanned], [SEARCHES, 1, SEARCHES, SEARCHES + 1]);
       assert.deepEqual(first.entries.map((r) => r.n), [0]);
     });
+
+    // Blobs are read only for entries that can still be rows: an entry
+    // whose URL matches, then entries whose blobs all hold the needle.
+    await api.ingest({ op: 'start', captureId: LIMIT_ID, project: PROJECT, label: 'limit' });
+    const limited = [entry(0, { url: `https://shop.example.com/api/${RUN}` }), ...tiny.slice(0, 20).map((bytes, i) => entry(i + 1, { content: { size: bytes.length, mimeType: 'text/plain', _blob: { digest: sha(bytes), bytes: bytes.length } } }))];
+    await api.ingest({ op: 'chunk', captureId: LIMIT_ID, project: PROJECT, seq: 1, entries: limited, pages: [] });
+    const one = JSON.parse((await api.json(api.capture(`&view=search&q=${RUN}&blobs=on&limit=1`, LIMIT_ID))).text);
+    const three = JSON.parse((await api.json(api.capture(`&view=search&q=${RUN}&blobs=on&limit=3`, LIMIT_ID))).text);
+    check(`${label}: a search whose inline matches fill its limit reads no blob`, () =>
+      assert.deepEqual([one.hits, one.entries.map((r) => r.n), one.blobsSearched, one.blobsSkipped, one.scanned], [1, [0], 0, 0, 21]));
+    check(`${label}: and one that blobs fill reads those of the entries up to the limit, and no more than a few read ahead`, () => {
+      assert.deepEqual([three.hits, three.entries.map((r) => r.n), three.scanned], [3, [0, 1, 2], 21]);
+      assert.ok(three.blobsSearched >= 2 && three.blobsSearched <= 2 + 2 * 3, `${three.blobsSearched} blobs searched`);
+    });
   } finally {
-    for (const [project, id] of [[PROJECT, ID], [PROJECT, MANY_ID], [OTHER, OTHER_ID]]) {
+    for (const [project, id] of [[PROJECT, ID], [PROJECT, MANY_ID], [PROJECT, LIMIT_ID], [OTHER, OTHER_ID]]) {
       await fetch(`${base}/api/captures?id=${id}&project=${project}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).catch(() => {});
     }
     await removeUploaded(dir);
