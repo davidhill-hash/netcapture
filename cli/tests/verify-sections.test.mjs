@@ -624,7 +624,7 @@ try {
       // The sweep's checks ask `have` what a sweep of the run's own project removed.
       [
         '  FAIL a blob uploaded to one project is missing in another',
-        '  FAIL a sweep without a grace keeps a blob uploaded just now',
+        '  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
         '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
       ],
     ],
@@ -666,11 +666,11 @@ try {
           return [res.status, await res.json()];
         },
       },
+      // Its report does not show the run's project, so the run sends it no sweep.
       [
         '  FAIL view=blobs reports blob counts',
         '  FAIL view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
         '  FAIL view=blobs without a project lists every project that has blobs',
-        '  FAIL a project whose blobs a sweep removed is no longer in view=blobs',
       ],
     ],
     [
@@ -679,11 +679,8 @@ try {
         answer: async (method, url) =>
           method === 'DELETE' && url.searchParams.get('view') === 'blobs' ? [200, { ok: true, removed: 0, bytes: 0, kept: 2, keptBytes: 200 }] : null,
       },
-      [
-        '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
-        "  FAIL a capture's references are deleted with it, so that a sweep then removes the blobs only it referred to",
-        '  FAIL a project whose blobs a sweep removed is no longer in view=blobs',
-      ],
+      // What it says it kept is not what the report counted, so the run sends it no sweep with grace=0.
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted'],
     ],
     [
       'a server whose sweep takes no grace for a grace of 0',
@@ -694,7 +691,8 @@ try {
           return [res.status, await res.json()];
         },
       },
-      ['  FAIL a sweep without a grace keeps a blob uploaded just now', '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones'],
+      // It removed a blob with the default grace, so the run sends it no sweep with grace=0.
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted'],
     ],
     [
       // As one that counted no reference, or read a refs file as listing none.
@@ -815,6 +813,56 @@ try {
       });
     } finally {
       await fresh.stop();
+    }
+  }
+
+  {
+    // A server whose sweep, or whose report and sweep, ignore the query's
+    // project, as one that reads it from elsewhere or defaults it, works on
+    // another project than the run's. The run must never send it a sweep
+    // with grace=0, which would remove the blobs a recording to that
+    // project has uploaded and not yet referred to: such a blob, uploaded
+    // just now to acme-shop, is still there after the run.
+    for (const [what, ignored] of [
+      ['whose sweep ignores the project', ['DELETE']],
+      ['whose report and sweep ignore the project', ['GET', 'DELETE']],
+    ]) {
+      const fresh = await startReferenceServer({
+        secret: SECRET,
+        env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+        name: 'netcapture-verify-sections-',
+      });
+      const recorded = `recorded just now ${what}`;
+      const digest = `sha256:${createHash('sha256').update(recorded).digest('hex')}`;
+      const ingest = (payload) =>
+        fetch(`${fresh.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET }, body: JSON.stringify({ captureId: 'live', project: 'acme-shop', ...payload }) }).then((res) => res.json());
+      await ingest({ op: 'blob', digest, bytes: Buffer.byteLength(recorded), text: recorded });
+      const sweeps = [];
+      const p = await proxy(fresh.base, {
+        answer: async (method, url) => {
+          if (url.pathname !== '/api/captures' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('project') || !ignored.includes(method)) return null;
+          if (method === 'DELETE') sweeps.push(url.searchParams.get('grace'));
+          url.searchParams.set('project', 'acme-shop');
+          const res = await fetch(`${fresh.base}${url.pathname}${url.search}`, { method, headers: { 'x-netcapture-secret': SECRET } });
+          return [res.status, await res.json()];
+        },
+      });
+      try {
+        const result = await run(p.base);
+        const { missing } = await ingest({ op: 'have', digests: [digest] });
+        check(`a server ${what}: the run sends it no sweep with grace=0, so that a recording's blob in another project is kept`, () => {
+          assert.ok(!sweeps.includes('0'), JSON.stringify(sweeps));
+          assert.deepEqual(missing, []);
+        });
+        check(`a server ${what}: fails under "blobs", and says why it sends no such sweep`, () => {
+          const section = sectionOf(result.lines, 'blobs') ?? [];
+          assert.ok(failing(section).length > 0, section.join('\n'));
+          assert.ok(section.some((line) => /^ {2}skip {2}the sweeps/.test(line)), section.join('\n'));
+        });
+      } finally {
+        await p.close();
+        await fresh.stop();
+      }
     }
   }
 

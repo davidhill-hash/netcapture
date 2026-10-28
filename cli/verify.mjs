@@ -22,7 +22,10 @@
 // that names it (KEPT_BLOBS), in the project zzzz-verify, the same on every
 // run. It sweeps only a project of the run's own, which it leaves with no
 // blob: a sweep of zzzz-verify could remove another run's blob between its
-// upload and the chunk that refers to it.
+// upload and the chunk that refers to it. It sends a sweep that removes
+// blobs however new (grace=0) only once a report and a sweep with the
+// default grace have answered for that project alone, so that a server
+// whose sweep reaches another project never removes a recording's blobs.
 // It is safe to run against production. It exits non-zero if any check
 // fails.
 //
@@ -234,6 +237,8 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
    * run uploaded, and leaves it no blob.
    */
   const SWEPT = `zzzz-verify-sweep-${randomUUID().slice(0, 8)}`;
+  /** Whether the blobs section found that the server sweeps the project it is given, and no other: only then is it sent a sweep with grace=0. */
+  let sweepsScoped = false;
 
   // The entries of the main capture's first two chunks, as sent, for the
   // sections that read them back as stored.
@@ -1315,13 +1320,30 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       `${totals.status} ${JSON.stringify(row ?? totalsBody).slice(0, 300)}`,
     );
 
+    // A sweep with grace=0 removes every blob no capture refers to, those a
+    // recording has uploaded and not yet referred to among them. It is sent
+    // only once the report and a sweep with the default grace, which keeps
+    // such blobs, have shown the state of SWEPT and nothing else, so that a
+    // server whose sweep reaches another project than the one it is given
+    // is never sent one.
+    const reportsSwept = r1.status === 200 && r1Body?.project === SWEPT && r1Body.blobs === 2 && r1Body.referenced === 1;
+    if (!reportsSwept) {
+      log("  skip  the sweeps: the report of the run's own project did not show its two blobs, so a sweep could reach another project");
+      return;
+    }
     const [s1, s1Body] = await sweep();
     const afterDefault = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
+    const sweptOwn = s1.status === 200 && s1Body.ok === true && s1Body.removed === 0 && s1Body.kept === 2 && s1Body.keptBytes === r1Body.bytes;
     ok(
-      'a sweep without a grace keeps a blob uploaded just now',
-      s1.status === 200 && s1Body.ok === true && s1Body.removed === 0 && s1Body.kept === 2 && sameJson(afterDefault, []),
+      'a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
+      sweptOwn && sameJson(afterDefault, []),
       `${s1.status} ${JSON.stringify(s1Body).slice(0, 200)}; have ${JSON.stringify(afterDefault)}`,
     );
+    if (!sweptOwn) {
+      log("  skip  the sweeps with grace=0: the sweep with the default grace did not answer for the run's own project alone");
+      return;
+    }
+    sweepsScoped = true;
     const [s0, s0Body] = await sweep('&grace=0');
     const afterZero = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
     ok(
@@ -1476,10 +1498,15 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
     }
     // The blobs section deletes its capture in SWEPT, and sweeps SWEPT
-    // empty; again here, unchecked, in case the section stopped before.
+    // empty; again here, unchecked, in case the section stopped before. The
+    // sweep with grace=0 is sent only to a server that the section found
+    // sweeps the project it is given (sweepsScoped); a run against any
+    // other leaves SWEPT's two blobs.
     if (made.has(`${SWEPT}/${SWEPT_ID}`)) {
       await del(SWEPT, SWEPT_ID);
-      await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}&grace=0`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } }).then((res) => res.body?.cancel());
+      if (sweepsScoped) {
+        await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}&grace=0`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } }).then((res) => res.body?.cancel());
+      }
     }
     // Started again after its delete, a capture has none of its events.
     if (made.has(EVENTS_ID)) {

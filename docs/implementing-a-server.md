@@ -65,7 +65,11 @@ uploads, and, in a project of the run's own, `view=blobs` and sweeps: one
 without a grace, which keeps a blob just uploaded, one with `grace=0`,
 which removes the blob no capture refers to and keeps the one a capture
 does, and one after that capture is deleted, which removes that blob too.
-It checks what a sweep removed with `have`. It cannot make a write land
+It sends the sweeps with `grace=0` only when the report and the sweep
+without a grace have answered for the run's project alone, its two blobs
+and their size, and otherwise says it skips them: a sweep that reached
+another project with `grace=0` would remove what a recording there has
+uploaded and not yet referred to. It checks what a sweep removed with `have`. It cannot make a write land
 while a sweep runs, so test the `409` yourself. Check that blobs of every size and kind you accept are stored, at
 their address and whole, and read back, with tests of your own, as
 `reference-server/tests/blobs.test.mjs` and
