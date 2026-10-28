@@ -970,6 +970,15 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('have takes 100 digests', h100 === 200 && sameSet(h100Body.missing, hundred), `${h100} ${h100Body.missing?.length} missing`);
     const [h101] = await have([...hundred, A]);
     ok('have with more than 100 digests is 400', h101 === 400, h101);
+    // Names made only of dots, the v1 clarification, on the blob ops: their
+    // project names a directory under blobs/. Only `have` is sent with one,
+    // which a server that took the name for a path segment answers by
+    // looking a path up; a `blob` would write outside the project's blobs.
+    const [dotProject] = await post({ op: 'have', captureId: BLOBS_ID, project: '..', digests: [A] });
+    ok('a have with project ".." returns 400', dotProject === 400, dotProject);
+    const [dotId] = await post({ op: 'have', captureId: '..', project: PROJECT, digests: [A] });
+    ok('a have with a captureId made only of dots returns 400', dotId === 400, dotId);
+
     const notRefused = [];
     for (const digests of [['sha256:abc'], [A.toUpperCase()], [A.slice(7)], [42], A, undefined]) {
       const [status] = await have(digests);

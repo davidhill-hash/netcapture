@@ -585,6 +585,19 @@ try {
       [],
     ],
     [
+      // A have with such a name only looks a path up on a server that took
+      // it for a path segment, so it is safe to send; it is how a blob op
+      // that does not refuse it shows.
+      'a server whose have takes a project or captureId made only of dots',
+      {
+        upload: (payload) =>
+          payload.op === 'have' && (/^\.+$/.test(String(payload.project)) || /^\.+$/.test(String(payload.captureId)))
+            ? [200, { ok: true, missing: payload.digests }]
+            : null,
+      },
+      ['  FAIL a have with project ".." returns 400', '  FAIL a have with a captureId made only of dots returns 400'],
+    ],
+    [
       'a server whose chunk reply has no refs count',
       { reply: (payload, body) => (payload.op === 'chunk' ? { ...body, refs: undefined } : body) },
       [
