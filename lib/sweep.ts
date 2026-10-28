@@ -31,8 +31,11 @@
 // What no check sees is a write that comes after the second listing, such as
 // a chunk from a client that a `have` answered before the sweep removed what
 // it asked about: that chunk then refers to a blob the project lacks, which
-// its reads mark `_blobMissing`, never as other bytes. The grace keeps this
-// to blobs no capture has referred to for longer than it, a day by default.
+// its reads mark `_blobMissing`, never as other bytes. The grace counts from
+// a blob's upload, by the storage's time, not from when the last capture that
+// referred to it was deleted: it keeps this from the blobs uploaded within
+// it alone, and a blob uploaded longer ago can be removed as soon as no
+// capture refers to it.
 //
 // Pure orchestration: the listing, the reads and the removal are the store's.
 

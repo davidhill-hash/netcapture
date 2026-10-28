@@ -616,6 +616,9 @@ On a server with the [`blobs` feature](protocol.md#blobs), which keeps
 large bodies once per project as blobs, removes the project's blobs that
 none of its captures refers to any more and that were uploaded more than a
 day ago: a [sweep](protocol.md#delete-apicapturesviewblobs-sweep-blobs).
+The day counts from a blob's upload, not from when the last capture that
+referred to it was deleted: a blob uploaded long ago goes as soon as no
+capture refers to it.
 Nothing else removes them, deleting a capture included. `--grace` sets
 that time, in seconds or with a unit, as in `--grace 90m` or `--grace 7d`;
 `--grace 0` removes every blob no capture refers to, however new, which a
@@ -630,7 +633,7 @@ other commands wait a minute.
 
 ```
 $ netcapture gc --project blog --dry-run
-blobs/blog: 1,212 blobs (301.4M) · 88 unreferenced for more than 24h (41.0M) would be removed
+blobs/blog: 1,212 blobs (301.4M) · 88 unreferenced and uploaded more than 24h ago (41.0M) would be removed
 $ netcapture gc --project blog
 swept blobs/blog: removed 88 (41.0M) · kept 1,124 (260.4M)
 ```

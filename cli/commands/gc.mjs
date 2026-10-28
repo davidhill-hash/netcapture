@@ -83,7 +83,7 @@ export async function gc({ client, flag, has }) {
     const path = `/api/captures?${query}`;
     const report = await jsonOf(await client.api(path, {}, { idleMs: REPORT_IDLE_MS }), path);
     const within = report.unreferenced - report.removable;
-    const after = report.grace ? ` for more than ${graceText(report.grace)}` : '';
+    const after = report.grace ? ` and uploaded more than ${graceText(report.grace)} ago` : '';
     if (!report.blobs) return console.log(`blobs/${project}: no blobs`);
     console.log(
       `blobs/${project}: ${plural(report.blobs, 'blob', 'blobs')}${sized(report.bytes)} · ` +

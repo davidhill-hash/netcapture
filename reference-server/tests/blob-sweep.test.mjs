@@ -580,6 +580,27 @@ async function featureChecks(label, base, dir, { events }) {
     }
 
     {
+      // The grace counts from a blob's upload, not from when no capture
+      // referred to it any more: a blob uploaded two days ago, which a
+      // capture referred to until a moment ago, goes with the default grace.
+      const R = newProject('dereferenced');
+      const bytes = content(`dereferenced in ${R}`);
+      const digest = await api.upload(R, bytes);
+      await age(dir, R, digest, 2 * DAY);
+      await api.start(R, '20261028T153000Z-last');
+      await api.chunk(R, '20261028T153000Z-last', 1, [entry(0, digest, bytes.length)]);
+      const kept = await api.sweep(R);
+      await api.remove(R, '20261028T153000Z-last');
+      const res = await api.sweep(R);
+      const missing = await api.have(R, [digest]);
+      check(`${label}: a blob uploaded more than the grace ago is removed as soon as the last capture that referred to it is deleted`, () => {
+        assert.deepEqual([kept.status, kept.body?.removed, kept.body?.kept], [200, 0, 1], JSON.stringify(kept.body));
+        assert.deepEqual([res.status, res.body?.removed], [200, 1], JSON.stringify(res.body));
+        assert.deepEqual(missing, [digest]);
+      });
+    }
+
+    {
       // What no check sees: a `have` writes nothing, so a sweep it runs
       // beside goes on, and a chunk its client sends after the sweep refers
       // to a blob the project no longer has. Its reads say so.

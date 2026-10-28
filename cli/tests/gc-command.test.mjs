@@ -192,13 +192,13 @@ try {
     const dryZero = await run(server.base, 'gc', '--dry-run', '--project', 'acme-shop', '--grace', '0');
     const dryHour = await run(server.base, 'gc', '--project', 'acme-shop', '--grace', '90m', '--dry-run');
     const left = await missing(server.base, 'acme-shop', [R, U1, U2]);
-    check('--dry-run says what a sweep would remove, by the grace of a day, and what it would keep', () => {
+    check('--dry-run says what a sweep would remove, by the grace of a day from its upload, and what it would keep', () => {
       assert.equal(dry.code, 0, dry.stderr);
-      assert.equal(out(dry), 'blobs/acme-shop: 3 blobs (5.9K) · 1 unreferenced for more than 24h (2.0K) would be removed; 1 more, uploaded within 24h, would be kept');
+      assert.equal(out(dry), 'blobs/acme-shop: 3 blobs (5.9K) · 1 unreferenced and uploaded more than 24h ago (2.0K) would be removed; 1 more, uploaded within 24h, would be kept');
     });
     check('--dry-run with --grace 0 counts every unreferenced blob, and --grace takes minutes', () => {
       assert.equal(out(dryZero), 'blobs/acme-shop: 3 blobs (5.9K) · 2 unreferenced (3.0K) would be removed');
-      assert.equal(out(dryHour), 'blobs/acme-shop: 3 blobs (5.9K) · 1 unreferenced for more than 90m (2.0K) would be removed; 1 more, uploaded within 90m, would be kept');
+      assert.equal(out(dryHour), 'blobs/acme-shop: 3 blobs (5.9K) · 1 unreferenced and uploaded more than 90m ago (2.0K) would be removed; 1 more, uploaded within 90m, would be kept');
     });
     check('--dry-run removes nothing', () => assert.deepEqual(left, []));
 

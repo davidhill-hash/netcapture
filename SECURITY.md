@@ -161,7 +161,10 @@ setting says:
   stored as a blob is kept once for the whole project, under `blobs/` beside
   the captures, and outlives the deletion of every capture that refers to
   it, until a sweep removes it: run `netcapture gc --project <name>` once
-  captures are deleted, since nothing sweeps on its own. `--grace 0`
+  captures are deleted, since nothing sweeps on its own. The grace counts
+  from a blob's upload, so a blob uploaded more than a day ago is removed
+  as soon as no capture refers to it, one that a recording to the project
+  is about to refer to again included. `--grace 0`
   removes what no capture refers to at once, however new, a blob a
   recording to the project has just uploaded and not yet referred to
   included, which that recording then lacks: use it when nothing is

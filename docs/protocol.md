@@ -881,7 +881,11 @@ removes anything, so a write while one removes blobs is seen by the next.
   `have` told a blob was there, and that sends a chunk referring to it just
   after a sweep removed it, refers to a blob the project lacks, which reads
   give as `_blobMissing` ([Reads](#reads)), never as other bytes. The grace
-  keeps this to blobs that no capture has referred to for as long as it.
+  counts from a blob's upload, not from when no capture referred to it any
+  more, so it keeps this from the blobs uploaded within it alone: a blob
+  uploaded longer ago is removed by a sweep as soon as no capture refers to
+  it, as just after the last capture that did is deleted, also while a
+  client recording to the project is about to refer to it again.
 - A storage that caches reads can serve a removed blob for a short time
   after ([`view=blob`](#viewblob)). A client checks what a sweep removed
   with `have`, which does not read the cache.
