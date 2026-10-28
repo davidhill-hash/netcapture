@@ -32,7 +32,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, rmdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -272,15 +272,39 @@ async function featureChecks(label, base, dir, { textAtRest, limit }) {
     });
 
     // --- written whole -------------------------------------------------------------
+    // Eight uploads of one large blob at once, while its address is looked at
+    // as fast as the filesystem answers: a blob written in place would be seen
+    // there part written, as each upload truncated it and wrote it again, and
+    // `have` would report it present then.
     const large = Buffer.from(`${RUN} `.repeat(Math.floor((limit * 0.6) / (RUN.length + 1))));
     const largeDigest = sha(large);
+    const largeAt = addressOf(dir, PROJECT, largeDigest);
+    const sizes = new Set();
+    const tmpNames = new Set();
+    let uploading = true;
+    const watching = (async () => {
+      let looks = 0;
+      while (uploading || looks === 0) {
+        const info = await stat(largeAt).catch(() => null);
+        if (info) sizes.add(info.size);
+        for (const name of await readdir(join(dir, 'blobs', PROJECT, 'tmp')).catch(() => [])) tmpNames.add(name);
+        looks += 1;
+      }
+      return looks;
+    })();
     const racing = await Promise.all(Array.from({ length: 8 }, () => api.data(large)));
+    uploading = false;
+    const looks = await watching;
     uploaded.add(`${PROJECT}/${largeDigest}`);
-    const raced = await readFile(addressOf(dir, PROJECT, largeDigest));
+    const raced = await readFile(largeAt);
     check(`${label}: concurrent uploads of one digest all succeed, and leave it stored whole`, () => {
       assert.deepEqual(racing.map((r) => r.status), Array(8).fill(200));
       assert.deepEqual(raced, large);
     });
+    check(`${label}: while they are written, its address holds all of it or nothing, never part`, () =>
+      assert.deepEqual([...sizes].filter((size) => size !== large.length), [], `sizes seen in ${looks} looks: ${[...sizes].join(', ')}`));
+    check(`${label}: and what is being written is under tmp/, named .tmp`, () =>
+      assert.deepEqual([...tmpNames].filter((name) => !name.endsWith('.tmp')), []));
     const tmp = [...(await filesUnder(join(dir, 'blobs', PROJECT, 'tmp'))), ...(await filesUnder(join(dir, 'blobs', OTHER, 'tmp')))];
     check(`${label}: no temporary file is left once uploads are done, refused ones included`, () => assert.deepEqual(tmp, []));
     const stored = await filesUnder(join(dir, 'blobs'));
