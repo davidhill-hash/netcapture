@@ -1203,8 +1203,9 @@ async function captureRoute(req, res, url, rawId) {
     // counted as skipped, as is a blob the project lacks or one that holds
     // more than its reference says. A blob is read only for an entry that can
     // still be a row: one whose URL and inline bodies do not match, while
-    // the hits before it are below the limit. Base64 bodies are not
-    // searched, inline or not.
+    // the hits before it are below the limit. A blob a body refers to in
+    // base64 is not searched; an inline body is searched as its text,
+    // base64 included, as in release 1.0.
     const blobSearch = BLOBS && url.searchParams.get('blobs') === 'on';
     const found = new Map();
     const skipped = new Set();

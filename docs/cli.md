@@ -546,7 +546,8 @@ Bodies are matched as they are stored. A binary body is stored as base64, a
 response body marked `content.encoding: "base64"` and a request body marked
 `postData._encoding: "base64"`, and is matched as that base64 text, not as the
 bytes it decodes to: text inside a binary body, such as a field of a protobuf
-or gRPC-web message, is not found.
+or gRPC-web message, is not found. A binary body a server keeps as a blob is
+not searched at all, `--blobs on` or not.
 
 ### `get <id> [--out <file>]`
 

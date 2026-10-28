@@ -78,6 +78,8 @@ const ID = `20261028T100000Z-blob-reads-${RUN.slice(0, 8)}`;
 const MANY_ID = `20261028T100001Z-blob-cap-${RUN.slice(0, 8)}`;
 /** A capture whose first entry matches inline, and whose others match by their blobs. */
 const LIMIT_ID = `20261028T100003Z-blob-limit-${RUN.slice(0, 8)}`;
+/** A capture of one entry whose body is inline, in base64. */
+const B64_ID = `20261028T100005Z-blob-b64-${RUN.slice(0, 8)}`;
 /** A capture whose blobs come to more than a search reads. */
 const BYTES_ID = `20261028T100004Z-blob-bytes-${RUN.slice(0, 8)}`;
 /** The size of each of its blobs: three fit in the 50 MB a search reads, and four do not. */
@@ -404,6 +406,16 @@ async function featureChecks(label, base, dir, { events }) {
     check(`${label}: with in=url it reads none`, () => assert.deepEqual([inUrl.entries.length, inUrl.blobsSearched, inUrl.blobsSkipped], [0, 0, 0]));
     check(`${label}: inline bodies are searched as before`, () => assert.deepEqual(inline.entries.map((r) => r.n), [N(SEQ1[0])]));
 
+    // An inline body in base64 is searched as its text, as release 1.0
+    // searched it, blobs=on or not; only a blob in base64 is not.
+    const encoded = Buffer.from(`inline base64 ${RUN}`).toString('base64');
+    const piece = encoded.slice(4, 16);
+    await api.ingest({ op: 'start', captureId: B64_ID, project: PROJECT, label: 'base64' });
+    await api.ingest({ op: 'chunk', captureId: B64_ID, project: PROJECT, seq: 1, entries: [entry(0, { content: { size: 20, mimeType: 'application/octet-stream', encoding: 'base64', text: encoded } })], pages: [] });
+    const b64Plain = JSON.parse((await api.json(api.capture(`&view=search&q=${encodeURIComponent(piece)}&in=body`, B64_ID))).text);
+    const b64Blobs = JSON.parse((await api.json(api.capture(`&view=search&q=${encodeURIComponent(piece)}&in=body&blobs=on`, B64_ID))).text);
+    check(`${label}: an inline body in base64 is searched as its text, blobs=on or not, as in 1.0`, () => assert.deepEqual([b64Plain.hits, b64Blobs.hits], [1, 1]));
+
     // At most 200 blobs a search: 201 entries, each with a blob of its own.
     const tiny = Array.from({ length: SEARCHES + 1 }, (_, i) => utf8(`tiny ${i} ${RUN}`));
     for (const [i, bytes] of tiny.entries()) await upload(api, PROJECT, `tiny ${i}`, bytes);
@@ -449,7 +461,7 @@ async function featureChecks(label, base, dir, { events }) {
       check(`${label}: and a blob that holds more than its reference says is skipped, not searched`, () => assert.equal(budget.entries.some((r) => r.n === 0), false));
     }
   } finally {
-    for (const [project, id] of [[PROJECT, ID], [PROJECT, MANY_ID], [PROJECT, LIMIT_ID], [PROJECT, BYTES_ID], [OTHER, OTHER_ID]]) {
+    for (const [project, id] of [[PROJECT, ID], [PROJECT, MANY_ID], [PROJECT, LIMIT_ID], [PROJECT, BYTES_ID], [PROJECT, B64_ID], [OTHER, OTHER_ID]]) {
       await fetch(`${base}/api/captures?id=${id}&project=${project}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).catch(() => {});
     }
     await removeUploaded(dir);
