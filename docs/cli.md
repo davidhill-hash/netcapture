@@ -527,6 +527,10 @@ Case-insensitive substring search across request URLs, POST data and response
 bodies. `--in` restricts the search; the default is `all`. `--limit` defaults
 to 50 and is capped at 500.
 
+A CLI of release 1.0 has no `--blobs`: on a server with the `blobs` feature
+its search does not read the bodies kept as blobs, and finds fewer hits in a
+capture that has some than this CLI finds with `--blobs on`.
+
 A body a server with the [`blobs` feature](protocol.md#blobs) keeps as a
 blob is searched only with `--blobs on`, which reads each blob a request
 refers to, at most 200 and 50 MB of them a search on these servers: the first
