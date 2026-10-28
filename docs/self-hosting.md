@@ -298,14 +298,17 @@ version 1.
 netcapture does not delete captures automatically. Remove them with
 `netcapture rm <id>`, from the web UI, or by deleting capture directories.
 Deleting a capture leaves the blobs it refers to, which other captures of the
-project may refer to as well. A sweep of the project,
-`DELETE /api/captures?view=blobs&project=<project>`, removes the blobs that
-none of its captures refers to and that were uploaded more than a day ago
-(`&grace=<seconds>` for another time), and nothing while the project is
-being recorded: it answers 409 then, to be asked again later. Nothing sweeps
-on its own. `GET /api/captures?view=blobs&project=<project>` says what a
-sweep would remove, and `GET /api/captures?view=blobs` which projects have
-blobs, those whose captures are all deleted included. Because captures, and
+project may refer to as well. `netcapture gc --project <name>` sweeps the
+project: it removes the blobs that none of its captures refers to and that
+were uploaded more than a day ago (`--grace` for another time), and nothing
+while the project is being recorded, when it says to try again later.
+Nothing sweeps on its own: run it when you want the space back, by hand or
+from a scheduled job. `--dry-run` says what it would remove, and
+`netcapture gc --list` which projects have blobs, those whose captures are
+all deleted included. It asks the server for
+`DELETE /api/captures?view=blobs&project=<name>`
+([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)). A sweep
+removes the files of blobs, and leaves the directories that held them. Because captures, and
 the bodies kept as blobs, contain session credentials, delete them when they
 are no longer needed.
 

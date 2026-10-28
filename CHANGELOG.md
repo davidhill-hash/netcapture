@@ -166,6 +166,17 @@ project uses [Semantic Versioning](https://semver.org/).
   such bodies whole, as the server puts them back, and `netcapture search
   --blobs on` searches them too, its first line saying how many blobs it
   read (`2 hits in 1204 requests, 37 blobs searched`).
+- `netcapture gc --project <name>` sweeps a project on a server with the
+  `blobs` feature: it removes the blobs none of its captures refers to,
+  uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or
+  `--grace 0` ago, and says what it removed and kept (`swept blobs/blog:
+  removed 88 (41.0M) · kept 1,124 (260.4M)`). `--dry-run` says what it
+  would remove, and removes nothing; `gc --list` lists every project that
+  has blobs, marking those with no capture left. A sweep the server did not
+  make, because the project was written while it ran or the storage was
+  busy, is said with when to retry, and exits 1; so does `gc` on a server
+  without the feature. `--dry-run` and `--list` are the CLI's first flags
+  that take no value.
 - Gzip at rest: while it offers the `blobs` feature, the application stores
   chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
   cent of their size, and a capture's listed size is what is stored. Both

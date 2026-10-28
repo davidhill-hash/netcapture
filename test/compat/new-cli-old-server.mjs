@@ -12,7 +12,8 @@
 // (cli/tests/fixtures/), and gives it back whole. Run again, the reports
 // read only the listing. `export --format wacz` reads the capture through
 // the same download, and writes what it writes of the HAR read from a file.
-// The release's reference server is exported from its git tag (see
+// `gc`, which needs the blobs feature, says the release has none. The
+// release's reference server is exported from its git tag (see
 // test/e2e/lib/release.mjs). No browser; does not need the application
 // built.
 
@@ -78,5 +79,14 @@ await h.scenario('compat-new-cli-old-server', async (t) => {
       old.files.get('netcapture/skipped.jsonl').equals(file.files.get('netcapture/skipped.jsonl')) &&
       old.records.length === 68,
     wrote,
+  );
+
+  // The release keeps no blob, and its handshake says so: gc asks nothing of it.
+  const gc = await h.cli(['gc', '--project', 'acme-shop'], { url: server.url, allowFail: true });
+  const gcList = await h.cli(['gc', '--list'], { url: server.url, allowFail: true });
+  t.check(
+    'gc and gc --list say the release keeps no blobs, and exit 1',
+    [gc, gcList].every((r) => r.code === 1 && r.stdout === '' && r.stderr.trim() === 'this server does not keep blobs (no "blobs" feature)'),
+    JSON.stringify([gc, gcList]),
   );
 });
