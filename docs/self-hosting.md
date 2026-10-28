@@ -86,14 +86,24 @@ screenshots kept:
   not agree on; your project's usage page shows what you pay.
 - **Hobby** (2,000 advanced operations, 10,000 simple operations, 1 GB of
   storage and 10 GB of transfer a month): the hours of recording a month
-  that fit in the allowance.
+  that fit in its operations, in the table below. Storage is the other
+  limit, and the one that binds first for captures that are kept: what is
+  stored counts against the 1 GB for as long as it is kept.
 
-| Recording | Hours a month on Hobby |
+| Recording | Hours a month on Hobby, by operations |
 |---|---|
 | Network only, blobs off (the default) | about 20 |
 | Standard (actions and outlines), blobs off | about 14 |
 | Every body, snapshots and screenshots, blobs off: no snapshots or screenshots, and no body larger than one request carries, about 3 to 4 MB | about 12 |
 | Every body, snapshots and screenshots, blobs on | about 1.5 |
+
+Without blobs, the server stores chunks and events as they are, not
+compressed, so a capture takes three to seven times the space it would with
+them. An hour of network-only recording then stores about 25 to 130 MB, the
+more for a site with heavy pages, where it would store 8 to 20 MB
+compressed: 1 GB holds as few as 8 such hours, from this month and every
+month before. Delete captures you no longer need, and watch the store's size
+on your project's usage page.
 
 To record whole sites, use a Pro plan or filesystem storage.
 
