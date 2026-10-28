@@ -52,7 +52,7 @@ export async function GET(): Promise<Response> {
       'chunks',
       'chunk',
       ...(eventsAdvertised() ? ['events', 'event'] : []),
-      ...(blobsAdvertised() ? ['blob'] : []),
+      ...(blobsAdvertised() ? ['blob', 'blobs'] : []),
     ],
     features: advertisedFeatures(),
     ui: '/captures',

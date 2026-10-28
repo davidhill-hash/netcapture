@@ -117,12 +117,12 @@ project uses [Semantic Versioning](https://semver.org/).
   upload, a chunk's included, and on `view=blob` and `view=entry`, which
   open their blobs before they answer; the download and a search with
   `blobs=on`, which have sent their 200 by then, are broken off, as when
-  any read fails part way. The feature is not complete: neither server
-  removes the blobs no capture refers to yet, and no client uploads any.
-  Both servers therefore offer it, on any storage, only when
-  `NETCAPTURE_FEATURES` lists it, to test it; on Vercel Blob it is to stay
-  so, since one person recording a whole site can otherwise lock a Hobby
-  store for 30 days, and docs/self-hosting.md says what it costs there.
+  any read fails part way. No client uploads blobs yet. Both servers offer
+  the feature, on any storage, only when `NETCAPTURE_FEATURES` lists it,
+  since a deployment that has offered it cannot be rolled back to a release
+  without it; on Vercel Blob it is to stay so whatever clients come to do,
+  since one person recording a whole site can otherwise lock a Hobby store
+  for 30 days, and docs/self-hosting.md says what it costs there.
   docs/protocol.md defines the feature, the ops, what a reference is and the
   reads. The conformance
   suite checks it under `blobs`, or with `--assume blobs`, with uploads a
@@ -132,6 +132,31 @@ project uses [Semantic Versioning](https://semver.org/).
   no request removes a blob yet: the empty blob and 70 bytes of text that
   name the suite; and that the handshake lists `view=blob` with the
   feature.
+- The `blobs` feature's report and sweep, on both servers.
+  `GET /api/captures?view=blobs&project=<p>` reports a project's blobs: how
+  many, their stored size, how many its captures refer to, by the refs kept
+  for each seq, and how many a sweep would remove now (`removable`, for the
+  request's `grace`); without a project, every project that has blobs,
+  those whose captures are all deleted included, which no other listing
+  shows. `DELETE /api/captures?view=blobs&project=<p>` sweeps the project:
+  it removes the blobs none of its captures refers to that were uploaded
+  more than `grace` seconds before (a day unless it says; `grace=0` removes
+  every one), and says how many it removed and kept, and their size. A
+  sweep runs only when it is asked for: deleting a capture leaves its blobs,
+  which other captures may refer to. It lists the project, reads every refs
+  file, and lists the project again just before it removes anything; when a
+  capture was started, sent a chunk or finished, or a blob was uploaded,
+  while it ran, or a write is still in progress, it removes nothing and
+  answers `409` with `Retry-After`, so that a project being recorded is
+  never swept, and a blob a new chunk refers to is never removed. A refs
+  file that cannot be read fails the sweep before anything is removed. The
+  one race left, a chunk sent just after a sweep that removed a blob its
+  client's `have` had found, reads as `_blobMissing`, never as other bytes.
+  The handshake lists `view=blobs` with the feature; a server without it
+  answers the report as the listing and the sweep as a delete without an
+  id, `400`. docs/protocol.md defines both, and the `409` in its errors
+  table; docs/implementing-a-server.md says how to build a sweep that never
+  removes a blob a capture refers to, on files, objects or a database.
 - On a server with the `blobs` feature, `netcapture index` marks a request
   whose body the server keeps as a blob `(blob)`, `entry` and `get` give
   such bodies whole, as the server puts them back, and `netcapture search

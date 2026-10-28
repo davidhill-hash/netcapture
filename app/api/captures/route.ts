@@ -1,20 +1,100 @@
-// The capture index, newest first.
+// The capture index, newest first, and with the blobs feature the blobs of
+// a project. Every request carries the secret in its header.
 //
-//   GET    /api/captures?key=…[&project=…][&limit=…][&before=<id>]   list captures
-//   GET    /api/captures?key=…&view=projects                        list projects
-//   DELETE /api/captures?key=…&id=…[&project=…]                     delete one
+//   GET    /api/captures[?project=…][&limit=…][&before=<id>]   list captures
+//   GET    /api/captures?view=projects                        list projects
+//   DELETE /api/captures?id=…[&project=…]                     delete one
+//   GET    /api/captures?view=blobs[&project=…][&grace=…]     report blobs, every project's or one's
+//   DELETE /api/captures?view=blobs&project=…[&grace=…]       sweep a project's unreferenced blobs
 
+import { blobsAdvertised } from '../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../lib/protocol';
-import { authorized, DEFAULT_PROJECT, safeName, store } from '../../../lib/store';
+import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
+import { blobReport, graceOf, sweepBlobs, WRITTEN_RETRY_AFTER } from '../../../lib/sweep';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+// A sweep and a report read every refs file of a project, as many as the
+// project's captures have seqs: the time a download is given.
+export const maxDuration = 300;
+
+const refused = (error: string) => Response.json({ error }, { status: 400, headers: RESPONSE_HEADERS });
+
+/**
+ * Vercel Blob's rate limit, met by a report or a sweep, as the ingest route
+ * answers it while the server offers blobs: 503, and when to come back.
+ * Any other failure is a 502 that names what failed.
+ */
+function failed(err: unknown, what: string): Response {
+  if (err instanceof StorageBusy) {
+    const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
+    return Response.json(
+      { error: 'storage is busy', retryAfter },
+      { status: 503, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(retryAfter) } },
+    );
+  }
+  console.error(`[captures] ${what}`, err);
+  return Response.json({ error: `${what} failed` }, { status: 502, headers: RESPONSE_HEADERS });
+}
+
+/**
+ * The blobs feature's report: with a project, its blobs, how many of them
+ * its captures refer to, and how many a sweep with `grace` would remove;
+ * without one, every project that has blobs, with how many and their size,
+ * projects that have no capture left included. Removes nothing.
+ */
+async function reportBlobs(params: URLSearchParams): Promise<Response> {
+  const grace = graceOf(params.get('grace'));
+  if (grace === null) return refused('grace must be a number of seconds, 0 or more');
+  if (!params.has('project')) {
+    try {
+      return Response.json({ projects: await store.blobTotals() }, { headers: RESPONSE_HEADERS });
+    } catch (err) {
+      return failed(err, 'blob report');
+    }
+  }
+  const project = safeName(params.get('project'));
+  if (!project) return refused('bad project');
+  try {
+    return Response.json(await blobReport(store, project, grace), { headers: RESPONSE_HEADERS });
+  } catch (err) {
+    return failed(err, 'blob report');
+  }
+}
+
+/**
+ * The sweep: removes the project's blobs that none of its captures refers
+ * to and that were uploaded more than `grace` seconds ago, a day unless it
+ * says, or 409 and nothing removed when the project was written while it
+ * ran (lib/sweep.ts). The project is never a default: a sweep removes
+ * blobs, of the project it names.
+ */
+async function sweep(params: URLSearchParams): Promise<Response> {
+  const project = safeName(params.get('project'));
+  if (!project) return refused('a sweep needs a project');
+  const grace = graceOf(params.get('grace'));
+  if (grace === null) return refused('grace must be a number of seconds, 0 or more');
+  try {
+    const outcome = await sweepBlobs(store, project, grace);
+    if (outcome.written) {
+      return Response.json(
+        { error: 'project written during sweep', retryAfter: WRITTEN_RETRY_AFTER },
+        { status: 409, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(WRITTEN_RETRY_AFTER) } },
+      );
+    }
+    const { removed, bytes, kept, keptBytes } = outcome;
+    return Response.json({ ok: true, removed, bytes, kept, keptBytes }, { headers: RESPONSE_HEADERS });
+  } catch (err) {
+    return failed(err, 'sweep');
+  }
+}
 
 export async function GET(req: Request): Promise<Response> {
   if (!authorized(req)) {
     return Response.json({ error: 'unauthorized' }, { status: 401, headers: RESPONSE_HEADERS });
   }
   const params = new URL(req.url).searchParams;
+  // Without the feature, a view this route does not know: the listing.
+  if (params.get('view') === 'blobs' && blobsAdvertised()) return reportBlobs(params);
   // Projects are derived from the stored objects; there is no registry.
   if (params.get('view') === 'projects') {
     try {
@@ -59,6 +139,8 @@ export async function DELETE(req: Request): Promise<Response> {
     return Response.json({ error: 'unauthorized' }, { status: 401, headers: RESPONSE_HEADERS });
   }
   const params = new URL(req.url).searchParams;
+  // Without the feature, a delete like any other, which names no capture: 400.
+  if (params.get('view') === 'blobs' && blobsAdvertised()) return sweep(params);
   const id = safeName(params.get('id'));
   const project = safeName(params.get('project'), DEFAULT_PROJECT);
   if (!id || !project) return Response.json({ error: 'bad id' }, { status: 400, headers: RESPONSE_HEADERS });

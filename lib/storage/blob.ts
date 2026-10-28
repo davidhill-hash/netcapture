@@ -24,18 +24,23 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { BlobNotFoundError, BlobServiceRateLimited, del, get, head, list, put } from '@vercel/blob';
 
 import {
+  BLOB_ROOT,
   blobAtRest,
   blobKey,
+  blobOfKey,
+  blobsPrefix,
   captureKey,
   chunkRows,
   dedupePages,
   eventRows,
+  isRefsKey,
   isStorageKey,
   jsonAtRest,
   pad,
   pageOf,
   projectKey,
   readInOrder,
+  refsList,
   refsObject,
   ROOT,
   StorageBusy,
@@ -44,7 +49,7 @@ import {
   summariseProjects,
   unpacked,
 } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
+import type { BlobTotals, CaptureMeta, CaptureStore, HarEntry, ProjectSummary, StoredObject } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -172,6 +177,35 @@ async function listUnder(prefix: string) {
   return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
 }
 
+/**
+ * Every object under `prefix`, with what the report and the sweep compare
+ * two listings by (lib/sweep.ts): a put changes an object's upload time and,
+ * for other bytes, its ETag. Paged through to the end, one list() call a
+ * thousand objects, an advanced operation each; a page that fails throws, as
+ * blobFailure() gives it.
+ */
+async function objectsUnder(prefix: string): Promise<StoredObject[]> {
+  const found: StoredObject[] = [];
+  let cursor: string | undefined;
+  do {
+    let page;
+    try {
+      page = await list({ prefix, cursor, limit: 1000 });
+    } catch (err) {
+      throw blobFailure(err);
+    }
+    for (const blob of page.blobs) {
+      const written = new Date(blob.uploadedAt).getTime();
+      found.push({ key: blob.pathname, size: blob.size, written, version: `${blob.size}:${written}:${blob.etag ?? ''}` });
+    }
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
+  return found;
+}
+
+/** How many blobs one del() removes: as deleteCapture() removes a capture's objects. */
+const DELETE_BATCH = 500;
+
 export const blobStore: CaptureStore = {
   name: 'vercel-blob',
 
@@ -248,8 +282,7 @@ export const blobStore: CaptureStore = {
 
   // Read through the cache: what is at a blob's address never changes, and
   // a read the CDN answers costs no operation (BLOB_CACHE_SECONDS). A blob
-  // deleted since can be served for a short time after; nothing deletes one
-  // yet.
+  // a sweep removed can be served for a short time after.
   async readBlob(project, digest) {
     const key = blobKey(project, digest);
     let result;
@@ -262,6 +295,57 @@ export const blobStore: CaptureStore = {
     if (!result) return null;
     if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
     return unpacked(Readable.fromWeb(result.stream as WebReadableStream<Uint8Array>));
+  },
+
+  // Two listings, the project's captures and its blobs: the refs files are
+  // read past the cache, as every capture object is, so that the sweep never
+  // works from a copy older than the listing.
+  async projectObjects(project) {
+    const [captures, blobs] = await Promise.all([objectsUnder(`${projectKey(project)}/`), objectsUnder(blobsPrefix(project))]);
+    return [...captures, ...blobs];
+  },
+
+  async readRefs(key) {
+    if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
+    let result;
+    try {
+      result = await get(key, { access: 'private', useCache: false });
+    } catch (err) {
+      if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
+      throw readFailure(err);
+    }
+    if (!result) return null;
+    if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
+    return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
+  },
+
+  async blobTotals(): Promise<BlobTotals[]> {
+    const byProject = new Map<string, BlobTotals>();
+    for (const object of await objectsUnder(`${BLOB_ROOT}/`)) {
+      const blob = blobOfKey(object.key);
+      if (!blob) continue;
+      let row = byProject.get(blob.project);
+      if (!row) byProject.set(blob.project, (row = { project: blob.project, blobs: 0, bytes: 0 }));
+      row.blobs += 1;
+      row.bytes += object.size;
+    }
+    return [...byProject.values()].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+  },
+
+  // del() of an object that is not stored succeeds, so the blobs removed
+  // are those asked for. A delete is not billed. A cached read of a blob
+  // removed can still be served for a short time (docs/protocol.md,
+  // view=blob).
+  async removeBlobs(project, digests) {
+    const keys = digests.map((digest) => blobKey(project, digest));
+    for (let i = 0; i < keys.length; i += DELETE_BATCH) {
+      try {
+        await del(keys.slice(i, i + DELETE_BATCH));
+      } catch (err) {
+        throw blobFailure(err);
+      }
+    }
+    return [...digests];
   },
 
   async listCaptures(project, limit, before) {

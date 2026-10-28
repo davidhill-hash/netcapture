@@ -18,6 +18,8 @@ requirement in this document. Where the two differ, the suite is authoritative.
 - [`GET /api/captures`: list captures](#get-apicaptures-list-captures)
 - [`GET /api/captures?view=projects`: list projects](#get-apicapturesviewprojects-list-projects)
 - [`DELETE /api/captures`: delete a capture](#delete-apicaptures-delete-a-capture)
+- [`GET /api/captures?view=blobs`: report blobs](#get-apicapturesviewblobs-report-blobs)
+- [`DELETE /api/captures?view=blobs`: sweep blobs](#delete-apicapturesviewblobs-sweep-blobs)
 - [`GET /api/captures/{id}`: read a capture](#get-apicapturesid-read-a-capture)
 - [Web UI (optional)](#web-ui-optional)
 - [Storage layout](#storage-layout)
@@ -160,7 +162,8 @@ Every response with a status other than `2xx` has a JSON body:
 
 Some errors carry an additional field: `413` includes `maxChunkBytes`, an
 out-of-range `view=entry` or `view=event` includes `count`, and a `503` sent
-because the storage asks to be retried later includes `retryAfter`.
+because the storage asks to be retried later, and a `409` of a
+[sweep](#delete-apicapturesviewblobs-sweep-blobs), include `retryAfter`.
 
 | Status | Meaning |
 |---|---|
@@ -168,6 +171,7 @@ because the storage asks to be retried later includes `retryAfter`.
 | `401` | Missing or incorrect secret |
 | `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range, of an entry or an event; no chunk at that `seq` |
 | `405` | Method not supported by the route |
+| `409` | A [sweep](#delete-apicapturesviewblobs-sweep-blobs) found its project written while it ran, and removed nothing. The response carries `Retry-After`, in seconds, and the same number as `retryAfter` in its body. |
 | `413` | Chunk, or any other request body, larger than `maxChunkBytes` after decompression |
 | `503` | The storage asks to be retried later, as Vercel Blob does when it rate-limits a store. The response may carry `Retry-After`, in seconds, and the same number as `retryAfter` in its body; a client waits at least that long before it retries. |
 | `5xx` | Storage or server failure. Clients retry later. |
@@ -201,7 +205,7 @@ together. What each combination does with what was added after release 1.0:
 | Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent: the extension keeps the events it records in the browser, for **Save .har**. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
 | Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture; the extension keeps them in the browser. |
-| Extension or CLI of any release so far | A server that lists `blobs`, which servers do only to test it ([`blobs`](#blobs)) | They upload no blobs: they upload as to a server without the feature, and ignore the `refs` count in a chunk's reply. The extension notes in the policy it pins at Start that the server offered blobs. The CLI reads the blobs that captures uploaded by other clients refer to (below). |
+| Extension or CLI of any release so far | A server that lists [`blobs`](#blobs) | They upload no blobs: they upload as to a server without the feature, and ignore the `refs` count in a chunk's reply. The extension notes in the policy it pins at Start that the server offered blobs. The CLI reads the blobs that captures uploaded by other clients refer to (below). |
 | Later extension | Any, while `GET /api/ingest` goes unanswered (a network error, a timeout, a `5xx` or a `429`) | Nothing of a capture is sent, its `start` included: it is held in the browser, and the question asked again before each upload. An answer without capabilities, such as a `404`, counts as an answer that offers nothing. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Later CLI | Any | The reports (`endpoints`, `channels`, `export --format openapi`) and `export --format wacz` ([docs/export.md](export.md)) read a capture through `view=chunks` and `view=chunk` when the server lists them, and otherwise through the HAR download. A body a chunk view gives as a [reference](#references) is read from its blob with `view=blob`, on a server that lists it, and checked against its digest: by the reports when it is one they read, an API call's or a document's, by the WACZ export every one, whatever its type, at most 4 requests at a time. On a server that does not list `view=blob`, a reference is a body not seen, as its download gives it. |
@@ -236,7 +240,7 @@ server lists it.
 |---|---|
 | `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
 | `events` | A `chunk` carries page activity as events, which the server keeps by `seq` and serves as `view=events`, `view=event` and the download's `log._events`; index rows carry the fields that join an entry to the events |
-| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs |
+| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs; `view=blobs` reports a project's blobs, and a sweep removes those no capture refers to |
 
 ### `policy`
 
@@ -349,13 +353,14 @@ content. A server with the feature checks each blob against its digest
 before it stores it, and counts in every chunk's reply the blobs that chunk
 refers to.
 
-**Not complete yet.** This document defines the feature's uploads,
-references and [reads](#reads). The removal of the blobs no capture refers
-to any more is part of the feature too, and is still to be defined here.
-Until it is, a server lists `blobs` only to be tested, and a client does not
-use it: nothing would ever free the space its blobs take. The servers in
-this repository list it only when their operator names it in
-`NETCAPTURE_FEATURES`.
+A blob stays stored when no capture refers to it any more, as when the
+captures that did are deleted, until a
+[sweep](#delete-apicapturesviewblobs-sweep-blobs) of its project, which a
+client asks for, removes it; [`view=blobs`](#get-apicapturesviewblobs-report-blobs)
+says how many blobs a project has and how many a sweep would remove. A
+server never sweeps on its own, and deleting a capture never starts one.
+The servers in this repository list the feature only when their operator
+names it in `NETCAPTURE_FEATURES` ([docs/self-hosting.md](self-hosting.md#blobs-on-vercel)).
 
 - **Digest.** `sha256:` followed by the 64 lowercase hex digits of the
   SHA-256 of the blob's bytes, as in
@@ -423,12 +428,16 @@ accepted and stored all the same.
    serves blobs with [`view=blob`](#viewblob) (see [Reads](#reads)).
 7. **Searches text blobs** with [`view=search&blobs=on`](#viewsearch).
 8. **Says which index rows have a body in a blob** ([Index rows](#index-rows)).
+9. **Reports a project's blobs** with [`view=blobs`](#get-apicapturesviewblobs-report-blobs),
+   and **removes those no capture refers to** when a client asks for a
+   [sweep](#delete-apicapturesviewblobs-sweep-blobs), never otherwise, and
+   never while the project is being written.
 
 A server without the feature, or whose operator turned it off, answers
 `have` and `blob` as operations it does not know, with `400`, and has no
 `refs` in its chunks' replies: a `_blob` is then a member like any other,
-which every read gives as it was stored, and `view=blob` is a view it does
-not know.
+which every read gives as it was stored, and `view=blob` and `view=blobs`
+are views it does not know.
 
 #### Reads
 
@@ -484,7 +493,7 @@ secret from an address that is not a netcapture server.
 | `server`, `storage` | Free-form descriptions for display |
 | `maxChunkBytes` | Largest accepted chunk body in bytes, measured **after decompression** |
 | `encodings` | Accepted request body encodings. `gzip` and `identity` are required. |
-| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional; `events` and `event` of a capture, which a server lists with the [`events`](#events) feature; and `blob`, which it lists with the [`blobs`](#blobs) feature. A client checks this list before it uses an optional view. |
+| `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional; `events` and `event` of a capture, which a server lists with the [`events`](#events) feature; and `blob` of a capture and `blobs` of the listing, which it lists with the [`blobs`](#blobs) feature. A client checks this list before it uses an optional view. |
 | `features` | Optional. The [features](#features) the server offers. Absent means none. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
 
@@ -760,6 +769,106 @@ the capture.
 `removed` is the number of stored objects deleted (at least the metadata plus
 one per chunk). Deleting a capture that does not exist returns `200` with
 `"removed": 0`. A missing `id` is `400`.
+
+With the [`blobs`](#blobs) feature, the references the capture kept are
+removed with it, and the blobs it referred to stay, for the other captures
+of the project that may refer to them, until a
+[sweep](#delete-apicapturesviewblobs-sweep-blobs) removes those that none
+refers to.
+
+## `GET /api/captures?view=blobs`: report blobs
+
+With the [`blobs`](#blobs) feature. Removes nothing.
+
+`GET /api/captures?view=blobs&project={project}[&grace={seconds}]` reports
+one project's blobs, and which of them a sweep given the same `grace` would
+remove now:
+
+```json
+{
+  "project": "blog",
+  "blobs": 1212,
+  "bytes": 316041625,
+  "referenced": 1124,
+  "unreferenced": 88,
+  "unreferencedBytes": 42991616,
+  "grace": 86400,
+  "removable": 88,
+  "removableBytes": 42991616
+}
+```
+
+| Field | Description |
+|---|---|
+| `blobs`, `bytes` | How many blobs the project has, and their stored size |
+| `referenced` | How many of them a capture of the project refers to, by the references the server keeps for each `seq` |
+| `unreferenced`, `unreferencedBytes` | How many no capture refers to, and their stored size |
+| `grace` | The `grace` of the request, in seconds: 86400, a day, when it gives none |
+| `removable`, `removableBytes` | Of the unreferenced, how many were stored more than `grace` seconds ago, which a sweep would remove, and their stored size |
+
+Sizes are of what is stored, which can be compressed ([Storage
+layout](#storage-layout)). `grace` is an integer of 0 or more; anything else
+is `400`, and so is a `project` that is not a valid name.
+
+Without `project`, `GET /api/captures?view=blobs` lists every project that
+has at least one blob, ordered by name, a project whose captures are all
+deleted included, which [`view=projects`](#get-apicapturesviewprojects-list-projects)
+does not list:
+
+```json
+{ "projects": [{ "project": "blog", "blobs": 1212, "bytes": 316041625 }] }
+```
+
+Both read every blob's listing, and the report every reference its project
+keeps, so a client asks for them when a person does, not on every page it
+shows.
+
+## `DELETE /api/captures?view=blobs`: sweep blobs
+
+With the [`blobs`](#blobs) feature.
+`DELETE /api/captures?view=blobs&project={project}[&grace={seconds}]` removes
+the project's blobs that no capture of the project refers to and that were
+stored more than `grace` seconds before the sweep began, a day when the
+request gives no `grace`. `grace=0` removes every blob no capture refers
+to, however recent: a client that uploads a blob before the chunk that
+refers to it, as clients do, can lose it to such a sweep while it records.
+
+```
+200 { "ok": true, "removed": 88, "bytes": 42991616, "kept": 1124, "keptBytes": 273050009 }
+```
+
+`removed` and `bytes` count the blobs removed, and their stored size;
+`kept` and `keptBytes` those the project has after the sweep.
+
+- `project` is required: a sweep without one, or with one that is not a
+  valid name, is `400`. There is no default project. `grace` is read as for
+  the report.
+- A sweep removes blobs of its project alone.
+- **A project that is written while a sweep runs is not swept.** When a
+  capture of the project is started, sent a chunk or finished, or a blob is
+  uploaded to it, a blob it has already included, while the sweep runs, the
+  sweep removes nothing and answers
+  `409 { "error": "project written during sweep", "retryAfter": 600 }` with
+  `Retry-After`. A project that is being recorded is therefore never swept.
+  The servers in this repository list the project's objects, read every
+  reference their listing names, choose the blobs to remove, and list the
+  project again immediately before they remove anything: an object added or
+  written again between the two listings, or a write still in progress
+  when the second is made, is a write. Writing each chunk's references
+  before the chunk makes a chunk that refers to a blob the sweep chose one
+  such write.
+- A write that comes after that last check is not seen. A client that
+  `have` told a blob was there, and that sends a chunk referring to it just
+  after a sweep removed it, refers to a blob the project lacks, which reads
+  give as `_blobMissing` ([Reads](#reads)), never as other bytes. The grace
+  keeps this to blobs that no capture has referred to for as long as it.
+- A storage that caches reads can serve a removed blob for a short time
+  after ([`view=blob`](#viewblob)). A client checks what a sweep removed
+  with `have`, which does not read the cache.
+
+A server without the feature does not know `view=blobs`: it answers this
+request as a delete without an `id`, with `400`, and the report as the
+listing of captures. A client checks `views` first.
 
 ## `GET /api/captures/{id}`: read a capture
 

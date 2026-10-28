@@ -51,7 +51,7 @@ last line names what the run exercised.
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
-| 14 | Feature `blobs` (optional, and not complete: [do not list it yet](protocol.md#blobs)): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows | `handshake`, `blobs` (`--assume blobs`) |
+| 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows; `view=blobs`, and the sweep, which removes nothing while its project is written | `handshake`, `blobs` (`--assume blobs`) |
 
 No request removes a blob yet, so the `blobs` section uploads only two blobs
 a server must keep, which every run stores at the same addresses: the empty
@@ -185,6 +185,26 @@ once, only for an entry that can still be a row, and within bounds of your
 own, in blobs and in bytes (both servers here read at most 200 blobs and 50
 MB a request, and no blob further than its reference says). Index rows of an entry with a body in a
 blob say `hasBody` or `posted`, and `blob: true`.
+
+**Sweep only when asked, and never a project that is being written.** A
+sweep removes the project's blobs that no reference it keeps lists and that
+were stored more than its grace ago. Nothing else removes a blob: not
+deleting a capture, and not a timer. On a filesystem or an object store,
+list the project's objects, its captures' and its blobs', read every refs
+object the listing names, choose, and immediately before you remove
+anything list the project again. When an object was added or written again
+between the two listings, or the second finds a write still in progress,
+remove nothing and answer `409` with `Retry-After`. Compare a version that
+every write changes, the same bytes written again included: the size, the
+modification time in nanoseconds and the inode on a filesystem, where a
+rename into place gives a name a new inode, and the upload time and ETag on
+an object store; list the temporary files of writes in progress too. Fail
+the sweep, and remove nothing, when a listing or a refs object cannot be
+read: one read as listing nothing would free the blobs its chunk refers to.
+The report, `view=blobs`, is the same census without the removal. Test the
+races by holding a sweep between its two listings, as
+`reference-server/tests/blob-sweep.test.mjs` does with a FIFO in place of a
+refs file, and writing to the project meanwhile.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -320,7 +340,23 @@ CREATE TABLE refs (
 ```
 
 `have` is a lookup in `blobs` by `(project, digest)`. Inserting a blob that
-is already there is not an error: the digest names the same bytes.
+is already there is not an error: the digest names the same bytes. Set
+`uploaded_at` again when it is uploaded again, so that a sweep's grace
+counts from its last upload.
+
+A sweep is then one statement, in a transaction that takes a lock that
+the project's `chunk` and `blob` writes take too, such as
+`pg_advisory_xact_lock(hashtext(project))`, so that a chunk being written
+when it starts is either committed before it, its references with it, or
+written after:
+
+```sql
+DELETE FROM blobs b
+ WHERE b.project = $1
+   AND b.uploaded_at < now() - make_interval(secs => $2)
+   AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.project = b.project AND r.digest = b.digest)
+RETURNING b.digest, octet_length(b.data);
+```
 
 ## Web UI
 

@@ -66,8 +66,10 @@ export interface Capabilities {
    * Every view this server supports, across routes: `index`, `entry`,
    * `search`, `chunks`, `chunk`, with the events feature `events` and
    * `event`, and with the blobs feature `blob` belong to GET
-   * /api/captures/<id>, `projects` to GET /api/captures. Clients check it before using a view: a server of 1.0
-   * answers a view it does not know with the HAR download.
+   * /api/captures/<id>; `projects`, and with the blobs feature `blobs`, the
+   * report and the sweep of a project's blobs, to /api/captures. Clients
+   * check it before using a view: a server of 1.0 answers a view it does
+   * not know with the HAR download, or with the listing.
    */
   views: string[];
   /**

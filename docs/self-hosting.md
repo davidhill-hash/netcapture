@@ -52,22 +52,26 @@ Notes:
 
 The [`blobs` feature](protocol.md#blobs) stores large content once per
 project, under the digest of its bytes. It is for recording whole sites,
-every body of every type and snapshots and screenshots of the pages. It is
-not complete yet: the server stores blobs and the references to them, and
-puts their content back into downloads, but does not yet remove the blobs
-no capture refers to, and no client uploads them. The server, on any storage,
-offers blobs only when you list them in `NETCAPTURE_FEATURES`, with the
-features it offers by default, to test them:
+every body of every type and snapshots and screenshots of the pages. The
+server stores blobs and the references to them, puts their content back
+into downloads, and removes the blobs no capture refers to any more when
+it is asked to sweep a project ([Backups and retention](#backups-and-retention)),
+but no client uploads blobs yet. The server, on any storage, offers blobs
+only when you list them in `NETCAPTURE_FEATURES`, with the features it
+offers by default, since a deployment that has offered them cannot be
+rolled back to a release without them ([Upgrades](#upgrades)):
 
 ```
 NETCAPTURE_FEATURES=policy,events,blobs
 ```
 
-On Vercel Blob storage they are to stay off unless listed once they are
-complete. They multiply the storage operations a recording costs about
+On Vercel Blob storage they are to stay off unless listed, whatever clients
+come to do. They multiply the storage operations a recording costs about
 tenfold, and on a Vercel Hobby plan, a store that goes over its monthly
 allowance is locked, for every capture in it, for 30 days, so one person
-recording a whole site could lock everyone out.
+recording a whole site could lock everyone out. A sweep costs operations
+too: two listings of the project and a read of every reference its
+captures keep.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
@@ -187,7 +191,7 @@ All configuration is through environment variables.
 | `BLOB_READ_WRITE_TOKEN` | One of these two | none | Vercel Blob credentials. Set automatically when a Blob store is connected to the Vercel project. |
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
-| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Bodies already stored as blobs are kept, but until the feature is listed again the download and `view=entry` give them as references, without their content, a search does not read them, and there is no `view=blob`: a client of release 1.0 then gets no such body from `get` or `entry`. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
+| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Bodies already stored as blobs are kept, but until the feature is listed again the download and `view=entry` give them as references, without their content, a search does not read them, and there is no `view=blob`: a client of release 1.0 then gets no such body from `get` or `entry`. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel); a sweep removes those no capture refers to ([Backups and retention](#backups-and-retention)). A name the server does not implement is ignored, with a warning in its log. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -292,10 +296,16 @@ version 1.
 netcapture does not delete captures automatically. Remove them with
 `netcapture rm <id>`, from the web UI, or by deleting capture directories.
 Deleting a capture leaves the blobs it refers to, which other captures of the
-project may refer to as well, and no request removes a blob yet: remove a
-project's blobs by hand, under `blobs/<project>/`, once none of its captures
-is needed. Because captures, and the bodies kept as blobs, contain session
-credentials, delete them when they are no longer needed.
+project may refer to as well. A sweep of the project,
+`DELETE /api/captures?view=blobs&project=<project>`, removes the blobs that
+none of its captures refers to and that were uploaded more than a day ago
+(`&grace=<seconds>` for another time), and nothing while the project is
+being recorded: it answers 409 then, to be asked again later. Nothing sweeps
+on its own. `GET /api/captures?view=blobs&project=<project>` says what a
+sweep would remove, and `GET /api/captures?view=blobs` which projects have
+blobs, those whose captures are all deleted included. Because captures, and
+the bodies kept as blobs, contain session credentials, delete them when they
+are no longer needed.
 
 ## Reference server
 
