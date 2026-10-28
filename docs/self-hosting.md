@@ -56,7 +56,7 @@ every body of every type and snapshots and screenshots of the pages. The
 server stores blobs and the references to them, puts their content back
 into downloads, and removes the blobs no capture refers to any more when
 it is asked to sweep a project ([Backups and retention](#backups-and-retention)),
-but no client uploads blobs yet. The server, on any storage, offers blobs
+but of the clients only `netcapture import` uploads blobs yet. The server, on any storage, offers blobs
 only when you list them in `NETCAPTURE_FEATURES`, with the features it
 offers by default, since a deployment that has offered them cannot be
 rolled back to a release without them ([Upgrades](#upgrades)):

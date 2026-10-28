@@ -117,7 +117,7 @@ project uses [Semantic Versioning](https://semver.org/).
   upload, a chunk's included, and on `view=blob` and `view=entry`, which
   open their blobs before they answer; the download and a search with
   `blobs=on`, which have sent their 200 by then, are broken off, as when
-  any read fails part way. No client uploads blobs yet. Both servers offer
+  any read fails part way. The extension uploads no blobs yet. Both servers offer
   the feature, on any storage, only when `NETCAPTURE_FEATURES` lists it,
   since a deployment that has offered it cannot be rolled back to a release
   without it; on Vercel Blob it is to stay so whatever clients come to do,
@@ -166,6 +166,23 @@ project uses [Semantic Versioning](https://semver.org/).
   such bodies whole, as the server puts them back, and `netcapture search
   --blobs on` searches them too, its first line saying how many blobs it
   read (`2 hits in 1204 requests, 37 blobs searched`).
+- `netcapture import` to a server with the `blobs` feature stores each body
+  of 64 KB or more, a response's or a request's, as a blob of the project,
+  as a client stores it there: it asks `have` which of a chunk's blobs the
+  project lacks, uploads those two at a time, then sends the chunk with
+  references, and says how many bodies went as blobs (`214 bodies as blobs
+  (96.1M; 61 already stored)`), so that bodies a project has already, from
+  an earlier import or another capture, are not uploaded again. A body as a
+  download gives it, its text beside a `_blob`, is a reference again, by the
+  digest of its text, and a reference the file holds keeps going as one,
+  without the `_blobMissing` a read wrote. Text that is not well-formed
+  Unicode, base64 the server would not write back the same, a blob the
+  server refuses and one whose upload would not fit its limit go inline. A
+  chunk reply that does not count the chunk's references has the chunk sent
+  again inline, with a warning, and the rest of the import inline too; a
+  `have` the server does not know turns blobs off for the import, which it
+  says. Every upload the storage is too busy for (`503`) is sent again,
+  after the wait it asks for, up to three times.
 - `netcapture gc --project <name>` sweeps a project on a server with the
   `blobs` feature: it removes the blobs none of its captures refers to,
   uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or

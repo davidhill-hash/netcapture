@@ -577,6 +577,32 @@ events it is sent, as when its operator has just turned the feature off,
 `import` sends no more of them and warns. `get` and then `import` copy a
 capture, events included, to another project or another server.
 
+To a server with the [`blobs` feature](protocol.md#blobs), a body of 64 KB
+or more, a response's or a request's, is stored as a blob of the project:
+`import` asks the server which of a chunk's blobs the project lacks,
+uploads those, two at a time, and refers to each from its entry, so that a
+body the project has already, from an earlier import or another capture, is
+not uploaded again. A line before the last says how many bodies went as
+blobs:
+
+```
+$ netcapture import walkthrough.har --project blog
+  31 chunks uploaded
+  214 bodies as blobs (96.1M; 61 already stored)
+20261014-091200-imported-walkthrough  [blog]  4212 requests  1903 events
+```
+
+A body that goes inline instead, as to a server without the feature, is
+one whose text is not well-formed Unicode, whose base64 is not as the
+server would write it back, or whose upload would not fit the server's
+limit; one the server refuses as a blob goes inline too. If the server does
+not count the blobs a chunk refers to, as when its operator has just turned
+the feature off, `import` warns, sends that chunk again with its bodies
+inline, and stores no more blobs. The references a file holds already, as
+the snapshots and screenshots in its events, go as they are. `get` puts
+every body back, so `get` and then `import` keep a capture's bodies whole
+either way.
+
 ### `rm <id>`
 
 Deletes a capture permanently. On a server with the
