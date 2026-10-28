@@ -598,11 +598,17 @@ async function featureChecks(label, base, dir, { events }) {
       await api.remove(R, '20261028T153000Z-last');
       const res = await api.sweep(R);
       const missing = await api.have(R, [digest]);
+      const left = await readdir(join(dir, 'blobs', R), { recursive: true }).catch((err) => (err.code === 'ENOENT' ? null : err.code));
       check(`${label}: a blob uploaded more than the grace ago is removed as soon as the last capture that referred to it is deleted`, () => {
         assert.deepEqual([kept.status, kept.body?.removed, kept.body?.kept], [200, 0, 1], JSON.stringify(kept.body));
         assert.deepEqual([res.status, res.body?.removed], [200, 1], JSON.stringify(res.body));
         assert.deepEqual(missing, [digest]);
       });
+      check(`${label}: ... and the sweep that removed the project's last blob leaves no directory of its blobs`, () => assert.equal(left, null, JSON.stringify(left)));
+      const again = await api.upload(R, bytes);
+      const back = await api.have(R, [again]);
+      check(`${label}: ... and a blob uploaded to the project then is stored, its directories made again`, () => assert.deepEqual(back, []));
+      await age(dir, R, again, 2 * DAY);
     }
 
     {

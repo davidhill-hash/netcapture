@@ -170,8 +170,9 @@ project uses [Semantic Versioning](https://semver.org/).
   table; docs/implementing-a-server.md says how to build a sweep that never
   removes a blob a capture refers to, on files, objects or a database. The
   conformance suite checks the report and sweeps under `blobs`, in a project
-  of the run's own, which it leaves with no blob: a sweep without a grace
-  keeps a blob just uploaded, one with `grace=0` removes the blob no capture
+  of the run's own, which it leaves with no blob (and on the filesystem
+  with no directory, as a sweep there removes the directories it leaves
+  empty): a sweep without a grace keeps a blob just uploaded, one with `grace=0` removes the blob no capture
   refers to and keeps the one a capture does, and once that capture is
   deleted removes that one too, each checked with `have`.
 - On a server with the `blobs` feature, `netcapture index` marks a request

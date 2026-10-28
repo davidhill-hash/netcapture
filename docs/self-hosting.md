@@ -256,8 +256,8 @@ at the end of the run, including when checks fail. On a server with the
 one and 70 bytes of text that name the suite, at the same addresses on every
 run; every other blob it sends there is one the server must refuse. It
 sweeps only a project of the run's own, `zzzz-verify-sweep-<random>`, which
-it leaves with no blob, and on filesystem storage with the empty directories
-that held them. It exits
+it leaves with no blob, and on filesystem storage with no directory, as a
+sweep removes the directories it leaves empty. It exits
 with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.
@@ -328,7 +328,8 @@ schedule them on Hobby. `--dry-run` says what it would remove, and
 all deleted included. It asks the server for
 `DELETE /api/captures?view=blobs&project=<name>`
 ([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)). A sweep
-removes the files of blobs, and leaves the directories that held them. Because captures, and
+removes the files of blobs, and on filesystem storage the directories it
+leaves empty, the project's own once it has no blob. Because captures, and
 the bodies kept as blobs, contain session credentials, delete them when they
 are no longer needed.
 

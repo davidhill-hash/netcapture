@@ -466,11 +466,20 @@ async function writeBlob(project, digest, bytes) {
   await removeLeftovers(project).catch((err) => console.warn(`could not remove what writes left under tmp/ of ${project}: ${err}`));
   // Named .tmp, as every temporary file is, which every walk of the tree skips.
   const tmp = join(own, 'tmp', `${randomUUID()}.tmp`);
-  await mkdir(dirname(path), { recursive: true });
-  await mkdir(dirname(tmp), { recursive: true });
   // A blob is at its address whole or not at all, after a crash too, and two
-  // uploads of one digest each rename a whole file.
-  await writeDurably(tmp, data, path);
+  // uploads of one digest each rename a whole file. A sweep removes the
+  // directories it leaves empty (removeEmptied()): one removed between its
+  // mkdir and the write is made again.
+  for (let attempt = 1; ; attempt++) {
+    await mkdir(dirname(path), { recursive: true });
+    await mkdir(dirname(tmp), { recursive: true });
+    try {
+      await writeDurably(tmp, data, path);
+      return;
+    } catch (err) {
+      if (err.code !== 'ENOENT' || attempt === 3) throw err;
+    }
+  }
 }
 
 // --- reading blobs back (the blobs feature) ----------------------------------
@@ -858,6 +867,27 @@ async function blobReport(project, grace) {
   return report;
 }
 
+/**
+ * Removes the directories of a project's blobs that removing `digests` left
+ * empty: their shards, then sha256/, tmp/ and the project's own, each only
+ * when it is empty, so that a project swept of every blob, as a conformance
+ * run's project of its own is, leaves no directory behind. An upload that
+ * finds a directory gone between making it and writing in it makes it again
+ * (writeBlob()). One that cannot be removed for another reason is left, with
+ * a warning: its blobs are removed by then.
+ */
+async function removeEmptied(project, digests) {
+  const own = blobsOf(project);
+  const shards = [...new Set(digests.map((digest) => dirname(blobPath(project, digest))))];
+  for (const dir of [...shards, join(own, 'sha256'), join(own, 'tmp'), own]) {
+    try {
+      await rmdir(dir);
+    } catch (err) {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) console.warn(`could not remove an empty blob directory ${dir}: ${err}`);
+    }
+  }
+}
+
 /** The sweep, as the section above says: { removed, bytes, kept, keptBytes }, or { written: true } and nothing removed. */
 async function sweepBlobs(project, grace) {
   const start = Date.now();
@@ -885,6 +915,7 @@ async function sweepBlobs(project, grace) {
       if (err.code !== 'ENOENT') throw err;
     }
   }
+  await removeEmptied(project, chosen.map(([digest]) => digest));
   const blobsAfter = after.filter((file) => blobAt(file.key, project));
   const more = removable.length > chosen.length ? { more: true } : {};
   return { removed, bytes, kept: blobsAfter.length - removed, keptBytes: sizes(blobsAfter) - bytes, ...more };

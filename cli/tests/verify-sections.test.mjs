@@ -802,14 +802,25 @@ try {
       name: 'netcapture-verify-sections-',
     });
     try {
+      const directories = async () =>
+        (await readdir(fresh.dir, { recursive: true, withFileTypes: true }))
+          .filter((item) => item.isDirectory())
+          .map((item) => relative(fresh.dir, join(item.parentPath, item.name)))
+          .sort();
       const result = await run(fresh.base);
+      const afterOne = await directories();
       const again = await run(fresh.base);
+      const afterTwo = await directories();
       const left = (await readdir(fresh.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => relative(fresh.dir, join(item.parentPath, item.name)));
       check('a run against a server with every feature passes, and leaves no file in its data directory but those two blobs, after two runs as after one', () => {
         assert.deepEqual(failing(result.lines), []);
         assert.deepEqual(failing(again.lines), []);
         assert.ok(sectionOf(result.lines, 'blobs'), 'the blobs section ran');
         assert.deepEqual(left.sort(), LEFT);
+      });
+      check('... and no directory of the project of its own that it sweeps, so that a second run leaves the directories the first did', () => {
+        assert.deepEqual(afterOne.filter((path) => path.includes('zzzz-verify-sweep')), []);
+        assert.deepEqual(afterTwo, afterOne);
       });
     } finally {
       await fresh.stop();

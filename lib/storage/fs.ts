@@ -307,6 +307,28 @@ export function createFsStore(rootDir: string): CaptureStore {
     return own;
   };
 
+  /**
+   * Removes the directories of a project's blobs that removing `digests`
+   * left empty: their shards, then sha256/, tmp/ and the project's own, each
+   * only when it is empty, so that a project swept of every blob, as a
+   * conformance run's project of its own is, leaves no directory behind. An
+   * upload that finds a directory gone between making it and writing in it
+   * makes it again (writeBlob()). One that cannot be removed for another
+   * reason is left, with a warning: its blobs are removed by then.
+   */
+  async function removeEmptied(project: string, digests: string[]) {
+    const own = blobsDir(project);
+    const shards = [...new Set(digests.map((digest) => dirname(blobPath(project, digest))))];
+    for (const dir of [...shards, join(own, 'sha256'), join(own, 'tmp'), own]) {
+      try {
+        await rmdir(dir);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? '';
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code)) console.warn('[store] could not remove an empty blob directory:', dir, String(err));
+      }
+    }
+  }
+
   return {
     name: `filesystem (${base})`,
 
@@ -376,9 +398,18 @@ export function createFsStore(rootDir: string): CaptureStore {
       // bytes. Named .tmp, as every temporary file is, which every walk of
       // the tree skips.
       const tmp = blobPathOf(project, 'tmp', `${randomUUID()}.tmp`);
-      await mkdir(dirname(path), { recursive: true });
-      await mkdir(dirname(tmp), { recursive: true });
-      await writeDurably(tmp, data, path);
+      // A sweep removes the directories it leaves empty (removeBlobs()): one
+      // removed between its mkdir and the write is made again.
+      for (let attempt = 1; ; attempt++) {
+        await mkdir(dirname(path), { recursive: true });
+        await mkdir(dirname(tmp), { recursive: true });
+        try {
+          await writeDurably(tmp, data, path);
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || attempt === 3) throw err;
+        }
+      }
     },
 
     async readBlob(project, digest) {
@@ -455,6 +486,7 @@ export function createFsStore(rootDir: string): CaptureStore {
         }
       };
       for (let i = 0; i < digests.length; i += 16) await Promise.all(digests.slice(i, i + 16).map(remove));
+      await removeEmptied(project, digests);
       return removed;
     },
 
