@@ -56,6 +56,15 @@ export function blobOf(holder, base64) {
   return { digest, bytes: bytes.length, reference: { ...kept, _blob: { digest, bytes: bytes.length } }, upload: base64 ? { data: text } : { text } };
 }
 
+/**
+ * Whether a body's text is base64, as the servers decide it when they put a
+ * blob back (docs/protocol.md, Reads): `encoding` or `_encoding` is
+ * "base64", on a response's content and on a request's postData alike. A
+ * HAR from another tool can mark either either way, and a blob of the text
+ * itself would be read back as base64 of it.
+ */
+const isBase64 = (holder) => holder?.encoding === 'base64' || holder?._encoding === 'base64';
+
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 /** Whether a body is a reference, as docs/protocol.md defines one: a well-formed `_blob`, and no `text` member. */
 const isReference = (holder) =>
@@ -197,8 +206,8 @@ export async function importFile({ client, flag }, file) {
   const itemOf = (entry) => {
     const parts = {};
     if (blobs) {
-      const content = blobOf(entry?.response?.content, entry?.response?.content?.encoding === 'base64');
-      const postData = blobOf(entry?.request?.postData, entry?.request?.postData?._encoding === 'base64');
+      const content = blobOf(entry?.response?.content, isBase64(entry?.response?.content));
+      const postData = blobOf(entry?.request?.postData, isBase64(entry?.request?.postData));
       // Its op, with every member, must fit the server's limit, less what a client keeps for the rest of a request.
       const fits = (part) => {
         if (!part) return null;

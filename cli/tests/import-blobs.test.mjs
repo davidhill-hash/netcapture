@@ -301,6 +301,33 @@ try {
       await small.stop();
     }
   }
+  {
+    // A HAR from another tool can mark a base64 body either way: `encoding`
+    // on a request's postData, `_encoding` on a response's content. The
+    // servers take either, on either, for base64 (docs/protocol.md, Reads),
+    // so the import does too: the blob holds the decoded bytes, and a
+    // download gives back the file's text, not base64 of it.
+    const DATA = Buffer.alloc(70_000, 5);
+    DATA.write('posted as base64', 0, 'latin1');
+    const SHOWN = Buffer.alloc(75_000, 9);
+    SHOWN.write('shown as base64', 0, 'latin1');
+    const marked = [
+      entry(0, { postData: { mimeType: 'application/octet-stream', encoding: 'base64', text: DATA.toString('base64') } }),
+      entry(1, { content: { size: SHOWN.length, mimeType: 'application/octet-stream', _encoding: 'base64', text: SHOWN.toString('base64') } }),
+    ];
+    const markedFile = join(dir, 'marked.har');
+    await writeFile(markedFile, JSON.stringify({ log: { version: '1.2', creator: { name: 'other-tool', version: '1' }, pages: [], entries: marked } }));
+    const result = await runImport(withBlobs.base, 'blog', markedFile);
+    const id = idOf(result);
+    const rows = await stored(withBlobs.base, 'blog', id);
+    const har = await download(withBlobs.base, 'blog', id);
+    check("a body marked base64 by the other member, a postData's encoding or a content's _encoding, is a blob of the bytes it decodes to", () => {
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(rows[0].request.postData._blob, { digest: sha(DATA), bytes: DATA.length });
+      assert.deepEqual(rows[1].response.content._blob, { digest: sha(SHOWN), bytes: SHOWN.length });
+    });
+    check('... and get gives back its text as the file had it', () => assert.deepEqual(bodies(har.log.entries), bodies(marked)));
+  }
 } finally {
   await withBlobs.stop();
   await withoutBlobs.stop();
