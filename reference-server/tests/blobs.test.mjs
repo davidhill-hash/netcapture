@@ -32,7 +32,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, readdir, rm, rmdir } from 'node:fs/promises';
+import { readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -358,15 +358,38 @@ async function refsChecks(label, base, dir, { events }) {
       assert.equal(removed, null);
     });
 
+    // A seq sent again with other references, whose chunk then fails to be
+    // stored: the chunk stored before still refers to what it did, and a
+    // sweep keeps what the refs file lists, so it must list that still.
+    await chunk(4, { entries: [entry(7, ref(A))] });
+    const chunks = join(dir, 'captures', PROJECT, REFS_ID, 'chunks');
+    await rename(chunks, `${chunks}.aside`);
+    // A file where the directory was: no chunk can be written, whoever runs the test.
+    await writeFile(chunks, 'not a directory');
+    const failed = await chunk(4, { entries: [entry(7, ref(B))] });
+    const during = await refsOf(dir, 4);
+    await rm(chunks);
+    await rename(`${chunks}.aside`, chunks);
+    const retried = await chunk(4, { entries: [entry(7, ref(B))] });
+    const after = await refsOf(dir, 4);
+    check(`${label}: a seq sent again whose chunk is not stored still lists the references of the chunk that is, and the new ones`, () => {
+      assert.notEqual(failed.status, 200, JSON.stringify(failed.body));
+      assert.deepEqual(during, [A, B].sort());
+    });
+    check(`${label}: and once its chunk is stored, only its own`, () => {
+      assert.equal(retried.body?.refs, 1, JSON.stringify(retried.body));
+      assert.deepEqual(after, [B]);
+    });
+
     await chunk(3, { entries: [entry(6, ref(E))] });
     const before = await refsOf(dir, 3);
     const deleted = await (await fetch(`${base}/api/captures?id=${REFS_ID}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } })).json();
     const left = await filesUnder(join(dir, 'captures', PROJECT, REFS_ID));
     check(`${label}: deleting the capture removes its refs files, and counts them`, () => {
       assert.deepEqual(before, [E]);
-      // The meta, three chunks, seq 1's pages and seq 3's refs: seq 1's
-      // events went when it was sent again without them.
-      assert.equal(deleted.removed, 6, JSON.stringify(deleted));
+      // The meta, four chunks, seq 1's pages and the refs of seqs 3 and 4:
+      // seq 1's events went when it was sent again without them.
+      assert.equal(deleted.removed, 8, JSON.stringify(deleted));
       assert.deepEqual(left, []);
     });
   } finally {

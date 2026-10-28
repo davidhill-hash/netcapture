@@ -137,10 +137,16 @@ export interface CaptureStore {
    */
   writeBlob(project: string, digest: string, bytes: Uint8Array, options?: AtRest): Promise<void>;
   /**
+   * The digests one seq's chunk references, as refs/<seq>.json in the capture
+   * holds them; [] when it has none. Throws when they cannot be read.
+   */
+  readRefs(project: string, id: string, seq: number): Promise<string[]>;
+  /**
    * Stores the digests one seq's chunk references, as refs/<seq>.json in the
    * capture, replacing what that seq had; an empty list removes them. They
-   * are what a later sweep of the project's blobs keeps, so the route stores
-   * them before the chunk and removes them only after it: in between, a
+   * are what a later sweep of the project's blobs keeps, so the route makes
+   * them, before the chunk, both what the seq had and what it will have, and
+   * only once the chunk is stored what it has: whichever chunk is stored, a
    * capture may list more than it references, never less.
    */
   writeRefs(project: string, id: string, seq: number, digests: string[]): Promise<void>;

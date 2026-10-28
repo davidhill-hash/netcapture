@@ -271,6 +271,24 @@ export async function blobAtRest(bytes: Uint8Array, compress: boolean): Promise<
 }
 
 /**
+ * The digests a stored refs object lists, given its text, or [] for `null`,
+ * which a store's read returns when there is none. A refs object that does
+ * not hold a list of digests lists none a sweep could keep; it is reported,
+ * and read as none, so that the seq can be sent again and replace it.
+ */
+export function storedRefs(text: string | null, key: string): string[] {
+  if (text === null) return [];
+  try {
+    const value: unknown = JSON.parse(text);
+    if (Array.isArray(value) && value.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) return value;
+  } catch {
+    // reported below
+  }
+  console.warn('[store] refs that are not a list of digests:', key);
+  return [];
+}
+
+/**
  * The JSON array a stored object holds, given its text, or [] for `null`, which
  * a store's read returns when there is no such object. Anything else throws,
  * text that is not JSON or not an array included: a chunk, pages or events

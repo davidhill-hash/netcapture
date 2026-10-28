@@ -123,10 +123,12 @@ not have as it came.
 
 **Keep each `seq`'s references, written before its chunk.** They are how a
 server knows which blobs its captures still refer to. Replace them with the
-chunk, and remove them with the capture. Write them before the chunk, and
-remove them, when a `seq` is sent again without references, only after its
-chunk is stored: a failure in between then leaves a capture listing more
-references than it has, never fewer.
+chunk, and remove them with the capture. Before you store a chunk, list for
+its `seq` both the references it had and those of the chunk you are about to
+store; once the chunk is stored, list only its own, or remove them when it
+has none. A failure in between then leaves a capture listing more
+references than it has, never fewer, whichever chunk it holds. In a
+database, replace them with the chunk in one transaction instead.
 
 **Keep blobs beside the captures.** Store them under a root of their own,
 such as `blobs/<project>/`, never below `captures/<project>/`, where a

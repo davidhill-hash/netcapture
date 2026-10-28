@@ -33,6 +33,7 @@ import {
   ROOT,
   StorageBusy,
   storedArray,
+  storedRefs,
   storedText,
   summariseProjects,
 } from './shared';
@@ -160,6 +161,11 @@ export const blobStore: CaptureStore = {
     // listing first to find out whether it had some.
     if (events.length) await writeJson(pathname, events, Boolean(options?.compress));
     else await del(pathname);
+  },
+
+  async readRefs(project, id, seq) {
+    const pathname = refsPath(project, id, seq);
+    return storedRefs(await readText(pathname), pathname);
   },
 
   async writeRefs(project, id, seq, digests) {

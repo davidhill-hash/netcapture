@@ -351,6 +351,24 @@ function chunkReferences(entries, events) {
   return [...digests].sort();
 }
 
+/**
+ * The digests a refs file lists, given its text, or [] for null, no file. A
+ * file that does not hold a list of digests lists none a sweep could keep;
+ * it is reported, and read as none, so that the seq can be sent again and
+ * replace it.
+ */
+function storedRefs(text, path) {
+  if (text === null) return [];
+  try {
+    const value = JSON.parse(text);
+    if (Array.isArray(value) && value.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) return value;
+  } catch {
+    // reported below
+  }
+  console.warn(`refs that are not a list of digests: ${path}`);
+  return [];
+}
+
 /** Whether a project has a blob, from the file at its address. */
 async function hasBlob(project, digest) {
   try {
@@ -513,12 +531,19 @@ async function ingest(req, res, url) {
     // The blobs feature: the blobs the chunk's entries and events reference,
     // kept by seq in refs/ for the sweep that frees the blobs no capture
     // references, and counted in the reply, which tells a client that this
-    // server knows them for references. They are written before the chunk
-    // and removed only after it, so that no chunk is stored with references
-    // a sweep cannot see.
+    // server knows them for references. Whichever chunk is stored at the
+    // seq, the one sent before or this one, which may yet fail to be
+    // written, its references must be listed, or a sweep would free blobs
+    // it refers to. So, before the chunk, the seq lists what it had and
+    // what it will have; once the chunk is written, what it has.
     const refs = BLOBS ? chunkReferences(entries, events ?? []) : [];
     const refsPath = join(capture, 'refs', `${pad(seq)}.json`);
-    if (refs.length) await writeJson(refsPath, refs);
+    let before = refs;
+    if (refs.length) {
+      const had = storedRefs(await readText(refsPath), refsPath);
+      if (had.some((digest) => !refs.includes(digest))) before = [...new Set([...had, ...refs])].sort();
+      await writeJson(refsPath, before);
+    }
     await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
     if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
     if (events) {
@@ -526,7 +551,8 @@ async function ingest(req, res, url) {
       if (events.length) await writeJson(path, events);
       else if (inside(path)) await rm(path, { force: true });
     }
-    if (BLOBS && !refs.length && inside(refsPath)) await rm(refsPath, { force: true });
+    if (BLOBS && before !== refs) await writeJson(refsPath, refs);
+    else if (BLOBS && !refs.length && inside(refsPath)) await rm(refsPath, { force: true });
     return json(res, 200, {
       ok: true,
       seq,

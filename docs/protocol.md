@@ -1000,10 +1000,12 @@ there is no separate index.
   a digest's form before it becomes part of a path, and keep the paths of
   blobs inside `blobs/{project}/` as they keep a capture's inside its own
   directory.
-- **Refs** are written before their chunk and removed only after a chunk
-  sent again with no references is stored, so that no stored chunk refers to
-  a blob its refs file does not list. Nothing below a capture is named
-  `meta.json`.
+- **Refs** are written before their chunk: when a `seq` is sent again, the
+  refs file lists what the `seq` had and what it will have until the new
+  chunk is stored, and then only what it has, or is removed when that is
+  nothing. Whichever chunk is stored, and whether or not a write failed in
+  between, no stored chunk refers to a blob its refs file does not list.
+  Nothing below a capture is named `meta.json`.
 - **At rest,** an object is stored either as it is or gzip-compressed.
   Every read in both servers tells the two forms apart by their first two
   bytes: an object that begins with `1f 8b`, gzip's magic number, which JSON

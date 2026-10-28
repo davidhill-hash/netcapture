@@ -31,6 +31,7 @@ import {
   projectKey,
   ROOT,
   storedArray,
+  storedRefs,
   storedText,
   summariseProjects,
 } from './shared';
@@ -189,6 +190,11 @@ export function createFsStore(rootDir: string): CaptureStore {
       const path = eventsPath(project, id, seq);
       if (events.length) await writeJson(path, events, Boolean(options?.compress));
       else await rm(path, { force: true });
+    },
+
+    async readRefs(project, id, seq) {
+      const path = refsPath(project, id, seq);
+      return storedRefs(await readText(path), path);
     },
 
     async writeRefs(project, id, seq, digests) {
