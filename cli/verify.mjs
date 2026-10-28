@@ -996,11 +996,10 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('text and data together is 400', both === 400, both);
     const [neither] = await blob({ digest: DIGEST, bytes: BYTES });
     ok('a blob with neither text nor data is 400', neither === 400, neither);
-    // A lone surrogate, which JSON carries and UTF-8 cannot, claimed under
-    // the digest of the replacement character a lenient encoder writes for it.
-    const lone = `zzzz-verify ${RUN} \ud800`;
-    const [loneStatus] = await blob({ digest: sha(Buffer.from(lone)), bytes: Buffer.byteLength(lone), text: lone });
-    ok('a text that is not well-formed Unicode is 400', loneStatus === 400, loneStatus);
+    // No text that is not well-formed Unicode is sent: clients send none,
+    // and a server may refuse one or, as a JSON parser that writes U+FFFD
+    // for a lone surrogate does, check the digest against the bytes it then
+    // has, which a probe would leave stored there.
     const max = Number(caps?.maxChunkBytes) || 0;
     if (max > 0 && max <= 128_000_000) {
       // Over the limit, and refused for its digest and length too, should

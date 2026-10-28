@@ -605,6 +605,32 @@ try {
     }
   }
   {
+    // A server whose JSON parser writes U+FFFD for a lone surrogate, as Go's
+    // encoding/json does when it decodes a string: it never sees one, and
+    // stores the bytes it hashed, which hash to the digest it was sent.
+    // Integrity holds, and it conforms.
+    const lenient = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+      name: 'netcapture-verify-sections-',
+    });
+    const p = await proxy(lenient.base, {
+      upload: (payload) =>
+        payload.op === 'blob' && typeof payload.text === 'string' && !payload.text.isWellFormed() ? { ...payload, text: payload.text.toWellFormed() } : null,
+    });
+    try {
+      const result = await run(p.base);
+      const left = (await readdir(lenient.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => join(item.parentPath, item.name));
+      check('a server whose parser writes U+FFFD for a lone surrogate passes, and is left no blob', () => {
+        assert.deepEqual(failing(result.lines), []);
+        assert.deepEqual(left, []);
+      });
+    } finally {
+      await p.close();
+      await lenient.stop();
+    }
+  }
+  {
     // A run against a server that conforms stores no blob, and leaves
     // nothing behind: nothing removes a blob but a sweep of its project.
     const fresh = await startReferenceServer({

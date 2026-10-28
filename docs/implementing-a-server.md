@@ -101,8 +101,11 @@ without events downloads without `_events`.
 **Check a blob before you store it, never after.** With the `blobs`
 feature, decode `text` as UTF-8 or `data` as base64, check the length
 against `bytes` and the SHA-256 against `digest`, and only then write the
-bytes to the blob's address. Refuse a `text` that is not well-formed
-Unicode, and a request with both `text` and `data`, or neither. A blob is
+bytes to the blob's address. Refuse a request with both `text` and `data`,
+or neither. A `text` that is not well-formed Unicode, which clients do not
+send, you may refuse, or hash as your JSON parser gives it to you, with
+U+FFFD in place of each lone surrogate: what you store must hash to the
+digest either way. A blob is
 stored once, so one stored wrong stays wrong: every later `have` reports
 it present. Write it so that it is never at its address half written, after
 a crash either: on a filesystem, to a temporary file that you flush to disk

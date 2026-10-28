@@ -626,8 +626,12 @@ With the [`blobs`](#blobs) feature: uploads one blob to the project.
 - The server decodes the payload and checks its length and its digest
   before it stores anything. A payload of another length or another digest
   is `400`, and nothing is stored. So is a malformed `digest` or `bytes`, a
-  `text` that is not a string or is not well-formed Unicode (a lone
-  surrogate has no UTF-8 encoding to hash), and a `data` that is not base64.
+  `text` that is not a string, and a `data` that is not base64.
+- A client does not send a `text` that is not well-formed Unicode, such as
+  one with a lone surrogate, which has no UTF-8 encoding: it keeps such
+  content inline. A server may refuse one with `400`, as the servers in this
+  repository do, or check the digest against the bytes it has once its JSON
+  parser has replaced each lone surrogate with U+FFFD, as many parsers do.
 - The blob is stored at its digest, in the project. Uploading a blob that
   the project has already is `200` too.
 - `captureId` is required and must be a valid name, as for `have`; the
