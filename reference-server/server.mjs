@@ -25,8 +25,9 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { createGunzip } from 'node:zlib';
+import { createGunzip, gunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 
 const PROTOCOL_VERSION = 1;
 const MAX_CHUNK_BYTES = Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) || 64_000_000;
@@ -99,6 +100,10 @@ if (!SECRET) {
 //
 // Chunks are numbered, so re-POSTing seq 4 overwrites seq 4, its events
 // included. That property is what makes a retry after a timeout safe.
+//
+// Files are written as they are. The main application stores chunks and
+// events gzipped while it offers blobs, in the same layout, and every read
+// here takes a file in either form (see storedText()).
 
 const CAPTURES = join(ROOT, 'captures');
 const pad = (n) => String(n).padStart(6, '0');
@@ -142,10 +147,27 @@ const dir = (project, id) => {
   return path === `${CAPTURES}${sep}${project}${sep}${id}` ? path : null;
 };
 
+/**
+ * Whether stored bytes are gzip: they begin with its magic number, 1f 8b,
+ * which neither JSON nor UTF-8 text can begin with. This server stores its
+ * files as they are, and the main application stores chunks and events
+ * gzipped while it offers blobs; every read here takes either form, so that
+ * it serves a directory either server wrote (docs/protocol.md, Storage
+ * layout).
+ */
+const isGzip = (bytes) => bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+const gunzipped = promisify(gunzip);
+
+/** The text of a stored file, gzipped or not. */
+async function storedText(path) {
+  const bytes = await readFile(path);
+  return (isGzip(bytes) ? await gunzipped(bytes) : bytes).toString('utf8');
+}
+
 async function readJson(path, fallback = null) {
   if (!inside(path)) return fallback;
   try {
-    return JSON.parse(await readFile(path, 'utf8'));
+    return JSON.parse(await storedText(path));
   } catch {
     return fallback;
   }
@@ -359,11 +381,11 @@ async function chunksOf(capture) {
   return (await walk(join(capture, 'chunks'))).map((f) => f.path);
 }
 
-/** A file's text, or null when there is no such file. Any other failure throws. */
+/** A file's text, gzipped or not, or null when there is no such file. Any other failure throws. */
 async function readText(path) {
   if (!inside(path)) return null;
   try {
-    return await readFile(path, 'utf8');
+    return await storedText(path);
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;

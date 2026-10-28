@@ -46,6 +46,7 @@ jobs:
           node reference-server/tests/chunk-views.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/policy.test.mjs http://127.0.0.1:3000
           node reference-server/tests/events.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/at-rest.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
 
   browser:
     # The browser tests in three shards side by side, each a job of its own,

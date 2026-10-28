@@ -1,5 +1,9 @@
 // Helpers shared by every storage backend: name validation, the listing order,
-// paging, HAR assembly and ordered concurrent reads.
+// paging, HAR assembly, ordered concurrent reads and the form objects take at
+// rest.
+
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 
 import { PROTOCOL_VERSION } from '../protocol';
 import type { CaptureMeta, ChunkInfo, EventsKey } from './types';
@@ -189,6 +193,26 @@ export function summariseProjects(
       newest: row.newest,
     }))
     .sort((a, b) => newestFirst(a.newest ?? '', b.newest ?? ''));
+}
+
+/**
+ * Whether stored bytes are gzip: they begin with its magic number, 1f 8b.
+ * Neither JSON nor UTF-8 text can begin so (0x8b continues a character, and
+ * 0x1f begins none), so a stored object is the gzip of its text when its
+ * bytes begin so, and its text when they do not. Every read takes either
+ * form, so that objects stored before compression at rest, or by a server
+ * that stores them as they are, such as the reference server, mix freely
+ * with compressed ones (docs/protocol.md, Storage layout).
+ */
+export function isGzip(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+const gunzipped = promisify(gunzip);
+
+/** The text of a stored object, from its bytes, gzipped or not. */
+export async function storedText(bytes: Buffer): Promise<string> {
+  return (isGzip(bytes) ? await gunzipped(bytes) : bytes).toString('utf8');
 }
 
 /**

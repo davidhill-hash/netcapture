@@ -26,6 +26,7 @@ import {
   projectKey,
   ROOT,
   storedArray,
+  storedText,
   summariseProjects,
 } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
@@ -55,7 +56,7 @@ async function readJson<T>(pathname: string): Promise<T | null> {
     // cached listing or chunk would yield a truncated HAR.
     const result = await get(pathname, { access: 'private', useCache: false });
     if (!result || result.statusCode !== 200 || !result.stream) return null;
-    return JSON.parse(await new Response(result.stream).text()) as T;
+    return JSON.parse(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer()))) as T;
   } catch (err) {
     const message = String(err);
     if (!/not found|404/i.test(message)) console.warn('[store] read failed:', pathname, message);
@@ -64,7 +65,7 @@ async function readJson<T>(pathname: string): Promise<T | null> {
 }
 
 /**
- * An object's text, or null when there is no such object. Unlike readJson(),
+ * An object's text, gzipped or not, or null when there is no such object. Unlike readJson(),
  * any other failure throws, so that a caller can tell "not stored" from
  * "could not be read".
  */
@@ -79,7 +80,7 @@ async function readText(pathname: string): Promise<string | null> {
   }
   if (!result) return null;
   if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${pathname}: status ${result.statusCode}`);
-  return new Response(result.stream).text();
+  return storedText(Buffer.from(await new Response(result.stream).arrayBuffer()));
 }
 
 // addRandomSuffix:false with allowOverwrite:true makes a write idempotent on

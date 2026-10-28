@@ -23,6 +23,7 @@ import {
   projectKey,
   ROOT,
   storedArray,
+  storedText,
   summariseProjects,
 } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
@@ -62,7 +63,7 @@ export function createFsStore(rootDir: string): CaptureStore {
   async function readJson<T>(path: string): Promise<T | null> {
     if (!within(path)) return null;
     try {
-      return JSON.parse(await readFile(path, 'utf8')) as T;
+      return JSON.parse(await storedText(await readFile(path))) as T;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') console.warn('[store] read failed:', path, String(err));
@@ -123,11 +124,11 @@ export function createFsStore(rootDir: string): CaptureStore {
     return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
   }
 
-  /** A file's text, or null when there is no such file. Any other failure throws. */
+  /** A file's text, gzipped or not, or null when there is no such file. Any other failure throws. */
   async function readText(path: string): Promise<string | null> {
     if (!within(path)) return null;
     try {
-      return await readFile(path, 'utf8');
+      return await storedText(await readFile(path));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
