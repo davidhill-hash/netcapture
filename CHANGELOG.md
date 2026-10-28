@@ -85,8 +85,12 @@ project uses [Semantic Versioning](https://semver.org/).
   refer to a blob from an entry's `response.content` or `request.postData`,
   or from anywhere under an event's `detail`, with a `_blob` and no `text`;
   every chunk reply of a server with the feature counts the blobs the chunk
-  refers to (`"refs": 3`), and the server keeps each seq's references, as
-  `refs/<seq>.json` in the capture. While the application offers blobs, a
+  refers to (`"refs": 3`), and the server keeps each seq's references, a
+  file for each set of them the seq is sent with, at
+  `refs/<seq>/<sha256>.json` in the capture, written before the chunk and
+  never overwritten, so that two uploads of a seq that overlap, as a resend
+  racing the original, cannot leave its stored chunk referring to a blob
+  its refs do not list. While the application offers blobs, a
   store that rate-limits it, as Vercel Blob does, is answered with 503 and
   `Retry-After`, on every upload, a chunk's included. The feature is
   not complete: neither server puts a blob's content back into downloads

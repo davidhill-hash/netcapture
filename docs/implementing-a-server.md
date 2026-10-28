@@ -131,14 +131,24 @@ not one. Put `refs`, the number of distinct digests, in every chunk reply,
 `0` when there are none, and store a chunk with references to blobs you do
 not have as it came.
 
-**Keep each `seq`'s references, written before its chunk.** They are how a
-server knows which blobs its captures still refer to. Replace them with the
-chunk, and remove them with the capture. Before you store a chunk, list for
-its `seq` both the references it had and those of the chunk you are about to
-store; once the chunk is stored, list only its own, or remove them when it
-has none. A failure in between then leaves a capture listing more
-references than it has, never fewer, whichever chunk it holds. In a
-database, replace them with the chunk in one transaction instead.
+**Keep each `seq`'s references, written before its chunk, and never
+overwrite them.** They are how a server knows which blobs its captures
+still refer to, and a sweep frees what they do not list. Two uploads of one
+`seq` can overlap: a client resends a chunk whose acknowledgement it lost
+while the server is still writing the original, and either upload's chunk,
+or its events, can be the one stored last. On a filesystem or an object
+store, write each set of references a `seq` is sent with as an object of
+its own before the chunk, such as `refs/<seq>/<sha256 of its bytes>.json`,
+and remove these objects only with the capture. Do not keep one object per
+`seq` that each upload rewrites, as the union of what it had and what it
+will have and then its own: an overlap can then end with one upload's
+references beside the other's chunk, and a read of the union by each
+upload can lose the other's. Naming the object by its digest makes a set
+sent again the same object, with the same bytes, so that resends do not
+add objects. A failure, or a `seq` sent again with other references, then
+leaves a capture listing more references than its chunks have, never
+fewer. In a database, replace them with the chunk in one transaction
+instead.
 
 **Keep blobs beside the captures.** Store them under a root of their own,
 such as `blobs/<project>/`, never below `captures/<project>/`, where a

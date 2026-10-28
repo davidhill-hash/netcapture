@@ -5,7 +5,9 @@
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
 //   <root>/captures/<project>/<id>/events/000001.json
-//   <root>/captures/<project>/<id>/refs/000001.json   the blobs chunk 1 references
+//   <root>/captures/<project>/<id>/refs/000001/<hex>.json  the blobs a chunk sent
+//                                                       as seq 1 references, one
+//                                                       file for each set sent
 //   <root>/blobs/<project>/sha256/<hh>/<hex>          the blobs feature
 //   <root>/blobs/<project>/tmp/<random>.tmp           a blob being written
 //
@@ -30,9 +32,9 @@ import {
   pad,
   pageOf,
   projectKey,
+  refsObject,
   ROOT,
   storedArray,
-  storedRefs,
   storedText,
   summariseProjects,
 } from './shared';
@@ -169,8 +171,6 @@ export function createFsStore(rootDir: string): CaptureStore {
     pathOf(captureKey(project, id, 'pages', `${pad(seq)}.json`));
   const eventsPath = (project: string, id: string, seq: number) =>
     pathOf(captureKey(project, id, 'events', `${pad(seq)}.json`));
-  const refsPath = (project: string, id: string, seq: number) =>
-    pathOf(captureKey(project, id, 'refs', `${pad(seq)}.json`));
 
   async function readJson<T>(path: string): Promise<T | null> {
     if (!within(path)) return null;
@@ -269,15 +269,12 @@ export function createFsStore(rootDir: string): CaptureStore {
       else await rm(path, { force: true });
     },
 
-    async readRefs(project, id, seq) {
-      const path = refsPath(project, id, seq);
-      return storedRefs(await readText(path), path);
-    },
-
     async writeRefs(project, id, seq, digests) {
-      const path = refsPath(project, id, seq);
-      if (digests.length) await writeJson(path, digests);
-      else await rm(path, { force: true });
+      if (!digests.length) return;
+      const refs = refsObject(project, id, seq, digests);
+      // Whole and flushed, as every file (writeJson): one found empty would
+      // list nothing a sweep must keep.
+      await writeJson(pathOf(refs.key), refs.digests);
     },
 
     async finishCapture(project, id, patch) {

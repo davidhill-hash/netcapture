@@ -8,7 +8,9 @@
 //
 //   <data>/blobs/<project>/sha256/<hh>/<hex>
 //   <data>/blobs/<project>/tmp/<random>        while one is being written
-//   <data>/captures/<project>/<id>/refs/<seq>.json
+//   <data>/captures/<project>/<id>/refs/<seq>/<hex>.json
+//                                              one for each set of references
+//                                              the seq is sent with
 //
 //   node reference-server/tests/blobs.test.mjs
 //   node reference-server/tests/blobs.test.mjs <base-url> <data-dir>
@@ -27,8 +29,9 @@
 // The conformance suite checks what it can of every server with the feature
 // without leaving a blob behind (cli/verify.mjs, "blobs"). This test adds the
 // uploads themselves, and what these servers store on disk: where, in what
-// form, written whole, and per project, and the refs files, replaced and
-// removed with their chunk.
+// form, written whole, and per project, and the refs files, added to when a
+// seq is sent again, never replaced, and removed with their capture.
+// write-race.test.mjs checks the refs of two uploads of one seq that overlap.
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -367,9 +370,30 @@ async function featureChecks(label, base, dir, { textAtRest, limit }) {
   }
 }
 
-/** The digests a seq's refs file holds, or null when it has none. */
-const refsOf = async (dir, seq, id = REFS_ID) =>
-  JSON.parse(await readFile(join(dir, 'captures', PROJECT, id, 'refs', `${String(seq).padStart(6, '0')}.json`), 'utf8').catch(() => 'null'));
+/**
+ * A seq's refs files, as { name: digests }, or null when it has none. Each is
+ * refs/<seq>/<hex>.json in the capture, the digests sorted, as JSON, and <hex>
+ * the SHA-256 of that JSON, which is checked here: a file under another name
+ * is listed as `misnamed`.
+ */
+async function refsOf(dir, seq, id = REFS_ID) {
+  const at = join(dir, 'captures', PROJECT, id, 'refs', String(seq).padStart(6, '0'));
+  const names = (await readdir(at).catch(() => [])).filter((name) => !name.endsWith('.tmp')).sort();
+  if (!names.length) return null;
+  const files = {};
+  for (const name of names) {
+    const text = await readFile(join(at, name), 'utf8');
+    files[name === `${createHash('sha256').update(text).digest('hex')}.json` ? name : `misnamed ${name}`] = JSON.parse(text);
+  }
+  return files;
+}
+/** Every digest a seq's refs files list, each once, sorted; null when it has none. */
+const listedOf = async (dir, seq, id = REFS_ID) => {
+  const files = await refsOf(dir, seq, id);
+  return files && [...new Set(Object.values(files).flat())].sort();
+};
+/** The name of the refs file of one set of digests. */
+const refsName = (digests) => `${createHash('sha256').update(JSON.stringify([...digests].sort())).digest('hex')}.json`;
 
 /**
  * References: what a chunk refers to blobs by, which its reply counts, each
@@ -412,34 +436,43 @@ async function refsChecks(label, base, dir, { events }) {
       assert.equal(one.body?.refs, expected.length, JSON.stringify(one.body));
       assert.deepEqual(two.body, { ok: true, seq: 2, entries: 1, ...(events ? { events: 0 } : {}), refs: 0 });
     });
-    check(`${label}: the seq's refs file holds those digests, sorted, and a chunk without references has none`, () => {
-      assert.deepEqual(stored1, expected);
+    check(`${label}: the seq's refs file holds those digests, sorted, named by the SHA-256 of its bytes, and a chunk without references has none`, () => {
+      assert.deepEqual(stored1, { [refsName(expected)]: expected });
       assert.equal(stored2, null);
     });
     check(`${label}: references to blobs the server does not have are stored as sent`, () =>
       assert.deepEqual(asStored.body?.entries, SEQ1));
 
+    // Sent again, a seq keeps the refs it had: the chunk sent before can
+    // still be the one stored, when an upload of it that overlapped this one
+    // is written last (write-race.test.mjs).
     const again = await chunk(1, { entries: [entry(0, ref(D))] });
-    const replaced = await refsOf(dir, 1);
+    const added = await refsOf(dir, 1);
+    const same = await chunk(1, { entries: [entry(0, ref(D)), entry(1, ref(D))] });
+    const unchanged = await refsOf(dir, 1);
     const without = await chunk(1, { entries: [entry(0, { text: 'inline' })] });
-    const removed = await refsOf(dir, 1);
-    check(`${label}: a seq sent again replaces its refs file, and one sent without references removes it`, () => {
+    const kept = await refsOf(dir, 1);
+    check(`${label}: a seq sent again with other references adds a refs file for them, and keeps the one it had`, () => {
       assert.equal(again.body?.refs, 1);
-      assert.deepEqual(replaced, [D]);
+      assert.deepEqual(added, { [refsName(expected)]: expected, [refsName([D])]: [D] });
+    });
+    check(`${label}: sent again with the same references, it adds none, and without references, it removes none`, () => {
+      assert.equal(same.body?.refs, 1);
+      assert.deepEqual(unchanged, added);
       assert.equal(without.body?.refs, 0);
-      assert.equal(removed, null);
+      assert.deepEqual(kept, added);
     });
 
     // A seq sent again with other references, whose chunk then fails to be
     // stored: the chunk stored before still refers to what it did, and a
-    // sweep keeps what the refs file lists, so it must list that still.
+    // sweep keeps what the refs files list, so they must list that still.
     await chunk(4, { entries: [entry(7, ref(A))] });
     const chunks = join(dir, 'captures', PROJECT, REFS_ID, 'chunks');
     await rename(chunks, `${chunks}.aside`);
     // A file where the directory was: no chunk can be written, whoever runs the test.
     await writeFile(chunks, 'not a directory');
     const failed = await chunk(4, { entries: [entry(7, ref(B))] });
-    const during = await refsOf(dir, 4);
+    const during = await listedOf(dir, 4);
     await rm(chunks);
     await rename(`${chunks}.aside`, chunks);
     const retried = await chunk(4, { entries: [entry(7, ref(B))] });
@@ -448,20 +481,21 @@ async function refsChecks(label, base, dir, { events }) {
       assert.notEqual(failed.status, 200, JSON.stringify(failed.body));
       assert.deepEqual(during, [A, B].sort());
     });
-    check(`${label}: and once its chunk is stored, only its own`, () => {
+    check(`${label}: and once its chunk is stored, both still, each in a file of its own`, () => {
       assert.equal(retried.body?.refs, 1, JSON.stringify(retried.body));
-      assert.deepEqual(after, [B]);
+      assert.deepEqual(after, { [refsName([A])]: [A], [refsName([B])]: [B] });
     });
 
     await chunk(3, { entries: [entry(6, ref(E))] });
-    const before = await refsOf(dir, 3);
+    const before = await listedOf(dir, 3);
     const deleted = await (await fetch(`${base}/api/captures?id=${REFS_ID}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } })).json();
     const left = await filesUnder(join(dir, 'captures', PROJECT, REFS_ID));
     check(`${label}: deleting the capture removes its refs files, and counts them`, () => {
       assert.deepEqual(before, [E]);
-      // The meta, four chunks, seq 1's pages and the refs of seqs 3 and 4:
-      // seq 1's events went when it was sent again without them.
-      assert.equal(deleted.removed, 8, JSON.stringify(deleted));
+      // The meta, four chunks, seq 1's pages, and the refs files: two of
+      // seq 1, one of seq 3 and two of seq 4. Seq 1's events went when it
+      // was sent again without them.
+      assert.equal(deleted.removed, 11, JSON.stringify(deleted));
       assert.deepEqual(left, []);
     });
   } finally {

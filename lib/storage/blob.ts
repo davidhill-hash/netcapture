@@ -5,7 +5,10 @@
 //   captures/<project>/<id>/chunks/000001.json a batch of HAR entries, as uploaded
 //   captures/<project>/<id>/pages/000001.json  the navigations in that batch
 //   captures/<project>/<id>/events/000001.json the page activity sent with it
-//   captures/<project>/<id>/refs/000001.json   the blobs that chunk references
+//   captures/<project>/<id>/refs/000001/<hex>.json
+//                                              the blobs a chunk sent as seq 1
+//                                              references, one object for each
+//                                              set sent (the blobs feature)
 //   blobs/<project>/sha256/<hh>/<hex>          a blob of the project (the blobs feature)
 //
 // Chunking keeps a capture readable while it is still recording, limits a
@@ -30,10 +33,10 @@ import {
   pageOf,
   projectKey,
   readInOrder,
+  refsObject,
   ROOT,
   StorageBusy,
   storedArray,
-  storedRefs,
   storedText,
   summariseProjects,
 } from './shared';
@@ -56,8 +59,6 @@ const pagePath = (project: string, id: string, seq: number) =>
   captureKey(project, id, 'pages', `${pad(seq)}.json`);
 const eventsPath = (project: string, id: string, seq: number) =>
   captureKey(project, id, 'events', `${pad(seq)}.json`);
-const refsPath = (project: string, id: string, seq: number) =>
-  captureKey(project, id, 'refs', `${pad(seq)}.json`);
 
 async function readJson<T>(pathname: string): Promise<T | null> {
   if (!isStorageKey(pathname)) return null;
@@ -178,20 +179,12 @@ export const blobStore: CaptureStore = {
     else await remove(pathname);
   },
 
-  async readRefs(project, id, seq) {
-    const pathname = refsPath(project, id, seq);
-    try {
-      return storedRefs(await readText(pathname), pathname);
-    } catch (err) {
-      throw blobFailure(err);
-    }
-  },
-
+  // One put, of an object no other list is ever written to: no read before
+  // it, and no delete when a seq is sent again without references.
   async writeRefs(project, id, seq, digests) {
-    const pathname = refsPath(project, id, seq);
-    // As writeEvents: a delete of what is not stored succeeds, unbilled.
-    if (digests.length) await writeJson(pathname, digests);
-    else await remove(pathname);
+    if (!digests.length) return;
+    const refs = refsObject(project, id, seq, digests);
+    await writeJson(refs.key, refs.digests);
   },
 
   async finishCapture(project, id, patch) {

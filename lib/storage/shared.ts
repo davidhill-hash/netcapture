@@ -2,6 +2,7 @@
 // paging, HAR assembly, ordered concurrent reads and the form objects take at
 // rest.
 
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 
@@ -101,6 +102,25 @@ export function blobKey(project: string, digest: string): string {
   const hex = DIGEST.exec(digest)?.[1];
   if (!hex) throw new Error(`invalid digest: ${JSON.stringify(digest)}`);
   return `${BLOB_ROOT}/${project}/sha256/${hex.slice(0, 2)}/${hex}`;
+}
+
+/**
+ * Where one set of the digests a seq's chunk references is stored (the blobs
+ * feature), and the list stored there: `captures/<project>/<id>/refs/<seq>/<hex>.json`,
+ * the digests sorted and each once, as JSON, and <hex> the SHA-256 of that
+ * JSON, the object's bytes. A seq sent again with other references gets an
+ * object of its own beside the first, and one sent again with the same
+ * references lands on the same key with the same bytes, so that no refs
+ * object is ever replaced by another list. Two uploads of a seq can overlap,
+ * and whichever of them stores the seq's chunk or events last, the blobs
+ * they refer to stay listed, which one object per seq that each upload
+ * rewrote could not promise without a lock. It throws, as captureKey() does,
+ * for a name that is not one.
+ */
+export function refsObject(project: string, id: string, seq: number, digests: string[]): { key: string; digests: string[] } {
+  const listed = [...new Set(digests)].sort();
+  const hex = createHash('sha256').update(JSON.stringify(listed)).digest('hex');
+  return { key: captureKey(project, id, 'refs', pad(seq), `${hex}.json`), digests: listed };
 }
 
 /**
@@ -271,24 +291,6 @@ export async function jsonAtRest(value: unknown, compress: boolean): Promise<str
  */
 export async function blobAtRest(bytes: Uint8Array, compress: boolean): Promise<Buffer> {
   return compress || isGzip(bytes) ? gzipped(bytes) : Buffer.from(bytes);
-}
-
-/**
- * The digests a stored refs object lists, given its text, or [] for `null`,
- * which a store's read returns when there is none. A refs object that does
- * not hold a list of digests lists none a sweep could keep; it is reported,
- * and read as none, so that the seq can be sent again and replace it.
- */
-export function storedRefs(text: string | null, key: string): string[] {
-  if (text === null) return [];
-  try {
-    const value: unknown = JSON.parse(text);
-    if (Array.isArray(value) && value.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) return value;
-  } catch {
-    // reported below
-  }
-  console.warn('[store] refs that are not a list of digests:', key);
-  return [];
 }
 
 /**

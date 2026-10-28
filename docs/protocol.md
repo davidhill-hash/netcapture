@@ -411,10 +411,13 @@ accepted and stored all the same.
    client that sent references and finds no count in the reply learns that
    the server did not take them for references, as one whose operator has
    since turned the feature off.
-4. **Keeps the references of each `seq`,** replaced with its chunk and
-   removed with its capture, so that it knows which blobs its captures still
-   refer to. [Storage layout](#storage-layout) shows how the servers in this
-   repository keep them.
+4. **Keeps the references of each `seq`,** so that it knows which blobs its
+   captures still refer to, and removes them with its capture. Whichever
+   chunk and events it stores for a `seq`, and whatever uploads of the
+   `seq` overlapped or failed before, the blobs they refer to are among
+   those it keeps for the `seq`; it may keep more. [Storage
+   layout](#storage-layout) shows how the servers in this repository keep
+   them.
 5. **Returns references as stored** in the [chunk views](#viewchunks-and-viewchunk).
 
 A server without the feature, or whose operator turned it off, answers
@@ -988,13 +991,13 @@ The protocol does not prescribe storage. Both implementations in this
 repository use the following layout, on a filesystem or an object store:
 
 ```
-captures/{project}/{id}/meta.json            metadata
-captures/{project}/{id}/chunks/000001.json   entries of chunk 1, as received
-captures/{project}/{id}/pages/000001.json    pages of chunk 1, if any
-captures/{project}/{id}/events/000001.json   events of chunk 1, as received, if any (the events feature)
-captures/{project}/{id}/refs/000001.json     the digests chunk 1 refers to, sorted, if any (the blobs feature)
-blobs/{project}/sha256/{hh}/{hex}            a blob: {hex} its digest's hex digits, {hh} the first two of them (the blobs feature)
-blobs/{project}/tmp/{random}.tmp             a blob being written, on a filesystem
+captures/{project}/{id}/meta.json               metadata
+captures/{project}/{id}/chunks/000001.json      entries of chunk 1, as received
+captures/{project}/{id}/pages/000001.json       pages of chunk 1, if any
+captures/{project}/{id}/events/000001.json      events of chunk 1, as received, if any (the events feature)
+captures/{project}/{id}/refs/000001/{hex}.json  digests a chunk sent as seq 1 refers to, sorted: one file for each set sent, {hex} the SHA-256 of the file (the blobs feature)
+blobs/{project}/sha256/{hh}/{hex}               a blob: {hex} its digest's hex digits, {hh} the first two of them (the blobs feature)
+blobs/{project}/tmp/{random}.tmp                a blob being written, on a filesystem
 ```
 
 Chunk file names are `seq` zero-padded to six digits so that lexical order is
@@ -1015,12 +1018,22 @@ there is no separate index.
   a digest's form before it becomes part of a path, and keep the paths of
   blobs inside `blobs/{project}/` as they keep a capture's inside its own
   directory.
-- **Refs** are written before their chunk: when a `seq` is sent again, the
-  refs file lists what the `seq` had and what it will have until the new
-  chunk is stored, and then only what it has, or is removed when that is
-  nothing. Whichever chunk is stored, and whether or not a write failed in
-  between, no stored chunk refers to a blob its refs file does not list.
-  Nothing below a capture is named `meta.json`.
+- **Refs** are written before their chunk, and never overwritten: each set
+  of references a `seq` is sent with is a file of its own, the digests
+  sorted, as JSON, named by the SHA-256 of those bytes, so that the same
+  set sent again is the same file with the same bytes. A `seq` sent again
+  with other references, or with none, keeps the files it had; only
+  deleting the capture removes them. Two uploads of one `seq` can overlap,
+  as a resend racing the original whose acknowledgement was lost, and the
+  chunk stored last can be either's, its events the other's: one refs file
+  per `seq`, rewritten by each upload, could end as one upload's while the
+  chunk is the other's, which no write order prevents without a lock. With
+  a file per set, whichever chunk and events are stored, and whether or not
+  a write failed in between, every blob they refer to is listed by a file
+  of their `seq`. A file left by a `seq` sent again with other references
+  can make a sweep keep blobs the stored chunk no longer refers to, for as
+  long as the capture is kept, and never fewer than it refers to. Nothing
+  below a capture is named `meta.json`.
 - **At rest,** an object is stored either as it is or gzip-compressed.
   Every read in both servers tells the two forms apart by their first two
   bytes: an object that begins with `1f 8b`, gzip's magic number, which JSON

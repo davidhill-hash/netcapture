@@ -158,20 +158,17 @@ export async function POST(req: Request): Promise<Response> {
         // The blobs feature: the blobs the chunk's entries and events
         // reference, kept by seq for the sweep that frees the blobs no
         // capture references, and counted in the reply, which tells a client
-        // that this server knows them for references. Whichever chunk is
-        // stored at the seq, the one sent before or this one, which may yet
-        // fail to be stored, its references must be listed, or a sweep would
-        // free blobs it refers to. So, before the chunk, the seq lists what
-        // it had and what it will have, which costs a read only when this
-        // chunk has references; once the chunk is stored, what it has.
+        // that this server knows them for references. Whichever chunk and
+        // events end up stored at the seq, the ones sent before or these,
+        // which may yet fail to be stored or be overtaken by an upload of
+        // the seq that overlaps this one, their references must be listed,
+        // or a sweep would free blobs they refer to. So they are stored
+        // before the chunk, as an object for this set of references alone,
+        // which nothing replaces or removes but the capture's deletion: one
+        // put, and no read (writeRefs).
         const blobs = blobsAdvertised();
         const refs = blobs ? chunkReferences(entries, events ?? []) : [];
-        let before = refs;
-        if (refs.length) {
-          const had = await store.readRefs(project, id, seq);
-          if (had.some((digest) => !refs.includes(digest))) before = [...new Set([...had, ...refs])].sort();
-          await store.writeRefs(project, id, seq, before);
-        }
+        if (refs.length) await store.writeRefs(project, id, seq, refs);
         // While this server offers blobs, it stores entries and events
         // gzipped, which keeps 15 to 30 per cent of their size: storage is
         // what runs out first on Vercel Hobby. Every read takes either form,
@@ -184,8 +181,6 @@ export async function POST(req: Request): Promise<Response> {
           store.writeChunk(project, id, seq, entries, pages, atRest),
           events ? store.writeEvents(project, id, seq, events, atRest) : null,
         ]);
-        if (blobs && before !== refs) await store.writeRefs(project, id, seq, refs);
-        else if (blobs && !refs.length) await store.writeRefs(project, id, seq, []);
         return Response.json(
           {
             ok: true,

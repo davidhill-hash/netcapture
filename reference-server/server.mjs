@@ -106,11 +106,15 @@ if (!SECRET) {
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
 //   <root>/captures/<project>/<id>/events/000001.json   the events feature
-//   <root>/captures/<project>/<id>/refs/000001.json     the blobs chunk 1
-//                                                       references (the blobs feature)
+//   <root>/captures/<project>/<id>/refs/000001/<hex>.json
+//                                                       the blobs a chunk sent as
+//                                                       seq 1 references, one file
+//                                                       for each set (the blobs feature)
 //
 // Chunks are numbered, so re-POSTing seq 4 overwrites seq 4, its events
-// included. That property is what makes a retry after a timeout safe.
+// included. That property is what makes a retry after a timeout safe. A
+// seq's refs are the exception: they are added to, never overwritten (see
+// the chunk op).
 //
 // Files are written as they are. The main application stores chunks and
 // events gzipped while it offers blobs, in the same layout, and every read
@@ -392,24 +396,6 @@ function chunkReferences(entries, events) {
   return [...digests].sort();
 }
 
-/**
- * The digests a refs file lists, given its text, or [] for null, no file. A
- * file that does not hold a list of digests lists none a sweep could keep;
- * it is reported, and read as none, so that the seq can be sent again and
- * replace it.
- */
-function storedRefs(text, path) {
-  if (text === null) return [];
-  try {
-    const value = JSON.parse(text);
-    if (Array.isArray(value) && value.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) return value;
-  } catch {
-    // reported below
-  }
-  console.warn(`refs that are not a list of digests: ${path}`);
-  return [];
-}
-
 /** The digest of no bytes: the one blob that is stored as no bytes. */
 const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
@@ -611,18 +597,23 @@ async function ingest(req, res, url) {
     // The blobs feature: the blobs the chunk's entries and events reference,
     // kept by seq in refs/ for the sweep that frees the blobs no capture
     // references, and counted in the reply, which tells a client that this
-    // server knows them for references. Whichever chunk is stored at the
-    // seq, the one sent before or this one, which may yet fail to be
-    // written, its references must be listed, or a sweep would free blobs
-    // it refers to. So, before the chunk, the seq lists what it had and
-    // what it will have; once the chunk is written, what it has.
+    // server knows them for references. Whichever chunk and events end up
+    // stored at the seq, the ones sent before or these, which may yet fail
+    // to be written, their references must be listed, or a sweep would free
+    // blobs they refer to. Two uploads of a seq can also overlap, a resend
+    // racing the original whose acknowledgement was lost, and one refs file
+    // per seq that each rewrote could end as one upload's references beside
+    // the other's chunk. So each set of references a seq is sent with is a
+    // file of its own, written before the chunk, named by the SHA-256 of
+    // its bytes, the digests sorted, as JSON: the same set sent again is the
+    // same file, with the same bytes, so no write changes what a refs file
+    // lists, and only the capture's deletion removes one. A seq sent again
+    // with other references, or none, keeps what it listed, which a sweep
+    // may keep a blob longer for, and never shorter.
     const refs = BLOBS ? chunkReferences(entries, events ?? []) : [];
-    const refsPath = join(capture, 'refs', `${pad(seq)}.json`);
-    let before = refs;
     if (refs.length) {
-      const had = storedRefs(await readText(refsPath), refsPath);
-      if (had.some((digest) => !refs.includes(digest))) before = [...new Set([...had, ...refs])].sort();
-      await writeJson(refsPath, before);
+      const name = createHash('sha256').update(JSON.stringify(refs)).digest('hex');
+      await writeJson(join(capture, 'refs', pad(seq), `${name}.json`), refs);
     }
     await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
     if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
@@ -631,8 +622,6 @@ async function ingest(req, res, url) {
       if (events.length) await writeJson(path, events);
       else if (inside(path)) await rm(path, { force: true });
     }
-    if (BLOBS && before !== refs) await writeJson(refsPath, refs);
-    else if (BLOBS && !refs.length && inside(refsPath)) await rm(refsPath, { force: true });
     return json(res, 200, {
       ok: true,
       seq,

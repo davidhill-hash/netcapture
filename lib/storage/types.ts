@@ -137,17 +137,15 @@ export interface CaptureStore {
    */
   writeBlob(project: string, digest: string, bytes: Uint8Array, options?: AtRest): Promise<void>;
   /**
-   * The digests one seq's chunk references, as refs/<seq>.json in the capture
-   * holds them; [] when it has none. Throws when they cannot be read.
-   */
-  readRefs(project: string, id: string, seq: number): Promise<string[]>;
-  /**
-   * Stores the digests one seq's chunk references, as refs/<seq>.json in the
-   * capture, replacing what that seq had; an empty list removes them. They
-   * are what a later sweep of the project's blobs keeps, so the route makes
-   * them, before the chunk, both what the seq had and what it will have, and
-   * only once the chunk is stored what it has: whichever chunk is stored, a
-   * capture may list more than it references, never less.
+   * Stores the digests a chunk of one seq references, as an object of their
+   * own at the key refsObject() gives, refs/<seq>/<hex>.json in the capture,
+   * beside any the seq was sent with before: nothing is replaced, and the
+   * same digests sent again are the same object, with the same bytes. They
+   * are what a later sweep of the project's blobs keeps, so the route stores
+   * them before the chunk, and only a capture's deletion removes them: two
+   * uploads of a seq can overlap, and whichever chunk and events are stored,
+   * every blob they refer to stays listed. An empty list stores nothing.
+   * Throws StorageBusy as writeBlob does.
    */
   writeRefs(project: string, id: string, seq: number, digests: string[]): Promise<void>;
 
