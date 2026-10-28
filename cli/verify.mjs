@@ -1206,7 +1206,8 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       JSON.stringify(found)?.slice(0, 300),
     );
     ok('search does not read a base64 body', !hitsOf(found)?.includes('https://app.example.test/blobs/9'), JSON.stringify(hitsOf(found)));
-    ok('search without blobs=on leaves blobs out', sameJson(hitsOf(unread), []) && unread?.blobsSearched === undefined, JSON.stringify(unread)?.slice(0, 200));
+    // A server may give the counts without blobs=on too: they must then say it read none.
+    ok('search without blobs=on leaves blobs out', sameJson(hitsOf(unread), []) && (unread?.blobsSearched === undefined || unread?.blobsSearched === 0), JSON.stringify(unread)?.slice(0, 200));
     ok('search in URLs reads no blob', sameJson(hitsOf(urls), []) && urls?.blobsSearched === 0, JSON.stringify(urls)?.slice(0, 200));
 
     // view=blob: a blob's bytes, as uploaded, never shown as a page.

@@ -636,6 +636,20 @@ try {
       ],
     ],
     [
+      // The protocol says the counts are there with blobs=on, not that they
+      // are absent without it, and no client reads them then.
+      'a server whose every search reply counts the blobs it read, none without blobs=on',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'GET' || url.searchParams.get('view') !== 'search' || url.searchParams.get('blobs') === 'on') return null;
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' } });
+          const body = await res.json();
+          return [res.status, res.ok ? { ...body, blobsSearched: 0, blobsSkipped: 0 } : body];
+        },
+      },
+      [],
+    ],
+    [
       'a server that counts every digest a chunk carries as a reference',
       { reply: (payload, body) => (payload.op === 'chunk' && 'refs' in body ? { ...body, refs: anyDigest(payload) } : body) },
       [

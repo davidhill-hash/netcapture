@@ -892,7 +892,9 @@ and read no blob further than its reference says, so that a reference that
 says less than its blob holds cannot take a search past them.
 
 A body that is base64, inline or in a blob, is not searched. A server without
-the feature ignores `blobs`, as any parameter it does not know.
+the feature ignores `blobs`, as any parameter it does not know. Without
+`blobs=on`, a server may leave the two counts out, as both servers here do,
+or give them as `0`.
 
 ### `view=chunks` and `view=chunk`
 
