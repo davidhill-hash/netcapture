@@ -32,7 +32,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -291,6 +291,27 @@ async function featureChecks(label, base, dir, { textAtRest, limit }) {
     check(`${label}: every blob uploaded is a file at its address${given ? '' : ', and nothing else is under blobs/'}`, () => {
       for (const path of expected) assert.ok(stored.includes(path), `${path} is not stored; blobs/ holds ${stored.join(', ')}`);
       if (!given) assert.deepEqual(stored, expected.sort());
+    });
+
+    // --- what writes that never finished leave --------------------------------------
+    // A process killed between writing a blob under tmp/ and renaming it
+    // leaves the whole file there. The first blob written to a project
+    // removes those over an hour old, which no write in progress is. In a
+    // project of the run's own, which the server has written no blob to.
+    const TIDY = `tidy-${RUN.slice(0, 8)}`;
+    const tidyTmp = join(dir, 'blobs', TIDY, 'tmp');
+    await mkdir(tidyTmp, { recursive: true });
+    const twoHoursAgo = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
+    await writeFile(join(tidyTmp, 'killed.tmp'), BINARY);
+    await utimes(join(tidyTmp, 'killed.tmp'), twoHoursAgo, twoHoursAgo);
+    await writeFile(join(tidyTmp, 'in-progress.tmp'), BINARY);
+    const sentTidy = await api.data(BINARY, TIDY);
+    uploaded.add(`${TIDY}/${binaryDigest}`);
+    const tidyLeft = (await readdir(tidyTmp).catch(() => [])).sort();
+    await rm(join(tidyTmp, 'in-progress.tmp'), { force: true });
+    check(`${label}: the first blob written to a project removes what writes left under its tmp/ over an hour ago, and keeps a newer file`, () => {
+      assert.equal(sentTidy.status, 200, JSON.stringify(sentTidy.body));
+      assert.deepEqual(tidyLeft, ['in-progress.tmp']);
     });
 
     // --- no capture ------------------------------------------------------------------

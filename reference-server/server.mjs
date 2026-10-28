@@ -282,7 +282,7 @@ async function walk(path) {
 //
 //   <root>/blobs/<project>/sha256/<hh>/<hex>   a blob: bytes stored once in a
 //                                              project, under their SHA-256
-//   <root>/blobs/<project>/tmp/<random>        a blob being written
+//   <root>/blobs/<project>/tmp/<random>.tmp    a blob being written
 //
 // Blobs belong to a project, not to a capture, and live beside captures/,
 // never below it, where every listing takes the third segment of a path for
@@ -432,6 +432,39 @@ async function hasBlob(project, digest) {
 }
 
 /**
+ * How old a file under a project's blobs/<project>/tmp/ must be to be what a
+ * write that never finished left, as one the process was killed during: a
+ * write in progress is seconds old.
+ */
+const LEFTOVER_MS = 60 * 60 * 1000;
+/** The projects whose leftovers under tmp/ this process has removed. */
+const tidied = new Set();
+
+/**
+ * Removes what writes that never finished left under a project's tmp/: its
+ * files older than LEFTOVER_MS. Once per project for the life of the
+ * process, at its first blob write there, which a process killed and
+ * started again makes before long. Nothing else would ever remove them.
+ */
+async function removeLeftovers(project) {
+  if (tidied.has(project)) return;
+  tidied.add(project);
+  const tmp = join(blobsOf(project), 'tmp');
+  let names;
+  try {
+    names = await readdir(tmp);
+  } catch {
+    return; // no tmp/ yet
+  }
+  const before = Date.now() - LEFTOVER_MS;
+  for (const name of names) {
+    const path = join(tmp, name);
+    const info = await stat(path).catch(() => null);
+    if (info?.isFile() && info.mtimeMs < before) await rm(path, { force: true });
+  }
+}
+
+/**
  * Stores checked bytes at their address in a project. They are stored as
  * they are, except bytes that begin as gzip does, such as a body that is a
  * gzip file: a read takes stored bytes that begin so for the gzip of what
@@ -443,7 +476,9 @@ async function writeBlob(project, digest, bytes) {
   const own = blobsOf(project);
   if (!path || !own) throw new Error(`refusing a blob path outside ${BLOBS_DIR}`);
   const data = isGzip(bytes) ? await gzipped(bytes) : bytes;
-  const tmp = join(own, 'tmp', randomUUID());
+  await removeLeftovers(project).catch((err) => console.warn(`could not remove what writes left under tmp/ of ${project}: ${err}`));
+  // Named .tmp, as every temporary file is, which every walk of the tree skips.
+  const tmp = join(own, 'tmp', `${randomUUID()}.tmp`);
   await mkdir(dirname(path), { recursive: true });
   await mkdir(dirname(tmp), { recursive: true });
   // A blob is at its address whole or not at all, after a crash too, and two

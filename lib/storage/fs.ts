@@ -7,7 +7,7 @@
 //   <root>/captures/<project>/<id>/events/000001.json
 //   <root>/captures/<project>/<id>/refs/000001.json   the blobs chunk 1 references
 //   <root>/blobs/<project>/sha256/<hh>/<hex>          the blobs feature
-//   <root>/blobs/<project>/tmp/<random>               a blob being written
+//   <root>/blobs/<project>/tmp/<random>.tmp           a blob being written
 //
 // With this backend a capture never leaves the machine that recorded it.
 
@@ -87,6 +87,13 @@ async function writeDurably(tmp: string, data: string | Uint8Array, path: string
   await syncDirectory(dirname(path));
 }
 
+/**
+ * How old a file under a project's blobs/<project>/tmp/ must be to be what a
+ * write that never finished left, as one the process was killed during: a
+ * write in progress is seconds old.
+ */
+const LEFTOVER_MS = 60 * 60 * 1000;
+
 export function createFsStore(rootDir: string): CaptureStore {
   const base = resolve(rootDir);
   const root = join(base, ROOT);
@@ -127,6 +134,32 @@ export function createFsStore(rootDir: string): CaptureStore {
     return full;
   };
   const blobPath = (project: string, digest: string) => blobPathOf(project, ...blobKey(project, digest).split('/').slice(2));
+
+  /** The projects whose leftovers under tmp/ this store has removed. */
+  const tidied = new Set<string>();
+
+  /**
+   * Removes what writes that never finished left under a project's tmp/: its
+   * files older than LEFTOVER_MS. Once per project for the life of the
+   * store, at its first blob write there, which a process killed and started
+   * again makes before long. Nothing else would ever remove them.
+   */
+  async function removeLeftovers(project: string): Promise<void> {
+    if (tidied.has(project)) return;
+    tidied.add(project);
+    let names: string[];
+    try {
+      names = await readdir(blobPathOf(project, 'tmp'));
+    } catch {
+      return; // no tmp/ yet
+    }
+    const before = Date.now() - LEFTOVER_MS;
+    for (const name of names) {
+      const path = blobPathOf(project, 'tmp', name);
+      const info = await stat(path).catch(() => null);
+      if (info?.isFile() && info.mtimeMs < before) await rm(path, { force: true });
+    }
+  }
 
   const dir = (project: string, id: string) => pathOf(captureKey(project, id));
   const metaPath = (project: string, id: string) => pathOf(captureKey(project, id, 'meta.json'));
@@ -280,12 +313,14 @@ export function createFsStore(rootDir: string): CaptureStore {
     async writeBlob(project, digest, bytes, options) {
       const path = blobPath(project, digest);
       const data = await blobAtRest(bytes, Boolean(options?.compress));
+      await removeLeftovers(project).catch((err) => console.warn('[store] could not remove what writes left under tmp/:', project, String(err)));
       // Written whole under a name of its own, beside the shards, and renamed
       // to its address, durably (writeDurably): missingBlobs never finds a
       // blob half written, after a crash either, and two uploads of one
       // digest each rename a whole file, the last one winning with the same
-      // bytes.
-      const tmp = blobPathOf(project, 'tmp', randomUUID());
+      // bytes. Named .tmp, as every temporary file is, which every walk of
+      // the tree skips.
+      const tmp = blobPathOf(project, 'tmp', `${randomUUID()}.tmp`);
       await mkdir(dirname(path), { recursive: true });
       await mkdir(dirname(tmp), { recursive: true });
       await writeDurably(tmp, data, path);

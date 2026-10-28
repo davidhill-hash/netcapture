@@ -109,7 +109,9 @@ a crash either: on a filesystem, to a temporary file that you flush to disk
 (`fsync`) before you rename it into place, and whose directory you flush
 after, since a filesystem may otherwise keep the rename and lose the data;
 on an object store, with a single write. Write refs files the same way: one
-found empty would list nothing a sweep must keep. Accept a digest in one form only, `sha256:` and 64
+found empty would list nothing a sweep must keep. Remove, from time to time,
+the temporary files that writes your process was killed during left, which
+nothing else will. Accept a digest in one form only, `sha256:` and 64
 lowercase hex digits, and check that form before the digest becomes part of
 a path. Keep blobs per project: `have` answers for the request's project
 alone, and an upload to one project is not found in another. Do not require

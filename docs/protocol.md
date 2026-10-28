@@ -985,7 +985,7 @@ captures/{project}/{id}/pages/000001.json    pages of chunk 1, if any
 captures/{project}/{id}/events/000001.json   events of chunk 1, as received, if any (the events feature)
 captures/{project}/{id}/refs/000001.json     the digests chunk 1 refers to, sorted, if any (the blobs feature)
 blobs/{project}/sha256/{hh}/{hex}            a blob: {hex} its digest's hex digits, {hh} the first two of them (the blobs feature)
-blobs/{project}/tmp/{random}                 a blob being written, on a filesystem
+blobs/{project}/tmp/{random}.tmp             a blob being written, on a filesystem
 ```
 
 Chunk file names are `seq` zero-padded to six digits so that lexical order is
@@ -999,7 +999,10 @@ there is no separate index.
   and the directory is flushed after, so that a crash cannot leave the
   address holding fewer bytes; on an object store it is written to its
   address only once they have been checked. Both servers write every file
-  so. The servers check
+  so. A write the process was killed during leaves its file under `tmp/`,
+  named `.tmp` as every temporary file is, so that walks of the tree skip
+  it; the first blob a server process writes to a project removes the
+  project's `tmp/` files that are over an hour old. The servers check
   a digest's form before it becomes part of a path, and keep the paths of
   blobs inside `blobs/{project}/` as they keep a capture's inside its own
   directory.
