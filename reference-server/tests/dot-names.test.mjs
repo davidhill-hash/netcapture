@@ -84,7 +84,8 @@ if (!given) {
   dir = await mkdtemp(join(tmpdir(), 'netcapture-dot-names-'));
   base = `http://127.0.0.1:${await freePort()}`;
   server = spawn(process.execPath, [SERVER, dir, '--port', new URL(base).port], {
-    env: { ...process.env, NETCAPTURE_SECRET: SECRET },
+    // Blobs listed, which the server does only when named, so that their ops are tried.
+    env: { ...process.env, NETCAPTURE_SECRET: SECRET, NETCAPTURE_FEATURES: 'policy,events,blobs' },
     stdio: 'ignore',
   });
 }

@@ -19,13 +19,13 @@
 // chunks must list and hold no events, view=events must list none, and the
 // download must have no _events, as from a server without the feature.
 //
-// Both offer the blobs feature too, whose chunk replies count the blobs a
-// chunk references, and with which the application stores chunks gzipped;
-// this extension uses no blobs yet either. It must upload as before: no blob
-// is stored, no chunk references one, and every read is the same, whether
-// the chunks are stored gzipped, as by the application with blobs, or as
-// they are, as by the reference server and by the application without
-// them, the Vercel default, which is tried too.
+// Each is tried as it starts, which does not offer the blobs feature, and
+// with it listed in NETCAPTURE_FEATURES. With it, chunk replies count the
+// blobs a chunk references, and the application stores chunks gzipped; this
+// extension uses no blobs yet either. It must upload as before: no blob is
+// stored, no chunk references one, and every read is the same, whether the
+// chunks are stored gzipped, as by the application with blobs, or as they
+// are, as by the reference server and by either server without them.
 
 import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
@@ -51,11 +51,15 @@ const filesUnder = async (dir) =>
 
 await h.scenario('chunk-views', async (t) => {
   const site = await h.startFixtureSite();
-  // [name, start, what the server stores gzipped of a capture's chunks]
-  const servers = [['reference server', async (dataDir) => h.startReferenceServer({ dataDir }), false]];
+  // [name, start, whether the server offers blobs, whether it stores a capture's chunks gzipped]
+  const withBlobs = { NETCAPTURE_FEATURES: 'policy,events,blobs' };
+  const servers = [
+    ['reference server', async (dataDir) => h.startReferenceServer({ dataDir }), false, false],
+    ['reference server with blobs', async (dataDir) => h.startReferenceServer({ dataDir, env: withBlobs }), true, false],
+  ];
   if (existsSync(join(h.REPO, '.next', 'BUILD_ID'))) {
-    servers.push(['application', async (dataDir) => h.startApp({ dataDir }), true]);
-    servers.push(['application without blobs', async (dataDir) => h.startApp({ dataDir, env: { NETCAPTURE_FEATURES: 'policy,events' } }), false]);
+    servers.push(['application', async (dataDir) => h.startApp({ dataDir }), false, false]);
+    servers.push(['application with blobs', async (dataDir) => h.startApp({ dataDir, env: withBlobs }), true, true]);
   } else {
     t.note('the application is not built, so only the reference server is tried; `npm run build` adds it');
   }
@@ -63,14 +67,13 @@ await h.scenario('chunk-views', async (t) => {
   const { browser, ext } = chrome;
   t.log(`${await browser.version()} (pid ${chrome.pid}), extension ${chrome.extensionId} ${await ext.manifestVersion()}`);
 
-  for (const [name, start, gzipped] of servers) {
+  for (const [name, start, blobs, gzipped] of servers) {
     t.section(name);
     const dataDir = await h.newDir(name.replace(/\s+/g, '-'));
     const server = await start(dataDir);
     t.log(`${name} ${server.url}, fixture site ${site.origin('blog')}`);
 
     const caps = await (await fetch(`${server.url}/api/ingest`)).json();
-    const blobs = name !== 'application without blobs';
     t.check(
       `the handshake lists the chunk views, the events views, and the policy and events features${blobs ? ', and blobs' : ', and not blobs'}`,
       ['chunks', 'chunk', 'events', 'event'].every((v) => caps.views.includes(v)) &&

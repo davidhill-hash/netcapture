@@ -201,7 +201,7 @@ together. What each combination does with what was added after release 1.0:
 | Later extension or CLI | 1.0, or another server without `features` | No `policy` and no events are sent: the extension keeps the events it records in the browser, for **Save .har**. Captures are uploaded and read as with 1.0. |
 | Later extension or CLI | A server that lists `policy` | A capture's policy, when the client has one, is sent with its `start`, and kept. |
 | Later extension or CLI | A server that lists `events` | Events a client records are sent with its chunks, and read back with `view=events`, `view=event` and the download's `log._events`. A client that finds no events count in a chunk's reply, as when the server's operator has since turned the feature off, sends no more events for that capture; the extension keeps them in the browser. |
-| Extension or CLI of any release so far | A server that lists `blobs` | They upload no blobs yet: they upload as to a server without the feature, and ignore the `refs` count in a chunk's reply. The extension notes in the policy it pins at Start that the server offered blobs. |
+| Extension or CLI of any release so far | A server that lists `blobs`, which servers do only to test it ([`blobs`](#blobs)) | They upload no blobs: they upload as to a server without the feature, and ignore the `refs` count in a chunk's reply. The extension notes in the policy it pins at Start that the server offered blobs. |
 | Later extension | Any, while `GET /api/ingest` goes unanswered (a network error, a timeout, a `5xx` or a `429`) | Nothing of a capture is sent, its `start` included: it is held in the browser, and the question asked again before each upload. An answer without capabilities, such as a `404`, counts as an answer that offers nothing. |
 | Any client | A server that does not list a view | The client finds that out from `views`, and does not request the view: such a server would answer with the HAR download. |
 | Later CLI | Any | The reports (`endpoints`, `channels`, `export --format openapi`) and `export --format wacz` ([docs/export.md](export.md)) read a capture through `view=chunks` and `view=chunk` when the server lists them, and otherwise through the HAR download. A body a chunk view gives as stored with a `_blob` and no `text` is read again with `view=entry`: by the reports when it is one they read, an API call's or a document's, by the WACZ export every one, whatever its type, at most 4 requests at a time, so that a capture whose images, fonts and scripts are stored so costs one `view=entry` request for each. |
@@ -348,6 +348,16 @@ content. A server with the feature checks each blob against its digest
 before it stores it, and counts in every chunk's reply the blobs that chunk
 refers to.
 
+**Not complete yet.** This document defines the feature's uploads and
+references. Its reads, which put a blob's content back in place of the
+references to it in the HAR download and `view=entry` and serve a blob of
+its own, and the removal of the blobs no capture refers to any more, are
+part of the feature too, and are still to be defined here. Until they are,
+a server lists `blobs` only to be tested, and a client does not use it: the
+captures it uploaded with references would download without those bodies.
+The servers in this repository list it only when their operator names it in
+`NETCAPTURE_FEATURES`.
+
 - **Digest.** `sha256:` followed by the 64 lowercase hex digits of the
   SHA-256 of the blob's bytes, as in
   `sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`,
@@ -425,7 +435,7 @@ secret from an address that is not a netcapture server.
   "maxChunkBytes": 20000000,
   "encodings": ["gzip", "identity"],
   "views": ["index", "entry", "search", "projects", "chunks", "chunk", "events", "event"],
-  "features": ["policy", "events", "blobs"],
+  "features": ["policy", "events"],
   "ui": "/captures"
 }
 ```

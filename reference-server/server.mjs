@@ -13,9 +13,8 @@
 //                               precedence)
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
 //   NETCAPTURE_FEATURES         the optional features to advertise, comma
-//                               separated, or "none"; default every feature
-//                               this server implements (policy, events,
-//                               blobs)
+//                               separated, or "none"; default policy and
+//                               events, and blobs only when named
 //
 // A capture holds live session cookies, so it is a credential; running this
 // server keeps captures on the machine that recorded them. The implementation
@@ -39,21 +38,29 @@ const MAX_POLICY_BYTES = 4096;
 //
 // A feature is a bundle of behaviour a client uses only when the handshake
 // lists it. NETCAPTURE_FEATURES chooses which of its features this server
-// lists: unset or blank, all of them; "none", none; otherwise the names
-// given, and a name it does not implement is reported when it starts. A
-// feature not listed is not used either: the server then behaves as one
+// lists: unset or blank, all of them but blobs; "none", none; otherwise the
+// names given, and a name it does not implement is reported when it starts.
+// A feature not listed is not used either: the server then behaves as one
 // without it, which ignores a start's policy and a chunk's events, as it
 // ignores any field it does not recognise, does not know the views events
 // and event, and answers the ops have and blob as ops it does not know.
+//
+// Blobs are listed only when named. A server lists a feature only when it
+// implements the whole of it, and this one stores blobs and the references to
+// them but does not yet put them back into the reads, nor remove the ones no
+// capture refers to (docs/protocol.md, Feature `blobs`). Named, they can be
+// tested before that.
 
 const IMPLEMENTED_FEATURES = ['policy', 'events', 'blobs'];
+/** Implemented, and listed only when NETCAPTURE_FEATURES names them. */
+const NAMED_ONLY = ['blobs'];
 
 function resolveFeatures(raw) {
   const names = String(raw ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter(Boolean);
-  if (!names.length) return { features: [...IMPLEMENTED_FEATURES], ignored: [] };
+  if (!names.length) return { features: IMPLEMENTED_FEATURES.filter((name) => !NAMED_ONLY.includes(name)), ignored: [] };
   if (names.length === 1 && names[0].toLowerCase() === 'none') return { features: [], ignored: [] };
   return {
     features: IMPLEMENTED_FEATURES.filter((name) => names.includes(name)),

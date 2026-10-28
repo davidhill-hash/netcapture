@@ -45,27 +45,29 @@ Notes:
   extension sizes its uploads accordingly; no configuration is needed.
 - The extension download is configured with the address the front page is
   requested from. Set `NETCAPTURE_PUBLIC_URL` to override it.
-- The protocol's `blobs` feature is off on Vercel Blob storage unless you
-  turn it on; see [Blobs on Vercel](#blobs-on-vercel).
+- The protocol's `blobs` feature is off unless you turn it on; see
+  [Blobs on Vercel](#blobs-on-vercel).
 
 ## Blobs on Vercel
 
 The [`blobs` feature](protocol.md#blobs) stores large content once per
 project, under the digest of its bytes. It is for recording whole sites,
-every body of every type and snapshots and screenshots of the pages, and it
-multiplies the storage operations a recording costs about tenfold. The
-extension does not upload blobs yet, but what a server offers decides what
-it may be asked to store. On a Vercel Hobby plan, a store
-that goes over its monthly allowance is locked, for every capture in it, for
-30 days, so one person recording a whole site could lock everyone out. The
-server therefore offers blobs on Vercel Blob storage only when you list them
-in `NETCAPTURE_FEATURES`, with the features it offers by default:
+every body of every type and snapshots and screenshots of the pages. It is
+not complete yet: the server stores blobs and the references to them, but
+does not yet put their content back into downloads, nor remove the blobs no
+capture refers to, and no client uses them. The server, on any storage,
+offers blobs only when you list them in `NETCAPTURE_FEATURES`, with the
+features it offers by default, to test them:
 
 ```
 NETCAPTURE_FEATURES=policy,events,blobs
 ```
 
-With filesystem storage, in Docker or with Node.js, blobs are on by default.
+On Vercel Blob storage they are to stay off unless listed once they are
+complete. They multiply the storage operations a recording costs about
+tenfold, and on a Vercel Hobby plan, a store that goes over its monthly
+allowance is locked, for every capture in it, for 30 days, so one person
+recording a whole site could lock everyone out.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
@@ -175,7 +177,7 @@ All configuration is through environment variables.
 | `BLOB_READ_WRITE_TOKEN` | One of these two | none | Vercel Blob credentials. Set automatically when a Blob store is connected to the Vercel project. |
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
-| `NETCAPTURE_FEATURES` | No | `policy,events,blobs` with filesystem storage; `policy,events` on Vercel Blob | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Blobs are off on Vercel Blob unless listed, for the reason in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
+| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -255,8 +257,8 @@ A server that has offered `blobs` stores what a release without the feature
 cannot read in full: chunks and events compressed, which such a release
 cannot read at all, and bodies kept as blobs, which it returns without their
 content. Do not roll a deployment that has offered blobs back to such a
-release. A deployment that has never listed them, as one on Vercel Blob by
-default, can be rolled back as before.
+release. A deployment that has never listed them, as none does by default,
+can be rolled back as before.
 
 After upgrading the server, download the extension again from the front page
 and reload it in `chrome://extensions` to get the matching version. Older

@@ -49,7 +49,7 @@ last line names what the run exercised.
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
-| 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept | `handshake`, `blobs` (`--assume blobs` before you list it) |
+| 14 | Feature `blobs` (optional, and not complete: [do not list it yet](protocol.md#blobs)): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept | `handshake`, `blobs` (`--assume blobs`) |
 
 The `blobs` section stores no blob: no request removes one, so a run would
 leave every blob it uploaded behind. It checks what a server must refuse and

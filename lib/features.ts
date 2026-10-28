@@ -7,15 +7,19 @@
 // handshake lists it. The operator chooses what is listed:
 //
 //   NETCAPTURE_FEATURES unset or blank   the defaults: every feature this server
-//                                        implements, except blobs on Vercel Blob
+//                                        implements, except blobs
 //   NETCAPTURE_FEATURES=none             none
 //   NETCAPTURE_FEATURES=policy           those named, if this server implements them
 //
-// Blobs are listed on Vercel Blob storage only when the operator names them:
-// they multiply the storage operations a recording costs, and a Hobby store
-// that goes over its monthly allowance is locked for 30 days, so one person
-// recording whole sites could otherwise lock everyone out
-// (docs/self-hosting.md, Blobs on Vercel).
+// Blobs are listed only when the operator names them, on every storage. A
+// server lists a feature only when it implements the whole of it, and this
+// one stores blobs and the references to them but does not yet put them back
+// into the reads, nor remove the ones no capture refers to: a client that
+// used them would download captures without those bodies (docs/protocol.md,
+// Feature `blobs`). Named, they can be tested before that. On Vercel Blob
+// they are to stay off unless named even then: they multiply the storage
+// operations a recording costs, and a Hobby store that goes over its monthly
+// allowance is locked for 30 days (docs/self-hosting.md, Blobs on Vercel).
 //
 // A feature that is not advertised is not used either: the server behaves as
 // one without it, which ignores a start's policy and a chunk's events, as it
@@ -33,19 +37,21 @@ export type StorageKind = 'filesystem' | 'vercel-blob';
 /**
  * The backend this deployment stores captures in: a directory when
  * NETCAPTURE_DIR is set, Vercel Blob otherwise. lib/store.ts picks its store
- * by this, and the default features depend on it.
+ * by this.
  */
 export function storageKind(): StorageKind {
   return process.env.NETCAPTURE_DIR ? 'filesystem' : 'vercel-blob';
 }
 
+/** The features this server implements and advertises only when NETCAPTURE_FEATURES names them. */
+const NAMED_ONLY: readonly string[] = ['blobs'];
+
 /**
- * What a server on `storage` advertises when NETCAPTURE_FEATURES does not
- * say: every feature it implements, but blobs on Vercel Blob only when the
- * operator names them.
+ * What the server advertises when NETCAPTURE_FEATURES does not say: every
+ * feature it implements but blobs, whatever its storage.
  */
-export function defaultFeatures(storage: StorageKind, implemented: readonly string[] = IMPLEMENTED_FEATURES): string[] {
-  return implemented.filter((name) => storage === 'filesystem' || name !== 'blobs');
+export function defaultFeatures(implemented: readonly string[] = IMPLEMENTED_FEATURES): string[] {
+  return implemented.filter((name) => !NAMED_ONLY.includes(name));
 }
 
 /**
@@ -71,20 +77,18 @@ export function resolveFeatures(
   };
 }
 
-let advertised: { setting: string; features: string[] } | null = null;
+let advertised: { setting: string | undefined; features: string[] } | null = null;
 
 /**
- * The features this server advertises, as NETCAPTURE_FEATURES asks on the
- * storage it uses. Resolved once for each setting, which a deployment never
- * changes, with a warning for every name it does not implement, so that a
- * typo does not silently turn a feature off.
+ * The features this server advertises, as NETCAPTURE_FEATURES asks. Resolved
+ * once for each setting, which a deployment never changes, with a warning for
+ * every name it does not implement, so that a typo does not silently turn a
+ * feature off.
  */
 export function advertisedFeatures(): string[] {
-  const raw = process.env.NETCAPTURE_FEATURES;
-  const storage = storageKind();
-  const setting = `${storage}\n${raw ?? ''}`;
-  if (advertised?.setting !== setting) {
-    const { features, ignored } = resolveFeatures(raw, IMPLEMENTED_FEATURES, defaultFeatures(storage));
+  const setting = process.env.NETCAPTURE_FEATURES;
+  if (!advertised || advertised.setting !== setting) {
+    const { features, ignored } = resolveFeatures(setting, IMPLEMENTED_FEATURES, defaultFeatures());
     if (ignored.length) {
       console.warn(
         `[netcapture] NETCAPTURE_FEATURES names ${ignored.join(', ')}, which this server does not implement; ` +

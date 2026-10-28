@@ -85,11 +85,13 @@ project uses [Semantic Versioning](https://semver.org/).
   every chunk reply of a server with the feature counts the blobs the chunk
   refers to (`"refs": 3`), and the server keeps each seq's references, as
   `refs/<seq>.json` in the capture. A store that rate-limits the server, as
-  Vercel Blob does, is answered with 503 and `Retry-After`. No client uses
-  the feature yet. It is on by default with filesystem storage and on the
-  reference server, and off on Vercel Blob unless `NETCAPTURE_FEATURES`
-  lists it, since one person recording a whole site can otherwise lock a
-  Hobby store for 30 days; docs/self-hosting.md says what it costs there.
+  Vercel Blob does, is answered with 503 and `Retry-After`. The feature is
+  not complete: neither server puts a blob's content back into downloads
+  yet, nor removes the blobs no capture refers to, and no client uses it.
+  Both servers therefore offer it, on any storage, only when
+  `NETCAPTURE_FEATURES` lists it, to test it; on Vercel Blob it is to stay
+  so, since one person recording a whole site can otherwise lock a Hobby
+  store for 30 days, and docs/self-hosting.md says what it costs there.
   docs/protocol.md defines the feature, the ops and what a reference is.
   The conformance suite checks it under `blobs`, or with `--assume blobs`,
   with uploads a server must refuse and references to blobs no one uploads,
@@ -99,10 +101,11 @@ project uses [Semantic Versioning](https://semver.org/).
   cent of their size, and a capture's listed size is what is stored. Both
   servers read stored objects in either form, told apart by gzip's magic
   number, so that data stored before, or by the other server, which stores
-  everything as it is, reads as it did. A deployment without blobs, as on
-  Vercel by default, stores what it stored before, and can still be rolled
-  back to an earlier release; one that has offered blobs cannot
-  (docs/self-hosting.md, Upgrades).
+  everything as it is, reads as it did. A deployment that does not list
+  blobs, as none does by default, with filesystem storage or on Vercel,
+  stores what it stored before, and can still be rolled back to an earlier
+  release; one that has offered blobs cannot (docs/self-hosting.md,
+  Upgrades).
 - The popup chooses what to **Record**: Network only, Light, which adds
   **Actions** (below), Standard, which adds **Outlines** (below) to Light,
   or Custom, with **Streams** for the body settings, Bodies (Text, All or

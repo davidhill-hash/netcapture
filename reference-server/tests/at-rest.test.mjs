@@ -12,8 +12,8 @@
 //
 // With no argument it starts the reference server on a free port of
 // 127.0.0.1, in a temporary directory it removes; and, when it has been built
-// (`npm run build`), the application, the same way, as it is and without the
-// blobs feature. Given the address of a
+// (`npm run build`), the application, the same way, with the blobs feature
+// listed and as it is, without it. Given the address of a
 // running server and the directory it stores captures in (NETCAPTURE_DIR for
 // the application), it tests that server instead, with the secret in
 // NETCAPTURE_SECRET, and deletes the capture it wrote.
@@ -159,13 +159,18 @@ async function sizes(api, dir) {
 
 /**
  * `compressed` is what the server stores gzipped: chunks and events when it
- * is the application and offers blobs, nothing otherwise.
+ * is the application and offers blobs, nothing otherwise. `blobs`, when it
+ * is given, is whether the server must offer them.
  */
-async function serverChecks(label, base, dir) {
+async function serverChecks(label, base, dir, { blobs } = {}) {
   const api = client(base);
   try {
     const caps = await (await fetch(`${base}/api/ingest`)).json();
     const events = Array.isArray(caps.features) && caps.features.includes('events');
+    if (blobs !== undefined) {
+      check(`${label}: the handshake ${blobs ? 'lists' : 'does not list'} the blobs feature`, () =>
+        assert.equal(caps.features?.includes('blobs'), blobs, JSON.stringify(caps.features)));
+    }
     const compressed = caps.server === 'netcapture' && caps.features?.includes('blobs') ? ['chunks', 'events'] : [];
     await api.ingest({ op: 'start', captureId: ID, project: PROJECT, label: 'at rest', startedAt: new Date(Date.UTC(2026, 9, 28, 12)).toISOString() });
     for (const chunk of CHUNKS) {
@@ -226,18 +231,19 @@ try {
       await server.stop();
     }
     if (applicationBuilt()) {
-      const app = await startApplication({ secret: SECRET, name: 'netcapture-at-rest-app-' });
+      const app = await startApplication({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-at-rest-app-' });
       try {
-        await serverChecks('application', app.base, app.dir);
+        await serverChecks('application, NETCAPTURE_FEATURES="policy,events,blobs"', app.base, app.dir, { blobs: true });
       } finally {
         await app.stop();
       }
-      // Without blobs, as on Vercel by default, the application stores
-      // everything as it did before compression at rest, which a server of
-      // an earlier release still reads.
-      const off = await startApplication({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events' }, name: 'netcapture-at-rest-app-' });
+      // By default the application does not list blobs, with filesystem
+      // storage as on Vercel, and so stores everything as it did before
+      // compression at rest, which a server of an earlier release still
+      // reads: a deployment that has not turned blobs on can be rolled back.
+      const off = await startApplication({ secret: SECRET, name: 'netcapture-at-rest-app-' });
       try {
-        await serverChecks('application, NETCAPTURE_FEATURES="policy,events"', off.base, off.dir);
+        await serverChecks('application, NETCAPTURE_FEATURES unset', off.base, off.dir, { blobs: false });
       } finally {
         await off.stop();
       }

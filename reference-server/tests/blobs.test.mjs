@@ -14,14 +14,15 @@
 //   node reference-server/tests/blobs.test.mjs <base-url> <data-dir>
 //
 // With no argument it starts the reference server on a free port of
-// 127.0.0.1, in a temporary directory it removes, once as it is and once for
-// each NETCAPTURE_FEATURES setting below; and, when it has been built (`npm
-// run build`), the application, the same way. Given the address of a running
-// server that advertises the feature, and the directory it stores captures
-// in (NETCAPTURE_DIR for the application), it tests that server instead, with
-// the secret in NETCAPTURE_SECRET. No request removes a blob, so it then
-// removes the files of the blobs it uploaded itself, which hold content
-// unique to the run. CI runs it against the application.
+// 127.0.0.1, in a temporary directory it removes, with the feature listed and
+// once for each NETCAPTURE_FEATURES setting below; and, when it has been built
+// (`npm run build`), the application, the same way. Both list blobs only when
+// NETCAPTURE_FEATURES names them: they do not read blobs back yet. Given the
+// address of a running server that advertises the feature, and the directory
+// it stores captures in (NETCAPTURE_DIR for the application), it tests that
+// server instead, with the secret in NETCAPTURE_SECRET. No request removes a
+// blob, so it then removes the files of the blobs it uploaded itself, which
+// hold content unique to the run. CI runs it against the application.
 //
 // The conformance suite checks what it can of every server with the feature
 // without leaving a blob behind (cli/verify.mjs, "blobs"). This test adds the
@@ -409,7 +410,8 @@ try {
     await refsChecks(given, base, givenDir, { events: caps.features.includes('events') });
   } else {
     const env = { NETCAPTURE_MAX_CHUNK_BYTES: String(LIMIT) };
-    const server = await startReferenceServer({ secret: SECRET, env, name: 'netcapture-blobs-' });
+    const listed = { ...env, NETCAPTURE_FEATURES: 'policy,events,blobs' };
+    const server = await startReferenceServer({ secret: SECRET, env: listed, name: 'netcapture-blobs-' });
     try {
       await featureChecks('reference server', server.base, server.dir, { textAtRest: 'plain', limit: LIMIT });
       await refsChecks('reference server', server.base, server.dir, { events: true });
@@ -418,23 +420,30 @@ try {
     }
 
     // --- NETCAPTURE_FEATURES --------------------------------------------------
+    // Unset or blank, blobs are not listed: a client that used them would
+    // download captures without those bodies.
     for (const [setting, features] of [
-      ['', ['policy', 'events', 'blobs']],
+      [undefined, ['policy', 'events']],
+      ['', ['policy', 'events']],
       ['blobs', ['blobs']],
       ['policy,events', ['policy', 'events']],
       ['none', []],
     ]) {
-      const server = await startReferenceServer({ secret: SECRET, env: { ...env, NETCAPTURE_FEATURES: setting }, name: 'netcapture-blobs-' });
+      const server = await startReferenceServer({
+        secret: SECRET,
+        env: setting === undefined ? env : { ...env, NETCAPTURE_FEATURES: setting },
+        name: 'netcapture-blobs-',
+      });
       try {
         const caps = await (await fetch(`${server.base}/api/ingest`)).json();
-        check(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}: advertises ${JSON.stringify(features)}`, () => assert.deepEqual(caps.features, features));
+        check(`NETCAPTURE_FEATURES ${setting === undefined ? 'unset' : `=${JSON.stringify(setting)}`}: advertises ${JSON.stringify(features)}`, () => assert.deepEqual(caps.features, features));
         if (features.includes('blobs')) {
           const reply = await client(server.base).text(TEXT);
           check(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}: stores a blob`, () => assert.equal(reply.status, 200, JSON.stringify(reply.body)));
           // Blobs without events: references in a chunk's events, which are not stored, are not counted.
           if (!features.includes('events')) await refsChecks(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}`, server.base, server.dir, { events: false });
         } else {
-          await offChecks(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}`, server.base, server.dir);
+          await offChecks(`NETCAPTURE_FEATURES ${setting === undefined ? 'unset' : `=${JSON.stringify(setting)}`}`, server.base, server.dir);
         }
       } finally {
         await server.stop();
@@ -443,16 +452,19 @@ try {
 
     // --- the application ------------------------------------------------------
     if (applicationBuilt()) {
-      const app = await startApplication({ secret: SECRET, env, name: 'netcapture-blobs-app-' });
+      const app = await startApplication({ secret: SECRET, env: listed, name: 'netcapture-blobs-app-' });
       try {
         await featureChecks('application', app.base, app.dir, { textAtRest: 'gzip', limit: LIMIT });
         await refsChecks('application', app.base, app.dir, { events: true });
       } finally {
         await app.stop();
       }
-      const off = await startApplication({ secret: SECRET, env: { ...env, NETCAPTURE_FEATURES: 'policy,events' }, name: 'netcapture-blobs-app-' });
+      const off = await startApplication({ secret: SECRET, env, name: 'netcapture-blobs-app-' });
       try {
-        await offChecks('application, NETCAPTURE_FEATURES="policy,events"', off.base, off.dir);
+        const caps = await (await fetch(`${off.base}/api/ingest`)).json();
+        check('application, NETCAPTURE_FEATURES unset: advertises ["policy","events"], on the filesystem too', () =>
+          assert.deepEqual(caps.features, ['policy', 'events']));
+        await offChecks('application, NETCAPTURE_FEATURES unset', off.base, off.dir);
       } finally {
         await off.stop();
       }

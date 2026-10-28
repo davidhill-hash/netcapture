@@ -158,8 +158,9 @@ const failing = (lines) => lines.filter((line) => line.startsWith('  FAIL'));
 
 const reference = await startReferenceServer({
   secret: SECRET,
-  // Small, so that the oversized-chunk check builds a small body.
-  env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000' },
+  // Small, so that the oversized-chunk check builds a small body; and with
+  // blobs, which the server lists only when named, so that every section runs.
+  env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
   name: 'netcapture-verify-sections-',
 });
 try {
@@ -524,6 +525,21 @@ try {
 
   // --- the blobs feature, on servers that differ -------------------------------
   {
+    // As it starts, the reference server does not list blobs: it does not
+    // read them back yet.
+    const plain = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000' }, name: 'netcapture-verify-sections-' });
+    try {
+      const result = await run(plain.base);
+      check('the reference server with NETCAPTURE_FEATURES unset: the blobs section is skipped, and every check passes', () => {
+        assert.equal(sectionOf(result.lines, 'blobs'), null);
+        assert.ok(result.lines.includes('skip  blobs: not advertised'), result.lines.filter((l) => /blobs|skip/.test(l)).join('\n'));
+        assert.deepEqual(failing(result.lines), []);
+      });
+    } finally {
+      await plain.stop();
+    }
+  }
+  {
     // Lists the feature, and does not implement it.
     const off = await startReferenceServer({
       secret: SECRET,
@@ -591,7 +607,11 @@ try {
   {
     // A run against a server that conforms stores no blob, and leaves
     // nothing behind: nothing removes a blob but a sweep of its project.
-    const fresh = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000' }, name: 'netcapture-verify-sections-' });
+    const fresh = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+      name: 'netcapture-verify-sections-',
+    });
     try {
       const result = await run(fresh.base);
       const left = (await readdir(fresh.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => join(item.parentPath, item.name));
