@@ -33,7 +33,7 @@
 import { pageFacts } from './html.mjs';
 import { looksLikeToken, maskedValue } from './mask.mjs';
 import { ruleMatchesPath } from './rules.mjs';
-import { pathTemplate, screenSkeleton, screenTemplate, segmentShape, skeletonOf } from './templates.mjs';
+import { buildTemplates, pathTemplate, screenSkeleton, screenTemplate, segmentShape, skeletonOf, tailOf } from './templates.mjs';
 
 const dict = () => Object.create(null);
 const setOwn = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
@@ -956,6 +956,59 @@ export function createTargets(templates, extra = new Map()) {
 }
 
 /**
+ * The templates of a project's hash routes, as its paths' are made
+ * (templates.mjs buildTemplates()): by the shapes of their segments, and
+ * by three siblings or more whose titles' ends, or whose forms and buttons,
+ * agree, the routes of each document apart. Returns templateOf(screen),
+ * which names a screen's skeleton, or a template a report named by value
+ * shapes alone, by its document's template and its route's.
+ */
+export function createRouteTemplates(captures, templates) {
+  // A document's routes are one origin of their own to buildTemplates(): its template's, made a host.
+  const originOf = (doc, bang) => `route://${encodeURIComponent(`${doc}#${bang}`)}`;
+  const split = (screen) => {
+    const hash = screen.indexOf('#');
+    const raw = screen.slice(hash + 1);
+    const bang = raw.startsWith('!') ? '!' : '';
+    return { doc: screenTemplate(screen.slice(0, hash), templates), bang, path: raw.slice(bang.length).split('?')[0] || '/' };
+  };
+  const items = new Map();
+  for (const capture of captures) {
+    for (const digest of capture.digests) {
+      for (const record of Object.values(digest.screens ?? {})) {
+        if (!record.screen.includes('#')) continue;
+        const { doc, bang, path } = split(record.screen);
+        const origin = originOf(doc, bang);
+        const key = `${origin}${path}`;
+        let item = items.get(key);
+        if (!item) {
+          item = { method: 'GET', origin, path, calls: 0, facts: new Set(), tails: new Set() };
+          items.set(key, item);
+        }
+        item.calls += Math.max(record.loads ?? 0, record.navs ?? 0, 1);
+        // What a route offers, as a document's JSON keys tell its siblings apart: its forms' fields and its buttons.
+        for (const [formKey, form] of Object.entries(record.forms ?? {})) for (const field of Object.keys(form.fields ?? {})) item.facts.add(`${formKey}\t${field}`);
+        for (const controlKey of Object.keys(record.controls ?? {})) item.facts.add(`control\t${controlKey}`);
+        for (const title of [...Object.keys(record.titles ?? {}), ...Object.keys(record.ntitles ?? {})]) {
+          const tail = tailOf(title);
+          if (tail) item.tails.add(tail);
+        }
+      }
+    }
+  }
+  const list = [...items.values()].map(({ facts, tails, ...item }) => ({ ...item, keys: facts.size ? facts : null, titleTail: tails.size === 1 ? [...tails][0] : null }));
+  const built = buildTemplates(list, null);
+  const paths = dict();
+  for (const [key, template] of built) setOwn(paths, key, template.path);
+  const target = createTargets(paths);
+  return function templateOf(screen) {
+    if (!screen.includes('#')) return screenTemplate(screen, templates);
+    const { doc, bang, path } = split(screen);
+    return `${doc}#${bang}${target('GET', `${originOf(doc, bang)}${path}`).path}`;
+  };
+}
+
+/**
  * A project's screens, from its captures' digests: `captures` as
  * buildInventory() takes them, each { id, digests, policy }; `inventory`
  * and `templates` what buildInventory() returned, with types 'all', whose
@@ -977,6 +1030,7 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
     }
     recorded.set(capture.id, { navigates, actions: actions > 0 || capture.policy?.actions === true });
   }
+  const templateOf = createRouteTemplates(sorted, templates);
   for (const capture of sorted) {
     const { actions } = recorded.get(capture.id);
     const pages = capture.policy?.pages ?? 'all';
@@ -990,7 +1044,7 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
         // screen of another, nothing could have been clicked, unless an
         // event recorded there says the agent ran.
         const active = actions && (onSites(origin, pages) || record.navs > 0 || record.outlines > 0 || Object.keys(record.clicks ?? {}).length > 0 || Object.keys(record.submits ?? {}).length > 0);
-        const template = screenTemplate(record.screen, templates);
+        const template = templateOf(record.screen);
         let group = groups.get(template);
         if (!group) {
           group = new Map();
@@ -1091,7 +1145,7 @@ export function buildScreens({ captures, rules = null, inventory, templates }) {
     extra.get(key).add(path);
   }
   const target = createTargets(templates, extra);
-  const out = screens.map(({ template, routing, part }) => screenJson(template, routing, part, { inventory, target, routingOf })).sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? ''));
+  const out = screens.map(({ template, routing, part }) => screenJson(template, routing, part, { inventory, target, routingOf, templateOf })).sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? ''));
   return { screens: out, captures: sorted.map((c) => ({ id: c.id, actions: recorded.get(c.id).actions, navigations: recorded.get(c.id).navigates > 0 })), target };
 }
 
@@ -1141,7 +1195,7 @@ function routingNames(group, ruled, typed) {
 }
 
 /** One screen as the screens report gives it (docs/export.md, The inventory format). */
-function screenJson(template, routing, p, { inventory, target, routingOf }) {
+function screenJson(template, routing, p, { inventory, target, routingOf, templateOf }) {
   const parts = splitScreen(template);
   const { origin } = parts;
   const path = `${parts.path}${parts.route}`;
@@ -1150,16 +1204,17 @@ function screenJson(template, routing, p, { inventory, target, routingOf }) {
   const method = top(p.methods) ?? 'GET';
   const endpoints = [];
   const loads = [];
+  const callsFrom = (list) => list.find((s) => s.screen === template)?.calls ?? 0;
   for (const e of inventory.endpoints) {
-    const from = e.screens.find((s) => s.screen === template);
-    if (!from) continue;
-    if (e.kind === 'api') endpoints.push({ method: e.method, origin: e.origin, path: e.path, operation: e.operation ?? null, calls: from.calls });
+    const calls = callsFrom(e.screens);
+    if (!calls) continue;
+    if (e.kind === 'api') endpoints.push({ method: e.method, origin: e.origin, path: e.path, operation: e.operation ?? null, calls });
     else if (e.kind === 'static') {
       const type = top(e.types);
-      if (type === 'stylesheet' || type === 'script' || type === 'font') loads.push({ type, origin: e.origin, path: e.path, calls: from.calls, sourceMaps: e.sourceMaps ?? [] });
+      if (type === 'stylesheet' || type === 'script' || type === 'font') loads.push({ type, origin: e.origin, path: e.path, calls, sourceMaps: e.sourceMaps ?? [] });
     }
   }
-  const channels = (inventory.channels ?? []).filter((c) => c.screens.some((s) => s.screen === template)).map((c) => ({ kind: c.kind, origin: c.origin, path: c.path, opened: c.screens.find((s) => s.screen === template).calls }));
+  const channels = (inventory.channels ?? []).map((c) => ({ kind: c.kind, origin: c.origin, path: c.path, opened: callsFrom(c.screens) })).filter((c) => c.opened > 0);
   const forms = Object.values(p.forms)
     .map((f) => {
       const override = top(f.override);
@@ -1193,7 +1248,7 @@ function screenJson(template, routing, p, { inventory, target, routingOf }) {
     else {
       const parts = splitScreen(l.url);
       const t = target(l.method, `${parts.origin}${parts.path}`);
-      const hash = parts.route ? `#${screenTemplateOfRoute(parts.route.slice(1), parts.origin)}` : '';
+      const hash = parts.route ? templateOf(`${t.origin}${t.path}${parts.route}`).slice(`${t.origin}${t.path}`.length) : '';
       const names = l.method === 'GET' ? (routingOf.get(`${t.origin}${t.path}${hash}`) ?? []) : [];
       const pairs = (l.routes ?? []).filter(([n]) => names.includes(n));
       const routed = pairs.some(([, v]) => v === '*') ? '*' : pairs.map(([n, v]) => `${encodeURIComponent(n)}=${encodeURIComponent(v)}`).join('&');
@@ -1272,8 +1327,3 @@ function screenJson(template, routing, p, { inventory, target, routingOf }) {
   };
 }
 
-/** A hash route's path named by its value shapes, as a screen's is. */
-function screenTemplateOfRoute(route, origin) {
-  const bang = route.startsWith('!') ? '!' : '';
-  return `${bang}${pathTemplate(origin, route.slice(bang.length).split('?')[0])}`;
-}

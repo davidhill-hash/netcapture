@@ -51,7 +51,7 @@ import { maskedValue } from './mask.mjs';
 import { newNode, observe, observeText, parseBody } from './shapes.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 import { createScreenDigest } from './screens.mjs';
-import { screenSkeleton, shapeOf, skeletonOf } from './templates.mjs';
+import { screenSkeleton, shapeOf, skeletonOf, tailOf } from './templates.mjs';
 
 /** The version of what a digest holds: a cached digest of another is read again. */
 export const ALGORITHM = 2;
@@ -853,13 +853,6 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   return { addEntry, addPage, addEvent, prime, finish };
 }
 
-/** The end of a document's title, after its last separator, which names the site, as "Shop" in "Order 1001 – Shop"; null without one. */
-export function tailOf(title) {
-  const parts = String(title).split(/\s[–—|·:-]\s/);
-  if (parts.length < 2) return null;
-  const tail = parts.at(-1).trim();
-  return tail && tail.length <= 40 ? maskedValue('title', '', tail).value : null;
-}
 
 /** `value`, parsed JSON, with what mask.mjs masks replaced, as a channel's samples show it. */
 function maskedCopy(value, name = '', parent = '', depth = 0) {

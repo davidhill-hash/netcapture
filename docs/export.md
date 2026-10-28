@@ -283,8 +283,10 @@ an earlier response by chance.
 
 A screen is a page as a person saw it: an origin and the template of the
 URL of a tab's top-level document, templated as paths are, a hash route
-(`#/orders/42`, `#!/...`) included; any other fragment is an anchor in the
-page. A request's screen is the one its tab showed when it started: with
+(`#/orders/42`, `#!/...`) included, which is templated as a path is too,
+by its segments' shapes and by three siblings or more among the routes of
+its document whose titles end alike or whose forms and buttons agree
+(`#/posts/{slug}`); any other fragment is an anchor in the page. A request's screen is the one its tab showed when it started: with
 page activity recorded, the last navigation of its tab, a single-page
 app's routes included; without it, the document its HAR page loaded. A
 request outside any tab, as a service worker's, is background. An

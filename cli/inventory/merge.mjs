@@ -7,7 +7,8 @@
 
 import { ALGORITHM, apiMembers, strongerKind } from './digest.mjs';
 import { leafLines, mergeNodes, newNode, observeText, schemaOf } from './shapes.mjs';
-import { buildTemplates, screenTemplate, segmentShape, shapeOf } from './templates.mjs';
+import { createRouteTemplates } from './screens.mjs';
+import { buildTemplates, segmentShape, shapeOf } from './templates.mjs';
 
 export const FORMAT = 'netcapture-inventory/1';
 
@@ -212,6 +213,8 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
   }
   const unique = new Map(items.map((i) => [`${i.method} ${i.origin}${i.path}`, i]));
   const templates = buildTemplates([...unique.values()], rules);
+  // A screen's name: its document's template, and a hash route's, as siblings make it.
+  const screenName = createRouteTemplates(sorted, templates);
   const channelTemplates = buildTemplates(
     [...channels.values()].map((c) => ({ method: c.kind, origin: c.origin, path: c.skeleton, calls: 1 })),
     null,
@@ -263,7 +266,7 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
       const sources = new Set(e.template.params.map((p) => p.source));
       counts[sources.has('rules') ? 'rules' : sources.has('siblings') ? 'siblings' : 'values'] += 1;
     }
-    out.push(endpointJson(e, templates));
+    out.push(endpointJson(e, templates, screenName));
   }
   const originsSeen = new Map();
   for (const e of final.values()) {
@@ -276,7 +279,7 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
 
   const channelList = [...channels.values()]
     .filter((c) => !origin || matchesOrigin(c.origin, origin))
-    .map((c) => channelJson(c, channelTemplates, templates))
+    .map((c) => channelJson(c, channelTemplates, screenName))
     .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.kind, b.kind));
 
   const inventory = {
@@ -324,11 +327,11 @@ function keysOf(node) {
   return out;
 }
 
-/** Screens as a list, most calls first, each templated. */
-function screensOf(counts, templates) {
+/** Screens as a list, most calls first, each templated by `nameOf` (screens.mjs createRouteTemplates()). */
+function screensOf(counts, nameOf) {
   const merged = new Map();
   for (const [screen, n] of Object.entries(counts)) {
-    const named = screenTemplate(screen, templates);
+    const named = nameOf(screen);
     merged.set(named, (merged.get(named) ?? 0) + n);
   }
   return [...merged].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0])).map(([screen, calls]) => ({ screen, calls }));
@@ -355,7 +358,7 @@ function paramJson(where, name, node, calls, flows, extra = {}) {
   };
 }
 
-function endpointJson(e, templates) {
+function endpointJson(e, templates, screenName) {
   const json = {
     method: e.method,
     origin: e.origin,
@@ -369,7 +372,7 @@ function endpointJson(e, templates) {
     types: sortedCounts(e.type),
     mimes: sortedCounts(e.mime),
     template: { source: e.template.params.length ? (e.template.params.some((p) => p.source === 'rules') ? 'rules' : e.template.params.some((p) => p.source === 'siblings') ? 'siblings' : 'values') : 'literal', params: e.template.params.map((p) => ({ name: p.name, index: p.index, shapes: p.shapes, source: p.source })) },
-    screens: screensOf(e.screens, templates),
+    screens: screensOf(e.screens, screenName),
     background: e.background,
     firstSeen: iso(e.first),
     lastSeen: iso(e.last),
@@ -414,7 +417,7 @@ function endpointJson(e, templates) {
   return json;
 }
 
-function channelJson(c, channelTemplates, templates) {
+function channelJson(c, channelTemplates, screenName) {
   const template = channelTemplates.get(`${c.kind} ${c.origin}${c.skeleton}`);
   let opened = 0;
   for (const ids of c.ids.values()) opened += ids.size;
@@ -425,7 +428,7 @@ function channelJson(c, channelTemplates, templates) {
     opened,
     captures: c.captures.size,
     query: Object.keys(c.query).sort(),
-    screens: screensOf(c.screens, templates),
+    screens: screensOf(c.screens, screenName),
     background: c.background,
     firstSeen: iso(c.first),
     lastSeen: iso(c.last),

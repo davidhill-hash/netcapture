@@ -722,6 +722,33 @@ check('a click is matched by role and name: a clickable anchor and a button of o
   assert.deepEqual(routed.coverage.neverClicked.map((c) => [c.role, c.name, c.via, c.on.map((o) => o.path)]), [['button', 'Delete', 'button', ['/admin/posts']], ['link', 'Select all', 'anchor', ['/admin/posts', '/admin/posts#/drafts']]]);
 });
 
+check('a single-page app\'s routes are templated as paths are, by siblings whose titles or forms agree, not by their values\' shapes alone', () => {
+  const b = logOf('route-slugs');
+  const p = b.page(`${BLOG}/app`);
+  const slugs = ['spring-news-2026', 'autumn-update-x1', 'summer-plans-v2', 'winter-recap-9'];
+  b.doc(p, `${BLOG}/app`, `<title>App</title>${slugs.map((slug) => `<a href="#/posts/${slug}">${slug}</a>`).join(' ')} <a href="#/posts/later-notes-7">Later</a> <a href="#/posts/new">New</a>`, { begin: true });
+  b.event('navigate', { url: `${BLOG}/app`, page: p, how: 'load', title: 'App' });
+  const comment = [{ d: 0, role: 'form', name: 'Comment', method: 'POST', action: '/api/comments' }, { d: 1, role: 'textbox', name: 'Comment', field: 'body' }];
+  for (const slug of slugs) {
+    b.event('navigate', { url: `${BLOG}/app#/posts/${slug}`, page: p, how: 'same-document', title: `${slug} – Blog` });
+    b.event('outline', { url: `${BLOG}/app#/posts/${slug}`, page: p, reason: 'route', detail: { format: 'outline/1', nodes: comment } });
+    b.call(p, 'GET', `${BLOG}/api/comments?post=${slug}`);
+  }
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits]), [['/app', 1], ['/app#/posts/{slug}', 4]]);
+  // The endpoints a route called name it as the screens do.
+  assert.deepEqual(r.inventory.endpoints.find((e) => e.path === '/api/comments').screens, [{ screen: `${BLOG}/app#/posts/{slug}`, calls: 4 }]);
+  assert.deepEqual(r.screens[1].endpoints.map((e) => [e.path, e.calls]), [['/api/comments', 4]]);
+  // A link to another post is to the template; one to a reserved word is not.
+  assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/app#/posts/new']);
+  // Two siblings are no evidence: their routes stay as they are.
+  const two = logOf('two-slugs');
+  const q = two.page(`${BLOG}/app`);
+  two.doc(q, `${BLOG}/app`, '<title>App</title>', { begin: true });
+  for (const slug of slugs.slice(0, 2)) two.event('navigate', { url: `${BLOG}/app#/posts/${slug}`, page: q, how: 'same-document', title: `${slug} – Blog` });
+  assert.deepEqual(report([captureOf(two.log)]).screens.map((s) => s.path), ['/app', '/app#/posts/autumn-update-x1', '/app#/posts/spring-news-2026']);
+});
+
 check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
   const b = logOf('tokens');
   const jwt = `eyJhbGciOiJIUzI1NiJ9.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'.repeat(8)}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;

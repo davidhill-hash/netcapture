@@ -35,7 +35,7 @@
 // Id for an identifier (`{orderId}`), and otherwise `{slug}`, `{date}` or
 // `{token}`; a name used twice in a path is numbered (`{id}`, `{id2}`).
 
-import { looksLikeToken } from './mask.mjs';
+import { looksLikeToken, maskedValue } from './mask.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 
 const INTEGER = /^\d+$/;
@@ -179,6 +179,14 @@ export function singular(segment) {
 function valueLike(segment) {
   const text = decoded(segment);
   return /\d/.test(text) || /[A-Za-z0-9][-_.~][A-Za-z0-9]/.test(text) || (/[a-z]/.test(text) && /[A-Z]/.test(text)) || text.length >= 12;
+}
+
+/** The end of a document's title, after its last separator, which names the site, as "Shop" in "Order 1001 – Shop"; null without one. */
+export function tailOf(title) {
+  const parts = String(title).split(/\s[–—|·:-]\s/);
+  if (parts.length < 2) return null;
+  const tail = parts.at(-1).trim();
+  return tail && tail.length <= 40 ? maskedValue('title', '', tail).value : null;
 }
 
 /** The Jaccard similarity of two sets. */
