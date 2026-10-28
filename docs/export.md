@@ -368,6 +368,13 @@ that is a number, an id or a token never routes, nor a field a person
 types into a GET form sent to the screen, as a search's `q`, whose titles
 ("Results for smith") differ by what was typed.
 
+A capture keeps the forms, links and buttons of at most 100 screens of
+one family of siblings, paths alike but for one segment (`/posts/<slug>`,
+each post a screen until siblings make them one): the others' visits,
+titles and clicks are kept, and how many of their pages were not read is
+counted (`more.pages`, "not all kept 900 more pages"), so that a blog of
+thousands of posts makes digests smaller than their HTML.
+
 What a page wrote is kept as a report may keep it: names and texts with
 their whitespace collapsed, clipped to 80 characters (60 for a link's
 text), a digest keeping at most 5 distinct ones of each, masked as [digests](#digests) mask

@@ -52,6 +52,27 @@ export const PRESS_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'none',
 /** How many pages' screens the state carried from seq to seq remembers, for the clicks on them, and how many pages whose first document was read. */
 const PAGES_KEPT = 50;
 const TOPS_KEPT = 200;
+/**
+ * How many screens of one family of siblings, paths alike but for one
+ * segment (/posts/<slug>), a capture keeps the forms, links and buttons
+ * of: the others' visits and titles are kept, and how many of their pages
+ * were not read is counted (`more.pages`), so that a digest stays smaller
+ * than the HTML it reads however many posts a blog has. And how many
+ * families and screens the state carried from seq to seq remembers.
+ */
+const FAMILY_KEPT = 100;
+const FAMILIES_KEPT = 2000;
+const FAMILIES_CARRIED = 200;
+
+/** A short hash of a text (FNV-1a, 32 bits, in base 36), as the state names a screen by. */
+function shortHash(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
 /** The kinds of event that record what a person did, as Actions does. */
 const ACTIONS = new Set(['click', 'input', 'submit', 'key', 'scroll', 'file', 'drag']);
 /** Navigations that show a screen: a document loaded, a route, a page restored, a tab open at Start, a prerendered page shown. */
@@ -247,6 +268,14 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   const hops = new Map(Object.entries(isObject(state?.hops) ? state.hops : {}).filter(([, url]) => str(url)));
   // The URLs pages were titled with, the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
   const titled = new Set((Array.isArray(state?.titled) ? state.titled : []).filter(str));
+  // The screens of each family of siblings whose facts were kept, across the capture (FAMILY_KEPT), each by a short hash of its skeleton.
+  const families = new Map(
+    Object.entries(isObject(state?.families) ? state.families : {})
+      .filter(([, members]) => Array.isArray(members))
+      .map(([family, members]) => [family, new Set(members.filter(str).slice(0, FAMILY_KEPT))]),
+  );
+  // The records of this digest whose screen's facts are not kept.
+  const folded = new Set();
   const conventions = rules?.conventions ?? null;
   // The values of each query parameter of words a screen was visited with, by its skeleton, for screenOf(); and a link's target, by its target.
   const candidates = new Map();
@@ -281,7 +310,42 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     }
     const key = query ? `${screen}?${query}` : screen;
     let record = own(screens, key);
-    if (!record) record = setOwn(screens, key, blankScreen(screen, query))[key];
+    if (!record) record = created(setOwn(screens, key, blankScreen(screen, query))[key]);
+    return record;
+  }
+
+  /** The families of siblings a screen's skeleton is of: its path with each of its literal segments made `*`. */
+  function familiesOf(screen) {
+    const at = screen.indexOf('/', screen.indexOf('//') + 2);
+    if (at === -1) return [];
+    const head = screen.slice(0, at);
+    const segments = screen.slice(at).split('/');
+    const out = [];
+    segments.forEach((segment, i) => {
+      if (!i || !segment || segment.startsWith('{:')) return;
+      const around = [...segments];
+      around[i] = '*';
+      out.push(`${head}${around.join('/')}`);
+    });
+    return out;
+  }
+
+  /** A record just made: its screen's facts are kept unless FAMILY_KEPT other screens of one of its families had theirs. */
+  function created(record) {
+    const id = shortHash(record.screen);
+    const of = familiesOf(record.screen);
+    if (of.some((family) => families.get(family)?.size >= FAMILY_KEPT && !families.get(family).has(id))) {
+      folded.add(record);
+      return record;
+    }
+    for (const family of of) {
+      const members = families.get(family) ?? new Set();
+      members.add(id);
+      // The latest families first: one forgotten counts from what it has since.
+      families.delete(family);
+      families.set(family, members);
+      if (families.size > FAMILIES_KEPT) families.delete(families.keys().next().value);
+    }
     return record;
   }
 
@@ -318,7 +382,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   /** The record of a screen by its skeleton and routing query, as pageScreens keeps them. */
   function recordOf(at) {
     const key = keyOf(at);
-    return own(screens, key) ?? setOwn(screens, key, blankScreen(at.screen, at.query))[key];
+    return own(screens, key) ?? created(setOwn(screens, key, blankScreen(at.screen, at.query))[key]);
   }
 
   /** Remember the screen a page's document showed, for clicks after a route change; the last pages only. */
@@ -482,6 +546,10 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
    * held, as a table's rows hold one each.
    */
   function addFacts(record, facts, docUrl, from) {
+    if (folded.has(record)) {
+      bump(record.more, 'pages');
+      return;
+    }
     for (const form of facts.forms) addForm(record, form, docUrl, from);
     const here = new Map();
     for (const link of facts.links) {
@@ -714,8 +782,15 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     }
   }
 
+  /** The families the state carries to the next seq: those of two screens or more, the latest FAMILIES_CARRIED. */
+  function familiesKept() {
+    const out = dict();
+    for (const [family, members] of [...families].filter(([, m]) => m.size > 1).slice(-FAMILIES_CARRIED)) setOwn(out, family, [...members]);
+    return out;
+  }
+
   function finish() {
-    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops), titled: [...titled] } };
+    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops), titled: [...titled], families: familiesKept() } };
   }
 
   return { page, document, event, finish };

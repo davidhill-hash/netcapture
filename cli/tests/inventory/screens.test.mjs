@@ -550,6 +550,34 @@ check('a link to a routed screen is followed when a screen of its routing value 
   ]);
 });
 
+check('a blog of thousands of posts with a hundred links each has digests smaller than its HTML, which grow far slower: siblings past a hundred keep their visits, not their links', () => {
+  /** A capture of `N` posts, in four seqs as a capture is uploaded: its digests, their size and the HTML's. */
+  const blog = (N) => {
+    const b = logOf(`posts-${N}`);
+    const slug = (n) => `notes-on-${n}-things`;
+    let html = 0;
+    for (let n = 0; n < N; n++) {
+      const links = Array.from({ length: 100 }, (_, k) => `<a href="/posts/${slug((n + k + 1) % N)}">Notes on ${(n + k + 1) % N} things</a>`).join(' ');
+      const text = `<title>Notes on ${n} things – Blog</title><h1>Notes</h1><form action="/search"><input name="q"></form>${links} <button type="button">Share</button>`;
+      html += text.length;
+      b.doc(b.page(`${BLOG}/posts/${slug(n)}`), `${BLOG}/posts/${slug(n)}`, text, { begin: true });
+    }
+    const capture = captureOf(b.log, { cut: 4 });
+    return { capture, html, bytes: capture.digests.reduce((sum, d) => sum + JSON.stringify(d).length, 0) };
+  };
+  const one = blog(1000);
+  const two = blog(2000);
+  assert.ok(one.bytes <= one.html * 0.75, `digests ${one.bytes} bytes for ${one.html} bytes of HTML`);
+  // A thousand posts more add their visits: a fifth of their HTML at most.
+  assert.ok(two.bytes - one.bytes <= (two.html - one.html) / 5, `${two.bytes - one.bytes} bytes more for ${two.html - one.html} bytes more of HTML`);
+  const N = 1000;
+  const r = report([one.capture]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits, s.from.html, s.more]), [['/posts/{slug}', N, N, { pages: N - 100 }]]);
+  assert.equal(r.screens[0].links.length, 1);
+  assert.equal(r.screens[0].controls.map((c) => c.name).join(), 'Share');
+  assert.ok(screenLines(r.screens[0]).includes('not all kept  900 more pages'), screenLines(r.screens[0]).join('\n'));
+});
+
 check('cut into seqs, with the state carried, the screens are the same, events named by their n across the capture', () => {
   const whole = report([captureOf(walk)]);
   const cut = report([captureOf(walk, { cut: 4 })]);
