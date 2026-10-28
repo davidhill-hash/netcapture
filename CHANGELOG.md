@@ -123,6 +123,11 @@ project uses [Semantic Versioning](https://semver.org/).
   no request removes a blob yet: the empty blob and 70 bytes of text that
   name the suite; and that the handshake lists `view=blob` with the
   feature.
+- On a server with the `blobs` feature, `netcapture index` marks a request
+  whose body the server keeps as a blob `(blob)`, `entry` and `get` give
+  such bodies whole, as the server puts them back, and `netcapture search
+  --blobs on` searches them too, its first line saying how many blobs it
+  read (`2 hits in 1204 requests, 37 blobs searched`).
 - Gzip at rest: while it offers the `blobs` feature, the application stores
   chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
   cent of their size, and a capture's listed size is what is stored. Both

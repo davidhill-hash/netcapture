@@ -46,8 +46,9 @@ Commands:
                                             The requests that carry values entered on the page, and where
   outline <id> [<e#>] [--at <e#|r#|hh:mm:ss>] [--tab <n>] [--frames top|all] [--format text|json]
                                             What the page showed: an outline, or the page at a moment
-  search <id> <text> [--in url|body|all] [--limit <n>]
-                                            Search URLs and bodies
+  search <id> <text> [--in url|body|all] [--limit <n>] [--blobs on|off]
+                                            Search URLs and bodies, and with --blobs on
+                                            the text bodies a server keeps as blobs
   get <id> [--out <file>]                   Download the capture as a HAR file
   endpoints [--types api|all] [--format text|json] [report options]
                                             A project's endpoints, across its captures

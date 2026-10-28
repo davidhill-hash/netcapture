@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 // What a capture's policy says, as one line: shared with the extension,
 // which writes the policy.
 import { policyLine, presetLabel } from '../lib/policy.mjs';
-import { withProject } from '../lib/client.mjs';
+import { fail, withProject } from '../lib/client.mjs';
 // How strings a page or another client wrote are printed: a URL, an error.
 import { TEXT_CHARS, ascii, token } from '../lib/events.mjs';
 import { fmtBytes } from '../lib/format.mjs';
@@ -69,10 +69,12 @@ export async function index({ client, flag }, id) {
   // when it is text such as Chrome and the extension write, and quoted,
   // escaped and clipped otherwise, as docs/cli.md says.
   for (const e of rows) {
+    // `(blob)`: a body the server keeps as a blob, which `entry` and `get`
+    // give whole, as a server with the blobs feature says of its rows.
     console.log(
       `${String(e.n).padStart(5)}  ${token(e.status ?? '---', 16).padEnd(3)} ${token(e.method, 16).padEnd(6)}` +
         ` ${String(e.ms).padStart(6)}ms ${fmtBytes(e.size).padStart(6)}  ${ascii(e.url ?? '', 110)}` +
-        `${e.hasBody ? '' : '  (no body)'}${e.error ? `  ✗ ${ascii(e.error, TEXT_CHARS, { spaces: true })}` : ''}`,
+        `${e.hasBody ? '' : '  (no body)'}${e.blob === true ? '  (blob)' : ''}${e.error ? `  ✗ ${ascii(e.error, TEXT_CHARS, { spaces: true })}` : ''}`,
     );
   }
 }
@@ -99,13 +101,25 @@ export async function entry({ client }, id, n) {
   console.log(JSON.stringify(joinChannel(pieces) ?? stored, null, 2));
 }
 
+/**
+ * The requests whose URL or bodies hold `q`, as the server finds them. With
+ * --blobs on, a server with the blobs feature searches the text bodies it
+ * keeps as blobs too, at most 200 a search, and says how many it read; a
+ * server without the feature, which keeps none, ignores it.
+ */
 export async function search({ client, flag }, id, q) {
+  const blobs = flag('blobs', 'off');
+  if (blobs !== 'on' && blobs !== 'off') fail('--blobs takes on or off');
   const project = await client.projectOf(id);
   const where = flag('in', 'all');
   const limit = flag('limit', '50');
-  const path = withProject(id, project, `&view=search&q=${encodeURIComponent(q)}&in=${where}&limit=${limit}`);
+  const path = withProject(id, project, `&view=search&q=${encodeURIComponent(q)}&in=${where}&limit=${limit}${blobs === 'on' ? '&blobs=on' : ''}`);
   const data = await (await client.api(path)).json();
-  console.log(`${data.hits} hits in ${data.scanned} requests`);
+  const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+  const searched = count(data.blobsSearched);
+  const skipped = count(data.blobsSkipped);
+  const read = blobs === 'on' && searched !== null ? `, ${searched} blobs searched${skipped ? `, ${skipped} skipped` : ''}` : '';
+  console.log(`${data.hits} hits in ${data.scanned} requests${read}`);
   for (const e of data.entries) {
     console.log(`${String(e.n).padStart(5)}  ${token(e.status ?? '---', 16)} ${token(e.method, 16)} ${ascii(e.url ?? '', TEXT_CHARS)}`);
   }

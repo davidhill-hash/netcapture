@@ -196,7 +196,10 @@ export function createClient({ base, secret, flag }) {
     return matches[0].project;
   }
 
-  /** Entry `n` of capture `id` in `project`, as stored (view=entry). */
+  /**
+   * Entry `n` of capture `id` in `project` (view=entry), with its bodies: a
+   * server with the blobs feature puts back those its blobs hold.
+   */
   async function entry(id, project, n) {
     const path = withProject(id, project, `&view=entry&n=${n}`);
     return (await jsonOf(await api(path), path)).entry;
