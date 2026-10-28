@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // netcapture command-line client. Lists, inspects, searches, downloads,
 // imports and deletes captures on a netcapture server, reads the page
-// activity they recorded, reports a project's endpoints and live channels
-// across its captures, and exports a capture as a WACZ file. No
-// dependencies.
+// activity they recorded, reports a project's endpoints, live channels,
+// screens and coverage across its captures, and exports a capture as a
+// WACZ file. No dependencies.
 //
 // This file reads the command line, checks that a server and a secret are
 // configured, and runs the command. The commands are in cli/commands/, and
@@ -19,7 +19,7 @@ import { ROOT, secretFromEnvironment, serverFromEnvironment } from './lib/config
 import { event, events, fields, outline, timeline } from './commands/activity.mjs';
 import { entry, get, index, list, projects, remove, search } from './commands/captures.mjs';
 import { importFile } from './commands/import.mjs';
-import { cache, channels, endpoint, endpoints, exportReport } from './commands/reports.mjs';
+import { cache, channels, coverage, endpoint, endpoints, exportReport, screen, screens } from './commands/reports.mjs';
 import { status, verify } from './commands/status.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -55,6 +55,13 @@ Commands:
                                             One endpoint: parameters, data flows, shapes, evidence
   channels [--format text|json] [report options]
                                             A project's WebSockets and event streams, by message
+  screens [--format text|json] [report options]
+                                            A project's screens: titles, visits, forms, links, buttons
+  screen "<METHOD> <path>" [--format text|json] [report options]
+                                            One screen: what it offered, calls and loads, evidence
+  coverage [--format text|json] [report options]
+                                            What the screens offered that no capture did: links never
+                                            followed, forms never sent, buttons never clicked
   export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report options]
                                             A project's API on one origin as an OpenAPI 3.1 document
   export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]
@@ -76,7 +83,7 @@ Report options:
   --capture <id>[,...] Only these captures
   --file <path.har>    A local HAR file, with no server
   --origin <host>      Only this origin
-  --rules <file>       Rules for templates and endpoints (docs/export.md)
+  --rules <file>       Rules for templates, endpoints and screens (docs/export.md)
   --refresh <id>|all   Read these captures again, whatever the cache holds
   --max-body <size>    The largest blob body read again (default 5M)
 
@@ -86,14 +93,14 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|status|verify|endpoints|endpoint|channels|export|cache)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|status|verify|endpoints|endpoint|channels|screens|screen|coverage|export|cache)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
 
 // `verify <url>` names its own server, and a report of a --file reads no
 // server; everything else needs one configured.
-const REPORTS = /^(endpoints|endpoint|channels|export)$/;
+const REPORTS = /^(endpoints|endpoint|channels|screens|screen|coverage|export)$/;
 const offline = REPORTS.test(command) && flag('file') != null;
 if (!BASE && !(command === 'verify' && positional[0]) && !offline) {
   console.error(
@@ -130,6 +137,9 @@ const run = {
   endpoints: () => endpoints(ctx),
   endpoint: () => endpoint(ctx, ...positional),
   channels: () => channels(ctx),
+  screens: () => screens(ctx),
+  screen: () => screen(ctx, ...positional),
+  coverage: () => coverage(ctx),
   export: () => exportReport(ctx, a),
   cache: () => cache(ctx),
   import: () => importFile(ctx, a),

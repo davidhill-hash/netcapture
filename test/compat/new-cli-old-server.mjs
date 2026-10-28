@@ -4,9 +4,10 @@
 //
 //   node test/compat/new-cli-old-server.mjs
 //
-// `endpoints`, `channels` and `export --format openapi` read each capture
-// through its HAR download, a piece at a time (cli/inventory/har-split.mjs),
-// and say the same of it as of the same HAR read from a file. The release's
+// `endpoints`, `channels`, `screens`, `coverage` and `export --format
+// openapi` read each capture through its HAR download, a piece at a time
+// (cli/inventory/har-split.mjs), and say the same of it as of the same HAR
+// read from a file. The release's
 // server stores what it is sent, the shop walk the browser tests record
 // (cli/tests/fixtures/), and gives it back whole. Run again, the reports
 // read only the listing. `export --format wacz` reads the capture through
@@ -49,6 +50,16 @@ await h.scenario('compat-new-cli-old-server', async (t) => {
   );
   const channels = await cli('channels');
   t.check('channels reads the socket and the stream from the download', channels.startsWith('acme-shop · 2 channels in 1 capture\n') && channels.includes('recv  event=cart.updated'), channels);
+  const screens = JSON.parse(await cli('screens', '--format', 'json')).screens;
+  const screensFromFile = JSON.parse(await h.cli(['screens', '--file', fixture, '--format', 'json'], { url: server.url })).screens;
+  const coverage = await cli('coverage');
+  t.check(
+    'screens reads the pages\' HTML from the download, as from the file, and coverage says what was clicked is not known',
+    JSON.stringify(screens.map(({ evidence, ...s }) => s)) === JSON.stringify(screensFromFile.map(({ evidence, ...s }) => s)) &&
+      screens.some((s) => s.path === '/shop' && s.visits === 3) &&
+      coverage.includes('\nnever clicked    not known: no capture recorded page activity'),
+    `${JSON.stringify(screens.map((s) => [s.path, s.visits]))}\n${coverage}`,
+  );
   const openapi = JSON.parse(await cli('export', '--format', 'openapi', '--origin', 'blog.example.test', '--out', '-'));
   t.check('export --format openapi writes the shop\'s origin', openapi.openapi === '3.1.0' && Object.hasOwn(openapi.paths, '/shop/api/orders/{orderId}'), Object.keys(openapi.paths ?? {}).join(', '));
 

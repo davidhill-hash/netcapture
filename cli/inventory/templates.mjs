@@ -35,7 +35,7 @@
 // Id for an identifier (`{orderId}`), and otherwise `{slug}`, `{date}` or
 // `{token}`; a name used twice in a path is numbered (`{id}`, `{id2}`).
 
-import { looksLikeToken } from './mask.mjs';
+import { looksLikeToken, maskedValue } from './mask.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 
 const INTEGER = /^\d+$/;
@@ -179,6 +179,14 @@ export function singular(segment) {
 function valueLike(segment) {
   const text = decoded(segment);
   return /\d/.test(text) || /[A-Za-z0-9][-_.~][A-Za-z0-9]/.test(text) || (/[a-z]/.test(text) && /[A-Z]/.test(text)) || text.length >= 12;
+}
+
+/** The end of a document's title, after its last separator, which names the site, as "Shop" in "Order 1001 – Shop"; null without one. */
+export function tailOf(title) {
+  const parts = String(title).split(/\s[–—|·:-]\s/);
+  if (parts.length < 2) return null;
+  const tail = parts.at(-1).trim();
+  return tail && tail.length <= 40 ? maskedValue('title', '', tail).value : null;
 }
 
 /** The Jaccard similarity of two sets. */
@@ -368,4 +376,32 @@ function oneNamePerPath(items, out) {
       template.path = segments.join('/');
     }
   }
+}
+
+const ORIGIN_PATH = /^([a-z][a-z0-9+.-]*:\/\/[^/]+)(\/.*)?$/i;
+
+/** A path of `origin` named by the shapes of its values alone, as a path no request of the project had is. */
+export function pathTemplate(origin, path, method = 'GET') {
+  return buildTemplates([{ method, origin, path, calls: 1 }], null).get(`${method} ${origin}${path}`).path;
+}
+
+/**
+ * A screen's skeleton (screenSkeleton()) as its template: origin and path,
+ * a hash route named as paths are. `templates` is the Map buildTemplates()
+ * made, or the object of template paths merge.mjs's buildInventory()
+ * returns, by skeleton key; a path neither has is named by its value shapes
+ * alone.
+ */
+export function screenTemplate(screen, templates) {
+  const hash = screen.indexOf('#');
+  const base = hash === -1 ? screen : screen.slice(0, hash);
+  const m = ORIGIN_PATH.exec(base);
+  if (!m) return screen;
+  const key = `GET ${m[1]}${m[2] ?? '/'}`;
+  const known = templates instanceof Map ? templates.get(key)?.path : templates && Object.hasOwn(templates, key) ? templates[key] : undefined;
+  const path = known ?? pathTemplate(m[1], m[2] ?? '/');
+  if (hash === -1) return `${m[1]}${path}`;
+  const route = screen.slice(hash + 1);
+  const bang = route.startsWith('!') ? '!' : '';
+  return `${m[1]}${path}#${bang}${pathTemplate(m[1], route.slice(bang.length))}`;
 }

@@ -555,10 +555,11 @@ Deletes a capture permanently.
 
 ### Reports
 
-`endpoints`, `endpoint`, `channels` and `export --format openapi` read every
-capture of a project, or those `--capture` names, and say what its traffic
-shows, computed here from the captures' facts: how, what they keep and the
-formats they write are in [docs/export.md](export.md). They read through the
+`endpoints`, `endpoint`, `channels`, `screens`, `screen`, `coverage` and
+`export --format openapi` read every capture of a project, or those
+`--capture` names, and say what its traffic shows, computed here from the
+captures' facts: how, what they keep and the formats they write are in
+[docs/export.md](export.md). They read through the
 server's chunk views when it offers them, else through each capture's HAR
 download a piece at a time, and keep what they read in a local cache (see
 `cache`), so that a project read again costs its listing. They take:
@@ -569,7 +570,7 @@ download a piece at a time, and keep what they read in a local cache (see
 | `--capture <id>[,<id>]` | Only these captures |
 | `--file <path.har>` | A local HAR file instead, read with no server and no secret; its project is `--project`, else the one its `log._capture` names when that is a valid name, else the file's name |
 | `--origin <host>` | Only this origin: a host, or an origin |
-| `--rules <file>` | Rules for templates and endpoints ([Rules](export.md#rules)) |
+| `--rules <file>` | Rules for templates, endpoints and screens ([Rules](export.md#rules)) |
 | `--refresh <id>\|all` | Read these captures again, whatever the cache holds |
 | `--max-body <size>` | The largest body read again from a blob reference, `5M` by default |
 | `--format text\|json` | `json` prints the [inventory format](export.md#the-inventory-format) |
@@ -642,6 +643,91 @@ wss://shop.example.com/live  12 opened in 9 captures  opened by /checkout, /orde
   send  type=subscribe              18×  $.channel string
 https://shop.example.com/api/stream (SSE)  3 opened in 3 captures  opened by /orders/{orderId}
   recv  event=progress              96×  $.pct integer
+```
+
+#### `screens [report flags]`
+
+The project's screens, the pages a person saw, under their origins
+([Screens](export.md#screens)): method, path template (with its hash
+route, and the query that routes it), title (a template of its titles,
+and how many there were), visits, its first form, and how many links and
+buttons it offers. The first line says where the screens were read from:
+page HTML, or page activity alone, as a single-page app's routes are; and
+how many targets its links have that no visit showed (see `coverage`).
+
+```
+$ netcapture screens --project blog
+blog · 9 captures (Sep 1 – Sep 12) · 17 screens (14 from page HTML, 3 from page activity) · 5 more linked but never visited
+https://blog.example.com
+  GET  /admin/posts                   "Posts – Blog admin"       31 visits  form "Search" (q, status)  42 links  3 buttons
+  GET  /admin/posts/new               "New post – Blog admin"     4 visits  form → POST /admin/posts (post[title], post[body], post[cover]:file)  1 link
+  GET  /admin/posts/{postId}/edit     "Edit post – Blog admin"    6 visits  form "Edit post" → PATCH /admin/posts/{postId} via _method (post[title], post[body], post[featured], post[cover]:file) +1  2 links  1 button
+  GET  /posts/{slug}                  "{…} – Blog" (17)          58 visits  form "Comment" → POST /posts/{slug}/comments (comment[body])  12 links
+```
+
+#### `screen "<METHOD> <path>" [report flags]`
+
+One screen, whole: its titles and heading; its forms with their fields,
+the buttons that send them elsewhere and the names of their CSRF fields;
+its links, by target, with how many one page held and their texts; its
+buttons and clickable anchors, with what made each one and how often it
+was clicked; its URL attributes; what was submitted there; the endpoints
+it called, the channels it opened, the stylesheets, scripts and fonts it
+loaded with their source maps; the latest outline, snapshot and
+screenshot of each capture; and evidence: documents that `entry` reads
+(`r<n>`) and navigations that `event` reads (`e<n>`). It is named by its
+template, a concrete path or a URL, with its hash route, and with a query
+when one routes it (`/index.php?page=edit`). One that matches more than one
+screen lists them and exits 1.
+
+```
+$ netcapture screen "GET /admin/posts/{postId}/edit" --project blog
+GET https://blog.example.com/admin/posts/{postId}/edit · "Edit post – Blog admin" · 6 visits in 3 captures
+read from the HTML of 6 documents, 2 outlines, 4 navigations
+heading   "Edit post"
+forms
+  "Edit post"  PATCH /admin/posts/{postId}  (multipart/form-data, via _method)
+    fields  post[title] required · post[body]:textarea · post[featured]:checkbox · post[cover]:file
+    tokens  authenticity_token  (names only)
+  "Archive"  POST /admin/posts/{postId}/archive
+    fields  reason
+links  2 links to 2 targets
+  GET /admin/posts                       1 link  "Posts"
+  DELETE /admin/posts/{postId}           1 link  "Delete"  (data-method)
+buttons
+  link "#" "Preview"  (clickable anchor)  clicked 2×
+submitted  PATCH /admin/posts/{postId} 4×
+calls
+  POST   /admin/api/autosave                   31 calls
+  PATCH  /admin/posts/{postId}                  4 calls
+outlines  20260912-101500-blog-admin e212  (the latest of each capture)
+evidence 20260909-164200-posts r31 r58 e40 · 20260912-101500-blog-admin r22
+```
+
+#### `coverage [report flags]`
+
+What the project's screens offered and its captures never did
+([Coverage](export.md#coverage)): links never followed, by the template
+of their target and the names of its query; forms, and requests a
+convention makes, never sent; fields of a form never sent; buttons and
+clickable anchors never clicked; and downloads never fetched. Logouts,
+links to other sites, `mailto:` and `tel:` are counted as skipped, and a
+target or a button that deletes is marked `⚠ destructive`. Whether something was
+clicked needs page activity: without a capture that recorded it (Light or
+Standard), coverage says it is not known.
+
+```
+$ netcapture coverage --project blog
+blog · coverage of 17 screens in 9 captures · clicks recorded in 6 captures
+never visited    GET /admin/settings                link "Settings" on /admin (6 captures)
+                 GET /admin/users/{userId}          12 links on /admin/users, none followed
+never submitted  POST /admin/posts/{postId}/archive form "Archive" on /admin/posts/{postId}/edit (field: reason)
+                 DELETE /admin/posts/{postId}       link data-method=delete "Delete" on /admin/posts/{postId}/edit  ⚠ destructive
+partly           form "Search" on /admin/posts: field "status" never sent
+never clicked    button "Export CSV" on /admin/posts (outline; no click recorded)
+                 link "#" "Bulk edit" on /admin/posts (clickable anchor; no click recorded)
+                 button "Delete" on /admin/posts (page HTML; no click recorded)  ⚠ destructive
+skipped 3 external, 2 mailto:, 1 logout
 ```
 
 #### `export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report flags]`
@@ -876,7 +962,10 @@ print a path, a parameter's name, an operation and a discriminator as
 `fields` prints a place, as it is when it is printable ASCII with no space,
 quote, backslash or parenthesis and quoted otherwise, an example always
 quoted, and the member paths of a body's shape with what could reach the
-terminal escaped.
+terminal escaped. `screens`, `screen` and `coverage` print a page's title
+and heading, a form's name, a link's text and a button's name always
+quoted, as `timeline` prints a title, and a field's name, an attribute's
+and a path as `fields` prints a place.
 
 ## Exit status
 

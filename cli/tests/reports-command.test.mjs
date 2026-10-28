@@ -1,20 +1,22 @@
 // The reports, run as the CLI runs them: `endpoints`, `endpoint`,
-// `channels`, `export --format openapi` and `cache`, on the shop walks the
-// browser tests record (cli/tests/fixtures/), uploaded to a reference server
-// in several seqs with their events. They read the same through the chunk
-// views, through the HAR download of a server without them, and from a
-// local --file without any server, whose _capture is taken only for what is
-// valid; through a server that gives bodies as blob references in its chunk
-// views, as one with the blobs feature does, they read each body the
-// digests read again with view=entry, by its n, and no other, a few seqs
-// ahead at most, and take it only when it is the chunk's request; the
-// cache keeps what was read, a run again reads only the listing, a seq
-// added to a capture still recording is read with the seqs its flows need,
-// a seq of events only included, a finished capture is collapsed, a
-// capture may be called project.json, and `rm` and `cache --clear` remove
-// what is cached. --capture, --origin, --types, --rules, --refresh,
-// --format json, OpenAPI's rules, a server without view=projects, a HAR
-// that is not one, and clear refusals. And that the fixtures are in git.
+// `channels`, `screens`, `screen`, `coverage`, `export --format openapi`
+// and `cache`, on the shop walks the browser tests record
+// (cli/tests/fixtures/), uploaded to a reference server in several seqs
+// with their events. They read the same through the chunk views, through
+// the HAR download of a server without them, and from a local --file
+// without any server, whose _capture is taken only for what is valid;
+// through a server that gives bodies as blob references in its chunk views,
+// as one with the blobs feature does, they read each body the digests read
+// again with view=entry, by its n, and no other, a few seqs ahead at most,
+// and take it only when it is the chunk's request; the cache keeps what was
+// read, a run again reads only the listing, a seq added to a capture still
+// recording is read with the seqs its flows need, a seq of events only
+// included, a finished capture is collapsed, a capture may be called
+// project.json, and `rm` and `cache --clear` remove what is cached.
+// --capture, --origin, --types, --rules, --refresh, --format json,
+// OpenAPI's rules, a server without view=projects, a HAR that is not one,
+// a screen named by its template or a URL, and clear refusals. And that the
+// fixtures are in git.
 //
 //   node cli/tests/reports-command.test.mjs
 //
@@ -427,6 +429,88 @@ try {
       '  recv  event=order.status           6×  $.event string · $.order.id integer · $.status string',
       '  send  type=subscribe               6×  $.channel string · $.type string',
     ]);
+  });
+
+  // --- screens, screen and coverage --------------------------------------------
+  const screens = await at(['screens']);
+  const screensJson = await at(['screens', '--format', 'json']);
+  const screensHar = await run(['screens', '--format', 'json'], { base: noViews.base, cache: freshCache() });
+  await writeFile(join(dir, 'light.har'), JSON.stringify(LIGHT));
+  const screensFile = await run(['screens', '--file', join(dir, 'light.har'), '--format', 'json'], { cache: freshCache(), secret: null });
+  const screensLight = await at(['screens', '--capture', LIGHT_ID, '--format', 'json']);
+  const screensElsewhere = await at(['screens', '--origin', 'cdn.example.test']);
+  check('screens lists the shop\'s screens under their origin, each with its title, visits, first form, links and buttons', () => {
+    assert.equal(screens.code, 0, screens.stderr);
+    assert.deepEqual(lines(screens), [
+      'acme-shop · 2 captures (Oct 27) · 4 screens (3 from page HTML, 1 from page activity) · 0 more linked but never visited',
+      BLOG,
+      '  GET  /blank                         "blank"                    1 visit',
+      '  GET  /shop                          "Shop walk"                6 visits  2 links  4 buttons',
+      '  GET  /shop/orders/{orderId}         "Order 1001 – Shop"        2 visits  1 link',
+      '  GET  /shop/sign-in                  "Sign in – Shop"           2 visits  form "Sign in" → POST /shop/sign-in (email, password)',
+    ]);
+    assert.match(screensElsewhere.stdout, /^acme-shop · no screens: no capture holds a top-level document or a navigation on cdn\.example\.test\n$/);
+  });
+  check('screens --format json is netcapture-inventory/1, the same through the HAR download, and from a --file as from its capture on the server', () => {
+    const doc = JSON.parse(screensJson.stdout);
+    assert.equal(doc.format, 'netcapture-inventory/1');
+    assert.deepEqual(Object.keys(doc), ['captures', 'format', 'project', 'screens']);
+    assert.deepEqual(Object.keys(doc.screens[1]), [...Object.keys(doc.screens[1])].sort());
+    assert.deepEqual(doc.screens.map((s) => [s.method, s.path, s.visits, s.loads, s.navigations, s.captures, s.visitsWithActions]), [
+      ['GET', '/blank', 1, 0, 1, 1, 1],
+      ['GET', '/shop', 6, 6, 3, 2, 3],
+      ['GET', '/shop/orders/{orderId}', 2, 2, 1, 2, 1],
+      ['GET', '/shop/sign-in', 2, 2, 1, 2, 1],
+    ]);
+    assert.equal(screensHar.code, 0, screensHar.stderr);
+    assert.deepEqual(JSON.parse(screensHar.stdout).screens, doc.screens);
+    // The events a server numbers by seq, as upload() spread them, and a HAR by its log._events.
+    const unnumbered = (out) => JSON.parse(out.stdout).screens.map(({ evidence, latest, ...s }) => s);
+    assert.equal(screensFile.code, 0, screensFile.stderr);
+    assert.deepEqual(unnumbered(screensFile), unnumbered(screensLight));
+  });
+  const oneScreen = await at(['screen', 'GET /shop/orders/{orderId}']);
+  const concrete = await at(['screen', `${BLOG}/shop/orders/1001?token=x`]);
+  const oneJson = await at(['screen', '/shop/sign-in', '--format', 'json']);
+  const noScreen = await at(['screen', 'GET /nowhere']);
+  const noName = await at(['screen']);
+  check('screen prints one screen whole, named by its template, a concrete path or a URL', () => {
+    assert.equal(oneScreen.code, 0, oneScreen.stderr);
+    assert.deepEqual(lines(oneScreen), [
+      `GET ${BLOG}/shop/orders/{orderId} · "Order 1001 – Shop" · 2 visits in 2 captures (1 with page activity)`,
+      'read from the HTML of 2 documents, 1 navigation',
+      'heading   "Order 1001"',
+      'links  1 link to 1 target',
+      '  GET /shop ?token                       1 link  "Shop"',
+      'calls',
+      '  GET    /shop/api/orders/{orderId}             2 calls',
+      `evidence ${NET_ID} r22 · ${LIGHT_ID} r22 e19`,
+    ]);
+    assert.equal(concrete.stdout, oneScreen.stdout);
+    const one = JSON.parse(oneJson.stdout);
+    assert.deepEqual(Object.keys(one), ['format', 'project', 'screen']);
+    assert.deepEqual(one.screen.forms.map((f) => [f.name, f.method, f.action.path, f.fields.map((x) => `${x.name}:${x.type}`), f.tokens]), [['Sign in', 'POST', '/shop/sign-in', ['email:text', 'password:password'], ['_csrf']]]);
+    assert.ok(!oneJson.stdout.includes('walk-password-1') && !oneJson.stdout.includes(LIGHT.log.entries.find((e) => e.request.method === 'POST' && /sign-in/.test(e.request.url)).request.postData.text.match(/_csrf=([^&]+)/)[1]), 'no value a person typed, and no token');
+  });
+  check('screen refuses what it does not find, and what it is not given', () => {
+    assert.equal(noScreen.code, 1);
+    assert.equal(noScreen.stderr, 'no screen GET /nowhere in acme-shop. `netcapture screens` lists them.\n');
+    assert.equal(noName.code, 1);
+    assert.match(noName.stderr, /^screen takes a screen/);
+  });
+  const coverage = await at(['coverage']);
+  const coverageNetwork = await at(['coverage', '--capture', NET_ID]);
+  const coverageJson = await at(['coverage', '--format', 'json']);
+  check('coverage: everything the shop offered was used in the Light walk; the Network-only walk alone cannot say what was clicked', () => {
+    assert.equal(coverage.code, 0, coverage.stderr);
+    assert.deepEqual(lines(coverage), ['acme-shop · coverage of 4 screens in 2 captures · clicks recorded in 1 capture', 'every link was followed, every form submitted and every button clicked']);
+    assert.deepEqual(lines(coverageNetwork), [
+      'acme-shop · coverage of 3 screens in 1 capture · clicks recorded in 0 captures',
+      'never clicked    not known: no capture recorded page activity (Light and Standard record clicks)',
+    ]);
+    const doc = JSON.parse(coverageJson.stdout);
+    assert.deepEqual(Object.keys(doc), ['coverage', 'format', 'project']);
+    assert.deepEqual(Object.keys(doc.coverage), ['captures', 'clicksRecorded', 'controlsNotKnown', 'downloads', 'neverClicked', 'neverSubmitted', 'neverVisited', 'partly', 'routesNotKnown', 'screens', 'skipped']);
   });
 
   // --- export --format openapi -------------------------------------------------

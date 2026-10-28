@@ -97,6 +97,8 @@ export const PERSISTED_QUERY_HASH = '3f9a1c2e5b7d9f00112233445566778899aabbccdde
  * and its sign-in form one without it in _csrf.
  */
 export const shopCsrf = (token) => `csrf-${token}-7f3a9c2e`;
+/** The CSRF token the blog admin's edit form carries in a hidden field, and never shows. */
+export const adminCsrf = (token) => `csrf-${token}-4b8e1d6a`;
 /** The orders the shop's API lists; it numbers those it creates from 2001 on. */
 export const SHOP_ORDERS = Object.freeze([
   Object.freeze({ id: 1001, status: 'paid' }),
@@ -1662,6 +1664,86 @@ const pages = {
   },
 
   /**
+   * The blog admin's dashboard, which the screens and coverage reports read
+   * (test/e2e/scenarios/screens.mjs): its navigation (the posts, settings,
+   * log out), two hash routes, of which #/stats shows a section, two
+   * clickable anchors (`href="#"`) answered by one handler on their
+   * paragraph, as a page delegates its clicks (Refresh stats fetches the
+   * stats, Bulk edit counts itself), two authors' pages, a help page on
+   * another site, a mailto: link, and a button that its script adds, which
+   * only an outline sees. `saved` says the post was saved. Ready when its
+   * body's data-ready is yes; it counts its clicks on its body (data-*).
+   */
+  adminDashboard: ({ token, saved }) =>
+    html(
+      'Dashboard – Blog admin',
+      `<header><nav aria-label="Admin"><a href="/admin?token=${token}">Dashboard</a> <a id="posts" href="/admin/posts?token=${token}&amp;rows=3">Posts</a>
+         <a href="/admin/settings?token=${token}">Settings</a> <a href="/logout?token=${token}">Log out</a></nav></header>
+       <main><h1>Dashboard</h1>
+         ${saved ? '<p role="status">Post saved</p>' : ''}
+         <p><a id="stats-link" href="#/stats">Stats</a> <a href="#/activity">Activity</a></p>
+         <section id="stats" hidden><h2>Stats</h2><p id="views">not read</p></section>
+         <p id="tools"><a href="#" id="refresh">Refresh stats</a> <a href="#" id="bulk">Bulk edit</a></p>
+         <h2>Authors</h2>
+         <ul><li><a href="/admin/users/1?token=${token}">Ada</a></li><li><a href="/admin/users/2?token=${token}">Grace</a></li></ul>
+         <p><a href="https://help.example.com/blog-admin">Help</a> <a href="mailto:editor@example.com">Write to the editor</a></p>
+       </main>`,
+      `const $ = (id) => document.getElementById(id);
+       const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       $('tools').addEventListener('click', (e) => {
+         const a = e.target.closest('a');
+         if (!a) return;
+         e.preventDefault();
+         if (a.id === 'refresh') fetch('/admin/api/stats?token=${token}').then((r) => r.json()).then((stats) => { $('views').textContent = stats.views + ' views'; count('refreshed'); });
+         else count('bulk');
+       });
+       const route = () => { $('stats').hidden = location.hash !== '#/stats'; };
+       addEventListener('hashchange', () => { route(); count('routed'); });
+       route();
+       const exported = document.createElement('button');
+       exported.type = 'button';
+       exported.textContent = 'Export CSV';
+       document.querySelector('main').append(exported);
+       document.body.dataset.ready = 'yes';`,
+    ),
+  /**
+   * A post's edit page in the blog admin: a multipart form POSTed with
+   * `_method=patch` and a CSRF token in hidden fields, a required title, a
+   * body, a select, a checkbox and a cover upload, and a Preview anchor
+   * (`href="#"`) its form answers; a second form, Archive, and a Delete link
+   * that Rails' `data-method` would send as DELETE. Ready when its body's
+   * data-ready is yes; Preview counts itself (data-previewed).
+   */
+  adminEdit: ({ token, id }) =>
+    html(
+      `Edit post ${id} – Blog admin`,
+      `<header><nav aria-label="Admin"><a href="/admin?token=${token}">Dashboard</a> <a href="/admin/posts?token=${token}&amp;rows=3">Posts</a></nav></header>
+       <main><h1>Edit post</h1>
+         <form id="edit" method="post" action="/admin/posts/${id}?token=${token}" enctype="multipart/form-data" aria-label="Edit post">
+           <input type="hidden" name="_method" value="patch">
+           <input type="hidden" name="_csrf" value="${adminCsrf(token)}">
+           <p><label for="title">Title</label> <input id="title" name="post[title]" required value="Post ${id} about spring" autocomplete="off"></p>
+           <p><label for="body">Body</label> <textarea id="body" name="post[body]">Text of post ${id}</textarea></p>
+           <p><label for="status">Status</label> <select id="status" name="post[status]"><option>draft</option><option selected>published</option></select></p>
+           <p><label><input type="checkbox" name="post[featured]"> Featured</label></p>
+           <p><label for="cover">Cover</label> <input id="cover" type="file" name="post[cover]" accept="image/*"></p>
+           <p><button id="save">Save</button> <a href="#" id="preview">Preview</a></p>
+         </form>
+         <form method="post" action="/admin/posts/${id}/archive?token=${token}" aria-label="Archive">
+           <p><label for="reason">Reason</label> <input id="reason" name="reason" autocomplete="off"> <button>Archive</button></p>
+         </form>
+         <p><a href="/admin/posts/${id}?token=${token}" data-method="delete" rel="nofollow">Delete</a></p>
+       </main>`,
+      `const count = (name) => (document.body.dataset[name] = String(Number(document.body.dataset[name] || 0) + 1));
+       document.getElementById('edit').addEventListener('click', (e) => {
+         if (!e.target.closest('#preview')) return;
+         e.preventDefault();
+         count('previewed');
+       });
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /**
    * A client-rendered app view, for the same: `rows` cards built by script,
    * each a chain of nested wrappers around a heading, some text and a
    * custom button whose open shadow root slots its label, in a scrolling
@@ -2337,6 +2419,18 @@ function routes(site) {
   r.set('/admin/posts', (req, res, url) =>
     sendHtml(res, pages.adminPosts({ token: params(url).text('token', 'posts'), rows: params(url).int('rows', 500, { min: 1, max: 5000 }) })),
   );
+  // The blog admin the screens and coverage reports read (see pages.adminDashboard and pages.adminEdit).
+  const adminToken = (url) => params(url).text('token', 'admin');
+  r.set('/admin', (req, res, url) => sendHtml(res, pages.adminDashboard({ token: adminToken(url), saved: url.searchParams.has('saved') })));
+  r.set('/admin/api/stats', (req, res) => sendJson(res, { views: 1234 }));
+  r.set('/admin/posts/:id/edit', (req, res, url) => sendHtml(res, pages.adminEdit({ token: adminToken(url), id: Number(url.pathname.split('/')[3]) })));
+  /** A post saved: what it was sent is kept, and the dashboard is shown, as a server redirects after a POST. */
+  r.set('/admin/posts/:id', async (req, res, url, { row }) => {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    row.body = (await readBody(req)).toString('utf8');
+    res.writeHead(303, { location: `/admin?token=${encodeURIComponent(adminToken(url))}&saved=${url.pathname.split('/')[3]}`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
   r.set('/app', (req, res, url) => sendHtml(res, pages.appView({ token: params(url).text('token', 'app'), rows: params(url).int('rows', 2000, { min: 1, max: 20000 }) })));
   r.set('/app/views', (req, res, url) => sendHtml(res, pages.appViews({ token: params(url).text('token', 'app') })));
   // Outlines (see pages.outlineCases, pages.outlineShop, pages.outlineEcho and pages.outlineStorm).
@@ -2730,8 +2824,8 @@ export async function startSite({ basePort } = {}) {
       });
       const status = url.pathname.match(/^\/status\/([2-5]\d\d)$/);
       if (status) return send(res, Number(status[1]), 'text/plain', `status ${status[1]}`);
-      // A route whose last segment is a number is set as `/:id` (see the shop's).
-      const handler = table.get(url.pathname) ?? table.get(url.pathname.replace(/\/\d{1,9}$/, '/:id'));
+      // A route with a segment that is a number is set with `:id` in its place (see the shop's and the blog admin's).
+      const handler = table.get(url.pathname) ?? table.get(url.pathname.replace(/\/\d{1,9}(?=\/|$)/g, '/:id'));
       if (!handler) return send(res, 404, 'text/plain', 'not found');
       Promise.resolve()
         .then(() => handler(req, res, url, { host, site, row }))

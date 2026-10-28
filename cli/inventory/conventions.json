@@ -1,0 +1,30 @@
+{
+  "format": "netcapture-conventions/1",
+  "about": "Attributes by which web frameworks make an element a link, a request or a control, as the screens and coverage reports read them (docs/export.md, Conventions). An attribute matches when its name is `name`, or `name` and a dot and modifiers (@click.prevent). `means`: link, the value is a URL the element goes to; request, the value is a URL the element sends `method` to; method, the element's own href is sent with the value as its method; remote, the element's own href is fetched by script; click, the element is clickable; opens, the element opens the element of the page its value names (#id). `value`, for click, is the event the value must name, as Stimulus's click->menu#open does; a value that names no event (menu#open) is taken for a click. A rules file adds entries with `attr` (docs/export.md, Rules).",
+  "attributes": [
+    {"name": "data-method", "means": "method", "framework": "Rails UJS"},
+    {"name": "data-remote", "means": "remote", "framework": "Rails UJS"},
+    {"name": "data-turbo-method", "means": "method", "framework": "Turbo"},
+    {"name": "hx-get", "means": "request", "method": "GET", "framework": "htmx"},
+    {"name": "hx-post", "means": "request", "method": "POST", "framework": "htmx"},
+    {"name": "hx-put", "means": "request", "method": "PUT", "framework": "htmx"},
+    {"name": "hx-patch", "means": "request", "method": "PATCH", "framework": "htmx"},
+    {"name": "hx-delete", "means": "request", "method": "DELETE", "framework": "htmx"},
+    {"name": "data-hx-get", "means": "request", "method": "GET", "framework": "htmx"},
+    {"name": "data-hx-post", "means": "request", "method": "POST", "framework": "htmx"},
+    {"name": "data-hx-put", "means": "request", "method": "PUT", "framework": "htmx"},
+    {"name": "data-hx-patch", "means": "request", "method": "PATCH", "framework": "htmx"},
+    {"name": "data-hx-delete", "means": "request", "method": "DELETE", "framework": "htmx"},
+    {"name": "data-bs-toggle", "means": "click", "framework": "Bootstrap 5"},
+    {"name": "data-bs-target", "means": "opens", "framework": "Bootstrap 5"},
+    {"name": "data-toggle", "means": "click", "framework": "Bootstrap 4"},
+    {"name": "data-target", "means": "opens", "framework": "Bootstrap 4"},
+    {"name": "x-on:click", "means": "click", "framework": "Alpine.js"},
+    {"name": "@click", "means": "click", "framework": "Alpine.js, Vue"},
+    {"name": "v-on:click", "means": "click", "framework": "Vue"},
+    {"name": "wire:click", "means": "click", "framework": "Livewire"},
+    {"name": "data-action", "means": "click", "value": "click", "framework": "Stimulus"},
+    {"name": "ng-click", "means": "click", "framework": "AngularJS"},
+    {"name": "ng-href", "means": "link", "framework": "AngularJS"}
+  ]
+}

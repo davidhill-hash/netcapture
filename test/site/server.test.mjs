@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
+import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -655,6 +655,42 @@ try {
     assert.equal((await fetch(local('/admin/posts?rows=0'))).status, 400);
     const views = await (await fetch(local('/app/views?token=av', 'app'))).text();
     assert.ok(views.includes('<title>Orders av</title>') && views.includes("addEventListener('hashchange', render)") && views.includes('id="modal" class="hidden"') && views.includes("attachShadow({ mode: 'open' })"), views);
+  });
+
+  await check('/admin is the blog admin\'s dashboard: its navigation, hash routes, clickable anchors a handler answers, authors, a link elsewhere, a mailto: and a button its script adds; a post\'s edit page POSTs a multipart form with _method=patch and a CSRF token, and is redirected to the dashboard', async () => {
+    const dashboard = await (await fetch(local('/admin?token=ad'))).text();
+    for (const part of [
+      '<title>Dashboard – Blog admin</title>',
+      '<a id="posts" href="/admin/posts?token=ad&amp;rows=3">Posts</a>',
+      '<a href="/admin/settings?token=ad">Settings</a>',
+      '<a href="/logout?token=ad">Log out</a>',
+      '<a id="stats-link" href="#/stats">Stats</a> <a href="#/activity">Activity</a>',
+      '<p id="tools"><a href="#" id="refresh">Refresh stats</a> <a href="#" id="bulk">Bulk edit</a></p>',
+      '<a href="/admin/users/1?token=ad">Ada</a>',
+      '<a href="https://help.example.com/blog-admin">Help</a>',
+      '<a href="mailto:editor@example.com">',
+      "fetch('/admin/api/stats?token=ad')",
+      "exported.textContent = 'Export CSV';",
+    ]) assert.ok(dashboard.includes(part), part);
+    assert.ok(!dashboard.includes('Post saved') && (await (await fetch(local('/admin?token=ad&saved=2'))).text()).includes('<p role="status">Post saved</p>'));
+    assert.deepEqual(await (await fetch(local('/admin/api/stats'))).json(), { views: 1234 });
+    const edit = await (await fetch(local('/admin/posts/2/edit?token=ad'))).text();
+    for (const part of [
+      '<title>Edit post 2 – Blog admin</title>',
+      '<form id="edit" method="post" action="/admin/posts/2?token=ad" enctype="multipart/form-data" aria-label="Edit post">',
+      '<input type="hidden" name="_method" value="patch">',
+      `<input type="hidden" name="_csrf" value="${adminCsrf('ad')}">`,
+      '<input type="checkbox" name="post[featured]">',
+      '<input id="cover" type="file" name="post[cover]" accept="image/*">',
+      '<a href="#" id="preview">Preview</a>',
+      '<form method="post" action="/admin/posts/2/archive?token=ad" aria-label="Archive">',
+      '<a href="/admin/posts/2?token=ad" data-method="delete" rel="nofollow">Delete</a>',
+    ]) assert.ok(edit.includes(part), part);
+    const saved = await fetch(local('/admin/posts/2?token=ad'), { method: 'POST', body: 'post%5Btitle%5D=x', redirect: 'manual' });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.get('location'), '/admin?token=ad&saved=2');
+    assert.equal(site.requests.at(-1).body, 'post%5Btitle%5D=x');
+    assert.equal((await fetch(local('/admin/posts/2'))).status, 405);
   });
 
   await check('/outline/cases holds what an outline is checked against, /outline/shop a walk in two views with a card frame, /outline/echo a sign-in rendered later that echoes what is typed, and /outline/storm a page that never settles', async () => {

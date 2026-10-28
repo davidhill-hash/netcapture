@@ -1,6 +1,6 @@
 // Compatibility: the extension of release 1.0.0 records to the servers in
 // this checkout, as an installed extension does when its server is updated
-// first.
+// first, and this checkout's CLI reads what it recorded, its screens too.
 //
 //   node test/compat/old-extension.mjs
 //
@@ -32,6 +32,14 @@ await h.scenario('compat-old-extension', async (t) => {
       await ext.manifestVersion(),
     );
     const { har } = await recordAndRead(t, { ext, browser, site, server, label: 'old-extension-new-server' });
+    // Release 1.0.0 filed a document under the page before it, the first
+    // under none: this checkout's reports find each page's screen all the same.
+    const screens = JSON.parse(await h.cli(['screens', '--format', 'json', '--project', 'acme-shop'], { url: server.url })).screens;
+    t.check(
+      "this checkout's CLI reads the capture's screens: the two pages walked, by their documents",
+      JSON.stringify(screens.map((s) => [s.path, s.visits, s.loads])) === JSON.stringify([['/fetch-page', 1, 1], ['/ws-timed', 1, 1]]),
+      JSON.stringify(screens.map((s) => [s.origin, s.path, s.visits, s.loads])),
+    );
     t.check('the HAR comes from the server in this checkout', har.log.creator?.version === h.PACKAGE_VERSION, JSON.stringify(har.log.creator));
     // The server counts events in every chunk reply, which an extension of
     // 1.0 never sends and does not read.

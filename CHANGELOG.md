@@ -472,6 +472,40 @@ project uses [Semantic Versioning](https://semver.org/).
   which prints the `netcapture-inventory/1` document, its keys sorted, the
   same bytes for the same captures. `--file <path.har>` reports on a local
   HAR with no server.
+- `netcapture screens` lists a project's screens, the pages a person saw,
+  by origin and the template of their top-level document's URL, a hash
+  route (`#/orders/42`) and a query parameter that routes them
+  (`?page=edit`) included, each with its title, how often it was visited,
+  its first form and how many links and buttons it offers
+  ([docs/export.md](docs/export.md#screens)). `netcapture screen "GET
+  /admin/posts/{postId}/edit"` prints one whole: its forms with their
+  fields, a `_method` override and the names of their CSRF fields, never
+  their values; its links by the template of their target and their query
+  names; its buttons and clickable anchors with how often each was
+  clicked; its URL attributes; what it called, opened and loaded, a
+  script's or a stylesheet's source map included; its latest outline,
+  snapshot and screenshot; and evidence. They are read from the HTML of the
+  pages' top-level documents, never a frame's or a redirect's, in a capture
+  of release 1.0.0 and a HAR of another tool too, with a
+  hand-written tokenizer that is linear in the size of the body, through
+  the `data-nc-*` attributes of a DOM snapshot, from outlines, and with
+  page activity from navigations, a single-page app's routes included,
+  clicks and submits. What a page wrote is masked and printed quoted and
+  escaped. `endpoints --format json` names a static file's `sourceMaps`.
+- `netcapture coverage` says what a project's screens offered and its
+  captures never did ([docs/export.md](docs/export.md#coverage)): links
+  never followed, by the template of their target and the names of its
+  query, so that `?page=2` that no visit carried is a page never seen;
+  forms, a submitter's other action, and the requests a framework's
+  attribute makes (`data-method=delete`, `hx-post`) never sent; fields of a
+  form that no request of it sent; buttons and clickable anchors of a
+  screen on which no click of their role and name was recorded, from its HTML and
+  its outlines, listed once for a page and the routes that show it; and
+  downloads never fetched. Logouts, links to other sites, `mailto:` and
+  `tel:` are counted as skipped, and a target or a button that deletes is
+  marked `⚠ destructive`, never suggested. What was clicked is known only from
+  captures that recorded page activity (Light and Standard), on their page
+  sites, and `coverage` says so when none did.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
   form and multipart bodies, responses by status with a redirect's
@@ -511,9 +545,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin
-  metrics.example.com`, each matched by an optional method and origin. A rule
-  that cannot be read is an error naming its line, as is an `attr` rule, for
-  the screen and coverage reports, which this version does not have.
+  metrics.example.com`, each matched by an optional method and origin, and
+  `attr data-bs-target opens #id`, which tells the reports what a
+  framework's attribute makes of an element, adding to the table of those
+  they know (`cli/inventory/conventions.json`): Rails' `data-method`,
+  htmx's `hx-*`, Turbo, Bootstrap, Alpine.js, Vue, Livewire, Stimulus and
+  AngularJS. A rule that cannot be read is an error naming its line.
 - The reports read a capture through the chunk views when a server lists
   them, else its HAR download a piece at a time, so that no capture is held
   whole, and keep each chunk's digest in a cache under
@@ -521,7 +558,9 @@ project uses [Semantic Versioning](https://semver.org/).
   a project read again costs its listing, and a capture that grew only its
   new seqs and those of the 30 minutes before them. A digest keeps facts,
   values only as a few masked examples, and where a value came from, never
-  the value. A body that a chunk view gives as a blob reference is read
+  the value, and the cache keeps the URLs a later seq is compared with, as
+  a redirect's `Location`, by their templates and query names only. A body
+  that a chunk view gives as a blob reference is read
   again with `view=entry`, so the reports lose no body on a server that
   stores large bodies once. At most 4 requests are in flight, and a `429` or
   `503` is sent again after its `Retry-After`. `netcapture cache` says what

@@ -475,5 +475,6 @@ export async function readHarFile(file, rules) {
   const name = String(file).split(/[\\/]/).pop().replace(/\.har$/i, '');
   // Its times are kept only when they are times.
   const time = (value) => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null);
-  return { id: isName(c.id) ? c.id : name, project: isName(c.project) ? c.project : null, startedAt: time(c.startedAt), endedAt: time(c.endedAt), status: 'file', entries: record.digest.entries, digests: [record.digest] };
+  const policy = c.policy && typeof c.policy === 'object' && !Array.isArray(c.policy) ? c.policy : null;
+  return { id: isName(c.id) ? c.id : name, project: isName(c.project) ? c.project : null, startedAt: time(c.startedAt), endedAt: time(c.endedAt), status: 'file', entries: record.digest.entries, policy, digests: [record.digest] };
 }

@@ -61,7 +61,7 @@ const find = (method, path) => inventory.endpoints.find((e) => e.method === meth
 
 check('the inventory names its format, the captures it read and what they held', () => {
   assert.equal(inventory.format, FORMAT);
-  assert.deepEqual(inventory.generator, { name: 'netcapture', version: '1.2.0', algorithm: 1 });
+  assert.deepEqual(inventory.generator, { name: 'netcapture', version: '1.2.0', algorithm: 2 });
   assert.deepEqual(inventory.captures.map((c) => c.id), [network.id, light.id]);
   assert.equal(inventory.requests, 104);
   assert.deepEqual(inventory.templates, { values: 1, siblings: 0, rules: 0 });

@@ -7,20 +7,29 @@
 //   split POST /rpc by body:$.method       one endpoint per value of this part of the request
 //   route /index.php by query:page         the same, for a page that routes by a parameter
 //   ignore origin metrics.example.com      leave this origin out
+//   attr data-bs-target opens #id          an attribute the conventions table does not know
 //
 // A path may be preceded by a method and begin with an origin, as
 // `path POST https://shop.example.com/carts/{token}/items`, to match those
-// only. `#` begins a comment. `literal`, `split` and `route` decide what a
-// chunk's digest holds, so their text is part of the cache's key
+// only. `#` begins a comment. `literal`, `split`, `route` and `attr` decide
+// what a chunk's digest holds, so their text is part of the cache's key
 // (digestKey); `path` and `ignore` apply when digests are merged, and change
 // nothing that is cached. `literal` applies then too: no sibling or path
-// rule makes its paths a template.
+// rule makes its paths a template. `attr` adds an entry to the conventions
+// table (conventions.json), before those it has, so that a rule of an
+// attribute the table knows takes its place: `attr <attribute> link`,
+// `click`, `method`, `remote`, `opens [#id]` or `request <METHOD>`.
 
 import { createHash } from 'node:crypto';
+
+import { CONVENTIONS } from './html.mjs';
 
 const METHOD = /^[A-Z]+$/;
 const ORIGIN = /^([a-z][a-z0-9+.-]*:\/\/[^/\s]+)(\/.*)?$/i;
 const BY = /^(body|query|header):(.+)$/;
+/** An attribute's name as a page writes one, @click and x-on:click included. */
+const ATTRIBUTE = /^[a-z@:_][a-z0-9@:._-]{0,79}$/i;
+const MEANS = ['link', 'click', 'method', 'remote', 'opens', 'request'];
 
 /** `path`'s segments, after its leading slash. */
 const segmentsOf = (path) => path.split('/').slice(1);
@@ -52,12 +61,13 @@ export function ruleMatchesPath(rule, method, origin, path) {
 }
 
 /**
- * The rules `text` holds: { path, literal, split, route, ignore, digestKey,
- * ignores(origin) }. Throws an Error naming the line of a rule it cannot
- * read.
+ * The rules `text` holds: { path, literal, split, route, ignore, attr,
+ * conventions, digestKey, ignores(origin) }, `conventions` the conventions
+ * table with the `attr` rules before its own entries. Throws an Error
+ * naming the line of a rule it cannot read.
  */
 export function parseRules(text = '') {
-  const rules = { path: [], literal: [], split: [], route: [], ignore: [] };
+  const rules = { path: [], literal: [], split: [], route: [], ignore: [], attr: [] };
   const digest = [];
   const lines = String(text).split(/\r?\n/);
   lines.forEach((raw, i) => {
@@ -68,7 +78,21 @@ export function parseRules(text = '') {
     };
     const words = line.split(/\s+/);
     const [kind] = words;
-    if (kind === 'attr') bad('attr rules are read by the screen and coverage reports, which this version does not have');
+    if (kind === 'attr') {
+      const [, attribute, means, ...rest] = words;
+      const usage = '`attr <attribute> link|click|method|remote|opens [#id]|request <METHOD>`';
+      if (!attribute || !means) bad(`attr takes ${usage}`);
+      if (!ATTRIBUTE.test(attribute)) bad(`${JSON.stringify(attribute)} is not an attribute's name`);
+      if (!MEANS.includes(means)) bad(`attr takes ${usage}, not ${JSON.stringify(means)}`);
+      const entry = { name: attribute.toLowerCase(), means };
+      if (means === 'request') {
+        if (rest.length !== 1 || !METHOD.test(rest[0])) bad('attr ... request takes a method, as `attr data-post request POST`');
+        entry.method = rest[0];
+      } else if (!(rest.length === 0 || (means === 'opens' && rest.length === 1 && rest[0] === '#id'))) bad(`attr takes ${usage}`);
+      rules.attr.push(entry);
+      digest.push(['attr', entry.name, entry.means, entry.method ?? null]);
+      return;
+    }
     if (kind === 'ignore') {
       if (words.length !== 3 || words[1] !== 'origin') bad('ignore takes `ignore origin <host>` or `ignore origin <scheme>://<host>`');
       const target = words[2];
@@ -103,6 +127,7 @@ export function parseRules(text = '') {
   });
   return {
     ...rules,
+    conventions: rules.attr.length ? [...rules.attr, ...CONVENTIONS] : CONVENTIONS,
     digestKey: createHash('sha256').update(JSON.stringify(digest)).digest('hex').slice(0, 16),
     /** Whether the origin of a request is one an ignore rule leaves out. */
     ignores(origin) {

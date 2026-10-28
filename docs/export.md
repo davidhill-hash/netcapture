@@ -2,12 +2,13 @@
 
 The CLI's reports read every capture of a project and say what its traffic
 shows: the endpoints the pages called, with their parameters, the shapes
-of their bodies and where the values they were sent came from, and the
-live channels they opened. `export --format openapi` writes one origin of
-them as an OpenAPI 3.1 document, and `export --format wacz` one capture as
-a WACZ file, which replay tools open offline. This document describes how
-they are computed, what they keep, and the formats they write.
-[docs/cli.md](cli.md) has the commands.
+of their bodies and where the values they were sent came from, the live
+channels they opened, the screens a person saw, with what each offered,
+and what of that no capture ever did. `export --format openapi` writes one
+origin of them as an OpenAPI 3.1 document, and `export --format wacz` one
+capture as a WACZ file, which replay tools open offline. This document
+describes how they are computed, what they keep, and the formats they
+write. [docs/cli.md](cli.md) has the commands.
 
 - [Where reports are computed](#where-reports-are-computed)
 - [Reading](#reading)
@@ -19,8 +20,10 @@ they are computed, what they keep, and the formats they write.
 - [Shapes](#shapes)
 - [Data flows](#data-flows)
 - [Screens](#screens)
+- [Coverage](#coverage)
 - [Live channels](#live-channels)
 - [Rules](#rules)
+- [Conventions](#conventions)
 - [The inventory format](#the-inventory-format)
 - [OpenAPI](#openapi)
 - [WACZ](#wacz)
@@ -94,7 +97,13 @@ a path. Directories are created `0700` and files `0600`, and every file is
 written whole and renamed into place.
 
 - **A chunk's digest** (below) is kept under `chunks/`, by its seq, with the
-  size of its entries, pages and events as `view=chunks` gave them. Only the
+  size of its entries, pages and events as `view=chunks` gave them, and what
+  the next seq is read with: the screen each tab showed, and a URL a later
+  document may be, a redirect's `Location` or one a page is titled with, by
+  its template and its query names, never a value in it. Within one run a
+  later document is compared with such a URL whole; a seq read on from
+  the cache, as a capture still recording is, compares by the template and
+  query names alone. Only the
   seqs that are new or changed are read again, with the seqs after them:
   digests are built in seq order, since data flows need earlier responses
   and screens earlier navigations. The cache keeps where values came from,
@@ -159,7 +168,10 @@ or route rule](#rules), else the entry's `_operation`
 ([docs/extension.md](extension.md)), as `graphql:SearchProducts` or
 `jsonrpc:cart.update`. A POST that asks for another method with a
 `_method` field or an `X-HTTP-Method-Override` header is listed under that
-method, sent as POST, when it is a method's name. Statuses are counted
+method, sent as POST, when it is a method's name: as the entry's
+`_methodOverride` names it, or, in a capture of release 1.0.0 or a HAR of
+another tool, which has no such field, as its header or its urlencoded or
+multipart body says ([Parameters](#parameters)). Statuses are counted
 after a revalidated `304` with a body is read as the `200` it stands for
 ([Reading entries](cli.md#reading-entries)); `0` is a request that
 failed.
@@ -221,6 +233,9 @@ request headers (not those every browser sends, nor `Authorization`, which
 is counted by scheme), and its cookies, by name. Its request body is read
 as JSON, urlencoded fields, or multipart parts (a file part by its type),
 a field or a part sent twice in one body `repeated` as a query's name is.
+A form's fields are read from the `params` its HAR lists, else from its
+text: HAR 1.2 makes the two exclusive, and a HAR of another tool may list
+a form's fields without its text.
 Each parameter has its types and format, how many calls sent it of how
 many, how many distinct values were seen (up to 16), masked examples, and
 its [data flows](#data-flows). A value sent as text, in a query or a form,
@@ -275,12 +290,131 @@ an earlier response by chance.
 
 ## Screens
 
-A request's screen is the document its tab showed when it started: with
+A screen is a page as a person saw it: an origin and the template of the
+URL of a tab's top-level document, templated as paths are, a hash route
+(`#/orders/42`, `#!/...`) included, which is templated as a path is too,
+by its segments' shapes and by three siblings or more among the routes of
+its document whose titles end alike or whose forms and buttons agree
+(`#/posts/{slug}`); any other fragment is an anchor in the page. A request's screen is the one its tab showed when it started: with
 page activity recorded, the last navigation of its tab, a single-page
-app's route and a hash route (`#/orders/42`, `#!/...`) included, templated
-as paths are; without it, the document its HAR page loaded. A request
-outside any tab, as a service worker's, is background. An endpoint lists
-its screens with the calls made from each.
+app's routes included; without it, the document its HAR page loaded. A
+request outside any tab, as a service worker's, is background. An
+endpoint lists its screens with the calls made from each.
+
+`screens` and `screen` say what each screen offered and what was done
+there:
+
+- **Visits**: each top-level document loaded, the document a redirect led
+  to rather than the redirect, and with page activity each navigation that
+  showed a screen (a load, a single-page app's route, a page restored from
+  the back/forward cache, a tab open when recording started, a page Chrome
+  had prerendered once it was shown), the more of the two in each
+  capture. A document is an entry of the resource type `document`, or one
+  with HTML when its HAR names no type, as Firefox's and a proxy's do; it
+  is top-level when it is of its tab's main frame, else when it is the one
+  its HAR page began with, so that a frame's documents and a worker's are
+  none. A tab's main frame is the one its navigations name, or its first
+  top-level document's; in a capture of release 1.0.0, which filed each
+  document under the page before it and the first under none, the frame of
+  the document whose URL a page is titled with. A document Chrome prerendered and never showed
+  is no visit, nor a navigation to the screen the tab already showed, as
+  an anchor in the page, though the query names of such a route count for
+  the [coverage](#coverage) of the links to it.
+- **What it offered**, read from the HTML of its top-level documents with
+  a hand-written tokenizer, linear in the size of the body and with no
+  regular expression that can backtrack, at most 5 MB and 20,000 tags a
+  body (`cli/inventory/html.mjs`), and from the [outlines](events.md#outline)
+  of its top frame:
+  - its title, a template of its titles when they differ (`{…} – Blog`),
+    and its first heading;
+  - its forms: where they are sent, made absolute against the page's
+    `<base>`, their method, the method a `_method` field asks for, their
+    encoding, their fields by name and type, whether required, a select's
+    options (at most 20), a file field's accepted types, the submitters
+    that send them elsewhere (`formaction`, `formmethod`, `formenctype`),
+    fields that belong to them by `form=`, and the fields that carry a CSRF
+    token or a page's view state, by their names only; a form in a
+    `<template>` is marked as such;
+  - its links, by the template of where they go and the names of their
+    query, never its values but the value of a parameter that routes the
+    screen they lead to (`?page=settings`), with their texts, `rel`, `download`, and the
+    method or the request a [convention](#conventions) gives them (Rails'
+    `data-method="delete"`, htmx's `hx-post`); a `mailto:` or a `tel:` link
+    by its scheme only, neither its address nor its text;
+  - its clickable controls: buttons that submit no form, elements whose
+    role is `button`, links to `#`, `#!` or `javascript:`, an element with
+    an `onclick` attribute that holds no headings, controls, landmarks,
+    lists or tables (as an outline decides), and what a convention makes
+    clickable (`data-bs-toggle`, `@click`, `wire:click`, ...), each by its
+    name, its numbers set aside (`Select post {n}`), with the element a
+    convention says it opens (`#help`); and the buttons an outline shows,
+    as those a script adds;
+  - its URL attributes: an attribute of an element that is no link, whose
+    value is a path of the page's origin or an http(s) URL, as
+    `data-endpoint="/api/stats"`.
+
+  A DOM snapshot, a document with `<meta name="nc-snapshot">`, is read
+  through the `data-nc-href`, `data-nc-action` and `data-nc-formaction` its
+  serializer moved its links to ([docs/events.md](events.md)), so that its
+  facts are those of the page's HTML.
+- **What was done there**, with page activity: its clicks, by the role and
+  the name of what was clicked, on the screen of the route the click was on and of the
+  document the route is in; and its submits, by method and template.
+- **What it calls and loads**: the endpoints and channels its requests
+  reached, the stylesheets, scripts and fonts it loaded, with the source
+  map each names (its `SourceMap` header, or the `sourceMappingURL` of its
+  last 1 KB), and the latest outline, snapshot and screenshot of each
+  capture, which `outline`, `snapshot` and `screenshot` read.
+- **Evidence**: the first three documents or navigations that visited it,
+  and the last, by capture.
+
+A query parameter routes a screen, and is part of its name (`/index.php
+?page=edit`), when it is on at least 80% of its visits, takes from 2 to 12
+values, each a word, counted for it alone whatever values another
+parameter takes beside it, and its values show different titles or forms; a
+`route` rule names one whatever its visits say ([Rules](#rules)). A value
+that is a number, an id or a token never routes, nor a field a person
+types into a GET form sent to the screen, as a search's `q`, whose titles
+("Results for smith") differ by what was typed.
+
+A capture keeps the forms, links and buttons of at most 100 screens of
+one family of siblings, paths alike but for one segment (`/posts/<slug>`,
+each post a screen until siblings make them one): the others' visits,
+titles and clicks are kept, and how many of their pages were not read is
+counted (`more.pages`, "not all kept 900 more pages"), so that a blog of
+thousands of posts makes digests smaller than their HTML.
+
+What a page wrote is kept as a report may keep it: names and texts with
+their whitespace collapsed, clipped to 80 characters (60 for a link's
+text), a digest keeping at most 5 distinct ones of each, masked as [digests](#digests) mask
+values, a word of them that is a token or a card number masked whatever
+its length, and of a URL or a query written as text (an invite link shown
+as `blog.example.com/join?token=...`) each path segment and each value that
+is a token or is sent under a name that says so (`token=`,
+`#access_token=`), its names kept; and printed escaped ([Text a page wrote](cli.md#text-a-page-wrote)); a field
+by its name and type, never its value; a CSRF field by its name.
+
+## Coverage
+
+`coverage` lists what the project's screens offered and its captures
+never did:
+
+| Section | What it lists |
+|---|---|
+| never visited | A link whose target's template no visit showed, and no GET requested, with the names of its query: a visit with every name the link has follows it, whatever their values, so that `?page=2` no visit carried is a page never seen; but when its target's screens are routed by a query parameter, a visit of the screen of the link's value, so that `?page=settings` is never visited while `?page=list` was. A link to a hash route (`#/orders`) of a page that only captures without page activity visited is not known, and counted as such: a document's request never carries its fragment, and only a navigation shows a route |
+| never submitted | A form whose method (its `_method`'s when it has one) and action's template no request was made with, and for a GET form none that sent one of its fields; a submitter that sends it elsewhere; a link or an element that a convention makes a request (`data-method=delete`, `hx-post`) none was made with. A form a submit was recorded of counts as submitted |
+| partly | A form that was submitted, but some of whose fields no request of it sent, as its query names for a GET, its form or multipart fields for a POST; listed once for a document and its routes |
+| never clicked | A button or a clickable anchor of a screen on which no click of its role and its name was recorded, its numbers and its case set aside: a link's role (a clickable anchor to `#` or `javascript:`) or one pressed (a button, a menu item, a tab, an element a script answers), so that a link and a button named alike are two; an outline's implicit button, which may be either, is the one the page's HTML names alike, else clicked by a click of either. One never clicked on a document's screen and on its routes', whose outlines show the same document, is listed once with each screen it is on; a click counts on the screen it was made on, and on the document's, and one made on the document's own screen counts on its routes too. This needs page activity: without a capture that recorded it, the section says it is not known, and a control seen only on screens visited without it, by captures that recorded none or on a site that was none of their page sites ([docs/events.md](events.md)), is counted as not known |
+| downloads | A link with `download` never fetched |
+
+Links to another origin than the project's pages, unless a request of the
+project reached them, `mailto:` and `tel:` links, and logouts (a path that
+logs or signs out, or a button or a clickable anchor whose name or the
+element it opens says so: Log out, Sign off) are counted as skipped and
+never listed. A target that deletes, destroys or removes, by its method or
+its path, and a button or a clickable anchor that does by its name or the
+element it opens (Delete, Remove post 3), is listed and marked
+`⚠ destructive`: coverage says what was not done, not that it should be.
 
 ## Live channels
 
@@ -306,6 +440,7 @@ literal /posts/archive                  this path is never templated
 split POST /rpc by body:$.method        an endpoint per value of this part of the request
 route /index.php by query:page          the same, for a page that routes by a parameter
 ignore origin metrics.example.com       leave this origin out
+attr data-bs-target opens #id           what a framework's attribute makes of an element
 ```
 
 A path may be preceded by a method and begin with an origin, as `path POST
@@ -313,10 +448,32 @@ https://shop.example.com/carts/{token}/items`, to match those only; `{name}`
 matches any one segment. `split` and `route` read `body:<$.path>`,
 `query:<name>` or `header:<name>`, the value masked and clipped, and take
 precedence over `_operation`. `ignore origin` takes a host or an origin.
-`literal`, `split` and `route` decide what a digest holds, so changing them
-reads the project again; `path` and `ignore` do not. A rule that cannot be
-read is an error that names its line, and so is an `attr` rule: it is for
-the screen and coverage reports, which this version does not have.
+`attr <attribute> <means>` adds an attribute to the [conventions
+table](#conventions): `link`, `click`, `method`, `remote`, `opens`
+(optionally followed by `#id`, which is what it means) or `request
+<METHOD>`, as `attr data-post request POST`; an attribute of the table
+named again takes the rule's meaning. `literal`, `split`, `route` and
+`attr` decide what a digest holds, so changing them reads the project
+again; `path` and `ignore` do not. A rule that cannot be read is an error
+that names its line.
+
+## Conventions
+
+Frameworks make an element a link, a request or a control with attributes
+of their own, which a page's HTML shows but its traffic does not. The
+reports read them by a table, `cli/inventory/conventions.json`, which a
+rules file extends with `attr` rules ([Rules](#rules)). An attribute
+matches an entry by its name, or by its name and then a dot and
+modifiers, as `@click.prevent` does.
+
+| Means | The element | The table has |
+|---|---|---|
+| `link` | goes to the URL its value names, as a link does | `ng-href` |
+| `request` | sends the entry's method to the URL its value names | htmx's `hx-get`, `hx-post`, `hx-put`, `hx-patch` and `hx-delete`, with or without `data-` |
+| `method` | a link whose own `href` is sent with the method its value names | `data-method` (Rails), `data-turbo-method` (Turbo) |
+| `remote` | a link its page fetches by script | `data-remote` (Rails) |
+| `click` | is clickable, a control | `data-bs-toggle`, `data-toggle`, `x-on:click`, `@click`, `v-on:click`, `wire:click`, `ng-click`, and Stimulus's `data-action` when it names a click (`click->menu#open`) or no event |
+| `opens` | opens the element of the page its value names (`#id`) | `data-bs-target`, `data-target` |
 
 ## The inventory format
 
@@ -327,7 +484,7 @@ bytes for the same captures and rules whatever order they are read in.
 ```json
 {
   "format": "netcapture-inventory/1",
-  "generator": { "algorithm": 1, "name": "netcapture", "version": "1.2.0" },
+  "generator": { "algorithm": 2, "name": "netcapture", "version": "1.2.0" },
   "project": "acme-shop",
   "captures": [{ "endedAt": "...", "entries": 1204, "id": "20260909-164200-checkout", "startedAt": "...", "status": "finished" }],
   "requests": 18412,
@@ -370,6 +527,44 @@ A channel has `kind` (`websocket` or `eventsource`), `origin`, `path`,
 `direction`, `discriminator`, `count`, `firstSeen`, `lastSeen`, `schema`,
 `leaves` and `samples`. `endpoint --format json` prints `{ format, project,
 endpoint }`, and `channels --format json` `{ format, project, channels }`.
+A static file's endpoint has `sourceMaps`, the templates of the source
+maps it names, or `data:` for one inlined, when it names any.
+
+`screens --format json` prints `{ format, project, captures, screens }`,
+`screen --format json` `{ format, project, screen }`. A screen:
+
+| Member | Holds |
+|---|---|
+| `method`, `origin`, `path`, `routing` | The method its documents were loaded with most, the origin, the path template with its hash route, and the query that routes it (`page=edit`), or null |
+| `visits`, `loads`, `navigations`, `captures`, `visitsWithActions` | Its visits, its documents and its navigations, in how many captures, and the visits of captures that recorded page activity there: on one of their page sites, or with an event recorded on it |
+| `title`, `titles`, `headings` | Its titles' template, its titles and first headings with their counts |
+| `from` | How many documents' HTML (`html`) and outlines (`outlines`) its facts were read from |
+| `queries` | The query names its visits had, each a sorted list |
+| `forms` | `name`, `method`, `override` (a `_method`'s), `action` (`{ origin, path, query }`), `enctype`, `count`, `inert`, `from`, `fields` (`name`, `type`, `seen`, `required`, `multiple`, `accept`, `options`), `submitters` (`name`, `text`, and a `method` and `action` of their own) and `tokens` |
+| `links` | `method`, `origin`, `path`, `query` (names), `routing` (the query that routes the screen it leads to, `page=settings`, `*` for one of more values than a digest kept, or null), or `scheme` for a `mailto:` or a `tel:`, whose `texts` are always empty; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
+| `controls` | `key` (its role's class, `link` or `press`, or `any` for an outline's implicit button the HTML does not name, and its name, as clicks are matched by them), `role`, `name`, `names`, `via` (`button`, `anchor`, `role`, `onclick`, `outline` or an attribute), `opens`, `href` (an anchor's `#`, `#!` or `javascript:`), `count`, `clicks` (on it and, for a document's screen, on its routes), `clicksHere` (while it showed itself), `seenWithActions`, `inert`, `from` |
+| `attrs` | URL attributes: `element`, `attr`, `origin`, `path`, `query`, `count` |
+| `clicks`, `submits` | How many clicks were recorded on it; its submits by `method`, `origin` and `path`, with `count` |
+| `endpoints`, `channels`, `resources` | What it called (`method`, `origin`, `path`, `operation`, `calls`), the channels it opened, and the stylesheets, scripts and fonts it loaded (`type`, `origin`, `path`, `calls`, `sourceMaps`) |
+| `latest` | The latest outline, snapshot and screenshot of each capture: `{ capture, kind, ref }` |
+| `more` | What a digest did not keep, past its caps, by kind |
+| `evidence` | `{ capture, ref }`, `r<n>` a document that `entry` reads, `e<n>` a navigation that `event` reads |
+
+`coverage --format json` prints `{ format, project, coverage }`:
+`captures`, `screens` and `clicksRecorded` (the captures that recorded page
+activity); `routesNotKnown` (the links to hash routes counted as not known);
+`neverVisited` and `downloads`, each target with `method`,
+`origin`, `path`, `query`, `routing`, `links`, `texts`, `on` (the screens with the
+links, `{ origin, path, routing, count }`), `captures`, `destructive`,
+`inert`; `neverSubmitted`, each with `kind` (`form`, `submitter` or
+`link`), `method`, `origin`, `path`, `via`, `text`, `form`, `fields`,
+`count`, `on`, `destructive`, `inert`; `partly`, each with `method`,
+`origin`, `path`, `name`, `fields` and `on` (the screens it is on, a
+document's and its routes', `{ origin, path, routing }`); `neverClicked`, each with `role`, `name`, `via`,
+`href`, `opens`, `count`, `from`, `destructive`, `inert` and `on` (the screens it is on,
+a document's and its routes', `{ origin, path, routing, count }`);
+`controlsNotKnown`; and `skipped`: `external`, `schemes` and `logout`
+counts.
 
 New members may be added to this format; a reader ignores those it does
 not know. A change to what a member means is a new format name.

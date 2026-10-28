@@ -233,3 +233,216 @@ export function channelsLines(inventory) {
   }
   return [`${plain(inventory.project, 80)} · ${plural(inventory.channels.length, 'channel')} in ${plural(inventory.capturesWithChannels, 'capture')}`, ...out];
 }
+
+// --- screens and coverage ---------------------------------------------------------
+
+/** A screen's path and routing query, relative to `origin` when it is on it. */
+function screenPath(s, origin = s.origin) {
+  return `${where(s.origin, s.path, origin)}${s.routing ? plain(`?${s.routing}`, 60) : ''}`;
+}
+
+/** A target's method, path (relative to `origin` when it is on it) and query names: GET /admin/posts ?page. */
+function targetText(t, origin) {
+  // The query that routes the screen it leads to, with its values, then the names of the rest.
+  const routes = new Set(t.routing ? new URLSearchParams(t.routing).keys() : []);
+  const names = (t.query ?? []).filter((n) => !routes.has(n)).map((n) => plain(n, 40));
+  return `${token(t.method, 10)} ${where(t.origin, t.path, origin)}${t.routing ? plain(`?${t.routing}`, 60) : ''}${names.length ? ` ?${names.join('&')}` : ''}`;
+}
+
+/** A form, in a few words: its name, where it goes when that is not its own screen, the method _method asks for, its fields. */
+function formText(f, s, { fields = 4 } = {}) {
+  const method = f.override ?? f.method;
+  const elsewhere = method !== 'GET' || f.action.origin !== s.origin || f.action.path !== s.path.split('#')[0];
+  const names = f.fields.slice(0, fields).map((field) => `${plain(field.name, 40)}${field.type === 'file' ? ':file' : ''}`);
+  const more = f.fields.length > fields ? ', …' : '';
+  return [
+    'form',
+    f.name ? quote(f.name, 40) : null,
+    elsewhere ? `→ ${token(method, 10)} ${where(f.action.origin, f.action.path, s.origin)}` : null,
+    f.override ? 'via _method' : null,
+    names.length ? `(${names.join(', ')}${more})` : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** How many links a screen's page holds: of each target, the most one page held. */
+const linkCount = (s) => s.links.filter((l) => !l.scheme).reduce((n, l) => n + (l.most || 1), 0);
+
+/**
+ * `netcapture screens`: the project's summary, then one line per screen
+ * under its origin: method, path, title, visits, its first form and how
+ * many links and buttons it offers. `coverage` is buildCoverage()'s, for
+ * how many targets were linked and never visited, or null.
+ */
+export function screensLines(project, captures, screens, coverage = null) {
+  const html = screens.filter((s) => s.from.html > 0).length;
+  const sources = [html && `${html} from page HTML`, screens.length - html && `${screens.length - html} from page activity`].filter(Boolean).join(', ');
+  const unvisited = coverage ? ` · ${coverage.neverVisited.length.toLocaleString('en-US')} more linked but never visited` : '';
+  const out = [`${plain(project, 80)} · ${plural(captures.length, 'capture')}${spanOf(captures)} · ${plural(screens.length, 'screen')}${sources ? ` (${sources})` : ''}${unvisited}`];
+  const widest = Math.max(1, ...screens.map((s) => s.visits.toLocaleString('en-US').length));
+  let origin = null;
+  for (const s of screens) {
+    if (s.origin !== origin) {
+      origin = s.origin;
+      out.push(plain(origin, 120));
+    }
+    const titles = s.titles.length;
+    const title = s.title === null ? '' : `${quote(s.title, 40)}${titles > 1 ? ` (${titles})` : ''}`;
+    const parts = [`${s.visits.toLocaleString('en-US').padStart(widest)} ${s.visits === 1 ? 'visit' : 'visits'}`];
+    if (s.forms.length) parts.push(`${formText(s.forms[0], s)}${s.forms.length > 1 ? ` +${s.forms.length - 1}` : ''}`);
+    if (linkCount(s)) parts.push(plural(linkCount(s), 'link'));
+    if (s.controls.length) parts.push(plural(s.controls.length, 'button'));
+    out.push(`  ${token(s.method, 10).padEnd(4)} ${screenPath(s).padEnd(30)} ${title.padEnd(26)} ${parts.join('  ')}`);
+  }
+  return out;
+}
+
+/** What made a control one, in a few words. */
+function controlVia(c) {
+  const from = Object.keys(c.from ?? {});
+  if (c.via === 'anchor') return 'clickable anchor';
+  if (c.via === 'outline' || (from.length === 1 && from[0] === 'outline')) return 'outline';
+  if (c.via === 'role') return 'role=button';
+  if (c.via === 'button') return from.includes('outline') ? 'page HTML and outline' : 'page HTML';
+  return token(c.via ?? 'page HTML', 40);
+}
+
+/** A control as coverage and `screen` name it: button "Export CSV", or link "#" "Bulk edit". */
+function controlText(c) {
+  const name = c.name ? quote(c.name, 60) : '(no name)';
+  if (c.via === 'anchor') return `link ${quote(c.href ?? '#', 20)} ${name}`;
+  return `${token(c.role === 'link' ? 'link' : 'button', 10)} ${name}`;
+}
+
+/** `netcapture screen "<template>"`: one screen, whole: what it offered, what it calls and loads, and evidence. */
+export function screenLines(s) {
+  const out = [];
+  const head = [`${token(s.method, 10)} ${plain(`${s.origin}${s.path}`, 160)}${s.routing ? plain(`?${s.routing}`, 60) : ''}`];
+  if (s.title !== null) head.push(quote(s.title, 80));
+  head.push(`${plural(s.visits, 'visit')} in ${plural(s.captures, 'capture')}${s.visitsWithActions && s.visitsWithActions < s.visits ? ` (${s.visitsWithActions} with page activity)` : ''}`);
+  out.push(head.join(' · '));
+  out.push(`read from ${[s.from.html && `the HTML of ${plural(s.from.html, 'document')}`, s.from.outlines && plural(s.from.outlines, 'outline'), s.navigations && plural(s.navigations, 'navigation')].filter(Boolean).join(', ') || 'nothing but its requests'}`);
+  if (s.titles.length > 1) out.push(`titles    ${s.titles.map((t) => `${quote(t.text, 60)} (${t.count})`).join(' · ')}`);
+  if (s.headings.length) out.push(`heading   ${s.headings.map((h) => quote(h.text, 60)).join(' · ')}`);
+  if (s.forms.length) {
+    out.push('forms');
+    for (const f of s.forms) {
+      const method = f.override ?? f.method;
+      const extras = [f.enctype && f.enctype !== 'application/x-www-form-urlencoded' ? plain(f.enctype, 40) : null, f.override ? 'via _method' : null, f.inert ? 'in a <template>' : null].filter(Boolean);
+      out.push(`  ${f.name ? `${quote(f.name, 40)}  ` : ''}${targetText({ method, ...f.action }, s.origin)}${extras.length ? `  (${extras.join(', ')})` : ''}`);
+      if (f.fields.length) {
+        out.push(
+          `    fields  ${f.fields
+            .map((field) => `${plain(field.name, 40)}${field.type && field.type !== 'text' ? `:${token(field.type, 20)}` : ''}${field.required ? ' required' : ''}${field.options ? ` (${field.options.length}${field.options.length >= 20 ? '+' : ''} options)` : ''}`)
+            .join(' · ')}`,
+        );
+      }
+      for (const sub of f.submitters) if (sub.action) out.push(`    button ${quote(sub.text ?? 'Submit', 40)} → ${targetText({ method: sub.method, ...sub.action }, s.origin)}`);
+      if (f.tokens.length) out.push(`    tokens  ${f.tokens.map((t) => plain(t, 40)).join(' · ')}  (names only)`);
+    }
+  }
+  const links = s.links.filter((l) => !l.scheme);
+  if (links.length) {
+    out.push(`links  ${plural(linkCount(s), 'link')} to ${plural(links.length, 'target')}`);
+    for (const l of links) {
+      const flags = [l.via ? token(l.via, 40) : null, l.download ? 'download' : null, l.rel ? `rel=${plain(l.rel, 40)}` : null, l.inert ? 'in a <template>' : null].filter(Boolean);
+      out.push(`  ${targetText(l, s.origin).padEnd(36)} ${plural(l.most || 1, 'link').padStart(8)}  ${l.texts.map((t) => quote(t.text, 40)).join(', ')}${flags.length ? `  (${flags.join(', ')})` : ''}`);
+    }
+  }
+  const schemes = s.links.filter((l) => l.scheme);
+  if (schemes.length) out.push(`  ${schemes.map((l) => `${plural(l.count, 'link')} to ${token(`${l.scheme}:`, 20)}`).join(' · ')}  (addresses not kept)`);
+  if (s.controls.length) {
+    out.push('buttons');
+    for (const c of s.controls) out.push(`  ${controlText(c)}  (${controlVia(c)}${c.opens ? `, opens ${plain(c.opens, 40)}` : ''})  ${c.clicks ? `clicked ${c.clicks}×` : c.seenWithActions ? 'never clicked' : 'clicks not recorded'}`);
+  }
+  if (s.attrs.length) {
+    out.push('url attributes');
+    for (const a of s.attrs) out.push(`  ${token(a.element, 20)} ${token(a.attr, 40)}  ${where(a.origin, a.path, s.origin)}${a.query.length ? ` ?${a.query.map((n) => plain(n, 40)).join('&')}` : ''}`);
+  }
+  if (s.submits.length) out.push(`submitted  ${s.submits.map((x) => `${targetText({ ...x, query: [] }, s.origin)} ${x.count}×`).join(' · ')}`);
+  if (s.endpoints.length) {
+    out.push('calls');
+    for (const e of s.endpoints) out.push(`  ${token(e.method, 10).padEnd(6)} ${`${where(e.origin, e.path, s.origin)}${e.operation ? `  ${opText(e.operation)}` : ''}`.padEnd(36)} ${plural(e.calls, 'call').padStart(9)}`);
+  }
+  if (s.channels.length) out.push(`channels  ${s.channels.map((c) => `${plain(`${c.origin}${c.path}`, 120)}${c.kind === 'eventsource' ? ' (SSE)' : ''} ${c.opened} opened`).join(' · ')}`);
+  if (s.resources.length) {
+    out.push('loads');
+    for (const r of s.resources) out.push(`  ${token(r.type, 20).padEnd(10)} ${where(r.origin, r.path, s.origin)}${r.sourceMaps.length ? `  (source map ${r.sourceMaps.map((m) => (m === 'data:' ? 'inline' : plain(m, 120))).join(', ')})` : ''}`);
+  }
+  const more = Object.entries(s.more).filter(([, n]) => n);
+  if (more.length) out.push(`not all kept  ${more.map(([what, n]) => `${n} more ${token(what, 20)}`).join(' · ')}`);
+  for (const kind of ['outline', 'snapshot', 'screenshot']) {
+    const latest = s.latest.filter((l) => l.kind === kind);
+    if (latest.length) out.push(`${`${kind}s`.padEnd(9)} ${latest.map((l) => `${plain(l.capture, 120)} ${token(l.ref, 20)}`).join(' · ')}  (the latest of each capture)`);
+  }
+  const evidence = new Map();
+  for (const { capture, ref } of s.evidence) {
+    if (!evidence.has(capture)) evidence.set(capture, []);
+    evidence.get(capture).push(token(ref, 20));
+  }
+  if (evidence.size) out.push(`evidence ${[...evidence].map(([capture, refs]) => `${plain(capture, 120)} ${refs.join(' ')}`).join(' · ')}`);
+  return out;
+}
+
+/** Where coverage found something: on the screen it names, and how many more. */
+function onText(on, origin) {
+  if (!on.length) return '';
+  const first = screenPath(on[0], origin);
+  return on.length > 1 ? `${first} and ${plural(on.length - 1, 'more screen')}` : first;
+}
+
+/**
+ * `netcapture coverage`: what the project's screens offered and its
+ * captures never did, a section a kind, then what was left out.
+ */
+export function coverageLines(project, coverage, { origin = null } = {}) {
+  // Paths are printed relative to the origin of the first screen named, whichever section names it.
+  const base = origin ?? [coverage.neverVisited, coverage.neverSubmitted, coverage.neverClicked, coverage.downloads].map((list) => list[0]?.on[0]?.origin).concat(coverage.partly[0]?.on[0]?.origin).find(Boolean) ?? null;
+  const out = [`${plain(project, 80)} · coverage of ${plural(coverage.screens, 'screen')} in ${plural(coverage.captures, 'capture')} · clicks recorded in ${plural(coverage.clicksRecorded, 'capture')}`];
+  const section = (label, lines) => {
+    lines.forEach((line, i) => out.push(`${(i ? '' : label).padEnd(16)} ${line}`));
+  };
+  const flags = (x) => [x.destructive ? '⚠ destructive' : null, x.inert ? 'in a <template>' : null].filter(Boolean);
+  const flagged = (x) => (flags(x).length ? `  ${flags(x).join(', ')}` : '');
+  // The targets of every section, in one column as wide as the widest, at most 48.
+  const visited = coverage.neverVisited.map((v) => targetText(v, v.on[0]?.origin ?? base));
+  const sent = coverage.neverSubmitted.map((x) => targetText({ ...x, query: [] }, x.on[0]?.origin ?? base));
+  const fetched = coverage.downloads.map((d) => targetText(d, d.on[0]?.origin ?? base));
+  const width = Math.min(48, Math.max(0, ...[...visited, ...sent, ...fetched].map((t) => t.length)));
+  const unvisited = coverage.neverVisited.map((v, i) => {
+    const where = onText(v.on, v.origin);
+    const what = v.links === 1 ? `link ${v.texts[0] ? quote(v.texts[0].text, 60) : '(no text)'} on ${where} (${plural(v.captures, 'capture')})` : `${plural(v.links, 'link')} on ${where}, none followed`;
+    return `${visited[i].padEnd(width)} ${what}${flagged(v)}`;
+  });
+  if (coverage.routesNotKnown) unvisited.push(`${plural(coverage.routesNotKnown, 'more link')} to the routes of pages visited only without page activity, not known`);
+  section('never visited', unvisited);
+  section(
+    'never submitted',
+    coverage.neverSubmitted.map((x, i) => {
+      const where = onText(x.on, x.origin);
+      let what;
+      if (x.kind === 'form') what = `form${x.text ? ` ${quote(x.text, 60)}` : ''} on ${where}${x.via ? ' via _method' : ''}${x.fields.length ? ` (${x.fields.length === 1 ? 'field' : 'fields'}: ${x.fields.slice(0, 6).map((f) => plain(f, 40)).join(', ')}${x.fields.length > 6 ? ', …' : ''})` : ''}`;
+      else if (x.kind === 'submitter') what = `button ${quote(x.text || 'Submit', 60)} of form${x.form ? ` ${quote(x.form, 60)}` : ''} on ${where}`;
+      else what = `${x.via && /method$/.test(x.via) ? `link ${token(x.via, 40)}=${token(x.method.toLowerCase(), 10)}` : x.via ? token(x.via, 40) : 'link'} ${x.text ? quote(x.text, 60) : '(no text)'} on ${where}`;
+      return `${sent[i].padEnd(width)} ${what}${flagged(x)}`;
+    }),
+  );
+  section(
+    'partly',
+    coverage.partly.map((p) => `form${p.name ? ` ${quote(p.name, 60)}` : ''} on ${onText(p.on, base)}: ${p.fields.length === 1 ? 'field' : 'fields'} ${p.fields.slice(0, 6).map((f) => quote(f, 40)).join(', ')}${p.fields.length > 6 ? ', …' : ''} never sent`),
+  );
+  const clicked = coverage.neverClicked.map((c) => `${controlText(c)} on ${onText(c.on, base)} (${controlVia(c)}; no click recorded)${flagged(c)}`);
+  if (!coverage.clicksRecorded) clicked.push('not known: no capture recorded page activity (Light and Standard record clicks)');
+  else if (coverage.controlsNotKnown) clicked.push(`${plural(coverage.controlsNotKnown, 'more button')} on screens visited only without page activity, not known`);
+  section('never clicked', clicked);
+  section('downloads', coverage.downloads.map((d, i) => `${fetched[i].padEnd(width)} link ${d.texts[0] ? quote(d.texts[0].text, 60) : '(no text)'} on ${onText(d.on, d.origin)}, never fetched`));
+  const skipped = [
+    coverage.skipped.external && `${coverage.skipped.external} external`,
+    ...Object.entries(coverage.skipped.schemes).map(([scheme, n]) => `${n} ${token(`${scheme}:`, 20)}`),
+    coverage.skipped.logout && `${coverage.skipped.logout} logout`,
+  ].filter(Boolean);
+  if (out.length === 1) out.push('every link was followed, every form submitted and every button clicked');
+  if (skipped.length) out.push(`skipped ${skipped.join(', ')}`);
+  return out;
+}

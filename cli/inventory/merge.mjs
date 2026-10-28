@@ -7,6 +7,7 @@
 
 import { ALGORITHM, apiMembers, strongerKind } from './digest.mjs';
 import { leafLines, mergeNodes, newNode, observeText, schemaOf } from './shapes.mjs';
+import { createRouteTemplates } from './screens.mjs';
 import { buildTemplates, segmentShape, shapeOf } from './templates.mjs';
 
 export const FORMAT = 'netcapture-inventory/1';
@@ -48,6 +49,7 @@ function mergeEndpoint(a, b) {
   a.first = a.first === null ? b.first : b.first === null ? a.first : Math.min(a.first, b.first);
   a.last = a.last === null ? b.last : b.last === null ? a.last : Math.max(a.last, b.last);
   if (b.titles) addCounts((a.titles ??= dict()), b.titles);
+  if (b.maps) addCounts((a.maps ??= dict()), b.maps);
   if (b.kind !== 'api') return;
   if (!a.responses) Object.assign(a, apiMembers());
   for (const field of ['query', 'form']) for (const [name, node] of Object.entries(b[field] ?? {})) setOwn(a[field], name, own(a[field], name) ? mergeNodes(a[field][name], node) : node);
@@ -99,21 +101,6 @@ function filePages(into, fact, pages) {
     if (screen) setOwn(into.screens, screen, (own(into.screens, screen) ?? 0) + n);
     else into.background += n;
   }
-}
-
-/** A screen's skeleton as its template: origin and path, a hash route named as paths are. */
-function screenTemplate(screen, templates) {
-  const hash = screen.indexOf('#');
-  const base = hash === -1 ? screen : screen.slice(0, hash);
-  const m = ORIGIN_PATH.exec(base);
-  if (!m) return screen;
-  const path = templates.get(`GET ${m[1]}${m[2] ?? '/'}`)?.path ?? buildTemplates([{ method: 'GET', origin: m[1], path: m[2] ?? '/', calls: 1 }], null).get(`GET ${m[1]}${m[2] ?? '/'}`).path;
-  if (hash === -1) return `${m[1]}${path}`;
-  const route = screen.slice(hash + 1);
-  const bang = route.startsWith('!') ? '!' : '';
-  const routePath = route.slice(bang.length);
-  const named = buildTemplates([{ method: 'GET', origin: m[1], path: routePath, calls: 1 }], null).get(`GET ${m[1]}${routePath}`).path;
-  return `${m[1]}${path}#${bang}${named}`;
 }
 
 /** What a param's node says, in a word or two, as the parameter list has it. */
@@ -226,6 +213,8 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
   }
   const unique = new Map(items.map((i) => [`${i.method} ${i.origin}${i.path}`, i]));
   const templates = buildTemplates([...unique.values()], rules);
+  // A screen's name: its document's template, and a hash route's, as siblings make it.
+  const screenName = createRouteTemplates(sorted, templates);
   const channelTemplates = buildTemplates(
     [...channels.values()].map((c) => ({ method: c.kind, origin: c.origin, path: c.skeleton, calls: 1 })),
     null,
@@ -277,7 +266,7 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
       const sources = new Set(e.template.params.map((p) => p.source));
       counts[sources.has('rules') ? 'rules' : sources.has('siblings') ? 'siblings' : 'values'] += 1;
     }
-    out.push(endpointJson(e, templates));
+    out.push(endpointJson(e, templates, screenName));
   }
   const originsSeen = new Map();
   for (const e of final.values()) {
@@ -290,7 +279,7 @@ export function buildInventory({ project, captures, rules, types = 'api', origin
 
   const channelList = [...channels.values()]
     .filter((c) => !origin || matchesOrigin(c.origin, origin))
-    .map((c) => channelJson(c, channelTemplates, templates))
+    .map((c) => channelJson(c, channelTemplates, screenName))
     .sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.kind, b.kind));
 
   const inventory = {
@@ -338,11 +327,11 @@ function keysOf(node) {
   return out;
 }
 
-/** Screens as a list, most calls first, each templated. */
-function screensOf(counts, templates) {
+/** Screens as a list, most calls first, each templated by `nameOf` (screens.mjs createRouteTemplates()). */
+function screensOf(counts, nameOf) {
   const merged = new Map();
   for (const [screen, n] of Object.entries(counts)) {
-    const named = screenTemplate(screen, templates);
+    const named = nameOf(screen);
     merged.set(named, (merged.get(named) ?? 0) + n);
   }
   return [...merged].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0])).map(([screen, calls]) => ({ screen, calls }));
@@ -369,7 +358,7 @@ function paramJson(where, name, node, calls, flows, extra = {}) {
   };
 }
 
-function endpointJson(e, templates) {
+function endpointJson(e, templates, screenName) {
   const json = {
     method: e.method,
     origin: e.origin,
@@ -383,13 +372,14 @@ function endpointJson(e, templates) {
     types: sortedCounts(e.type),
     mimes: sortedCounts(e.mime),
     template: { source: e.template.params.length ? (e.template.params.some((p) => p.source === 'rules') ? 'rules' : e.template.params.some((p) => p.source === 'siblings') ? 'siblings' : 'values') : 'literal', params: e.template.params.map((p) => ({ name: p.name, index: p.index, shapes: p.shapes, source: p.source })) },
-    screens: screensOf(e.screens, templates),
+    screens: screensOf(e.screens, screenName),
     background: e.background,
     firstSeen: iso(e.first),
     lastSeen: iso(e.last),
     evidence: chosen(e.evidence),
   };
   if (e.kind === 'document') json.titleTails = sortedCounts(e.titles ?? {});
+  if (e.maps && Object.keys(e.maps).length) json.sourceMaps = Object.keys(e.maps).sort();
   if (e.kind !== 'api') return json;
   const parameters = [];
   for (const param of e.template.params) {
@@ -427,7 +417,7 @@ function endpointJson(e, templates) {
   return json;
 }
 
-function channelJson(c, channelTemplates, templates) {
+function channelJson(c, channelTemplates, screenName) {
   const template = channelTemplates.get(`${c.kind} ${c.origin}${c.skeleton}`);
   let opened = 0;
   for (const ids of c.ids.values()) opened += ids.size;
@@ -438,7 +428,7 @@ function channelJson(c, channelTemplates, templates) {
     opened,
     captures: c.captures.size,
     query: Object.keys(c.query).sort(),
-    screens: screensOf(c.screens, templates),
+    screens: screensOf(c.screens, screenName),
     background: c.background,
     firstSeen: iso(c.first),
     lastSeen: iso(c.last),

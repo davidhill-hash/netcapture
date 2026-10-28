@@ -36,16 +36,25 @@
 // often uploaded in a later seq than what the page loaded first, so a
 // digest names such a request's page (`pagerefs`), and the documents of the
 // pages it saw (`pages`), and the merge files it (merge.mjs).
+//
+// What the screens offered and what was done there, read from their
+// top-level documents' HTML, their outlines, and the navigations, clicks
+// and submits recorded, is the digest's `screens` (screens.mjs), with how
+// many actions, navigations and outlines the seq held (`activity`). A
+// script's or a stylesheet's source map, named by a SourceMap header or the
+// sourceMappingURL in the last 1 KB of its text, is kept as its template
+// (`maps`).
 
 import { normaliseEntry } from '../lib/normalise.mjs';
 import { htmlFacts } from './html.mjs';
 import { maskedValue } from './mask.mjs';
 import { newNode, observe, observeText, parseBody } from './shapes.mjs';
 import { ruleMatchesPath } from './rules.mjs';
-import { screenSkeleton, shapeOf, skeletonOf } from './templates.mjs';
+import { createScreenDigest } from './screens.mjs';
+import { screenSkeleton, shapeOf, skeletonOf, tailOf } from './templates.mjs';
 
 /** The version of what a digest holds: a cached digest of another is read again. */
-export const ALGORITHM = 1;
+export const ALGORITHM = 2;
 /** How far back a data flow's source may be, and how many entries are compared at once. */
 export const FLOW_WINDOW_MS = 30 * 60_000;
 const FLOW_BATCH = 500;
@@ -313,6 +322,40 @@ function observeFields(into, fields) {
   }
 }
 
+/**
+ * A form body's fields as its HAR postData lists them, or null for none.
+ * HAR 1.2 makes `params` and `text` exclusive, so another tool may write a
+ * form's fields without its text: such a body is read from its params.
+ */
+const paramsOf = (post) => {
+  const params = Array.isArray(post?.params) ? post.params.filter(isObject) : [];
+  return params.length ? params : null;
+};
+
+/**
+ * The method a request asks its server to apply instead of its own, as an
+ * extension of release 1.1 records it in _methodOverride: an
+ * X-HTTP-Method-Override header's, or a urlencoded or multipart form's
+ * `_method` field's, from its params or else its text, upper-cased; '' for
+ * none. For an entry without the field, as release 1.0.0 and other tools
+ * write them.
+ */
+export function methodOverrideOf(request) {
+  const headers = Array.isArray(request?.headers) ? request.headers : [];
+  let value = headers.find((h) => isObject(h) && String(h.name).toLowerCase() === 'x-http-method-override')?.value;
+  const post = isObject(request?.postData) ? request.postData : null;
+  const params = paramsOf(post);
+  if (value === undefined && post && (params || (typeof post.text === 'string' && post.text))) {
+    const type = baseMime(post.mimeType);
+    if (params) value = params.find((p) => p.name === '_method' && p.fileName === undefined)?.value;
+    else if (type === 'application/x-www-form-urlencoded' && post._encoding !== 'base64') value = new URLSearchParams(post.text.slice(0, 65536)).get('_method') ?? undefined;
+    // A form with a binary file is base64: its fields' names and values are read from its bytes.
+    else if (type === 'multipart/form-data') value = multipartParts(post._encoding === 'base64' ? Buffer.from(post.text, 'base64').toString('latin1') : post.text, post.mimeType).find((part) => part.name === '_method' && part.fileName === null)?.text;
+  }
+  const method = typeof value === 'string' ? value.trim() : '';
+  return /^[A-Za-z]{1,16}$/.test(method) ? method.toUpperCase() : '';
+}
+
 /** Split a multipart body's text into its parts: [{ name, fileName, type, text }]. */
 function multipartParts(text, mime) {
   const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(mime ?? ''));
@@ -342,9 +385,10 @@ function multipartParts(text, mime) {
  * next while it is read.
  */
 export function createDigester({ rules, state = null, offset = 0, sources = createSources() }) {
-  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict() };
+  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict(), screens: dict(), activity: null };
   // Where a tab's requests are filed: its routes, from events, and its pages' documents.
   const routes = new Map(Object.entries(state?.routes ?? {}).map(([tab, route]) => [tab, [route]]));
+  const screens = createScreenDigest({ rules, state: state?.screens ?? null });
   const pageDocs = new Map();
   const pageTitles = new Map();
   const pageStarts = new Map();
@@ -399,7 +443,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     // A request whose method is none is passed over; an override that is none is not taken.
     const sent = String(request.method || 'GET').toUpperCase();
     if (!METHOD.test(sent)) return null;
-    const override = typeof entry._methodOverride === 'string' ? entry._methodOverride.toUpperCase() : '';
+    const override = typeof entry._methodOverride === 'string' ? entry._methodOverride.toUpperCase() : methodOverrideOf(request);
     const method = METHOD.test(override) && override !== sent ? override : sent;
     const via = method === sent ? null : sent;
     const skeleton = skeletonOf(request.url, { rules, method });
@@ -412,12 +456,14 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!skeleton) return null;
     const post = isObject(request.postData) ? request.postData : null;
     const postText = typeof post?.text === 'string' ? post.text : '';
+    // A form's fields, which may be all a HAR has of its body (paramsOf()).
+    const postParams = paramsOf(post);
     // A body's JSON: one value, or an NDJSON body's lines, of which a rule
     // reads the first.
     const postValues = (kind === 'api' && postText && post?._encoding !== 'base64' ? parseBody(postText, post.mimeType)?.values : null) ?? [];
     const op = kind === 'api' ? discriminator(entry, method, skeleton.origin, url.pathname, postValues[0]) : null;
     const key = `${method} ${skeleton.origin}${skeleton.path}${op ? ` ${op}` : ''}`;
-    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postValues, op, key };
+    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postParams, postValues, op, key };
   }
 
   /**
@@ -446,7 +492,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const content = isObject(response.content) ? response.content : {};
     const status = Number.isInteger(response.status) ? response.status : 0;
     const facts = responseFacts(r.kind, content, typeof content.text === 'string' ? content.text : '');
-    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postValues);
+    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postParams, r.postValues);
     batch.push({ e: null, start: r.start, end: r.end, targets: [], sources: echoesLeftOut(responseSources(r.entry, r.entry.request, facts), sent), source: `${r.key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
@@ -458,9 +504,10 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!r) return;
     const { entry, start, end, kind } = r;
     span(start, end);
+    if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined, kind);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);
-    const { method, via, skeleton, url: raw0, post, postText, postValues, op, key } = r;
+    const { method, via, skeleton, url: raw0, post, postText, postParams, postValues, op, key } = r;
     const request = entry.request;
     const response = isObject(entry.response) ? entry.response : {};
     const e = endpointOf(key, { method, origin: skeleton.origin, skeleton: skeleton.path, op, via, kind });
@@ -479,8 +526,10 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     // Chrome's type of a response with no content is x-unknown.
     const mime = (baseMime(content.mimeType) || 'none').replace(/^x-unknown$/, 'none');
     bump(e.mime, mime);
-    bump(e.req, postText ? bodyKind(post.mimeType, postText, post._encoding) : 'none');
+    // A body known by its fields alone is a form's, urlencoded or multipart.
+    bump(e.req, postText ? bodyKind(post.mimeType, postText, post._encoding) : postParams ? (baseMime(post.mimeType) === 'multipart/form-data' ? 'multipart' : 'form') : 'none');
     pending.push([key, 'e', entry._tabId ?? null, entry.pageref ?? null, start]);
+    if (kind === 'static') sourceMaps(e, entry, request, response, content, text);
 
     const facts = responseFacts(kind, content, text);
     if (kind === 'document') {
@@ -493,18 +542,45 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       const began = ref ? pageStarts.get(ref) : undefined;
       if (ref && READ_METHODS.has(method) && (began === undefined ? !pageDocs.has(ref) : began === entry.startedDateTime)) remember(ref, screenSkeleton(request.url, { rules, method }));
     }
-    if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, post, postValues, facts, status);
+    if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, postParams, post, postValues, facts, status);
     // Values for data flows, compared once a batch is complete, in time order.
-    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postValues) : [];
+    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postParams, postValues) : [];
     batch.push({ e: kind === 'api' ? e : null, start, end, targets: kind === 'api' ? targets : [], sources: kind === 'static' ? [] : echoesLeftOut(responseSources(entry, request, facts), targets), source: `${key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
+  }
+
+  /** A script's or a stylesheet's source map, by its SourceMap header or the sourceMappingURL its text ends with: its template, or data: for one inlined. */
+  function sourceMaps(e, entry, request, response, content, text) {
+    const type = String(entry._resourceType ?? '').toLowerCase();
+    const kindOf = bodyKind(content.mimeType, text, content.encoding);
+    if (!(type === 'script' || type === 'stylesheet' || kindOf === 'js' || kindOf === 'css')) return;
+    const refs = [];
+    const named = header(response.headers, 'sourcemap') ?? header(response.headers, 'x-sourcemap');
+    if (named) refs.push(named.trim());
+    if (text && content.encoding !== 'base64') {
+      const found = [...text.slice(-1024).matchAll(/[#@]\s*sourceMappingURL=([^\s*'"]+)/g)];
+      if (found.length) refs.push(found[found.length - 1][1]);
+    }
+    for (const ref of refs.slice(0, 2)) {
+      let at = null;
+      if (/^data:/i.test(ref)) at = 'data:';
+      else {
+        try {
+          const skeleton = skeletonOf(new URL(ref, request.url).href, { rules, method: 'GET' });
+          if (skeleton) at = `${skeleton.origin}${skeleton.path}`;
+        } catch {
+          /* not a URL */
+        }
+      }
+      if (at) bump((e.maps ??= dict()), clip(at, 300));
+    }
   }
 
   function remember(pageref, screen) {
     if (screen) pageDocs.set(pageref, screen);
   }
 
-  function apiFacts(e, entry, request, response, content, text, mime, url, postText, post, postValues, facts, status) {
+  function apiFacts(e, entry, request, response, content, text, mime, url, postText, postParams, post, postValues, facts, status) {
     // The path's segments, as values of its parameters. A segment the value
     // shape calls a token is one whatever its length, as invite and reset
     // links carry, and is masked as a value named token is.
@@ -517,12 +593,12 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       observeText(node, decode(segment), shape === 'token' ? 'token' : String(i), '');
     });
     observeFields(e.query, url.searchParams);
-    if (postText) {
+    if (postText || postParams) {
       const type = baseMime(post.mimeType);
-      if (type === 'application/x-www-form-urlencoded' || (Array.isArray(post.params) && post.params.length && type !== 'multipart/form-data')) {
-        observeFields(e.form, Array.isArray(post.params) && post.params.length ? post.params.map((p) => [String(p.name ?? ''), String(p.value ?? '')]) : new URLSearchParams(postText));
+      if (type === 'application/x-www-form-urlencoded' || (postParams && type !== 'multipart/form-data')) {
+        observeFields(e.form, postParams ? postParams.map((p) => [String(p.name ?? ''), String(p.value ?? '')]) : new URLSearchParams(postText));
       } else if (type === 'multipart/form-data') {
-        const parts = Array.isArray(post.params) && post.params.length ? post.params.map((p) => ({ name: String(p.name ?? ''), fileName: p.fileName ?? null, type: p.contentType ?? null, text: String(p.value ?? '') })) : multipartParts(post._encoding === 'base64' ? Buffer.from(postText, 'base64').toString('latin1') : postText, post.mimeType);
+        const parts = postParams ? postParams.map((p) => ({ name: String(p.name ?? ''), fileName: p.fileName ?? null, type: p.contentType ?? null, text: String(p.value ?? '') })) : multipartParts(post._encoding === 'base64' ? Buffer.from(postText, 'base64').toString('latin1') : postText, post.mimeType);
         // A part's n is the calls that sent it, and rep its parts after the
         // first in one call, as several files under one name; its text
         // values' node counts its repeats as a field's does.
@@ -581,14 +657,15 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   }
 
   /** The values a request sends, for data flows: [target, value], target as path:2, query:q, form:x, part:x, body:$.a, header:x, cookie:x. */
-  function requestTargets(request, url, post, postText, postValues) {
+  function requestTargets(request, url, post, postText, postParams, postValues) {
     const out = [];
     url.pathname.split('/').slice(1).forEach((segment, i) => out.push([`path:${i}`, decode(segment)]));
     for (const [name, value] of url.searchParams) out.push([`query:${name}`, value]);
-    if (postText && post) {
+    if ((postText || postParams) && post) {
       const type = baseMime(post.mimeType);
-      if (type === 'application/x-www-form-urlencoded') for (const [name, value] of new URLSearchParams(postText)) out.push([`form:${name}`, value]);
-      else if (type === 'multipart/form-data') for (const part of Array.isArray(post.params) && post.params.length ? post.params.map((p) => ({ name: p.name, fileName: p.fileName ?? null, text: p.value })) : multipartParts(postText, post.mimeType)) if (part.fileName === null) out.push([`part:${part.name}`, part.text]);
+      // A form's fields from its text, or from its params when a HAR has no text of it.
+      if (type === 'application/x-www-form-urlencoded' || (postParams && !postText && type !== 'multipart/form-data')) for (const [name, value] of postText ? new URLSearchParams(postText) : postParams.map((p) => [p.name, p.value])) out.push([`form:${name}`, value]);
+      else if (type === 'multipart/form-data') for (const part of postParams ? postParams.map((p) => ({ name: p.name, fileName: p.fileName ?? null, text: p.value })) : multipartParts(postText, post.mimeType)) if (part.fileName === null) out.push([`part:${part.name}`, part.text]);
       for (const [path, value] of jsonLeaves(postValues)) out.push([`body:${path}`, value]);
     }
     for (const h of Array.isArray(request.headers) ? request.headers : []) {
@@ -733,10 +810,12 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!isObject(page) || typeof page.id !== 'string') return;
     if (typeof page.startedDateTime === 'string') pageStarts.set(page.id, page.startedDateTime);
     if (typeof page.title === 'string' && /^https?:\/\//.test(page.title)) pageTitles.set(page.id, screenSkeleton(page.title, { rules, method: 'GET' }));
+    screens.page(page);
   }
 
   const events = [];
   function addEvent(event) {
+    screens.event(event);
     if (!isObject(event) || event.kind !== 'navigate' || typeof event.url !== 'string' || typeof event.t !== 'number') return;
     const screen = screenSkeleton(event.url, { rules, method: 'GET' });
     if (screen) events.push({ tab: String(event.tab ?? ''), t: event.t, screen, page: typeof event.page === 'string' ? event.page : null });
@@ -778,7 +857,10 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     }
     for (const [page, screen] of pageTitles) if (!pageDocs.has(page)) setOwn(digest.pages, page, screen);
     for (const [page, screen] of pageDocs) setOwn(digest.pages, page, screen);
-    const next = { routes: {} };
+    const seen = screens.finish();
+    digest.screens = seen.screens;
+    digest.activity = seen.activity;
+    const next = { routes: {}, screens: seen.state };
     for (const [tab, list] of routes) if (list.length) next.routes[tab] = list.at(-1);
     return { digest, state: next };
   }
@@ -786,13 +868,6 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   return { addEntry, addPage, addEvent, prime, finish };
 }
 
-/** The end of a document's title, after its last separator, which names the site, as "Shop" in "Order 1001 – Shop"; null without one. */
-export function tailOf(title) {
-  const parts = String(title).split(/\s[–—|·:-]\s/);
-  if (parts.length < 2) return null;
-  const tail = parts.at(-1).trim();
-  return tail && tail.length <= 40 ? maskedValue('title', '', tail).value : null;
-}
 
 /** `value`, parsed JSON, with what mask.mjs masks replaced, as a channel's samples show it. */
 function maskedCopy(value, name = '', parent = '', depth = 0) {
