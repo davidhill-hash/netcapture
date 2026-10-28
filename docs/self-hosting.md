@@ -315,8 +315,11 @@ netcapture does not delete captures automatically. Remove them with
 Deleting a capture leaves the blobs it refers to, which other captures of the
 project may refer to as well. `netcapture gc --project <name>` sweeps the
 project: it removes the blobs that none of its captures refers to and that
-were uploaded more than a day ago (`--grace` for another time), and nothing
-while the project is being recorded, when it says to try again later.
+were uploaded more than a day ago (`--grace` for another time). A sweep of
+a project that is being recorded usually removes nothing, as the project
+is written while it runs, and `gc` then says to try again later; one that
+runs between two of the recording's uploads removes the blobs older than
+the grace no capture refers to, and none of those uploaded within it.
 Nothing sweeps on its own: run it when you want the space back, by hand,
 or on filesystem storage from a scheduled job; on Vercel Blob every report
 and sweep costs operations ([Blobs on Vercel](#blobs-on-vercel)), so do not

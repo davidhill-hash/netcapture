@@ -214,12 +214,14 @@ Choose only blobs stored before the sweep
 began, with `grace=0` too. When an object was stored at or after the
 moment the sweep began, by its time, as one the first listing found
 already can have been, was added or written again between the two
-listings, or the second finds a write still in progress, remove nothing
-and answer `409` with `Retry-After`. Compare a version that
+listings, or the second finds a write still in progress, where your
+storage lists one, remove nothing and answer `409` with `Retry-After`. Compare a version that
 every write changes, the same bytes written again included: the size, the
 modification time in nanoseconds and the inode on a filesystem, where a
 rename into place gives a name a new inode, and the upload time and ETag on
-an object store; list the temporary files of writes in progress too. Fail
+an object store; on a filesystem, list the temporary files of writes in
+progress too (an object store such as Vercel Blob lists an object only once
+its write is complete). Fail
 the sweep, and remove nothing, when a listing or a refs object cannot be
 read: one read as listing nothing would free the blobs its chunk refers to.
 The report, `view=blobs`, is the same census without the removal. Test the

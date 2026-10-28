@@ -873,8 +873,9 @@ removes anything, so a write while one removes blobs is seen by the next.
   anything, so that a reference written while the blobs are listed is in
   the listing of the captures: an object stored
   at or after the moment the sweep began, by the storage's time, an object
-  added or written again between the two listings, or a write still in
-  progress when the second is made, is a write. Writing each chunk's references
+  added or written again between the two listings, or, on filesystem
+  storage, a write still in progress when the second is made (Vercel Blob
+  lists no write before it is complete), is a write. Writing each chunk's references
   before the chunk makes a chunk that refers to a blob the sweep chose one
   such write.
 - A write that comes after that last check is not seen. A client that

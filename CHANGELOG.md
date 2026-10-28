@@ -148,7 +148,7 @@ project uses [Semantic Versioning](https://semver.org/).
   just before it removes anything; when a
   capture was started, sent a chunk or finished, or a blob was uploaded,
   from the moment it began, by the storage's time or between the two
-  listings, or a write is still in progress, it removes nothing and
+  listings, or on the filesystem a write is still in progress, it removes nothing and
   answers `409` with `Retry-After`, so that a blob a chunk stored before
   that last listing refers to is never removed, and a project being
   recorded is not swept but between its uploads, of blobs older than the
