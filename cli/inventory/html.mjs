@@ -628,12 +628,13 @@ export function pageFacts(input, { url = null, conventions = null } = {}) {
     const written = facts.snapshot ? attrs['data-nc-href'] : attrs.href;
     const href = written === undefined ? (conv.link ? String(conv.link.value) : undefined) : String(written);
     const flags = isInert ? { inert: true } : {};
-    const control = (via, extra = {}) => {
-      entry.control = { role: role === 'button' ? 'button' : 'link', name: '', via, ...extra, ...(conv.opens ? { opens: conv.opens } : {}), ...flags };
+    const control = (via, extra = {}, as = role === 'button' ? 'button' : 'link') => {
+      entry.control = { role: as, name: '', via, ...extra, ...(conv.opens ? { opens: conv.opens } : {}), ...flags };
     };
     if (href === undefined) {
+      // An <a> with no href is no link: a script answers it as it would a <span>.
       const via = role === 'button' ? 'role' : (conv.click ?? (has(attrs, 'onclick') ? 'onclick' : null));
-      if (via) control(via);
+      if (via) control(via, {}, 'button');
       return;
     }
     let trimmed = href.trim();

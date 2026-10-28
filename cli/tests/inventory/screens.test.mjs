@@ -628,6 +628,39 @@ check('a control clicked on a document\'s own screen is clicked on its routes to
   assert.deepEqual(r.screens.map((s) => [s.path, s.controls.map((c) => [c.name, c.clicks, c.clicksHere])]), [['/app', [['Export CSV', 1, 1]]], ['/app#/orders', [['Export CSV', 0, 0]]]]);
 });
 
+check('a click is matched by role and name: a clickable anchor and a button of one name are two controls, an anchor whose role is button is pressed', () => {
+  const b = logOf('roles');
+  const p = b.page(`${BLOG}/admin/posts`);
+  b.doc(p, `${BLOG}/admin/posts`, `<title>Posts</title><a href="#">Delete</a> <button type="button">Delete</button> <a href="#" role="button">Archive</a>
+    <a href="#">Bulk edit</a> <span onclick="more()">More</span> <a onclick="menu()">Menu</a>`, { begin: true });
+  b.event('navigate', { url: `${BLOG}/admin/posts`, page: p, how: 'load' });
+  // The outline names a clickable anchor and an element a script answers alike: an implicit button.
+  b.event('outline', { url: `${BLOG}/admin/posts`, page: p, reason: 'load', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'button', name: 'Bulk edit', implicit: true }, { d: 0, role: 'button', name: 'More', implicit: true }, { d: 0, role: 'button', name: 'Export', implicit: true }] } });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: 'link', name: 'Delete' });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: 'button', name: 'Archive' });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: 'link', name: 'Bulk edit' });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: 'generic', name: 'More' });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: '', name: 'Menu' });
+  b.event('click', { url: `${BLOG}/admin/posts`, page: p, role: 'generic', name: 'Export' });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens[0].controls.map((c) => [c.role, c.name, c.from, c.clicks]), [
+    ['button', 'Archive', { html: 1 }, 1],
+    ['link', 'Bulk edit', { html: 1, outline: 1 }, 1],
+    ['link', 'Delete', { html: 1 }, 1],
+    ['button', 'Delete', { html: 1 }, 0],
+    ['button', 'Export', { outline: 1 }, 1],
+    ['button', 'Menu', { html: 1 }, 1],
+    ['button', 'More', { html: 1, outline: 1 }, 1],
+  ]);
+  assert.deepEqual(r.coverage.neverClicked.map((c) => [c.role, c.name]), [['button', 'Delete']]);
+  // A route's outline shows a clickable anchor as an implicit button: one control with the page's, as its HTML names it.
+  b.log.entries[0].response.content.text += '<a href="#">Select all</a>';
+  b.event('navigate', { url: `${BLOG}/admin/posts#/drafts`, page: p, how: 'same-document' });
+  b.event('outline', { url: `${BLOG}/admin/posts#/drafts`, page: p, reason: 'route', detail: { format: 'outline/1', nodes: [{ d: 0, role: 'button', name: 'Bulk edit', implicit: true }, { d: 0, role: 'button', name: 'Select all', implicit: true }] } });
+  const routed = report([captureOf(b.log)]);
+  assert.deepEqual(routed.coverage.neverClicked.map((c) => [c.role, c.name, c.via, c.on.map((o) => o.path)]), [['button', 'Delete', 'button', ['/admin/posts']], ['link', 'Select all', 'anchor', ['/admin/posts', '/admin/posts#/drafts']]]);
+});
+
 check('a token a page wrote as a link\'s text is masked whatever its length, a word of a name among others', () => {
   const b = logOf('tokens');
   const jwt = `eyJhbGciOiJIUzI1NiJ9.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'.repeat(8)}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;

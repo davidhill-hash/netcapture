@@ -499,7 +499,7 @@ project uses [Semantic Versioning](https://semver.org/).
   forms, a submitter's other action, and the requests a framework's
   attribute makes (`data-method=delete`, `hx-post`) never sent; fields of a
   form that no request of it sent; buttons and clickable anchors of a
-  screen on which no click of their name was recorded, from its HTML and
+  screen on which no click of their role and name was recorded, from its HTML and
   its outlines, listed once for a page and the routes that show it; and
   downloads never fetched. Logouts, links to other sites, `mailto:` and
   `tel:` are counted as skipped, and a target or a button that deletes is

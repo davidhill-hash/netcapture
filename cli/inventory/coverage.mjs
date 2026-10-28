@@ -18,18 +18,19 @@
 // was made, and for a GET form one that carried one of its fields, or when
 // a submit of it was recorded; its fields that no such request sent are
 // listed as partly covered. A button or a clickable anchor is clicked when
-// a click was recorded on its screen of the same name, its numbers and its
-// case set aside, whatever role the page and the agent gave it; one seen
-// only on screens visited without page activity, by captures that recorded
-// none or on a site that was none of their page sites, is not known, and
-// counted as such. One never clicked on a document's screen and on its
-// routes', as their outlines show the same document, is listed once, with
-// the screens it is on: a click on the document's own screen counts on
-// its routes too, and a click on a route on that route and the document's
-// screen alone. Logouts and targets that delete are flagged and never suggested: a
-// logout is left out, and a target whose method is DELETE, or whose path
-// deletes, destroys or removes, is listed as destructive; so is a button or
-// a clickable anchor by its name and what it opens (Log out, Delete).
+// a click was recorded on its screen of the same class of role (a link's,
+// or one pressed) and name, its numbers and its case set aside
+// (screens.mjs controlKey()); one seen only on screens visited without
+// page activity, by captures that recorded none or on a site that was none
+// of their page sites, is not known, and counted as such. One never
+// clicked on a document's screen and on its routes', as their outlines
+// show the same document, is listed once, with the screens it is on: a
+// click on the document's own screen counts on its routes too, and a click
+// on a route on that route and the document's screen alone. Logouts and
+// targets that delete are flagged and never suggested: a logout is left
+// out, and a target whose method is DELETE, or whose path deletes,
+// destroys or removes, is listed as destructive; so is a button or a
+// clickable anchor by its name and what it opens (Log out, Delete).
 
 import { splitScreen } from './screens.mjs';
 
@@ -122,8 +123,25 @@ export function buildCoverage({ screens, inventory, captures }) {
   // By what a page wrote: a scheme named constructor: is a count like any other.
   const skipped = { external: new Set(), schemes: new Map(), logout: new Set() };
   const unknownControls = new Set();
+  // A document's screen and its routes' are one document's: its path
+  // without the route. An outline's implicit button of a route (key `any`)
+  // is the clickable anchor or the button of that name the document's HTML
+  // shows on another of its screens.
+  const docOf = (s) => `${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}`;
+  const named = (key) => key.slice(key.indexOf(' ') + 1);
+  const classes = new Map();
+  for (const s of screens) {
+    for (const control of s.controls) {
+      if (control.key.startsWith('any ')) continue;
+      const at = `${docOf(s)}\t${named(control.key)}`;
+      if (classes.get(at) !== 'link') classes.set(at, control.key.slice(0, control.key.indexOf(' ')));
+    }
+  }
+  const documentKey = (s, control) => {
+    const cls = control.key.startsWith('any ') ? classes.get(`${docOf(s)}\t${named(control.key)}`) : null;
+    return `${docOf(s)}\t${cls ? `${cls} ${named(control.key)}` : control.key}`;
+  };
   // The controls clicked on a document's own screen: clicked on each of its routes too, whose outlines show the same document.
-  const documentKey = (s, control) => `${s.origin}${s.path.split('#')[0]}\t${s.routing ?? ''}\t${control.key}`;
   const clickedOnDocument = new Set();
   for (const s of screens) if (!s.path.includes('#')) for (const control of s.controls) if (control.clicksHere > 0) clickedOnDocument.add(documentKey(s, control));
 
@@ -213,7 +231,6 @@ export function buildCoverage({ screens, inventory, captures }) {
     }
 
     for (const control of s.controls) {
-      // A document's screen and its routes' are one document's: its path without the route.
       const key = documentKey(s, control);
       if (control.clicks > 0 || clickedOnDocument.has(key)) continue;
       // By its name and what it opens, as a link by its path: a logout is never suggested.

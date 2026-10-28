@@ -114,6 +114,20 @@ export function nameKey(name) {
   return maskedName(name, 80).toLowerCase().replace(/\d+(?:[.,]\d+)*/g, '#');
 }
 
+/**
+ * The class of role a control and a click are matched by: `link` for a
+ * link, as a clickable anchor to `#` is, and `press` for anything else a
+ * person presses, a button, a menu item, a tab or an element a script
+ * answers, whichever of these roles the page and the agent gave it.
+ */
+export const roleClass = (role) => (role === 'link' ? 'link' : 'press');
+
+/** The key a control and its clicks are matched by: its role's class and its name's key, as `press select post #`. */
+export const controlKey = (role, name) => `${roleClass(role)} ${nameKey(name)}`;
+
+/** A control's key without its role's class: its name's key. */
+const nameOfKey = (key) => key.slice(key.indexOf(' ') + 1);
+
 /** A URL's query names, sorted and once each, as a link's target keeps them. */
 function queryNames(url) {
   return [...new Set([...url.searchParams.keys()].map((name) => clip(name, 40)))].sort();
@@ -365,10 +379,15 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     return l;
   }
 
-  /** Add a clickable control to a screen's facts, by the key of its name. */
+  /**
+   * Add a clickable control to a screen's facts, by the class of its role
+   * and the key of its name; an outline's implicit button, a clickable
+   * anchor or an element a script answers, which it does not tell apart,
+   * by `any` and its name, for screenJson() to find among the others.
+   */
   function addControl(record, control, from) {
     const name = maskedName(control.name);
-    const key = nameKey(name);
+    const key = control.implicit ? `any ${nameKey(name)}` : controlKey(control.role, name);
     let c = own(record.controls, key);
     if (!c) {
       if (Object.keys(record.controls).length >= SCREEN_LIMITS.controls) return bump(record.more, 'controls');
@@ -548,7 +567,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       }
       if (role === 'button') {
         if (form && !node.implicit && (node.type === 'submit' || node.type === 'image')) form.submitters.push({ name: str(node.field) ? node.field : null, text: str(node.name) ? node.name : 'Submit' });
-        else if (!(form && node.type === 'reset')) facts.controls.push({ role: 'button', name: str(node.name) ? node.name : '', via: 'outline' });
+        else if (!(form && node.type === 'reset')) facts.controls.push({ role: 'button', name: str(node.name) ? node.name : '', via: 'outline', ...(node.implicit ? { implicit: true } : {}) });
         continue;
       }
       if (role === 'link' && str(node.href)) {
@@ -593,7 +612,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       activity.clicks += 1;
       const record = screenOf(e.url);
       if (!record) return;
-      const key = nameKey(e.name ?? '');
+      const key = controlKey(role, e.name ?? '');
       const at = str(e.page) ? pageScreens.get(e.page) : undefined;
       const document = at ? recordOf(at) : null;
       for (const into of document && document !== record ? [record, document] : [record]) {
@@ -754,6 +773,18 @@ function mergeForm(into, f) {
   }
 }
 
+/** A control's facts, copied to be merged into. */
+const copyControl = (c) => ({ ...c, names: addCounts(dict(), c.names), roles: addCounts(dict(), c.roles), via: addCounts(dict(), c.via), opens: addCounts(dict(), c.opens), from: addCounts(dict(), c.from), seenWithActions: c.seenWithActions ?? 0 });
+
+/** Merge a control's facts into `have`'s. */
+function mergeControl(have, c) {
+  have.n += c.n;
+  have.inert += c.inert;
+  have.href ??= c.href;
+  have.seenWithActions += c.seenWithActions ?? 0;
+  for (const field of ['names', 'roles', 'via', 'opens', 'from']) addCounts(have[field], c[field]);
+}
+
 /** Merge the facts of one digest's screen record, or of a part, into `into`; a record's counts are a capture's. */
 function mergeFacts(into, from) {
   addCounts(into.methods, from.methods);
@@ -787,14 +818,8 @@ function mergeFacts(into, from) {
   }
   for (const [key, c] of Object.entries(from.controls)) {
     const have = own(into.controls, key);
-    if (!have) setOwn(into.controls, key, { ...c, names: addCounts(dict(), c.names), roles: addCounts(dict(), c.roles), via: addCounts(dict(), c.via), opens: addCounts(dict(), c.opens), from: addCounts(dict(), c.from), seenWithActions: c.seenWithActions ?? 0 });
-    else {
-      have.n += c.n;
-      have.inert += c.inert;
-      have.href ??= c.href;
-      have.seenWithActions += c.seenWithActions ?? 0;
-      for (const field of ['names', 'roles', 'via', 'opens', 'from']) addCounts(have[field], c[field]);
-    }
+    if (!have) setOwn(into.controls, key, copyControl(c));
+    else mergeControl(have, c);
   }
   for (const [key, a] of Object.entries(from.attrs)) {
     const have = own(into.attrs, key);
@@ -1078,16 +1103,30 @@ function screenJson(template, routing, p, { inventory, target }) {
     })
     .sort((a, b) => cmp(a.scheme ?? '', b.scheme ?? '') || cmp(a.origin ?? '', b.origin ?? '') || cmp(a.path ?? '', b.path ?? '') || cmp((a.query ?? []).join('&'), (b.query ?? []).join('&')) || cmp(a.method ?? '', b.method ?? ''));
   // A form's submitter that an outline saw outside any form, as one in a form whose role is search: no control of its own.
-  const submitterKeys = new Set(Object.values(p.forms).flatMap((f) => Object.values(f.submitters).flatMap((s) => Object.keys(s.texts).map(nameKey))));
-  const controls = Object.entries(p.controls)
+  const submitterKeys = new Set(Object.values(p.forms).flatMap((f) => Object.values(f.submitters).flatMap((s) => Object.keys(s.texts).map((text) => controlKey('button', text)))));
+  // An outline's implicit button is the clickable anchor or the element a
+  // script answers that the page's HTML names alike, when it does; else a
+  // control of its own, clicked by a click of either role.
+  const byKey = dict();
+  for (const [key, c] of Object.entries(p.controls)) if (!key.startsWith('any ')) setOwn(byKey, key, copyControl(c));
+  for (const [key, c] of Object.entries(p.controls)) {
+    if (!key.startsWith('any ')) continue;
+    const into = own(byKey, `link ${nameOfKey(key)}`) ?? own(byKey, `press ${nameOfKey(key)}`);
+    if (into) mergeControl(into, c);
+    else setOwn(byKey, key, copyControl(c));
+  }
+  const clicksOf = (counts, key) => (key.startsWith('any ') ? (own(counts, `link ${nameOfKey(key)}`) ?? 0) + (own(counts, `press ${nameOfKey(key)}`) ?? 0) : (own(counts, key) ?? 0));
+  const controls = Object.entries(byKey)
     .filter(([key, c]) => !(submitterKeys.has(key) && Object.keys(c.from).every((from) => from === 'outline')))
     .map(([key, c]) => {
       const names = textsOf(c.names);
       // What made it one: as the page's HTML says, when it does, and an outline's otherwise.
       const vias = Object.keys(c.via).some((v) => v !== 'outline') ? Object.fromEntries(Object.entries(c.via).filter(([v]) => v !== 'outline')) : c.via;
-      return { key, role: top(c.roles), name: names.length > 1 ? names[0].text.replace(/\d+(?:[.,]\d+)*/g, '{n}') : (names[0]?.text ?? ''), names, via: top(vias), opens: top(c.opens), href: c.href, count: c.n, clicks: own(p.clicks, key) ?? 0, clicksHere: own(p.here, key) ?? 0, seenWithActions: c.seenWithActions > 0, inert: c.inert === c.n, from: sortedCounts(c.from) };
+      // Its role as the page's HTML gives it, which matches its clicks.
+      const roles = key.startsWith('link ') ? 'link' : key.startsWith('press ') && top(c.roles) === 'link' ? 'button' : top(c.roles);
+      return { key, role: roles, name: names.length > 1 ? names[0].text.replace(/\d+(?:[.,]\d+)*/g, '{n}') : (names[0]?.text ?? ''), names, via: top(vias), opens: top(c.opens), href: c.href, count: c.n, clicks: clicksOf(p.clicks, key), clicksHere: clicksOf(p.here, key), seenWithActions: c.seenWithActions > 0, inert: c.inert === c.n, from: sortedCounts(c.from) };
     })
-    .sort((a, b) => cmp(a.key, b.key));
+    .sort((a, b) => cmp(nameOfKey(a.key), nameOfKey(b.key)) || cmp(a.key, b.key));
   const attrs = Object.values(p.attrs)
     .map((a) => ({ element: a.element, attr: a.attr, ...target('GET', a.url), query: a.query, count: a.n }))
     .sort((a, b) => cmp(a.element, b.element) || cmp(a.attr, b.attr) || cmp(a.origin, b.origin) || cmp(a.path, b.path));
