@@ -358,7 +358,8 @@ there:
 
 A query parameter routes a screen, and is part of its name (`/index.php
 ?page=edit`), when it is on at least 80% of its visits, takes from 2 to 12
-values, each a word, and its values show different titles or forms; a
+values, each a word, counted for it alone whatever values another
+parameter takes beside it, and its values show different titles or forms; a
 `route` rule names one whatever its visits say ([Rules](#rules)). A value
 that is a number, an id or a token never routes, nor a field a person
 types into a GET form sent to the screen, as a search's `q`, whose titles

@@ -46,7 +46,7 @@ const clip = (text, max = 80) => (text.length > max ? `${text.slice(0, max - 1)}
 const sameTime = (a, b) => typeof a === 'string' && typeof b === 'string' && (a === b || (Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b)));
 
 /** How many of each one screen's facts a digest keeps, and how many distinct texts of each. */
-export const SCREEN_LIMITS = Object.freeze({ forms: 50, fields: 100, links: 500, controls: 300, attrs: 100, clicks: 500, submits: 100, texts: 5, titles: 20, routes: 12, queries: 20, evidence: 3 });
+export const SCREEN_LIMITS = Object.freeze({ forms: 50, fields: 100, links: 500, controls: 300, attrs: 100, clicks: 500, submits: 100, texts: 5, titles: 20, routes: 12, combinations: 48, queries: 20, evidence: 3 });
 /** The roles a person presses: a click on one is a click of a button or a clickable anchor, whichever role the page gave it. */
 export const PRESS_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'none', 'generic', 'presentation', '']);
 /** How many pages' screens the state carried from seq to seq remembers, for the clicks on them, and how many pages whose first document was read. */
@@ -221,6 +221,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   // The URLs pages were titled with, the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
   const titled = new Set((Array.isArray(state?.titled) ? state.titled : []).filter(str));
   const conventions = rules?.conventions ?? null;
+  // The values of each query parameter of words a screen was visited with, by its skeleton, for screenOf().
+  const candidates = new Map();
 
   const tabKey = (tab) => (tab === undefined || tab === null ? null : String(tab));
 
@@ -247,10 +249,37 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       pairs.push([clip(name, 40), clip(String(masked.value), 40)]);
     }
     pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    let query = pairs.map(([n, v]) => `${encodeURIComponent(n)}=${encodeURIComponent(v)}`).join('&');
-    // So many ways one screen is routed are no routes: the rest are one.
-    const routes = Object.values(screens).filter((s) => s.screen === screen && s.query !== '*').length;
-    if (query && !own(screens, `${screen}?${query}`) && routes >= SCREEN_LIMITS.routes) query = '*';
+    // Values are counted per parameter: one that takes more than
+    // SCREEN_LIMITS.routes routes nothing, and its values are `*` from then
+    // on, whatever the others' are. A rule's parameter is always kept.
+    let names = candidates.get(screen);
+    if (!names) {
+      names = new Map();
+      candidates.set(screen, names);
+    }
+    for (const pair of pairs) {
+      if (ruled.has(pair[0])) continue;
+      let seen = names.get(pair[0]);
+      if (!seen) {
+        seen = { values: new Set(), over: false };
+        names.set(pair[0], seen);
+      }
+      if (!seen.over && !seen.values.has(pair[1]) && seen.values.size >= SCREEN_LIMITS.routes) seen.over = true;
+      if (seen.over) pair[1] = '*';
+      else seen.values.add(pair[1]);
+    }
+    const queryOf = () => pairs.map(([n, v]) => `${encodeURIComponent(n)}=${encodeURIComponent(v)}`).join('&');
+    let query = queryOf();
+    // So many ways their values combine are no routes either: the parameter
+    // with the most values is made `*` until the screen's records are few.
+    const records = () => Object.values(screens).filter((s) => s.screen === screen).length;
+    while (query && !own(screens, `${screen}?${query}`) && records() >= SCREEN_LIMITS.combinations) {
+      const widest = pairs.filter(([n, v]) => v !== '*' && !ruled.has(n)).sort((a, b) => names.get(b[0]).values.size - names.get(a[0]).values.size || cmp(a[0], b[0]))[0];
+      if (!widest) break;
+      names.get(widest[0]).over = true;
+      for (const pair of pairs) if (pair[0] === widest[0]) pair[1] = '*';
+      query = queryOf();
+    }
     const key = query ? `${screen}?${query}` : screen;
     let record = own(screens, key);
     if (!record) record = setOwn(screens, key, blankScreen(screen, query))[key];
@@ -1059,7 +1088,8 @@ function routingNames(group, ruled, typed) {
       out.push(name);
       continue;
     }
-    if (typed.has(name) || group.has('*') || n.values.size < 2 || n.values.size > SCREEN_LIMITS.routes || n.visits < visits * ROUTE_SHARE) continue;
+    // A value `*` is one of more than a digest kept: too many to route.
+    if (typed.has(name) || n.values.has('*') || n.values.size < 2 || n.values.size > SCREEN_LIMITS.routes || n.visits < visits * ROUTE_SHARE) continue;
     const titleOf = (parts) => top(parts.reduce((all, p) => addCounts(addCounts(all, p.titles), p.ntitles), dict()));
     const formsOf = (parts) => [...new Set(parts.flatMap((p) => Object.keys(p.forms)))].sort().join('\n');
     const values = [...n.values.values()];

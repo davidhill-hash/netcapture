@@ -504,6 +504,27 @@ check('a field a person types into a GET form never routes its screen, whatever 
   assert.deepEqual(report([captureOf(b.log, { rules })], rules).screens.filter((s) => s.path === '/customers').map((s) => [s.routing, s.visits]), [['q=jones', 1], ['q=smith', 2]]);
 });
 
+check('a parameter that routes a screen still does beside a free-text one with many values: values are counted per parameter', () => {
+  const b = logOf('many-words');
+  const words = ['apple', 'banana', 'cherry', 'damson', 'elder', 'fig', 'grape', 'hazel', 'kiwi', 'lemon', 'mango', 'nectar', 'olive', 'peach'];
+  const pages = [['list', 'Posts'], ['edit', 'Edit post'], ['new', 'New post']];
+  for (let i = 0; i < 30; i++) {
+    const [page, title] = pages[i % 3];
+    b.doc(b.page(`${BLOG}/index.php`), `${BLOG}/index.php?page=${page}&q=${words[i % words.length]}`, `<title>${title}</title>`, { begin: true });
+  }
+  const expected = [['/index.php', 'page=edit', 10], ['/index.php', 'page=list', 10], ['/index.php', 'page=new', 10]];
+  const routed = report([captureOf(b.log)]);
+  assert.deepEqual(routed.screens.map((s) => [s.path, s.routing, s.visits]), expected);
+  const rules = parseRules('route /index.php by query:page');
+  assert.deepEqual(report([captureOf(b.log, { rules })], rules).screens.map((s) => [s.path, s.routing, s.visits]), expected);
+  // However many parameters of words a page is visited with, a digest keeps a bounded number of records of it.
+  const many = logOf('combinations');
+  for (let i = 0; i < 200; i++) many.doc(many.page(`${BLOG}/list`), `${BLOG}/list?a=${words[i % 14]}&b=${words[(i * 3) % 14]}&c=${words[(i * 5) % 13]}`, '<title>List</title>', { begin: true });
+  const digest = captureOf(many.log).digests[0];
+  assert.ok(Object.keys(digest.screens).length <= 60, `${Object.keys(digest.screens).length} records`);
+  assert.deepEqual(report([captureOf(many.log)]).screens.map((s) => [s.path, s.routing, s.visits]), [['/list', null, 200]]);
+});
+
 check('cut into seqs, with the state carried, the screens are the same, events named by their n across the capture', () => {
   const whole = report([captureOf(walk)]);
   const cut = report([captureOf(walk, { cut: 4 })]);
