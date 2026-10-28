@@ -99,6 +99,8 @@ if (!SECRET) {
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
 //   <root>/captures/<project>/<id>/events/000001.json   the events feature
+//   <root>/captures/<project>/<id>/refs/000001.json     the blobs chunk 1
+//                                                       references (the blobs feature)
 //
 // Chunks are numbered, so re-POSTing seq 4 overwrites seq 4, its events
 // included. That property is what makes a retry after a timeout safe.
@@ -293,6 +295,55 @@ function blobUpload({ digest, bytes: length, ...payload }) {
   return { bytes, text: hasText };
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The digest an object refers to, when it is a reference (docs/protocol.md,
+ * References), or null: a `_blob` that is an object with a digest and a
+ * length of 0 or more, and no `text` at all, not even "" or null. An object
+ * that has a text holds its body itself, whatever its `_blob` says.
+ */
+function referenceDigest(holder) {
+  if (!isObject(holder) || Object.hasOwn(holder, 'text')) return null;
+  const blob = holder._blob;
+  return isObject(blob) && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0
+    ? blob.digest
+    : null;
+}
+
+/**
+ * The distinct digests a chunk references, sorted, from exactly these
+ * places: an entry's response.content and request.postData, and any object
+ * under an event's detail, detail included. A `_blob` anywhere else, or a
+ * malformed one, is stored as sent and counted nowhere; a reference to a
+ * blob this server does not have is one all the same. A detail is walked
+ * with a stack of its own, so that a deeply nested one cannot overflow the
+ * call stack.
+ */
+function chunkReferences(entries, events) {
+  const digests = new Set();
+  const add = (holder) => {
+    const digest = referenceDigest(holder);
+    if (digest) digests.add(digest);
+  };
+  for (const entry of entries) {
+    if (!isObject(entry)) continue;
+    if (isObject(entry.response)) add(entry.response.content);
+    if (isObject(entry.request)) add(entry.request.postData);
+  }
+  for (const event of events) {
+    if (!isObject(event)) continue;
+    const stack = [event.detail];
+    while (stack.length) {
+      const value = stack.pop();
+      if (value === null || typeof value !== 'object') continue;
+      add(value);
+      for (const child of Object.values(value)) if (child !== null && typeof child === 'object') stack.push(child);
+    }
+  }
+  return [...digests].sort();
+}
+
 /** Whether a project has a blob, from the file at its address. */
 async function hasBlob(project, digest) {
   try {
@@ -444,20 +495,38 @@ async function ingest(req, res, url) {
     if (!Number.isInteger(seq) || seq < 1) return json(res, 400, { error: 'bad seq' });
     const entries = Array.isArray(payload.entries) ? payload.entries : [];
     const pages = Array.isArray(payload.pages) ? payload.pages : [];
-    await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
-    if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
-    if (!EVENTS) return json(res, 200, { ok: true, seq, entries: entries.length });
     // The events feature: the seq's events, stored as sent, replace what it
     // had. An absent field, an empty list or anything that is not a list
     // means none, and removes what the seq had, as a chunk sent again
     // replaces its entries. The reply counts what was stored: a client that
     // sent events and finds no count in the reply learns that this server
-    // did not keep them.
-    const events = Array.isArray(payload.events) ? payload.events : [];
-    const path = join(capture, 'events', `${pad(seq)}.json`);
-    if (events.length) await writeJson(path, events);
-    else if (inside(path)) await rm(path, { force: true });
-    return json(res, 200, { ok: true, seq, entries: entries.length, events: events.length });
+    // did not keep them. Without the feature, events are a field this
+    // server does not recognise.
+    const events = EVENTS ? (Array.isArray(payload.events) ? payload.events : []) : null;
+    // The blobs feature: the blobs the chunk's entries and events reference,
+    // kept by seq in refs/ for the sweep that frees the blobs no capture
+    // references, and counted in the reply, which tells a client that this
+    // server knows them for references. They are written before the chunk
+    // and removed only after it, so that no chunk is stored with references
+    // a sweep cannot see.
+    const refs = BLOBS ? chunkReferences(entries, events ?? []) : [];
+    const refsPath = join(capture, 'refs', `${pad(seq)}.json`);
+    if (refs.length) await writeJson(refsPath, refs);
+    await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
+    if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
+    if (events) {
+      const path = join(capture, 'events', `${pad(seq)}.json`);
+      if (events.length) await writeJson(path, events);
+      else if (inside(path)) await rm(path, { force: true });
+    }
+    if (BLOBS && !refs.length && inside(refsPath)) await rm(refsPath, { force: true });
+    return json(res, 200, {
+      ok: true,
+      seq,
+      entries: entries.length,
+      ...(events ? { events: events.length } : {}),
+      ...(BLOBS ? { refs: refs.length } : {}),
+    });
   }
 
   if (payload.op === 'finish') {

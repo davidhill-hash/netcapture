@@ -1,12 +1,14 @@
-// The blobs feature's uploads, on a real server with filesystem storage. A
-// client asks which of a list of SHA-256 digests a project lacks (`have`),
-// and uploads each missing one once (`blob`), as text or as base64 data. The
-// server checks the bytes against the length and the digest they claim
-// before it stores them, and stores them at their address, beside the
-// captures, never under one:
+// The blobs feature, on a real server with filesystem storage. A client asks
+// which of a list of SHA-256 digests a project lacks (`have`), and uploads
+// each missing one once (`blob`), as text or as base64 data. The server
+// checks the bytes against the length and the digest they claim before it
+// stores them, and stores them at their address, beside the captures, never
+// under one. A chunk's entries and events then refer to blobs, and the
+// server keeps the digests each seq references, which a chunk's reply counts:
 //
 //   <data>/blobs/<project>/sha256/<hh>/<hex>
 //   <data>/blobs/<project>/tmp/<random>        while one is being written
+//   <data>/captures/<project>/<id>/refs/<seq>.json
 //
 //   node reference-server/tests/blobs.test.mjs
 //   node reference-server/tests/blobs.test.mjs <base-url> <data-dir>
@@ -24,7 +26,8 @@
 // The conformance suite checks what it can of every server with the feature
 // without leaving a blob behind (cli/verify.mjs, "blobs"). This test adds the
 // uploads themselves, and what these servers store on disk: where, in what
-// form, written whole, and per project.
+// form, written whole, and per project, and the refs files, replaced and
+// removed with their chunk.
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -67,6 +70,8 @@ const PROJECT = 'acme-shop';
 const OTHER = 'blog';
 /** Never started: blobs need no capture. */
 const ID = '20261028T000000Z-blobs';
+/** Sent chunks that reference blobs. */
+const REFS_ID = '20261028T000001Z-blobs-refs';
 /** In every blob's content, so that no two runs, and no real data, share a digest. */
 const RUN = randomUUID();
 
@@ -289,6 +294,86 @@ async function featureChecks(label, base, dir, { textAtRest, limit }) {
   }
 }
 
+/** The digests a seq's refs file holds, or null when it has none. */
+const refsOf = async (dir, seq, id = REFS_ID) =>
+  JSON.parse(await readFile(join(dir, 'captures', PROJECT, id, 'refs', `${String(seq).padStart(6, '0')}.json`), 'utf8').catch(() => 'null'));
+
+/**
+ * References: what a chunk refers to blobs by, which its reply counts, each
+ * digest once, and which the server keeps by seq. The digests are dangling,
+ * as a server must accept: nothing is uploaded. `events` is whether the
+ * server keeps a chunk's events, whose references count only then.
+ */
+async function refsChecks(label, base, dir, { events }) {
+  const api = client(base);
+  const [A, B, C, D, E] = ['a', 'b', 'c', 'd', 'e'].map((x) => sha(Buffer.from(`ref ${x} ${RUN}`)));
+  const ref = (digest, extra = {}) => ({ size: 12, mimeType: 'text/css', _blob: { digest, bytes: 12 }, ...extra });
+  const entry = (n, content, postData) => ({
+    startedDateTime: new Date(Date.UTC(2026, 9, 28, 12, 0, n)).toISOString(),
+    request: { method: 'POST', url: `https://shop.example.com/r/${n}`, headers: [], ...(postData ? { postData } : {}) },
+    response: { status: 200, headers: [], content },
+  });
+  const chunk = (seq, fields) => api.ingest({ op: 'chunk', captureId: REFS_ID, project: PROJECT, seq, pages: [], ...fields });
+  const SEQ1 = [
+    entry(0, ref(A), ref(B)),
+    entry(1, ref(A)),
+    // Not references: a text, even "" or null; a malformed _blob.
+    entry(2, ref(D, { text: '' }), ref(E, { text: null })),
+    entry(3, { _blob: { digest: D.toUpperCase(), bytes: 1 } }, { _blob: { digest: E, bytes: -1 } }),
+    { ...entry(4, { text: '{}' }), _blob: { digest: D, bytes: 1 } },
+  ];
+  const EVENTS = [
+    { id: 'r.1', kind: 'snapshot', t: 1, detail: { doc: ref(C), parts: [{ sheet: ref(A) }] } },
+    { id: 'r.2', kind: 'click', t: 2, _blob: { digest: E, bytes: 1 }, target: ref(D) },
+  ];
+  try {
+    await api.ingest({ op: 'start', captureId: REFS_ID, project: PROJECT, label: 'refs' });
+    const one = await chunk(1, { entries: SEQ1, pages: [{ id: 'page_1', title: 'x', _blob: { digest: D, bytes: 1 } }], events: EVENTS });
+    const stored1 = await refsOf(dir, 1);
+    const asStored = await api.read(`/api/captures/${REFS_ID}?project=${PROJECT}&view=chunk&seq=1`);
+    const two = await chunk(2, { entries: [entry(5, { text: '{}' })] });
+    const stored2 = await refsOf(dir, 2);
+    const expected = events ? [A, B, C].sort() : [A, B].sort();
+    check(`${label}: a chunk's reply counts the blobs it references, each once${events ? ', in its events too' : ''}, and none elsewhere`, () => {
+      assert.equal(one.status, 200, JSON.stringify(one.body));
+      assert.equal(one.body?.refs, expected.length, JSON.stringify(one.body));
+      assert.deepEqual(two.body, { ok: true, seq: 2, entries: 1, ...(events ? { events: 0 } : {}), refs: 0 });
+    });
+    check(`${label}: the seq's refs file holds those digests, sorted, and a chunk without references has none`, () => {
+      assert.deepEqual(stored1, expected);
+      assert.equal(stored2, null);
+    });
+    check(`${label}: references to blobs the server does not have are stored as sent`, () =>
+      assert.deepEqual(asStored.body?.entries, SEQ1));
+
+    const again = await chunk(1, { entries: [entry(0, ref(D))] });
+    const replaced = await refsOf(dir, 1);
+    const without = await chunk(1, { entries: [entry(0, { text: 'inline' })] });
+    const removed = await refsOf(dir, 1);
+    check(`${label}: a seq sent again replaces its refs file, and one sent without references removes it`, () => {
+      assert.equal(again.body?.refs, 1);
+      assert.deepEqual(replaced, [D]);
+      assert.equal(without.body?.refs, 0);
+      assert.equal(removed, null);
+    });
+
+    await chunk(3, { entries: [entry(6, ref(E))] });
+    const before = await refsOf(dir, 3);
+    const deleted = await (await fetch(`${base}/api/captures?id=${REFS_ID}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } })).json();
+    const left = await filesUnder(join(dir, 'captures', PROJECT, REFS_ID));
+    check(`${label}: deleting the capture removes its refs files, and counts them`, () => {
+      assert.deepEqual(before, [E]);
+      // The meta, three chunks, seq 1's pages and seq 3's refs: seq 1's
+      // events went when it was sent again without them.
+      assert.equal(deleted.removed, 6, JSON.stringify(deleted));
+      assert.deepEqual(left, []);
+    });
+  } finally {
+    await api.ingest({ op: 'start', captureId: REFS_ID, project: PROJECT });
+    await fetch(`${base}/api/captures?id=${REFS_ID}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } }).catch(() => {});
+  }
+}
+
 /**
  * The checks of a server that implements the feature and does not list it:
  * it behaves as a server without it, which does not know the ops.
@@ -298,10 +383,19 @@ async function offChecks(label, base, dir) {
   const caps = await (await fetch(`${base}/api/ingest`)).json();
   const replies = [await api.have([sha(Buffer.from(RUN))]), await api.text(TEXT), await api.data(BINARY)];
   const files = await filesUnder(join(dir, 'blobs'));
+  const digest = sha(Buffer.from(RUN));
+  const chunk = await api.ingest({ op: 'chunk', captureId: REFS_ID, project: PROJECT, seq: 1, pages: [], entries: [{ response: { content: { _blob: { digest, bytes: 1 } } } }] });
+  const refs = await refsOf(dir, 1);
+  await fetch(`${base}/api/captures?id=${REFS_ID}&project=${PROJECT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': SECRET } });
   check(`${label}: the handshake does not list the feature`, () => assert.equal(caps.features.includes('blobs'), false, JSON.stringify(caps.features)));
   check(`${label}: have and blob are answered as ops the server does not know, and store nothing`, () => {
     assert.deepEqual(replies.map((r) => [r.status, r.body]), Array(3).fill([400, { error: 'unknown op' }]));
     assert.deepEqual(files, []);
+  });
+  check(`${label}: a chunk's reply has no refs count, and no refs file is kept`, () => {
+    assert.equal(chunk.status, 200);
+    assert.equal('refs' in chunk.body, false, JSON.stringify(chunk.body));
+    assert.equal(refs, null);
   });
 }
 
@@ -312,11 +406,13 @@ try {
     const caps = await (await fetch(`${base}/api/ingest`)).json();
     // A text blob is stored gzipped by the application, as it is by the reference server.
     await featureChecks(given, base, givenDir, { textAtRest: caps.server === 'netcapture' ? 'gzip' : 'plain', limit: caps.maxChunkBytes });
+    await refsChecks(given, base, givenDir, { events: caps.features.includes('events') });
   } else {
     const env = { NETCAPTURE_MAX_CHUNK_BYTES: String(LIMIT) };
     const server = await startReferenceServer({ secret: SECRET, env, name: 'netcapture-blobs-' });
     try {
       await featureChecks('reference server', server.base, server.dir, { textAtRest: 'plain', limit: LIMIT });
+      await refsChecks('reference server', server.base, server.dir, { events: true });
     } finally {
       await server.stop();
     }
@@ -335,6 +431,8 @@ try {
         if (features.includes('blobs')) {
           const reply = await client(server.base).text(TEXT);
           check(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}: stores a blob`, () => assert.equal(reply.status, 200, JSON.stringify(reply.body)));
+          // Blobs without events: references in a chunk's events, which are not stored, are not counted.
+          if (!features.includes('events')) await refsChecks(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}`, server.base, server.dir, { events: false });
         } else {
           await offChecks(`NETCAPTURE_FEATURES=${JSON.stringify(setting)}`, server.base, server.dir);
         }
@@ -348,6 +446,7 @@ try {
       const app = await startApplication({ secret: SECRET, env, name: 'netcapture-blobs-app-' });
       try {
         await featureChecks('application', app.base, app.dir, { textAtRest: 'gzip', limit: LIMIT });
+        await refsChecks('application', app.base, app.dir, { events: true });
       } finally {
         await app.stop();
       }

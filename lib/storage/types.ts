@@ -122,6 +122,14 @@ export interface CaptureStore {
    * stored gzipped. Throws StorageBusy as missingBlobs does.
    */
   writeBlob(project: string, digest: string, bytes: Uint8Array, options?: { compress?: boolean }): Promise<void>;
+  /**
+   * Stores the digests one seq's chunk references, as refs/<seq>.json in the
+   * capture, replacing what that seq had; an empty list removes them. They
+   * are what a later sweep of the project's blobs keeps, so the route stores
+   * them before the chunk and removes them only after it: in between, a
+   * capture may list more than it references, never less.
+   */
+  writeRefs(project: string, id: string, seq: number, digests: string[]): Promise<void>;
 
   // --- reads ----------------------------------------------------------------
   /**

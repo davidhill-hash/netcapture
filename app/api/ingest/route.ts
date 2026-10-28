@@ -16,7 +16,7 @@ import {
   RESPONSE_HEADERS,
   VERCEL_MAX_CHUNK_BYTES,
 } from '../../../lib/protocol';
-import { blobUpload, haveDigests } from '../../../lib/blobs';
+import { blobUpload, chunkReferences, haveDigests } from '../../../lib/blobs';
 import { acceptEventCount, acceptPolicy, advertisedFeatures, blobsAdvertised, eventsAdvertised } from '../../../lib/features';
 import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
 
@@ -147,20 +147,39 @@ export async function POST(req: Request): Promise<Response> {
         }
         const entries = Array.isArray(payload.entries) ? payload.entries : [];
         const pages = Array.isArray(payload.pages) ? payload.pages : [];
-        if (!eventsAdvertised()) {
-          await store.writeChunk(project, id, seq, entries, pages);
-          return Response.json({ ok: true, seq, entries: entries.length }, { headers: RESPONSE_HEADERS });
-        }
         // The events feature: the seq's events, stored as sent, replace what
         // it had. An absent field, an empty list or anything that is not a
         // list means none, and removes what the seq had, as a chunk sent
         // again replaces its entries. The reply counts what was stored: a
         // client that sent events and finds no count in the reply learns
-        // that this server did not keep them. The two writes are of
-        // different objects, so they go out together.
-        const events = Array.isArray(payload.events) ? payload.events : [];
-        await Promise.all([store.writeChunk(project, id, seq, entries, pages), store.writeEvents(project, id, seq, events)]);
-        return Response.json({ ok: true, seq, entries: entries.length, events: events.length }, { headers: RESPONSE_HEADERS });
+        // that this server did not keep them. Without the feature, events
+        // are a field this server does not recognise.
+        const events = eventsAdvertised() ? (Array.isArray(payload.events) ? payload.events : []) : null;
+        // The blobs feature: the blobs the chunk's entries and events
+        // reference, kept by seq for the sweep that frees the blobs no
+        // capture references, and counted in the reply, which tells a client
+        // that this server knows them for references. They are stored before
+        // the chunk and removed only after it, so that a chunk is never
+        // stored with references a sweep cannot see.
+        const blobs = blobsAdvertised();
+        const refs = blobs ? chunkReferences(entries, events ?? []) : [];
+        if (refs.length) await store.writeRefs(project, id, seq, refs);
+        // Different objects, so they go out together.
+        await Promise.all([
+          store.writeChunk(project, id, seq, entries, pages),
+          events ? store.writeEvents(project, id, seq, events) : null,
+        ]);
+        if (blobs && !refs.length) await store.writeRefs(project, id, seq, []);
+        return Response.json(
+          {
+            ok: true,
+            seq,
+            entries: entries.length,
+            ...(events ? { events: events.length } : {}),
+            ...(blobs ? { refs: refs.length } : {}),
+          },
+          { headers: RESPONSE_HEADERS },
+        );
       }
 
       case 'finish': {

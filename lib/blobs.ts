@@ -1,8 +1,8 @@
 // What the `blobs` feature accepts (docs/protocol.md, Feature `blobs`): the
-// digests of a `have`, and the payload of a `blob`, decoded and checked
-// against the digest it claims before anything is stored. Pure functions, with
-// no storage and no SDK, so that they are tested on their own
-// (lib/tests/blobs.test.mjs).
+// digests of a `have`, the payload of a `blob`, decoded and checked against
+// the digest it claims before anything is stored, and the references a
+// chunk makes to blobs. Pure functions, with no storage and no SDK, so that
+// they are tested on their own (lib/tests/blobs.test.mjs).
 //
 // A blob is a body, or another large value, stored once per project under the
 // SHA-256 of its bytes. A server never stores bytes at an address they do not
@@ -79,4 +79,57 @@ export function blobUpload(payload: Record<string, unknown>): BlobUpload | { err
   if (bytes.length !== length) return { error: `the payload is ${bytes.length} bytes, not ${length}` };
   if (digestOf(bytes) !== digest) return { error: 'the payload does not hash to its digest' };
   return { digest, bytes, text: hasText };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The digest an object refers to, when it is a reference, or null. A
+ * reference has a `_blob` that is an object with a digest and a length of 0
+ * or more, and has no `text` at all, not even "" or null: a client that read
+ * the body puts it back as `text`, and an object that has one holds its body
+ * itself, whatever its `_blob` says. Where a reference may be is
+ * chunkReferences()'s to say.
+ */
+export function referenceDigest(holder: unknown): string | null {
+  if (!isObject(holder) || Object.hasOwn(holder, 'text')) return null;
+  const blob = holder._blob;
+  if (!isObject(blob) || !isDigest(blob.digest)) return null;
+  const { bytes } = blob;
+  return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0 ? blob.digest : null;
+}
+
+/**
+ * The distinct digests a chunk references, sorted, from exactly these places:
+ * an entry's `response.content` and `request.postData`, and any object under
+ * an event's `detail`, `detail` included. A `_blob` anywhere else, in pages
+ * or on an entry or an event itself, is not a reference, and neither is a
+ * malformed one: both are stored as sent, and counted nowhere. A reference
+ * to a blob the server does not have is one all the same. The walk of a
+ * detail keeps its own stack, so that a deeply nested one does not overflow
+ * the call stack.
+ */
+export function chunkReferences(entries: unknown[], events: unknown[]): string[] {
+  const digests = new Set<string>();
+  const add = (holder: unknown) => {
+    const digest = referenceDigest(holder);
+    if (digest) digests.add(digest);
+  };
+  for (const entry of entries) {
+    if (!isObject(entry)) continue;
+    if (isObject(entry.response)) add(entry.response.content);
+    if (isObject(entry.request)) add(entry.request.postData);
+  }
+  for (const event of events) {
+    if (!isObject(event)) continue;
+    const stack: unknown[] = [event.detail];
+    while (stack.length) {
+      const value = stack.pop();
+      if (value === null || typeof value !== 'object') continue;
+      add(value);
+      for (const child of Object.values(value)) if (child !== null && typeof child === 'object') stack.push(child);
+    }
+  }
+  return [...digests].sort();
 }

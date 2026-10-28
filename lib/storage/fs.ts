@@ -5,6 +5,7 @@
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
 //   <root>/captures/<project>/<id>/events/000001.json
+//   <root>/captures/<project>/<id>/refs/000001.json   the blobs chunk 1 references
 //   <root>/blobs/<project>/sha256/<hh>/<hex>          the blobs feature
 //   <root>/blobs/<project>/tmp/<random>               a blob being written
 //
@@ -83,6 +84,8 @@ export function createFsStore(rootDir: string): CaptureStore {
     pathOf(captureKey(project, id, 'pages', `${pad(seq)}.json`));
   const eventsPath = (project: string, id: string, seq: number) =>
     pathOf(captureKey(project, id, 'events', `${pad(seq)}.json`));
+  const refsPath = (project: string, id: string, seq: number) =>
+    pathOf(captureKey(project, id, 'refs', `${pad(seq)}.json`));
 
   async function readJson<T>(path: string): Promise<T | null> {
     if (!within(path)) return null;
@@ -183,6 +186,12 @@ export function createFsStore(rootDir: string): CaptureStore {
     async writeEvents(project, id, seq, events) {
       const path = eventsPath(project, id, seq);
       if (events.length) await writeJson(path, events);
+      else await rm(path, { force: true });
+    },
+
+    async writeRefs(project, id, seq, digests) {
+      const path = refsPath(project, id, seq);
+      if (digests.length) await writeJson(path, digests);
       else await rm(path, { force: true });
     },
 

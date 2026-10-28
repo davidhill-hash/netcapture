@@ -5,6 +5,7 @@
 //   captures/<project>/<id>/chunks/000001.json a batch of HAR entries, as uploaded
 //   captures/<project>/<id>/pages/000001.json  the navigations in that batch
 //   captures/<project>/<id>/events/000001.json the page activity sent with it
+//   captures/<project>/<id>/refs/000001.json   the blobs that chunk references
 //   blobs/<project>/sha256/<hh>/<hex>          a blob of the project (the blobs feature)
 //
 // Chunking keeps a capture readable while it is still recording, limits a
@@ -53,6 +54,8 @@ const pagePath = (project: string, id: string, seq: number) =>
   captureKey(project, id, 'pages', `${pad(seq)}.json`);
 const eventsPath = (project: string, id: string, seq: number) =>
   captureKey(project, id, 'events', `${pad(seq)}.json`);
+const refsPath = (project: string, id: string, seq: number) =>
+  captureKey(project, id, 'refs', `${pad(seq)}.json`);
 
 async function readJson<T>(pathname: string): Promise<T | null> {
   if (!isStorageKey(pathname)) return null;
@@ -153,6 +156,13 @@ export const blobStore: CaptureStore = {
     // operation that Vercel bills, so a seq sent without events needs no
     // listing first to find out whether it had some.
     if (events.length) await writeJson(pathname, events);
+    else await del(pathname);
+  },
+
+  async writeRefs(project, id, seq, digests) {
+    const pathname = refsPath(project, id, seq);
+    // As writeEvents: a delete of what is not stored succeeds, unbilled.
+    if (digests.length) await writeJson(pathname, digests);
     else await del(pathname);
   },
 
