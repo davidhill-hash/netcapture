@@ -1,39 +1,69 @@
 // The optional protocol features this server implements, which of them it
 // advertises, and what two of them accept: `policy`, a start's policy, and
-// `events`, a finish's count of events (docs/protocol.md, Features).
+// `events`, a finish's count of events (docs/protocol.md, Features). What
+// `blobs` accepts is in lib/blobs.ts.
 //
 // A feature is a bundle of behaviour that a client uses only when the
 // handshake lists it. The operator chooses what is listed:
 //
-//   NETCAPTURE_FEATURES unset or blank   every feature this server implements
+//   NETCAPTURE_FEATURES unset or blank   the defaults: every feature this server
+//                                        implements, except blobs on Vercel Blob
 //   NETCAPTURE_FEATURES=none             none
 //   NETCAPTURE_FEATURES=policy           those named, if this server implements them
 //
+// Blobs are listed on Vercel Blob storage only when the operator names them:
+// they multiply the storage operations a recording costs, and a Hobby store
+// that goes over its monthly allowance is locked for 30 days, so one person
+// recording whole sites could otherwise lock everyone out
+// (docs/self-hosting.md, Blobs on Vercel).
+//
 // A feature that is not advertised is not used either: the server behaves as
 // one without it, which ignores a start's policy and a chunk's events, as it
-// ignores any field it does not recognise, and does not know the views
-// events and event.
+// ignores any field it does not recognise, does not know the views events and
+// event, and answers the ops have and blob as ops it does not know.
 
 import { MAX_POLICY_BYTES } from './protocol';
 
 /** Every optional feature this server implements, in the order it lists them. */
-export const IMPLEMENTED_FEATURES: readonly string[] = ['policy', 'events'];
+export const IMPLEMENTED_FEATURES: readonly string[] = ['policy', 'events', 'blobs'];
+
+/** The two backends lib/store.ts chooses between. */
+export type StorageKind = 'filesystem' | 'vercel-blob';
+
+/**
+ * The backend this deployment stores captures in: a directory when
+ * NETCAPTURE_DIR is set, Vercel Blob otherwise. lib/store.ts picks its store
+ * by this, and the default features depend on it.
+ */
+export function storageKind(): StorageKind {
+  return process.env.NETCAPTURE_DIR ? 'filesystem' : 'vercel-blob';
+}
+
+/**
+ * What a server on `storage` advertises when NETCAPTURE_FEATURES does not
+ * say: every feature it implements, but blobs on Vercel Blob only when the
+ * operator names them.
+ */
+export function defaultFeatures(storage: StorageKind, implemented: readonly string[] = IMPLEMENTED_FEATURES): string[] {
+  return implemented.filter((name) => storage === 'filesystem' || name !== 'blobs');
+}
 
 /**
  * What NETCAPTURE_FEATURES asks for, resolved against what the server
  * implements: the features to advertise, in the server's order, and the names
- * asked for that it does not implement, for a warning. Names are exact; only
- * `none` is read without regard to case.
+ * asked for that it does not implement, for a warning. Unset or blank, it is
+ * `defaults`. Names are exact; only `none` is read without regard to case.
  */
 export function resolveFeatures(
   raw: string | undefined,
   implemented: readonly string[] = IMPLEMENTED_FEATURES,
+  defaults: readonly string[] = implemented,
 ): { features: string[]; ignored: string[] } {
   const names = (raw ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter(Boolean);
-  if (!names.length) return { features: [...implemented], ignored: [] };
+  if (!names.length) return { features: [...defaults], ignored: [] };
   if (names.length === 1 && names[0]!.toLowerCase() === 'none') return { features: [], ignored: [] };
   return {
     features: implemented.filter((name) => names.includes(name)),
@@ -41,29 +71,36 @@ export function resolveFeatures(
   };
 }
 
-let advertised: string[] | null = null;
+let advertised: { setting: string; features: string[] } | null = null;
 
 /**
- * The features this server advertises, as NETCAPTURE_FEATURES asks. Read
- * once per process, with a warning for every name it does not implement, so
- * that a typo does not silently turn a feature off.
+ * The features this server advertises, as NETCAPTURE_FEATURES asks on the
+ * storage it uses. Resolved once for each setting, which a deployment never
+ * changes, with a warning for every name it does not implement, so that a
+ * typo does not silently turn a feature off.
  */
 export function advertisedFeatures(): string[] {
-  if (!advertised) {
-    const { features, ignored } = resolveFeatures(process.env.NETCAPTURE_FEATURES);
+  const raw = process.env.NETCAPTURE_FEATURES;
+  const storage = storageKind();
+  const setting = `${storage}\n${raw ?? ''}`;
+  if (advertised?.setting !== setting) {
+    const { features, ignored } = resolveFeatures(raw, IMPLEMENTED_FEATURES, defaultFeatures(storage));
     if (ignored.length) {
       console.warn(
         `[netcapture] NETCAPTURE_FEATURES names ${ignored.join(', ')}, which this server does not implement; ` +
           `it advertises ${features.length ? features.join(', ') : 'no features'}`,
       );
     }
-    advertised = features;
+    advertised = { setting, features };
   }
-  return advertised;
+  return advertised.features;
 }
 
 /** Whether this server advertises, and so uses, the `events` feature. */
 export const eventsAdvertised = (): boolean => advertisedFeatures().includes('events');
+
+/** Whether this server advertises, and so uses, the `blobs` feature. */
+export const blobsAdvertised = (): boolean => advertisedFeatures().includes('blobs');
 
 /**
  * A finish's `events`, the number of events its client sent, as it is

@@ -6,6 +6,7 @@
 
 import 'server-only';
 
+import { storageKind } from './features';
 import { blobStore } from './storage/blob';
 import { createFsStore } from './storage/fs';
 import type { CaptureStore } from './storage/types';
@@ -17,13 +18,13 @@ export {
   harHeader,
   readInOrder,
   safeName,
+  StorageBusy,
   summariseProjects,
 } from './storage/shared';
 export type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './storage/types';
 
 function pickStore(): CaptureStore {
-  const dir = process.env.NETCAPTURE_DIR;
-  return dir ? createFsStore(dir) : blobStore;
+  return storageKind() === 'filesystem' ? createFsStore(process.env.NETCAPTURE_DIR!) : blobStore;
 }
 
 export const store: CaptureStore = pickStore();

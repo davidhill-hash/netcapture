@@ -5,6 +5,7 @@
 //   captures/<project>/<id>/chunks/000001.json a batch of HAR entries, as uploaded
 //   captures/<project>/<id>/pages/000001.json  the navigations in that batch
 //   captures/<project>/<id>/events/000001.json the page activity sent with it
+//   blobs/<project>/sha256/<hh>/<hex>          a blob of the project (the blobs feature)
 //
 // Chunking keeps a capture readable while it is still recording, limits a
 // failed upload to one retry, and keeps reassembly a concatenation in sequence
@@ -13,9 +14,11 @@
 
 import 'server-only';
 
-import { del, get, list, put } from '@vercel/blob';
+import { BlobNotFoundError, BlobServiceRateLimited, del, get, head, list, put } from '@vercel/blob';
 
 import {
+  blobAtRest,
+  blobKey,
   captureKey,
   chunkRows,
   dedupePages,
@@ -24,7 +27,9 @@ import {
   pad,
   pageOf,
   projectKey,
+  readInOrder,
   ROOT,
+  StorageBusy,
   storedArray,
   storedText,
   summariseProjects,
@@ -95,6 +100,26 @@ async function writeJson(pathname: string, value: unknown): Promise<void> {
   });
 }
 
+/**
+ * How long a blob may be cached, in seconds. A blob's address is the digest
+ * of its bytes, so what is stored there never changes, and a read the CDN
+ * answers costs no operation. Chunks, events and metadata, which do change,
+ * are written with 0 and read past the cache.
+ */
+const BLOB_CACHE_SECONDS = 365 * 24 * 60 * 60;
+
+/** How many lookups one `have` keeps in flight: Hobby allows about 20 a second. */
+const HAVE_CONCURRENCY = 10;
+
+/**
+ * A blob call's failure, as the route should answer it: Vercel Blob's rate
+ * limit becomes StorageBusy, which the route answers with 503 and
+ * Retry-After, so that a client waits rather than retries at once.
+ */
+function blobFailure(err: unknown): unknown {
+  return err instanceof BlobServiceRateLimited ? new StorageBusy(Math.max(1, err.retryAfter || 1), err) : err;
+}
+
 async function listUnder(prefix: string) {
   const found: { pathname: string; size: number }[] = [];
   let cursor: string | undefined;
@@ -137,6 +162,41 @@ export const blobStore: CaptureStore = {
     const next: CaptureMeta = { ...current, ...patch, status: 'finished' };
     await writeJson(metaPath(project, id), next);
     return next;
+  },
+
+  // One head() for each digest, a simple operation, HAVE_CONCURRENCY at a
+  // time: a hundred take about five seconds at Hobby's rate.
+  async missingBlobs(project, digests) {
+    const keys = digests.map((digest) => blobKey(project, digest));
+    const present: boolean[] = [];
+    const lookup = (key: string) =>
+      head(key).then(
+        () => true,
+        (err) => {
+          if (err instanceof BlobNotFoundError) return false;
+          throw blobFailure(err);
+        },
+      );
+    for await (const found of readInOrder(keys, lookup, HAVE_CONCURRENCY)) present.push(found);
+    return digests.filter((_, i) => !present[i]);
+  },
+
+  // One put(), at the blob's final address: the route has checked the bytes
+  // against the digest in memory, so nothing unchecked is ever stored there.
+  async writeBlob(project, digest, bytes, options) {
+    const key = blobKey(project, digest);
+    const data = await blobAtRest(bytes, Boolean(options?.compress));
+    try {
+      await put(key, data, {
+        access: 'private',
+        contentType: 'application/octet-stream',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        cacheControlMaxAge: BLOB_CACHE_SECONDS,
+      });
+    } catch (err) {
+      throw blobFailure(err);
+    }
   },
 
   async listCaptures(project, limit, before) {

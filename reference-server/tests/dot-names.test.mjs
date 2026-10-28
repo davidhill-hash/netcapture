@@ -131,8 +131,14 @@ async function tree() {
 function refusals(name) {
   const capture = { captureId: ID, project: PROJECT };
   const rows = [];
-  for (const op of ['start', 'chunk', 'finish']) {
-    const extra = op === 'chunk' ? { seq: 1, entries: [{ dots: name }], pages: [], events: [{ id: 'dots', kind: 'click', t: 1 }] } : {};
+  // A blob of the blobs feature: its project names a directory under blobs/.
+  const blob = { digest: `sha256:${'9'.repeat(64)}`, bytes: 0, text: '' };
+  for (const op of ['start', 'chunk', 'finish', 'have', 'blob']) {
+    const extra = {
+      chunk: { seq: 1, entries: [{ dots: name }], pages: [], events: [{ id: 'dots', kind: 'click', t: 1 }] },
+      have: { digests: [blob.digest] },
+      blob,
+    }[op] ?? {};
     rows.push([`POST ${op} with captureId ${JSON.stringify(name)}`, () => ingest({ op, ...capture, ...extra, captureId: name })]);
     rows.push([`POST ${op} with project ${JSON.stringify(name)}`, () => ingest({ op, ...capture, ...extra, project: name })]);
   }

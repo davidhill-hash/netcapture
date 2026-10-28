@@ -277,7 +277,7 @@ try {
     const out = lines(status);
     assert.equal(out[0], `server    ${server.base}`);
     assert.equal(out[1], `about     netcapture-reference · protocol 1 · filesystem (${server.dir})`);
-    assert.equal(out[2], 'features  policy, events');
+    assert.equal(out[2], 'features  policy, events, blobs');
     assert.match(out[3], /^views {5}index, entry, search, projects, .*events, event/);
     assert.match(out[4], /^limits {4}request \d/);
     assert.match(out[5], new RegExp(`^cache {5}${join(dir, 'cache', 'netcapture').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[0-9a-f]{12} · 0 captures · 0$`));

@@ -1,12 +1,16 @@
 // The CaptureStore interface and the record types it moves. A capture is a meta
 // record plus a numbered sequence of chunks, each with the pages and, under the
-// events feature, the events sent with it. This is the extension point for a
-// new storage backend; two rules a backend must honour:
+// events feature, the events sent with it. Under the blobs feature, a project
+// also has blobs, each stored once by the digest of its bytes. This is the
+// extension point for a new storage backend; three rules a backend must
+// honour:
 //
 //   - writeChunk and writeEvents are idempotent on (project, id, seq). A
 //     retried chunk replaces itself and is never appended a second time.
 //   - Reads see writes immediately. A capture is read while still recording, so
 //     a cached chunk list yields a truncated HAR.
+//   - A blob is never visible at its address until all of it is stored there:
+//     missingBlobs must not find one half written.
 
 export interface CaptureMeta {
   id: string;
@@ -103,6 +107,21 @@ export interface CaptureStore {
   writeEvents(project: string, id: string, seq: number, events: unknown[]): Promise<void>;
   /** Marks a capture finished. Returns null if no such capture is stored. */
   finishCapture(project: string, id: string, patch: Partial<CaptureMeta>): Promise<CaptureMeta | null>;
+
+  // --- blobs (the blobs feature) ----------------------------------------------
+  /**
+   * Which of `digests` the project has no blob for, in the order given. Each
+   * digest is one lib/blobs.ts accepts. Throws StorageBusy when the storage
+   * asks to be retried later.
+   */
+  missingBlobs(project: string, digests: string[]): Promise<string[]>;
+  /**
+   * Stores a blob at its address in the project, replacing what is there:
+   * the same bytes, since the address is their digest. The caller has
+   * checked that `bytes` hash to `digest`. With `compress`, the blob is
+   * stored gzipped. Throws StorageBusy as missingBlobs does.
+   */
+  writeBlob(project: string, digest: string, bytes: Uint8Array, options?: { compress?: boolean }): Promise<void>;
 
   // --- reads ----------------------------------------------------------------
   /**

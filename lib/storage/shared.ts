@@ -3,12 +3,18 @@
 // rest.
 
 import { promisify } from 'node:util';
-import { gunzip } from 'node:zlib';
+import { gunzip, gzip } from 'node:zlib';
 
 import { PROTOCOL_VERSION } from '../protocol';
 import type { CaptureMeta, ChunkInfo, EventsKey } from './types';
 
 export const ROOT = 'captures';
+/**
+ * The root of the blobs feature's objects: a sibling of captures/, never
+ * below it, where every listing takes the third segment of a key for a
+ * capture id.
+ */
+export const BLOB_ROOT = 'blobs';
 export const DEFAULT_PROJECT = 'default';
 
 export const pad = (n: number) => String(n).padStart(6, '0');
@@ -74,6 +80,37 @@ export function projectKey(project: string): string {
 export function captureKey(project: string, id: string, ...path: string[]): string {
   if (!isName(id)) throw new Error(`invalid capture id: ${JSON.stringify(id)}`);
   return [projectKey(project), id, ...path].join('/');
+}
+
+/** `sha256:` and 64 lowercase hex digits, as lib/blobs.ts checks a digest. */
+const DIGEST = /^sha256:([0-9a-f]{64})$/;
+
+/**
+ * The storage key of a blob, `blobs/<project>/sha256/<hh>/<hex>`, the first
+ * two hex digits a shard so that no directory holds them all. It throws, as
+ * captureKey() does, unless the project is a valid name and the digest is
+ * one, so every key it builds lies under that project's own blobs. Blobs
+ * belong to a project, not to a capture: one is stored once however many
+ * captures of the project reference it.
+ */
+export function blobKey(project: string, digest: string): string {
+  if (!isName(project)) throw new Error(`invalid project name: ${JSON.stringify(project)}`);
+  const hex = DIGEST.exec(digest)?.[1];
+  if (!hex) throw new Error(`invalid digest: ${JSON.stringify(digest)}`);
+  return `${BLOB_ROOT}/${project}/sha256/${hex.slice(0, 2)}/${hex}`;
+}
+
+/**
+ * A storage failure that a client should retry after `retryAfter` seconds,
+ * such as Vercel Blob's rate limit. The ingest route answers it with 503 and
+ * Retry-After, where other failures are a 502.
+ */
+export class StorageBusy extends Error {
+  retryAfter: number;
+  constructor(retryAfter: number, cause?: unknown) {
+    super(`storage is busy; retry in ${retryAfter} s`, { cause });
+    this.retryAfter = retryAfter;
+  }
 }
 
 /**
@@ -209,10 +246,22 @@ export function isGzip(bytes: Uint8Array): boolean {
 }
 
 const gunzipped = promisify(gunzip);
+const gzipped = promisify(gzip);
 
 /** The text of a stored object, from its bytes, gzipped or not. */
 export async function storedText(bytes: Buffer): Promise<string> {
   return (isGzip(bytes) ? await gunzipped(bytes) : bytes).toString('utf8');
+}
+
+/**
+ * What is stored for a blob: its gzip when `compress` asks for it, as the
+ * application stores a blob uploaded as text, and its bytes otherwise. A blob
+ * whose own bytes begin as gzip does, such as a body that is a gzip file, is
+ * stored gzipped whatever `compress` says: a reader takes stored bytes that
+ * begin so for the gzip of the blob, and would otherwise unpack it.
+ */
+export async function blobAtRest(bytes: Uint8Array, compress: boolean): Promise<Buffer> {
+  return compress || isGzip(bytes) ? gzipped(bytes) : Buffer.from(bytes);
 }
 
 /**

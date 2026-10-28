@@ -443,7 +443,7 @@ try {
 
     // --- NETCAPTURE_FEATURES --------------------------------------------------
     for (const [setting, features] of [
-      ['', ['policy', 'events']],
+      ['', ['policy', 'events', 'blobs']],
       ['events', ['events']],
       ['policy', ['policy']],
       ['none', []],

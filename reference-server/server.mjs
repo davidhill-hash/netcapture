@@ -14,7 +14,8 @@
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
 //   NETCAPTURE_FEATURES         the optional features to advertise, comma
 //                               separated, or "none"; default every feature
-//                               this server implements (policy, events)
+//                               this server implements (policy, events,
+//                               blobs)
 //
 // A capture holds live session cookies, so it is a credential; running this
 // server keeps captures on the machine that recorded them. The implementation
@@ -25,7 +26,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { createGunzip, gunzip } from 'node:zlib';
+import { createGunzip, gunzip, gzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
@@ -42,10 +43,10 @@ const MAX_POLICY_BYTES = 4096;
 // given, and a name it does not implement is reported when it starts. A
 // feature not listed is not used either: the server then behaves as one
 // without it, which ignores a start's policy and a chunk's events, as it
-// ignores any field it does not recognise, and does not know the views
-// events and event.
+// ignores any field it does not recognise, does not know the views events
+// and event, and answers the ops have and blob as ops it does not know.
 
-const IMPLEMENTED_FEATURES = ['policy', 'events'];
+const IMPLEMENTED_FEATURES = ['policy', 'events', 'blobs'];
 
 function resolveFeatures(raw) {
   const names = String(raw ?? '')
@@ -62,6 +63,7 @@ function resolveFeatures(raw) {
 
 const { features: FEATURES, ignored: IGNORED_FEATURES } = resolveFeatures(process.env.NETCAPTURE_FEATURES);
 const EVENTS = FEATURES.includes('events');
+const BLOBS = FEATURES.includes('blobs');
 
 /**
  * A start's `policy` as it is stored: a plain object whose compact JSON is at
@@ -226,6 +228,108 @@ async function walk(path) {
   return found.sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
+// --- blobs (the blobs feature) -----------------------------------------------
+//
+//   <root>/blobs/<project>/sha256/<hh>/<hex>   a blob: bytes stored once in a
+//                                              project, under their SHA-256
+//   <root>/blobs/<project>/tmp/<random>        a blob being written
+//
+// Blobs belong to a project, not to a capture, and live beside captures/,
+// never below it, where every listing takes the third segment of a path for
+// a capture id. The first two hex digits of the digest are a directory of
+// their own, so that no directory holds every blob. A blob is checked against
+// its length and digest before anything is written, then written whole under
+// a temporary name and renamed to its address: no `have` ever finds bytes
+// there that do not hash to it, which dedupe would otherwise make permanent.
+
+const BLOBS_DIR = join(ROOT, 'blobs');
+const DIGEST = /^sha256:([0-9a-f]{64})$/;
+/** The most digests one `have` asks about. */
+const MAX_HAVE_DIGESTS = 100;
+const gzipped = promisify(gzip);
+
+/**
+ * The directory of one project's blobs, or null unless it is exactly that:
+ * one level below blobs/, under the name as given, which resolving the path
+ * did not change. As dir() holds a capture's paths to captures/.
+ */
+const blobsOf = (project) => {
+  if (!safeName(project)) return null;
+  const path = resolve(BLOBS_DIR, project);
+  return path === `${BLOBS_DIR}${sep}${project}` ? path : null;
+};
+
+/** Where a project's blob lives, or null for a name or a digest that is not one. */
+function blobPath(project, digest) {
+  const own = blobsOf(project);
+  const hex = DIGEST.exec(String(digest))?.[1];
+  return own && hex ? join(own, 'sha256', hex.slice(0, 2), hex) : null;
+}
+
+/**
+ * A `blob` op's payload, decoded and checked, as { bytes, text }, or as
+ * { error } for a 400. The bytes are the UTF-8 encoding of `text`, or `data`
+ * decoded from base64, padded as RFC 4648 writes it; exactly one of the two
+ * is sent, and they must be `bytes` long and hash to `digest`. A text that is
+ * not well-formed Unicode has no UTF-8 encoding to hash.
+ */
+function blobUpload({ digest, bytes: length, ...payload }) {
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) return { error: 'digest must be sha256: and 64 lowercase hex digits' };
+  if (!Number.isSafeInteger(length) || length < 0) return { error: 'bytes must be an integer of 0 or more' };
+  const hasText = Object.hasOwn(payload, 'text');
+  if (hasText === Object.hasOwn(payload, 'data')) return { error: 'a blob carries text or data, not both and not neither' };
+  let bytes;
+  if (hasText) {
+    if (typeof payload.text !== 'string') return { error: 'text must be a string' };
+    if (!payload.text.isWellFormed()) return { error: 'text is not well-formed Unicode' };
+    bytes = Buffer.from(payload.text, 'utf8');
+  } else {
+    // Buffer reads base64 leniently; what does not encode back to itself is not base64.
+    bytes = typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : null;
+    if (!bytes || bytes.toString('base64') !== payload.data) return { error: 'data must be base64' };
+  }
+  if (bytes.length !== length) return { error: `the payload is ${bytes.length} bytes, not ${length}` };
+  if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== digest) return { error: 'the payload does not hash to its digest' };
+  return { bytes, text: hasText };
+}
+
+/** Whether a project has a blob, from the file at its address. */
+async function hasBlob(project, digest) {
+  try {
+    return (await stat(blobPath(project, digest))).isFile();
+  } catch (err) {
+    // Not there, or its shard not made yet; anything else is not an answer.
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
+/**
+ * Stores checked bytes at their address in a project. They are stored as
+ * they are, except bytes that begin as gzip does, such as a body that is a
+ * gzip file: a read takes stored bytes that begin so for the gzip of what
+ * was stored (see storedText()), so those are stored gzipped, and read back
+ * as they came.
+ */
+async function writeBlob(project, digest, bytes) {
+  const path = blobPath(project, digest);
+  const own = blobsOf(project);
+  if (!path || !own) throw new Error(`refusing a blob path outside ${BLOBS_DIR}`);
+  const data = isGzip(bytes) ? await gzipped(bytes) : bytes;
+  const tmp = join(own, 'tmp', randomUUID());
+  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(tmp), { recursive: true });
+  try {
+    await writeFile(tmp, data);
+    // Atomic within a filesystem: a blob is at its address whole or not at
+    // all, and two uploads of one digest each rename a whole file.
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
 // --- the four routes --------------------------------------------------------
 
 /**
@@ -372,6 +476,28 @@ async function ingest(req, res, url) {
     };
     await writeJson(path, next);
     return json(res, 200, { ok: true, capture: next });
+  }
+
+  // The blobs feature. Blobs belong to the project, not to the capture, which
+  // need not exist yet: a client uploads a chunk's blobs before the chunk.
+  // `have` answers for this project alone, so that whether another project
+  // holds some content cannot be asked.
+  if (payload.op === 'have' && BLOBS) {
+    const { digests } = payload;
+    if (!Array.isArray(digests) || digests.length > MAX_HAVE_DIGESTS || !digests.every((d) => typeof d === 'string' && DIGEST.test(d))) {
+      return json(res, 400, { error: `digests must be a list of at most ${MAX_HAVE_DIGESTS} sha256 digests` });
+    }
+    // Each once, in the order first given.
+    const asked = [...new Set(digests)];
+    const present = await Promise.all(asked.map((digest) => hasBlob(project, digest)));
+    return json(res, 200, { ok: true, missing: asked.filter((_, i) => !present[i]) });
+  }
+
+  if (payload.op === 'blob' && BLOBS) {
+    const upload = blobUpload(payload);
+    if (upload.error) return json(res, 400, { error: upload.error });
+    await writeBlob(project, payload.digest, upload.bytes);
+    return json(res, 200, { ok: true, digest: payload.digest, bytes: upload.bytes.length });
   }
 
   return json(res, 400, { error: 'unknown op' });

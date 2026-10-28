@@ -1,21 +1,24 @@
 // The recorder's upload endpoint.
 //
 //   GET  /api/ingest   capabilities handshake, unauthenticated
-//   POST /api/ingest   ops 'start', 'chunk' and 'finish', all idempotent
+//   POST /api/ingest   ops 'start', 'chunk' and 'finish', and with the blobs
+//                      feature 'have' and 'blob', all idempotent
 //
 // The recorder discards its local copy of a batch only after a 200, so a failed
 // request costs a retry rather than a gap in the timeline.
 
 import {
-  Capabilities,
+  type Capabilities,
   DEFAULT_MAX_CHUNK_BYTES,
   ENCODING_HEADER,
+  MAX_HAVE_DIGESTS,
   PROTOCOL_VERSION,
   RESPONSE_HEADERS,
   VERCEL_MAX_CHUNK_BYTES,
 } from '../../../lib/protocol';
-import { acceptEventCount, acceptPolicy, advertisedFeatures, eventsAdvertised } from '../../../lib/features';
-import { authorized, DEFAULT_PROJECT, safeName, store } from '../../../lib/store';
+import { blobUpload, haveDigests } from '../../../lib/blobs';
+import { acceptEventCount, acceptPolicy, advertisedFeatures, blobsAdvertised, eventsAdvertised } from '../../../lib/features';
+import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -112,8 +115,13 @@ export async function POST(req: Request): Promise<Response> {
   if (!id) return Response.json({ error: 'bad captureId' }, { status: 400, headers: RESPONSE_HEADERS });
   if (!project) return Response.json({ error: 'bad project' }, { status: 400, headers: RESPONSE_HEADERS });
 
+  const refused = (error: string) => Response.json({ error }, { status: 400, headers: RESPONSE_HEADERS });
+  // The ops of a feature this server does not advertise are ops it does not
+  // know: a client that finds `have` refused stops using blobs.
+  const op = payload.op === 'have' || payload.op === 'blob' ? (blobsAdvertised() ? payload.op : null) : payload.op;
+
   try {
-    switch (payload.op) {
+    switch (op) {
       case 'start': {
         // Stored only while the feature is advertised; otherwise ignored, as
         // any field the server does not recognise is.
@@ -171,10 +179,41 @@ export async function POST(req: Request): Promise<Response> {
         return Response.json({ ok: true, capture: meta }, { headers: RESPONSE_HEADERS });
       }
 
+      // The blobs feature. Blobs belong to the project, not to the capture,
+      // which need not exist yet: a client uploads a chunk's blobs before
+      // the chunk. `have` answers for this project alone, so that whether
+      // another project holds some content cannot be asked.
+      case 'have': {
+        const digests = haveDigests(payload.digests);
+        if (!digests) return refused(`digests must be a list of at most ${MAX_HAVE_DIGESTS} sha256 digests`);
+        const missing = digests.length ? await store.missingBlobs(project, digests) : [];
+        return Response.json({ ok: true, missing }, { headers: RESPONSE_HEADERS });
+      }
+
+      // A blob is decoded and checked against its length and digest here,
+      // in memory, before anything is stored: bytes that do not hash to
+      // their address must never be found there, or every later `have`
+      // would report them present. A blob sent as text is stored gzipped,
+      // as chunks and events are while this server offers blobs.
+      case 'blob': {
+        const upload = blobUpload(payload);
+        if ('error' in upload) return refused(upload.error);
+        await store.writeBlob(project, upload.digest, upload.bytes, { compress: upload.text });
+        return Response.json({ ok: true, digest: upload.digest, bytes: upload.bytes.length }, { headers: RESPONSE_HEADERS });
+      }
+
       default:
         return Response.json({ error: 'unknown op' }, { status: 400, headers: RESPONSE_HEADERS });
     }
   } catch (err) {
+    // Vercel Blob's rate limit: the client is told when to come back.
+    if (err instanceof StorageBusy) {
+      const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
+      return Response.json(
+        { error: 'storage is busy', retryAfter },
+        { status: 503, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(retryAfter) } },
+      );
+    }
     console.error('[ingest]', err);
     return Response.json({ error: 'ingest failed' }, { status: 502, headers: RESPONSE_HEADERS });
   }

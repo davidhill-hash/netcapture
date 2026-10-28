@@ -5,6 +5,8 @@
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
 //   <root>/captures/<project>/<id>/events/000001.json
+//   <root>/blobs/<project>/sha256/<hh>/<hex>          the blobs feature
+//   <root>/blobs/<project>/tmp/<random>               a blob being written
 //
 // With this backend a capture never leaves the machine that recorded it.
 
@@ -13,10 +15,14 @@ import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'no
 import { dirname, join, resolve, sep } from 'node:path';
 
 import {
+  BLOB_ROOT,
+  blobAtRest,
+  blobKey,
   captureKey,
   chunkRows,
   dedupePages,
   eventRows,
+  isName,
   isStorageKey,
   pad,
   pageOf,
@@ -31,6 +37,7 @@ import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './type
 export function createFsStore(rootDir: string): CaptureStore {
   const base = resolve(rootDir);
   const root = join(base, ROOT);
+  const blobRoot = join(base, BLOB_ROOT);
 
   /**
    * Whether `path` resolves to the capture root or below it. Every path this
@@ -50,6 +57,23 @@ export function createFsStore(rootDir: string): CaptureStore {
     if (!within(path)) throw new Error(`storage key outside ${ROOT}/: ${JSON.stringify(key)}`);
     return path;
   };
+
+  /**
+   * The absolute path of a blob, or of a blob being written, in `project`.
+   * Held to that project's directory below blobs/, as pathOf() holds a
+   * capture's to captures/, behind the checks blobKey() makes of the names:
+   * blobs are a root of their own, and a path that resolved from there into
+   * captures/, or out of the data directory, is refused rather than used.
+   */
+  const blobPathOf = (project: string, ...path: string[]) => {
+    const own = join(blobRoot, project);
+    const full = resolve(own, ...path);
+    if (!isName(project) || dirname(own) !== blobRoot || !full.startsWith(own + sep)) {
+      throw new Error(`blob path outside ${BLOB_ROOT}/${project}/: ${JSON.stringify(path.join('/'))}`);
+    }
+    return full;
+  };
+  const blobPath = (project: string, digest: string) => blobPathOf(project, ...blobKey(project, digest).split('/').slice(2));
 
   const dir = (project: string, id: string) => pathOf(captureKey(project, id));
   const metaPath = (project: string, id: string) => pathOf(captureKey(project, id, 'meta.json'));
@@ -168,6 +192,43 @@ export function createFsStore(rootDir: string): CaptureStore {
       const next: CaptureMeta = { ...current, ...patch, status: 'finished' };
       await writeJson(metaPath(project, id), next);
       return next;
+    },
+
+    async missingBlobs(project, digests) {
+      const present = await Promise.all(
+        digests.map((digest) =>
+          stat(blobPath(project, digest)).then(
+            (info) => info.isFile(),
+            (err) => {
+              // Not there, or a shard directory not made yet. Anything else,
+              // such as a permission error, is not an answer.
+              const code = (err as NodeJS.ErrnoException).code;
+              if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+              throw err;
+            },
+          ),
+        ),
+      );
+      return digests.filter((_, i) => !present[i]);
+    },
+
+    async writeBlob(project, digest, bytes, options) {
+      const path = blobPath(project, digest);
+      const data = await blobAtRest(bytes, Boolean(options?.compress));
+      // Written whole under a name of its own, beside the shards, and renamed
+      // to its address: rename is atomic within a filesystem, so missingBlobs
+      // never finds a blob half written, and two uploads of one digest each
+      // rename a whole file, the last one winning with the same bytes.
+      const tmp = blobPathOf(project, 'tmp', randomUUID());
+      await mkdir(dirname(path), { recursive: true });
+      await mkdir(dirname(tmp), { recursive: true });
+      try {
+        await writeFile(tmp, data);
+        await rename(tmp, path);
+      } catch (err) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
     },
 
     async listCaptures(project, limit, before) {

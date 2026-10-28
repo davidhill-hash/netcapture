@@ -166,7 +166,7 @@ try {
     assert.ok(!bareRow.includes('events'), bareRow);
   });
   check('status says what the server offers, and whether it stores page activity', () => {
-    assert.match(status.stdout, /^features  policy, events$/m);
+    assert.match(status.stdout, /^features  policy, events, blobs$/m);
     assert.match(status.stdout, /^views     .*\bevents, event\b/m);
     assert.match(bareStatus.stdout, /^features  policy \(page activity is not stored\)$/m);
   });
