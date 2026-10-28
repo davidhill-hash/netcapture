@@ -1,8 +1,8 @@
 // The project reports: endpoints, endpoint, channels, export --format
-// openapi, and cache. Each reads every capture of a project (or those
-// --capture names, or a local --file) through cli/inventory/reader.mjs and
-// its cache, merges their digests (cli/inventory/merge.mjs) and prints
-// what docs/cli.md shows. Reports are computed here, in the CLI, from
+// openapi, and cache (export --format wacz is wacz.mjs's). Each reads
+// every capture of a project (or those --capture names, or a local --file)
+// through cli/inventory/reader.mjs and its cache, merges their digests
+// (cli/inventory/merge.mjs) and prints what docs/cli.md shows. Reports are computed here, in the CLI, from
 // facts only: a server stores captures and runs no heuristic.
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -17,6 +17,7 @@ import { openApiDocument } from '../inventory/openapi.mjs';
 import { MAX_BODY, createReader, readHarFile } from '../inventory/reader.mjs';
 import { parseRules } from '../inventory/rules.mjs';
 import { channelsLines, endpointLines, endpointsLines } from '../inventory/text.mjs';
+import { exportWacz } from './wacz.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -187,12 +188,13 @@ export async function channels(ctx) {
   console.log(channelsLines(inventory).join('\n'));
 }
 
-/** `netcapture export --format openapi`: one origin's API as an OpenAPI 3.1 document. */
+/** `netcapture export --format openapi`: one origin's API as an OpenAPI 3.1 document; `--format wacz` is one capture's WACZ (wacz.mjs). */
 export async function exportReport(ctx, id) {
   const { flag } = ctx;
   const format = flag('format');
-  if (format === 'wacz' || format === 'bundle') fail(`export --format ${format} is not in this version of netcapture; --format openapi is`);
-  if (format !== 'openapi') fail('export takes --format openapi');
+  if (format === 'wacz') return exportWacz(ctx, id);
+  if (format === 'bundle') fail('export --format bundle is not in this version of netcapture; --format openapi and --format wacz are');
+  if (format !== 'openapi') fail('export takes --format openapi or --format wacz');
   const examples = flag('examples', 'none');
   if (!['none', 'masked'].includes(examples)) fail('--examples takes none or masked');
   const scoped = id ? { ...ctx, flag: (name, fallback = null) => (name === 'capture' ? id : flag(name, fallback)) } : ctx;

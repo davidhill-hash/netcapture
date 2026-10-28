@@ -161,8 +161,8 @@ setting says:
   to be replayed, with test credentials.
 - Enable **Redact cookies and auth headers** in the extension when recorded
   requests do not need to be replayed.
-- Do not attach captures to public issue trackers or paste their contents into
-  third-party services.
+- Do not attach captures or WACZ files to public issue trackers or paste
+  their contents into third-party services.
 - Treat what the reports write as captures are treated. Their cache
   (`$XDG_CACHE_HOME/netcapture`, `~/.cache/netcapture` by default, created
   readable by its user only), `endpoints --format json` and OpenAPI exports
@@ -174,6 +174,17 @@ setting says:
   `Authorization` header's value. Other values, such as an email address
   or an id, are kept as examples, and as an enum when they repeat, as one
   user's do. `netcapture cache --clear all` removes the cache.
+- Treat a WACZ file as you would the capture it was exported from. By
+  default `netcapture export --format wacz` leaves out cookies, the
+  authorization headers and the other secret headers, masks requests again,
+  leaves what was typed out of the events of a capture recorded with
+  masking off, and leaves out storage and log events, but masks no token a
+  server issued: its requests, responses and URLs may hold session,
+  refresh and CSRF tokens, client secrets and API keys
+  ([docs/export.md](docs/export.md#secrets)); one written with `--secrets
+  keep` or `--events all` holds credentials, and says so. Open it in
+  ReplayWeb.page, whose website reads a file in the browser and sends it
+  nowhere, or in its desktop app, never on a site that would receive it.
 
 ## Notes for implementers of other servers
 

@@ -6,6 +6,8 @@
 // failures a person must act on throw a CliError, whose message the CLI
 // prints as it is before it exits with status 1 (see fail()).
 
+import { printable } from './events.mjs';
+
 export const PROTOCOL_VERSION = 1;
 
 /** A failure the CLI reports with its message alone, and exit status 1. */
@@ -14,6 +16,78 @@ export class CliError extends Error {}
 /** Stop the command: the CLI prints `message` on stderr and exits 1. */
 export function fail(message) {
   throw new CliError(message);
+}
+
+/** A request given up because the server sent nothing for too long (see fetchIdle()). */
+export class StalledError extends CliError {}
+
+/** How long a request waits for the server to send something, before it is given up. */
+export const IDLE_MS = 60_000;
+
+/**
+ * fetch(), given up when the server sends nothing for `idleMs` while it is
+ * waited for: the response's head, or, while its body is read, the next
+ * piece of it. Its promise, or the read of its body, then rejects with a
+ * StalledError that names `what`; a server that never answers, or stops
+ * halfway through a body, would otherwise keep the CLI waiting for ever.
+ * The time a reader of the body takes between two pieces is not counted.
+ * `init.signal` stops it as fetch() is stopped.
+ */
+export async function fetchIdle(url, init = {}, { idleMs = IDLE_MS, what = url } = {}) {
+  const controller = new AbortController();
+  const stalled = new StalledError(`the server sent nothing for ${idleMs / 1000} seconds: ${printable(what, 300)}`);
+  const waiting = () => setTimeout(() => controller.abort(stalled), idleMs);
+  const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+  let timer = waiting();
+  let res;
+  try {
+    res = await fetch(url, { ...init, signal });
+  } catch (err) {
+    throw controller.signal.aborted ? stalled : err;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.body) return res;
+  const pieces = res.body.getReader();
+  const body = new ReadableStream(
+    {
+      async pull(out) {
+        timer = waiting();
+        let step;
+        try {
+          step = await pieces.read();
+        } catch (err) {
+          throw controller.signal.aborted ? stalled : err;
+        } finally {
+          clearTimeout(timer);
+        }
+        if (step.done) out.close();
+        else out.enqueue(step.value);
+      },
+      cancel: (reason) => pieces.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
+/**
+ * The JSON of the response `res` to `path`. A server's bytes, which a
+ * terminal would run as escapes, are never quoted: what is not JSON is said
+ * by where it came from, as JSON.parse's own message would quote it.
+ */
+export async function jsonOf(res, path) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fail(`the server's answer to ${printable(path, 300)} is not JSON`);
+  }
+}
+
+/** A refusal of the server, its status and the start of its answer, printed escaped. */
+export async function refused(res) {
+  return fail(`${res.status} ${printable(res.statusText, 80)}: ${printable(await res.text(), 300)}`);
 }
 
 /** The path of a capture's read route, with its project and further query (`&view=…`). */
@@ -51,8 +125,8 @@ export function createClient({ base, secret, flag }) {
   const auth = { 'x-netcapture-secret': secret ?? '' };
 
   async function api(path, init = {}) {
-    const res = await fetch(`${base}${path}`, { ...init, headers: auth });
-    if (!res.ok) fail(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
+    const res = await fetchIdle(`${base}${path}`, { ...init, headers: auth }, { what: path });
+    if (!res.ok) await refused(res);
     return res;
   }
 
@@ -61,7 +135,8 @@ export function createClient({ base, secret, flag }) {
     if (project) query.set('project', project);
     if (limit) query.set('limit', String(limit));
     if (before) query.set('before', before);
-    const { captures: rows } = await (await api(`/api/captures${query.size ? `?${query}` : ''}`)).json();
+    const path = `/api/captures${query.size ? `?${query}` : ''}`;
+    const { captures: rows } = await jsonOf(await api(path), path);
     return rows;
   }
 
@@ -109,7 +184,7 @@ export function createClient({ base, secret, flag }) {
     const beyondRecent = recent.length === PAGE && recent[recent.length - 1].id > id;
 
     if (!matches.length && beyondRecent) {
-      const { projects: all } = await (await api('/api/captures?view=projects')).json();
+      const { projects: all } = await jsonOf(await api('/api/captures?view=projects'), '/api/captures?view=projects');
       for (const { project } of all) {
         const hit = await findIn(project, id);
         if (hit) matches.push(hit);
@@ -123,7 +198,8 @@ export function createClient({ base, secret, flag }) {
 
   /** Entry `n` of capture `id` in `project`, as stored (view=entry). */
   async function entry(id, project, n) {
-    return (await (await api(withProject(id, project, `&view=entry&n=${n}`))).json()).entry;
+    const path = withProject(id, project, `&view=entry&n=${n}`);
+    return (await jsonOf(await api(path), path)).entry;
   }
 
   /**
@@ -141,7 +217,7 @@ export function createClient({ base, secret, flag }) {
    */
   async function capabilities() {
     try {
-      const res = await fetch(`${base}/api/ingest`);
+      const res = await fetchIdle(`${base}/api/ingest`, {}, { what: '/api/ingest' });
       const caps = res.ok ? await res.json() : null;
       return caps && typeof caps === 'object' && !Array.isArray(caps) ? caps : null;
     } catch {

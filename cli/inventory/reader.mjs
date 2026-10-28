@@ -23,15 +23,25 @@
 // seq order, as view=index numbers them.
 //
 // At most 4 requests are in flight at once, and one the server answers
-// 429 or 503 is sent again after its Retry-After, or a backoff. Chunks are
-// read 4 seqs ahead of the one being digested, and held only until it is,
-// so that a capture of any size is never held whole; a chunk's bodies are
-// read again before the chunks after it.
+// 429 or 503 is sent again after its Retry-After, or a backoff, as is one
+// that does not connect or for which the server sent nothing for 60
+// seconds (fetchIdle() in client.mjs); a HAR download that stops halfway
+// is an error. Chunks are
+// read 4 seqs ahead of the one being digested, and no more than 64 MB of
+// them past the first by the sizes the chunk list gives, and held only
+// until it is, so that a capture of any size is never held whole; a
+// chunk's bodies are read again before the chunks after it.
+//
+// items() reads one capture the same way and gives its pages, entries and
+// events as they are, for the WACZ export (cli/commands/wacz.mjs), which
+// reads every body stored as a blob reference again: each as its entry
+// comes, at most 4 ahead, so that it holds a few bodies at a time, never a
+// chunk's.
 
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
 
-import { CliError, fail, withProject } from '../lib/client.mjs';
+import { CliError, IDLE_MS, StalledError, fail, fetchIdle, jsonOf, refused, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
 import { isName } from './cache.mjs';
 import { ALGORITHM, FLOW_WINDOW_MS, classify, createDigester, createSources, primeSources } from './digest.mjs';
@@ -41,6 +51,8 @@ import { harItems } from './har-split.mjs';
 export const CONCURRENCY = 4;
 /** How many seqs after the one being digested are read ahead. */
 const READ_AHEAD = CONCURRENCY;
+/** The most the chunks read ahead take, by the sizes the chunk list gives, besides the one being read. */
+export const READ_AHEAD_BYTES = 64_000_000;
 const ATTEMPTS = 5;
 /** The largest blob body read again by default: 5 MB. */
 export const MAX_BODY = 5_000_000;
@@ -73,6 +85,42 @@ function limiter(limit) {
     });
 }
 
+/** The size of a chunk, as its row in the chunk list gives it: its entries', pages' and events' bytes. */
+const sizeOf = (c) => ['bytes', 'pages', 'events'].reduce((n, key) => n + (Number.isSafeInteger(c?.[key]) && c[key] > 0 ? c[key] : 0), 0);
+
+/**
+ * The chunks of `list` (rows of the chunk list) read ahead in order, by
+ * fetchChunk(seq): at most READ_AHEAD past the one being read, and, past
+ * the first one held, no more than READ_AHEAD_BYTES of them all. take(k)
+ * resolves to chunk k; done(k) lets go of it, and reads further ahead.
+ */
+function readingAhead(list, fetchChunk) {
+  const fetching = new Map();
+  let next = 0;
+  let current = 0;
+  let held = 0;
+  const topUp = () => {
+    while (next < list.length && next <= current + READ_AHEAD && (!fetching.size || held + sizeOf(list[next]) <= READ_AHEAD_BYTES)) {
+      const chunk = fetchChunk(list[next].seq);
+      chunk.catch(() => {});
+      fetching.set(next, chunk);
+      held += sizeOf(list[next]);
+      next += 1;
+    }
+  };
+  return {
+    take(k) {
+      current = k;
+      topUp();
+      return fetching.get(k);
+    },
+    done(k) {
+      if (fetching.delete(k)) held -= sizeOf(list[k]);
+      topUp();
+    },
+  };
+}
+
 /** Whether `holder` (a response's content or a request's postData) is a blob reference, as docs/protocol.md defines one. */
 export function isBlobReference(holder) {
   if (!holder || typeof holder !== 'object' || Array.isArray(holder) || Object.hasOwn(holder, 'text')) return false;
@@ -102,33 +150,41 @@ function wanted(entry, maxBody) {
  * A reader of the server `client` reaches (cli/lib/client.mjs), with the
  * cache `cache` (cache.mjs), the --rules `rules`, and --max-body.
  */
-export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
+export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs = IDLE_MS }) {
   const run = limiter(CONCURRENCY);
   const read = { cached: 0, read: 0, chunks: 0, bytes: 0, rehydrated: 0 };
   let views = null;
 
-  /** GET `path`, sent again after a 429 or 503, or a failure to connect; the Response. */
-  async function get(path) {
+  /**
+   * GET `path`, sent again after a 429 or 503, a failure to connect, or
+   * `idleMs` with nothing from the server (see fetchIdle()); the Response,
+   * or what read(res) gives, a stall while it reads the body sent again
+   * too. `signal` stops it, and it is not sent again.
+   */
+  async function get(path, { signal, read = null } = {}) {
     for (let attempt = 1; ; attempt++) {
-      let res;
       try {
-        res = await fetch(`${client.base}${path}`, { headers: client.auth });
+        const res = await fetchIdle(`${client.base}${path}`, { headers: client.auth, signal }, { idleMs, what: path });
+        if ((res.status === 429 || res.status === 503) && attempt < ATTEMPTS) {
+          const after = Number(res.headers.get('retry-after'));
+          await res.body?.cancel();
+          await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
+          continue;
+        }
+        if (!res.ok) await refused(res);
+        return read ? await read(res) : res;
       } catch (err) {
-        if (attempt >= ATTEMPTS) fail(`the server did not answer: ${err.message}`);
+        if (signal?.aborted) throw err;
+        if (err instanceof CliError && !(err instanceof StalledError)) throw err;
+        if (attempt >= ATTEMPTS) {
+          if (err instanceof StalledError) throw err;
+          fail(`the server did not answer: ${printable(err.message, 300)}`);
+        }
         await sleep(500 * 2 ** attempt);
-        continue;
       }
-      if ((res.status === 429 || res.status === 503) && attempt < ATTEMPTS) {
-        const after = Number(res.headers.get('retry-after'));
-        await res.body?.cancel();
-        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
-        continue;
-      }
-      if (!res.ok) fail(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`);
-      return res;
     }
   }
-  const getJson = (path, options) => run(() => get(path).then((res) => res.json()), options);
+  const getJson = (path, { signal, ...options } = {}) => run(() => get(path, { signal, read: (res) => jsonOf(res, path) }), options);
 
   /** Whether the server offers the chunk views (its handshake's views). */
   async function chunkViews() {
@@ -160,13 +216,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
    * entries, and `n` then names another request. Such a body stays a blob
    * reference, not seen, and `stale` says the seq is not to be cached.
    */
-  async function rehydrate(id, project, entries, offset) {
+  async function rehydrate(id, project, entries, offset, want = (entry) => wanted(entry, maxBody), signal = undefined) {
     const jobs = [];
     let stale = false;
     entries.forEach((entry, i) => {
-      if (wanted(entry, maxBody)) {
+      if (want(entry)) {
         jobs.push(
-          getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true }).then((body) => {
+          getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true, signal }).then((body) => {
             if (sameRequest(entry, body?.entry)) {
               entries[i] = body.entry;
               read.rehydrated += 1;
@@ -223,22 +279,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
         primeSources(sources, primed.entries, rules);
       }
     }
-    // The rest, digested in order, read READ_AHEAD seqs ahead.
+    // The rest, digested in order, read ahead (see readingAhead()).
     const rest = list.slice(from);
-    const fetching = new Map();
-    const readAhead = (k) => {
-      if (k >= rest.length || fetching.has(k)) return;
-      const chunk = fetchChunk(rest[k].seq);
-      chunk.catch(() => {});
-      fetching.set(k, chunk);
-    };
-    for (let k = 0; k < READ_AHEAD; k++) readAhead(k);
+    const ahead = readingAhead(rest, fetchChunk);
     for (let k = 0; k < rest.length; k++) {
       const c = rest[k];
-      readAhead(k);
-      const chunk = await fetching.get(k);
-      fetching.delete(k);
-      readAhead(k + READ_AHEAD);
+      const chunk = await ahead.take(k);
+      ahead.done(k);
       read.chunks += 1;
       read.bytes += (c.bytes ?? 0) + (c.pages ?? 0) + (c.events ?? 0);
       const { entries, stale } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset);
@@ -314,7 +361,85 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY }) {
     return out;
   }
 
-  return { listing, readCaptures, read };
+  /**
+   * Every page, entry and event of capture `row` of `project`, in seq order,
+   * as harItems() gives a HAR's (har-split.mjs): { kind, value, n }, an
+   * entry's `n` its place in the capture, as view=index numbers it. Through
+   * the chunk views when the server offers them, read READ_AHEAD seqs ahead,
+   * each chunk's pages, then its entries, then its events, an entry for
+   * which `want(entry)` is true read again with view=entry when it is the
+   * chunk's request (see rehydrate()); else through the HAR download, read a
+   * piece at a time. onStart({ via, chunks }) is told which, before the
+   * first item. The export of a capture reads it so.
+   */
+  async function* items(row, project, { want = (entry) => wanted(entry, maxBody), onStart = () => {} } = {}) {
+    // What is read ahead is given up once the reader of the items stops, as when writing failed.
+    const stop = new AbortController();
+    const { signal } = stop;
+    try {
+      if (!(await chunkViews())) {
+        onStart({ via: 'har', chunks: null });
+        const res = await run(() => get(withProject(row.id, project), { signal }));
+        async function* counted() {
+          for await (const piece of res.body) {
+            read.bytes += piece.byteLength;
+            yield piece;
+          }
+        }
+        try {
+          yield* harItems(counted());
+        } catch (err) {
+          if (err instanceof CliError) throw err;
+          fail(`the HAR download of ${plain(row.id, 120)}: ${printable(err.message, 300)}`);
+        }
+        read.chunks += 1;
+        return;
+      }
+      const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'), { signal });
+      const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
+      onStart({ via: 'chunks', chunks: list.length });
+      const ahead = readingAhead(list, (seq) => getJson(withProject(row.id, project, `&view=chunk&seq=${seq}`), { signal }));
+      let offset = 0;
+      for (let k = 0; k < list.length; k++) {
+        const chunk = await ahead.take(k);
+        read.chunks += 1;
+        read.bytes += (list[k].bytes ?? 0) + (list[k].pages ?? 0) + (list[k].events ?? 0);
+        for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) yield { kind: 'page', value: page };
+        const entries = Array.isArray(chunk.entries) ? chunk.entries : [];
+        // Each body read again as its entry comes, at most CONCURRENCY ahead,
+        // and let go of once it is taken: never a chunk's bodies at once.
+        const pending = new Map();
+        let next = 0;
+        for (let i = 0; i < entries.length; i++) {
+          while (next < entries.length && pending.size < CONCURRENCY) {
+            const j = next++;
+            if (!want(entries[j])) continue;
+            const again = getJson(withProject(row.id, project, `&view=entry&n=${offset + j}`), { first: true, signal });
+            again.catch(() => {});
+            pending.set(j, again);
+          }
+          let entry = entries[i];
+          entries[i] = null;
+          if (pending.has(i)) {
+            const body = await pending.get(i);
+            pending.delete(i);
+            if (sameRequest(entry, body?.entry)) {
+              entry = body.entry;
+              read.rehydrated += 1;
+            }
+          }
+          yield { kind: 'entry', value: entry, n: offset + i };
+        }
+        for (const event of Array.isArray(chunk.events) ? chunk.events : []) yield { kind: 'event', value: event };
+        offset += entries.length;
+        ahead.done(k);
+      }
+    } finally {
+      stop.abort();
+    }
+  }
+
+  return { listing, readCaptures, items, read };
 }
 
 const meta = (row) => ({ id: row.id, startedAt: row.startedAt ?? null, endedAt: row.endedAt ?? null, status: row.status ?? null, entries: row.entries ?? null, policy: row.policy ?? null });

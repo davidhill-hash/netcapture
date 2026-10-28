@@ -18,4 +18,4 @@ labels: bug
 
 **Logs or output**
 
-Do not attach captures or HAR files. They contain session credentials.
+Do not attach captures, HAR files or WACZ files. They contain session credentials.

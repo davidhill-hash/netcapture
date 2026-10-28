@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // netcapture command-line client. Lists, inspects, searches, downloads,
 // imports and deletes captures on a netcapture server, reads the page
-// activity they recorded, and reports a project's endpoints and live
-// channels across its captures. No dependencies.
+// activity they recorded, reports a project's endpoints and live channels
+// across its captures, and exports a capture as a WACZ file. No
+// dependencies.
 //
 // This file reads the command line, checks that a server and a secret are
 // configured, and runs the command. The commands are in cli/commands/, and
@@ -56,6 +57,9 @@ Commands:
                                             A project's WebSockets and event streams, by message
   export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report options]
                                             A project's API on one origin as an OpenAPI 3.1 document
+  export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]
+                                            One capture as a WACZ file, to replay offline;
+                                            --file <path.har> in place of <id> exports a local HAR
   cache [--clear <project>|all]             What the reports' cache holds, or remove it
   import <file.har> [--project <name>] [--label <text>]
                                             Upload an existing HAR file

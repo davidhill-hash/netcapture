@@ -4,7 +4,7 @@
 // that hold brackets, braces and escaped quotes do not confuse it; a HAR
 // that ends early, or is not one, is an error, which says where and never
 // quotes what it could not read; a member too large to keep is passed
-// over.
+// over; with items: false, the elements of the split arrays are read past.
 //
 //   node cli/tests/inventory/har-split.test.mjs
 
@@ -70,6 +70,17 @@ for (const size of [1, 2, 3, 7, 64, text.length]) {
     assert.deepEqual(members, { version: '1.2', creator: tricky.log.creator, _capture: tricky.log._capture });
   });
 }
+
+check('with items: false, the entries, pages and events are read past, counted, and the other members given as before', () => {
+  for (const size of [1, 7, text.length]) {
+    const items = split(text, size, { items: false });
+    assert.deepEqual(
+      items.filter((i) => i.kind !== 'member').map((i) => [i.kind, i.n, i.skipped, i.value]),
+      [['page', 0, true, undefined], ['entry', 0, true, undefined], ['entry', 1, true, undefined], ['entry', 2, true, undefined], ['event', 0, true, undefined], ['event', 1, true, undefined]],
+    );
+    assert.deepEqual(Object.fromEntries(items.filter((i) => i.kind === 'member').map((i) => [i.name, i.value])), { version: '1.2', creator: tricky.log.creator, _capture: tricky.log._capture });
+  }
+});
 
 check('a HAR with no whitespace splits the same', () => {
   const items = split(JSON.stringify(tricky), 5);

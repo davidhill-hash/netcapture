@@ -1,15 +1,16 @@
 # CLI
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
-on a netcapture server, reads the page activity they recorded, and reports
-a project's endpoints and live channels across its captures. It is a
-directory of Node.js modules with no dependencies, run from a clone of the
-repository, or through `npm link` as below. It is not a single file to copy:
-`cli/netcapture.mjs` runs the commands in `cli/commands/`, which share the
-modules in `cli/lib/`, the reports are computed by those of
-`cli/inventory/`, and it imports the extension's `extension/policy.js`,
-which defines the recording policy it prints, and `extension/mask.js`,
-whose rules the reports mask what they keep by.
+on a netcapture server, reads the page activity they recorded, reports
+a project's endpoints and live channels across its captures, and exports a
+capture as a WACZ file. It is a directory of Node.js modules with no
+dependencies, run from a clone of the repository, or through `npm link` as
+below. It is not a single file to copy: `cli/netcapture.mjs` runs the
+commands in `cli/commands/`, which share the modules in `cli/lib/`, the
+reports are computed by those of `cli/inventory/`, `cli/wacz.mjs` writes a
+WACZ, and it imports the extension's `extension/policy.js`, which defines
+the recording policy it prints, and `extension/mask.js`, whose rules the
+reports mask what they keep by and the WACZ export masks requests by.
 
 - [Install](#install)
 - [Configure](#configure)
@@ -45,6 +46,13 @@ CLI exits with an error.
 
 The secret is sent in the `x-netcapture-secret` header. It is never placed in a
 URL.
+
+A request that reads from the server is given up when the server sends
+nothing for 60 seconds while the CLI waits for it: neither the head of its
+answer nor, while its body is read, the next piece of it. The reports and
+`export` send such a request again, as they send one that does not connect,
+but for a HAR download that stopped halfway; the other commands stop with
+an error. The uploads of `import`, which send a body, have no such limit.
 
 ```bash
 export NETCAPTURE_URL=https://netcapture.example.com
@@ -648,6 +656,43 @@ recorded values, are left out unless `--examples masked` asks for them.
 $ netcapture export --project acme-shop --format openapi --origin shop.example.com --out acme-shop.openapi.json
 wrote acme-shop.openapi.json (OpenAPI 3.1.0 · 31 paths · 38 operations · examples: none)
 ```
+
+#### `export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]`
+
+One capture as a WACZ file, which [ReplayWeb.page](https://replayweb.page)
+opens offline ([WACZ](export.md#wacz)): its responses with their bodies,
+as WARC records, an index of them, its pages, its events and a list of
+what was left out, and why. It reads the capture through the server's chunk
+views when it offers them, else through its HAR download, a piece at a
+time, and writes the file as it reads; `--file <path.har>` in place of
+`<id>` exports a local HAR, with no server and no secret. It takes none of
+the other report flags, and caches nothing.
+
+| Flag | |
+|---|---|
+| `--out <file>\|-` | The file, `<id>.wacz` in the directory the CLI runs in by default (a HAR's name for `--file`), written as `<file>.partial-<pid>` and renamed once it is complete; a directory is refused before anything is read. `-` writes it to standard output, unless that is a terminal, and what the CLI says to standard error |
+| `--secrets strip\|keep` | `strip`, the default, leaves out the `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and `X-CSRF-Token` headers, masks requests again, and of a capture recorded with Mask credentials off leaves what was typed out of its events; `keep` writes them as recorded |
+| `--events network\|all` | `network`, the default, writes the page activity netcapture records and leaves out storage, IndexedDB and log events and other recorders'; `all` writes every event |
+
+```
+$ netcapture export 20260912-101500-blog-admin --project blog --format wacz
+reading 4,212 requests in 31 chunks
+wrote 20260912-101500-blog-admin.wacz (31.4M)
+  pages      148 top-level documents with a stored body
+  responses  2,212 with bodies (52 revalidated 304s written as 200) · 31 redirects · 3 with no body by their status
+  skipped    1,966 (failed 41 · preflight 88 · too large 2 · binary (Text only) 1,792 · beacon 23 · WebSocket 6 · not http(s) 14) → netcapture/skipped.jsonl
+  events     2,104 → netcapture/events.jsonl
+  secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);
+             tokens a server issued may still be in requests, responses and URLs
+replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)
+```
+
+A WACZ written with `--secrets keep` or `--events all` holds credentials,
+and says so. Whatever the flags, the `x-netcapture-secret` header is never
+written. `SOURCE_DATE_EPOCH`, in seconds, sets the time the file says it
+was made, so that the same capture exports to the same bytes. The file is
+written beside its destination and renamed into place, so that a failed
+export leaves nothing behind that looks complete.
 
 #### `cache [--clear <project>|all]`
 

@@ -2,7 +2,7 @@
 // and `netcapture verify`, which runs the conformance suite (cli/verify.mjs)
 // against it.
 
-import { fail } from '../lib/client.mjs';
+import { fail, fetchIdle } from '../lib/client.mjs';
 import { fmtBytes } from '../lib/format.mjs';
 // Where the reports keep what they read.
 import { cacheLine } from './reports.mjs';
@@ -25,7 +25,7 @@ export async function status({ client }) {
   console.log(await cacheLine(client));
   console.log(`secret    ${client.secret ? 'set' : 'MISSING'}`);
   if (!client.secret) return;
-  const res = await fetch(`${client.base}/api/captures?limit=1`, { headers: client.auth });
+  const res = await fetchIdle(`${client.base}/api/captures?limit=1`, { headers: client.auth }, { what: '/api/captures?limit=1' });
   console.log(`reach     ${res.status} ${res.statusText}`);
 }
 

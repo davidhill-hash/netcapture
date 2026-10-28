@@ -9,12 +9,16 @@
 // and say the same of it as of the same HAR read from a file. The release's
 // server stores what it is sent, the shop walk the browser tests record
 // (cli/tests/fixtures/), and gives it back whole. Run again, the reports
-// read only the listing. The release's reference server is exported from
-// its git tag (see test/e2e/lib/release.mjs). No browser; does not need the
-// application built.
+// read only the listing. `export --format wacz` reads the capture through
+// the same download, and writes what it writes of the HAR read from a file.
+// The release's reference server is exported from its git tag (see
+// test/e2e/lib/release.mjs). No browser; does not need the application
+// built.
 
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as h from '../e2e/lib/index.mjs';
+import { parseCdx, readWacz } from '../../cli/tests/wacz-read.mjs';
 
 await h.scenario('compat-new-cli-old-server', async (t) => {
   const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), ['reference-server']);
@@ -47,4 +51,21 @@ await h.scenario('compat-new-cli-old-server', async (t) => {
   t.check('channels reads the socket and the stream from the download', channels.startsWith('acme-shop · 2 channels in 1 capture\n') && channels.includes('recv  event=cart.updated'), channels);
   const openapi = JSON.parse(await cli('export', '--format', 'openapi', '--origin', 'blog.example.test', '--out', '-'));
   t.check('export --format openapi writes the shop\'s origin', openapi.openapi === '3.1.0' && Object.hasOwn(openapi.paths, '/shop/api/orders/{orderId}'), Object.keys(openapi.paths ?? {}).join(', '));
+
+  const out = join(await h.newDir('wacz'), 'old.wacz');
+  const fileOut = join(await h.newDir('wacz-file'), 'file.wacz');
+  const wrote = await cli('export', '20261027-141752-imported-acme-shop-network', '--format', 'wacz', '--out', out);
+  await h.cli(['export', '--format', 'wacz', '--file', fixture, '--out', fileOut], { url: server.url });
+  const [old, file] = [readWacz(await readFile(out)), readWacz(await readFile(fileOut))];
+  // Record ids, and so offsets, derive from the capture's id, which the import changed.
+  const facts = (w) => w.index.map(parseCdx).map(({ urlkey, timestamp, json: { offset, length, ...rest } }) => JSON.stringify([urlkey, timestamp, rest])).sort();
+  t.check(
+    'export --format wacz reads the capture through its HAR download, and writes the records, pages and list of the HAR read from a file',
+    wrote.startsWith('reading 52 requests through the HAR download\n') &&
+      JSON.stringify(facts(old)) === JSON.stringify(facts(file)) &&
+      JSON.stringify(old.pages) === JSON.stringify(file.pages) &&
+      old.files.get('netcapture/skipped.jsonl').equals(file.files.get('netcapture/skipped.jsonl')) &&
+      old.records.length === 68,
+    wrote,
+  );
 });
