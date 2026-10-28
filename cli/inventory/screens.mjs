@@ -32,7 +32,9 @@
 // an event is named by its `n` (e<n>), as view=events numbers it. The state
 // is cached with the digest, and keeps a URL, a redirect's next hop or one a
 // page is titled with, as the digest keys one: by its skeleton and its query
-// names, never the values in it.
+// names, never the values in it. A document is compared with such a URL
+// whole while the reader holds the state, from seq to seq of one run, and
+// by its key only once the state is read back from the cache.
 
 import { pageFacts } from './html.mjs';
 import { looksLikeToken, maskedValue } from './mask.mjs';
@@ -250,6 +252,15 @@ function blankScreen(screen, query) {
 }
 
 /**
+ * The URLs of each state createScreenDigest() finished with, whole, by the
+ * state: in memory only, for the digest of the seq after it, which the
+ * reader hands the same state in the same run. The state itself, which the
+ * cache keeps, holds only their keys; one read back from the cache has no
+ * entry here.
+ */
+const WHOLE = new WeakMap();
+
+/**
  * The screens of one chunk's digest, as digest.mjs feeds them: document()
  * for each document entry, with the n of its entry and when its page
  * began; event() for each event, in order; finish() for { screens,
@@ -268,10 +279,14 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   const tops = new Map(Object.entries(isObject(state?.tops) ? state.tops : {}).filter(([, id]) => id === null || str(id)));
   // The screen each tab showed last, by its navigations, by the key of its record.
   const shown = new Map(Object.entries(isObject(state?.shown) ? state.shown : {}).filter(([, key]) => str(key)));
-  // The pages whose top-level document so far was a redirect without a request id, with the key of the URL its Location names (urlKey()): the next hop.
-  const hops = new Map(Object.entries(isObject(state?.hops) ? state.hops : {}).filter(([, url]) => str(url)));
-  // The keys of the URLs pages were titled with (urlKey()), the latest TOPS_KEPT: release 1.0.0 titled a page with its document's.
-  const titled = new Set((Array.isArray(state?.titled) ? state.titled : []).filter(str));
+  // The URLs of the state whole, when the seq before finished with it in this run (WHOLE).
+  const whole = isObject(state) ? WHOLE.get(state) : undefined;
+  // The pages whose top-level document so far was a redirect without a request id, with the key of the URL its Location names (urlKey()): the next hop; and that URL whole, while the reader holds the state.
+  const hops = new Map(Object.entries(isObject(state?.hops) ? state.hops : {}).filter(([, key]) => str(key)));
+  const hopUrls = new Map(whole?.hops ?? []);
+  // The URLs pages were titled with, the latest TOPS_KEPT: release 1.0.0 titled a page with its document's. Whole, each with its key, while the reader holds the state, and by their keys alone once it is read back from the cache.
+  const titledUrls = new Map(whole?.titled ?? []);
+  const titledKeys = new Set(whole ? whole.keys : (Array.isArray(state?.titled) ? state.titled : []).filter(str));
   // The screens of each family of siblings whose facts were kept, across the capture (FAMILY_KEPT), each by a short hash of its skeleton.
   const families = new Map(
     Object.entries(isObject(state?.families) ? state.families : {})
@@ -582,7 +597,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     // with the frame's URL, and filed the document under the page before
     // it, the first under none: a document of a tab whose main frame is not
     // known yet, of a URL a page was titled with, is of that main frame.
-    if (main === undefined && tab !== null && frame !== null && titled.has(urlKey(entry.request?.url))) {
+    if (main === undefined && tab !== null && frame !== null && isTitled(entry.request?.url)) {
       frames.set(tab, frame);
       return true;
     }
@@ -600,27 +615,39 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     // The next hop of a redirect the page began with: by its request id, or without one by the URL its Location named.
     if (requestId !== null && tops.get(ref) === requestId) return true;
     const next = hops.get(ref);
-    if (next === undefined || next !== urlKey(entry.request?.url)) return false;
+    if (next === undefined) return false;
+    const url = hopUrls.get(ref);
+    if (url !== undefined ? url !== urlOf(entry.request?.url) : next !== urlKey(entry.request?.url)) return false;
     hops.delete(ref);
+    hopUrls.delete(ref);
     nextHop(ref, entry, requestId);
     return true;
   }
 
-  /**
-   * A URL as the state remembers it, to know it again in a later seq: by
-   * its key as a form's action is (actionOf()), its origin, the skeleton of
-   * its path and its query names, as the digest keys every URL, never a
-   * value of its query nor a segment of its path that is surely a value, so
-   * that a one-time code or a token in a page's URL or a redirect's never
-   * reaches the cache. Its fragment is no part of it, as a request is made
-   * without one. Null for one that is no http(s) URL.
-   */
-  function urlKey(href, base = undefined) {
+  /** Whether a page is titled with `href`: that URL, or one of its key when the state from the cache knows the page by its key alone. */
+  const isTitled = (href) => titledUrls.has(urlOf(href)) || titledKeys.has(urlKey(href));
+
+  /** A URL without its fragment, as a request is made, or null. */
+  function urlOf(href, base = undefined) {
     try {
-      return actionOf(new URL(String(href), base).href, 'GET', rules)?.key ?? null;
+      const url = new URL(String(href), base);
+      url.hash = '';
+      return url.href;
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A URL as the cached state keeps it: by its key as a form's action is
+   * (actionOf()), its origin, the skeleton of its path and its query names,
+   * as the digest keys every URL, never a value of its query nor a segment
+   * of its path that is surely a value, so that a one-time code or a token
+   * in a page's URL or a redirect's never reaches the cache. Its fragment is
+   * no part of it. Null for one that is no http(s) URL.
+   */
+  function urlKey(href) {
+    return href === null ? null : (actionOf(String(href), 'GET', rules)?.key ?? null);
   }
 
   /** Remember where a top-level redirect without a request id leads, by its Location, for the hop after it. */
@@ -629,21 +656,33 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     if (requestId !== null || status < 300 || status >= 400) return;
     const headers = Array.isArray(entry.response?.headers) ? entry.response.headers : [];
     const location = str(entry.response?.redirectURL) ? entry.response.redirectURL : headers.find((h) => isObject(h) && String(h.name).toLowerCase() === 'location' && str(h.value))?.value;
-    const to = location ? urlKey(location, entry.request?.url) : null;
-    if (!to) return;
+    const to = location ? urlOf(location, entry.request?.url) : null;
+    const key = urlKey(to);
+    if (!key) return;
     hops.delete(ref);
-    hops.set(ref, to);
-    if (hops.size > TOPS_KEPT) hops.delete(hops.keys().next().value);
+    hops.set(ref, key);
+    hopUrls.delete(ref);
+    hopUrls.set(ref, to);
+    if (hops.size > TOPS_KEPT) {
+      const oldest = hops.keys().next().value;
+      hops.delete(oldest);
+      hopUrls.delete(oldest);
+    }
   }
 
   /** A page of the capture, as its HAR gives it: the URL it is titled with, when it is one. */
   function page(p) {
     if (!isObject(p) || !str(p.title) || !/^https?:\/\//i.test(p.title)) return;
-    const url = urlKey(p.title);
-    if (!url) return;
-    titled.delete(url);
-    titled.add(url);
-    if (titled.size > TOPS_KEPT) titled.delete(titled.values().next().value);
+    const url = urlOf(p.title);
+    const key = urlKey(url);
+    if (!key) return;
+    titledUrls.delete(url);
+    titledUrls.set(url, key);
+    // The oldest go first: those known by their keys alone, read back from the cache, then the others.
+    while (titledUrls.size + titledKeys.size > TOPS_KEPT) {
+      if (titledKeys.size) titledKeys.delete(titledKeys.values().next().value);
+      else titledUrls.delete(titledUrls.keys().next().value);
+    }
   }
 
   /**
@@ -800,7 +839,9 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   }
 
   function finish() {
-    return { screens, activity, state: { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops), titled: [...titled], families: familiesKept() } };
+    const state = { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops), titled: [...new Set([...titledKeys, ...titledUrls.values()])], families: familiesKept() };
+    WHOLE.set(state, { titled: new Map(titledUrls), keys: new Set(titledKeys), hops: new Map(hopUrls) });
+    return { screens, activity, state };
   }
 
   return { page, document, event, finish };

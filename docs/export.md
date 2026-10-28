@@ -100,7 +100,10 @@ written whole and renamed into place.
   size of its entries, pages and events as `view=chunks` gave them, and what
   the next seq is read with: the screen each tab showed, and a URL a later
   document may be, a redirect's `Location` or one a page is titled with, by
-  its template and its query names, never a value in it. Only the
+  its template and its query names, never a value in it. Within one run a
+  later document is compared with such a URL whole; a seq read on from
+  the cache, as a capture still recording is, compares by the template and
+  query names alone. Only the
   seqs that are new or changed are read again, with the seqs after them:
   digests are built in seq order, since data flows need earlier responses
   and screens earlier navigations. The cache keeps where values came from,

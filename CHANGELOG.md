@@ -558,8 +558,8 @@ project uses [Semantic Versioning](https://semver.org/).
   a project read again costs its listing, and a capture that grew only its
   new seqs and those of the 30 minutes before them. A digest keeps facts,
   values only as a few masked examples, and where a value came from, never
-  the value, and the URLs carried from one seq to the next, as a
-  redirect's `Location`, by their templates and query names only. A body
+  the value, and the cache keeps the URLs a later seq is compared with, as
+  a redirect's `Location`, by their templates and query names only. A body
   that a chunk view gives as a blob reference is read
   again with `view=entry`, so the reports lose no body on a server that
   stores large bodies once. At most 4 requests are in flight, and a `429` or

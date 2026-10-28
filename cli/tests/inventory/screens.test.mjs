@@ -454,6 +454,34 @@ check('a capture of release 1.0.0, which filed a document under the page before 
   assert.equal(canonicalJson(report([captureOf(b.log, { cut: 3 })]).screens), canonicalJson(r.screens));
 });
 
+check('in a capture of release 1.0.0, a frame\'s document of the template and query names of the URL a page is titled with is no main frame: that URL is compared whole, from seq to seq too', () => {
+  const b = logOf('release-1.0.0-frames');
+  const doc = (url, html, frame) => {
+    const e = b.doc(null, url, html, { frame, requestId: 'none' });
+    for (const key of ['_requestId', 'pageref']) delete e[key];
+    e._resourceType = 'Document';
+    return e;
+  };
+  b.page(`${BLOG}/posts/2?ref=home`);
+  // A tab open at Start, which 1.0.0 began no page for: its frames' documents first, of another post and of another ref.
+  doc(`${BLOG}/posts/9?ref=home`, '<title>Embed</title>', 'AD');
+  doc(`${BLOG}/posts/2?ref=feed`, '<title>Embed</title>', 'AD2');
+  doc(`${BLOG}/posts/2?ref=home`, '<title>Post 2 – Blog</title><a href="/posts">All posts</a>', 'MAIN');
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.screens.map((s) => [s.path, s.visits, s.title]), [['/posts/{postId}', 1, 'Post 2 – Blog']]);
+  assert.deepEqual(r.coverage.neverVisited.map((v) => v.path), ['/posts']);
+  // The page in one seq and its documents in the next, the state handed from one to the other as the reader does while it reads a capture.
+  const first = createDigester({ rules: NONE });
+  first.addPage(b.log.pages[0]);
+  const one = first.finish();
+  const second = createDigester({ rules: NONE, state: one.state });
+  for (const entry of b.log.entries) second.addEntry(entry);
+  const split = { ...captureOf(b.log), digests: [one.digest, second.finish().digest].map((d) => JSON.parse(JSON.stringify(d))) };
+  assert.equal(canonicalJson(report([split]).screens), canonicalJson(r.screens));
+  // And what the cache keeps of that state has none of the URL's values.
+  assert.ok(!/posts\/2|ref=home/.test(JSON.stringify(one.state)), JSON.stringify(one.state));
+});
+
 check('a form sent with _method is sent as its override though the entry has no _methodOverride, as release 1.0.0 and other tools write it', () => {
   // The admin walk without page activity, its save's entry as 1.0.0 wrote it: the override only in its multipart body.
   const plain = adminWalk({ id: 'plain', events: false });
