@@ -453,6 +453,53 @@ project uses [Semantic Versioning](https://semver.org/).
   changed, instead of the whole HAR. Both are listed in the handshake's
   `views`, and the conformance suite checks them under `chunk views` when a
   server lists them.
+- Reports across a project's captures, computed by the CLI from the
+  captures' facts, which need nothing new of a server
+  ([docs/export.md](docs/export.md)). `netcapture endpoints` lists a
+  project's API endpoints by origin, their paths templated by the shapes of
+  their segments (`/api/orders/{orderId}`), by three or more siblings whose
+  responses agree, and by rules, with their calls, statuses, captures and
+  the screens they were called from; `--types all` adds documents and
+  static files. `netcapture endpoint "GET /api/orders/{orderId}"` prints one
+  whole: its parameters with their types and masked examples, where each
+  value it was sent came from (`← POST /api/orders 201 $.order.id (9/14)`,
+  `← GET /account 200 html meta csrf-token`), its request body, the shapes
+  of its responses by status, and evidence that `entry` reads. `netcapture
+  channels` lists the WebSockets and event streams, their messages by
+  direction and discriminator (`recv event=cart.updated`), with their
+  shapes. Each takes `--project` (not needed for a server's one project),
+  `--capture`, `--origin`, `--refresh`, `--max-body` and `--format json`,
+  which prints the `netcapture-inventory/1` document, its keys sorted, the
+  same bytes for the same captures. `--file <path.har>` reports on a local
+  HAR with no server.
+- `netcapture export --format openapi` writes one origin of a project as an
+  OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
+  form and multipart bodies, responses by status with a redirect's
+  `Location`, GraphQL and JSON-RPC operations under
+  `x-netcapture-operations`, security schemes inferred from names only, and
+  `x-netcapture` with calls, screens, data flows and evidence on each
+  operation. Examples and enums, which are recorded values, are left out
+  unless `--examples masked` asks for them.
+- `--rules <file>` tells the reports what a project's traffic does not
+  show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
+  body:$.method`, `route /index.php by query:page` and `ignore origin
+  metrics.example.com`, each matched by an optional method and origin. A rule
+  that cannot be read is an error naming its line, as is an `attr` rule, for
+  the screen and coverage reports, which this version does not have.
+- The reports read a capture through the chunk views when a server lists
+  them, else its HAR download a piece at a time, so that no capture is held
+  whole, and keep each chunk's digest in a cache under
+  `$XDG_CACHE_HOME/netcapture` (`~/.cache/netcapture`), private to its user:
+  a project read again costs its listing, and a capture that grew only its
+  new seqs and those of the 30 minutes before them. A digest keeps facts,
+  values only as a few masked examples, and where a value came from, never
+  the value. A body that a chunk view gives as a blob reference is read
+  again with `view=entry`, so the reports lose no body on a server that
+  stores large bodies once. At most 4 requests are in flight, and a `429` or
+  `503` is sent again after its `Retry-After`. `netcapture cache` says what
+  the cache holds and `cache --clear <project>|all` removes it, `rm`
+  removes a capture's, and `status` names it. `npm run test:compat` also
+  runs the reports against release 1.0.0's reference server.
 - The conformance suite checks that a server accepts a `start` and a `chunk`
   with a field it does not recognise, and that the field does not reach the
   index, under the heading `unrecognised fields`. Version 1 has always

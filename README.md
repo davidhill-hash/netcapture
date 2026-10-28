@@ -14,7 +14,9 @@ It consists of three parts:
   recording.
 - A **server** that stores captures and serves them. It runs on Vercel, in
   Docker, or as a plain Node.js process.
-- A **CLI** for listing, searching and downloading captures.
+- A **CLI** for listing, searching and downloading captures, and for
+  reports across a project's captures: its endpoints and live channels, and
+  its API as OpenAPI.
 
 ## Features
 
@@ -56,6 +58,13 @@ It consists of three parts:
   extension before recording starts.
 - Large captures can be inspected without downloading them: the server provides
   a per-request index, single-entry retrieval and full-text search.
+- `netcapture endpoints` reports a project's endpoints across all of its
+  captures, its paths templated (`/api/orders/{orderId}`), with their
+  parameters, the shapes of their bodies, and where each value they were
+  sent came from (the order list, the order just placed, the page's CSRF
+  token); `netcapture channels` its WebSockets and event streams by message;
+  and `netcapture export --format openapi` one origin as an OpenAPI 3.1
+  document. Computed by the CLI, with a local cache, from any server.
 - One shared secret protects the API. The server rejects every authenticated
   request when no secret is configured.
 
@@ -139,6 +148,7 @@ netcapture get 20260909-164200-checkout --out checkout.har
 | [Extension](docs/extension.md) | Installation, settings, projects, what is recorded, limitations |
 | [CLI](docs/cli.md) | Installation, configuration and command reference |
 | [Events](docs/events.md) | The page activity a capture records with Actions or Outlines on: every kind of event, and how events join to requests |
+| [Reports and export](docs/export.md) | How the endpoint and channel reports are computed, what they keep, the rules file, the inventory format and the OpenAPI export |
 | [Protocol](docs/protocol.md) | HTTP API reference: endpoints, authentication, errors |
 | [Architecture](docs/architecture.md) | How the parts fit together; adding a storage backend |
 | [Implementing a server](docs/implementing-a-server.md) | Notes for writing a compatible server in another stack |

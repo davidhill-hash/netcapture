@@ -163,6 +163,17 @@ setting says:
   requests do not need to be replayed.
 - Do not attach captures to public issue trackers or paste their contents into
   third-party services.
+- Treat what the reports write as captures are treated. Their cache
+  (`$XDG_CACHE_HOME/netcapture`, `~/.cache/netcapture` by default, created
+  readable by its user only), `endpoints --format json` and OpenAPI exports
+  hold facts of captures: paths, the names of fields, headers and cookies,
+  and, but in an OpenAPI export without `--examples masked`, a few examples
+  of values and the values of a field that has few (an enum), masked as
+  credentials, tokens and card numbers
+  ([docs/export.md](docs/export.md#digests)), never a cookie's or an
+  `Authorization` header's value. Other values, such as an email address
+  or an id, are kept as examples, and as an enum when they repeat, as one
+  user's do. `netcapture cache --clear all` removes the cache.
 
 ## Notes for implementers of other servers
 

@@ -7,9 +7,13 @@
 //
 // The agent's files are put into the page by the extension, as the page
 // agent is, without a capture: outline() is called there with the masking
-// the agent passes it, and with budgets cut down to see each reached. The
-// Standard walkthrough (standard-outlines.mjs) records outlines through the
-// agent and the worker.
+// the agent passes it, and with budgets cut down to see each reached. What
+// an outline holds is checked on outlines whose time budget never runs out,
+// as a slow machine can take the whole page past its 30 ms and cut it short;
+// the time budget itself is checked with a clock that jumps, and what the
+// page costs on Chrome's own clock is a note (outline-cost.mjs measures it).
+// The Standard walkthrough (standard-outlines.mjs) records outlines through
+// the agent and the worker.
 
 import * as h from '../lib/index.mjs';
 
@@ -27,8 +31,9 @@ await h.scenario('outline', async (t) => {
   /**
    * outline() in the agent's world of each frame asked for: with Settings'
    * .account never described and Mask credentials on, unless `options` say
-   * otherwise; `limits` replaces some of LIMITS, and `jump` makes the clock
-   * the time budget reads advance that many milliseconds a reading.
+   * otherwise; `limits` replaces some of LIMITS, and the clock the time
+   * budget reads stands still, unless `jump` makes it advance that many
+   * milliseconds a reading or `real` makes it Chrome's own.
    */
   const outlineIn = (options = {}, { allFrames = false } = {}) =>
     ext.evaluate(
@@ -36,7 +41,7 @@ await h.scenario('outline', async (t) => {
         const results = await chrome.scripting.executeScript({
           target: { tabId: id, allFrames: all },
           args: [opts],
-          func: ({ mask = true, ignore = ['.account'], limits = null, jump = null } = {}) => {
+          func: ({ mask = true, ignore = ['.account'], limits = null, jump = null, real = false } = {}) => {
             const O = globalThis.netcaptureOutline;
             const D = globalThis.netcaptureDescribe;
             let now = 0;
@@ -46,7 +51,7 @@ await h.scenario('outline', async (t) => {
                 maskUrl: mask ? globalThis.netcaptureMask.maskUrl : null,
                 mask,
                 limits: limits ? { ...O.LIMITS, ...limits } : O.LIMITS,
-                ...(jump ? { clock: () => (now += jump) } : {}),
+                ...(jump ? { clock: () => (now += jump) } : real ? {} : { clock: () => 0 }),
               });
             } catch (err) {
               return { error: String(err?.stack ?? err) };
@@ -75,7 +80,7 @@ await h.scenario('outline', async (t) => {
     const end = rest.findIndex((n) => n.d <= node.d);
     return end === -1 ? rest : rest.slice(0, end);
   };
-  t.note(`${nodes.length} nodes of ${out.total} elements, ${out.walked} walked, in ${out.ms} ms`);
+  t.note(`${nodes.length} nodes of ${out.total} elements, ${out.walked} walked`);
 
   const main = find({ role: 'main' });
   const nav = find({ role: 'navigation', name: 'Primary' });
@@ -267,5 +272,6 @@ await h.scenario('outline', async (t) => {
     JSON.stringify([walked, kept, sized, timed].map((o) => [o.truncated, o.walked, o.nodes?.length])),
   );
   t.check('an outline that reached none says nothing of it', !('truncated' in out), String(out.truncated));
-  t.check(`the whole page took less than the 30 ms budget (${out.ms} ms)`, out.ms < 30, String(out.ms));
+  const timedReal = await outlineIn({ real: true });
+  t.note(`the whole page, on Chrome's own clock: ${timedReal.ms} ms${timedReal.truncated ? `, cut at ${timedReal.truncated}` : ''}`);
 });

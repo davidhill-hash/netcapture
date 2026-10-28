@@ -4,6 +4,8 @@ node_modules
 .env*
 !.env.example
 *.har
+# The shop walks the CLI's tests read, recorded by test/e2e/scenarios/endpoints.mjs
+!/cli/tests/fixtures/*.har
 .DS_Store
 tsconfig.tsbuildinfo
 next-env.d.ts
