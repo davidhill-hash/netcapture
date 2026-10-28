@@ -165,7 +165,7 @@ or route rule](#rules), else the entry's `_operation`
 method, sent as POST, when it is a method's name: as the entry's
 `_methodOverride` names it, or, in a capture of release 1.0.0 or a HAR of
 another tool, which has no such field, as its header or its urlencoded or
-multipart body says. Statuses are counted
+multipart body says ([Parameters](#parameters)). Statuses are counted
 after a revalidated `304` with a body is read as the `200` it stands for
 ([Reading entries](cli.md#reading-entries)); `0` is a request that
 failed.
@@ -227,6 +227,9 @@ request headers (not those every browser sends, nor `Authorization`, which
 is counted by scheme), and its cookies, by name. Its request body is read
 as JSON, urlencoded fields, or multipart parts (a file part by its type),
 a field or a part sent twice in one body `repeated` as a query's name is.
+A form's fields are read from the `params` its HAR lists, else from its
+text: HAR 1.2 makes the two exclusive, and a HAR of another tool may list
+a form's fields without its text.
 Each parameter has its types and format, how many calls sent it of how
 many, how many distinct values were seen (up to 16), masked examples, and
 its [data flows](#data-flows). A value sent as text, in a query or a form,

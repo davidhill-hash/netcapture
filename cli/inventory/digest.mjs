@@ -323,20 +323,31 @@ function observeFields(into, fields) {
 }
 
 /**
+ * A form body's fields as its HAR postData lists them, or null for none.
+ * HAR 1.2 makes `params` and `text` exclusive, so another tool may write a
+ * form's fields without its text: such a body is read from its params.
+ */
+const paramsOf = (post) => {
+  const params = Array.isArray(post?.params) ? post.params.filter(isObject) : [];
+  return params.length ? params : null;
+};
+
+/**
  * The method a request asks its server to apply instead of its own, as an
  * extension of release 1.1 records it in _methodOverride: an
  * X-HTTP-Method-Override header's, or a urlencoded or multipart form's
- * `_method` field's, upper-cased; '' for none. For an entry without the
- * field, as release 1.0.0 and other tools write them.
+ * `_method` field's, from its params or else its text, upper-cased; '' for
+ * none. For an entry without the field, as release 1.0.0 and other tools
+ * write them.
  */
 export function methodOverrideOf(request) {
   const headers = Array.isArray(request?.headers) ? request.headers : [];
   let value = headers.find((h) => isObject(h) && String(h.name).toLowerCase() === 'x-http-method-override')?.value;
   const post = isObject(request?.postData) ? request.postData : null;
-  if (value === undefined && post && typeof post.text === 'string' && post.text) {
+  const params = paramsOf(post);
+  if (value === undefined && post && (params || (typeof post.text === 'string' && post.text))) {
     const type = baseMime(post.mimeType);
-    const params = Array.isArray(post.params) && post.params.length ? post.params : null;
-    if (params) value = params.find((p) => isObject(p) && p.name === '_method' && p.fileName === undefined)?.value;
+    if (params) value = params.find((p) => p.name === '_method' && p.fileName === undefined)?.value;
     else if (type === 'application/x-www-form-urlencoded' && post._encoding !== 'base64') value = new URLSearchParams(post.text.slice(0, 65536)).get('_method') ?? undefined;
     // A form with a binary file is base64: its fields' names and values are read from its bytes.
     else if (type === 'multipart/form-data') value = multipartParts(post._encoding === 'base64' ? Buffer.from(post.text, 'base64').toString('latin1') : post.text, post.mimeType).find((part) => part.name === '_method' && part.fileName === null)?.text;
@@ -445,12 +456,14 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!skeleton) return null;
     const post = isObject(request.postData) ? request.postData : null;
     const postText = typeof post?.text === 'string' ? post.text : '';
+    // A form's fields, which may be all a HAR has of its body (paramsOf()).
+    const postParams = paramsOf(post);
     // A body's JSON: one value, or an NDJSON body's lines, of which a rule
     // reads the first.
     const postValues = (kind === 'api' && postText && post?._encoding !== 'base64' ? parseBody(postText, post.mimeType)?.values : null) ?? [];
     const op = kind === 'api' ? discriminator(entry, method, skeleton.origin, url.pathname, postValues[0]) : null;
     const key = `${method} ${skeleton.origin}${skeleton.path}${op ? ` ${op}` : ''}`;
-    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postValues, op, key };
+    return { entry, start, end, kind, method, via, skeleton, url, post, postText, postParams, postValues, op, key };
   }
 
   /**
@@ -479,7 +492,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     const content = isObject(response.content) ? response.content : {};
     const status = Number.isInteger(response.status) ? response.status : 0;
     const facts = responseFacts(r.kind, content, typeof content.text === 'string' ? content.text : '');
-    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postValues);
+    const sent = requestTargets(r.entry.request, r.url, r.post, r.postText, r.postParams, r.postValues);
     batch.push({ e: null, start: r.start, end: r.end, targets: [], sources: echoesLeftOut(responseSources(r.entry, r.entry.request, facts), sent), source: `${r.key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
@@ -494,7 +507,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined, kind);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);
-    const { method, via, skeleton, url: raw0, post, postText, postValues, op, key } = r;
+    const { method, via, skeleton, url: raw0, post, postText, postParams, postValues, op, key } = r;
     const request = entry.request;
     const response = isObject(entry.response) ? entry.response : {};
     const e = endpointOf(key, { method, origin: skeleton.origin, skeleton: skeleton.path, op, via, kind });
@@ -513,7 +526,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     // Chrome's type of a response with no content is x-unknown.
     const mime = (baseMime(content.mimeType) || 'none').replace(/^x-unknown$/, 'none');
     bump(e.mime, mime);
-    bump(e.req, postText ? bodyKind(post.mimeType, postText, post._encoding) : 'none');
+    // A body known by its fields alone is a form's, urlencoded or multipart.
+    bump(e.req, postText ? bodyKind(post.mimeType, postText, post._encoding) : postParams ? (baseMime(post.mimeType) === 'multipart/form-data' ? 'multipart' : 'form') : 'none');
     pending.push([key, 'e', entry._tabId ?? null, entry.pageref ?? null, start]);
     if (kind === 'static') sourceMaps(e, entry, request, response, content, text);
 
@@ -528,9 +542,9 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       const began = ref ? pageStarts.get(ref) : undefined;
       if (ref && READ_METHODS.has(method) && (began === undefined ? !pageDocs.has(ref) : began === entry.startedDateTime)) remember(ref, screenSkeleton(request.url, { rules, method }));
     }
-    if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, post, postValues, facts, status);
+    if (kind === 'api') apiFacts(e, entry, request, response, content, text, mime, raw0, postText, postParams, post, postValues, facts, status);
     // Values for data flows, compared once a batch is complete, in time order.
-    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postValues) : [];
+    const targets = kind === 'api' || kind === 'document' ? requestTargets(request, raw0, post, postText, postParams, postValues) : [];
     batch.push({ e: kind === 'api' ? e : null, start, end, targets: kind === 'api' ? targets : [], sources: kind === 'static' ? [] : echoesLeftOut(responseSources(entry, request, facts), targets), source: `${key}\t${status}` });
     if (batch.length >= FLOW_BATCH) flushFlows();
   }
@@ -566,7 +580,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (screen) pageDocs.set(pageref, screen);
   }
 
-  function apiFacts(e, entry, request, response, content, text, mime, url, postText, post, postValues, facts, status) {
+  function apiFacts(e, entry, request, response, content, text, mime, url, postText, postParams, post, postValues, facts, status) {
     // The path's segments, as values of its parameters. A segment the value
     // shape calls a token is one whatever its length, as invite and reset
     // links carry, and is masked as a value named token is.
@@ -579,12 +593,12 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
       observeText(node, decode(segment), shape === 'token' ? 'token' : String(i), '');
     });
     observeFields(e.query, url.searchParams);
-    if (postText) {
+    if (postText || postParams) {
       const type = baseMime(post.mimeType);
-      if (type === 'application/x-www-form-urlencoded' || (Array.isArray(post.params) && post.params.length && type !== 'multipart/form-data')) {
-        observeFields(e.form, Array.isArray(post.params) && post.params.length ? post.params.map((p) => [String(p.name ?? ''), String(p.value ?? '')]) : new URLSearchParams(postText));
+      if (type === 'application/x-www-form-urlencoded' || (postParams && type !== 'multipart/form-data')) {
+        observeFields(e.form, postParams ? postParams.map((p) => [String(p.name ?? ''), String(p.value ?? '')]) : new URLSearchParams(postText));
       } else if (type === 'multipart/form-data') {
-        const parts = Array.isArray(post.params) && post.params.length ? post.params.map((p) => ({ name: String(p.name ?? ''), fileName: p.fileName ?? null, type: p.contentType ?? null, text: String(p.value ?? '') })) : multipartParts(post._encoding === 'base64' ? Buffer.from(postText, 'base64').toString('latin1') : postText, post.mimeType);
+        const parts = postParams ? postParams.map((p) => ({ name: String(p.name ?? ''), fileName: p.fileName ?? null, type: p.contentType ?? null, text: String(p.value ?? '') })) : multipartParts(post._encoding === 'base64' ? Buffer.from(postText, 'base64').toString('latin1') : postText, post.mimeType);
         // A part's n is the calls that sent it, and rep its parts after the
         // first in one call, as several files under one name; its text
         // values' node counts its repeats as a field's does.
@@ -643,14 +657,15 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   }
 
   /** The values a request sends, for data flows: [target, value], target as path:2, query:q, form:x, part:x, body:$.a, header:x, cookie:x. */
-  function requestTargets(request, url, post, postText, postValues) {
+  function requestTargets(request, url, post, postText, postParams, postValues) {
     const out = [];
     url.pathname.split('/').slice(1).forEach((segment, i) => out.push([`path:${i}`, decode(segment)]));
     for (const [name, value] of url.searchParams) out.push([`query:${name}`, value]);
-    if (postText && post) {
+    if ((postText || postParams) && post) {
       const type = baseMime(post.mimeType);
-      if (type === 'application/x-www-form-urlencoded') for (const [name, value] of new URLSearchParams(postText)) out.push([`form:${name}`, value]);
-      else if (type === 'multipart/form-data') for (const part of Array.isArray(post.params) && post.params.length ? post.params.map((p) => ({ name: p.name, fileName: p.fileName ?? null, text: p.value })) : multipartParts(postText, post.mimeType)) if (part.fileName === null) out.push([`part:${part.name}`, part.text]);
+      // A form's fields from its text, or from its params when a HAR has no text of it.
+      if (type === 'application/x-www-form-urlencoded' || (postParams && !postText && type !== 'multipart/form-data')) for (const [name, value] of postText ? new URLSearchParams(postText) : postParams.map((p) => [p.name, p.value])) out.push([`form:${name}`, value]);
+      else if (type === 'multipart/form-data') for (const part of postParams ? postParams.map((p) => ({ name: p.name, fileName: p.fileName ?? null, text: p.value })) : multipartParts(postText, post.mimeType)) if (part.fileName === null) out.push([`part:${part.name}`, part.text]);
       for (const [path, value] of jsonLeaves(postValues)) out.push([`body:${path}`, value]);
     }
     for (const h of Array.isArray(request.headers) ? request.headers : []) {

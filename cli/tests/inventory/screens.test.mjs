@@ -10,7 +10,8 @@
 // route never visited; buttons and clickable anchors from HTML and from
 // outlines, one never clicked, matched to clicks by their names whatever
 // their numbers; forms from HTML and outlines as one, never submitted,
-// partly sent, and a _method override; links never followed by their
+// partly sent, and a _method override, a body read from the params a HAR
+// lists without its text too; links never followed by their
 // template and query names, counted by the most one page held, downloads,
 // external links, mailto:, logouts and destructive targets; a query
 // parameter that routes a screen, one that does not, and a route rule; the
@@ -465,6 +466,25 @@ check('a form sent with _method is sent as its override though the entry has no 
   assert.deepEqual(r.coverage.neverSubmitted, []);
   assert.deepEqual(r.coverage.partly, []);
   assert.deepEqual(r.inventory.endpoints.filter((e) => e.via).map((e) => [e.method, e.path, e.via]), [['PATCH', '/admin/posts/{postId}', 'POST'], ['PUT', '/admin/posts/{postId}/tags', 'POST']]);
+});
+
+check('a form body a HAR lists by its params alone, without its text, as HAR 1.2 allows, is read from them: its _method and its fields', () => {
+  const b = logOf('params');
+  const p = b.page(`${BLOG}/admin/posts/2/edit`);
+  b.doc(p, `${BLOG}/admin/posts/2/edit`, '<title>Edit</title><form method="post" action="/admin/posts/2" aria-label="Edit post"><input type="hidden" name="_method" value="patch"><input name="post[title]"><input type="checkbox" name="post[featured]"></form><form method="post" action="/admin/posts/2/cover" enctype="multipart/form-data" aria-label="Remove cover"><input type="hidden" name="_method" value="delete"><input name="reason"></form>', { begin: true });
+  const sent = (url, mimeType, fields, post = {}) => {
+    b.call(p, 'POST', url, { type: 'document', status: 302 }).request.postData = { mimeType, params: fields.map(([name, value]) => ({ name, value })), ...post };
+  };
+  sent(`${BLOG}/admin/posts/2`, 'application/x-www-form-urlencoded', [['_method', 'patch'], ['post[title]', 'Spring']]);
+  sent(`${BLOG}/admin/posts/2/cover`, 'multipart/form-data; boundary=x', [['_method', 'delete'], ['reason', 'blurry']], { text: '' });
+  const r = report([captureOf(b.log)]);
+  assert.deepEqual(r.coverage.neverSubmitted, []);
+  assert.deepEqual(r.coverage.partly.map((x) => [x.method, x.path, x.fields]), [['PATCH', '/admin/posts/{postId}', ['post[featured]']]]);
+  const sentAs = r.inventory.endpoints.filter((e) => e.via).map((e) => [e.method, e.path, e.via, e.requestBody.kinds, e.requestBody.fields.map((f) => f.name)]);
+  assert.deepEqual(sentAs, [
+    ['PATCH', '/admin/posts/{postId}', 'POST', { form: 1 }, ['_method', 'post[title]']],
+    ['DELETE', '/admin/posts/{postId}/cover', 'POST', { multipart: 1 }, ['_method', 'reason']],
+  ]);
 });
 
 check('a query parameter routes a screen when it is on most visits and its values show different titles; one that does not, and a route rule', () => {
