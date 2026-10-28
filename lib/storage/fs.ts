@@ -12,11 +12,12 @@
 // With this backend a capture never leaves the machine that recorded it.
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
 import {
   BLOB_ROOT,
+  EMPTY_DIGEST,
   blobAtRest,
   blobKey,
   captureKey,
@@ -36,6 +37,55 @@ import {
   summariseProjects,
 } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
+
+/**
+ * Flushes a directory's entries to disk, a rename into it among them. A
+ * platform that cannot open a directory, as Windows cannot, or flush one, is
+ * left to its own guarantees; any other failure throws.
+ */
+async function syncDirectory(path: string): Promise<void> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+  } catch {
+    return;
+  }
+  try {
+    await handle.sync();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (!['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR', 'EBADF'].includes(code ?? '')) throw err;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Writes `data` to `tmp`, flushes it to disk, renames it to `path`, and
+ * flushes the directory of `path`. Rename is atomic within a filesystem, so
+ * no reader finds `path` half written; the flushes make it durable, so that
+ * after a crash or a power cut `path` holds all of `data` or what it held
+ * before. Without them, a filesystem that writes data later than it renames,
+ * as ext4 with delayed allocation does for a new name, and XFS, can be left
+ * with the name and no bytes: a blob that dedupe then keeps for good, or a
+ * refs file that lists nothing a sweep should keep.
+ */
+async function writeDurably(tmp: string, data: string | Uint8Array, path: string): Promise<void> {
+  try {
+    const handle = await open(tmp, 'w');
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  await syncDirectory(dirname(path));
+}
 
 export function createFsStore(rootDir: string): CaptureStore {
   const base = resolve(rootDir);
@@ -103,20 +153,14 @@ export function createFsStore(rootDir: string): CaptureStore {
   async function writeJson(path: string, value: unknown, compress = false): Promise<void> {
     const data = await jsonAtRest(value, compress);
     await mkdir(dirname(path), { recursive: true });
-    // Written to a temp file and renamed into place: rename is atomic within a
-    // filesystem, so a reader polling a live capture never sees a partial file.
-    // The temp name is unique to this write: a resent chunk can race the
-    // original whose acknowledgement was lost, and with a shared name both
-    // would write into one file and publish it half-written. With a name per
-    // write, each renames a complete file and the last one wins.
-    const tmp = `${path}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(tmp, data);
-      await rename(tmp, path);
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {});
-      throw err;
-    }
+    // Written to a temp file and renamed into place, durably (writeDurably),
+    // so a reader polling a live capture never sees a partial file, nor does
+    // one after a crash. The temp name is unique to this write: a resent
+    // chunk can race the original whose acknowledgement was lost, and with a
+    // shared name both would write into one file and publish it
+    // half-written. With a name per write, each renames a complete file and
+    // the last one wins.
+    await writeDurably(`${path}.${randomUUID()}.tmp`, data, path);
   }
 
   /**
@@ -215,7 +259,11 @@ export function createFsStore(rootDir: string): CaptureStore {
       const present = await Promise.all(
         digests.map((digest) =>
           stat(blobPath(project, digest)).then(
-            (info) => info.isFile(),
+            // A file of no bytes is a blob only at the empty blob's address:
+            // any other blob has bytes, and so has the gzip of any. One with
+            // none was left by a crash on a filesystem that did not keep the
+            // flush writeBlob makes, and is missing until uploaded again.
+            (info) => info.isFile() && (info.size > 0 || digest === EMPTY_DIGEST),
             (err) => {
               // Not there, or a shard directory not made yet. Anything else,
               // such as a permission error, is not an answer.
@@ -233,19 +281,14 @@ export function createFsStore(rootDir: string): CaptureStore {
       const path = blobPath(project, digest);
       const data = await blobAtRest(bytes, Boolean(options?.compress));
       // Written whole under a name of its own, beside the shards, and renamed
-      // to its address: rename is atomic within a filesystem, so missingBlobs
-      // never finds a blob half written, and two uploads of one digest each
-      // rename a whole file, the last one winning with the same bytes.
+      // to its address, durably (writeDurably): missingBlobs never finds a
+      // blob half written, after a crash either, and two uploads of one
+      // digest each rename a whole file, the last one winning with the same
+      // bytes.
       const tmp = blobPathOf(project, 'tmp', randomUUID());
       await mkdir(dirname(path), { recursive: true });
       await mkdir(dirname(tmp), { recursive: true });
-      try {
-        await writeFile(tmp, data);
-        await rename(tmp, path);
-      } catch (err) {
-        await rm(tmp, { force: true }).catch(() => {});
-        throw err;
-      }
+      await writeDurably(tmp, data, path);
     },
 
     async listCaptures(project, limit, before) {

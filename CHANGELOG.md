@@ -79,7 +79,9 @@ project uses [Semantic Versioning](https://semver.org/).
   and refuses with 400 when it fails, so that no wrong bytes are ever kept
   under a digest. Blobs belong to a project, need no capture, and are stored
   beside the captures, at `blobs/<project>/sha256/<hh>/<hex>`; on the
-  filesystem each is written whole and renamed into place. A chunk may
+  filesystem each is written whole, flushed to disk and renamed into place,
+  and a file of no bytes at the address of a blob that has some, as a crash
+  could leave one, is reported missing. A chunk may
   refer to a blob from an entry's `response.content` or `request.postData`,
   or from anywhere under an event's `detail`, with a `_blob` and no `text`;
   every chunk reply of a server with the feature counts the blobs the chunk
@@ -803,6 +805,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Both servers, with filesystem storage, flush a file to disk before they
+  rename it into place, and its directory after. A capture's files were
+  renamed into place unflushed, so a crash or a power cut shortly after an
+  upload, on a filesystem that can write the rename before the data, as
+  ext4 does for a new file and XFS does, could leave a chunk or a capture's
+  metadata empty after the extension had been told it was stored, and had
+  discarded its own copy.
 - A document the **Never record URLs matching** filter leaves out has a page
   of the capture with an empty title. Its page was titled with its URL, so
   the URL of a page the filter was to keep out was uploaded all the same.

@@ -85,6 +85,9 @@ export function captureKey(project: string, id: string, ...path: string[]): stri
 /** `sha256:` and 64 lowercase hex digits, as lib/blobs.ts checks a digest. */
 const DIGEST = /^sha256:([0-9a-f]{64})$/;
 
+/** The digest of no bytes: the one blob that is stored as no bytes. */
+export const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
 /**
  * The storage key of a blob, `blobs/<project>/sha256/<hh>/<hex>`, the first
  * two hex digits a shard so that no directory holds them all. It throws, as

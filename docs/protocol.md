@@ -994,9 +994,12 @@ there is no separate index.
 
 - **Blobs** are a tree of their own, beside `captures/` and never below it,
   where listings take the third segment of every path for a capture id. On a
-  filesystem a blob is written whole under `tmp/` and renamed to its
-  address, which is atomic, once its bytes have been checked; on an object
-  store it is written to its address only once they have. The servers check
+  filesystem a blob is written whole under `tmp/`, flushed to disk and
+  renamed to its address, which is atomic, once its bytes have been checked,
+  and the directory is flushed after, so that a crash cannot leave the
+  address holding fewer bytes; on an object store it is written to its
+  address only once they have been checked. Both servers write every file
+  so. The servers check
   a digest's form before it becomes part of a path, and keep the paths of
   blobs inside `blobs/{project}/` as they keep a capture's inside its own
   directory.

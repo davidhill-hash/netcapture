@@ -32,7 +32,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -188,7 +188,34 @@ async function featureChecks(label, base, dir, { textAtRest, limit }) {
     const empty = sha(Buffer.alloc(0));
     const sentEmpty = await api.text('');
     uploaded.add(`${PROJECT}/${empty}`);
-    check(`${label}: an empty blob uploads`, () => assert.deepEqual(sentEmpty.body, { ok: true, digest: empty, bytes: 0 }));
+    const sentEmptyData = await api.data(Buffer.alloc(0));
+    const haveEmpty = await api.have([empty]);
+    check(`${label}: an empty blob uploads, as text or as data, and have then finds it`, () => {
+      assert.deepEqual(sentEmpty.body, { ok: true, digest: empty, bytes: 0 });
+      assert.deepEqual(sentEmptyData.body, { ok: true, digest: empty, bytes: 0 });
+      assert.deepEqual(haveEmpty.body, { ok: true, missing: [] });
+    });
+
+    // A file left empty at a blob's address, as a crash can leave one on a
+    // filesystem that wrote the rename before the data. No blob but the
+    // empty one is stored as no bytes, in either form at rest, so it is
+    // missing: reported present, no client would ever upload it again.
+    const crashed = Buffer.from(`left empty by a crash ${RUN}`);
+    const crashedDigest = sha(crashed);
+    const crashedAt = addressOf(dir, PROJECT, crashedDigest);
+    await mkdir(dirname(crashedAt), { recursive: true });
+    await writeFile(crashedAt, '');
+    uploaded.add(`${PROJECT}/${crashedDigest}`);
+    const emptyFile = await api.have([crashedDigest]);
+    const resent = await api.data(crashed);
+    const healed = await readFile(crashedAt);
+    const afterResend = await api.have([crashedDigest]);
+    check(`${label}: a file of no bytes at the address of a blob that has some is missing, and an upload replaces it`, () => {
+      assert.deepEqual(emptyFile.body, { ok: true, missing: [crashedDigest] });
+      assert.equal(resent.status, 200, JSON.stringify(resent.body));
+      assert.deepEqual(healed, crashed);
+      assert.deepEqual(afterResend.body, { ok: true, missing: [] });
+    });
 
     const again = await api.text(TEXT);
     const againData = await api.data(textBytes);

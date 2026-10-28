@@ -23,7 +23,7 @@
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createGunzip, gunzip, gzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
@@ -184,23 +184,64 @@ async function readJson(path, fallback = null) {
   }
 }
 
-async function writeJson(path, value) {
-  if (!inside(path)) throw new Error(`refusing to write outside ${CAPTURES}: ${path}`);
-  await mkdir(dirname(path), { recursive: true });
-  // Write to a temp file and rename, which is atomic within a filesystem, so a
-  // reader tailing a live capture never sees a half-written chunk. The temp
-  // name is unique to this write: a resent chunk can race the original whose
-  // acknowledgement was lost, and with a shared name both would write into one
-  // file and publish it half-written. With a name per write, each renames a
-  // complete file and the last one wins.
-  const tmp = `${path}.${randomUUID()}.tmp`;
+/**
+ * Flushes a directory's entries to disk, a rename into it among them. A
+ * platform that cannot open a directory, as Windows cannot, or flush one, is
+ * left to its own guarantees; any other failure throws.
+ */
+async function syncDirectory(path) {
+  let handle;
   try {
-    await writeFile(tmp, JSON.stringify(value));
+    handle = await open(path, 'r');
+  } catch {
+    return;
+  }
+  try {
+    await handle.sync();
+  } catch (err) {
+    if (!['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR', 'EBADF'].includes(err.code)) throw err;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Writes `data` to `tmp`, flushes it to disk, renames it to `path`, and
+ * flushes the directory of `path`. Rename is atomic within a filesystem, so
+ * no reader finds `path` half written; the flushes make it durable, so that
+ * after a crash or a power cut `path` holds all of `data` or what it held
+ * before. Without them, a filesystem that writes data later than it renames,
+ * as ext4 with delayed allocation does for a new name, and XFS, can be left
+ * with the name and no bytes: a blob that dedupe then keeps for good, or a
+ * refs file that lists nothing a sweep should keep.
+ */
+async function writeDurably(tmp, data, path) {
+  try {
+    const handle = await open(tmp, 'w');
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(tmp, path);
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => {});
     throw err;
   }
+  await syncDirectory(dirname(path));
+}
+
+async function writeJson(path, value) {
+  if (!inside(path)) throw new Error(`refusing to write outside ${CAPTURES}: ${path}`);
+  await mkdir(dirname(path), { recursive: true });
+  // Written to a temp file and renamed, durably (writeDurably), so a reader
+  // tailing a live capture never sees a half-written chunk, nor does one
+  // after a crash. The temp name is unique to this write: a resent chunk can
+  // race the original whose acknowledgement was lost, and with a shared name
+  // both would write into one file and publish it half-written. With a name
+  // per write, each renames a complete file and the last one wins.
+  await writeDurably(`${path}.${randomUUID()}.tmp`, JSON.stringify(value), path);
 }
 
 /**
@@ -369,10 +410,20 @@ function storedRefs(text, path) {
   return [];
 }
 
-/** Whether a project has a blob, from the file at its address. */
+/** The digest of no bytes: the one blob that is stored as no bytes. */
+const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/**
+ * Whether a project has a blob, from the file at its address. A file of no
+ * bytes is one only at the empty blob's address: any other blob has bytes,
+ * and so has the gzip of any. One with none was left by a crash on a
+ * filesystem that did not keep the flush writeBlob() makes, and is missing
+ * until it is uploaded again.
+ */
 async function hasBlob(project, digest) {
   try {
-    return (await stat(blobPath(project, digest))).isFile();
+    const info = await stat(blobPath(project, digest));
+    return info.isFile() && (info.size > 0 || digest === EMPTY_DIGEST);
   } catch (err) {
     // Not there, or its shard not made yet; anything else is not an answer.
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
@@ -395,15 +446,9 @@ async function writeBlob(project, digest, bytes) {
   const tmp = join(own, 'tmp', randomUUID());
   await mkdir(dirname(path), { recursive: true });
   await mkdir(dirname(tmp), { recursive: true });
-  try {
-    await writeFile(tmp, data);
-    // Atomic within a filesystem: a blob is at its address whole or not at
-    // all, and two uploads of one digest each rename a whole file.
-    await rename(tmp, path);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  // A blob is at its address whole or not at all, after a crash too, and two
+  // uploads of one digest each rename a whole file.
+  await writeDurably(tmp, data, path);
 }
 
 // --- the four routes --------------------------------------------------------

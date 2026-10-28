@@ -104,9 +104,12 @@ against `bytes` and the SHA-256 against `digest`, and only then write the
 bytes to the blob's address. Refuse a `text` that is not well-formed
 Unicode, and a request with both `text` and `data`, or neither. A blob is
 stored once, so one stored wrong stays wrong: every later `have` reports
-it present. Write it so that it is never at its address half written: on a
-filesystem, to a temporary file renamed into place; on an object store, with
-a single write. Accept a digest in one form only, `sha256:` and 64
+it present. Write it so that it is never at its address half written, after
+a crash either: on a filesystem, to a temporary file that you flush to disk
+(`fsync`) before you rename it into place, and whose directory you flush
+after, since a filesystem may otherwise keep the rename and lose the data;
+on an object store, with a single write. Write refs files the same way: one
+found empty would list nothing a sweep must keep. Accept a digest in one form only, `sha256:` and 64
 lowercase hex digits, and check that form before the digest becomes part of
 a path. Keep blobs per project: `have` answers for the request's project
 alone, and an upload to one project is not found in another. Do not require
