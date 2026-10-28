@@ -14,7 +14,7 @@
 // the modules of cli/inventory/. Usage and configuration are in USAGE below
 // and in docs/cli.md.
 
-import { parseArgs } from './lib/args.mjs';
+import { misplacedSwitch, parseArgs } from './lib/args.mjs';
 import { CliError, createClient } from './lib/client.mjs';
 import { ROOT, secretFromEnvironment, serverFromEnvironment } from './lib/config.mjs';
 import { event, events, fields, outline, timeline } from './commands/activity.mjs';
@@ -103,6 +103,15 @@ Environment:
 
 if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|gc|status|verify|endpoints|endpoint|channels|screens|screen|coverage|export|cache)$/.test(command)) {
   console.error(USAGE);
+  process.exit(1);
+}
+
+// A switch of another command, refused before anything is sent: `rm
+// --dry-run <id>` and `import --dry-run <file>` would otherwise do what
+// they do, with no dry run.
+const misplaced = misplacedSwitch(args);
+if (misplaced) {
+  console.error(`${command} does not take --${misplaced}`);
   process.exit(1);
 }
 

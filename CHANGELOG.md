@@ -194,7 +194,8 @@ project uses [Semantic Versioning](https://semver.org/).
   make, because the project was written while it ran or the storage was
   busy, is said with when to retry, and exits 1; so does `gc` on a server
   without the feature. `--dry-run` and `--list` are the CLI's first flags
-  that take no value.
+  that take no value, and only `gc` takes them: `rm --dry-run <id>` and
+  `import --dry-run <file>` are refused, and do nothing.
 - Gzip at rest: while it offers the `blobs` feature, the application stores
   chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
   cent of their size, and a capture's listed size is what is stored. Both

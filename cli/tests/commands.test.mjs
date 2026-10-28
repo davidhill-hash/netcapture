@@ -247,6 +247,12 @@ try {
   const notHar = join(dir, 'not.har');
   await writeFile(notHar, '{"log":{}}');
   const refused = await cli('import', notHar);
+  // --dry-run is gc's: given to rm or import, it once made the id or the
+  // file a positional argument, and they deleted or uploaded.
+  const dryRm = await cli('rm', '--dry-run', importedId, '--project', 'blog');
+  const dryRmAfter = await cli('rm', importedId, '--dry-run', '--project', 'blog');
+  const dryImport = await cli('import', '--dry-run', file, '--project', 'blog', '--label', 'Dry run');
+  const afterDry = await cli('list', '--project', 'blog');
   const removed = await cli('rm', importedId, '--project', 'blog');
   const after = await cli('list', '--project', 'blog');
 
@@ -262,6 +268,13 @@ try {
   });
   check('a file that is not a HAR is refused', () =>
     assert.deepEqual([refused.code, refused.stderr], [1, `${notHar} does not look like a HAR (no log.entries)\n`]));
+  check('rm and import refuse --dry-run, which only gc takes, and exit 1 having deleted and uploaded nothing', () => {
+    assert.deepEqual([dryRm.code, dryRm.stdout, dryRm.stderr], [1, '', 'rm does not take --dry-run\n']);
+    assert.deepEqual([dryRmAfter.code, dryRmAfter.stderr], [1, 'rm does not take --dry-run\n']);
+    assert.deepEqual([dryImport.code, dryImport.stdout, dryImport.stderr], [1, '', 'import does not take --dry-run\n']);
+    assert.ok(afterDry.stdout.includes(importedId), afterDry.stdout);
+    assert.ok(!afterDry.stdout.includes('dry-run'), afterDry.stdout);
+  });
   check('rm prints what the server answers, and the capture is gone', () => {
     assert.equal(removed.code, 0, removed.stderr);
     assert.ok(removed.stdout.length > 0);
