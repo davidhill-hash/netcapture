@@ -17,9 +17,11 @@
 // repeated chunk to show retries do not duplicate entries, finish. It then
 // reads the capture back through every view, checks that projects stay
 // separate, and deletes what it created. The captures it makes are named
-// `zzzz-verify…` and are removed before it returns, and it stores no blob on
-// a server that conforms, so it is safe to run against production. It exits
-// non-zero if any check fails.
+// `zzzz-verify…` and are removed before it returns, and on a server with
+// the blobs feature it stores one blob, the empty one, in the project
+// zzzz-verify, the same on every run, since no request removes a blob yet.
+// It is safe to run against production. It exits non-zero if any check
+// fails.
 //
 // A section for an optional view or feature runs only when the handshake
 // advertises it, and is otherwise reported as skipped: a server need not
@@ -58,6 +60,12 @@ const EVENTS_ID = 'zzzz-verify-events-delete-me';
 const DETAIL_MARKER = 'zzzz-verify-event-detail';
 /** Sent chunks that refer to blobs no one uploads, for the blobs feature; its blob ops name it too, and need no capture. */
 const BLOBS_ID = 'zzzz-verify-blobs-delete-me';
+/**
+ * The digest of no bytes: the one blob the blobs section uploads, to
+ * PROJECT, where a server with the feature keeps it. Nothing removes a
+ * blob yet; this one holds no data, and every run stores it at one address.
+ */
+const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 /** Started and sent a chunk with fields no version of the protocol defines. */
 const FIELDS_ID = 'zzzz-verify-fields-delete-me';
 /** In those fields, so that one that reaches the index shows. */
@@ -938,12 +946,14 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   // and every chunk reply of a server with the feature counts the distinct
   // blobs that chunk references, as `refs`.
   //
-  // Nothing removes a blob but a sweep of its project, so this section
-  // stores none on a server that conforms: every blob it sends is one the
-  // server must refuse, each for one reason, and its references name blobs
-  // no one uploads, which a server accepts all the same. The content and
-  // the digests are unique to the run, so that even a server that stores a
-  // blob it should have refused stores one no capture shares.
+  // Nothing removes a blob but a sweep of its project, which is still to be
+  // defined, so this section stores one blob on a server that conforms, the
+  // empty one, in its own project: it holds no data, and every run stores it
+  // at the same address. Every other blob it sends is one the server must
+  // refuse, each for one reason, and its references name blobs no one
+  // uploads, which a server accepts all the same. The content and the
+  // digests of those are unique to the run, so that even a server that
+  // stores a blob it should have refused stores one no capture shares.
   await guarded(async () => {
     if (!runs('blobs', features().includes('blobs'), 'blobs', { features: ['blobs'] })) return;
     const RUN = randomUUID();
@@ -1009,6 +1019,30 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('text and data together is 400', both === 400, both);
     const [neither] = await blob({ digest: DIGEST, bytes: BYTES });
     ok('a blob with neither text nor data is 400', neither === 400, neither);
+    // Uploads a server must keep. Nothing removes a blob yet, so the one
+    // blob uploaded is the empty one, in this suite's project: it holds no
+    // data, and every run stores it at the same address, so that runs leave
+    // that one blob of no bytes behind, and nothing else. It tells a server
+    // that refuses what it must accept, as text or as data, or does not keep
+    // it, or keeps one set of blobs for every project.
+    const [sentText, sentTextBody] = await blob({ digest: EMPTY_DIGEST, bytes: 0, text: '' });
+    const [, afterText] = await have([EMPTY_DIGEST, A]);
+    ok(
+      'a text blob uploads, and have then finds it',
+      sentText === 200 && sentTextBody.ok === true && sentTextBody.digest === EMPTY_DIGEST && sentTextBody.bytes === 0 && sameSet(afterText?.missing, [A]),
+      `${sentText} ${JSON.stringify(sentTextBody).slice(0, 160)}; have ${JSON.stringify(afterText).slice(0, 160)}`,
+    );
+    const [sentData, sentDataBody] = await blob({ digest: EMPTY_DIGEST, bytes: 0, data: '' });
+    ok(
+      'a binary blob uploads, as data',
+      sentData === 200 && sentDataBody.ok === true && sentDataBody.digest === EMPTY_DIGEST && sentDataBody.bytes === 0,
+      `${sentData} ${JSON.stringify(sentDataBody).slice(0, 160)}`,
+    );
+    const [again] = await blob({ digest: EMPTY_DIGEST, bytes: 0, text: '' });
+    ok('a repeated upload returns 200', again === 200, again);
+    const [, inOther] = await post({ op: 'have', captureId: BLOBS_ID, project: OTHER_PROJECT, digests: [EMPTY_DIGEST] });
+    ok('a blob uploaded to one project is missing in another', sameSet(inOther?.missing, [EMPTY_DIGEST]), JSON.stringify(inOther).slice(0, 160));
+
     // No text that is not well-formed Unicode is sent: clients send none,
     // and a server may refuse one or, as a JSON parser that writes U+FFFD
     // for a lone surrogate does, check the digest against the bytes it then

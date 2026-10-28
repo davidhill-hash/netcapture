@@ -24,7 +24,8 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 ```
 
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
-removes everything it creates, and stores no blob on a server that conforms.
+removes everything it creates but one blob, on a server with the `blobs`
+feature: the empty one, in its project `zzzz-verify`, the same on every run.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with
@@ -51,10 +52,11 @@ last line names what the run exercised.
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
 | 14 | Feature `blobs` (optional, and not complete: [do not list it yet](protocol.md#blobs)): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept | `handshake`, `blobs` (`--assume blobs`) |
 
-The `blobs` section stores no blob: no request removes one, so a run would
-leave every blob it uploaded behind. It checks what a server must refuse and
-the references a chunk counts. Check that a blob you accept is stored, at
-its address and whole, with tests of your own, as
+No request removes a blob yet, so the `blobs` section uploads only one blob
+a server must keep, the empty one, as text and as data, which every run
+stores at one address, and otherwise checks what a server must refuse and
+the references a chunk counts. Check that a blob with content you accept is
+stored, at its address and whole, with tests of your own, as
 `reference-server/tests/blobs.test.mjs` does for the servers in this
 repository.
 

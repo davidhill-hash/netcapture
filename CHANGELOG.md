@@ -96,8 +96,10 @@ project uses [Semantic Versioning](https://semver.org/).
   store for 30 days, and docs/self-hosting.md says what it costs there.
   docs/protocol.md defines the feature, the ops and what a reference is.
   The conformance suite checks it under `blobs`, or with `--assume blobs`,
-  with uploads a server must refuse and references to blobs no one uploads,
-  so that it stores no blob on a server that conforms.
+  with uploads a server must refuse, references to blobs no one uploads,
+  and one upload it must keep, of the empty blob, the one blob a run leaves
+  on a server that conforms, in the project `zzzz-verify`, since no request
+  removes a blob yet.
 - Gzip at rest: while it offers the `blobs` feature, the application stores
   chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
   cent of their size, and a capture's listed size is what is stored. Both

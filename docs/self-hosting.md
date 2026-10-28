@@ -223,8 +223,10 @@ server advertises a limit it can honour.
 The conformance suite exercises every endpoint the way the extension and CLI
 do. It creates captures whose names start with `zzzz-verify` and deletes them
 at the end of the run, including when checks fail. On a server with the
-`blobs` feature it stores no blob: every blob it sends is one the server must
-refuse. It exits with a non-zero status on failure. It does not read or
+`blobs` feature it stores one blob, the empty one, in the project
+`zzzz-verify`, at the same address on every run, since no request removes a
+blob yet; every other blob it sends is one the server must refuse. It exits
+with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.
 
