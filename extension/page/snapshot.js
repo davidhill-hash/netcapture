@@ -1,0 +1,946 @@
+// DOM snapshots: a frame's document as it stood after its scripts ran, as
+// HTML with every script removed, for a `snapshot` event
+// (docs/events.md#snapshot). Part of the page agent: a classic script run in
+// the extension's isolated world after page/describe.js, whose shadow roots,
+// credential rules and ignore list it uses, and before page/agent.js, which
+// takes a snapshot when the service worker asks. It defines
+// globalThis.netcaptureSnapshot and nothing else, and reads the page without
+// changing it: one synchronous walk builds a string (take()), and only the
+// canvases are encoded after it, asynchronously (finish()).
+//
+// The rules are `snapshot/1` (design 3.5):
+//
+// - The document starts with <!DOCTYPE html> (none for a page in quirks
+//   mode, which a doctype would lay out otherwise), and its head with
+//   <meta charset="utf-8"> and <meta name="nc-snapshot" content="1;
+//   url=<masked URL>; t=<ms>">.
+// - Every shadow root, open or closed, is a declarative one: <template
+//   shadowrootmode="open|closed"> as its host's first child.
+// - <style> text is read from its sheet's rules (cssRules), so that rules a
+//   script inserted are kept; its url() and @import are made absolute and
+//   written to the resource layout below, and every `<` is `\3c `, so that
+//   no captured CSS can close the element. Adopted sheets become <style
+//   data-nc-adopted> at the end of the body, or of the shadow root. A sheet
+//   over LIMITS.hoist characters is a part of its own (`../b/<hex>.css`).
+// - A <link rel=stylesheet> stays a link to the stylesheet's captured body,
+//   unless its rules changed since the agent first saw it (noteSheets()):
+//   then it is written from its rules, `data-nc-from` naming where it came
+//   from. A sheet whose rules cannot be read, as one of another origin may
+//   be, stays a link.
+// - Sheets are cached per capture (`cacheKey`): a sheet whose number of
+//   rules has not changed is not read again, and a part already stored is
+//   named by its digest (see done()), not sent again. A change made in
+//   place, to a rule's style, is not seen.
+// - Form state is written as it is now: an input's value, a checkbox's
+//   checked, a select's chosen options, a textarea's text; with Mask
+//   credentials on a credential's value is eight bullets and
+//   data-nc-masked="<reason>", and a hidden input or a <meta> whose name says
+//   it holds a credential or a token has no value, and data-nc-masked="token".
+// - An image's src is the one it shows (currentSrc); srcset and sizes move to
+//   data-nc-srcset and data-nc-sizes; a blob: image is data-nc-blob, and a
+//   data: one is kept up to LIMITS.dataUri characters.
+// - A canvas is encoded after the walk, to WebP, as a part set as its
+//   background, at most `canvasPixels` pixels in all; one that cannot be
+//   read is data-nc-canvas="tainted", one with no pixels "blank", one past
+//   the pixels "skipped".
+// - An undefined custom element has data-nc-undefined, and CSS that tells
+//   defined elements from others (`:defined`) is written to read it.
+// - Removed: script, noscript, every on* attribute, javascript: URLs,
+//   <meta http-equiv>, <meta name=referrer>, <base>, integrity,
+//   crossorigin, nonce, ping, srcdoc, and links that preload, prefetch,
+//   preconnect, prerender or name a manifest; <object>, <embed> and
+//   <applet> are placeholders of their size. The page's own data-nc-*
+//   attributes are left out, so that only the snapshot's say what they say.
+// - Links and forms do not go anywhere: href moves to data-nc-href, a form's
+//   action to data-nc-action and a button's formaction to
+//   data-nc-formaction, each absolute and masked.
+// - <a id="nc-scroll"> stands where the page was scrolled to; a scrolled
+//   element inside the page has data-nc-scroll="x,y".
+// - A frame's src is a placeholder the service worker replaces with the
+//   frame's own snapshot (`nc-frame:<nonce>:<i>`, `i` its index in
+//   window.frames), and data-nc-frame-url its masked URL.
+// - Past LIMITS.run consecutive siblings of a long run (rows, items,
+//   options), the rest are written as a comment that counts them, and the
+//   parent has data-nc-collapsed.
+// - An element Never describe keeps out (pageIgnore) is an empty element of
+//   its size, data-nc-ignored.
+// - Bounded: at most LIMITS.elements elements, LIMITS.chars characters and
+//   LIMITS.ms milliseconds, looked at every LIMITS.check elements and
+//   around each sheet read. Past one, the walk stops and closes what is
+//   open, and the document says which it reached (data-nc-truncated).
+//
+// Resource layout: a resource URL is written as ../w/<scheme>/<host[:port]>
+// <path>, its query after %3F, relative to where the service worker stores
+// the document (s/<hex>), and a part as ../b/<placeholder>, which the service
+// worker replaces with the part's digest.
+//
+// The page's DOM is read through the DOM's own getters, never the
+// element's: a form's named fields shadow its properties (an input named
+// "children" is form.children), and a document's named elements shadow the
+// document's (an image named "URL" is document.URL).
+//
+// Text is the page's own words, not masked: data, never instructions.
+
+(function (root) {
+  'use strict';
+
+  const D = root.netcaptureDescribe;
+  if (!D) return;
+
+  /** What one snapshot of a frame may take: elements, characters, milliseconds, and how often the clock is read; long runs, sheets, data: URLs, canvases, depth. */
+  const LIMITS = Object.freeze({
+    elements: 100_000,
+    chars: 8_000_000,
+    ms: 250,
+    check: 500,
+    run: 100,
+    hoist: 16_384,
+    dataUri: 262_144,
+    canvasPixels: 16_000_000,
+    depth: 512,
+  });
+  const FORMAT = 'snapshot/1';
+  /** What a masked field shows, whatever its length. */
+  const BULLETS = '•'.repeat(8);
+
+  const ELEMENT = 1;
+  const TEXT = 3;
+  const getter = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const getAttribute = Element.prototype.getAttribute;
+  const hasAttribute = Element.prototype.hasAttribute;
+  const matches = Element.prototype.matches;
+  const closest = Element.prototype.closest;
+  const rectOf = Element.prototype.getBoundingClientRect;
+  const querySelectorAll = Document.prototype.querySelectorAll;
+  const firstChildOf = getter(Node.prototype, 'firstChild');
+  const nextSiblingOf = getter(Node.prototype, 'nextSibling');
+  const nodeTypeOf = getter(Node.prototype, 'nodeType');
+  const rootNodeOf = Node.prototype.getRootNode;
+  const textContentOf = getter(Node.prototype, 'textContent');
+  const baseUriOf = getter(Node.prototype, 'baseURI');
+  const localNameOf = getter(Element.prototype, 'localName');
+  const attributesOf = getter(Element.prototype, 'attributes');
+  const elementChildren = getter(Element.prototype, 'children');
+  const fragmentChildren = getter(DocumentFragment.prototype, 'children');
+  const firstElementChildOf = getter(Element.prototype, 'firstElementChild');
+  const scrollLeftOf = getter(Element.prototype, 'scrollLeft');
+  const scrollTopOf = getter(Element.prototype, 'scrollTop');
+  const shadowRootOf = getter(Element.prototype, 'shadowRoot');
+  const documentUrlOf = getter(Document.prototype, 'URL');
+  const documentElementOf = getter(Document.prototype, 'documentElement');
+  const bodyOf = getter(Document.prototype, 'body');
+  const titleOf = getter(Document.prototype, 'title');
+  const compatModeOf = getter(Document.prototype, 'compatMode');
+  const defaultViewOf = getter(Document.prototype, 'defaultView');
+  const styleSheetsOf = getter(Document.prototype, 'styleSheets');
+  const adoptedOf = (scope) => scope.adoptedStyleSheets;
+  const attr = (el, name) => getAttribute.call(el, name);
+  const has = (el, name) => hasAttribute.call(el, name);
+
+  const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr', 'param', 'keygen', 'frame']);
+  /** Elements whose text the parser reads as text, not markup: written as escaped text. */
+  const TEXT_ONLY = new Set(['title', 'textarea', 'xmp', 'noembed', 'noframes', 'plaintext']);
+  const PLACEHOLDERS = new Set(['object', 'embed', 'applet']);
+  const ATTRS_DROPPED = new Set(['integrity', 'crossorigin', 'nonce', 'ping', 'srcdoc']);
+  const LINKS_DROPPED = ['preload', 'prefetch', 'modulepreload', 'preconnect', 'dns-prefetch', 'prerender', 'manifest', 'import', 'serviceworker'];
+  /** Links whose href is a resource the page shows. */
+  const LINK_RESOURCES = ['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'mask-icon'];
+  /** Siblings that make a long run: by tag, or by role. */
+  const RUN_TAGS = new Set(['tr', 'li', 'option', 'dt', 'dd', 'article']);
+  const RUN_ROLES = new Set(['row', 'listitem', 'option', 'treeitem', 'article', 'gridcell']);
+  /** Table parts and list items, whose placeholder keeps its element, so that the table or list keeps its shape. */
+  const KEEP_TAG = new Set(['tr', 'td', 'th', 'tbody', 'thead', 'tfoot', 'caption', 'col', 'colgroup', 'li', 'option', 'dt', 'dd']);
+  /** Elements that can host a shadow root, besides custom elements. */
+  const SHADOW_HOSTS = new Set(['article', 'aside', 'blockquote', 'body', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'main', 'nav', 'p', 'section', 'span']);
+  /** Names of hidden inputs and meta tags whose values are tokens. */
+  const TOKEN_NAME = /csrf|xsrf|nonce|token/i;
+
+  /**
+   * The cache of sheets a capture's snapshots read, by sheet: { key,
+   * length, foreign, text } for one written inline, or { key, length,
+   * foreign, hex, bytes } for one hoisted into a part the service worker has
+   * stored; `key` the capture's, `length` its number of rules when read.
+   */
+  let sheetCache = new WeakMap();
+  /** The number of rules each linked sheet had when the agent first saw it. */
+  const linkLengths = new WeakMap();
+  /** The sheets hoisted by each snapshot finished, by nonce, for done() to name by their digests. */
+  const awaiting = new Map();
+
+  const escText = (s) => (/[&<>]/.test(s) ? s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;')) : s);
+  const escAttr = (s) => (/[&"<>]/.test(s) ? s.replace(/[&"<>]/g, (c) => (c === '&' ? '&amp;' : c === '"' ? '&quot;' : c === '<' ? '&lt;' : '&gt;')) : s);
+
+  /** `text` with its runs of white space made one space, trimmed and clipped. */
+  const clean = (text, max) => {
+    const flat = String(text ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return flat.length <= max ? flat : flat.slice(0, max).replace(/[\ud800-\udbff]$/, '');
+  };
+
+  /** Whether the space-separated `rel` holds one of `names`. */
+  const relHas = (rel, names) => names.some((name) => rel.includes(` ${name} `));
+
+  /**
+   * Where a resource at `url` (absolute, masked) is written: ../w/<scheme>/
+   * <host[:port]><path>, its query after %3F (a `?` in it as %3F too), its
+   * fragment kept. Null for a URL that is not http(s).
+   */
+  function resourcePath(url) {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const query = parsed.search ? `%3F${parsed.search.slice(1).replace(/\?/g, '%3F')}` : '';
+    return `../w/${parsed.protocol.slice(0, -1)}/${parsed.host}${parsed.pathname || '/'}${query}${parsed.hash}`;
+  }
+
+  /** A CSS string's text, its escapes read: `\"` is `"`, `\3c ` is `<`. */
+  function unescapeCss(text) {
+    if (!text.includes('\\')) return text;
+    return text.replace(/\\(?:([0-9a-fA-F]{1,6})\s?|([\s\S]))/g, (m, hex, ch) => {
+      if (hex) {
+        const code = Number.parseInt(hex, 16);
+        return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '�' : String.fromCodePoint(code);
+      }
+      return ch === '\n' ? '' : ch;
+    });
+  }
+
+  /** `text` as the content of a double-quoted CSS string. */
+  const escCssString = (text) => text.replace(/["\\\n\r]/g, (c) => (c === '\n' ? '\\a ' : c === '\r' ? '\\d ' : `\\${c}`));
+
+  /** url(...) in CSS text, in the three ways it is written. */
+  const URL_TOKEN = /url\(\s*(?:"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'|([^)"'\s]*))\s*\)/gi;
+
+  /**
+   * Take a snapshot of `doc`, synchronously: { format, html, title, url,
+   * viewport, nodes, chars, ms, truncated, frames, urls, parts, reused,
+   * canvases, sheets, nonce, cacheKey }. finish() then encodes its canvases
+   * and gives what the service worker is sent.
+   *
+   * `nonce` is the snapshot's, which the placeholders of its frames and
+   * parts carry, so that nothing the page wrote can be taken for one;
+   * `cacheKey` the capture's, for the sheet cache; `ignore` the selectors of
+   * Never describe (ignoreSelectors()); `maskUrl` masks a URL (mask.js), or
+   * is null, and `mask` false, with Mask credentials off; `limits` replaces
+   * LIMITS for a test; `clock` gives the milliseconds the time budget
+   * counts; `canvasPixels` the pixels its canvases may take.
+   *
+   * `frames` lists the frames written as placeholders, { i, url }; `urls`
+   * every resource URL written, masked and absolute, without its fragment;
+   * `parts` the sheets hoisted, { part, mimeType, text }; `reused` those
+   * named by digest from the cache, { digest, bytes }.
+   */
+  function take({ doc = root.document, nonce = 'n', cacheKey = '', ignore = [], maskUrl = null, mask = true, limits = LIMITS, clock = () => performance.now(), canvasPixels = limits.canvasPixels } = {}) {
+    const started = clock();
+    const view = defaultViewOf.call(doc) ?? root;
+    const docUrl = documentUrlOf.call(doc);
+    const docElement = documentElementOf.call(doc);
+    const body = bodyOf.call(doc);
+    const out = [];
+    let chars = 0;
+    let count = 0;
+    let truncated = null;
+    let partCount = 0;
+    let pixels = 0;
+    let htmlAt = -1;
+    const urls = new Set();
+    const frames = [];
+    const parts = [];
+    const canvases = [];
+    const reused = new Map();
+    const sheets = [];
+    const maskedSelects = new WeakSet();
+    let base = docUrl;
+    try {
+      base = baseUriOf.call(doc) || docUrl;
+    } catch {
+      base = docUrl;
+    }
+    const masked = (url) => (maskUrl ? maskUrl(url) : url);
+    const put = (text) => {
+      out.push(text);
+      chars += text.length;
+    };
+    /** Whether a budget is reached, as looked at every LIMITS.check elements and after each sheet read. */
+    const over = () => {
+      if (truncated) return true;
+      if (count > limits.elements) truncated = 'elements';
+      else if (chars > limits.chars) truncated = 'bytes';
+      else if (clock() - started > limits.ms) truncated = 'time';
+      return truncated !== null;
+    };
+
+    D.notePasswords(doc);
+    noteSheets(doc);
+
+    // The frames of this document, by the window each shows, for their index.
+    const frameIndex = new Map();
+    try {
+      for (let i = 0; i < view.frames.length; i++) frameIndex.set(view.frames[i], i);
+    } catch {
+      // A document without frames to read.
+    }
+
+    // The elements the ignore list names, found once; in a shadow root each is tested on its own.
+    const listed = new Set();
+    for (const selector of ignore) {
+      try {
+        for (const el of querySelectorAll.call(doc, selector)) listed.add(el);
+      } catch {
+        // ignoreSelectors() keeps those the page parses.
+      }
+    }
+    const ignored = (el) => listed.has(el) || (ignore.length > 0 && rootNodeOf.call(el) !== doc && D.matchesAny(el, ignore));
+
+    /** An absolute URL from `value`, resolved against the document's own base, or null. */
+    const absolute = (value, from = base) => {
+      if (typeof value !== 'string') return null;
+      const text = value.trim();
+      if (!text) return null;
+      try {
+        return new URL(text, from).href;
+      } catch {
+        return null;
+      }
+    };
+    /** An absolute URL as the snapshot writes it, masked, its fragment kept apart: [masked URL without fragment, fragment]. */
+    const split = (abs) => {
+      const hash = abs.indexOf('#');
+      return hash === -1 ? [masked(abs), ''] : [masked(abs.slice(0, hash)), abs.slice(hash)];
+    };
+    /** A resource as written: its place in the resource layout, a data: URL up to LIMITS.dataUri, or null for none. */
+    const resource = (value, from = base) => {
+      const abs = absolute(value, from);
+      if (!abs) return null;
+      if (/^data:/i.test(abs)) return abs.length <= limits.dataUri ? abs : null;
+      const [url, hash] = split(abs);
+      const path = resourcePath(url + hash);
+      if (path) urls.add(url);
+      return path;
+    };
+    /** A link's URL as written in a data-nc-* attribute: absolute and masked; none for javascript:. */
+    const linkUrl = (value) => {
+      const abs = absolute(value);
+      if (!abs || /^javascript:/i.test(abs)) return null;
+      return masked(abs);
+    };
+
+    /** CSS text with its url()s written to the resource layout, `:defined` read from data-nc-undefined, and `<` (and in foreign content `&`) escaped. */
+    const css = (text, from, foreign = false) => {
+      let s = text.replace(URL_TOKEN, (m, dq, sq, bare) => {
+        const raw = unescapeCss(dq ?? sq ?? bare ?? '');
+        if (!raw || raw.startsWith('#')) return `url("${escCssString(raw)}")`;
+        const path = resource(raw, from);
+        return path ? `url("${escCssString(path)}")` : 'url("")';
+      });
+      if (s.includes(':defined')) s = s.replace(/:not\(\s*:defined\s*\)/g, '[data-nc-undefined]').replace(/:defined\b/g, ':not([data-nc-undefined])');
+      s = s.replace(/</g, '\\3c ');
+      if (foreign) s = s.replace(/&/g, '\\26 ');
+      return s;
+    };
+
+    /**
+     * A sheet, from its rules, or null when they cannot be read: { text } to
+     * write inline, { part } for one hoisted into a part of its own, or
+     * { hex, bytes } for one stored already, from the cache.
+     */
+    const sheetOf = (sheet, from, foreign = false) => {
+      let rules;
+      try {
+        rules = sheet?.cssRules;
+      } catch {
+        return null;
+      }
+      if (!rules) return null;
+      const length = rules.length;
+      const cached = sheetCache.get(sheet);
+      if (cached && cached.key === cacheKey && cached.length === length && cached.foreign === foreign) {
+        if (cached.hex) {
+          reused.set(cached.hex, cached.bytes);
+          return { hex: cached.hex };
+        }
+        return { text: cached.text };
+      }
+      const lines = [];
+      for (let i = 0; i < length; i++) lines.push(rules[i].cssText);
+      const text = css(lines.join('\n'), from, foreign);
+      over();
+      if (text.length > limits.hoist) {
+        const part = `nc-part:${nonce}:${partCount++}`;
+        parts.push({ part, mimeType: 'text/css', text });
+        sheets.push({ part, sheet, length, foreign });
+        return { part };
+      }
+      sheetCache.set(sheet, { key: cacheKey, length, text, foreign });
+      return { text };
+    };
+
+    /** A sheet written where its element stands, with `attrs` on it. */
+    const writeSheet = (got, attrs) => {
+      if (got.text !== undefined) return put(`<style${attrs}>${got.text}</style>`);
+      const href = got.hex ? `../b/${got.hex.slice(7)}.css` : `../b/${got.part}.css`;
+      put(`<link rel="stylesheet"${attrs} href="${escAttr(href)}">`);
+    };
+
+    /** The adopted sheets of a document or a shadow root, at its end. */
+    const adopted = (scope) => {
+      let list;
+      try {
+        list = adoptedOf(scope);
+      } catch {
+        return;
+      }
+      if (!list?.length) return;
+      for (const sheet of list) {
+        const got = sheetOf(sheet, base);
+        if (got) writeSheet(got, ' data-nc-adopted');
+      }
+    };
+
+    /** A shadow root of `el`: an open one, or a closed one through chrome.dom. */
+    const shadowOf = (el, tag) => {
+      const open = shadowRootOf.call(el);
+      if (open) return open;
+      if (!tag.includes('-') && !SHADOW_HOSTS.has(tag)) return null;
+      try {
+        return root.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null;
+      } catch {
+        return null;
+      }
+    };
+
+    /**
+     * The children of a long run past its first LIMITS.run: { first, skipped,
+     * total }, `first` the first of each run skipped, with how many it skips
+     * and their tag, `skipped` all of them. Null for none.
+     */
+    const runsOf = (list) => {
+      if (!list || list.length <= limits.run) return null;
+      const skipped = new Set();
+      const first = new Map();
+      let total = 0;
+      let key = null;
+      let n = 0;
+      let head = null;
+      for (const child of list) {
+        const tag = localNameOf.call(child);
+        const role = attr(child, 'role');
+        const k = RUN_TAGS.has(tag) || (role && RUN_ROLES.has(role)) ? `${tag}|${role ?? ''}` : null;
+        if (k !== null && k === key) {
+          n += 1;
+          if (n > limits.run) {
+            if (n === limits.run + 1) {
+              head = [0, tag];
+              first.set(child, head);
+            }
+            head[0] += 1;
+            skipped.add(child);
+            total += 1;
+          }
+        } else {
+          key = k;
+          n = 1;
+        }
+      }
+      return total ? { first, skipped, total } : null;
+    };
+
+    /** Why a field's value is masked, or null. */
+    const reasonOf = (el, value) => {
+      if (!mask) return null;
+      try {
+        const boxes = D.compositeOf(el);
+        if (boxes) return D.compositeReason(boxes, boxes.map((box) => String(box.value ?? '')).join(''));
+        return D.fieldReason(el) ?? D.valueReason(el, value) ?? (D.cardStartIn(el, value) ? 'card' : null);
+      } catch {
+        return null;
+      }
+    };
+
+    /** A srcset with its URLs absolute and masked. */
+    const srcsetOf = (value) =>
+      String(value)
+        .split(',')
+        .map((item) => {
+          const [url, ...rest] = item.trim().split(/\s+/);
+          const abs = absolute(url);
+          return abs && !/^javascript:/i.test(abs) ? [masked(abs), ...rest].join(' ') : '';
+        })
+        .filter(Boolean)
+        .join(', ');
+
+    /**
+     * The attributes of `el` as written: what the rules move, rewrite or
+     * leave out of its own, `own` those the element's state gives it
+     * (written by the caller), and `style` added to its style.
+     */
+    const attrsOf = (el, tag, foreign, style = '') => {
+      let s = '';
+      let styled = false;
+      const rel = tag === 'link' ? ` ${String(attr(el, 'rel') ?? '').toLowerCase()} ` : '';
+      for (const a of attributesOf.call(el)) {
+        const name = a.name;
+        const lower = name.toLowerCase();
+        const value = a.value;
+        if (lower.startsWith('on') || ATTRS_DROPPED.has(lower) || lower.startsWith('data-nc-')) continue;
+        if (lower === 'href' || lower === 'xlink:href') {
+          if (foreign && (tag === 'use' || tag === 'image' || tag === 'feImage')) {
+            if (value.trim().startsWith('#')) s += ` ${name}="${escAttr(value)}"`;
+            else {
+              const path = resource(value);
+              if (path) s += ` ${name}="${escAttr(path)}"`;
+            }
+            continue;
+          }
+          if (tag === 'link' && relHas(rel, LINK_RESOURCES)) {
+            const path = resource(value);
+            if (path) s += ` href="${escAttr(path)}"`;
+            continue;
+          }
+          const url = linkUrl(value);
+          if (url) s += ` data-nc-href="${escAttr(url)}"`;
+          continue;
+        }
+        if (lower === 'action' && tag === 'form') continue;
+        if (lower === 'formaction') {
+          const url = linkUrl(value);
+          if (url) s += ` data-nc-formaction="${escAttr(url)}"`;
+          continue;
+        }
+        if (lower === 'src' || lower === 'poster' || lower === 'background') {
+          if (tag === 'img' || tag === 'iframe' || tag === 'frame') continue;
+          const path = resource(value);
+          if (path) s += ` ${name}="${escAttr(path)}"`;
+          continue;
+        }
+        if (lower === 'srcset' || lower === 'imagesrcset') {
+          s += ` data-nc-srcset="${escAttr(srcsetOf(value))}"`;
+          continue;
+        }
+        if (lower === 'sizes' && (tag === 'img' || tag === 'source')) {
+          s += ` data-nc-sizes="${escAttr(value)}"`;
+          continue;
+        }
+        if (lower === 'style') {
+          const own = css(value, base, foreign);
+          s += ` style="${escAttr(style ? `${own}${own && !own.trim().endsWith(';') ? ';' : ''}${style}` : own)}"`;
+          styled = true;
+          continue;
+        }
+        if (/^\s*javascript:/i.test(value)) continue;
+        if (tag === 'input' && (lower === 'value' || lower === 'checked')) continue;
+        if (tag === 'option' && lower === 'selected') continue;
+        if (tag === 'meta' && lower === 'content' && tokenMeta(el)) continue;
+        s += ` ${name}="${escAttr(value)}"`;
+      }
+      if (style && !styled) s += ` style="${escAttr(style)}"`;
+      return s;
+    };
+
+    /** Whether a <meta> holds a token or a credential, which masking leaves out. */
+    const tokenMeta = (el) => {
+      if (!mask) return false;
+      const name = `${attr(el, 'name') ?? ''} ${attr(el, 'property') ?? ''}`;
+      return TOKEN_NAME.test(name) || Boolean(root.netcaptureMask?.keyReason?.(String(attr(el, 'name') ?? '')));
+    };
+
+    /** An element's box, in CSS pixels. */
+    const sizeOf = (el) => {
+      try {
+        const box = rectOf.call(el);
+        return [Math.round(box.width), Math.round(box.height)];
+      } catch {
+        return [0, 0];
+      }
+    };
+
+    /** The empty element of `el`'s size that stands for it, with `extra` on it. */
+    const placeholder = (el, tag, extra) => {
+      const [w, h] = sizeOf(el);
+      const name = KEEP_TAG.has(tag) ? tag : 'div';
+      let display = 'block';
+      if (name === 'div') {
+        try {
+          display = getComputedStyle(el).display === 'inline' ? 'inline-block' : 'block';
+        } catch {
+          display = 'block';
+        }
+      }
+      const style = name === 'div' ? `display:${display};width:${w}px;height:${h}px` : `width:${w}px;height:${h}px`;
+      put(`<${name}${extra} style="${style}"></${name}>`);
+    };
+
+    /** The children of `scope` (an element, a shadow root or a template's content), in order, a long run cut short. */
+    const children = (scope, depth, foreign, runs) => {
+      let inRun = false;
+      for (let node = firstChildOf.call(scope); node; node = nextSiblingOf.call(node)) {
+        if (truncated) return;
+        const type = nodeTypeOf.call(node);
+        if (type === ELEMENT) {
+          if (runs?.skipped.has(node)) {
+            const head = runs.first.get(node);
+            if (head) put(`<!-- nc-collapsed: ${head[0].toLocaleString('en-US')} more ${head[1].replace(/[^a-z0-9-]/gi, '')} -->`);
+            inRun = true;
+            continue;
+          }
+          inRun = false;
+          element(node, depth + 1, foreign);
+        } else if (type === TEXT) {
+          const data = node.data;
+          if (inRun && !/\S/.test(data)) continue;
+          put(escText(data));
+        }
+      }
+    };
+
+    function element(el, depth, foreign) {
+      if (truncated) return;
+      count += 1;
+      if (count % limits.check === 0 && over()) return;
+      if (chars > limits.chars) {
+        truncated = 'bytes';
+        return;
+      }
+      const tag = localNameOf.call(el);
+      if (tag === 'script' || tag === 'noscript' || tag === 'base') return;
+      // The page's own charset too: a snapshot is UTF-8, and says so first.
+      if (tag === 'meta' && (has(el, 'http-equiv') || has(el, 'charset') || String(attr(el, 'name') ?? '').toLowerCase() === 'referrer')) return;
+      // An SVG animation that would set a link at run time.
+      if (foreign && (tag === 'set' || tag === 'animate') && /href/i.test(String(attr(el, 'attributeName') ?? ''))) return;
+      const inForeign = foreign || tag === 'svg' || tag === 'math';
+      if (ignored(el)) return placeholder(el, tag, ' data-nc-ignored');
+      if (PLACEHOLDERS.has(tag)) {
+        const url = linkUrl(attr(el, 'data') ?? attr(el, 'src') ?? attr(el, 'code') ?? '');
+        return placeholder(el, tag, ` data-nc-object="${tag}"${url ? ` data-nc-url="${escAttr(url)}"` : ''}`);
+      }
+      if (tag === 'link') return link(el);
+      if (tag === 'style') return style(el, inForeign);
+      if (depth > limits.depth) return;
+
+      // What the element's state gives it, besides its own attributes.
+      let extra = '';
+      let background = '';
+      if (tag === 'input') extra += inputState(el);
+      else if (tag === 'option') {
+        const select = closest.call(el, 'select');
+        if (el.selected && !(select && maskedSelects.has(select))) extra += ' selected';
+      } else if (tag === 'select') {
+        const reason = mask ? D.fieldReason(el) : null;
+        if (reason) {
+          maskedSelects.add(el);
+          extra += ` data-nc-masked="${escAttr(reason)}"`;
+        }
+      } else if (tag === 'form') {
+        const action = attr(el, 'action');
+        const url = linkUrl(action && action.trim() ? action : docUrl);
+        if (url) extra += ` data-nc-action="${escAttr(url)}"`;
+      } else if (tag === 'img') extra += imageSrc(el);
+      else if (tag === 'iframe' || tag === 'frame') extra += frameSrc(el);
+      else if (tag === 'canvas') [extra, background] = canvasOf(el);
+      else if (tag === 'meta' && tokenMeta(el) && has(el, 'content')) extra += ' data-nc-masked="token"';
+      if (tag.includes('-')) {
+        try {
+          if (!matches.call(el, ':defined')) extra += ' data-nc-undefined';
+        } catch {
+          // A name the selector cannot test.
+        }
+      }
+      // Where an element inside the page was scrolled to; the page's own scroll is the anchor's.
+      if ((firstElementChildOf.call(el) || tag === 'textarea') && el !== docElement && el !== body) {
+        const x = scrollLeftOf.call(el);
+        const y = scrollTopOf.call(el);
+        if (x || y) extra += ` data-nc-scroll="${Math.round(x)},${Math.round(y)}"`;
+      }
+      const list = tag === 'template' ? null : elementChildren.call(el);
+      const runs = list && list.length > limits.run ? runsOf(list) : null;
+      if (runs) extra += ` data-nc-collapsed="${runs.total}"`;
+
+      if (el === docElement) htmlAt = out.length;
+      put(`<${tag}${attrsOf(el, tag, inForeign, background)}${extra}>`);
+      if (VOID.has(tag)) return;
+
+      if (tag === 'head' && depth <= 1) {
+        put('<meta charset="utf-8">');
+        put(`<meta name="nc-snapshot" content="${escAttr(`1; url=${masked(docUrl)}; t=${Math.round(Date.now())}`)}">`);
+      }
+      if (el === body) {
+        const x = Math.round(view.scrollX ?? 0);
+        const y = Math.round(view.scrollY ?? 0);
+        put(`<a id="nc-scroll" style="position:absolute;left:${x}px;top:${y}px;width:1px;height:1px"></a>`);
+      }
+      if (TEXT_ONLY.has(tag) && !inForeign) {
+        if (tag === 'textarea') {
+          const value = String(el.value ?? '');
+          const reason = reasonOf(el, value);
+          put(escText(reason ? (value ? BULLETS : '') : value));
+        } else put(escText(textContentOf.call(el) ?? ''));
+        put(`</${tag}>`);
+        return;
+      }
+      if (tag === 'iframe' || tag === 'frame') {
+        put(`</${tag}>`);
+        return;
+      }
+      // A shadow root, as a declarative one, first.
+      const shadow = shadowOf(el, tag);
+      if (shadow) {
+        put(`<template shadowrootmode="${shadow.mode === 'closed' ? 'closed' : 'open'}"${shadow.delegatesFocus ? ' shadowrootdelegatesfocus' : ''}>`);
+        const kids = fragmentChildren.call(shadow);
+        children(shadow, depth, inForeign, kids.length > limits.run ? runsOf(kids) : null);
+        adopted(shadow);
+        put('</template>');
+      }
+      if (tag === 'template') children(el.content, depth, inForeign, null);
+      else children(el, depth, inForeign, runs);
+      if (el === body || (el === docElement && !body)) adopted(doc);
+      put(`</${tag}>`);
+    }
+
+    /** A <style>, from its sheet's rules; in a template, whose styles are not applied and have no sheet, from its text. */
+    function style(el, foreign) {
+      const attrs = attrsOf(el, 'style', foreign);
+      if (el.sheet) {
+        const got = sheetOf(el.sheet, base, foreign);
+        if (got) writeSheet(got, attrs);
+        return;
+      }
+      put(`<style${attrs}>${css(textContentOf.call(el) ?? '', base, foreign)}</style>`);
+    }
+
+    function link(el) {
+      const rel = ` ${String(attr(el, 'rel') ?? '').toLowerCase()} `;
+      if (relHas(rel, LINKS_DROPPED)) return;
+      if (!rel.includes(' stylesheet ')) return put(`<link${attrsOf(el, 'link', false)}>`);
+      const href = attr(el, 'href');
+      if (!href || /^\s*javascript:/i.test(href)) return;
+      const sheet = el.sheet;
+      let rules = null;
+      try {
+        rules = sheet?.cssRules ?? null;
+      } catch {
+        rules = null;
+      }
+      const seen = sheet ? linkLengths.get(sheet) : undefined;
+      if (sheet && rules && seen !== undefined && rules.length !== seen) {
+        // Changed since the agent first saw it: written from its rules.
+        const from = absolute(href) ?? base;
+        const got = sheetOf(sheet, sheet.href ?? from);
+        if (got) {
+          const media = attr(el, 'media');
+          return writeSheet(got, `${media ? ` media="${escAttr(media)}"` : ''} data-nc-from="${escAttr(masked(from))}"`);
+        }
+      }
+      const path = resource(href);
+      if (!path) return;
+      let s = '';
+      for (const a of attributesOf.call(el)) {
+        const lower = a.name.toLowerCase();
+        if (lower === 'href' || lower.startsWith('on') || ATTRS_DROPPED.has(lower) || lower.startsWith('data-nc-')) continue;
+        s += ` ${a.name}="${escAttr(a.value)}"`;
+      }
+      put(`<link${s} href="${escAttr(path)}">`);
+    }
+
+    function inputState(el) {
+      const type = String(el.type ?? 'text').toLowerCase();
+      if (type === 'checkbox' || type === 'radio') {
+        const value = attr(el, 'value');
+        return `${value !== null ? ` value="${escAttr(value)}"` : ''}${el.checked ? ' checked' : ''}`;
+      }
+      if (type === 'file') return '';
+      if (type === 'hidden') {
+        const name = String(attr(el, 'name') ?? '');
+        if (mask && (TOKEN_NAME.test(`${name} ${attr(el, 'id') ?? ''}`) || root.netcaptureMask?.keyReason?.(name))) return ' data-nc-masked="token"';
+        return ` value="${escAttr(String(el.value ?? ''))}"`;
+      }
+      if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') {
+        const value = attr(el, 'value');
+        return value !== null ? ` value="${escAttr(value)}"` : '';
+      }
+      const value = String(el.value ?? '');
+      const reason = reasonOf(el, value);
+      if (reason) return ` value="${value ? BULLETS : ''}" data-nc-masked="${escAttr(reason)}"`;
+      return value ? ` value="${escAttr(value)}"` : '';
+    }
+
+    function imageSrc(el) {
+      const shown = el.currentSrc || attr(el, 'src') || '';
+      if (!shown) return '';
+      if (/^blob:/i.test(shown)) return ' data-nc-blob=""';
+      if (/^data:/i.test(shown)) return shown.length <= limits.dataUri ? ` src="${escAttr(shown)}"` : ` data-nc-data="${shown.length}"`;
+      const path = resource(shown);
+      return path ? ` src="${escAttr(path)}"` : '';
+    }
+
+    function frameSrc(el) {
+      let shown = null;
+      try {
+        shown = el.contentWindow;
+      } catch {
+        shown = null;
+      }
+      const i = shown ? frameIndex.get(shown) : undefined;
+      let url = attr(el, 'src') ? absolute(attr(el, 'src')) : has(el, 'srcdoc') ? 'about:srcdoc' : 'about:blank';
+      try {
+        const inner = el.contentDocument;
+        if (inner) url = documentUrlOf.call(inner);
+      } catch {
+        // Another origin's.
+      }
+      const said = url && !/^javascript:/i.test(url) ? masked(url) : '';
+      const named = said ? ` data-nc-frame-url="${escAttr(said)}"` : '';
+      if (i === undefined) return ` src="about:blank"${named}`;
+      frames.push({ i, url: said });
+      return ` src="nc-frame:${nonce}:${i}"${named}`;
+    }
+
+    /** A canvas's attribute, and the background that shows it: [attribute, style]. */
+    function canvasOf(el) {
+      const w = el.width;
+      const h = el.height;
+      if (!w || !h) return [' data-nc-canvas="blank"', ''];
+      if (pixels + w * h > canvasPixels) return [' data-nc-canvas="skipped"', ''];
+      pixels += w * h;
+      const part = `nc-part:${nonce}:${partCount++}`;
+      canvases.push({ el, part });
+      // Longhands, so that a background colour of the page's own stays under it.
+      return [` data-nc-canvas="${part}"`, canvasBackground(part)];
+    }
+
+    if (compatModeOf.call(doc) !== 'BackCompat') put('<!DOCTYPE html>');
+    if (docElement) element(docElement, 0, false);
+    // What was open is closed: the walk unwound through each element's end.
+    if (truncated && htmlAt !== -1) out[htmlAt] = out[htmlAt].replace(/^<html/, `<html data-nc-truncated="${truncated}"`);
+    const viewport = {
+      w: Math.round(view.innerWidth ?? 0),
+      h: Math.round(view.innerHeight ?? 0),
+      dpr: Number(view.devicePixelRatio) || 1,
+      x: Math.round(view.scrollX ?? 0),
+      y: Math.round(view.scrollY ?? 0),
+    };
+    const html = out.join('');
+    let title;
+    try {
+      title = clean(titleOf.call(doc) ?? '', 300) || undefined;
+    } catch {
+      title = undefined;
+    }
+    return {
+      format: FORMAT,
+      html,
+      title,
+      url: masked(docUrl),
+      viewport,
+      nodes: count,
+      chars: html.length,
+      truncated: truncated ?? undefined,
+      frames,
+      urls: [...urls],
+      parts,
+      reused: [...reused].map(([digest, bytes]) => ({ digest, bytes })),
+      canvases,
+      sheets,
+      nonce,
+      cacheKey,
+      ms: Math.round((clock() - started) * 10) / 10,
+    };
+  }
+
+  /** What shows a canvas's part as its background. */
+  const canvasBackground = (part) => `background-image:url("../b/${part}.webp");background-size:100% 100%;background-repeat:no-repeat`;
+
+  /** The bytes of a Blob as base64, read in pieces. */
+  async function base64Of(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }
+
+  /**
+   * What the service worker is sent of a snapshot take() gave, as plain
+   * data: its canvases encoded to WebP (quality 0.8) as parts, each said in
+   * its data-nc-canvas to be `webp`, or `tainted` or `blank` with no
+   * background; the sheets it hoisted kept for done().
+   */
+  async function finish(taken) {
+    let html = taken.html;
+    const parts = [...taken.parts];
+    for (const { el, part } of taken.canvases) {
+      let state = 'webp';
+      let data = null;
+      try {
+        const blob = await new Promise((resolve, reject) => {
+          try {
+            el.toBlob(resolve, 'image/webp', 0.8);
+          } catch (err) {
+            reject(err);
+          }
+        });
+        if (!blob) state = 'blank';
+        else data = await base64Of(blob);
+      } catch {
+        state = 'tainted';
+      }
+      html = html.replace(`data-nc-canvas="${part}"`, `data-nc-canvas="${state}"`);
+      if (data) parts.push({ part, mimeType: 'image/webp', encoding: 'base64', data });
+      else {
+        // No image: its background goes, and with it a style it alone made.
+        const background = escAttr(canvasBackground(part));
+        html = html.replace(` style="${background}"`, '').replace(`;${background}`, '').replace(background, '');
+      }
+    }
+    if (taken.sheets.length) {
+      awaiting.set(taken.nonce, { key: taken.cacheKey, sheets: taken.sheets });
+      while (awaiting.size > 16) awaiting.delete(awaiting.keys().next().value);
+    }
+    const { canvases, sheets, ...rest } = taken;
+    return { ...rest, html, parts, chars: html.length };
+  }
+
+  /**
+   * The service worker stored a snapshot's parts: `digests` maps each part's
+   * placeholder to { digest, bytes }. The sheets hoisted into them are named
+   * by their digests from then on, in the capture's later snapshots.
+   */
+  function done(nonce, digests) {
+    const taken = awaiting.get(nonce);
+    awaiting.delete(nonce);
+    if (!taken || !digests || typeof digests !== 'object') return;
+    for (const { part, sheet, length, foreign } of taken.sheets) {
+      const stored = digests[part];
+      if (stored && typeof stored.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(stored.digest) && Number.isSafeInteger(stored.bytes)) {
+        sheetCache.set(sheet, { key: taken.key, length, foreign, hex: stored.digest, bytes: stored.bytes });
+      }
+    }
+  }
+
+  /** Note the number of rules of each linked sheet of `doc` the first time it is seen, which tells later whether a script changed it. */
+  function noteSheets(doc = root.document) {
+    try {
+      for (const sheet of styleSheetsOf.call(doc)) {
+        if (linkLengths.has(sheet) || !sheet.href) continue;
+        try {
+          linkLengths.set(sheet, sheet.cssRules.length);
+        } catch {
+          // Another origin's, whose rules cannot be read: it stays a link.
+        }
+      }
+    } catch {
+      // A document without sheets to read.
+    }
+  }
+
+  /** Forget the sheet cache, as a test does to read every sheet again. */
+  function forget() {
+    sheetCache = new WeakMap();
+    awaiting.clear();
+  }
+
+  root.netcaptureSnapshot = Object.freeze({ LIMITS, FORMAT, BULLETS, take, finish, done, noteSheets, resourcePath, forget });
+})(globalThis);

@@ -1,0 +1,404 @@
+// Snapshots in real Chrome (extension/page/snapshot.js): what the serializer
+// writes of a page, rule by rule (design 3.5, snapshot/1), in the agent's
+// own world, on the fixture site's /snapshot/cases, a page with every kind
+// of element, sheet, form field and frame a snapshot rewrites or leaves out.
+//
+//   node test/e2e/scenarios/snapshot.mjs
+//
+// The agent's files are put into every frame of the page by the extension,
+// as the page agent is, without a capture: take() and finish() are called
+// there with the masking the agent passes them. What a snapshot holds is
+// read twice: as the text it is, and parsed back by DOMParser in the same
+// world, which builds an inert document and runs nothing. The time budget
+// is checked with a clock that jumps, so that no machine's speed decides
+// it; what a snapshot costs on Chrome's own clock is snapshot-cost.mjs's.
+// The recorder's snapshots, stitched and stored, are the Full-site
+// walkthrough's (full-site.mjs).
+
+import * as h from '../lib/index.mjs';
+
+const FILES = ['mask.js', 'page/describe.js', 'page/snapshot.js'];
+
+await h.scenario('snapshot', async (t) => {
+  const site = await h.startFixtureSite();
+  const { browser, ext } = await h.launchChrome();
+  const token = h.token('sn');
+  const page = await h.openPage(browser, site.url(`/snapshot/cases?token=${token}`));
+  await page.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
+  const tabId = await ext.tabIdOf(page);
+  await ext.evaluate((id, files) => chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files }), tabId, FILES);
+  const blog = site.origin('blog');
+  const host = new URL(blog).host;
+
+  /**
+   * take() then finish() in the agent's world of the top frame, or with
+   * `allFrames` of every frame, with Settings' .account never described and
+   * Mask credentials on, unless `options` say otherwise; `limits` replaces
+   * some of LIMITS, and the clock the time budget reads stands still, unless
+   * `jump` makes it advance that many milliseconds a reading. `done` names
+   * the parts stored, as the service worker does once it has hashed them,
+   * from a fake digest of each. Each result also holds the document parsed
+   * back (`parsed`), as a few facts of it.
+   */
+  const snapIn = (options = {}, { allFrames = false } = {}) =>
+    ext.evaluate(
+      async (id, opts, all) => {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: id, allFrames: all },
+          args: [opts],
+          func: async ({ mask = true, ignore = ['.account'], limits = null, jump = null, nonce = 'N0nce', cacheKey = 'cap-1', canvasPixels = undefined, done = false, forget = false } = {}) => {
+            const S = globalThis.netcaptureSnapshot;
+            const D = globalThis.netcaptureDescribe;
+            if (forget) S.forget();
+            let now = 0;
+            try {
+              const taken = S.take({
+                ignore: D.ignoreSelectors(ignore),
+                maskUrl: mask ? globalThis.netcaptureMask.maskUrl : null,
+                mask,
+                nonce,
+                cacheKey,
+                canvasPixels,
+                limits: limits ? { ...S.LIMITS, ...limits } : S.LIMITS,
+                clock: jump ? () => (now += jump) : () => 0,
+              });
+              const result = await S.finish(taken);
+              if (done) {
+                const digests = {};
+                result.parts.forEach((p, i) => (digests[p.part] = { digest: `sha256:${String(i + 1).padStart(64, 'a')}`, bytes: (p.text ?? p.data).length }));
+                S.done(nonce, digests);
+              }
+              const doc = new DOMParser().parseFromString(result.html, 'text/html');
+              const sel = (s) => [...doc.querySelectorAll(s)];
+              // Through the DOM's own getters: the form holds fields named attributes and children.
+              const attributesOf = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get;
+              const childrenOf = Object.getOwnPropertyDescriptor(Element.prototype, 'children').get;
+              const attrsOf = (el) => (el ? Object.fromEntries([...attributesOf.call(el)].map((a) => [a.name, a.value])) : null);
+              const parsed = {
+                scripts: sel('script, noscript').length,
+                handlers: sel('*').filter((el) => [...attributesOf.call(el)].some((a) => /^on/i.test(a.name))).length,
+                hrefs: sel('[href]').map((el) => `${el.localName}:${el.getAttribute('href')}`),
+                templates: sel('template').map((el) => ({ mode: el.getAttribute('shadowrootmode'), focus: el.hasAttribute('shadowrootdelegatesfocus'), html: el.innerHTML })),
+                bodyEnd: doc.body ? doc.body.lastElementChild?.outerHTML ?? null : null,
+                bodyFirst: doc.body ? doc.body.firstElementChild?.outerHTML ?? null : null,
+                htmlAttrs: attrsOf(doc.documentElement),
+                byId: Object.fromEntries(sel('[id]').map((el) => [el.id, { tag: el.localName, attrs: attrsOf(el), text: String(el.textContent).slice(0, 200), children: childrenOf.call(el).length }])),
+                styles: sel('style').map((el) => ({ attrs: attrsOf(el), text: el.textContent })),
+                links: sel('link').map(attrsOf),
+                inputs: sel('input, select').map((el) => ({ id: el.id, name: el.getAttribute('name'), attrs: attrsOf(el), selected: el.localName === 'select' ? [...el.options].filter((o) => o.hasAttribute('selected')).map((o) => o.textContent) : undefined })),
+                frames: sel('iframe').map(attrsOf),
+                objects: sel('[data-nc-object]').map(attrsOf),
+                canvases: sel('canvas').map(attrsOf),
+                images: sel('img').map(attrsOf),
+                svg: sel('svg *').map((el) => ({ tag: el.localName, attrs: attrsOf(el) })),
+                listItems: doc.querySelectorAll('#long > li').length,
+                tableRows: doc.querySelectorAll('#rows tr').length,
+              };
+              return { ...result, parsed, path: (() => { const p = []; for (let w = window; w !== w.parent; w = w.parent) { for (let i = 0; i < w.parent.frames.length; i++) if (w.parent.frames[i] === w) { p.unshift(i); break; } } return p; })() };
+            } catch (err) {
+              return { error: String(err?.stack ?? err) };
+            }
+          },
+        });
+        return all ? results.map((r) => ({ frameId: r.frameId, ...r.result })) : results[0].result;
+      },
+      tabId,
+      options,
+      allFrames,
+    );
+
+  const out = await snapIn();
+  if (out.error) throw new Error(out.error);
+  const { html, parsed } = out;
+  const byId = parsed.byId;
+  t.note(`${out.nodes} elements, ${out.chars} characters, ${out.parts.length} parts, ${out.urls.length} resource URLs, ${out.frames.length} frames, ${out.ms} ms`);
+  const w = (path) => `../w/http/${host}${path}`;
+
+  t.section('head');
+  t.check(
+    'the document starts with a doctype, and its head with a charset and the snapshot meta, its URL masked as a URL is',
+    html.startsWith('<!DOCTYPE html><html') && /<head><meta charset="utf-8"><meta name="nc-snapshot" content="1; url=http:\/\/blog\.example\.test:\d+\/snapshot\/cases\?token=[^;"]+; t=\d{13}">/.test(html),
+    html.slice(0, 300),
+  );
+
+  t.section('what is removed');
+  const removed = {
+    scripts: parsed.scripts,
+    handlers: parsed.handlers,
+    javascript: /javascript:/i.test(html),
+    base: /<base[\s>]/i.test(html),
+    httpEquiv: /http-equiv/i.test(html),
+    referrer: /name="referrer"/.test(html),
+    attrs: ['integrity=', 'crossorigin=', 'nonce=', 'ping=', 'srcdoc='].filter((a) => html.includes(a)),
+    preloads: parsed.links.filter((l) => /preload|prefetch|manifest|dns-prefetch/.test(l.rel ?? '')).length,
+    headScript: html.includes('window.headScript'),
+    noscriptText: html.includes('noscript text'),
+    pageNcHref: html.includes('evil.example.test'),
+  };
+  t.check(
+    'no script or noscript, no handler, no javascript: URL, no <base>, <meta http-equiv> or referrer policy, no integrity, crossorigin, nonce, ping or srcdoc, no preload, prefetch or manifest link, and none of the page\'s own data-nc-* attributes',
+    !removed.scripts && !removed.handlers && !removed.javascript && !removed.base && !removed.httpEquiv && !removed.referrer && !removed.attrs.length && !removed.preloads && !removed.headScript && !removed.noscriptText && !removed.pageNcHref,
+    JSON.stringify(removed),
+  );
+  t.check(
+    'an object and an embed are placeholders of their size, naming what they were',
+    parsed.objects.length === 2 && parsed.objects.every((o) => /width:\d+px;height:\d+px/.test(o.style)) && parsed.objects.some((o) => o['data-nc-object'] === 'object' && o['data-nc-url'] === `${blog}/snapshot/movie.swf`) && !html.includes('<object') && !html.includes('<embed'),
+    JSON.stringify(parsed.objects),
+  );
+
+  t.section('links and forms');
+  t.check(
+    'no element keeps an href that goes anywhere: a link, an area and an SVG link move theirs to data-nc-href, absolute against the base, a javascript: one has none',
+    parsed.hrefs.every((h) => /^(link|use|image):/.test(h)) &&
+      byId.next?.attrs['data-nc-href'] === `${blog}/snapshot/next?x=1&token=${token}` &&
+      byId.area?.attrs['data-nc-href'] === `${blog}/snapshot/next?area=1` &&
+      byId.js && !byId.js.attrs['data-nc-href'] && !byId.js.attrs.href &&
+      parsed.svg.some((e) => e.tag === 'a' && e.attrs['data-nc-href'] === `${blog}/snapshot/next?svg=1` && !e.attrs.href),
+    JSON.stringify({ hrefs: parsed.hrefs, next: byId.next?.attrs, area: byId.area?.attrs, js: byId.js?.attrs }),
+  );
+  t.check(
+    "a form's action moves to data-nc-action, an empty one the document's URL, and a button's formaction to data-nc-formaction",
+    byId.search?.attrs['data-nc-action'] === `${blog}/snapshot/cases?token=${token}` &&
+      !('action' in (byId.search?.attrs ?? {})) &&
+      byId.login?.attrs['data-nc-action'] === `${blog}/snapshot/login?token=${token}` &&
+      byId.go?.attrs['data-nc-formaction'] === `${blog}/snapshot/search?from=button` &&
+      !('formaction' in (byId.go?.attrs ?? {})),
+    JSON.stringify([byId.search?.attrs, byId.login?.attrs, byId.go?.attrs]),
+  );
+  t.check(
+    "a form whose fields are named as its own properties (children, attributes, firstChild) is written whole",
+    parsed.inputs.some((i) => i.name === 'children' && i.attrs.value === 'kids') && parsed.inputs.some((i) => i.name === 'attributes') && parsed.inputs.some((i) => i.name === 'firstChild') && byId.pw && byId.bio,
+    JSON.stringify(parsed.inputs.map((i) => i.name)),
+  );
+
+  t.section('resources');
+  t.check(
+    "an image's src is the one it shows, in the resource layout with its query after %3F, and its srcset and sizes move to data-nc-srcset and data-nc-sizes, absolute",
+    byId.img?.attrs.src === w('/snapshot/img/dot.png%3Fv=4') &&
+      byId.img.attrs['data-nc-srcset'] === `${blog}/snapshot/img/dot.png?v=4 1x, ${blog}/snapshot/img/dot.png?v=5 2x` &&
+      byId.img.attrs['data-nc-sizes'] === '10px' &&
+      !('srcset' in byId.img.attrs),
+    JSON.stringify(byId.img?.attrs),
+  );
+  t.check(
+    'an image behind a redirect is written at the URL it asked for; a blob: image is data-nc-blob; a data: image is kept up to 256 KB, and past it says its length',
+    byId.redirected?.attrs.src === w('/redirect%3Fto=/image.png') &&
+      byId.blobimg && 'data-nc-blob' in byId.blobimg.attrs && !byId.blobimg.attrs.src &&
+      byId['small-data']?.attrs.src?.startsWith('data:image/png;base64,') &&
+      byId['big-data']?.attrs['data-nc-data'] === String('data:image/png;base64,'.length + 300000) && !byId['big-data'].attrs.src,
+    JSON.stringify([byId.redirected?.attrs, byId.blobimg?.attrs, byId['big-data']?.attrs]),
+  );
+  const plainLink = parsed.links.find((l) => l.href?.includes('plain.css'));
+  const styleLink = parsed.links.find((l) => l.href?.includes('/snapshot/style'));
+  const cdnLink = parsed.links.find((l) => l.href?.includes('cdn.example.test'));
+  t.check(
+    'a linked stylesheet stays a link to its captured body, in the resource layout, an extensionless one too, and every resource URL written is listed, masked and absolute',
+    plainLink?.href === w(`/snapshot/plain.css%3Fv=3&token=${token}`) &&
+      styleLink?.href === w(`/snapshot/style%3Ftoken=${token}`) &&
+      out.urls.includes(`${blog}/snapshot/plain.css?v=3&token=${token}`) &&
+      out.urls.includes(`${blog}/snapshot/img/dot.png?v=4`) &&
+      out.urls.every((u) => /^http:\/\//.test(u) && !u.includes('#')),
+    JSON.stringify({ plainLink, styleLink, urls: out.urls }),
+  );
+  t.note(`a stylesheet of another origin: ${cdnLink ? `stays a link (${cdnLink.href})` : 'written from its rules'}`);
+  t.check(
+    "url() in a style attribute and in a sheet's rules is written to the resource layout, against the base, and a sheet's url() against the sheet",
+    byId.styled?.attrs.style?.includes(`url("${w('/snapshot/img/dot.png%3Fv=8')}")`) &&
+      parsed.styles.some((s) => s.text.includes(`url("${w('/snapshot/img/dot.png%3Fv=1')}")`)),
+    JSON.stringify([byId.styled?.attrs.style, parsed.styles.map((s) => s.text.slice(0, 160))]),
+  );
+  t.check(
+    'an SVG use of a symbol in the document keeps its fragment, an SVG image is a resource',
+    parsed.svg.some((e) => e.tag === 'use' && e.attrs.href === '#sym') && parsed.svg.some((e) => e.tag === 'image' && e.attrs.href === w('/snapshot/img/dot.png%3Fv=6')),
+    JSON.stringify(parsed.svg.filter((e) => e.tag === 'use' || e.tag === 'image')),
+  );
+
+  t.section('styles');
+  const inline = parsed.styles.find((s) => s.attrs.id === 'inline');
+  t.check(
+    "a style is written from its rules, a rule a script inserted included, every `<` in it as \\3c , so that nothing it says closes it",
+    inline?.text.includes('.inserted-inline { color: blue; }') && inline.text.includes('\\3c /style>\\3c script>') && !/<\/style><script>window\.bad/.test(html) && parsed.scripts === 0,
+    inline?.text.slice(0, 400),
+  );
+  t.check(
+    ':not(:defined) is written as [data-nc-undefined] and :defined as :not([data-nc-undefined]); an undefined custom element has data-nc-undefined, a defined one not',
+    inline?.text.includes('x-later[data-nc-undefined]') && inline.text.includes('x-later:not([data-nc-undefined])') && !inline.text.includes(':defined') &&
+      'data-nc-undefined' in (byId.later?.attrs ?? {}) && !('data-nc-undefined' in (byId['open-host']?.attrs ?? {})),
+    JSON.stringify({ later: byId.later?.attrs, host: byId['open-host']?.attrs }),
+  );
+  const big = parsed.links.find((l) => l.id === 'big');
+  t.check(
+    'a style of over 16 KB is a part of its own, linked in its place under its placeholder; a smaller one stays inline',
+    big?.rel === 'stylesheet' && /^\.\.\/b\/nc-part:N0nce:\d+\.css$/.test(big.href) && out.parts.some((p) => p.mimeType === 'text/css' && p.text.includes('.big-599') && big.href.includes(p.part)) && Boolean(inline),
+    JSON.stringify({ big, parts: out.parts.map((p) => [p.part, p.mimeType, (p.text ?? p.data).length]) }),
+  );
+  t.check(
+    'the adopted sheets of the document are a style at the end of its body, those of a shadow root at the end of its template',
+    /<style data-nc-adopted="">\.adopted-doc \{ color: purple; \}<\/style>$/.test(parsed.bodyEnd ?? '') && parsed.templates.some((tp) => tp.html.endsWith('<style data-nc-adopted="">b { color: orange; }</style>')),
+    JSON.stringify({ end: parsed.bodyEnd, templates: parsed.templates }),
+  );
+  t.check(
+    'an SVG style writes & as \\26 , as foreign content reads its text as markup',
+    html.includes('content: "a\\26 b"'),
+    /\.amp::after[^}]*}/.exec(html)?.[0] ?? 'none',
+  );
+
+  t.section('shadow DOM');
+  t.check(
+    'an open shadow root, focus delegated, and a closed one are declarative templates as their hosts\' first children, the slotted element after',
+    parsed.templates.some((tp) => tp.mode === 'open' && tp.focus && tp.html.startsWith('<b>Open shadow</b><slot name="label"></slot>')) &&
+      parsed.templates.some((tp) => tp.mode === 'closed' && tp.html.startsWith('<i>Closed shadow</i><style>i { color: navy; }</style>')) &&
+      /<open-host[^>]*><template shadowrootmode="open" shadowrootdelegatesfocus><b>Open shadow<\/b>/.test(html) &&
+      /<\/template><span slot="label">Slotted label<\/span><\/open-host>/.test(html),
+    JSON.stringify(parsed.templates),
+  );
+
+  t.section('form state and masking');
+  const input = (id) => parsed.inputs.find((i) => i.id === id);
+  const otp = parsed.inputs.filter((i) => /^otp\d$/.test(i.name ?? ''));
+  t.check(
+    'with Mask credentials on, a password, a card number typed into a note and split one-time-code boxes show eight bullets and say why; a select named as a PIN has none chosen; the values are nowhere',
+    input('pw')?.attrs.value === '•'.repeat(8) && input('pw').attrs['data-nc-masked'] === 'password' &&
+      input('note')?.attrs['data-nc-masked'] === 'card' && input('note').attrs.value === '•'.repeat(8) &&
+      otp.length === 6 && otp.every((i) => i.attrs['data-nc-masked'] === 'one-time-code') &&
+      input('pin')?.attrs['data-nc-masked'] === 'pin' && input('pin').selected.length === 0 &&
+      !html.includes('Tr0ub4dor') && !html.includes('4111') && !/value="[1-6]"/.test(html),
+    JSON.stringify([input('pw'), input('note'), otp[0], input('pin')]),
+  );
+  t.check(
+    'a hidden input and a <meta> that hold a token have no value, and say so; what is not a credential is written as the page holds it now',
+    parsed.inputs.some((i) => i.name === '_csrf' && i.attrs['data-nc-masked'] === 'token' && !('value' in i.attrs)) &&
+      parsed.inputs.some((i) => i.name === 'page' && i.attrs.value === 'cases') &&
+      !html.includes(`csrf-${token}`) && !html.includes(`meta-${token}`) && /<meta name="csrf-token" data-nc-masked="token">/.test(html) &&
+      input('email')?.attrs.value === 'jane@example.test' && 'checked' in (input('remember')?.attrs ?? {}) &&
+      JSON.stringify(input('plan')?.selected) === '["pro"]' && byId.bio?.text === 'Bio typed',
+    JSON.stringify([input('email'), input('remember'), input('plan'), byId.bio]),
+  );
+  const clear = await snapIn({ mask: false });
+  t.check(
+    'with Mask credentials off, a password is written as it is',
+    clear.parsed?.inputs.find((i) => i.id === 'pw')?.attrs.value === 'Tr0ub4dor&3' && !clear.html.includes('data-nc-masked'),
+    JSON.stringify(clear.parsed?.inputs.find((i) => i.id === 'pw')),
+  );
+
+  t.section('long runs, never described, scroll');
+  t.check(
+    'past 100 items of a list and 100 rows of a table, the rest are a comment that counts them, and the parent says how many',
+    parsed.listItems === 100 && byId.long?.attrs['data-nc-collapsed'] === '150' && html.includes('<!-- nc-collapsed: 150 more li -->') &&
+      parsed.tableRows === 100 && html.includes('<!-- nc-collapsed: 200 more tr -->'),
+    JSON.stringify({ items: parsed.listItems, rows: parsed.tableRows, long: byId.long?.attrs }),
+  );
+  t.check(
+    'an element never described is an empty element of its size, with nothing of what it says',
+    /<div data-nc-ignored style="display:block;width:\d+px;height:\d+px"><\/div>/.test(html) && !html.includes('4412') && !html.includes('belongs to Jane'),
+    /<[a-z]+ data-nc-ignored[^>]*>/.exec(html)?.[0] ?? 'none',
+  );
+  t.check(
+    "the scroll anchor stands first in the body where the page was scrolled to, and an element scrolled inside the page says where",
+    /^<a id="nc-scroll" style="position:absolute;left:0px;top:300px;width:1px;height:1px"><\/a>$/.test(parsed.bodyFirst ?? '') && byId.scroller?.attrs['data-nc-scroll'] === '0,120',
+    JSON.stringify({ first: parsed.bodyFirst, scroller: byId.scroller?.attrs }),
+  );
+
+  t.section('frames');
+  const frameNamed = (id) => parsed.frames.find((f) => f.id === id);
+  t.check(
+    "each frame's src is a placeholder with the snapshot's nonce and the frame's index in window.frames, its URL masked beside it; srcdoc is removed",
+    out.frames.length >= 7 &&
+      parsed.frames.every((f) => /^nc-frame:N0nce:\d+$/.test(f.src) && !('srcdoc' in f)) &&
+      frameNamed('same')?.['data-nc-frame-url'] === `${blog}/snapshot/frame?token=${token}` &&
+      frameNamed('pay')?.['data-nc-frame-url'] === `${site.origin('pay')}/snapshot/card?token=${token}` &&
+      frameNamed('srcdoc')?.['data-nc-frame-url'] === 'about:srcdoc',
+    JSON.stringify({ written: out.frames, frames: parsed.frames }),
+  );
+  const all = await snapIn({}, { allFrames: true });
+  const top = all.find((f) => f.frameId === 0);
+  const placeholders = new Map(parsed.frames.map((f) => [Number(f.src.split(':').pop()), f.id]));
+  const answered = all.filter((f) => f.frameId !== 0 && !f.error).map((f) => ({ path: f.path, url: f.url, id: placeholders.get(f.path?.[0]) }));
+  t.note(`frames that answered: ${answered.map((f) => `${JSON.stringify(f.path)} ${f.id ?? '?'} ${f.url}`).join('; ')}`);
+  const pay = all.find((f) => f.url?.includes('/snapshot/card'));
+  const inner = all.find((f) => f.url?.includes('depth=2'));
+  t.check(
+    "every frame with an agent serializes itself, its path its index from the top; each top-frame placeholder's index is the path of the frame it shows",
+    top && !top.error && pay && !pay.error && inner && inner.path?.length === 2 &&
+      answered.filter((f) => f.path?.length === 1).every((f) => f.id !== undefined) &&
+      placeholders.get(pay.path?.[0]) === 'pay' && placeholders.get(inner.path?.[0]) === 'same',
+    JSON.stringify(answered),
+  );
+  t.check(
+    "the card frame of another origin masks its card number and security code, in its own snapshot",
+    pay?.parsed?.inputs.find((i) => i.id === 'number')?.attrs['data-nc-masked'] === 'card' && pay.parsed.inputs.find((i) => i.id === 'cvc')?.attrs['data-nc-masked'] === 'card-security-code' && !pay.html.includes('4111') && !pay.html.includes('737'),
+    JSON.stringify(pay?.parsed?.inputs),
+  );
+
+  t.section('canvas');
+  const canvas = (id) => parsed.canvases.find((c) => c.id === id);
+  const webp = out.parts.find((p) => p.mimeType === 'image/webp');
+  t.check(
+    'a canvas drawn is encoded to WebP, as a part set as its background; one tainted by an image of another origin, and one with no pixels, say so and have none',
+    canvas('drawn')?.['data-nc-canvas'] === 'webp' && /^background-image:url\("\.\.\/b\/nc-part:N0nce:\d+\.webp"\);background-size:100% 100%;background-repeat:no-repeat$/.test(canvas('drawn').style ?? '') &&
+      webp?.encoding === 'base64' && webp.data.length > 20 && atob(webp.data.slice(0, 16)).startsWith('RIFF') &&
+      canvas('tainted')?.['data-nc-canvas'] === 'tainted' && !canvas('tainted').style &&
+      canvas('empty')?.['data-nc-canvas'] === 'blank',
+    JSON.stringify(parsed.canvases),
+  );
+  const capped = await snapIn({ canvasPixels: 100 });
+  t.check(
+    'past the pixels a snapshot may encode, a canvas is skipped, and no part is made of it',
+    capped.parsed?.canvases.find((c) => c.id === 'drawn')?.['data-nc-canvas'] === 'skipped' && !capped.parts.some((p) => p.mimeType === 'image/webp'),
+    JSON.stringify(capped.parsed?.canvases),
+  );
+
+  t.section('linked sheets and the sheet cache');
+  const linked = (r) => r.parsed.links.find((l) => l.href?.includes('/snapshot/site.css') && !l.href.includes('cdn'));
+  t.check('a linked sheet whose rules no script changed stays a link', linked(out)?.href === w(`/snapshot/site.css%3Ftoken=${token}`), JSON.stringify(linked(out)));
+  await page.evaluate(() => window.changeSheet());
+  const changed = await snapIn();
+  const from = changed.parsed.styles.find((s) => s.attrs['data-nc-from']);
+  t.check(
+    'once a script inserted a rule into it, it is written from its rules, saying where it came from, its url() and @import written against it',
+    from?.attrs['data-nc-from'] === `${blog}/snapshot/site.css?token=${token}` &&
+      from.text.includes('.inserted-link { color: green; }') &&
+      from.text.includes(`@import url("${w('/snapshot/imported.css')}")`) &&
+      from.text.includes(`url("${w('/snapshot/img/dot.png%3Fv=7')}")`) &&
+      !linked(changed),
+    JSON.stringify(from),
+  );
+  await snapIn({ done: true, nonce: 'Cache1', forget: true });
+  const cached = await snapIn({ nonce: 'Cache2' });
+  const cachedBig = cached.parsed.links.find((l) => l.id === 'big');
+  t.check(
+    "a sheet hoisted into a part that was stored is named by its digest in the capture's next snapshot, and not sent again",
+    /^\.\.\/b\/a{63}1\.css$/.test(cachedBig?.href ?? '') && !cached.parts.some((p) => p.mimeType === 'text/css') && cached.reused.some((r) => r.digest === `sha256:${'a'.repeat(63)}1`),
+    JSON.stringify({ big: cachedBig, reused: cached.reused, parts: cached.parts.map((p) => p.part) }),
+  );
+  const otherCapture = await snapIn({ nonce: 'Cache3', cacheKey: 'cap-2' });
+  t.check(
+    "another capture's snapshot reads the sheet again, as its project may not have the part",
+    otherCapture.parsed.links.find((l) => l.id === 'big')?.href?.includes('nc-part:Cache3:') && otherCapture.parts.some((p) => p.mimeType === 'text/css'),
+    JSON.stringify(otherCapture.parsed.links.find((l) => l.id === 'big')),
+  );
+  await page.evaluate(() => document.getElementById('big').sheet.insertRule('.big-new { color: red; }', 0));
+  const grown = await snapIn({ nonce: 'Cache4' });
+  t.check(
+    'a cached sheet that a script added a rule to is read again',
+    grown.parts.some((p) => p.mimeType === 'text/css' && p.text.includes('.big-new')),
+    JSON.stringify(grown.parts.map((p) => p.part)),
+  );
+
+  t.section('budgets');
+  const timed = await snapIn({ jump: 1, limits: { ms: 40, check: 10 } });
+  t.check(
+    'past its time, as a clock that jumps reads it, the walk stops, closes what is open and says why; what it wrote parses as a whole document',
+    timed.truncated === 'time' && timed.parsed.htmlAttrs?.['data-nc-truncated'] === 'time' && timed.html.endsWith('</html>') && timed.nodes < out.nodes,
+    JSON.stringify({ truncated: timed.truncated, nodes: timed.nodes, end: timed.html.slice(-60) }),
+  );
+  const few = await snapIn({ limits: { elements: 60, check: 10 } });
+  t.check(
+    'past its elements, the same, as elements',
+    few.truncated === 'elements' && few.parsed.htmlAttrs?.['data-nc-truncated'] === 'elements' && few.html.endsWith('</html>') && few.nodes <= 71,
+    JSON.stringify({ truncated: few.truncated, nodes: few.nodes }),
+  );
+  const short = await snapIn({ limits: { chars: 5_000, check: 10 } });
+  t.check('past its characters, the same, as bytes', short.truncated === 'bytes' && short.html.endsWith('</html>') && short.chars < 8_000, JSON.stringify({ truncated: short.truncated, chars: short.chars }));
+  t.check('the page was not changed: its scripts ran once', (await page.evaluate(() => window.headScript)) === 2 && (await page.evaluate(() => window.bad)) === undefined, String(await page.evaluate(() => window.headScript)));
+});

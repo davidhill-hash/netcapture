@@ -2061,6 +2061,173 @@ const pages = {
   },
 
   /**
+   * What a snapshot is checked against, rule by rule
+   * (test/e2e/scenarios/snapshot.mjs): a <base> under which every relative
+   * URL resolves, a linked stylesheet a script changes once called
+   * (window.changeSheet()), one that stays as it is, with a query, one with
+   * no extension, and one of another origin; an inline style a script added
+   * a rule to, with url(), :defined and a string that would close it, one
+   * over 16 KB, and adopted sheets; open and closed shadow roots and a slot;
+   * an undefined custom element; scripts, handlers, javascript: links,
+   * <meta http-equiv>, preloads, integrity, nonce and ping, an object and an
+   * embed, and data-nc-* attributes of the page's own; links, an image map,
+   * a form with an empty action and a button with a formaction, and one with
+   * credentials filled in by script, split one-time-code boxes, a select
+   * named as a PIN and fields named as a form's own properties; images by
+   * srcset, behind a redirect, from a blob: and data: URLs, small and over
+   * 256 KB; canvases drawn, tainted by an image of another origin, and
+   * empty; an element Never describe keeps out (.account), a list of 250
+   * items and a table of 300 rows, a scrolled element inside the page and
+   * the page scrolled; SVG with a use, an image, a link and a style; and
+   * frames: of the same origin, with a frame of its own, the card form on
+   * pay.example.test, srcdoc, about:blank written by script, sandboxed, and
+   * two small ad-like frames on cdn.example.test, one of 1x1. Ready when its
+   * body's data-ready is yes.
+   */
+  snapshotCases: ({ token, pay, cdn }) => {
+    const big = Array.from({ length: 600 }, (_, i) => `.big-${i} { color: rgb(${i % 256}, 10, 20); margin-left: ${i}px; }`).join('\n');
+    const items = Array.from({ length: 250 }, (_, i) => `<li>Item ${i + 1}</li>`).join('');
+    const rows = Array.from({ length: 300 }, (_, i) => `<tr><td>Row ${i + 1}</td></tr>`).join('');
+    const boxes = Array.from({ length: 6 }, (_, i) => `<input class="otp" inputmode="numeric" maxlength="1" name="otp${i + 1}" aria-label="Digit ${i + 1}">`).join('');
+    return html(
+      `Snapshot ${token}`,
+      `<main>
+         <h1>Snapshot cases</h1>
+         <p class="bg quote" id="hello" onclick="alert(1)" data-nc-href="https://evil.example.test/" integrity="sha256-abc" crossorigin="anonymous" nonce="n1" ping="ping">Hello</p>
+         <div id="styled" style="background:url(img/dot.png?v=8);width:4px;height:4px"></div>
+         <p><a id="next" href="next?x=1&amp;token=${token}" ping="ping">Next</a> <a id="js" href="javascript:alert(1)">JS</a></p>
+         <img id="img" src="img/dot.png?v=4" srcset="img/dot.png?v=4 1x, img/dot.png?v=5 2x" sizes="10px" alt="dot" onerror="alert(1)">
+         <img id="redirected" src="/redirect?to=/image.png" alt="redirected">
+         <img id="blobimg" alt="blob"> <img id="small-data" alt="small" src="data:image/png;base64,${PNG.toString('base64')}"> <img id="big-data" alt="big">
+         <map name="m"><area id="area" href="next?area=1" shape="rect" coords="0,0,1,1" alt="area"></map>
+         <form id="search" action="" method="get"><input name="q" id="q"><button id="go" formaction="search?from=button">Go</button></form>
+         <form id="login" action="login?token=${token}" method="post" aria-label="Sign in">
+           <input type="hidden" name="_csrf" value="csrf-${token}">
+           <input type="hidden" name="page" value="cases">
+           <label>Email <input id="email" name="email"></label>
+           <label>Password <input type="password" id="pw" name="password"></label>
+           <label>Note <input id="note" name="note"></label>
+           <input name="children" value="kids"><input name="attributes" value="attrs"><input name="firstChild" value="first">
+           <label><input type="checkbox" id="remember" name="remember"> Remember</label>
+           <select id="plan" name="plan"><option>free</option><option>pro</option></select>
+           <select id="pin" name="pin"><option>1234</option><option>9876</option></select>
+           <textarea id="bio" name="bio">first</textarea>
+           <p>${boxes}</p>
+         </form>
+         <x-later id="later">later</x-later>
+         <open-host id="open-host"><span slot="label">Slotted label</span></open-host>
+         <closed-host id="closed-host"></closed-host>
+         <canvas id="drawn" width="40" height="20"></canvas> <canvas id="tainted" width="10" height="10"></canvas> <canvas id="empty" width="0" height="0"></canvas>
+         <object id="obj" data="movie.swf" width="120" height="60"></object> <embed id="emb" src="clip.swf" width="80" height="40">
+         <p class="account">Account 4412 belongs to Jane</p>
+         <ul id="long">${items}</ul>
+         <table id="rows"><tbody>${rows}</tbody></table>
+         <div id="scroller" style="height:100px;overflow:auto"><div style="height:1000px">tall</div></div>
+         <svg id="svg" width="20" height="20"><defs><symbol id="sym"><rect width="5" height="5"/></symbol></defs><use href="#sym"/><image href="img/dot.png?v=6" width="5" height="5"/><a href="next?svg=1"><text y="10">svg link</text></a><style>.svg-r { fill: red } .amp::after { content: "a&amp;b" }</style></svg>
+         <noscript><p>noscript text</p></noscript>
+         <iframe id="same" src="frame?token=${token}" width="300" height="150"></iframe>
+         <iframe id="pay" src="${pay}/snapshot/card?token=${token}" width="320" height="160"></iframe>
+         <iframe id="srcdoc" srcdoc="<p>srcdoc frame</p>" width="200" height="100"></iframe>
+         <iframe id="blank" width="200" height="100"></iframe>
+         <iframe id="sandboxed" sandbox="" srcdoc="<p>sandboxed frame</p>" width="200" height="100"></iframe>
+         <iframe id="ad1" src="${cdn}/snapshot/ad?token=${token}&amp;n=1" width="120" height="60"></iframe>
+         <iframe id="ad2" src="${cdn}/snapshot/ad?token=${token}&amp;n=2" width="1" height="1"></iframe>
+       </main>
+       <div style="height:3000px">spacer</div>`,
+      `const $ = (id) => document.getElementById(id);
+       window.headScript = (window.headScript || 0) + 1;
+       window.changeSheet = () => {
+         const sheet = [...document.styleSheets].find((s) => s.href && s.href.includes('/snapshot/site.css') && !s.href.includes('from=cdn'));
+         sheet.insertRule('.inserted-link { color: green; }', sheet.cssRules.length);
+       };
+       $('inline').sheet.insertRule('.inserted-inline { color: blue; }', 0);
+       // A rule whose string would close the element, as only a script can write one.
+       $('inline').sheet.insertRule('.quote::after { content: "</style><script>window.bad = 1<\\/script>"; }', $('inline').sheet.cssRules.length);
+       const docSheet = new CSSStyleSheet();
+       docSheet.replaceSync('.adopted-doc { color: purple; }');
+       document.adoptedStyleSheets = [docSheet];
+       customElements.define('open-host', class extends HTMLElement {
+         constructor() {
+           super();
+           const shadow = this.attachShadow({ mode: 'open', delegatesFocus: true });
+           shadow.innerHTML = '<b>Open shadow</b><slot name="label"></slot>';
+           const sheet = new CSSStyleSheet();
+           sheet.replaceSync('b { color: orange; }');
+           shadow.adoptedStyleSheets = [sheet];
+         }
+       });
+       customElements.define('closed-host', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<i>Closed shadow</i><style>i { color: navy; }</style>'; }
+       });
+       const drawn = $('drawn').getContext('2d');
+       drawn.fillStyle = 'red';
+       drawn.fillRect(0, 0, 40, 20);
+       const png = Uint8Array.from(atob('${PNG.toString('base64')}'), (c) => c.charCodeAt(0));
+       $('blobimg').src = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
+       $('big-data').src = 'data:image/png;base64,' + 'A'.repeat(300000);
+       $('email').value = 'jane@example.test';
+       $('pw').value = 'Tr0ub4dor&3';
+       $('note').value = '4111 1111 1111 1111';
+       $('remember').checked = true;
+       $('plan').value = 'pro';
+       $('pin').value = '9876';
+       $('bio').value = 'Bio typed';
+       [...document.querySelectorAll('.otp')].forEach((box, i) => (box.value = String(i + 1)));
+       const written = $('blank').contentDocument;
+       written.open();
+       written.write('<p id="written">written frame</p>');
+       written.close();
+       $('scroller').scrollTop = 120;
+       const frames = [...document.querySelectorAll('iframe[src]')].map((f) => new Promise((resolve) => f.addEventListener('load', resolve, { once: true })));
+       const tainted = new Promise((resolve) => {
+         const image = new Image();
+         image.onload = () => { $('tainted').getContext('2d').drawImage(image, 0, 0); resolve(); };
+         image.onerror = resolve;
+         image.src = '${cdn}/image.png?token=${token}';
+       });
+       Promise.all([...frames, tainted, new Promise((r) => (document.readyState === 'complete' ? r() : addEventListener('load', r, { once: true })))]).then(() => {
+         scrollTo(0, 300);
+         document.body.dataset.ready = 'yes';
+       });`,
+      `<base href="/snapshot/">
+       <link rel="stylesheet" href="site.css?token=${token}">
+       <link rel="stylesheet" href="plain.css?v=3&amp;token=${token}">
+       <link rel="stylesheet" href="style?token=${token}">
+       <link rel="stylesheet" href="${cdn}/snapshot/site.css?token=${token}&amp;from=cdn">
+       <link rel="preload" href="plain.css" as="style"><link rel="prefetch" href="next"><link rel="manifest" href="manifest.json"><link rel="dns-prefetch" href="//cdn.example.test">
+       <meta http-equiv="refresh" content="3600;url=https://other.example.test/">
+       <meta http-equiv="content-security-policy" content="object-src 'none'">
+       <meta name="referrer" content="no-referrer">
+       <meta name="csrf-token" content="meta-${token}">
+       <style id="inline">body { margin: 0 } .bg { background: url("img/dot.png?v=1") } x-later:not(:defined) { opacity: .5 } x-later:defined { opacity: 1 }</style>
+       <style id="big">${big}</style>
+       <script>window.headScript = 1;</script>`,
+    );
+  },
+
+  /** A frame of the snapshot cases' own origin, with a frame of its own when `depth` is 1, its own style and a field. */
+  snapshotFrame: ({ token, depth }) =>
+    html(
+      `Frame ${token} ${depth}`,
+      `<p class="framed">Same-origin frame ${depth}</p><label>City <input id="city" name="city" value="Leeds"></label>${depth < 2 ? `<iframe id="inner" src="frame?token=${token}&amp;depth=2" width="120" height="60"></iframe>` : ''}`,
+      'document.body.dataset.ready = "yes";',
+      '<style>.framed { color: green; }</style>',
+    ),
+
+  /** The card form of another origin, its fields filled in by script. */
+  snapshotCard: ({ token }) =>
+    html(
+      `Card ${token}`,
+      `<form aria-label="Card"><p>Pay with card</p><label>Card number <input id="number" name="cardnumber" autocomplete="cc-number"></label><label>CVC <input id="cvc" name="cvc" autocomplete="cc-csc"></label></form>`,
+      `document.getElementById('number').value = '4111111111111111';
+       document.getElementById('cvc').value = '737';
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /** A small frame as an advertisement is, numbered. */
+  snapshotAd: ({ token, n }) => html(`Ad ${token} ${n}`, `<p>Ad ${n}</p>`),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded; with `?frame=root`, the server's
    * `/` instead, the reference server's plain-text page, which, unlike its
@@ -2496,6 +2663,20 @@ function routes(site) {
     if (!['table', 'divs', 'bare'].includes(layout)) throw new BadRequest('bad layout');
     sendHtml(res, pages.outlineStorm({ token: p.text('token', 'storm'), rows: p.int('rows', 3000, { min: 1, max: 30000 }), layout }));
   });
+  // Snapshots (see pages.snapshotCases and the pages it frames). Its <base> is /snapshot/.
+  const snapToken = (url) => params(url).text('token', 'snapshot');
+  r.set('/snapshot/cases', (req, res, url) => sendHtml(res, pages.snapshotCases({ token: snapToken(url), pay: site.origin('pay'), cdn: site.origin('cdn') })));
+  r.set('/snapshot/frame', (req, res, url) => sendHtml(res, pages.snapshotFrame({ token: snapToken(url), depth: params(url).int('depth', 1, { min: 1, max: 2 }) })));
+  r.set('/snapshot/card', (req, res, url) => sendHtml(res, pages.snapshotCard({ token: snapToken(url) })));
+  r.set('/snapshot/ad', (req, res, url) => sendHtml(res, pages.snapshotAd({ token: snapToken(url), n: params(url).int('n', 1, { max: 9 }) })));
+  r.set('/snapshot/next', (req, res, url) => sendHtml(res, html(`Next ${snapToken(url)}`, '<p>next</p>')));
+  /** A stylesheet with a background relative to it and an @import, which the cases' script adds a rule to. */
+  r.set('/snapshot/site.css', (req, res) => send(res, 200, 'text/css', '@import url("imported.css");\n.bg-link { background: url("img/dot.png?v=7"); }\n'));
+  r.set('/snapshot/imported.css', (req, res) => send(res, 200, 'text/css', '.imported { color: teal; }\n'));
+  r.set('/snapshot/plain.css', (req, res) => send(res, 200, 'text/css', '.plain { color: gray; }\n'));
+  /** A stylesheet whose URL has no extension. */
+  r.set('/snapshot/style', (req, res) => send(res, 200, 'text/css', '.extensionless { color: black; }\n'));
+  r.set('/snapshot/img/dot.png', (req, res) => send(res, 200, 'image/png', PNG));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

@@ -743,6 +743,40 @@ try {
     assert.equal((await fetch(local('/outline/storm?layout=flat'))).status, 400);
   });
 
+  await check('/snapshot/cases holds what a snapshot is checked against, with its frames, sheets and image', async () => {
+    const cases = await (await fetch(local('/snapshot/cases?token=sc'))).text();
+    for (const part of [
+      '<title>Snapshot sc</title>',
+      '<base href="/snapshot/">',
+      '<link rel="stylesheet" href="plain.css?v=3&amp;token=sc">',
+      `<link rel="stylesheet" href="${site.origin('cdn')}/snapshot/site.css?token=sc&amp;from=cdn">`,
+      'content: "</style><script>window.bad = 1<\\/script>"; }\', $(\'inline\').sheet.cssRules.length);',
+      '<p class="account">Account 4412 belongs to Jane</p>',
+      '<input type="hidden" name="_csrf" value="csrf-sc">',
+      `<iframe id="pay" src="${site.origin('pay')}/snapshot/card?token=sc"`,
+      '<iframe id="sandboxed" sandbox="" srcdoc="<p>sandboxed frame</p>"',
+      "attachShadow({ mode: 'closed' })",
+      "$('pw').value = 'Tr0ub4dor&3';",
+      'window.changeSheet = () =>',
+    ]) {
+      assert.ok(cases.includes(part), part);
+    }
+    assert.equal(cases.match(/<li>Item \d+<\/li>/g)?.length, 250);
+    assert.equal(cases.match(/<tr><td>Row \d+<\/td><\/tr>/g)?.length, 300);
+    assert.ok(cases.match(/\.big-\d+ \{/g)?.length === 600 && cases.length > 30_000, 'the style over 16 KB');
+    const frame = await (await fetch(local('/snapshot/frame?token=sc'))).text();
+    assert.ok(frame.includes('src="frame?token=sc&amp;depth=2"') && !(await (await fetch(local('/snapshot/frame?token=sc&depth=2'))).text()).includes('<iframe'), frame);
+    const card = await (await fetch(local('/snapshot/card?token=sc', 'pay'))).text();
+    assert.ok(card.includes('autocomplete="cc-number"') && card.includes("value = '4111111111111111'"), card);
+    assert.ok((await (await fetch(local('/snapshot/ad?token=sc&n=2', 'cdn'))).text()).includes('<p>Ad 2</p>'));
+    const sheet = await fetch(local('/snapshot/site.css'));
+    assert.equal(sheet.headers.get('content-type'), 'text/css');
+    assert.ok((await sheet.text()).includes('@import url("imported.css");'));
+    assert.equal((await fetch(local('/snapshot/style'))).headers.get('content-type'), 'text/css');
+    assert.equal((await fetch(local('/snapshot/img/dot.png'))).headers.get('content-type'), 'image/png');
+    assert.equal((await fetch(local('/snapshot/frame?depth=3'))).status, 400);
+  });
+
   await check('/activity-leave asks before it is left, and links to /activity-next', async () => {
     const page = await (await fetch(local('/activity-leave?token=ac'))).text();
     assert.ok(page.includes('<title>Leave ac</title>') && page.includes('href="/activity-next?token=ac&amp;left=1"'), page);
