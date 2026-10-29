@@ -22,6 +22,7 @@ import {
   canonicalBase64,
   inlined,
   jsonStringBytes,
+  jsonStringPrefix,
   payloadFor,
   referenceDigest,
   referencesOf,
@@ -68,6 +69,16 @@ check('a body of 64 KiB or more is a blob, an op leaves 64 KiB of the limit, a h
     '\ud83d',
     'x'.repeat(10_000) + 'é'.repeat(5_000),
   ];
+  check('jsonStringPrefix is the longest start of a text whose JSON string fits, never half a surrogate pair', () => {
+    for (const text of samples) {
+      for (const max of [2, 3, 7, 50, jsonStringBytes(text) - 1, jsonStringBytes(text)]) {
+        const end = jsonStringPrefix(text, max);
+        assert.ok(jsonStringBytes(text.slice(0, end)) <= Math.max(2, max), JSON.stringify(text).slice(0, 60));
+        if (end < text.length) assert.ok(jsonStringBytes(text.slice(0, end + (/[\ud800-\udbff]/.test(text[end]) && /[\udc00-\udfff]/.test(text[end + 1] ?? '') ? 2 : 1))) > max);
+        assert.ok(!/[\ud800-\udbff]$/.test(text.slice(0, end)) || !/^[\udc00-\udfff]/.test(text.slice(end)));
+      }
+    }
+  });
   check('jsonStringBytes counts the UTF-8 bytes of JSON.stringify, escapes and lone surrogates included', () => {
     for (const text of samples) assert.equal(jsonStringBytes(text), Buffer.byteLength(JSON.stringify(text)), JSON.stringify(text).slice(0, 60));
   });

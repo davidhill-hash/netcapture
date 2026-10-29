@@ -815,8 +815,9 @@ snapshot's HTML: neither the extension nor the web UI renders it.
   tab is snapshotted at most once every 2 seconds, but
   for those two: one asked for sooner waits for its time, and one asked for
   meanwhile takes its place, the one it replaced recorded as skipped for
-  the rate. A capture takes at most 600; a snapshot cut short by a budget
-  doubles the time before its document's next, and a document cut short
+  the rate. A capture takes at most 600; a snapshot cut short by a budget,
+  or to fit one upload, or too large to store at all, doubles the time
+  before its document's next, and a document cut short
   twice is snapshotted only at its load and by Snapshot now.
 - **Which frames.** The service worker surveys the tab's frames, each
   agent saying where it is, its index in `window.frames` of each frame
@@ -880,7 +881,9 @@ snapshot's HTML: neither the extension nor the web UI renders it.
 
 A snapshot's walk runs on the page's main thread, in one synchronous call,
 so its time is what the page cannot use meanwhile. It is bounded by its
-budgets: 100,000 elements, 8 million characters and 250 ms, the clock read
+budgets: 100,000 elements, 8 million characters (fewer when one upload to
+the server carries less, as on Vercel, where the worker then cuts a document
+still too large where one upload ends) and 250 ms, the clock read
 every 500 elements and after each stylesheet read from its rules, past
 which it stops, closes what is open and says so. Past a long run's first 100
 rows, items or options, the rest are counted, not walked, and a stylesheet

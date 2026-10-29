@@ -33,6 +33,7 @@
 // (`_blob`), and the blobs go with it into the local queue, uploaded before
 // the chunk that carries the event (docs/protocol.md, the blobs feature).
 
+import { jsonStringBytes, jsonStringPrefix } from './blobs.js';
 import { onPageSites, siteOf } from './policy.js';
 
 /** Snapshots: at most `perCapture` a capture, one a tab every `gapMs`, `frames` frames, `parts` parts, `resources` resources of at most `redirects` hops, frames waited for `waitMs`, canvases of `canvasPixels` in all; a frame is shown when at least `frameW` x `frameH`. */
@@ -346,8 +347,10 @@ function withoutExcluded(html, frameUrl) {
  * and data-nc-missing for one not taken, is masked, made well-formed and
  * hashed. A part or a frame's document too large for one upload is left
  * out as one not taken, as is each part past `maxParts`, so that the event
- * that names them fits its size; a top document too large is no snapshot
- * at all. A
+ * that names them fits its size. A document too large is cut where `room`
+ * (what one upload carries of a text, see cutToFit()) ends, and what it no
+ * longer names, frames and parts, is left out; a frame's that cannot be is
+ * left out, and a top document that cannot be is no snapshot at all. A
  * frame whose placeholder the frame it is in did not write, as one inside
  * an element never described, is left out whole.
  *
@@ -355,10 +358,10 @@ function withoutExcluded(html, frameUrl) {
  * `frames` ({ path, url, doc }) with `{ mimeType, _blob }`, `parts` their
  * references, `blobs` what is to be stored ({ digest, bytes, encoding,
  * payload, have }), and `digests` each part's placeholder to { digest,
- * bytes }, for the agents' sheet cache — or null when the top document did
- * not fit.
+ * bytes }, for the agents' sheet cache, and `cut`, whether a document was
+ * cut to fit — or null when the top document did not fit.
  */
-export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text, frameUrl = () => true, maxParts = SNAPSHOT_LIMITS.parts }) {
+export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text, frameUrl = () => true, maxParts = SNAPSHOT_LIMITS.parts, room = Infinity }) {
   if (!NONCE.test(String(nonce))) throw new Error('a snapshot needs a nonce of 8 to 64 letters and digits');
   // Only frames the frame they are in wrote a placeholder for, from the top
   // down: one inside an element never described has none, and nothing of it
@@ -408,6 +411,9 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
   }
   const placeholder = new RegExp(`"nc-frame:${nonce}:(\\d+)"`, 'g');
   const docs = new Map();
+  const docBlobs = new Map();
+  const finals = new Map();
+  const cut = new Set();
   for (const frame of [...frames].sort((a, b) => b.path.length - a.path.length)) {
     const key = keyOf(frame.path);
     const html = maskText(
@@ -416,23 +422,70 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
         return child ? `"../s/${child._blob.digest.slice(7)}"` : '"about:blank" data-nc-missing=""';
       }),
     ).toWellFormed();
-    const bytes = utf8.encode(html);
-    const digest = await hash(bytes);
-    const blob = { digest, bytes: bytes.length, encoding: 'text', payload: html, have: false };
+    let blob = await docBlob(html, hash);
     if (!fits(blob)) {
-      if (frame.path.length === 0) return null;
-      continue;
+      // Too large for one upload: cut where one upload ends, as the walk cuts a document at a budget.
+      const shorter = cutToFit(html, room);
+      blob = shorter === null ? null : await docBlob(shorter, hash);
+      if (!blob || !fits(blob)) {
+        if (frame.path.length === 0) return null;
+        continue;
+      }
+      cut.add(key);
     }
-    blobs.set(digest, blob);
-    docs.set(key, { mimeType: 'text/html', _blob: { digest, bytes: bytes.length } });
+    finals.set(key, blob.payload);
+    docBlobs.set(key, blob);
+    docs.set(key, { mimeType: 'text/html', _blob: { digest: blob.digest, bytes: blob.bytes } });
   }
   const top = docs.get('');
   if (!top) return null;
+  // What the documents still name, from the top down: a document cut short
+  // no longer names the frames and parts past where it was cut.
+  const named = new Set(['']);
+  for (const frame of [...frames].sort((a, b) => a.path.length - b.path.length)) {
+    const key = keyOf(frame.path);
+    if (key && docs.has(key) && named.has(keyOf(frame.path.slice(0, -1))) && finals.get(keyOf(frame.path.slice(0, -1))).includes(`"../s/${docs.get(key)._blob.digest.slice(7)}"`)) named.add(key);
+  }
+  const texts = [...named].map((key) => finals.get(key));
+  const used = (digest) => !cut.size || texts.some((text) => text.includes(`../b/${digest.slice(7)}.`));
+  const kept = [...parts.values()].filter((part) => used(part._blob.digest));
+  for (const [placeholder, stored] of Object.entries(digests)) if (!used(stored.digest)) delete digests[placeholder];
+  const stored = new Map();
+  for (const part of kept) if (blobs.has(part._blob.digest)) stored.set(part._blob.digest, blobs.get(part._blob.digest));
+  for (const key of named) stored.set(docBlobs.get(key).digest, docBlobs.get(key));
   const stitched = frames
-    .filter((f) => f.path.length && docs.has(keyOf(f.path)))
+    .filter((f) => f.path.length && named.has(keyOf(f.path)))
     .sort((a, b) => a.path.length - b.path.length || keyOf(a.path).localeCompare(keyOf(b.path)))
     .map((f) => ({ path: f.path, ...(typeof f.url === 'string' && f.url ? { url: f.url } : {}), doc: docs.get(keyOf(f.path)) }));
-  return { doc: top, frames: stitched, parts: [...parts.values()], blobs: [...blobs.values()], digests };
+  return { doc: top, frames: stitched, parts: kept, blobs: [...stored.values()], digests, cut: [...cut].filter((key) => named.has(key)).length > 0 };
+}
+
+/** A document as the blob it is stored as, hashed. */
+async function docBlob(html, hash) {
+  const bytes = utf8.encode(html);
+  return { digest: await hash(bytes), bytes: bytes.length, encoding: 'text', payload: html, have: false };
+}
+
+/** What a document cut short says of itself, on its <html>. */
+const CUT_MARK = ' data-nc-truncated="bytes"';
+
+/**
+ * A document cut to what one upload carries, `room` bytes of its text as a
+ * JSON string (jsonStringBytes()): before the last tag that starts within
+ * them, so that no tag is cut in two and the parser closes what is open,
+ * its <html> saying data-nc-truncated="bytes" unless it says it was cut
+ * short already. Null when no such cut leaves more than its start.
+ */
+function cutToFit(html, room) {
+  if (!Number.isFinite(room)) return null;
+  const end = jsonStringPrefix(html, room - (jsonStringBytes(CUT_MARK) - 2));
+  const at = html.lastIndexOf('<', end);
+  const open = /<html(?=[\s>])/i.exec(html);
+  const start = open ? html.indexOf('>', open.index) + 1 : 0;
+  if (at <= start || end >= html.length) return null;
+  const kept = html.slice(0, at);
+  if (!open || html.slice(open.index, start).includes(' data-nc-truncated=')) return kept;
+  return `${kept.slice(0, open.index + 5)}${CUT_MARK}${kept.slice(open.index + 5)}`;
 }
 
 // --- masking what was typed --------------------------------------------------------
@@ -591,6 +644,7 @@ export function newNonce() {
  *   screenshot(tabId)                      { data, w, h } (base64 WebP) or { skipped }
  *   hash(bytes)                            a digest
  *   fits(blob)                             whether a blob fits one upload
+ *   blobRoom()                             what one upload carries of a text blob, as jsonStringBytes() counts it
  *   room()                                 the bytes the local queue has left
  *   maskText(text)                         a document's text with the values of credential fields masked
  *   frameUrl(url)                          whether a frame at `url` may be named: not excluded, nor the server's
@@ -721,7 +775,16 @@ export class SnapshotRecorder {
     // The page the survey found must be one the capture records, of the document the tab showed.
     if (!top || topReport?.prerendering || !this.page.recordable(topReport?.url) || !this.stillAt(tabId, document)) return null;
     const nonce = this.nonce();
-    const request = { nonce, cacheKey: this.cacheKey, mask: this.mask, ignore: this.ignore, canvasPixels: Math.floor(this.limits.canvasPixels / chosen.length) };
+    // What one upload carries of a document: the walk stops there, as at its own budget.
+    const room = Number(this.deps.blobRoom?.());
+    const request = {
+      nonce,
+      cacheKey: this.cacheKey,
+      mask: this.mask,
+      ignore: this.ignore,
+      canvasPixels: Math.floor(this.limits.canvasPixels / chosen.length),
+      ...(Number.isSafeInteger(room) && room > 0 ? { chars: room } : {}),
+    };
     // Each frame serializes itself; the top frame's is waited for, the others' at most waitMs once it is in.
     const replies = chosen.map((frame) => this.deps.serialize(tabId, frame, { ...request, adopt: frame.adopt }).catch(() => null));
     const topReply = await replies[0];
@@ -746,14 +809,22 @@ export class SnapshotRecorder {
     const topResult = results.find((r) => r.path.length === 0);
     if (!this.stillAt(tabId, document) || (topResult && !this.page.recordable(topResult.url))) return null;
     if (!topResult) return this.skipped(tabId, want, 'timeout');
-    const stitched = await stitch(results, { nonce, hash: this.deps.hash, fits: this.deps.fits, maskText: this.deps.maskText, frameUrl: this.deps.frameUrl });
-    if (!stitched) return this.skipped(tabId, want, 'too-large');
+    const stitched = await stitch(results, { nonce, hash: this.deps.hash, fits: this.deps.fits, maskText: this.deps.maskText, frameUrl: this.deps.frameUrl, room: Number.isSafeInteger(room) && room > 0 ? room : Infinity });
+    if (!stitched) {
+      // Too large even cut: its document's next snapshot waits twice as long, as for one cut short.
+      tab.cut += 1;
+      return this.skipped(tabId, want, 'too-large');
+    }
     const urls = [...new Set(results.flatMap((r) => (Array.isArray(r.urls) ? r.urls.filter((u) => typeof u === 'string') : [])))];
     // What the page loaded and is still being filed is in the assets map before it is read.
     await this.deps.filed?.();
     const pageRef = this.page.page(tabId);
     const { resources, missing } = resourceMap(urls, this.assets, { pageUrls: pageRef ? this.assets.pageUrls(pageRef) : [], max: this.limits.resources, hops: this.limits.redirects });
-    const truncated = ['elements', 'bytes', 'time'].includes(topResult.truncated) ? topResult.truncated : results.find((r) => ['elements', 'bytes', 'time'].includes(r.truncated))?.truncated;
+    const truncated = ['elements', 'bytes', 'time'].includes(topResult.truncated)
+      ? topResult.truncated
+      : stitched.cut
+        ? 'bytes'
+        : results.find((r) => ['elements', 'bytes', 'time'].includes(r.truncated))?.truncated;
     const viewport = viewportOf(topResult.viewport);
     const fields = {
       kind: 'snapshot',

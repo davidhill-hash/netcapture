@@ -681,7 +681,9 @@ project uses [Semantic Versioning](https://semver.org/).
   words, shows it as a word of its own, never in the markup), the scroll
   position, long runs past
   100 collapsed, elements never described as empty ones of their size, and
-  budgets of 100,000 elements, 8 million characters and 250 ms, past which
+  budgets of 100,000 elements, 8 million characters (or what one
+  upload carries, where the worker cuts a document still larger) and
+  250 ms, past which
   it closes what is open and says so. The resources it uses are written as
   `../w/<scheme>/<host><path>`, which the event's resource map gives the
   stored body of, through redirects. At most 8 frames are taken in, the top

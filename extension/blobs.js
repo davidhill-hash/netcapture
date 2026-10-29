@@ -64,25 +64,44 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
  * UTF-8 length of anything else.
  */
 export function jsonStringBytes(text) {
+  return jsonWalk(text, Infinity).bytes;
+}
+
+/**
+ * The length of the longest start of `text` whose JSON string, counted as
+ * jsonStringBytes() counts it, takes at most `max` bytes: where a text too
+ * large for one blob op is cut. A surrogate pair is never cut in two.
+ */
+export function jsonStringPrefix(text, max) {
+  return jsonWalk(text, max).end;
+}
+
+/** jsonStringBytes() of `text`, and how much of it is read before it would pass `max`: { bytes, end }. */
+function jsonWalk(text, max) {
   let n = 2;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
+    let add;
+    let pair = false;
     if (c < 0x80) {
-      if (c === 0x22 || c === 0x5c) n += 2;
-      else if (c >= 0x20) n += 1;
-      else n += c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
+      if (c === 0x22 || c === 0x5c) add = 2;
+      else if (c >= 0x20) add = 1;
+      else add = c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
     } else if (c < 0x800) {
-      n += 2;
+      add = 2;
     } else if (c >= 0xd800 && c <= 0xdbff && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      n += 4;
-      i += 1;
+      add = 4;
+      pair = true;
     } else if (c >= 0xd800 && c <= 0xdfff) {
-      n += 6;
+      add = 6;
     } else {
-      n += 3;
+      add = 3;
     }
+    if (n + add > max) return { bytes: n, end: i };
+    n += add;
+    if (pair) i += 1;
   }
-  return n;
+  return { bytes: n, end: text.length };
 }
 
 /** The member a blob op sends its payload in: `data` for base64, `text` for text. */

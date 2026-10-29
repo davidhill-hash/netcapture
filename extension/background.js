@@ -1884,9 +1884,12 @@ function shotDeps(run) {
     },
     hash: sha256,
     fits(blob) {
-      const { ctx } = run;
-      const limit = !ctx.handshaken && run.serverLimit ? run.serverLimit : ctx.uploader.maxChunkBytes;
-      return blobOpBytes({ captureId: run.captureId, project: run.config.project, ...blob }) <= limit - BLOB_OP_MARGIN;
+      return blobOpBytes({ captureId: run.captureId, project: run.config.project, ...blob }) <= blobLimit(run);
+    },
+    // What one blob op carries of a text: its payload as a JSON string, the op's other members aside.
+    blobRoom() {
+      const head = blobOpBytes({ captureId: run.captureId, project: run.config.project, digest: `sha256:${'0'.repeat(64)}`, bytes: 99_999_999, encoding: 'text', payload: '' });
+      return blobLimit(run) - head + 2;
     },
     room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
     maskText: (html) => maskMarkup(html, run.page.mask ? run.page.liveText() : null),
@@ -1901,6 +1904,13 @@ function shotDeps(run) {
         Promise.allSettled([...run.inflight]).then(() => run.writes),
       ),
   };
+}
+
+/** The most bytes one blob op of `run` may take: the request limit the server said, or assumed before it said, less a margin. */
+function blobLimit(run) {
+  const { ctx } = run;
+  const limit = !ctx.handshaken && run.serverLimit ? run.serverLimit : ctx.uploader.maxChunkBytes;
+  return limit - BLOB_OP_MARGIN;
 }
 
 /** How long a snapshot waits for the requests under way to be filed, in milliseconds. */

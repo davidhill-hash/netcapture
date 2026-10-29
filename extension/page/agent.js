@@ -2198,7 +2198,9 @@
 
   /**
    * A snapshot of this frame, as the worker asks for it: { nonce, cacheKey,
-   * mask, ignore, canvasPixels, adopt }, `adopt` the indexes in window.frames
+   * mask, ignore, canvasPixels, chars, adopt }, `chars` the most characters
+   * a document may take when one upload carries less than LIMITS.chars,
+   * `adopt` the indexes in window.frames
    * of frames of this frame's origin that have no agent of their own, which
    * it serializes too. Resolves to { results: [...] }, each with its path.
    * Never in a page being prerendered, and nothing of a frame that is all
@@ -2218,6 +2220,8 @@
       maskUrl: masked ? mask?.maskUrl ?? null : null,
       mask: masked,
       canvasPixels: Number.isSafeInteger(req.canvasPixels) && req.canvasPixels >= 0 ? req.canvasPixels : snapshotter.LIMITS.canvasPixels,
+      // What one upload carries of a document, when it is less than the walk's own budget.
+      limits: Number.isSafeInteger(req.chars) && req.chars > 0 && req.chars < snapshotter.LIMITS.chars ? { ...snapshotter.LIMITS, chars: req.chars } : snapshotter.LIMITS,
     };
     const path = framePath();
     const taken = snapshotter.take(options);

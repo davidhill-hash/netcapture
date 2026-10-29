@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+import { jsonStringBytes } from '../blobs.js';
 import { fitEvent } from '../page.js';
 import {
   ASSET_LIMITS,
@@ -757,6 +758,53 @@ const recorder = (deps, opts = {}) => {
     assert.equal((doc.match(/\.\.\/b\/missing-\d+\.webp/g) ?? []).length, many - SNAPSHOT_LIMITS.parts);
     assert.equal(blobs.length, 1 + SNAPSHOT_LIMITS.parts);
   });
+}
+
+{
+  // A document larger than one blob op carries: cut there, rather than thrown away.
+  const ROOM = 3000;
+  const fitsRoom = (blob) => (blob.encoding === 'text' ? jsonStringBytes(blob.payload) <= ROOM : blob.payload.length <= ROOM);
+  const deps = fakeDeps();
+  deps.survey = async () => [
+    { frameId: 0, documentId: 'D0', path: [], url: 'https://blog.example.com/admin', top: true, visible: true, children: [{ i: 0, url: 'https://blog.example.com/f', w: 300, h: 150, shown: true }] },
+    { frameId: 9, documentId: 'D9', path: [0], url: 'https://blog.example.com/f' },
+  ];
+  deps.serialize = async (tabId, frame, request) => {
+    deps.calls.serialize.push([frame.path, request]);
+    if (frame.path.length) return { results: [{ path: [0], html: '<p>frame</p>', url: 'https://blog.example.com/f', nodes: 1, urls: [], parts: [], reused: [] }] };
+    const rows = Array.from({ length: 400 }, (_, i) => `<p class="row">Row "${i}" é</p>`).join('');
+    return {
+      results: [
+        {
+          path: [],
+          html: `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"></head><body>${rows}<iframe src="nc-frame:${request.nonce}:0"></iframe><link rel="stylesheet" href="../b/nc-part:${request.nonce}:0.css"></body></html>`,
+          url: 'https://blog.example.com/admin',
+          nodes: 404,
+          urls: [],
+          parts: [{ part: `nc-part:${request.nonce}:0`, mimeType: 'text/css', text: '.late { color: red }' }],
+          reused: [],
+        },
+      ],
+    };
+  };
+  deps.fits = fitsRoom;
+  deps.blobRoom = () => ROOM;
+  const { page, rec } = recorder(deps);
+  rec.screenshots = false;
+  await rec.want(7, { reason: 'load', at: 1 });
+  const [{ event, blobs } = {}] = page.events;
+  const doc = blobs?.find((b) => b.digest === event.detail.doc._blob.digest)?.payload ?? '';
+  check("a document larger than one upload carries is cut there, at a tag, said to be cut short (bytes), and what it no longer names is left out; the agent is asked to stop there too", () => {
+    assert.equal(event?.skipped, undefined, JSON.stringify(event));
+    assert.equal(event.truncated, 'bytes');
+    assert.ok(jsonStringBytes(doc) <= ROOM, String(jsonStringBytes(doc)));
+    assert.ok(doc.startsWith('<!DOCTYPE html><html data-nc-truncated="bytes" lang="en"><head>') && doc.endsWith('</p>'), doc.slice(0, 80) + ' … ' + doc.slice(-40));
+    assert.deepEqual([event.detail.frames, event.detail.parts], [undefined, undefined]);
+    assert.equal(blobs.length, 1);
+    assert.ok(deps.calls.done.length && deps.calls.done.every(([, , digests]) => Object.keys(digests).length === 0), 'no part the agents would name later without its blob');
+    assert.equal(deps.calls.serialize[0][1].chars, ROOM);
+  });
+  check("a snapshot cut to fit doubles its document's gap, as one the walk cut short does", () => assert.equal(rec.gap(rec.tabs.get(7)), 2 * SNAPSHOT_LIMITS.gapMs));
 }
 
 console.log(results.join('\n'));
