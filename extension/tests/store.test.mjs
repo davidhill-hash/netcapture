@@ -406,6 +406,82 @@ const referring = (n, response, post = null) => ({
   });
 }
 
+// --- snapshots: events with blobs, and the assets map ---------------------------
+/** A snapshot event whose detail refers to these blobs, as its document and a part. */
+const snapshotEvent = (n, ...digests) => ({
+  id: `boot01.${n}`,
+  kind: 'snapshot',
+  t: 1_789_000_000_000 + n,
+  detail: { doc: { mimeType: 'text/html', _blob: { digest: DIGEST(digests[0]), bytes: 1 } }, parts: digests.slice(1).map((d) => ({ mimeType: 'text/css', _blob: { digest: DIGEST(d), bytes: 1 } })) },
+});
+{
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 's1', project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEvent('s1', snapshotEvent(1, 4, 5), [blob(4), blob(5)]);
+  await store.appendEvent('s1', snapshotEvent(2, 6, 5), [blob(6), blob(5)]);
+  const asset = { url: 'https://blog.example.com/a.css', item: { digest: DIGEST(5), bytes: 9, mimeType: 'text/css', status: 200 } };
+  await store.appendEntry('s1', referring(1, 5), [blob(5)], asset);
+  const rows = await store.blobRows('s1', [DIGEST(4), DIGEST(5), DIGEST(6)]);
+  const assets = await store.assetRows('s1');
+  check("a snapshot's blobs are stored with its event, in its transaction, and counted as an entry's are", () => {
+    assert.deepEqual(rows.map((r) => [r.uses, r.state]), [[1, 'pending'], [3, 'pending'], [1, 'pending']]);
+    const committed = idb.commits.findIndex((ops) => ops.some(([name]) => name === 'events'));
+    assert.ok(idb.commits[committed].some(([name]) => name === 'blobs'));
+  });
+  check('an asset is kept with its entry, under its capture and URL', () => assert.deepEqual(assets, [{ captureId: 's1', url: asset.url, ...asset.item }]));
+  // The first snapshot goes; then the second, its event cut to refer to its document only.
+  const batch = await store.pinBatch('s1', { maxEntries: 0, maxBytes: 1_000_000, events: true });
+  const first = { ...batch, events: batch.events.slice(0, 1), eventKeys: batch.eventKeys.slice(0, 1) };
+  await store.markPresent('s1', [DIGEST(4), DIGEST(5)]);
+  await store.commitBatch('s1', first);
+  await store.replaceEvent('s1', batch.eventKeys[1], snapshotEvent(2, 6));
+  const after = await store.blobRows('s1', [DIGEST(4), DIGEST(5), DIGEST(6)]);
+  check("a committed event's blobs are used once less, and an event replaced by one that refers to fewer lets go of the rest", () => {
+    assert.deepEqual(after.map((r) => [r.uses, r.state, r.blob instanceof Blob]), [[0, 'present', false], [1, 'present', true], [1, 'pending', true]]);
+  });
+  const kept = await store.pinBatch('s1', { maxEntries: 0, maxBytes: 1_000_000, events: true });
+  await store.commitBatch('s1', kept, { keepEvents: true });
+  const stillUsed = await store.blobRows('s1', [DIGEST(6)]);
+  check('events a server did not keep keep their blobs, for Save .har', () => assert.equal(stillUsed[0].uses, 1));
+  await store.discardCapture('s1');
+  const left = await store.assetRows('s1');
+  check('discarding a capture deletes its assets too', () => assert.deepEqual(left, []));
+}
+{
+  // Blobs of events are bounded in a batch as an entry's are.
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 's2', project: 'blog', settings: {}, uploadEnabled: true }));
+  const big = (n) => ({ digest: DIGEST(n), bytes: 600, encoding: 'text', payload: 'x'.repeat(600) });
+  await store.appendEvent('s2', snapshotEvent(1, 7), [big(7)]);
+  await store.appendEvent('s2', snapshotEvent(2, 8), [big(8)]);
+  await store.appendEvent('s2', snapshotEvent(3, 7), [big(7)]);
+  const batch = await store.pinBatch('s2', { maxEntries: 10, maxBytes: 1_000_000, events: true, maxBlobBytes: 1000 });
+  check("a batch's events refer to at most its blob budget of blobs the server may lack, and the first goes whatever its blobs", () =>
+    assert.deepEqual(batch.events.map((e) => e.id), ['boot01.1']));
+}
+{
+  // What the version before this one left: version 4, with no assets store.
+  const record = { ...(await fresh()).store.newCapture({ captureId: '20261029-090000-v4', project: 'blog', settings: {}, uploadEnabled: true }) };
+  const { store } = await fresh({
+    version: 4,
+    stores: {
+      entries: { autoIncrement: true, rows: [[1, { captureId: record.captureId, entry: entry(1) }]], indexes: { captureId: 'captureId' } },
+      pages: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      events: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      blobs: { rows: [], indexes: { captureId: 'captureId' } },
+      meta: { rows: [] },
+      captures: { keyPath: 'captureId', rows: [[record.captureId, record]] },
+    },
+  });
+  await store.appendEntry(record.captureId, entry(2), [], { url: 'https://blog.example.com/i.png', item: { redirect: 'https://cdn.example.com/i.png' } });
+  const counted = await store.counts(record.captureId);
+  const assets = await store.assetRows(record.captureId);
+  check('version 4 is upgraded in place: its queue is kept, and an assets store is added', () => {
+    assert.deepEqual(counted, { entries: 2, pages: 0, events: 0 });
+    assert.deepEqual(assets.map((a) => a.redirect), ['https://cdn.example.com/i.png']);
+  });
+}
+
 // --- what 1.0.0 and 1.0.1 left ------------------------------------------------
 /** A version 1 database: one capture's entries and pages, unlabelled, and its state. */
 const version1 = ({ state, seq, entries = [], pages = [] }) => ({

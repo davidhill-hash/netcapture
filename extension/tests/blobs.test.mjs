@@ -29,6 +29,7 @@ import {
   skippedBody,
   toReferences,
   withoutBlobs,
+  withoutEventBlobs,
 } from '../blobs.js';
 
 const results = [];
@@ -377,6 +378,50 @@ check("a body is asked about with have; a screenshot's or a document's blob, whi
     ]),
   });
 });
+// --- snapshots -------------------------------------------------------------------
+{
+  const css = { request: { method: 'GET', url: 'https://blog.example.com/a.css' }, response: { status: 200, content: { size: 9, mimeType: 'text/css', text: 'a{color:0}' } } };
+  const png = { request: { method: 'GET', url: 'https://blog.example.com/i.png' }, response: { status: 200, content: { size: 2, mimeType: 'image/png', encoding: 'base64', text: 'AAE=' } } };
+  const empty = { request: { method: 'GET', url: 'https://blog.example.com/e.css' }, response: { status: 200, content: { size: 0, mimeType: 'text/css', text: '' } } };
+  const asset = () => true;
+  const small = await toReferences(css, { ...ID, maxOpBytes: 1_000_000, large: false, asset });
+  const image = await toReferences(png, { ...ID, maxOpBytes: 1_000_000, large: false, asset });
+  const none = await toReferences(empty, { ...ID, maxOpBytes: 1_000_000, large: false, asset });
+  const notAsset = await toReferences(css, { ...ID, maxOpBytes: 1_000_000, large: false });
+  const big = { request: { method: 'POST', url: 'https://blog.example.com/api', postData: { mimeType: 'text/plain', text: 'x'.repeat(BLOB_MIN_BYTES) } }, response: { status: 200, content: { size: 1, mimeType: 'text/plain', text: 'y'.repeat(BLOB_MIN_BYTES) } } };
+  const capped = await toReferences(big, { ...ID, maxOpBytes: 1_000_000, large: false, asset: () => false });
+  check("with snapshots on, an asset's response body is a blob at any size, an empty one none, and without `large` no other body is one", () => {
+    assert.deepEqual(small.entry.response.content, { size: 9, mimeType: 'text/css', _blob: { digest: digestOf(Buffer.from('a{color:0}')), bytes: 10 } });
+    assert.deepEqual(image.entry.response.content._blob, { digest: digestOf(Buffer.from([0, 1])), bytes: 2 });
+    assert.equal(image.blobs[0].encoding, 'base64');
+    assert.equal(none.entry, empty);
+    assert.equal(notAsset.entry, css);
+    assert.equal(capped.entry, big);
+  });
+}
+{
+  const event = {
+    id: 'q7m2xa.33',
+    kind: 'snapshot',
+    detail: {
+      doc: { mimeType: 'text/html', _blob: { digest: `sha256:${'1'.repeat(64)}`, bytes: 10 } },
+      frames: [{ path: [0], doc: { mimeType: 'text/html', _blob: { digest: `sha256:${'2'.repeat(64)}`, bytes: 5 } } }],
+      resources: [{ url: 'https://blog.example.com/a.css', mimeType: 'text/css', _blob: { digest: `sha256:${'3'.repeat(64)}`, bytes: 3 } }],
+    },
+  };
+  const one = withoutEventBlobs(event, new Map([[`sha256:${'2'.repeat(64)}`, 'blob-rejected']]));
+  const all = withoutEventBlobs(event, null);
+  check("an event's references the server refused are left out, saying why, and the rest kept; for a server without blobs, every one", () => {
+    assert.deepEqual(one.detail.frames[0].doc, { mimeType: 'text/html', _blobSkipped: 'blob-rejected' });
+    assert.equal(one.detail.doc, event.detail.doc);
+    assert.equal(one.detail.resources, event.detail.resources);
+    assert.equal(referencesOf([], [all]).size, 0);
+    assert.equal(all.detail.resources[0]._blobSkipped, 'server-unsupported');
+    assert.equal(event.detail.frames[0].doc._blob.bytes, 5, 'the event itself is unchanged');
+    assert.equal(withoutEventBlobs(event, new Map()), event);
+    assert.equal(withoutEventBlobs({ kind: 'click' }, null).kind, 'click');
+  });
+}
 check('a batch refers to at most 64 MiB of blobs the server may lack', () => {
   assert.equal(BATCH_BLOB_BYTES, 64 * 1024 * 1024);
 });
