@@ -409,9 +409,14 @@ export class ActivityRecorder {
    * A message the browser logged: recorded when it is a warning or an error,
    * in a recorded tab on the page sites, logged after the tab's Log was
    * enabled (Log.enable replays up to 1,000 kept from before), not by a
-   * page Chrome prerenders until it is shown (design 4.7), about no URL of
-   * the netcapture server or one the exclude filter leaves out, and not
-   * about a failed request that is an entry already, which says as much.
+   * page Chrome prerenders until it is shown (design 4.7), nor on the
+   * session of a frame or a worker the exclude filter leaves out or of the
+   * netcapture server, or started by one, about no URL of the server or one
+   * the filter leaves out, and not about a failed request that is an entry
+   * already, which says as much. A frame in the page's own process logs on
+   * the page's session, which says nothing of the frame: its messages are
+   * told apart by the URL they name only, and those of a frame inside an
+   * element Never describe keeps out cannot be told apart at all.
    */
   async onLog(source, params) {
     if (!this.console) return null;
@@ -424,6 +429,7 @@ export class ActivityRecorder {
     const target = source.sessionId ? this.target(source) : null;
     if (target?.pending) await target.pending;
     if (target && this.prerendering(target) !== false) return null;
+    for (let t = target; t; t = t.parent) if (str(t.url) && t.url && !this.page.frameMayArm({ frameUrl: t.url })) return null;
     const url = str(entry.url) && entry.url ? entry.url : null;
     if (url && (this.page.onServer(url) || this.page.excluded(url))) return null;
     const req = str(entry.networkRequestId) && entry.networkRequestId ? clip(entry.networkRequestId, 64) : undefined;

@@ -199,6 +199,27 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
+  // An out-of-process frame the exclude filter leaves out, a worker it
+  // started, and a frame of the netcapture server, each a session of its own.
+  const frame = { type: 'iframe', url: 'https://blog.example.com/analytics/frame', parent: null };
+  const targets = {
+    F1: frame,
+    W2: { type: 'worker', url: 'https://cdn.example.com/w.js', parent: frame },
+    S3: { type: 'iframe', url: `${SERVER}/captures`, parent: null },
+    K4: { type: 'iframe', url: 'https://blog.example.com/widget', parent: null },
+  };
+  const { activity, events } = makeRecorder({ target: (source) => targets[source.sessionId] ?? null });
+  activity.logEnabled({ tabId: 7 }, 0);
+  for (const sessionId of Object.keys(targets)) {
+    await activity.handleEvent({ tabId: 7, sessionId }, 'Log.entryAdded', logEntry({ text: `mixed content in ${sessionId}`, url: 'https://cdn.example.com/x.js' }));
+    await activity.handleEvent({ tabId: 7, sessionId }, 'Log.entryAdded', logEntry({ source: 'intervention', text: `an intervention in ${sessionId}` }));
+  }
+  check('nothing is logged from the session of a frame the exclude filter leaves out, a worker it started, or a frame of the netcapture server', () => {
+    assert.deepEqual(events.map((e) => e.text), ['mixed content in K4', 'an intervention in K4']);
+  });
+}
+
+{
   const { activity, events } = makeRecorder({ console: false });
   activity.logEnabled({ tabId: 7 }, 0);
   await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({}));

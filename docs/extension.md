@@ -989,7 +989,12 @@ with the entries to any server.
   repeats once the domain is enabled (a frame or a worker attached later
   is heard from its start), nor those of a page Chrome prerenders until it
   is shown, nor a failed request's when the request is an entry, which
-  says as much.
+  says as much, nor those of an out-of-process frame or a worker the
+  exclude filter leaves out, or that such a frame started, or of the
+  netcapture server. A frame in the page's own process logs on the page's
+  session, which does not say which frame logged: its messages are left
+  out only by the URL they name, and those of a frame inside an element
+  **Never describe** keeps out cannot be told apart from the page's.
 - **Web Storage.** Chrome does not let an extension's debugger use its
   DOMStorage and IndexedDB domains, so the [page agent](#the-page-agent)
   reads storage from inside the page, in its isolated world, which shares

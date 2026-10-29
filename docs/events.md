@@ -581,6 +581,12 @@ not recorded, nor what a page Chrome prerenders logs before it is shown,
 nor a failed request's message when the request is an entry, which says
 as much. A frame or a worker attached later is heard from its start,
 before the debugger has enabled its Log, which repeats what it logged.
+Nor is anything an out-of-process frame or a worker logs when the exclude
+filter leaves out its URL, or that of the frame that started it, or when
+it is the netcapture server's. A frame in the page's own process logs as
+the page does: its messages are left out only by the URL they name, and
+those of a frame inside an element **Never describe** keeps out are
+recorded as the page's.
 
 ```json
 {"id": "q7m2xa.41", "kind": "log", "t": 1789208123017.2, "tab": 3,
