@@ -20,12 +20,14 @@
 // up to where its attribute or CSS string ends, and looking what it names
 // up in the snapshot's resource map: no HTML is parsed, and no file name
 // depends on a host, a port, a query or a letter case. A stylesheet's own
-// url() and @import are resolved against its URL and rewritten the same
-// way (css-urls.mjs). Every document gets a Content-Security-Policy of its
-// own (SNAPSHOT_CSP), first, where the parser puts it in the head whatever
-// the page did with its own, and loses any <meta http-equiv> it holds, as a
-// refresh, which no CSP governs: nothing in the folder loads from the
-// network or runs, even if the serializer missed something.
+// url() and @import are resolved against the URL it was served from, past
+// its redirects (`final` in the map), as a browser resolves them, and
+// rewritten the same way (css-urls.mjs). Every document gets a
+// Content-Security-Policy of its own (SNAPSHOT_CSP), first, where the
+// parser puts it in the head whatever the page did with its own, and loses
+// any <meta http-equiv> it holds, as a refresh, which no CSP governs:
+// nothing in the folder loads from the network or runs, even if the
+// serializer missed something.
 //
 // With `urls: 'original'` the folder is a reading copy for an agent
 // instead: the links, actions and srcsets the extension moved to data-nc-*
@@ -202,8 +204,9 @@ function eachLayoutPath(text, swap) {
 /**
  * The documents, parts and resources a snapshot event's detail names:
  * { docs: [{ path, url, digest }], parts: [{ digest, mimeType }],
- * resources: Map(url -> { digest, mimeType }) }. What is malformed is left
- * out, so that a page cannot name a file of its own.
+ * resources: Map(url -> { digest, mimeType, final }) }, `final` the URL a
+ * redirect led to, when one did. What is malformed is left out, so that a
+ * page cannot name a file of its own.
  */
 export function snapshotParts(event) {
   const detail = isObject(event?.detail) ? event.detail : {};
@@ -223,7 +226,9 @@ export function snapshotParts(event) {
   const resources = new Map();
   for (const resource of Array.isArray(detail.resources) ? detail.resources : []) {
     const digest = blobOf(resource);
-    if (digest && typeof resource.url === 'string' && /^https?:\/\//i.test(resource.url)) resources.set(resource.url.split('#')[0], { digest, mimeType: String(resource.mimeType ?? '') });
+    if (!digest || typeof resource.url !== 'string' || !/^https?:\/\//i.test(resource.url)) continue;
+    const final = typeof resource.final === 'string' && /^https?:\/\//i.test(resource.final) ? resource.final.split('#')[0] : null;
+    resources.set(resource.url.split('#')[0], { digest, mimeType: String(resource.mimeType ?? ''), ...(final ? { final } : {}) });
   }
   return { docs, parts, resources };
 }
@@ -328,18 +333,21 @@ export async function buildSnapshotFolder(event, { blob, fallback = null, urls =
         }
         const path = `r/${hex(hit.digest)}.${extensionOf(hit.mimeType)}`;
         written.set(key, path);
+        // Where its body was served from: past its redirects, which its own
+        // relative URLs resolve against, as a browser resolves them.
+        const served = hit.final ?? key;
         // One file can stand for several URLs, whose bodies are the same
         // bytes; a stylesheet at two URLs is written once, its own URLs
         // resolved against the first.
         const said = listed[path];
         if (said?.urls) said.urls.push(key);
-        else listed[path] = { url: key, urls: [key], ...(hit.capture && hit.capture !== capture ? { capture: hit.capture } : {}) };
+        else listed[path] = { url: served, urls: [key], ...(hit.capture && hit.capture !== capture ? { capture: hit.capture } : {}) };
         if (said?.urls) continue;
         if (hit.capture && hit.capture !== capture) fromOther.set(hit.capture, (fromOther.get(hit.capture) ?? 0) + 1);
         if (hit.mimeType.startsWith('text/css') && depth < 3) {
           const text = decode(bytes);
-          sheets.push({ path, url: key, text });
-          rewriteCssUrls(text, key, (abs) => {
+          sheets.push({ path, url: served, text });
+          rewriteCssUrls(text, served, (abs) => {
             next.push(abs.split('#')[0]);
             return null;
           });

@@ -27,7 +27,8 @@
 //      and data-nc-missing for one not taken, then each document hashed.
 //   5. The resource map (resourceMap()) gives, for every URL the documents
 //      name and every asset of the page, the body the capture stored for
-//      it, through redirects; what it has none for is counted as missing.
+//      it, through redirects, and where a redirect led; what it has none
+//      for is counted as missing.
 //
 // The event carries its documents, parts and resources as blob references
 // (`_blob`), and the blobs go with it into the local queue, uploaded before
@@ -191,10 +192,12 @@ export class AssetsMap {
 /**
  * A snapshot's resource map (design 3.5): for each URL its documents name
  * (`urls`), then each asset of its page (`pageUrls`), the body the capture
- * stored, as { url, mimeType, _blob }, at most `max` of them, through
- * redirects. `missing` counts the URLs named that the capture stored no
- * body for. A page's asset no document names, as a font a stylesheet
- * loads, is in the map when it is stored, and not missing when it is not.
+ * stored, as { url, final, mimeType, _blob }, at most `max` of them, through
+ * redirects, `final` the URL a redirect led to, when one did: what a
+ * stylesheet's relative URLs resolve against, as Chrome resolved them.
+ * `missing` counts the URLs named that the capture stored no body for. A
+ * page's asset no document names, as a font a stylesheet loads, is in the
+ * map when it is stored, and not missing when it is not.
  */
 export function resourceMap(urls, assets, { pageUrls = [], max = SNAPSHOT_LIMITS.resources, hops = SNAPSHOT_LIMITS.redirects } = {}) {
   const resources = [];
@@ -213,7 +216,7 @@ export function resourceMap(urls, assets, { pageUrls = [], max = SNAPSHOT_LIMITS
       if (named) missing += 1;
       return;
     }
-    resources.push({ url: key, mimeType: found.mimeType, ...(found.encoding ? { encoding: found.encoding } : {}), _blob: { digest: found.digest, bytes: found.bytes } });
+    resources.push({ url: key, ...(found.url !== key ? { final: found.url } : {}), mimeType: found.mimeType, ...(found.encoding ? { encoding: found.encoding } : {}), _blob: { digest: found.digest, bytes: found.bytes } });
   };
   for (const url of urls) add(url, true);
   for (const url of pageUrls) add(url, false);

@@ -239,6 +239,49 @@ check('--urls original writes the real URLs back: links, actions, formactions an
   assert.ok(!reading.files.some((f) => f.path.startsWith('r/') && !f.path.endsWith('.css')), 'no resource files');
   assert.ok(dec.decode(reading.files.find((f) => f.path === `${file(part)}.css`).bytes).includes('url("https://blog.example.com/img/dot.png")'));
 });
+{
+  // A stylesheet a redirect served from another host and directory: its own
+  // relative URLs resolve against where it was served from, as a browser
+  // resolves them, not against the URL the page linked.
+  const C = 'https://cdn.example.com';
+  const movedCss = '@import "more.css";\n@font-face { font-family: M; src: url(fonts/m.woff2) }\n.moved { background: url(img/dot.png?v=10) }\n';
+  const moreCss = '.more { color: maroon }';
+  const movedTop = '<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="../w/https/blog.example.com/old/site.css"></head><body><p class="moved">x</p></body></html>';
+  const movedBlobs = new Map([movedCss, moreCss, movedTop, png, font].map((text) => [digestOf(text), enc.encode(text)]));
+  const movedEvent = {
+    kind: 'snapshot',
+    url: `${B}/moved`,
+    detail: {
+      doc: { mimeType: 'text/html', _blob: { digest: digestOf(movedTop), bytes: 1 } },
+      resources: [
+        { url: `${B}/old/site.css`, final: `${C}/new/dir/site.css`, mimeType: 'text/css', _blob: { digest: digestOf(movedCss), bytes: 1 } },
+        { url: `${C}/new/dir/more.css`, mimeType: 'text/css', _blob: { digest: digestOf(moreCss), bytes: 1 } },
+        { url: `${C}/new/dir/img/dot.png?v=10`, mimeType: 'image/png', _blob: { digest: digestOf(png), bytes: 1 } },
+        { url: `${C}/new/dir/fonts/m.woff2`, mimeType: 'font/woff2', _blob: { digest: digestOf(font), bytes: 1 } },
+        { url: `${B}/odd.css`, final: 'javascript:alert(1)', mimeType: 'text/css', _blob: { digest: digestOf(moreCss), bytes: 1 } },
+      ],
+    },
+  };
+  const read = async (d) => movedBlobs.get(d) ?? null;
+  const moved = await buildSnapshotFolder(movedEvent, { blob: read });
+  const movedFiles = new Map(moved.files.map((f) => [f.path, dec.decode(f.bytes)]));
+  const movedSheet = movedFiles.get(`${file(movedCss)}.css`) ?? '';
+  const movedOriginal = await buildSnapshotFolder(movedEvent, { blob: read, urls: 'original' });
+  const originalTop = dec.decode(movedOriginal.files.find((f) => f.path === `s/${hex(digestOf(movedTop))}.html`).bytes);
+  check("a stylesheet a redirect led to another host and directory has its url()s, fonts and @import resolved against where it was served from, as a browser does, and urls.json says it was recorded there; a final URL that is not http(s) is not read", () => {
+    assert.ok(movedSheet.includes(`@import "${hex(digestOf(moreCss))}.css"`), movedSheet);
+    assert.ok(movedSheet.includes(`url("${hex(digestOf(font))}.woff2")`), movedSheet);
+    assert.ok(movedSheet.includes(`url("${hex(digestOf(png))}.png")`), movedSheet);
+    assert.deepEqual(moved.missing, []);
+    assert.deepEqual(JSON.parse(movedFiles.get('urls.json'))[`${file(movedCss)}.css`], { url: `${C}/new/dir/site.css`, urls: [`${B}/old/site.css`] });
+    assert.equal(snapshotParts(movedEvent).resources.get(`${B}/odd.css`).final, undefined);
+  });
+  check('--urls original keeps a stylesheet a redirect moved as a link to the URL the page linked, which a browser follows to where it was served from, and writes no resource', () => {
+    assert.ok(originalTop.includes('<link rel="stylesheet" href="https://blog.example.com/old/site.css">'), originalTop);
+    assert.ok(!movedOriginal.files.some((f) => f.path.startsWith('r/')));
+    assert.deepEqual(movedOriginal.missing, []);
+  });
+}
 let refused = null;
 try {
   await buildSnapshotFolder({ kind: 'snapshot', detail: { doc: { _blob: { digest: digestOf('x'), bytes: 1 } } } }, { blob: async () => null });

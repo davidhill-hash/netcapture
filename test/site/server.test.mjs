@@ -771,6 +771,9 @@ try {
       "attachShadow({ mode: 'closed' })",
       "$('pw').value = 'Tr0ub4dor&3';",
       'window.changeSheet = () =>',
+      'window.changeMoved = () =>',
+      '<link rel="stylesheet" href="moved.css?token=sc">',
+      '<p class="moved" id="moved">',
     ]) {
       assert.ok(cases.includes(part), part);
     }
@@ -787,6 +790,12 @@ try {
     assert.ok((await sheet.text()).includes('@import url("imported.css");'));
     assert.equal((await fetch(local('/snapshot/style'))).headers.get('content-type'), 'text/css');
     assert.equal((await fetch(local('/snapshot/img/dot.png'))).headers.get('content-type'), 'image/png');
+    const moved = await fetch(local('/snapshot/moved.css?token=sc'), { redirect: 'manual' });
+    assert.ok(moved.status === 302 && moved.headers.get('location') === '/snapshot/moved/sheet.css?token=sc', `${moved.status} ${moved.headers.get('location')}`);
+    const movedSheet = await (await fetch(local('/snapshot/moved.css?token=sc'))).text();
+    assert.ok(movedSheet.includes('@import "more.css";') && movedSheet.includes('url("img/dot.png?v=10")'), movedSheet);
+    assert.ok((await (await fetch(local('/snapshot/moved/more.css'))).text()).includes('.moved { color: maroon; }'));
+    assert.equal((await fetch(local('/snapshot/moved/img/dot.png'))).headers.get('content-type'), 'image/png');
     assert.equal((await fetch(local('/snapshot/frame?depth=3'))).status, 400);
   });
 

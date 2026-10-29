@@ -113,7 +113,7 @@ check('the assets map keeps at most 20,000 URLs, its latest of each, and a resum
 });
 
 // --- the resource map ---------------------------------------------------------------
-check("a snapshot's resources are the bodies stored for what its documents name and for its page's assets, once each; what it names and has none for is missing", () => {
+check("a snapshot's resources are the bodies stored for what its documents name and for its page's assets, once each, one a redirect led elsewhere naming where (`final`), which its relative URLs resolve against; what it names and has none for is missing", () => {
   const assets = new AssetsMap();
   assets.note(entry({ url: 'https://blog.example.com/a.css', digest: D(1), bytes: 4 }));
   assets.note(entry({ url: 'https://blog.example.com/font.woff2', type: 'Font', mime: 'font/woff2', digest: D(2), bytes: 8, encoding: 'base64' }));
@@ -125,7 +125,7 @@ check("a snapshot's resources are the bodies stored for what its documents name 
   assert.deepEqual(map, {
     resources: [
       { url: 'https://blog.example.com/a.css', mimeType: 'text/css', _blob: { digest: D(1), bytes: 4 } },
-      { url: 'https://blog.example.com/old.png', mimeType: 'image/png', _blob: { digest: D(3), bytes: 5 } },
+      { url: 'https://blog.example.com/old.png', final: 'https://cdn.example.com/new.png', mimeType: 'image/png', _blob: { digest: D(3), bytes: 5 } },
       { url: 'https://blog.example.com/font.woff2', mimeType: 'font/woff2', encoding: 'base64', _blob: { digest: D(2), bytes: 8 } },
     ],
     missing: 1,

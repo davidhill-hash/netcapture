@@ -16,10 +16,11 @@
 // `screenshot`: the folder holds the page stitched from its frames by
 // their index paths, the card frame of pay.example.test with its fields
 // masked, the ad-like frames left as placeholders, its stylesheets, an
-// image behind a redirect resolved through it, and a CSP in every
-// document; opened from disk, and served by a local HTTP server, it shows
-// the page styled, the card frame's text inside it, and loads nothing from
-// the network. No credential the
+// image behind a redirect resolved through it, a stylesheet a redirect
+// moved to another directory with its image and @import resolved against
+// where it was served from, and a CSP in every document; opened from disk,
+// and served by a local HTTP server, it shows the page styled, the card
+// frame's text inside it, and loads nothing from the network. No credential the
 // page holds, and not the netcapture secret, is anywhere the capture is
 // stored.
 
@@ -160,6 +161,19 @@ await h.scenario('full-site', async (t) => {
       /<img id="redirected"[^>]*src="\.\.\/r\/[0-9a-f]{64}\.png"/.test(topDoc),
     JSON.stringify(resourceUrls),
   );
+  const loadEvent = (await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=event&n=${ids.get(load.id)}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json()).event;
+  const movedResource = (loadEvent?.detail?.resources ?? []).find((r) => r.url.includes(`/snapshot/moved.css?token=${token}`));
+  const movedFile = Object.entries(urls).find(([, u]) => (u.urls ?? []).some((v) => v.includes(`/snapshot/moved.css?token=${token}`)))?.[0];
+  const movedText = movedFile ? (files.get(movedFile)?.toString('utf8') ?? '') : '';
+  const missingText = await readFile(join(out, 'missing.txt'), 'utf8');
+  t.check(
+    "a stylesheet a redirect served from another directory names where in the resource map (`final`), and in the folder its @import and image are the files of what Chrome loaded relative to that, as a browser resolves them, none missing; urls.json says where it was recorded",
+    movedResource?.final?.endsWith(`/snapshot/moved/sheet.css?token=${token}`) &&
+      /@import "[0-9a-f]{64}\.css";/.test(movedText) && /url\("[0-9a-f]{64}\.png"\)/.test(movedText) &&
+      urls[movedFile]?.url?.endsWith(`/snapshot/moved/sheet.css?token=${token}`) &&
+      !/\/snapshot\/(?:more\.css|img\/dot\.png\?v=10)$/m.test(missingText),
+    JSON.stringify({ movedResource, movedFile, said: urls[movedFile], movedText, missing: missingText.split('\n').filter((l) => l.includes('/snapshot/')) }),
+  );
   t.check(
     'every document carries the folder\'s own CSP',
     docs.every(([, text]) => text.includes('<meta http-equiv="Content-Security-Policy" content="default-src \'none\';')),
@@ -178,18 +192,22 @@ await h.scenario('full-site', async (t) => {
     const shown = await viewer.evaluate(() => ({
       color: getComputedStyle(document.getElementById('plain')).color,
       extensionless: getComputedStyle(document.querySelector('.extensionless')).color,
+      moved: getComputedStyle(document.getElementById('moved')).color,
+      movedImage: getComputedStyle(document.getElementById('moved')).backgroundImage,
       scripts: document.scripts.length,
     }));
     const cardText = await Promise.all(viewer.frames().map((frame) => frame.evaluate(() => document.body?.innerText ?? '').catch(() => '')));
     await viewer.close();
     const away = seen.filter((u) => !own(u) && !u.startsWith('data:'));
     return {
-      ok: shown.color === 'rgb(128, 128, 128)' && shown.extensionless === 'rgb(0, 0, 0)' && shown.scripts === 0 && cardText.some((text) => text.includes('Pay with card')) && !away.length && site.requests.length === before,
+      ok:
+        shown.color === 'rgb(128, 128, 128)' && shown.extensionless === 'rgb(0, 0, 0)' && shown.moved === 'rgb(128, 0, 0)' && /\/r\/[0-9a-f]{64}\.png"\)$/.test(shown.movedImage) &&
+        shown.scripts === 0 && cardText.some((text) => text.includes('Pay with card')) && !away.length && site.requests.length === before,
       said: JSON.stringify({ shown, requests: seen.length, away, site: site.requests.length - before }),
     };
   };
   const fromDisk = await open(pathToFileURL(join(out, 'index.html')).href, (u) => u.startsWith('file:'));
-  t.check('opened from disk, the snapshot shows the page styled by its sheets, the card frame inside it, runs no script, and requests nothing but files of the folder', fromDisk.ok, fromDisk.said);
+  t.check('opened from disk, the snapshot shows the page styled by its sheets, the one a redirect moved and the sheet it imports included, the card frame inside it, runs no script, and requests nothing but files of the folder', fromDisk.ok, fromDisk.said);
   const folderServer = await serveFolder(out);
   try {
     const fromServer = await open(`${folderServer.url}/index.html`, (u) => u.startsWith(`${folderServer.url}/`));

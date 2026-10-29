@@ -686,9 +686,11 @@ project uses [Semantic Versioning](https://semver.org/).
   250 ms, past which
   it closes what is open and says so. The resources it uses are written as
   `../w/<scheme>/<host><path>`, which the event's resource map gives the
-  stored body of, through redirects. At most 8 frames are taken in, the top
-  frame, those on its site, those a person clicked or typed in and those
-  shown at 200 by 100 pixels or more, asked through `chrome.scripting` and
+  stored body of, through redirects, with the URL a redirect led to
+  (`final`), which a stylesheet's own relative URLs resolve against. At
+  most 8 frames are taken in, the top frame, those on its site, those a
+  person clicked or typed in and those shown at 200 by 100 pixels or more,
+  asked through `chrome.scripting` and
   stitched by their index paths in `window.frames`, never through the
   page; a frame of the server or one the exclude filter leaves out is not
   named. With snapshots
@@ -725,7 +727,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - `netcapture snapshot <id> <ref>` writes a snapshot, named or the next one
   after an event or a request in its tab, as a folder that opens from disk:
   `index.html`, the frames' documents in `s/`, every resource, stylesheet
-  part and canvas image in `r/` by digest, `urls.json` and `missing.txt`,
+  part and canvas image in `r/` by digest, each stylesheet's own URLs
+  resolved against where it was served from, past its redirects, as a
+  browser resolves them, `urls.json` and `missing.txt`,
   every document with a Content-Security-Policy of its own, first in its
   head, and none of the page's `<meta http-equiv>`, so that nothing loads
   from the network or runs. What the snapshot names that its

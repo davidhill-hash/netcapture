@@ -552,7 +552,8 @@ open snap-e33/index.html; scripts were removed when the page was recorded
 
 Each `../w/…` the snapshot names a resource by is rewritten to its file in
 `r/`, through the snapshot's resource map, and each stylesheet's own
-`url()` and `@import`, resolved against its URL, to theirs: no HTML is
+`url()` and `@import`, resolved against the URL it was served from, past
+its redirects, as a browser resolves them, to theirs: no HTML is
 parsed, and no file name depends on a host, a port or a query. A URL the
 capture has no body for is looked for in the project's other captures,
 newest first, through the reports' cache ([Reports](#reports); the first

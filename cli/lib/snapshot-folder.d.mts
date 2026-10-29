@@ -16,7 +16,7 @@ export declare function originalUrl(path: string): [string, string] | null;
 export declare function snapshotParts(event: unknown): {
   docs: { path: number[]; url: string; digest: string }[];
   parts: { digest: string; mimeType: string }[];
-  resources: Map<string, { digest: string; mimeType: string }>;
+  resources: Map<string, { digest: string; mimeType: string; final?: string }>;
 };
 
 /** A body another capture of the project stored for a URL. */

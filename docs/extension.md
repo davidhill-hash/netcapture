@@ -865,10 +865,11 @@ renders it.
   stored, by URL, redirects included, also across a worker restart. Each
   snapshot carries its resource map, from it: the body of each resource its
   documents name, and of each the page loaded, up to 1,000, through up to 5
-  redirects, and how many it names that the capture has no body for
-  (`missing`), as a stylesheet loaded before recording started. A
-  stylesheet larger than 16 KB is a part of its own, as a canvas is, at
-  most 1,000 a snapshot, so that its event always fits; one the agent wrote
+  redirects, with the URL a redirect led to, which a stylesheet's own
+  relative URLs resolve against, and how many it names that the capture
+  has no body for (`missing`), as a stylesheet loaded before recording
+  started. A stylesheet larger than 16 KB is a part of its own, as a canvas
+  is, at most 1,000 a snapshot, so that its event always fits; one the agent wrote
   before in the capture, unchanged, is named by its digest and neither read
   nor sent again.
 - **Screenshots** are taken after each snapshot of a tab's top frame, or
@@ -1468,7 +1469,13 @@ masked.
   `:focus`, and where elements inside the page were scrolled to (they say
   it, in `data-nc-scroll`, but do not open there) are lost; rows past a long
   run's first 100 are left out. A stylesheet of another origin whose rules
-  the extension cannot read stays a link to its captured body. A closed
+  the extension cannot read stays a link to its captured body. A linked
+  stylesheet a redirect served from another directory or host stays a link
+  too, which resolves its relative URLs where Chrome did; once a script
+  changed its rules, it is written from them with those URLs resolved
+  against the URL the page linked, as Chrome tells a page nothing of where
+  a redirect led, so that an image or an import it names relative to itself
+  can be missing. A closed
   shadow root is entered only on a custom element or an element a shadow
   root can be attached to. A page in quirks mode is written without a
   doctype, which would lay it out otherwise.

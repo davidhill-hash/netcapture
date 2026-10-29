@@ -372,6 +372,20 @@ await h.scenario('snapshot', async (t) => {
       !linked(changed),
     JSON.stringify(from),
   );
+  const movedLink = (r) => r.parsed.links.find((l) => l.href?.includes('/snapshot/moved.css'));
+  t.check(
+    'a linked sheet a redirect serves from another directory stays a link to the URL the page linked, and is named by it, which the resource map follows to where it was served from (full-site.mjs)',
+    movedLink(changed)?.href === w(`/snapshot/moved.css%3Ftoken=${token}`) && out.urls.includes(`${blog}/snapshot/moved.css?token=${token}`),
+    JSON.stringify(movedLink(changed)),
+  );
+  await page.evaluate(() => window.changeMoved());
+  const movedChanged = await snapIn();
+  const movedFrom = movedChanged.parsed.styles.find((s) => s.attrs['data-nc-from']?.includes('/snapshot/moved.css'));
+  t.limitation(
+    'once a script changed it, it is written from its rules with its relative URLs resolved against the URL the page linked, not where the redirect led, which Chrome does not tell a page (docs/extension.md, Limitations)',
+    Boolean(movedFrom?.text.includes(`url("${w('/snapshot/img/dot.png%3Fv=10')}")`)),
+    JSON.stringify(movedFrom),
+  );
   await snapIn({ done: true, nonce: 'Cache1', forget: true });
   const cached = await snapIn({ nonce: 'Cache2' });
   const cachedBig = cached.parsed.links.find((l) => l.id === 'big');

@@ -2065,7 +2065,9 @@ const pages = {
    * (test/e2e/scenarios/snapshot.mjs): a <base> under which every relative
    * URL resolves, a linked stylesheet a script changes once called
    * (window.changeSheet()), one that stays as it is, with a query, one with
-   * no extension, and one of another origin; an inline style a script added
+   * no extension, one of another origin, and one a redirect serves from
+   * another directory, its image and @import relative to where it was served
+   * from (window.changeMoved() adds a rule to it); an inline style a script added
    * a rule to, with url(), :defined and a string that would close it, one
    * over 16 KB, and adopted sheets; open and closed shadow roots and a slot;
    * an undefined custom element; scripts, handlers, javascript: links,
@@ -2096,7 +2098,7 @@ const pages = {
       `Snapshot ${token}`,
       `<main>
          <h1>Snapshot cases</h1>
-         <p class="plain" id="plain">Styled by a linked sheet</p> <p class="extensionless">Styled by a sheet with no extension</p>
+         <p class="plain" id="plain">Styled by a linked sheet</p> <p class="extensionless">Styled by a sheet with no extension</p> <p class="moved" id="moved">Styled by a sheet a redirect moved</p>
          <button type="button" id="show">Show details</button>
          <div id="details" class="hidden" role="dialog" aria-label="Details"><h2>Details</h2><ul>${Array.from({ length: 24 }, (_, i) => `<li>Detail ${i + 1}</li>`).join('')}</ul></div>
          <div style="height:320px"></div>
@@ -2146,6 +2148,10 @@ const pages = {
        window.changeSheet = () => {
          const sheet = [...document.styleSheets].find((s) => s.href && s.href.includes('/snapshot/site.css') && !s.href.includes('from=cdn'));
          sheet.insertRule('.inserted-link { color: green; }', sheet.cssRules.length);
+       };
+       window.changeMoved = () => {
+         const sheet = [...document.styleSheets].find((s) => s.href && s.href.includes('/snapshot/moved.css'));
+         sheet.insertRule('.inserted-moved { color: olive; }', sheet.cssRules.length);
        };
        $('inline').sheet.insertRule('.inserted-inline { color: blue; }', 0);
        // A rule whose string would close the element, as only a script can write one.
@@ -2206,6 +2212,7 @@ const pages = {
        <link rel="stylesheet" href="plain.css?v=3&amp;token=${token}">
        <link rel="stylesheet" href="style?token=${token}">
        <link rel="stylesheet" href="${cdn}/snapshot/site.css?token=${token}&amp;from=cdn">
+       <link rel="stylesheet" href="moved.css?token=${token}">
        <link rel="preload" href="plain.css" as="style"><link rel="prefetch" href="next"><link rel="manifest" href="manifest.json"><link rel="dns-prefetch" href="//cdn.example.test">
        <meta http-equiv="refresh" content="3600;url=https://other.example.test/">
        <meta http-equiv="content-security-policy" content="object-src 'none'">
@@ -2760,6 +2767,14 @@ function routes(site) {
   /** A stylesheet whose URL has no extension. */
   r.set('/snapshot/style', (req, res) => send(res, 200, 'text/css', '.extensionless { color: black; }\n'));
   r.set('/snapshot/img/dot.png', (req, res) => send(res, 200, 'image/png', PNG));
+  /** A stylesheet a redirect serves from another directory, whose image and @import are relative to where it is served from. */
+  r.set('/snapshot/moved.css', (req, res, url) => {
+    res.writeHead(302, { location: `/snapshot/moved/sheet.css${url.search}`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
+  r.set('/snapshot/moved/sheet.css', (req, res) => send(res, 200, 'text/css', '@import "more.css";\n.moved { background: url("img/dot.png?v=10") no-repeat; }\n'));
+  r.set('/snapshot/moved/more.css', (req, res) => send(res, 200, 'text/css', '.moved { color: maroon; }\n'));
+  r.set('/snapshot/moved/img/dot.png', (req, res) => send(res, 200, 'image/png', PNG));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);
