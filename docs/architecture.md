@@ -81,7 +81,15 @@ CLI, web UI ──(GET /api/captures…)─────────┘
    compares what was committed with what each request, and each WebSocket
    frame a page sends, carries, just before `capture.js` masks them, and
    records where each value went as `link` events
-   ([Value links](extension.md#value-links)).
+   ([Value links](extension.md#value-links)). With **Console** and
+   **Storage** on, `activity.js` records what a page leaves behind it: the
+   browser's warnings and errors, which the debugger's Log domain reports,
+   and the page's Web Storage and database schemas, which the agent reads
+   from its isolated world (`page/storage.js`), since Chrome refuses an
+   extension's debugger the DOMStorage and IndexedDB domains; as `log`,
+   `storage` and `idb` events, masked as requests are. With Storage on,
+   `capture.js` adds to each entry's cookies what Chrome reports of them
+   ([Browser messages and storage](extension.md#browser-messages-and-storage)).
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.

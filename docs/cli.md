@@ -383,7 +383,15 @@ its elements and the size of its documents, why it was taken and after
 what, and what cut it short or is missing (`"Spring update – Blog admin"
 5210 nodes  402.6K  (action, after e31, 3 missing)`), and a screenshot its
 size (`1280x800  (action, after e31)`); one not taken says why, as
-`skipped (rate)`. `snapshot` and `screenshot` write them.
+`skipped (rate)`. `snapshot` and `screenshot` write them. A browser's
+message gives its level, source and text, and the URL and line it is about
+(`error security  "Loading the image …"  "https://cdn.example.com/hero.png"`);
+a storage event its area and what changed, the key and value, `<masked
+password>` for a credential, a value too long by its size (`<11.7K>`), and
+the origin (`local set  "theme" = "dark"  https://blog.example.com`), a
+baseline how many keys it holds (`local baseline  12 keys`); a schema the
+database, its version, stores and records (`schema "blog" v2  2 stores, 3
+records`), or `deleted "blog"`.
 
 - `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
   events of one tab; `--grep` the lines a case-insensitive regular expression
