@@ -22,7 +22,8 @@ const FILES = ['mask.js', 'page/describe.js', 'page/snapshot.js'];
 await h.scenario('snapshot', async (t) => {
   const site = await h.startFixtureSite();
   const { browser, ext } = await h.launchChrome();
-  const token = h.token('sn');
+  // The run's token holds the start of the card frame's number and its security code, as a port or a token can by chance: a check for them looks where the page's values are written, never in a URL.
+  const token = `${h.token('sn')}-4111-737`;
   const page = await h.openPage(browser, site.url(`/snapshot/cases?token=${token}`));
   await page.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
   const tabId = await ext.tabIdOf(page);
@@ -266,7 +267,7 @@ await h.scenario('snapshot', async (t) => {
       input('note')?.attrs['data-nc-masked'] === 'card' && input('note').attrs.value === '•'.repeat(8) &&
       otp.length === 6 && otp.every((i) => i.attrs['data-nc-masked'] === 'one-time-code') &&
       input('pin')?.attrs['data-nc-masked'] === 'pin' && input('pin').selected.length === 0 &&
-      !html.includes('Tr0ub4dor') && !html.includes('4111') && !/value="[1-6]"/.test(html),
+      !html.includes('Tr0ub4dor') && !html.includes('4111 1111 1111 1111') && !h.withoutUrls(html).includes('4111') && !/value="[1-6]"/.test(html),
     JSON.stringify([input('pw'), input('note'), otp[0], input('pin')]),
   );
   t.check(
@@ -328,12 +329,15 @@ await h.scenario('snapshot', async (t) => {
       placeholders.get(pay.path?.[0]) === 'pay' && placeholders.get(inner.path?.[0]) === 'same',
     JSON.stringify(answered),
   );
-  // The values are looked for in what the page wrote: the snapshot's own meta holds the time in milliseconds, and the title the token, either of which can hold 737.
-  const payWritten = String(pay?.html ?? '').replace(/<meta name="nc-snapshot"[^>]*>|<title>[^<]*<\/title>/g, '');
+  // The whole number is looked for everywhere; its start and the security code, short enough for a port or the token to hold, where the page's values are written (h.withoutUrls).
+  const payWritten = h.withoutUrls(pay?.html);
+  const payField = (id) => pay?.parsed?.inputs.find((i) => i.id === id)?.attrs;
   t.check(
     "the card frame of another origin masks its card number and security code, in its own snapshot",
-    pay?.parsed?.inputs.find((i) => i.id === 'number')?.attrs['data-nc-masked'] === 'card' && pay.parsed.inputs.find((i) => i.id === 'cvc')?.attrs['data-nc-masked'] === 'card-security-code' && !payWritten.includes('4111') && !payWritten.includes('737'),
-    JSON.stringify({ inputs: pay?.parsed?.inputs, meta: /<meta name="nc-snapshot"[^>]*>/.exec(pay?.html ?? '')?.[0] }),
+    payField('number')?.['data-nc-masked'] === 'card' && payField('number').value === '•'.repeat(8) &&
+      payField('cvc')?.['data-nc-masked'] === 'card-security-code' && payField('cvc').value === '•'.repeat(8) &&
+      !String(pay.html).includes('4111111111111111') && !payWritten.includes('4111') && !payWritten.includes('737'),
+    JSON.stringify({ inputs: pay?.parsed?.inputs, written: payWritten.slice(0, 600) }),
   );
 
   t.section('canvas');

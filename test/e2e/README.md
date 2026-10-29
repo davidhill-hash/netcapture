@@ -120,6 +120,13 @@ await h.scenario('example', async (t) => {
   one site; the site's address (`http://127.0.0.1:<port>`) is a different
   site. Pages that a scenario needs go into `test/site/server.mjs`, with a
   check in `server.test.mjs`.
+- **Look for a short value only where values are written.** A port, a
+  digest or a run's token can hold any few digits, as a security code or
+  the start of a card number: search a snapshot for them with
+  `h.withoutUrls(html)`, which leaves out every URL it names, and search for
+  a whole value everywhere. The snapshot and full-site scenarios put such
+  digits into their token, so that a check that searches URLs fails every
+  run, not one in a thousand.
 - **Neutral names**: projects such as `acme-shop` and `blog`, hosts under
   `example.test` or `example.com`.
 

@@ -42,7 +42,8 @@ await h.scenario('full-site', async (t) => {
   const site = await h.startFixtureSite();
   const { browser, ext } = await h.launchChrome();
   await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT });
-  const token = h.token('fs');
+  // The run's token holds the start of the card frame's number and its security code, as a port or a token can by chance: a check for them looks where the page's values are written, never in a URL.
+  const token = `${h.token('fs')}-4111-737`;
   const ready = (p) => p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
   const page = await h.openPage(browser, site.url(`/snapshot/cases?token=${token}`));
   await ready(page);
@@ -171,7 +172,8 @@ await h.scenario('full-site', async (t) => {
   const card = docs.find(([, text]) => text.includes('Pay with card'))?.[1] ?? '';
   t.check(
     'inside the card frame, the card number and its security code are masked; no credential of the page is in any document',
-    /id="number"[^>]*data-nc-masked="card"|data-nc-masked="card"[^>]*id="number"/.test(card) && !all.includes('4111') && !all.includes('737"') && !all.includes('Tr0ub4dor') && !all.includes(`csrf-${token}`),
+    /id="number"[^>]*data-nc-masked="card"|data-nc-masked="card"[^>]*id="number"/.test(card) &&
+      !all.includes('4111111111111111') && !h.withoutUrls(all).includes('4111') && !h.withoutUrls(all).includes('737') && !all.includes('Tr0ub4dor') && !all.includes(`csrf-${token}`),
     /<input[^>]*id="number"[^>]*>/.exec(card)?.[0] ?? 'no card frame',
   );
   const resourceUrls = Object.values(urls).flatMap((u) => u.urls ?? []);
