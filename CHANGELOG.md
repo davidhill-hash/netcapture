@@ -1023,8 +1023,9 @@ project uses [Semantic Versioning](https://semver.org/).
   once, with `view=chunk`, or with `view=entry` from a server without
   chunk views; with `--secrets strip`,
   the default, it leaves out the outlines and snapshots of captures
-  recorded with Mask credentials off. From `--file`, the reports and the
-  scripts and stylesheets the HAR holds. The reports' digests name where
+  recorded with Mask credentials off. From `--file`, the reports, the
+  scripts and stylesheets the HAR holds, each written as it is read, and
+  the outlines its `log._events` hold. The reports' digests name where
   each script's and stylesheet's body is.
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by

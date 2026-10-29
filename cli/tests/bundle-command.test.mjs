@@ -11,8 +11,9 @@
 // apart, the assets by digest, and urls.json naming each. With --secrets
 // strip, the default, the capture recorded with masking off gives no
 // snapshot or outline, and keep takes them; a directory that is not empty
-// is refused; and from a local --file, the reports and the scripts the HAR
-// holds, and a note that the rest is the server's.
+// is refused; and from a local --file, the reports, the scripts the HAR
+// holds and its outlines, one the same as an earlier one too, and a note
+// that the rest is the server's, its scripts read a body at a time.
 //
 //   node cli/tests/bundle-command.test.mjs
 
@@ -230,13 +231,16 @@ try {
   await writeFile(join(dir, 'masked.har'), har);
   const offline = await run(['export', '--format', 'bundle', '--file', join(dir, 'masked.har'), '--out', join(dir, 'offline')], { secret: null });
   const offlineFiles = offline.code === 0 ? await filesOf(join(dir, 'offline')) : new Map();
-  check('from a local --file: the reports and the scripts and stylesheets the HAR holds, no snapshot, screenshot or asset, and a note saying why', () => {
+  check('from a local --file: the reports, the scripts and stylesheets the HAR holds and the outline its events hold, no snapshot, screenshot or asset, and a note saying why', () => {
     assert.equal(offline.code, 0, offline.stderr);
+    assert.match(offlineFiles.get(`${screenDir}/outline.txt`)?.toString() ?? '', /^e1  10:00:00\.070  https:\/\/blog\.example\.com\/admin\/posts  "Posts"  tab 3  load  1280x800\n.*heading "Posts masked"/s);
+    assert.equal(offlineFiles.get(`${screenDir}/outline.txt`)?.toString(), files.get(`${screenDir}/outline.txt`)?.toString(), 'the outline as the server gives it');
+    assert.match(offline.stdout, /^ {2}screens {4}1 folder: 0 snapshots, 0 screenshots, 1 outline$/m);
     assert.equal(offlineFiles.get('scripts/blog.example.com/assets/app.js')?.toString(), APP_JS);
     assert.equal(offlineFiles.get('scripts/blog.example.com/assets/extra.js')?.toString(), EXTRA_JS);
     assert.equal(offlineFiles.get('styles/blog.example.com/assets/app.css')?.toString(), SHEET, 'a body the download put back from its blob');
     assert.ok(![...offlineFiles.keys()].some((p) => p.includes('/snapshot/') || p.endsWith('.webp') || p.startsWith('assets/')), [...offlineFiles.keys()].join(', '));
-    assert.match(offline.stdout, /note {7}from a local HAR: no snapshot, screenshot, outline or blob, which a server serves/);
+    assert.match(offline.stdout, /note {7}from a local HAR: no snapshot, screenshot or blob, which a server serves/);
     assert.ok(existsSync(join(dir, 'offline', 'coverage.json')));
   });
 
@@ -301,6 +305,26 @@ try {
     assert.deepEqual(Object.keys(JSON.parse(bothFiles.get('openapi-http_api.example.com.json').toString()).paths), ['/v1/posts']);
     assert.deepEqual(Object.keys(JSON.parse(bothFiles.get('openapi-https_api.example.com.json').toString()).paths), ['/v1/posts', '/v1/users']);
     assert.match(both.stdout, / · 2 OpenAPI documents · /);
+  });
+
+  // A Save .har whose latest outline is the same as an earlier one, which a second pass reads.
+  const ev = (n, kind, fields) => ({ id: `local.${n}`, kind, t: T + 100 + n, tab: 3, frame: 'TOP', top: true, url: `${BLOG}/admin/posts`, page: 'page_1', ...fields });
+  const saved = JSON.parse(harOf([]));
+  saved.log._capture = { id: '20261027-120000-saved', project: PROJECT, startedAt: new Date(T).toISOString(), policy: { v: 1, preset: 'standard', maskCredentials: true } };
+  saved.log._events = [
+    ev(0, 'navigate', { how: 'load', title: 'Posts' }),
+    ev(1, 'outline', { reason: 'load', title: 'Posts', detail: { format: 'outline/1', viewport: { w: 1280, h: 800 }, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'heading', name: 'Posts saved', level: 1 }] } }),
+    ev(2, 'click', { role: 'button', name: 'Search' }),
+    ev(3, 'outline', { reason: 'click', title: 'Posts', of: 'local.2', detail: { same: 'local.1' } }),
+  ];
+  await writeFile(join(dir, 'saved.har'), JSON.stringify(saved));
+  const fromSaved = await run(['export', '--format', 'bundle', '--file', join(dir, 'saved.har'), '--out', join(dir, 'saved')], { secret: null });
+  const savedOutline = fromSaved.code === 0 ? await readFile(join(dir, 'saved', screenDir, 'outline.txt'), 'utf8').catch(() => '') : '';
+  check("from --file, a screen's latest outline the same as an earlier one is printed with that one's nodes, as `outline` prints it", () => {
+    assert.equal(fromSaved.code, 0, fromSaved.stderr);
+    const lines = savedOutline.trimEnd().split('\n');
+    assert.match(lines[0], /^e3  12:00:00\.103  https:\/\/blog\.example\.com\/admin\/posts  "Posts"  tab 3  click after e2 click .*same as e1$/, savedOutline);
+    assert.ok(lines.some((l) => l.includes('heading "Posts saved"')), savedOutline);
   });
 
   // A Save .har of a site of many large scripts, read with a heap smaller than they are together.

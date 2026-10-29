@@ -740,10 +740,13 @@ masked examples, as `export --format openapi` does.
 
 A server without the `events` feature gives no outline, snapshot or
 screenshot, and one without `blobs` no snapshot, screenshot or asset;
-`--file <path.har>` gives the reports and the scripts and stylesheets the
+`--file <path.har>` gives the reports, the scripts and stylesheets the
 HAR holds, a download's bodies put back from their blobs among them, and
-none of the rest, which a server serves. A directory that is not empty is
-refused.
+each screen's latest outline from its `log._events`, as a download and the
+extension's Save .har carry them, an outline's nodes being held inline;
+the snapshots and screenshots, which are blobs a server serves, it does
+not give. It reads the file a body at a time, writing each as it reads it.
+A directory that is not empty is refused.
 
 ## WACZ
 

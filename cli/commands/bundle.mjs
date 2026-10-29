@@ -26,8 +26,10 @@
 // outlines of a capture not masked as it was recorded, which hold what was
 // typed as it was typed, are left out, as a WACZ leaves them out;
 // screenshots, which are never masked, are written either way. From a local
-// --file, which holds no blob, the bundle has the reports and the scripts
-// and stylesheets the HAR holds, and no outline, snapshot or screenshot.
+// --file, which holds no blob, the bundle has the reports, the scripts and
+// stylesheets the HAR holds and the outlines its events hold inline, as a
+// download and the extension's Save .har carry them, and no snapshot or
+// screenshot.
 
 import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
@@ -113,6 +115,13 @@ function codePaths(items) {
     out.set(item, path);
   }
   return out;
+}
+
+/** An event's row, as view=events gives it: the event without its `detail`, `n` its position from 0. */
+function rowOf(event, n) {
+  if (!isObject(event)) return { n };
+  const { detail: _detail, n: _n, seq: _seq, ...rest } = event;
+  return { n, ...rest };
 }
 
 /** Whether `dir` is a directory with something in it. */
@@ -247,6 +256,51 @@ export async function exportBundle(ctx, id) {
     return content.encoding === 'base64' ? Buffer.from(content.text, 'base64') : Buffer.from(content.text, 'utf8');
   };
 
+  // --- from --file: its scripts and stylesheets, and its events --------------------------
+  // One pass over the HAR. Each body of those URLs is written as it is read,
+  // a later one of a URL over an earlier, so that only the entry being read
+  // is held: a download's blobs are put back as text. An asset is found by
+  // its URL as recorded, a body kept in its entry by its URL masked, as the
+  // digests key them. Its events (`log._events`) are kept as view=events
+  // and view=event give them: every event's row, the event without its
+  // detail, by its position from 0, and whole only the outlines the
+  // screens' folders print, with those they say they are the same as
+  // (`detail.same`), read in a second pass when there are any.
+  let local = null;
+  if (!online) {
+    const wanted = new Set();
+    for (const s of screens) {
+      const latest = latestOf(s, 'outline').find((l) => shown(l.capture));
+      if (latest) wanted.add(Number(latest.ref.slice(1)));
+    }
+    local = { list: [], ids: new Map(), byN: new Map(), held: new Map() };
+    const pass = async (keep, first) => {
+      let n = 0;
+      for await (const it of harItems(createReadStream(file))) {
+        if (it.kind === 'event') {
+          const at = n++;
+          if (first) local.list.push(rowOf(it.value, at));
+          if (keep.has(at)) local.held.set(at, it.value);
+          continue;
+        }
+        if (!first || it.kind !== 'entry' || typeof it.value?.request?.url !== 'string') continue;
+        const url = it.value.request.url.split('#')[0];
+        const item = code.get(url) ?? code.get(maskedUrl(url));
+        const bytes = item ? bodyOf(it.value) : null;
+        if (bytes) await writeCode(item, bytes);
+      }
+    };
+    await pass(wanted, true);
+    local.ids = idsOf(local.list);
+    local.byN = new Map(local.list.map((r) => [r.n, r]));
+    const same = new Set();
+    for (const event of local.held.values()) {
+      const to = typeof event?.detail?.same === 'string' ? local.ids.get(event.detail.same) : undefined;
+      if (to !== undefined && !local.held.has(to)) same.add(to);
+    }
+    if (same.size) await pass(same, false);
+  }
+
   // --- a folder a screen --------------------------------------------------------------
   const done = { screens: 0, snapshots: 0, screenshots: 0, outlines: 0, left: 0 };
   const taken = new Set();
@@ -258,22 +312,23 @@ export async function exportBundle(ctx, id) {
     await put(`${dir}/screen.json`, json({ format: FORMAT, project, screen: s }));
     await put(`${dir}/endpoints.json`, json({ format: FORMAT, project, screen: { method: s.method, origin: s.origin, path: s.path, routing: s.routing }, endpoints: s.endpoints, channels: s.channels, resources: s.resources }));
     done.screens += 1;
-    if (!hasEvents) continue;
-    // The newest capture's outline, snapshot and screenshot that may go in.
-    for (const kind of ['outline', 'snapshot', 'screenshot']) {
+    if (!hasEvents && !local) continue;
+    // The newest capture's outline, snapshot and screenshot that may go in: from --file, its outline.
+    for (const kind of local ? ['outline'] : ['outline', 'snapshot', 'screenshot']) {
       const all = latestOf(s, kind);
       const latest = all.find((l) => kind === 'screenshot' || shown(l.capture));
       // A newer one of a capture not masked as it was recorded, left out.
       if (all.length && all[0] !== latest) done.left += 1;
       if (!latest) continue;
       const n = Number(latest.ref.slice(1));
-      const { ids, byN } = await eventRows(latest.capture);
+      const { ids, byN } = local ?? (await eventRows(latest.capture));
       const row = byN.get(n);
       if (!row) continue;
-      const event = await eventOf(client, latest.capture, project, row);
+      const read = async (r) => (local ? (local.held.get(r.n) ?? null) : await eventOf(client, latest.capture, project, r));
+      const event = await read(row);
       if (kind === 'outline') {
         const same = typeof event?.detail?.same === 'string' ? (ids.get(event.detail.same) ?? null) : null;
-        const shownEvent = same !== null ? await eventOf(client, latest.capture, project, byN.get(same) ?? { n: same }) : event;
+        const shownEvent = same !== null ? await read(byN.get(same) ?? { n: same }) : event;
         const of = typeof row.of === 'string' ? (byN.get(ids.get(row.of)) ?? null) : null;
         await put(`${dir}/outline.txt`, Buffer.from(`${outlineLines(row, { event: shownEvent, same, ofRow: of, ids }).join('\n')}\n`, 'utf8'));
         done.outlines += 1;
@@ -293,21 +348,6 @@ export async function exportBundle(ctx, id) {
         await put(`${dir}/screenshot.webp`, Buffer.from(bytes));
         done.screenshots += 1;
       }
-    }
-  }
-
-  // From --file, each body the HAR holds of those URLs, written as it is
-  // read, a later one of a URL over an earlier, so that only the entry
-  // being read is held: a download's blobs are put back as text. An asset
-  // is found by its URL as recorded, a body kept in its entry by its URL
-  // masked, as the digests key them.
-  if (!online) {
-    for await (const it of harItems(createReadStream(file))) {
-      if (it.kind !== 'entry' || typeof it.value?.request?.url !== 'string') continue;
-      const url = it.value.request.url.split('#')[0];
-      const item = code.get(url) ?? code.get(maskedUrl(url));
-      const bytes = item ? bodyOf(it.value) : null;
-      if (bytes) await writeCode(item, bytes);
     }
   }
 
@@ -366,7 +406,7 @@ export async function exportBundle(ctx, id) {
   console.log(`  screens    ${counted(done.screens, 'folder')}: ${shots.join(', ')}`);
   console.log(`  files      ${counted(files.scripts, 'script')}, ${counted(files.styles, 'stylesheet')}, ${counted(files.assets, 'asset')} (${fmtBytes(files.bytes)}) → urls.json`);
   const notes = [];
-  if (!online) notes.push('from a local HAR: no snapshot, screenshot, outline or blob, which a server serves');
+  if (!online) notes.push('from a local HAR: no snapshot, screenshot or blob, which a server serves');
   else if (!hasEvents) notes.push('the server keeps no page activity (no "events" feature): no outline, snapshot or screenshot');
   else if (!hasBlobs) notes.push('the server serves no blobs (no "blobs" feature): no snapshot, screenshot or asset');
   if (done.left) notes.push(`${counted(done.left, 'outline or snapshot', 'outlines or snapshots')} of captures recorded with Mask credentials off left out (--secrets keep includes them)`);
