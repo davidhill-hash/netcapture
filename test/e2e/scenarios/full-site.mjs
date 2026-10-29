@@ -24,9 +24,15 @@
 // moved to another directory with its image and @import resolved against
 // where it was served from, and a CSP in every document; opened from disk,
 // and served by a local HTTP server, it shows the page styled, the card
-// frame's text inside it, and loads nothing from the network. No credential the
-// page holds, and not the netcapture secret, is anywhere the capture is
-// stored.
+// frame's text inside it, and loads nothing from the network. Exported as a
+// WACZ, each snapshot's documents are records at urn:netcapture:dom:, their
+// resources absolute again, the page's first screenshot its thumbnail and
+// its text what the latest snapshot showed; `screen` reads the page from
+// its snapshots too, `coverage --resources` what they named, and `export
+// --format bundle` writes the page's folder with its snapshot, screenshot
+// and outline, and its stylesheets and images. No credential the page
+// holds, and not the netcapture secret, is anywhere the capture is stored
+// or exported.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -34,6 +40,7 @@ import { cp, readFile, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseCdx, plainOf, readWacz, recordAt } from '../../../cli/tests/wacz-read.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
@@ -71,6 +78,7 @@ await h.scenario('full-site', async (t) => {
     JSON.stringify({ note: offline.record.blobsNote, streamsOpen: offline.record.streamsOpen }),
   );
   await ext.setSettings({ uploadEnabled: true });
+  await ext.waitForPopup((p) => p.record?.preset === 'full' && p.record.blobsNote === null, { what: 'the note gone with uploading on' });
   await ext.chooseRecording({ reloadAtStart: false });
   const unreloaded = await ext.waitForPopup((p) => p.record?.preset === 'custom' && p.record.reloadAtStart === false, { what: 'Full site without the reload' });
   await ext.chooseRecording({ preset: 'full' });
@@ -78,7 +86,7 @@ await h.scenario('full-site', async (t) => {
   t.check(
     'a switch changed makes the choice Custom, with no preset note, and the reload off says the first page of open tabs is incomplete; Full site picked again sets every switch back',
     unreloaded.record.presetNote === null && unreloaded.record.reloadNote === true && again.record.reloadNote === false && again.record.presetNote !== null && again.record.blobsNote === null,
-    JSON.stringify({ unreloaded: unreloaded.record, again: again.record.preset }),
+    JSON.stringify({ unreloaded: unreloaded.record, again: again.record }),
   );
   const navigations = [];
   page.on('framenavigated', (frame) => {
@@ -348,6 +356,84 @@ await h.scenario('full-site', async (t) => {
     sheet?.response?.content?._blob?.digest?.startsWith('sha256:') && sheet.response.content.text?.includes('.plain'),
     JSON.stringify(sheet?.response?.content ?? null).slice(0, 300),
   );
+  // --- the WACZ, the screens and the bundle --------------------------------------------
+  t.section('WACZ');
+  const waczFile = join(await h.newDir('wacz'), 'full.wacz');
+  const waczSaid = await h.cli(['export', captureId, '--project', PROJECT, '--format', 'wacz', '--out', waczFile], { url: ref.url });
+  t.note(waczSaid.trim().split('\n').filter((l) => /extras|responses/.test(l)).join(' | '));
+  const wacz = readWacz(await readFile(waczFile));
+  const urnLines = wacz.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+  const pageLine = wacz.pages.find((p) => p.url?.includes('/snapshot/cases'));
+  const loadDom = urnLines.filter((l) => l.json.url === `urn:netcapture:dom:${load.url}`).map((l) => recordAt(wacz.warc, l));
+  const domText = loadDom.map((r) => r.block.toString('utf8')).find((text) => text.includes('Snapshot cases')) ?? '';
+  const taken = events.filter((e) => e.kind === 'snapshot' && !e.skipped && e.top !== false).length;
+  t.check(
+    "the WACZ holds each snapshot's documents at urn:netcapture:dom:, their resources named by their absolute URLs again and the card frame by its record's URN",
+    loadDom.length === taken && urnLines.filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length === taken &&
+      urnLines.some((l) => /^urn:netcapture:frame:1:http:\/\/pay\.example\.test:\d+\/snapshot\/card/.test(l.json.url)) &&
+      !domText.includes('../w/') && domText.includes(`/snapshot/plain.css?v=3&amp;token=${token}`) && /<iframe [^>]*src="urn:netcapture:frame:1:http:\/\/pay\.example\.test/.test(domText),
+    JSON.stringify({ urns: urnLines.length, taken, dom: loadDom.length, sample: domText.slice(0, 160) }),
+  );
+  const thumb = urnLines.find((l) => pageLine && l.json.url === `urn:thumbnail:${pageLine.url}`);
+  const thumbBytes = thumb ? recordAt(wacz.warc, thumb).block : Buffer.alloc(0);
+  t.check(
+    "the page's first screenshot is its thumbnail, a WebP Chrome encoded, and its line in pages.jsonl has the text its latest snapshot showed",
+    Boolean(thumb) && thumbBytes.subarray(0, 4).toString('latin1') === 'RIFF' && thumbBytes.subarray(8, 12).toString('latin1') === 'WEBP' &&
+      wacz.pages[0].hasText === true && pageLine.text?.includes('Snapshot cases') && pageLine.text.includes('Show details') && /extras {5}\d+ DOM snapshots? \(urn:netcapture:dom\), the text of 1 page · 1 thumbnail/.test(waczSaid),
+    JSON.stringify({ thumb: thumb?.json.url ?? null, text: pageLine?.text?.slice(0, 120) ?? null }),
+  );
+  // The page's own HTML holds its credentials, which a response body keeps as it was (docs/extension.md, What is not masked): they are looked for in what the WACZ adds of the page.
+  const waczPlain = plainOf(wacz).toString('latin1');
+  const added = [
+    ...urnLines.map((l) => recordAt(wacz.warc, l).block.toString('latin1')),
+    ...['pages/pages.jsonl', 'netcapture/events.jsonl', 'netcapture/capture.json'].map((name) => wacz.files.get(name)?.toString('latin1') ?? ''),
+  ].join('\n');
+  const waczEvents = (wacz.files.get('netcapture/events.jsonl')?.toString('utf8') ?? '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  t.check(
+    'no credential of the page is in its snapshots, thumbnail, text or events in the WACZ, the netcapture secret nowhere, and its events leave out storage and log events',
+    credentials.every((c) => !added.includes(c)) && !waczPlain.includes(h.SECRET) && waczEvents.length > 0 && !waczEvents.some((e) => ['storage', 'idb', 'log'].includes(e.kind)),
+    credentials.filter((c) => added.includes(c)).join(', ') || `${waczEvents.length} events`,
+  );
+
+  t.section('screens and bundle');
+  const screenSaid = await h.cli(['screen', 'GET /snapshot/cases', '--project', PROJECT], { url: ref.url });
+  t.check(
+    "`screen` reads the page from its HTML and from its snapshots' documents, read from their blobs",
+    /read from the HTML of \d+ documents?, \d+ snapshots?/.test(screenSaid) && screenSaid.includes('"Sign in"'),
+    screenSaid.split('\n').slice(0, 4).join(' | '),
+  );
+  const resourcesSaid = await h.cli(['coverage', '--resources', '--project', PROJECT], { url: ref.url });
+  t.note(resourcesSaid.trim().split('\n').slice(0, 6).join(' | '));
+  t.check(
+    '`coverage --resources` reads the snapshots and says what they named that no capture stored, or that every one was',
+    /^blog · resources never stored, of \d+ screens? in \d+ captures? · [1-9]\d* screens? snapshotted$/.test(resourcesSaid.split('\n')[0]) && !credentials.some((c) => resourcesSaid.includes(c)),
+    resourcesSaid.split('\n')[0],
+  );
+  const bundleDir = join(await h.newDir('bundle'), 'blog');
+  const bundleSaid = await h.cli(['export', '--project', PROJECT, '--format', 'bundle', '--out', bundleDir], { url: ref.url });
+  t.note(bundleSaid.trim().split('\n').join(' | '));
+  const bundled = new Map();
+  const walkBundle = async (at, prefix) => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      if (entry.isDirectory()) await walkBundle(join(at, entry.name), `${prefix}${entry.name}/`);
+      else bundled.set(`${prefix}${entry.name}`, await readFile(join(at, entry.name)));
+    }
+  };
+  await walkBundle(bundleDir, '');
+  const caseDir = [...bundled.keys()].find((p) => /^screens\/GET_blog\.example\.test_\d+_snapshot_cases\/screen\.json$/.test(p))?.replace(/screen\.json$/, '');
+  t.check(
+    "the bundle has the page's folder, with its snapshot to open, its screenshot and its outline, the OpenAPI, channels and coverage, its stylesheets by their paths and its images by digest",
+    Boolean(caseDir) && bundled.has(`${caseDir}snapshot/index.html`) && bundled.has(`${caseDir}screenshot.webp`) && bundled.has(`${caseDir}outline.txt`) && bundled.has(`${caseDir}endpoints.json`) &&
+      bundled.has('coverage.json') && bundled.has('channels.json') && bundled.has('urls.json') &&
+      [...bundled.keys()].some((p) => /^styles\/blog\.example\.test_\d+\/snapshot\/plain\.css\.q[0-9a-f]{8}$/.test(p)) && [...bundled.keys()].some((p) => /^assets\/[0-9a-f]{64}\.png$/.test(p)),
+    `${bundled.size} files: ${[...bundled.keys()].filter((p) => !p.includes('/snapshot/')).slice(0, 12).join(', ')}`,
+  );
+  t.check(
+    'no credential of the page is in the bundle, nor the netcapture secret',
+    [...bundled.values()].every((bytes) => credentials.every((c) => !bytes.includes(c)) && !bytes.includes(h.SECRET)),
+    [...bundled].filter(([, b]) => credentials.some((c) => b.includes(c))).map(([p]) => p).join(', ') || 'checked',
+  );
+
   // --- the web UI's Snapshots tab, when the application is built -------------------
   t.section('web UI');
   if (!existsSync(join(h.REPO, '.next', 'BUILD_ID'))) {

@@ -255,9 +255,18 @@ setting says:
   server issued: its requests, responses and URLs may hold session,
   refresh and CSRF tokens, client secrets and API keys
   ([docs/export.md](docs/export.md#secrets)); one written with `--secrets
-  keep` or `--events all` holds credentials, and says so. Open it in
+  keep` or `--events all` holds credentials, and says so. Its DOM
+  snapshots are masked as they were recorded, and left out with the
+  default `--secrets strip` of a capture recorded with masking off; its
+  thumbnails are screenshots, which are never masked, and show what each
+  page's tab showed. Open it in
   ReplayWeb.page, whose website reads a file in the browser and sends it
   nowhere, or in its desktop app, never on a site that would receive it.
+- Treat a rebuild bundle (`netcapture export --format bundle`) as you would
+  the captures it was made from: it holds their snapshots, screenshots,
+  outlines, scripts, stylesheets and assets, and the reports' facts. With
+  the default `--secrets strip` it leaves out the outlines and snapshots of
+  captures recorded with masking off, never the screenshots.
 
 ## Notes for implementers of other servers
 
