@@ -2316,17 +2316,19 @@
   // field at each input stores each of its states, which a read can catch
   // at any one, its first characters too, and nothing of them is in the
   // worker after a restart, nor of what was typed before Start. A stored
-  // value that is one is sent as { masked: reason }; one that holds one of
-  // at least mask.LIVE_MIN characters, as a JSON leaf or a form's field,
-  // has it masked there, the rest of its bytes as they were, and is sent as
-  // { text }. Either carries the fingerprint of what was stored
-  // (page/storage.js), so that the worker tells one state written over
-  // another. The worker masks the rest as before, by the values typed in
-  // other frames too.
+  // value that is one, as it is, URI-encoded or JSON-escaped, is sent as
+  // { masked: reason }; one that holds one of at least mask.LIVE_MIN
+  // characters, in any form the masker reads a request body's values in (a
+  // JSON leaf, escapes and all, a form's or a query's field, XML, text), has
+  // it masked there by the masker itself, the rest of its bytes as they
+  // were, and is sent as { text }. Either carries the fingerprint of what
+  // was stored (page/storage.js), so that the worker tells one state
+  // written over another. The worker masks the rest as before, by the
+  // values typed in other frames too.
 
   /** The values credential fields of this document held, as typed, the latest last: value -> reason. */
   const typedStates = new Map();
-  /** typedStates as mask.liveValues() makes them, and those of them no other contains, made again when it changes. */
+  /** typedStates as mask.liveValues() makes them, made again when it changes. */
   let typedLive = null;
   const TYPED_KEPT = 500;
 
@@ -2361,20 +2363,20 @@
   /** A value the page stored, masked by what credential fields of this document held (see above). */
   function maskStored(value) {
     if (typeof value !== 'string' || !typedStates.size || !masks()) return value;
-    const reason = typedStates.get(value) ?? typedStates.get(value.trim());
     // With what tells the worker one state written over another.
-    if (reason) return { masked: reason, fingerprint: storageReader.fingerprint(value) };
+    const masked = (reason) => ({ masked: reason, fingerprint: storageReader.fingerprint(value) });
+    const reason = typedStates.get(value) ?? typedStates.get(value.trim());
+    if (reason) return masked(reason);
     if (typeof mask?.maskText !== 'function' || typeof mask.liveValues !== 'function') return value;
-    if (!typedLive) {
-      const min = mask.LIVE_MIN ?? 4;
-      const long = [...typedStates.keys()].filter((v) => v.length >= min).sort((a, b) => a.length - b.length);
-      // A value that holds none of the shortest holds none of those that contain them.
-      const shortest = [];
-      for (const v of long) if (!shortest.some((s) => v.includes(s))) shortest.push(v);
-      typedLive = { live: mask.liveValues([...typedStates].map(([v, r]) => ({ value: v, reason: r }))), shortest };
-    }
-    if (!typedLive.shortest.some((s) => value.includes(s))) return value;
-    const r = mask.maskText(value, '', typedLive.live);
+    typedLive ??= mask.liveValues([...typedStates].map(([v, r]) => ({ value: v, reason: r })));
+    // One, URI-encoded, with + for its spaces, or JSON-escaped.
+    const hit = typedLive.exact?.get(value) ?? typedLive.exact?.get(value.trim());
+    if (hit) return masked(hit.reason);
+    // What the masker would find a typed value in, it masks, however it is
+    // written: the masker says which values those may be, rather than a look
+    // for the values as they were typed, which misses one written encoded.
+    if (typeof mask.mayHoldLive === 'function' && !mask.mayHoldLive(value, typedLive)) return value;
+    const r = mask.maskText(value, '', typedLive);
     return r.changed ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
   }
 

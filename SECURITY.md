@@ -121,7 +121,8 @@ usually act as the recorded user until those sessions expire.
   document held, as typed, for as long as the document lives, one already
   in a field at Start or filled in by a password manager among them: a
   stored value that is one, however short, whole, and one of 4 characters
-  or more where a stored value holds it. The worker masks the rest before
+  or more wherever the masker finds it in a request body, URI-encoded, in
+  a form's or a query's field, in JSON with its escapes, or in XML. The worker masks the rest before
   anything is stored, once the agents have handed over the values typed
   before, a log message's text and URL, and a storage key, as
   free text, and a storage value whole by its key, as a card number or as
@@ -166,7 +167,10 @@ setting says:
   what a field held while it was typed), only for 60 seconds after its last
   edit or 30 minutes after its commit, and never when it is shorter than 4
   characters, as a three-digit security code is. Inside text that reads as
-  no format it must be at least 6 characters.
+  no format it must be at least 6 characters. Nor is a typed value that a
+  page encodes in a way the masker does not read, such as base64 or
+  URL-encoded twice, in a request or, with **Storage** on, in what it
+  stores.
 - **Binary request bodies**, other than the text fields of a multipart form
   and its file parts of a type of text, such as a Blob of JSON, and a body
   of a text type in a legacy charset, such as ISO-8859-1, which are read

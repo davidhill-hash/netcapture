@@ -1350,5 +1350,62 @@ check('the masker is a classic script that defines netcaptureMask and nothing el
   assert.equal(Object.isFrozen(M), true);
 });
 
+{
+  // What the page agent asks before it masks a value a page stored by what
+  // was typed (page/agent.js): mayHoldLive() must say yes of every text in
+  // which maskText() finds a live value, in every form it reads one, and
+  // may say no of the rest. Values with what each encoding changes, each
+  // written into text as pages write them.
+  const values = ['@#é-Typed-3k!', 'p@ss w0rd"\\1', 'Tr0ub4dor&3', 'pä<ss>wörd\t2', ' padded-pw ', '€uro+pw12', 'plain-pass-99'];
+  const live = M.liveValues(values.map((value) => ({ value, reason: 'password' })));
+  const ascii = (json) => json.replace(/[\u0080-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const xml = (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const numeric = (v) => [...v].map((c) => `&#${c.codePointAt(0)};`).join('');
+  const writers = {
+    'as it is': (v) => v,
+    'URI-encoded': (v) => encodeURIComponent(v),
+    'with + for spaces': (v) => encodeURIComponent(v).replace(/%20/g, '+'),
+    'a form field': (v) => `step=2&v=${encodeURIComponent(v)}`,
+    'a query': (v) => `/storage?step=2&v=${encodeURIComponent(v)}`,
+    'a URL': (v) => `https://blog.example.com/back?v=${encodeURIComponent(v)}`,
+    'a JSON leaf': (v) => JSON.stringify({ step: 2, v }),
+    'a JSON leaf, escapes for what is not ASCII': (v) => ascii(JSON.stringify({ step: 2, v })),
+    'a JSON leaf, every character an escape': (v) => `{"v":"${[...v].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}"}`,
+    'JSON in a JSON string': (v) => JSON.stringify({ state: JSON.stringify({ v }) }),
+    'a form in a JSON string': (v) => JSON.stringify({ q: `a=1&v=${encodeURIComponent(v)}` }),
+    'a URL in a JSON leaf': (v) => JSON.stringify({ next: `https://blog.example.com/?v=${encodeURIComponent(v)}` }),
+    'XML text': (v) => `<s><v>${xml(v)}</v></s>`,
+    'XML text, numeric references': (v) => `<s><v>${numeric(v)}</v></s>`,
+    'XML across CDATA sections': (v) => `<s><v><![CDATA[${v.slice(0, 3)}]]><![CDATA[${v.slice(3)}]]></v></s>`,
+    'an XML attribute': (v) => `<s v="${xml(v)}"/>`,
+    'a form, numeric references': (v) => `v=${encodeURIComponent(numeric(v))}`,
+    'text of no format': (v) => `remember: ${v} ok`,
+    'text of no format, JSON-escaped': (v) => `said "${JSON.stringify(v).slice(1, -1)}" then`,
+    'text of no format, XML-escaped': (v) => `said ${xml(v)} then`,
+    'a GraphQL query in JSON': (v) => JSON.stringify({ query: `mutation { login(v: ${JSON.stringify(v)}) { ok } }` }),
+  };
+  const missed = [];
+  for (const value of values) {
+    for (const [how, write] of Object.entries(writers)) {
+      const text = write(value);
+      const found = M.maskText(text, '', live).masked.some((m) => m.live !== undefined);
+      if (found && !M.mayHoldLive(text, live)) missed.push(`${how}: ${JSON.stringify(text)}`);
+    }
+  }
+  check('mayHoldLive() says yes of every text in which maskText() finds a typed value, in every form it reads one: URI-encoded, in a form or a query, JSON with escapes, XML references and CDATA', () => assert.deepEqual(missed, []));
+  check('and of the forms the masker reads, a page writes each of the values here in a way it finds in most', () => {
+    const found = Object.entries(writers).filter(([, write]) => values.every((v) => M.maskText(write(v), '', live).masked.some((m) => m.live !== undefined)));
+    assert.ok(found.length >= Object.keys(writers).length - 3, `found in ${found.map(([how]) => how).join(', ')}`);
+  });
+  check('mayHoldLive() says no of text with nothing that escapes and none of the values, and yes of one that holds the shortest of the values as it is', () => {
+    const states = M.liveValues(['pass', 'passw', 'passwo', 'password'].map((value) => ({ value, reason: 'password' })));
+    assert.equal(M.mayHoldLive('{"theme":"dark","seen":3}', states), false);
+    assert.equal(M.mayHoldLive('my-passport-9', states), true);
+    assert.equal(M.mayHoldLive('a%20b', states), true);
+    assert.equal(M.mayHoldLive('anything', M.liveValues([])), false);
+    assert.equal(M.mayHoldLive('anything', null), false);
+  });
+}
+
 console.log(results.join('\n'));
 console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

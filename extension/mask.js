@@ -1867,6 +1867,41 @@
     return null;
   }
 
+  /**
+   * What the masker reads a value through, when text holds one: JSON's and
+   * GraphQL's escapes (\), a URL's (% and, for a space, +), XML's and a
+   * form's references (&), XML's CDATA sections and comments (<), and the
+   * tabs and line breaks XML reads as spaces.
+   */
+  const ESCAPING = /[\\%+&<\t\n\r]/;
+  /** By each `live` (liveValues()), the shortest of its values, as they are and trimmed, none of which holds another. */
+  const plainValues = new WeakMap();
+
+  /**
+   * Whether maskText(text, mimeType, live) could find a live value in
+   * `text`: false only when it cannot, so that a caller with many texts to
+   * mask, as the page agent has of what a page stores, may leave the
+   * others as they are, and miss nothing the masker would find. Text that
+   * holds none of what escapes a value (see ESCAPING) reads only as itself,
+   * and holds a value, in every form the masker reads, only when it holds
+   * one of the shortest values, as it is or trimmed. Not for the bytes of
+   * a body (maskText()'s `bytes`), which it also reads in other charsets.
+   */
+  function mayHoldLive(text, live) {
+    const ready = liveOf(live);
+    if (!ready || typeof text !== 'string') return false;
+    if (ESCAPING.test(text)) return true;
+    let plain = plainValues.get(ready);
+    if (!plain) {
+      const values = new Set();
+      for (const { value } of ready.exact.values()) for (const v of [value, value.trim()]) if (v.length >= LIVE_MIN) values.add(v);
+      plain = [];
+      for (const v of [...values].sort((a, b) => a.length - b.length)) if (!plain.some((s) => v.includes(s))) plain.push(v);
+      plainValues.set(ready, plain);
+    }
+    return plain.some((s) => text.includes(s));
+  }
+
   /** Types of text: text/*, and JSON, XML, urlencoded forms and GraphQL, also as a suffix (application/soap+xml). */
   const TEXT_TYPE = /^\s*(?:text\/|[\w.+-]+\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql)\s*(?:;|$))/i;
 
@@ -2094,6 +2129,7 @@
     cardsAllowed,
     cardIn,
     liveValues,
+    mayHoldLive,
     leavesOf,
     nestedLeaves,
     maskUrl,

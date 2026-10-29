@@ -765,7 +765,9 @@ try {
     for (const secret of Object.values(storageSecrets('st'))) assert.ok(!page.includes(secret), secret);
     for (const part of [
       '<input type="password" id="pw" name="pw" autocomplete="current-password">',
-      "localStorage.setItem('remember', e.target.value)",
+      "localStorage.setItem('remember', v);",
+      "localStorage.setItem('resume', '/storage?step=2&v=' + encodeURIComponent(v));",
+      "localStorage.setItem('form', JSON.stringify({ step: 2, v }).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));",
       "localStorage.setItem('password', S.password);",
       "indexedDB.open(name, version)",
       "createIndex('by_title', 'title', { unique: false })",

@@ -1065,7 +1065,12 @@ with the entries to any server.
   of its bytes, and as text by the values typed into credential fields.
   The page agent masks first, before it sends what it read, by every value
   a credential field of its document held, which it keeps for as long as
-  the document lives: a page that stores a password field at each input
+  the document lives, wherever the masker finds one in a request body: a
+  stored value that is one, as it is, URI-encoded or JSON-escaped, whole,
+  and a JSON leaf, escapes and all, a field of a form or a query, XML or
+  text that holds one, there; a value a page encodes another way, in
+  base64 or URI-encoded twice, is not recognised, in storage as in a
+  request. A page that stores a password field at each input
   stores each state of it, its first characters too, which any read can
   catch, and the agent's values outlast a restart of the service worker.
   Those include a credential already in a field when the capture starts,

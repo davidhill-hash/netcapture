@@ -2405,7 +2405,10 @@ const pages = {
    * has /storage/cookie set its cookies and /storage/api send them, and
    * adds an image of another origin, whose URL carries a password, that its
    * Content-Security-Policy (img-src 'self') refuses, which the browser
-   * logs. What is typed into its password field is stored under `remember`.
+   * logs. What is typed into its password field is stored under `remember`,
+   * and again under `resume`, URL-encoded in the query of a path to come
+   * back to, and under `form`, in JSON whose characters outside ASCII are
+   * escapes (`\u00e9`), as some encoders write it, at each input.
    * Change sets `theme` to light, removes `draft` and clears sessionStorage
    * (data-changed); New database creates `cache` (data-db); Drop database
    * deletes it (data-dropped). Slow upgrade creates `slow`, upgrades it in
@@ -2440,7 +2443,12 @@ const pages = {
            tx.onerror = () => reject(tx.error);
          };
        });
-       document.getElementById('pw').addEventListener('input', (e) => localStorage.setItem('remember', e.target.value));
+       document.getElementById('pw').addEventListener('input', (e) => {
+         const v = e.target.value;
+         localStorage.setItem('remember', v);
+         localStorage.setItem('resume', '/storage?step=2&v=' + encodeURIComponent(v));
+         localStorage.setItem('form', JSON.stringify({ step: 2, v }).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+       });
        document.getElementById('change').addEventListener('click', () => {
          localStorage.setItem('theme', 'light');
          localStorage.removeItem('draft');

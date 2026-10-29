@@ -9,9 +9,10 @@
 // The fixture site's /storage page writes localStorage and sessionStorage, a
 // database of three records, its cookies, two console messages, and an
 // image of another origin its CSP refuses, whose URL carries a password; a
-// person types a password, which the page stores as it is typed, its first
-// three characters read on their own, the worker restarts and the agent
-// reads storage again, the person changes what is stored, and creates and
+// person types a password, which the page stores as it is typed, as it is,
+// URL-encoded in a path and in JSON that escapes what is not ASCII, its
+// first three characters read on their own, the worker restarts and the
+// agent reads storage again, the person changes what is stored, and creates and
 // deletes a second database. The capture is
 // read back with the HAR download, `events` and `timeline`: what was
 // recorded, masked; and nowhere the capture is kept, on the server or in the
@@ -53,7 +54,8 @@ await h.scenario('background-stream', async (t) => {
   await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: ['.card-frame'] });
   const token = h.token('bg');
   const secrets = storageSecrets(token);
-  const typed = `Typed-${token}-3k!`;
+  // Its first characters ones a URL and JSON that escapes what is not ASCII encode: every state of it is stored encoded too.
+  const typed = `@#\u00e9-Typed-${token}-3k!`;
   const page = await h.openPage(browser, site.url('/blank'));
   const tabId = await ext.tabIdOf(page);
 
@@ -175,11 +177,16 @@ await h.scenario('background-stream', async (t) => {
     ever('remember').length > 0 && ever('remember').every((v) => h.canonical(v) === h.canonical({ masked: 'password' })),
     JSON.stringify(ever('remember')),
   );
-  const restated = (rebaseline.detail?.items ?? []).find((item) => item.key === 'remember');
+  const restated = (key) => (rebaseline.detail?.items ?? []).find((item) => item.key === key);
   t.check(
     'after a worker restart, the baseline the agent reads again has what was typed still masked, which the new worker never saw typed',
-    h.canonical(restated?.value) === h.canonical({ masked: 'password' }),
-    JSON.stringify(restated),
+    h.canonical(restated('remember')?.value) === h.canonical({ masked: 'password' }),
+    JSON.stringify(restated('remember')),
+  );
+  t.check(
+    'and masked where the page stored it encoded: URL-encoded in the query of a path, and in JSON as an escape of what is not ASCII',
+    restated('resume')?.value === '/storage?step=2&v=%5Bmasked%3Apassword%5D' && restated('form')?.value === '{"step":2,"v":"[masked:password]"}',
+    JSON.stringify([restated('resume'), restated('form')]),
   );
   t.check(
     'a sign-in token stored under a neutral key is recorded as it is, as docs/extension.md says of class B values',
@@ -269,12 +276,16 @@ await h.scenario('background-stream', async (t) => {
   const serverText = await storedOn(dataDir);
   const kept = await ext.storedText();
   const masked = { password: secrets.password, draftPassword: secrets.draftPassword, card: secrets.card, blocked: secrets.blocked, typed, cardFrame: storageFrameSecret(token) };
-  // What was typed, as each state the page stored from six characters on ("Typed-"), shorter ones being too common to look for.
+  // What was typed, as each state the page stored from six characters on ("@#\u00e9-Ty"), shorter ones being too common to look for.
   for (let n = 6; n < typed.length; n++) masked[`typed[0:${n}]`] = typed.slice(0, n);
   const never = { record: secrets.record, console: secrets.console };
-  const found = Object.entries({ ...masked, ...never }).filter(([, value]) => [harText, serverText, kept].some((text) => text.includes(value) || text.includes(encodeURIComponent(value))));
+  // As it is, URL-encoded, and as JSON writes it, what is not ASCII as escapes too; each also as it is inside the JSON these texts are.
+  const json = (value) => JSON.stringify(value).slice(1, -1);
+  const forms = (value) =>
+    [value, encodeURIComponent(value), json(value), json(value).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)].flatMap((form) => [form, json(form)]);
+  const found = Object.entries({ ...masked, ...never }).filter(([, value]) => [harText, serverText, kept].some((text) => forms(value).some((form) => text.includes(form))));
   t.check(
-    "no value masking hides (stored passwords, a card number, the password typed and each state of it the page stored, the one in the refused image's URL) and nothing never recorded (a database's records, what scripts logged) is anywhere: the HAR download, the server's files or the extension's store",
+    "no value masking hides (stored passwords, a card number, the password typed and each state of it the page stored, as it is or encoded, the one in the refused image's URL) and nothing never recorded (a database's records, what scripts logged) is anywhere, as it is, URL-encoded or JSON-escaped: the HAR download, the server's files or the extension's store",
     found.length === 0 && harText.includes(secrets.bearer),
     found.map(([name]) => name).join(', ') || 'none found',
   );
