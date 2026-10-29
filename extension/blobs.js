@@ -139,11 +139,42 @@ export function canonicalBase64(text) {
 /** The number of bytes base64 `text` decodes to. */
 const base64Bytes = (text) => Math.max(0, Math.floor((text.length * 3) / 4) - (text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0));
 
-function base64ToBytes(text) {
+export function base64ToBytes(text) {
   const binary = atob(text);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+/**
+ * The base64 of `bytes`, padded, made 24,576 bytes at a time: a whole body
+ * would pass the arguments String.fromCharCode() takes, and a multiple of 3
+ * bytes leaves padding to the last piece only, so that pieces of a body can
+ * be encoded apart and joined.
+ */
+export function bytesToBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 24_576) out += btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + 24_576)));
+  return out;
+}
+
+/**
+ * The text a body that refers to a blob keeps, from the blob's payload as
+ * this browser stores it, `stored` ({ text, encoding }, 'text' or 'base64'),
+ * and `base64`, whether the body is base64 (its `encoding`, or a request's
+ * `_encoding`). A digest is of the bytes, so a body of text and one in
+ * base64 refer to the same blob when their bytes are the same, as a JSON
+ * file served as application/json and as a download: the blob keeps the
+ * text of the body that made it first, and the other's is made from it, as
+ * a server writes a blob back for each body as that body is encoded
+ * (docs/protocol.md, Reads). Bytes that a body of text made are UTF-8, a
+ * byte order mark kept. Null when nothing is stored.
+ */
+export function payloadFor(stored, base64) {
+  if (typeof stored?.text !== 'string') return null;
+  const { text, encoding } = stored;
+  if ((encoding === 'base64') === base64) return text;
+  return base64 ? bytesToBase64(new TextEncoder().encode(text)) : new TextDecoder('utf-8', { ignoreBOM: true }).decode(base64ToBytes(text));
 }
 
 /**
@@ -304,20 +335,21 @@ export function withoutBlobs(entry, reasons) {
 
 /**
  * `entry` with its bodies inline again, as it is sent to a server that does
- * not take blobs: each reference given back its text, from `texts` (a Map of
- * digest to the blob's text, or null when this browser no longer holds it),
- * and its `_blob` dropped. A body whose text is not held is marked
- * `_blobMissing`, as a server marks a reference to a blob it lacks. The
- * entry itself when it refers to none.
+ * not take blobs: each reference given back its text, made from `stored` (a
+ * Map of digest to the blob's payload as this browser stores it, { text,
+ * encoding }, or null when it no longer holds it) as the body is encoded
+ * (see payloadFor()), and its `_blob` dropped. A body whose text is not held
+ * is marked `_blobMissing`, as a server marks a reference to a blob it
+ * lacks. The entry itself when it refers to none.
  */
-export function inlined(entry, texts) {
+export function inlined(entry, stored) {
   let out = entry;
   for (const place of PLACES) {
     const holder = out?.[place.part]?.[place.member];
     const digest = referenceDigest(holder);
     if (!digest) continue;
     const { _blob, ...rest } = holder;
-    const text = texts.get(digest);
+    const text = payloadFor(stored.get(digest), place.base64(holder));
     out = withHolder(out, place, text == null ? { ...rest, _blobMissing: true } : { ...rest, text });
   }
   return out;

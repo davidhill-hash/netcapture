@@ -2526,10 +2526,15 @@ async function inlineBatch(captureId, ctx, batch) {
     const digests = [...referencesOf([entry])];
     if (!digests.length) continue;
     // A body whose blob the server refused stays left out, for that reason.
-    const { refused } = blobPlan(await store.blobRows(captureId, digests));
-    const texts = new Map();
-    for (const digest of digests) if (!refused.has(digest)) texts.set(digest, await store.blobText(captureId, digest));
-    let next = inlined(withoutBlobs(entry, refused), texts);
+    const rows = await store.blobRows(captureId, digests);
+    const { refused } = blobPlan(rows);
+    // Each with the encoding it is stored in, which the body that refers to
+    // it may not share (see payloadFor() in blobs.js).
+    const stored = new Map();
+    for (const [at, digest] of digests.entries()) {
+      if (!refused.has(digest)) stored.set(digest, { text: await store.blobText(captureId, digest), encoding: rows[at]?.encoding });
+    }
+    let next = inlined(withoutBlobs(entry, refused), stored);
     if (byteSize(next) > room) next = fitEntry(next, room, 'too-large-for-server');
     await store.replaceEntry(captureId, batch.keys[i], next);
   }

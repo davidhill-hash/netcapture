@@ -352,7 +352,11 @@ the server, do not change when the operator lists the feature.
   entries that refer to it, until the server has it and no entry waiting
   to upload refers to it; the popup counts those waiting (**blobs
   waiting**), with their size. **Save .har** puts each body back into its
-  entry, as the server's download does, its `_blob` kept beside it.
+  entry, as the server's download does, its `_blob` kept beside it. A
+  digest is of the bytes, so a body of text and one in base64 with the same
+  bytes, as a JSON file served as `application/json` and as a download,
+  refer to one blob, kept as the first of them gave it: each is put back as
+  it is encoded, by Save .har and when bodies go inline alike.
 - **What this browser keeps**: for a capture that keeps every body with no
   limit, the popup shows how much the extension keeps in this browser
   (**in this browser**, as Chrome counts the extension's storage, every

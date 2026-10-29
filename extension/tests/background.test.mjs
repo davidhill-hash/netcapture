@@ -5352,6 +5352,60 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // The same bytes as a body of text and as one in base64, as a JSON file
+    // served as application/json and as a download, application/octet-stream:
+    // one digest, so one blob, which keeps the text of the body that came
+    // first. Each body is put back as its entry keeps it, by Save .har and
+    // inline alike, as a server writes back a blob for each body that refers
+    // to it, whichever came first.
+    const TEXT_FIRST = JSON.stringify({ textFirst: 't'.repeat(90_000), letters: 'é→😀' });
+    const BASE64_FIRST = `﻿${JSON.stringify({ base64First: 'b'.repeat(90_000) })}`;
+    const bodies = [
+      ['api/text-first.json', TEXT_FIRST, 'application/json', false],
+      ['download/text-first.json', Buffer.from(TEXT_FIRST).toString('base64'), 'application/octet-stream', true],
+      ['download/base64-first.json', Buffer.from(BASE64_FIRST).toString('base64'), 'application/octet-stream', true],
+      ['api/base64-first.json', BASE64_FIRST, 'application/json', false],
+    ];
+    const recordBoth = async (label) => {
+      const { captureId } = await send({ type: 'start', label, project: 'blog' });
+      for (const [path, body, mime, base64] of bodies) await respond(captureId, { url: `https://blog.example.com/${path}`, body, mime, base64 });
+      return captureId;
+    };
+    const asRecorded = (entries) => entries.map((e) => [contentOf(e).text === undefined ? null : contentOf(e).text.length, contentOf(e).encoding ?? null, contentOf(e)._blobMissing ?? false]);
+    const wanted = bodies.map(([, body, , base64]) => [body.length, base64 ? 'base64' : null, false]);
+    const same = (entries) => entries.every((e, i) => contentOf(e).text === bodies[i][1]);
+
+    server.up = false;
+    const savedId = await recordBoth('blobs-both-saved');
+    const rows = await store.blobRows(savedId, [sha256(Buffer.from(TEXT_FIRST)), sha256(Buffer.from(BASE64_FIRST))]);
+    await send({ type: 'stop' });
+    const har = await saveHar(savedId);
+    server.up = true;
+    await send({ type: 'flush' });
+    await drained(savedId);
+
+    // A server that stops taking blobs: the bodies go inline.
+    const inlineId = await recordBoth('blobs-both-inline');
+    server.blobOps = false;
+    await send({ type: 'flush' });
+    server.blobOps = true;
+    const sent = chunks(inlineId).flatMap((c) => c.entries);
+    await stopAndDrain();
+
+    check('a body of text and one in base64 of the same bytes are one blob, kept as the first of them gave it', () => {
+      assert.deepEqual(rows.map((r) => [r.encoding, r.uses]), [['text', 2], ['base64', 2]]);
+    });
+    check('Save .har puts each back as its entry keeps it, as text or as base64, whichever stored the blob', () => {
+      assert.deepEqual(asRecorded(har.log.entries), wanted);
+      assert.ok(same(har.log.entries));
+    });
+    check('and so do bodies sent inline to a server that stops taking blobs', () => {
+      assert.deepEqual(asRecorded(sent), wanted);
+      assert.ok(same(sent));
+    });
+  }
+
+  {
     // Bounded blob work for a chunk. A batch is sized by its entries, and a
     // reference is a few dozen bytes, so one chunk could need gigabytes of
     // blobs uploaded before it goes. Here the bytes of blobs one batch may

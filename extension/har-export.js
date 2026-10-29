@@ -12,20 +12,21 @@
 // The HAR is what release 1.0.1 saved: log.pages, log.entries in the order
 // of their startedDateTime, log._capture and, with page activity kept here,
 // log._events. An entry whose body is a blob has it put back as its `text`,
-// as a server's HAR download puts one back (docs/protocol.md, Reads), its
-// `_blob` kept beside it; one whose blob this browser no longer holds is
+// as a server's HAR download puts one back (docs/protocol.md, Reads), in
+// base64 or as text as the body is encoded, whichever body stored the blob,
+// its `_blob` kept beside it; one whose blob this browser no longer holds is
 // marked `_blobMissing: true`, as there.
 
-import { referenceDigest } from './blobs.js';
+import { base64ToBytes, bytesToBase64, referenceDigest } from './blobs.js';
 import * as store from './store.js';
 
 /** How much text is held before it is made a Blob of its own, so that a large body is never held whole. */
 const PIECE_BYTES = 8 * 1024 * 1024;
 
-/** The two places an entry's body is. */
+/** The two places an entry's body is, and the member that says it is base64. */
 const PLACES = Object.freeze([
-  ['response', 'content'],
-  ['request', 'postData'],
+  ['response', 'content', 'encoding'],
+  ['request', 'postData', '_encoding'],
 ]);
 
 /**
@@ -64,19 +65,72 @@ class Parts {
   }
 }
 
-/**
- * A text blob's payload as the inside of a JSON string, piece by piece: its
- * UTF-8 decoded as it is read, a byte order mark kept, and each piece
- * escaped as JSON escapes it. A piece never ends inside a character, so
- * escaping pieces gives what escaping the whole would.
- */
-async function* escapedText(blob) {
-  const reader = blob.stream().pipeThrough(new TextDecoderStream('utf-8', { ignoreBOM: true })).getReader();
+/** What `stream` gives, piece by piece. */
+async function* piecesOf(stream) {
+  const reader = stream.getReader();
   for (;;) {
     const { value, done } = await reader.read();
     if (done) return;
-    yield JSON.stringify(value).slice(1, -1);
+    yield value;
   }
+}
+
+/** The bytes a base64 payload decodes to, piece by piece: its text cut at groups of four characters. */
+async function* decodedBase64(blob) {
+  let carry = '';
+  for await (const piece of piecesOf(blob.stream().pipeThrough(new TextDecoderStream()))) {
+    const text = carry + piece;
+    const whole = text.length - (text.length % 4);
+    carry = text.slice(whole);
+    if (whole) yield base64ToBytes(text.slice(0, whole));
+  }
+  if (carry) yield base64ToBytes(carry);
+}
+
+/** The base64 of `bytes`, piece by piece: cut at groups of three bytes, so that only the last is padded. */
+async function* encodedBase64(bytes) {
+  let carry = new Uint8Array(0);
+  for await (const piece of bytes) {
+    const joined = new Uint8Array(carry.length + piece.length);
+    joined.set(carry);
+    joined.set(piece, carry.length);
+    const whole = joined.length - (joined.length % 3);
+    carry = joined.slice(whole);
+    if (whole) yield bytesToBase64(joined.subarray(0, whole));
+  }
+  if (carry.length) yield bytesToBase64(carry);
+}
+
+/**
+ * UTF-8 `bytes` as the inside of a JSON string, piece by piece: decoded as
+ * they are read, a byte order mark kept, and each piece escaped as JSON
+ * escapes it. A piece never ends inside a character, so escaping pieces
+ * gives what escaping the whole would.
+ */
+async function* escapedText(bytes) {
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  for await (const piece of bytes) {
+    const text = decoder.decode(piece, { stream: true });
+    if (text) yield JSON.stringify(text).slice(1, -1);
+  }
+  const rest = decoder.decode();
+  if (rest) yield JSON.stringify(rest).slice(1, -1);
+}
+
+/**
+ * A blob's payload, stored as `encoding` says, into `parts` as the text of
+ * a body that is `base64` or not: as it is stored when the two agree, and
+ * else made from its bytes, as payloadFor() in blobs.js makes it. A body of
+ * text and one in base64 of the same bytes refer to the same blob, which
+ * keeps the text of the one that came first.
+ */
+async function writePayload(parts, { encoding, blob }, base64) {
+  if (encoding === 'base64' && base64) return parts.blob(blob);
+  if (base64) {
+    for await (const piece of encodedBase64(piecesOf(blob.stream()))) parts.text(piece);
+    return;
+  }
+  for await (const piece of escapedText(encoding === 'base64' ? decodedBase64(blob) : piecesOf(blob.stream()))) parts.text(piece);
 }
 
 /**
@@ -133,13 +187,13 @@ export async function exportHar({ captureId, about = {}, version = null, userAge
 async function writeEntry(parts, captureId, entry, marker) {
   const payloads = [];
   let out = entry;
-  for (const [part, member] of PLACES) {
+  for (const [part, member, encodingField] of PLACES) {
     const holder = out?.[part]?.[member];
     const digest = referenceDigest(holder);
     if (!digest) continue;
     const payload = await store.blobPayload(captureId, digest);
     const filled = payload ? { ...holder, text: `${marker}${payloads.length}` } : { ...holder, _blobMissing: true };
-    if (payload) payloads.push(payload);
+    if (payload) payloads.push({ ...payload, base64: holder[encodingField] === 'base64' });
     out = { ...out, [part]: { ...out[part], [member]: filled } };
   }
   const json = JSON.stringify(out);
@@ -154,8 +208,7 @@ async function writeEntry(parts, captureId, entry, marker) {
   let at = 0;
   for (const { payload, where, length } of spots) {
     parts.text(json.slice(at, where + 1));
-    if (payload.encoding === 'base64') parts.blob(payload.blob);
-    else for await (const piece of escapedText(payload.blob)) parts.text(piece);
+    await writePayload(parts, payload, payload.base64);
     at = where + length - 1;
   }
   parts.text(json.slice(at));

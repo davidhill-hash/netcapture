@@ -277,7 +277,9 @@ project uses [Semantic Versioning](https://semver.org/).
   capture whose server did not answer when recording started holds its large
   bodies as blobs until a handshake answers, then uploads them to a server
   that takes them or sends them inline. The popup counts the blobs waiting
-  to upload, and **Save .har** puts their bodies back. The extension holds
+  to upload, and **Save .har** puts their bodies back, each as it is
+  encoded, as bodies sent inline are: a body of text and one in base64 of
+  the same bytes refer to one blob. The extension holds
   the `unlimitedStorage` permission, which Chrome shows no warning for, so
   that what waits to upload is neither refused nor evicted for Chrome's
   quota; for a capture that keeps every body with no limit the popup shows

@@ -22,6 +22,7 @@ import {
   canonicalBase64,
   inlined,
   jsonStringBytes,
+  payloadFor,
   referenceDigest,
   referencesOf,
   sha256,
@@ -224,8 +225,14 @@ check('a body of 64 KiB or more is a blob, an op leaves 64 KiB of the limit, a h
     assert.equal(withoutBlobs(made.entry, new Map()), made.entry);
   });
 
-  const back = inlined(made.entry, new Map([[digestOf(Buffer.from(big)), big], [digestOf(raw), raw.toString('base64')]]));
-  const missing = inlined(made.entry, new Map([[digestOf(Buffer.from(big)), big]]));
+  const back = inlined(
+    made.entry,
+    new Map([
+      [digestOf(Buffer.from(big)), { text: big, encoding: 'text' }],
+      [digestOf(raw), { text: raw.toString('base64'), encoding: 'base64' }],
+    ]),
+  );
+  const missing = inlined(made.entry, new Map([[digestOf(Buffer.from(big)), { text: big, encoding: 'text' }]]));
   check('inline again, an entry is what it was before its bodies became blobs, without _blob', () => {
     assert.deepEqual(back, entry);
     assert.equal(JSON.stringify(back).includes('_blob'), false);
@@ -233,6 +240,40 @@ check('a body of 64 KiB or more is a blob, an op leaves 64 KiB of the limit, a h
   });
   check('a body whose blob this browser does not hold is marked _blobMissing, as a server marks one', () =>
     assert.deepEqual(missing.request.postData, { mimeType: 'application/octet-stream', _encoding: 'base64', _blobMissing: true }));
+  // One entry whose request sends the same bytes as text that its response
+  // gives back in base64, as an echo served as application/octet-stream:
+  // one blob, kept as the response's base64, the body hashed first, which
+  // the request's text is made from, as a server writes back each.
+  const echo = `\ufeff${big}é😀`;
+  const echoed = await toReferences(
+    {
+      ...entry,
+      request: { ...entry.request, postData: { mimeType: 'application/json', text: echo } },
+      response: { ...entry.response, content: { size: Buffer.byteLength(echo), mimeType: 'application/octet-stream', encoding: 'base64', text: Buffer.from(echo).toString('base64') } },
+    },
+    { ...ID, maxOpBytes: limit },
+  );
+  const [echoBlob] = echoed.blobs;
+  const echoBack = inlined(echoed.entry, new Map([[echoBlob.digest, { text: echoBlob.payload, encoding: echoBlob.encoding }]]));
+  check('a body of text and one in base64 of the same bytes are one blob, and each is put back as it is encoded', () => {
+    assert.deepEqual([echoed.blobs.length, echoBlob.encoding], [1, 'base64']);
+    assert.equal(referenceDigest(echoed.entry.request.postData), echoBlob.digest);
+    assert.equal(echoBack.request.postData.text, echo);
+    assert.deepEqual([echoBack.response.content.text, echoBack.response.content.encoding], [Buffer.from(echo).toString('base64'), 'base64']);
+  });
+  check('payloadFor makes base64 of a blob stored as text, and text of one stored as base64, a byte order mark kept', () => {
+    const bytes = Buffer.from(echo);
+    assert.equal(payloadFor({ text: echo, encoding: 'text' }, true), bytes.toString('base64'));
+    assert.equal(payloadFor({ text: bytes.toString('base64'), encoding: 'base64' }, false), echo);
+    assert.equal(payloadFor({ text: echo, encoding: 'text' }, false), echo);
+    // Of every length modulo 3, around the pieces it is encoded in.
+    for (const n of [24_575, 24_576, 24_577, 49_153]) {
+      const text = 'a'.repeat(n);
+      assert.equal(payloadFor({ text, encoding: 'text' }, true), Buffer.from(text).toString('base64'));
+    }
+    assert.equal(payloadFor(null, true), null);
+    assert.equal(payloadFor({ text: null, encoding: 'text' }, false), null);
+  });
   check('skippedBody leaves a body out as fitEntry does', () => {
     assert.deepEqual(skippedBody('content', { size: 1, mimeType: 'x', text: 'a', encoding: 'base64' }, 'too-large-for-server'), {
       size: 1,
