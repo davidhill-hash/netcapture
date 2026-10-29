@@ -973,6 +973,16 @@ measured on a mid-range Windows machine, which design risk 3 asks for
 before release 1.3.0, the first to offer the Full site preset, is tagged,
 and which has not been done yet.
 
+With the **Full site** preset, every stream on at once, the `full-site`
+browser test's walk of the snapshot cases page took its four snapshots,
+at the load, after the dialog, by Snapshot now and at Stop, in 13.1, 2.5,
+1.3 and 1 ms of the page's main thread in one run, and 19.2, 3.4, 2 and
+2.2 ms in another, as the agent measures them itself (`ms`): the first
+reads every stylesheet from its rules, the next are spared by the sheet
+cache, as above. Full site adds no page code of its own: its streams cost
+what each costs alone, which this section and [Browser messages and
+storage](#browser-messages-and-storage) give.
+
 ### Browser messages and storage
 
 With **Console** set to **Browser messages**, a capture records the warnings
