@@ -97,6 +97,8 @@ const recordControls = {
   outlines: $('#outlines'),
   snapshots: $('#snapshots'),
   screenshots: $('#screenshots'),
+  console: $('#console'),
+  storage: $('#storage'),
   reloadAtStart: $('#reloadAtStart'),
   summary: $('#recordSummary'),
 };
@@ -107,6 +109,8 @@ const recordControls = {
  */
 function paintRecordNotes(record, recording) {
   $('#screenshotNote').classList.toggle('hidden', record?.screenshots !== true);
+  // Storage values are masked for credentials only: a bearer token there is kept.
+  $('#storageNote').classList.toggle('hidden', record?.storage !== 'changes');
   $('#reloadNote').classList.toggle('hidden', recording || record?.snapshots !== true || record?.reloadAtStart === true);
 }
 
