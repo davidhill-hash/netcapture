@@ -340,7 +340,8 @@ const megabytes = (bytes) => (Math.floor(bytes / 100_000) / 10).toLocaleString('
  * `blobs`, that it stores none, and, when its request limit
  * (`maxChunkBytes`) is under the record's cap, what that leaves of a body
  * (design 2.5: a request's limit less 65,536 bytes, as text; three
- * quarters of it in base64).
+ * quarters of it in base64), and, when it lists other features, that its
+ * operator can enable blobs (design 2.7).
  */
 export function shotsNote(record, { uploadEnabled = true, features = null, maxChunkBytes = null } = {}) {
   if (!(record?.snapshots === true || record?.screenshots === true)) return '';
@@ -349,6 +350,10 @@ export function shotsNote(record, { uploadEnabled = true, features = null, maxCh
   const limit = Number.isSafeInteger(maxChunkBytes) && maxChunkBytes > 65_536 ? maxChunkBytes - 65_536 : null;
   const cut = limit !== null && record.bodies !== 'none' && (record.maxBodyBytes ?? Infinity) > limit;
   const bodies = cut ? `, and bodies are limited to about ${megabytes(limit)} MB (${megabytes(Math.floor(limit / 4) * 3)} MB binary)` : '';
+  // A server that lists features but not blobs is of a release that has
+  // them, off unless its operator names them (on Vercel, the default); one
+  // that lists none, as of release 1.0 or another's, may have none to turn on.
+  if (!features.length) return `This server does not store snapshots or screenshots${bodies}.`;
   return `This server does not store snapshots or screenshots${bodies}; the server operator can enable blobs.`;
 }
 

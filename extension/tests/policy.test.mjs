@@ -895,6 +895,10 @@ check('a server known to lack blobs is said to store no snapshot or screenshot, 
   // Without snapshots or screenshots, nothing is said.
   const bodies = withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null });
   assert.equal(shotsNote(bodies, { uploadEnabled: true, features: ['events'], maxChunkBytes: 4_000_000 }), '');
+  // A server that lists no features, as one of release 1.0 or another's, is not said to have blobs to turn on.
+  const old = shotsNote(full, { uploadEnabled: true, features: [], maxChunkBytes: 4_000_000 });
+  assert.equal(old, 'This server does not store snapshots or screenshots, and bodies are limited to about 3.9 MB (2.9 MB binary).');
+  assert.doesNotMatch(old, /operator|enable/, old);
   // A server with blobs, or one not asked yet, needs no word.
   assert.equal(shotsNote(full, { uploadEnabled: true, features: ['policy', 'events', 'blobs'], maxChunkBytes: 4_000_000 }), '');
   assert.equal(shotsNote(full, { uploadEnabled: true, features: null }), '');

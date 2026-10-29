@@ -817,7 +817,9 @@ and the popup says so before Start, under the Record choice: "Uploading is
 off: snapshots and screenshots are not recorded, since this browser keeps
 them only on their way to the server", or that the server does not store
 them, with how large a body it takes when that is less than the record
-keeps. This holds for **Full site** too, which records the rest with
+keeps, and, when the server lists other features, as this release's do,
+that its operator can enable blobs; a server that lists none, as one of
+release 1.0, is not said to have them to turn on. This holds for **Full site** too, which records the rest with
 uploading off, and differs from the design, whose Full site keeps
 everything in the browser then (design 13.5): a snapshot is nothing but
 references to its blobs, this version keeps blobs in the browser only on
