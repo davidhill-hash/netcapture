@@ -111,7 +111,7 @@ await h.scenario('page-agent', async (t) => {
     'it is registered for every frame of every page, the server excepted, in an isolated world',
     registered.length === 1 &&
       registered[0].id === 'netcapture-page' &&
-      h.canonical(registered[0].js) === h.canonical(['mask.js', 'page/describe.js', 'page/outline.js', 'page/agent.js']) &&
+      h.canonical(registered[0].js) === h.canonical(['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/agent.js']) &&
       h.canonical(registered[0].excludeMatches) === h.canonical([`${ref.url}/*`]) &&
       registered[0].allFrames === true &&
       registered[0].world === 'ISOLATED',
