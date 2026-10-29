@@ -42,6 +42,7 @@ import {
   recordSummary,
   resolvePolicy,
   siteOf,
+  usesBlobs,
   withSwitches,
 } from '../policy.js';
 
@@ -456,6 +457,28 @@ check('any other body choice keeps request bodies up to 1,000,000 bytes and fram
     assert.deepEqual([postCeiling(record), frameCeiling(record)], [1_000_000, 65_536], JSON.stringify(record));
   }
   assert.equal(fullBodies(null), false);
+});
+
+check('only every body with no limit, the bodies of Full site, uses the blobs a server offers (design 2.2)', () => {
+  const blobs = { features: ['policy', 'events', 'blobs'], maxChunkBytes: 4_000_000 };
+  const pinned = (record, server = blobs) => resolvePolicy({ record, settings: SETTINGS, server });
+  const full = withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null });
+  assert.equal(usesBlobs(pinned(full)), true);
+  assert.equal(usesBlobs(pinned(presetRecord('full'))), true);
+  for (const record of [
+    presetRecord('network'),
+    presetRecord('light'),
+    presetRecord('standard'),
+    withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: 32_000_000 }),
+    withSwitches(presetRecord('network'), { bodies: 'text', maxBodyBytes: null }),
+  ]) {
+    assert.equal(usesBlobs(pinned(record)), false, JSON.stringify(record));
+  }
+  // Nor on a server without them, one that did not answer, or with uploads off.
+  for (const server of [{ features: ['policy', 'events'], maxChunkBytes: 4_000_000 }, 'unknown', null]) {
+    assert.equal(usesBlobs(pinned(full, server)), false, JSON.stringify(server));
+  }
+  assert.equal(usesBlobs(null), false);
 });
 
 check('the policy pins the request body and frame limits the capture applies, which its settings give', () => {

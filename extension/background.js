@@ -21,7 +21,7 @@
 // masks credentials wherever a request sends them.
 
 import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
+import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf, usesBlobs } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobPlan, inlined, referenceDigest, referencesOf, toReferences, withoutBlobs } from './blobs.js';
 import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
@@ -1626,14 +1626,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
 
 /**
  * Whether a capture whose record is `record` files its large bodies as blobs:
- * its policy says its server offered the blobs feature at Start, and none of
- * its uploads has found the server not to take them since (blobsOff). A
+ * its policy uses them (see usesBlobs() in policy.js: its server offered the
+ * blobs feature at Start, and it keeps every body with no limit), and none
+ * of its uploads has found the server not to take them since (blobsOff). A
  * capture whose server did not answer at Start keeps its bodies in its
  * entries, as for a server without the feature: a blob op has to fit one
  * request as an entry does, so only dedupe is lost.
  */
 function filesBlobs(record) {
-  return Boolean(record?.uploadEnabled && record.policy?.server?.blobs === true && !record.blobsOff);
+  return Boolean(record?.uploadEnabled && usesBlobs(record.policy) && !record.blobsOff);
 }
 
 /**
@@ -2727,9 +2728,9 @@ async function status() {
   // its record says, rather than what the state last mirrored.
   const shown = await store.getCapture(state.captureId);
   const draining = Boolean(!state.recording && shown?.stopped && uploadable(shown));
-  // The blobs the shown capture has waiting to upload, for one whose server
-  // takes them: how many, and their bytes.
-  const blobs = shown?.policy?.server?.blobs === true ? await store.blobsWaiting(state.captureId) : null;
+  // The blobs the shown capture has waiting to upload, for one that stores
+  // its large bodies as blobs: how many, and their bytes.
+  const blobs = usesBlobs(shown?.policy) ? await store.blobsWaiting(state.captureId) : null;
   return { ...state, draining, eventsHeld: eventsHeld(shown), blobs, pending: (await store.counts(state.captureId)).entries, waiting };
 }
 

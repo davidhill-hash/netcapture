@@ -57,8 +57,11 @@ server stores blobs and the references to them, puts their content back
 into downloads, and removes the blobs no capture refers to any more when
 it is asked to sweep a project ([Backups and retention](#backups-and-retention)).
 The extension stores every body of 64 KiB or more as a blob on a server
-that offers them, whatever a capture records ([docs/extension.md](extension.md#bodies-stored-once)),
-and so does `netcapture import`. The server, on any storage, offers blobs
+that offers them for a capture that keeps every body with no limit, as a
+recording of a whole site does; any other capture, Network only among them,
+keeps its bodies in its entries there as on any server, and costs what it
+did before ([docs/extension.md](extension.md#bodies-stored-once)).
+`netcapture import` stores every body of 64 KiB or more as a blob. The server, on any storage, offers blobs
 only when you list them in `NETCAPTURE_FEATURES`, with the features it
 offers by default, since a deployment that has offered them cannot be
 rolled back to a release without them ([Upgrades](#upgrades)):

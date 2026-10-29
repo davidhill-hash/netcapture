@@ -76,9 +76,10 @@ CLI, web UI ──(GET /api/captures…)─────────┘
 3. Each entry, and each event, is written to IndexedDB (`store.js`), labelled
    with its capture. Each capture has a record there of the server and project
    its chunks go to, and of the last sequence number the server acknowledged.
-   For a server with the `blobs` feature, each body of 64 KiB or more is
-   hashed (`blobs.js`) and written beside its entry as a blob, which the
-   entry refers to ([Bodies stored once](extension.md#bodies-stored-once)).
+   For a capture that keeps every body with no limit, to a server with the
+   `blobs` feature, each body of 64 KiB or more is hashed (`blobs.js`) and
+   written beside its entry as a blob, which the entry refers to
+   ([Bodies stored once](extension.md#bodies-stored-once)).
 4. The flush loop picks a batch from IndexedDB for the next sequence number,
    measured in bytes as the server counts them, and pins it in the capture's
    record before sending it as a chunk. A batch carries events only for a

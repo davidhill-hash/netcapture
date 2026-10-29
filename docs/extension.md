@@ -288,11 +288,15 @@ reader joins them (see [Reading entries](cli.md#reading-entries)).
 A server whose operator lists the [`blobs`
 feature](protocol.md#blobs) stores large bodies once per project, by
 their SHA-256: a script that every page of a site loads is then stored
-once however many captures of the project load it. A capture whose server
-offered the feature when recording started (its policy's `server.blobs`)
-keeps each response body and request body of 64 KiB or more, in UTF-8 or,
-for a binary body, decoded, as a blob, whatever the record: with Network
-only too, on such a server.
+once however many captures of the project load it. A capture that keeps
+every body with no limit (**Response bodies** All, **Largest body to
+keep** No limit, the bodies of a whole site), and whose server offered the
+feature when recording started (its policy's `server.blobs`), keeps each
+response body and request body of 64 KiB or more, in UTF-8 or, for a
+binary body, decoded, as a blob. Every other record, Network only, Light
+and Standard among them, keeps its bodies in its entries on such a server
+too, as on any other: what it stores, and the storage operations it costs
+the server, do not change when the operator lists the feature.
 
 - **In the entry**, such a body is a reference: `content` (or `postData`)
   keeps its members but `text`, and gains `_blob: {digest, bytes}`. The

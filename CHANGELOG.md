@@ -245,8 +245,9 @@ project uses [Semantic Versioning](https://semver.org/).
   capture resumed after a service worker restart keeps those it started
   with.
 - The extension stores large bodies once per project on a server that
-  offers the `blobs` feature, whatever the capture records: a response or
-  request body of 64 KiB or more, masked first, is kept in the browser as a
+  offers the `blobs` feature, for a capture that keeps every body with no
+  limit (**Response bodies** set to everything and **Largest body to keep**
+  set to No limit): a response or request body of 64 KiB or more, masked first, is kept in the browser as a
   blob of SHA-256, and its entry refers to it (`_blob: {digest, bytes}` in
   place of its `text`). Before a chunk goes, `have` asks which of its blobs
   the project lacks, those are uploaded, at most 2 at a time, and the chunk
@@ -259,9 +260,12 @@ project uses [Semantic Versioning](https://semver.org/).
   chunk's references, or a `have` the server does not know, as from a
   server whose operator turned the feature off since recording started, has
   that chunk sent again under its `seq` with its bodies inline, and the
-  capture's bodies inline from then on. Against a server without the
-  feature, or one that did not answer when recording started, bodies stay
-  in their entries as before. The popup counts the blobs waiting to upload,
+  capture's bodies inline from then on. Every other capture, Network only,
+  Light and Standard among them, keeps its bodies in its entries on such a
+  server, so what it stores and what it costs the server do not change when
+  the server lists the feature. Against a server without the feature, or
+  one that did not answer when recording started, bodies stay in their
+  entries as before. The popup counts the blobs waiting to upload,
   and **Save .har** puts their bodies back. The extension holds the
   `unlimitedStorage` permission, which Chrome shows no warning for, so that
   what waits to upload is neither refused nor evicted for Chrome's quota.

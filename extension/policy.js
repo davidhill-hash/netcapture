@@ -272,6 +272,19 @@ export function fullBodies(record) {
   return record?.bodies === 'all' && record?.maxBodyBytes === null;
 }
 
+/**
+ * Whether a capture pinned with `policy` stores its large bodies as blobs:
+ * its server offered the blobs feature when it started, and it keeps every
+ * body with no limit (see fullBodies()), as Full site does, the one preset
+ * that uses the feature. Network only, Light, Standard and a capped Custom
+ * keep their bodies in their entries on every server, as against one of
+ * release 1.0: their stored captures, and the operations they cost a
+ * server, do not change when its operator lists blobs for someone else.
+ */
+export function usesBlobs(policy) {
+  return policy?.server?.blobs === true && fullBodies(policy);
+}
+
 /** The largest request body kept under `record`, in bytes. */
 export function postCeiling(record) {
   return fullBodies(record) ? CHROME_BODY_CEILING : POST_LIMIT;

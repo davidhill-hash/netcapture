@@ -5295,6 +5295,36 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // Network only, and a capping Custom, against a server that offers
+    // blobs: neither keeps every body with no limit, the bodies of Full
+    // site, the one preset that uses the feature (design 2.2). Their bodies
+    // go inline, as to a server without it, and nothing is asked or
+    // uploaded.
+    for (const [label, record] of [
+      ['network-only', null],
+      ['all-capped', { ...FULL, maxBodyBytes: 2_000_000 }],
+    ]) {
+      storage.record = record;
+      const { captureId, policy } = await send({ type: 'start', label: `blobs-${label}`, project: 'blog' });
+      await respond(captureId, { url: 'https://blog.example.com/api/big', body: BIG });
+      const local = await queuedEntries(captureId);
+      const status = await send({ type: 'status' });
+      await send({ type: 'flush' });
+      const sentOps = ops(captureId);
+      const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+      await stopAndDrain();
+      check(`${label === 'network-only' ? 'Network only' : 'Bodies All with a cap'} files no blob on a server that offers them: its large body goes inline, and the popup counts no blobs`, () => {
+        assert.equal(policy.server.blobs, true);
+        assert.deepEqual([contentOf(local[0]).text === BIG, '_blob' in contentOf(local[0])], [true, false]);
+        assert.equal(contentOf(chunk.entries[0]).text === BIG, true);
+        assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob'), []);
+        assert.equal(status.blobs, null);
+      });
+    }
+    storage.record = FULL;
+  }
+
+  {
     // A server without the feature: bodies inline, as before, and no op of it.
     server.features = ['policy', 'events'];
     const { captureId, policy } = await send({ type: 'start', label: 'no-blobs', project: 'blog' });
