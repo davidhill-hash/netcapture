@@ -1161,8 +1161,12 @@ masked.
   and that tab reads no more until they answer; its late bodies are still
   kept, and counted once they come. A body larger than 128 MiB is not kept
   anyway: Chrome keeps at most 32 MiB of one.
-- Request POST data larger than 1,000,000 bytes is not kept, or larger than
-  32 MiB with every body kept with no limit.
+- A request body of 32 MiB or more is not kept, whatever the settings. Chrome
+  hands a request body over with its request up to 1,000,000 bytes (the
+  policy's `maxPostBytes`, as in release 1.0), and a larger one once the
+  request is done, which Chrome 156 does up to just under 32 MiB. A form
+  submission's body comes with its request whatever its size, and is kept
+  whole.
 - The request body of a form submission is recorded without the contents of
   the files it uploads: Chrome reports the body with each file's part empty.
   A file a page uploads with `fetch()` is recorded.

@@ -7,10 +7,11 @@
 // Each capture records /blobs-page: two JSON bodies of 3,000,000 bytes that
 // do not compress, one of them fetched twice under two URLs, a binary body
 // of 5 MiB (base64 of more than 4.4 million characters, which a check of
-// groups of four characters ran out of stack on), a text/plain POST of 2,000,000 bytes (more than the
-// 1,000,000 bytes of request body release 1.0 kept), a small JSON, and a
-// WebSocket frame of 200,000 characters (more than the 65,536 bytes 1.0 kept
-// of one), echoed back. The reference server offers the blobs feature,
+// groups of four characters ran out of stack on), a text/plain POST of
+// 2,000,000 bytes (more than the 1,000,000 bytes Chrome hands over with a
+// request: it hands this one over once the request is done), a small JSON,
+// and a WebSocket frame of 200,000 characters (more than the 65,536 bytes
+// 1.0 kept of one), echoed back. The reference server offers the blobs feature,
 // behind a proxy that logs every op and can answer for it: a chunk's reply
 // without its count of references, as from a server rolled back to a release
 // without blobs, and 503 to every blob op, as from a storage too busy. A
