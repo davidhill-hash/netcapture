@@ -327,10 +327,12 @@ await h.scenario('snapshot', async (t) => {
       placeholders.get(pay.path?.[0]) === 'pay' && placeholders.get(inner.path?.[0]) === 'same',
     JSON.stringify(answered),
   );
+  // The values are looked for in what the page wrote: the snapshot's own meta holds the time in milliseconds, and the title the token, either of which can hold 737.
+  const payWritten = String(pay?.html ?? '').replace(/<meta name="nc-snapshot"[^>]*>|<title>[^<]*<\/title>/g, '');
   t.check(
     "the card frame of another origin masks its card number and security code, in its own snapshot",
-    pay?.parsed?.inputs.find((i) => i.id === 'number')?.attrs['data-nc-masked'] === 'card' && pay.parsed.inputs.find((i) => i.id === 'cvc')?.attrs['data-nc-masked'] === 'card-security-code' && !pay.html.includes('4111') && !pay.html.includes('737'),
-    JSON.stringify(pay?.parsed?.inputs),
+    pay?.parsed?.inputs.find((i) => i.id === 'number')?.attrs['data-nc-masked'] === 'card' && pay.parsed.inputs.find((i) => i.id === 'cvc')?.attrs['data-nc-masked'] === 'card-security-code' && !payWritten.includes('4111') && !payWritten.includes('737'),
+    JSON.stringify({ inputs: pay?.parsed?.inputs, meta: /<meta name="nc-snapshot"[^>]*>/.exec(pay?.html ?? '')?.[0] }),
   );
 
   t.section('canvas');
