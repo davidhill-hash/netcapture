@@ -9,12 +9,16 @@
 // The fixture site's /storage page writes localStorage and sessionStorage, a
 // database of three records, its cookies, two console messages, and an
 // image of another origin its CSP refuses, whose URL carries a password; a
-// person types a password, which the page stores as it is typed, changes
-// what is stored, and creates and deletes a second database. The capture is
+// person types a password, which the page stores as it is typed, its first
+// three characters read on their own, the worker restarts and the agent
+// reads storage again, the person changes what is stored, and creates and
+// deletes a second database. The capture is
 // read back with the HAR download, `events` and `timeline`: what was
 // recorded, masked; and nowhere the capture is kept, on the server or in the
 // extension, a value masking must hide or one never recorded (a database's
-// records, what the page's scripts log). Then what reading storage costs
+// records, what the page's scripts log). A second capture starts over a
+// page holding a password typed before it, which the page stored. Then
+// what reading storage costs
 // the page's main thread, on pages holding 1 and 2 million characters of it, as is and
 // with the CPU slowed four times, written to background-cost.json and given
 // in docs/extension.md.
@@ -82,9 +86,21 @@ await h.scenario('background-stream', async (t) => {
     },
     { what: "the card frame's agent armed", timeout: 15_000 },
   );
-  // Typed as a person types, a character at a time: the page stores each state.
-  await page.type('#pw', typed, { delay: 40 });
-  await eventOf((e) => e.kind === 'storage' && e.key === 'remember', 'what was typed, stored');
+  // Typed as a person types, a character at a time: the page stores each
+  // state. The first three, which a read of storage takes in, then the rest.
+  await page.type('#pw', typed.slice(0, 3), { delay: 40 });
+  await eventOf((e) => e.kind === 'storage' && e.key === 'remember', 'the first characters typed, stored');
+  const typedAt = Date.now();
+  await page.type('#pw', typed.slice(3), { delay: 40 });
+  await eventOf((e) => e.kind === 'storage' && e.key === 'remember' && e.t >= typedAt, 'what was typed, stored');
+
+  // The worker restarts: the agent, armed again, reads its storage afresh,
+  // with what was typed in its field still stored.
+  await ext.closePopup();
+  await ext.waitForPersisted();
+  await ext.restartWorker();
+  const resumed = await ext.waitForEvent((e) => e.kind === 'session' && e.resumed === true, { server: ref, project: PROJECT, what: 'the resumed session', timeout: 20_000 });
+  const rebaseline = await eventOf((e) => e.kind === 'storage' && e.op === 'baseline' && e.area === 'local' && e.id.startsWith(`${resumed.boot}.`), 'the baseline after the restart');
   await page.click('#change');
   await page.waitForFunction(() => document.body.dataset.changed === '1', { polling: 50, timeout: 10_000 });
   await eventOf((e) => e.kind === 'storage' && e.op === 'clear', 'session storage cleared');
@@ -133,9 +149,15 @@ await h.scenario('background-stream', async (t) => {
     JSON.stringify({ password: local.get('password'), draft: ever('draft'), checkout: local.get('checkout') }),
   );
   t.check(
-    'what was typed into the password field, which the page stored at each input, is masked in every state the capture read',
+    'what was typed into the password field, which the page stored at each input, is masked in every state the capture read, its first three characters included',
     ever('remember').length > 0 && ever('remember').every((v) => h.canonical(v) === h.canonical({ masked: 'password' })),
     JSON.stringify(ever('remember')),
+  );
+  const restated = (rebaseline.detail?.items ?? []).find((item) => item.key === 'remember');
+  t.check(
+    'after a worker restart, the baseline the agent reads again has what was typed still masked, which the new worker never saw typed',
+    h.canonical(restated?.value) === h.canonical({ masked: 'password' }),
+    JSON.stringify(restated),
   );
   t.check(
     'a sign-in token stored under a neutral key is recorded as it is, as docs/extension.md says of class B values',
@@ -225,10 +247,12 @@ await h.scenario('background-stream', async (t) => {
   const serverText = await storedOn(dataDir);
   const kept = await ext.storedText();
   const masked = { password: secrets.password, draftPassword: secrets.draftPassword, card: secrets.card, blocked: secrets.blocked, typed, cardFrame: storageFrameSecret(token) };
+  // What was typed, as each state the page stored from six characters on ("Typed-"), shorter ones being too common to look for.
+  for (let n = 6; n < typed.length; n++) masked[`typed[0:${n}]`] = typed.slice(0, n);
   const never = { record: secrets.record, console: secrets.console };
   const found = Object.entries({ ...masked, ...never }).filter(([, value]) => [harText, serverText, kept].some((text) => text.includes(value) || text.includes(encodeURIComponent(value))));
   t.check(
-    "no value masking hides (stored passwords, a card number, the password typed, the one in the refused image's URL) and nothing never recorded (a database's records, what scripts logged) is anywhere: the HAR download, the server's files or the extension's store",
+    "no value masking hides (stored passwords, a card number, the password typed and each state of it the page stored, the one in the refused image's URL) and nothing never recorded (a database's records, what scripts logged) is anywhere: the HAR download, the server's files or the extension's store",
     found.length === 0 && harText.includes(secrets.bearer),
     found.map(([name]) => name).join(', ') || 'none found',
   );
@@ -242,6 +266,15 @@ await h.scenario('background-stream', async (t) => {
     '2M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-b&keys=200&size=10000`, 'cdn')),
   };
   for (const p of Object.values(heavy)) await p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 30_000 });
+  // A password typed before Start, still in its field, which the page
+  // stored: the first page goes, so that this one's agent is the one that
+  // reads the storage of its origin first.
+  await page.close();
+  const preTyped = `Pre-${token}-8m!`;
+  const pre = await h.openPage(browser, site.url(`/storage?token=${token}-p`));
+  await pre.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
+  await pre.type('#pw', preTyped, { delay: 20 });
+  const preTab = await ext.tabIdOf(pre);
   // Chosen in the popup over the page Start is clicked over, the last opened: the sites hold while it stays open.
   const over = heavy['2M characters'];
   await ext.chooseRecording({ console: 'off', storage: true }, { page: over });
@@ -250,7 +283,7 @@ await h.scenario('background-stream', async (t) => {
   t.check('the second capture records storage on every site', second.state.policy?.storage === 'changes' && second.state.policy.pages === 'all', JSON.stringify(second.state.policy?.pages));
   const tabs = {};
   for (const [name, p] of Object.entries(heavy)) tabs[name] = await ext.tabIdOf(p);
-  await ext.waitForAttached(Object.values(tabs));
+  await ext.waitForAttached([...Object.values(tabs), preTab]);
   const agentOf = (id, reset = false) =>
     ext.evaluate(
       async (tab, again) => {
@@ -349,6 +382,14 @@ await h.scenario('background-stream', async (t) => {
   const slowed = await measure('CPU slowed 4x');
   for (const p of Object.values(heavy)) await p.emulateCPUThrottling(null);
   await ext.stopCapture();
+  const secondHar = await h.cliGetHar(second.state.captureId, { url: ref.url, project: PROJECT });
+  const preBaseline = (secondHar.log._events ?? []).find((e) => e.tab === preTab && e.kind === 'storage' && e.op === 'baseline' && e.area === 'local');
+  const preRemember = (preBaseline?.detail?.items ?? []).find((item) => item.key === 'remember');
+  t.check(
+    "a password typed before Start, which the page stored, is masked in the baseline of the tab's storage, and nowhere in the capture",
+    h.canonical(preRemember?.value) === h.canonical({ masked: 'password' }) && !JSON.stringify(secondHar).includes(preTyped),
+    JSON.stringify(preRemember),
+  );
   await writeFile(join(t.dir, 'background-cost.json'), JSON.stringify({ chrome: second.state.policy?.chrome, cpus: os.cpus().length, cpu: os.cpus()[0]?.model, measured, slowed }, null, 2));
   for (const [label, all] of Object.entries({ 'as is': measured, 'slowed 4x': slowed })) {
     for (const [name, m] of Object.entries(all)) {

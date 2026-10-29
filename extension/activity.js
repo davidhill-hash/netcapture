@@ -26,8 +26,13 @@
 // value whole by its key, as a card number or as a value typed into a
 // credential field, and otherwise leaf by leaf, as a request body is, with
 // the values typed into credential fields (the live-value rule), once the
-// page agents have handed them over. Database, store and index names are
-// names, not values, and are recorded as they are.
+// page agents have handed them over. The agent masks a stored value first
+// by every value a credential field of its document held, as typed, which
+// it keeps for the document's life, and sends one that is such a value as
+// { masked }, and one that holds such values as { text }, each with the
+// fingerprint of what was stored: the worker's live values are lost with
+// it and expire, and miss what was typed before Start. Database, store and
+// index names are names, not values, and are recorded as they are.
 
 import { sha256 } from './blobs.js';
 
@@ -77,6 +82,9 @@ const EVENT_MAX_BYTES = 16_384;
 const SCHEMA_DETAIL_BYTES = 13_000;
 const AREAS = new Set(['local', 'session']);
 const OPS = new Set(['set', 'remove', 'clear']);
+/** A reason a value is masked, as mask.js gives them, and a fingerprint as page/storage.js makes them. */
+const REASON = /^[a-z][a-z-]{0,39}$/;
+const FINGERPRINT = /^s:\d{1,9}:[0-9a-z]{1,12}$/;
 const WORD = /^[a-z][a-zA-Z0-9-]{0,39}$/;
 /** A URL inside text, up to what closes it there. */
 const URL_IN_TEXT = /\b(?:https?|wss?):\/\/[^\s'"<>`]+/gi;
@@ -407,15 +415,26 @@ export class ActivityRecorder {
     return area === 'session' ? `session ${source.tabId} ${origin}${top}` : `local ${origin}${top}`;
   }
 
-  /** A storage value an agent sent: a string, or { over } for one too long to read. Undefined for anything else. */
+  /**
+   * A storage value an agent sent: a string, { over } for one too long to
+   * read, { masked, fingerprint } for one the agent masked whole, a value a
+   * credential field of its document held, or { text, fingerprint } for one
+   * it masked such values in, `fingerprint` that of what was stored.
+   * Undefined for anything else.
+   */
   static valueOf(raw) {
     if (str(raw)) return raw;
-    if (isObject(raw) && whole(raw.over) !== undefined) return { over: raw.over };
+    if (!isObject(raw)) return undefined;
+    if (whole(raw.over) !== undefined) return { over: raw.over };
+    const print = str(raw.fingerprint) && FINGERPRINT.test(raw.fingerprint) ? raw.fingerprint : undefined;
+    if (str(raw.masked) && REASON.test(raw.masked)) return print ? { masked: raw.masked, fingerprint: print } : { masked: raw.masked };
+    if (str(raw.text) && print) return { text: raw.text, fingerprint: print };
     return undefined;
   }
 
+  /** Whether two values are one: an agent's masked value by the fingerprint of what was stored. */
   static same(a, b) {
-    return a === b || (isObject(a) && isObject(b) && a.over === b.over);
+    return a === b || (isObject(a) && isObject(b) && a.over === b.over && a.masked === b.masked && a.fingerprint === b.fingerprint);
   }
 
   /**
@@ -504,6 +523,9 @@ export class ActivityRecorder {
 
   /** A value as recorded, masked: { value } inline, or { valueRef, bytes } or { valueRef, chars } for one too long; with the blob it refers to, if any. */
   async recorded(key, raw) {
+    if (isObject(raw) && raw.masked) return { inline: { masked: raw.masked }, blobs: [] };
+    // What the agent left of a value it masked values typed in, masked here as any other.
+    if (isObject(raw) && str(raw.text)) raw = raw.text;
     if (isObject(raw)) return { ref: { valueRef: { chars: raw.over } }, row: { chars: raw.over }, blobs: [] };
     const value = this.maskValue(key, raw);
     if (isObject(value)) return { inline: value, blobs: [] };

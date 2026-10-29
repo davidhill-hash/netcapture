@@ -315,6 +315,27 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
+  // What the agent masked already, by a value a credential field of its document held.
+  // Each with the fingerprint of what was stored (page/storage.js).
+  const { activity, events } = makeRecorder();
+  await activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 3, items: [['remember', { masked: 'password', fingerprint: 's:3:1a2b3c' }], ['code', { masked: 'not a reason!' }], ['form', { text: '{"pw":"[masked:password]","user":"ann"}', fingerprint: 's:26:9z8y7x' }]] });
+  await activity.agentStorage(agent(), {
+    at: 2,
+    area: 'local',
+    ops: [
+      { op: 'set', key: 'remember', value: { masked: 'password', fingerprint: 's:3:1a2b3c' } },
+      { op: 'set', key: 'remember', value: { masked: 'password', fingerprint: 's:4:4d5e6f' } },
+      { op: 'set', key: 'form', value: { text: '{"pw":"[masked:password]","user":"ann"}', fingerprint: 's:27:5w4v3u' } },
+      { op: 'set', key: 'pin', value: { masked: 'pin', fingerprint: 'not a fingerprint' } },
+    ],
+  });
+  check("a value the agent masked is recorded masked, each state written over another as a change, by what was stored; a reason that is none is dropped", () => {
+    assert.deepEqual(events[0].detail.items, [{ key: 'remember', value: { masked: 'password' } }, { key: 'form', value: '{"pw":"[masked:password]","user":"ann"}' }]);
+    assert.deepEqual(events.slice(1).map((e) => [e.op, e.key, e.value]), [['set', 'remember', { masked: 'password' }], ['set', 'form', '{"pw":"[masked:password]","user":"ann"}'], ['set', 'pin', { masked: 'pin' }]]);
+  });
+}
+
+{
   const { activity, events } = makeRecorder({ mask: null });
   await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', op: 'baseline', total: 1, items: [['password', 'kept']] });
   check('with Mask credentials off, values are recorded as they are', () => assert.deepEqual(events[0].detail.items, [{ key: 'password', value: 'kept' }]));

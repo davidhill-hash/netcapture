@@ -1040,12 +1040,21 @@ with the entries to any server.
   `"name": "value"`, card numbers written in groups, and the values typed
   into credential fields. A storage value is masked whole when its key
   names a credential, when it is a card number, and when it is a value a
-  credential field held, as it was typed, in the last minute; otherwise it
-  is masked as a request body is, a JSON value leaf by leaf, keeping the
-  rest of its bytes, and as text by the values typed into credential
-  fields. These are masked in the service worker, which holds the values
-  typed in every frame, once the agents have handed over those typed
-  before. **Sign-in tokens, and any other value a server issued, are kept**,
+  credential field held, as it was typed, however short; otherwise it is
+  masked as a request body is, a JSON value leaf by leaf, keeping the rest
+  of its bytes, and as text by the values typed into credential fields.
+  The page agent masks first, before it sends what it read, by every value
+  a credential field of its document held, which it keeps for as long as
+  the document lives: a page that stores a password field at each input
+  stores each state of it, its first characters too, which any read can
+  catch, and the agent's values outlast a restart of the service worker.
+  Those include a credential already in a field when the capture starts,
+  or filled in by a password manager, which the agent reads from the
+  page's password, one-time-code and card fields at each read, and hands
+  the service worker as it does one typed, so that the agents of the
+  origin's other tabs, which share its local storage, have it masked too.
+  The service worker masks the rest, by the values typed in every frame in
+  the last minute, once the agents have handed over those typed before. **Sign-in tokens, and any other value a server issued, are kept**,
   as cookies are: a capture with Storage on is as sensitive as one with
   cookies, and the popup says so beside the switch.
 
@@ -1060,13 +1069,15 @@ storage cache holds already, so a read copies little. The
 holding 1,000 values of 1,000 characters and 200 of 10,000 for 12 seconds,
 with a change every 3 seconds, as is and with the page's main thread
 slowed four times, as the agent measures each read itself, and times a
-read and its comparison alone, 20 times. On an Apple A18 Pro with Chrome
-156 on macOS, over two runs on 2026-10-29, the ranges of the two:
+read and its comparison alone, 20 times. A read includes what the agent
+masks of it first, and its look at the page's credential fields (see
+Masking above). On an Apple A18 Pro with Chrome 156 on macOS, over three
+runs on 2026-10-29, the ranges of the three:
 
 | Page | Reads in 12 s | Median, 95th percentile, largest | Share of the main thread | A read and its comparison alone, median | Slowed 4x: median, largest |
 |---|---|---|---|---|---|
-| 1,000 values of 1,000 characters | 12 | 1.5 ms, 3.1 to 3.2 ms, 3.1 to 3.2 ms | 0.15 to 0.16% | 0.4 ms | 0.7 to 1.0 ms, 1.0 to 1.7 ms |
-| 200 values of 10,000 characters | 12 | 0.5 to 0.6 ms, 0.8 to 1.2 ms, 0.8 to 1.2 ms | 0.04 to 0.07% | 0.1 ms or less | 0.1 ms, 0.5 to 0.9 ms |
+| 1,000 values of 1,000 characters | 10 to 12 | 1.8 to 2.0 ms, 2.6 to 3.7 ms, 2.6 to 3.7 ms | 0.15 to 0.19% | 0.2 to 0.4 ms | 0.8 to 1.0 ms, 1.2 to 2.1 ms |
+| 200 values of 10,000 characters | 12 | 0.3 to 0.5 ms, 0.5 to 1.4 ms, 0.5 to 1.4 ms | 0.03 to 0.06% | 0.1 ms or less | 0.1 to 0.5 ms, 0.5 to 4.2 ms |
 
 The largest read is the first, the baseline, which also sends every value.
 Slowing the main thread did not make reads slower here: they are mostly

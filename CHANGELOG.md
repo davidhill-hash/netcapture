@@ -775,15 +775,21 @@ project uses [Semantic Versioning](https://semver.org/).
   second a tab after a burst of 100, and 10,000 a capture. With Mask
   credentials on, a value is masked whole when its key names a
   credential, when it is a card number, and when it is any state a
-  credential field held, as typed, in the last minute, as a page that
-  stores a field at each input leaves; otherwise leaf by leaf as a
-  request body is; keys as free text. Values stored under other names,
+  credential field held, as typed, however short, as a page that stores a
+  field at each input leaves: the page agent keeps every value a
+  credential field of its document held, and one already in a field at
+  Start or filled in by a password manager, for the document's life, and
+  masks by them before it sends what it read, so that a restart of the
+  service worker loses none; otherwise leaf by leaf as a request body is;
+  keys as free text. Values stored under other names,
   sign-in tokens among them, are kept, which the popup says beside the
   switch. Storage alone registers the agent, which records no action
   then. The `background-stream` browser test measures what reading costs,
-  which docs/extension.md gives: a median of 1.5 ms a read of 1,000 values
-  of 1,000 characters, under 0.2% of the main thread. The policy pins it as `storage:
-  "changes"`.
+  which docs/extension.md gives: a median of 1.8 to 2.0 ms a read of
+  1,000 values of 1,000 characters, under 0.2% of the main thread, and
+  each count of a store of 500,000 records holding it a median of 4.9 to
+  7.4 ms, where Chrome's own count takes 109 to 124 ms. The policy pins it
+  as `storage: "changes"`.
 - With **Storage** on, cookies say what Chrome says of them: the cookies a
   request sent gain `domain`, `path`, `expires` (an ISO date; none for a
   session cookie), `httpOnly`, `secure`, `sameSite` and `partitionKey`,

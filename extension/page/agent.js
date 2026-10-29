@@ -962,7 +962,10 @@
   function live(field, { commit = false } = {}) {
     const f = fieldId(field.el);
     const waiting = liveQueue.get(f);
-    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, isCredential(field));
+    const credential = isCredential(field);
+    // Every state a credential field holds masks what the page stores (see maskStored()).
+    if (credential && config?.storage && masks()) noteTyped(field);
+    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, credential);
   }
 
   /**
@@ -2307,6 +2310,74 @@
   // worker says the list of databases changed, and at Stop: only the lowest
   // armed frame of its origin in the tab, as the worker says when it arms.
 
+  // With Mask credentials on, what the page stores is masked here first, by
+  // every value a credential field of this document held, as typed, kept
+  // for the document's life, however short: a page that stores a password
+  // field at each input stores each of its states, which a read can catch
+  // at any one, its first characters too, and nothing of them is in the
+  // worker after a restart, nor of what was typed before Start. A stored
+  // value that is one is sent as { masked: reason }; one that holds one of
+  // at least mask.LIVE_MIN characters, as a JSON leaf or a form's field,
+  // has it masked there, the rest of its bytes as they were, and is sent as
+  // { text }. Either carries the fingerprint of what was stored
+  // (page/storage.js), so that the worker tells one state written over
+  // another. The worker masks the rest as before, by the values typed in
+  // other frames too.
+
+  /** The values credential fields of this document held, as typed, the latest last: value -> reason. */
+  const typedStates = new Map();
+  /** typedStates as mask.liveValues() makes them, and those of them no other contains, made again when it changes. */
+  let typedLive = null;
+  const TYPED_KEPT = 500;
+
+  /** Keep what a credential field holds now; true when it is a value not kept before. */
+  function noteTyped(field) {
+    const value = valueOf(field);
+    if (!value || value.length > LIVE_CHARS) return false;
+    const reason = reasonOf(field, value);
+    if (!reason) return false;
+    const known = typedStates.has(value);
+    if (typedStates.get(value) === reason) return false;
+    typedStates.delete(value);
+    typedStates.set(value, reason);
+    while (typedStates.size > TYPED_KEPT) typedStates.delete(typedStates.keys().next().value);
+    typedLive = null;
+    return !known;
+  }
+
+  /**
+   * The credentials the page's fields hold now, typed before Start, or
+   * filled in by a password manager: kept, and one not kept before sent to
+   * the worker as a live value too, which masks what the agents of other
+   * tabs of the origin read of the storage they share.
+   */
+  function noteFilled() {
+    for (const input of fillable()) {
+      const field = fieldFrom(input);
+      if (field?.kind === 'text' && noteTyped(field)) live(field);
+    }
+  }
+
+  /** A value the page stored, masked by what credential fields of this document held (see above). */
+  function maskStored(value) {
+    if (typeof value !== 'string' || !typedStates.size || !masks()) return value;
+    const reason = typedStates.get(value) ?? typedStates.get(value.trim());
+    // With what tells the worker one state written over another.
+    if (reason) return { masked: reason, fingerprint: storageReader.fingerprint(value) };
+    if (typeof mask?.maskText !== 'function' || typeof mask.liveValues !== 'function') return value;
+    if (!typedLive) {
+      const min = mask.LIVE_MIN ?? 4;
+      const long = [...typedStates.keys()].filter((v) => v.length >= min).sort((a, b) => a.length - b.length);
+      // A value that holds none of the shortest holds none of those that contain them.
+      const shortest = [];
+      for (const v of long) if (!shortest.some((s) => v.includes(s))) shortest.push(v);
+      typedLive = { live: mask.liveValues([...typedStates].map(([v, r]) => ({ value: v, reason: r }))), shortest };
+    }
+    if (!typedLive.shortest.some((s) => value.includes(s))) return value;
+    const r = mask.maskText(value, '', typedLive.live);
+    return r.changed ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
+  }
+
   /** Start, or start afresh: a baseline of each area, its schemas once the page has loaded, and a read every so often. */
   function watchStorage() {
     if (!storageReader) return;
@@ -2352,6 +2423,8 @@
       const started = performance.now();
       const at = Date.now();
       try {
+        // What a password manager filled in meanwhile, with events of its own.
+        if (masks()) noteFilled();
         for (const area of storageReader.AREAS) {
           const now = storageReader.read(area);
           if (!now) continue;
@@ -2361,6 +2434,8 @@
             watching.last[area] = now;
             continue;
           }
+          if (item.items) item.items = item.items.map(([key, value]) => [key, maskStored(value)]);
+          else for (const op of item.ops) if (op.op === 'set') op.value = maskStored(op.value);
           port.postMessage({ t: 'storage', item });
           watching.last[area] = now;
         }

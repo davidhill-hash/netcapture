@@ -103,6 +103,28 @@
     return ops;
   }
 
+  /**
+   * What tells a stored value's change: its length and a 53-bit hash of it
+   * (cyrb53), as `s:<length>:<hash>`, never the value. The agent sends it
+   * with a value it masked, as masked alike whatever state of a password it
+   * is, and the worker keeps it of each value it knows (activity.js), so
+   * that a write of another state is still a change, and what two agents
+   * report of one value agrees. A change that keeps both is missed, once in
+   * 2^53.
+   */
+  function fingerprint(text) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return `s:${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+  }
+
   /** `items` of a read as a baseline sends them: [key, value] pairs. */
   const pairs = (items) => [...items];
 
@@ -387,5 +409,5 @@
     return { read, fresh };
   }
 
-  root.netcaptureStorage = Object.freeze({ LIMITS, AREAS, read, diff, pairs, schema, schemaReads });
+  root.netcaptureStorage = Object.freeze({ LIMITS, AREAS, read, diff, pairs, fingerprint, schema, schemaReads });
 })(globalThis);

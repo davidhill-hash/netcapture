@@ -2498,8 +2498,8 @@ const pages = {
          );
          console.error(S.console);
          console.warn(S.console);
-         await fetch('/storage/cookie?token=${token}');
-         await fetch('/storage/api?token=${token}');
+         await (await fetch('/storage/cookie?token=${token}')).text();
+         await (await fetch('/storage/api?token=${token}')).text();
          const img = new Image();
          img.src = '${cdn}/image.png?password=' + encodeURIComponent(S.blocked);
          document.body.append(img);
