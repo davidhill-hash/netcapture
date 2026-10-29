@@ -14,23 +14,33 @@
 // Chrome, as the browser tests find one (CHROME_PATH). Chrome is headless,
 // on a new profile, and loads nothing but what the local server serves.
 //
-// The WACZ is written by cli/wacz.mjs from a capture made here: a page and
-// its stylesheet and image, a WebSocket, a DOM snapshot of the page with a
-// word that only the snapshot holds, and a screenshot, its bytes and the
-// image's taken by Chrome itself. ReplayWeb.page must list the page by its
-// title, show its screenshot as the page's thumbnail, replay the page
-// styled from the archive with its image, find it by the snapshot's word,
-// and serve the snapshot's document and the socket's frames from their
-// records.
+// Two WACZ files are written by cli/wacz.mjs. One is of a capture made
+// here: a page and its stylesheet and image, a WebSocket, a DOM snapshot
+// of the page with a word that only the snapshot holds, and a screenshot,
+// its bytes and the image's taken by Chrome itself. ReplayWeb.page must
+// list the page by its title, show its screenshot as the page's thumbnail,
+// replay the page styled from the archive with its image, find it by the
+// snapshot's word, and serve the snapshot's document and the socket's
+// frames from their records. The other is of a capture the extension made
+// in real Chrome, the Full-site walk of the browser tests
+// (test/replay/fixtures/full-site.json, written by `FULL_SITE_FIXTURE=1
+// node test/e2e/scenarios/full-site.mjs`): its snapshot as the serializer
+// writes one, with frames by their index paths, an iframe of another site
+// at urn:netcapture:frame:, and its canvases, adopted sheets and large
+// images as parts, inlined as data: URLs. ReplayWeb.page must list its
+// page, show its thumbnail and serve the snapshot's document and the
+// other site's frame from their records, as written.
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createWaczWriter, fileSink } from '../../cli/wacz.mjs';
 import { resourcePath } from '../../cli/lib/snapshot-folder.mjs';
+import { parseCdx, readWacz } from '../../cli/tests/wacz-read.mjs';
 import * as h from '../e2e/lib/index.mjs';
 
 /** The release run, and the integrity the npm registry publishes for its tarball. */
@@ -46,7 +56,11 @@ const PAGE_URL = `${ORIGIN}/smoke`;
 const SNAPSHOT_WORD = 'quokkaword';
 const T0 = Date.UTC(2026, 9, 27, 9);
 
-/** The release's tarball: REPLAYWEBPAGE_TGZ, or fetched; either checked against its integrity. */
+/**
+ * The release's tarball: REPLAYWEBPAGE_TGZ, or fetched. { integrity, root }:
+ * the integrity of its bytes, and where it is extracted, only when that is
+ * the registry's (null otherwise: a tarball that is not is never opened).
+ */
 async function tarball(dir) {
   let bytes;
   if (process.env.REPLAYWEBPAGE_TGZ) bytes = await readFile(process.env.REPLAYWEBPAGE_TGZ);
@@ -56,16 +70,16 @@ async function tarball(dir) {
     bytes = Buffer.from(await res.arrayBuffer());
   }
   const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
-  if (integrity !== REPLAYWEBPAGE.integrity) throw new Error(`replaywebpage ${REPLAYWEBPAGE.version}: integrity ${integrity}, the registry publishes ${REPLAYWEBPAGE.integrity}`);
+  if (integrity !== REPLAYWEBPAGE.integrity) return { integrity, root: null };
   const file = join(dir, `replaywebpage-${REPLAYWEBPAGE.version}.tgz`);
   await writeFile(file, bytes);
   // Extracted in a directory of its own, and only read from: its files are served, never run here.
   execFileSync('tar', ['-xzf', file, '-C', dir]);
-  return join(dir, 'package');
+  return { integrity, root: join(dir, 'package') };
 }
 
-/** A server on 127.0.0.1 of the release's files and of `wacz` at /archive.wacz, with ranges, as ReplayWeb.page reads a WACZ by its parts. */
-async function serve(root, wacz) {
+/** A server on 127.0.0.1 of the release's files and of `archives` (path → bytes), with ranges, as ReplayWeb.page reads a WACZ by its parts. */
+async function serve(root, archives) {
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml', '.wasm': 'application/wasm' };
   const asked = [];
   const server = createServer(async (req, res) => {
@@ -74,8 +88,8 @@ async function serve(root, wacz) {
     try {
       let bytes;
       let type;
-      if (path === '/archive.wacz') {
-        bytes = wacz;
+      if (archives.has(path)) {
+        bytes = archives.get(path);
         type = 'application/octet-stream';
       } else {
         const file = normalize(join(root, path === '/' ? 'index.html' : path));
@@ -183,6 +197,35 @@ async function makeWacz(dir, { png, webp }) {
   return { bytes: await readFile(path), summary };
 }
 
+/** The capture the extension made in real Chrome, the Full-site walk of the browser tests. */
+const FIXTURE = fileURLToPath(new URL('./fixtures/full-site.json', import.meta.url));
+
+/**
+ * The WACZ of the fixture's capture, as `export --format wacz` writes one
+ * from the server it was recorded to: { bytes, summary, url, frame }, `url`
+ * its snapshot's page and `frame` the URN of its frame of another site.
+ */
+async function fixtureWacz(dir) {
+  const { log, blobs } = JSON.parse(await readFile(FIXTURE, 'utf8'));
+  const stored = new Map(Object.entries(blobs).map(([digest, base64]) => [digest, Buffer.from(base64, 'base64')]));
+  const path = join(dir, 'full-site.wacz');
+  const sink = await fileSink(path);
+  const writer = await createWaczWriter({ sink, capture: log._capture, software: 'netcapture smoke test', created: new Date(T0), blob: async (digest) => stored.get(digest) ?? null });
+  for (const page of log.pages ?? []) writer.page(page);
+  for (const [n, e] of log.entries.entries()) await writer.entry(e, n);
+  for (const e of log._events ?? []) await writer.event(e);
+  const summary = await writer.finish();
+  await sink.close();
+  const bytes = await readFile(path);
+  const urns = readWacz(bytes).index.map((line) => parseCdx(line).json.url);
+  return {
+    bytes,
+    summary,
+    url: log._events.find((e) => e.kind === 'snapshot').url,
+    frame: urns.find((u) => /^urn:netcapture:frame:[\d.]+:http:\/\/pay\.example\.test:\d+\/snapshot\/card/.test(u)) ?? null,
+  };
+}
+
 /** In the page: the elements matching `selector` in the document and in every shadow root under it. */
 function deepAll(selector) {
   const out = [];
@@ -197,8 +240,9 @@ function deepAll(selector) {
 await h.scenario('replaywebpage', async (t) => {
   t.section('the release');
   const dir = await h.newDir('replaywebpage');
-  const root = await tarball(dir);
-  t.check(`ReplayWeb.page ${REPLAYWEBPAGE.version} downloaded, its integrity the registry's`, true, root);
+  const { integrity, root } = await tarball(dir);
+  t.check(`ReplayWeb.page ${REPLAYWEBPAGE.version}'s tarball has the integrity the registry publishes`, integrity === REPLAYWEBPAGE.integrity && root !== null, integrity);
+  if (!root) return;
 
   const { browser } = await h.launchChrome({ extension: null });
   // The images Chrome encodes itself: the screenshot as WebP, as the extension records one.
@@ -210,8 +254,14 @@ await h.scenario('replaywebpage', async (t) => {
   await drawn.close();
   const { bytes, summary } = await makeWacz(dir, { png, webp });
   t.check('the WACZ holds the page, its socket, its snapshot and its thumbnail', summary.pages === 1 && summary.websockets === 1 && summary.snapshots === 1 && summary.thumbnails === 1 && summary.texts === 1, JSON.stringify(summary));
+  const real = await fixtureWacz(dir);
+  t.check(
+    "the WACZ of the real capture holds its snapshot, its frame of another site at urn:netcapture:frame:, and its thumbnail",
+    real.summary.snapshots === 1 && real.summary.thumbnails === 1 && real.frame !== null,
+    JSON.stringify({ summary: real.summary, frame: real.frame }),
+  );
 
-  const server = await serve(root, bytes);
+  const server = await serve(root, new Map([['/archive.wacz', bytes], ['/full-site.wacz', real.bytes]]));
   try {
     t.section('ReplayWeb.page');
     const source = `${server.url}/archive.wacz`;
@@ -236,12 +286,15 @@ await h.scenario('replaywebpage', async (t) => {
     t.check("it shows the page's screenshot as its thumbnail, at urn:thumbnail:<url>", typeof thumbnail === 'string' && thumbnail.endsWith(`/urn:thumbnail:${PAGE_URL}`), String(thumbnail));
 
     // The replay prefix, from the thumbnail's URL: <prefix>/<ts>id_/urn:thumbnail:<url>.
-    const prefix = typeof thumbnail === 'string' ? thumbnail.slice(0, thumbnail.indexOf('/urn:thumbnail:')) : null;
-    const served = async (url) =>
-      prefix ? ui.evaluate(async (u) => {
+    const prefixOf = (shown) => (typeof shown === 'string' ? shown.slice(0, shown.indexOf('/urn:thumbnail:')) : null);
+    /** What ReplayWeb.page serves of `url` under the replay prefix `at`, as a page's fetch gets it. */
+    const servedAt = async (at, url) =>
+      at ? ui.evaluate(async (u) => {
         const res = await fetch(u);
         return { status: res.status, type: res.headers.get('content-type'), text: await res.text() };
-      }, `${new URL(prefix, server.url).href}/${url}`) : null;
+      }, `${new URL(at, server.url).href}/${url}`) : null;
+    const prefix = prefixOf(thumbnail);
+    const served = (url) => servedAt(prefix, url);
     const dom = await served(`urn:netcapture:dom:${PAGE_URL}`);
     t.check(
       "it serves the snapshot's document from its record, its resources named by their absolute URLs",
@@ -300,6 +353,32 @@ await h.scenario('replaywebpage', async (t) => {
       `a search of its pages for "${SNAPSHOT_WORD}", a word only the snapshot's text holds, finds the page and shows that text; a word in none finds none`,
       found?.count === '1 page' && found.text?.includes(SNAPSHOT_WORD) && none?.count === '0 pages',
       JSON.stringify({ found, none }),
+    );
+    // The capture made in real Chrome, its snapshot as the serializer writes one.
+    t.section('a capture made in real Chrome');
+    await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(`${server.url}/full-site.wacz`)}`);
+    const realThumbnail = await ui
+      .waitForFunction(
+        (find, url) => eval(find)('img.thumbnail').find((img) => img.complete && img.naturalWidth > 0 && img.getAttribute('src')?.endsWith(`/urn:thumbnail:${url}`))?.getAttribute('src') ?? null,
+        { polling: 250, timeout: 60_000 },
+        `(${deepAll})`,
+        real.url,
+      )
+      .then((handle) => handle.jsonValue(), () => null);
+    t.check("it opens the WACZ and lists the page, with its screenshot as its thumbnail", typeof realThumbnail === 'string', String(realThumbnail));
+    const realPrefix = prefixOf(realThumbnail);
+    const realDom = await servedAt(realPrefix, `urn:netcapture:dom:${real.url}`);
+    t.check(
+      "it serves the snapshot's document from its record as written: the page, its frame of another site by its URN, its parts inlined as data: URLs",
+      realDom?.status === 200 && /^text\/html/.test(realDom.type ?? '') && realDom.text.includes('Snapshot cases') &&
+        realDom.text.includes(`src="${real.frame}"`) && /src="data:image\/png;base64,/.test(realDom.text) && !realDom.text.includes('../w/') && !realDom.text.includes('../b/'),
+      JSON.stringify(realDom ? { ...realDom, text: realDom.text.slice(0, 200) } : null),
+    );
+    const realFrame = real.frame ? await servedAt(realPrefix, real.frame) : null;
+    t.check(
+      "it serves the frame of another site from its record, its card fields as the snapshot masked them",
+      realFrame?.status === 200 && /^text\/html/.test(realFrame.type ?? '') && realFrame.text.includes('Pay with card') && realFrame.text.includes('data-nc-masked="card"'),
+      JSON.stringify(realFrame ? { ...realFrame, text: realFrame.text.slice(0, 200) } : null),
     );
     t.check('ReplayWeb.page asked for nothing but the local server', away.length === 0, away.slice(0, 5).join(', ') || 'none');
     await ui.close();

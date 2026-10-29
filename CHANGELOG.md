@@ -1004,7 +1004,8 @@ project uses [Semantic Versioning](https://semver.org/).
   piece at a time, or a local HAR with `--file`, writes as it reads, and
   gives the same bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
   to standard output. CI checks the files it writes with py-wacz's `wacz
-  validate` and `warcio check`, and opens one in ReplayWeb.page 2.5.3,
+  validate` and `warcio check`, and opens two in ReplayWeb.page 2.5.3,
+  one of them of a Full-site capture the extension made in real Chrome,
   fetched from the npm registry and checked against its integrity, never
   a dependency (`npm run test:replay`), in jobs of their own that do not
   block a merge.

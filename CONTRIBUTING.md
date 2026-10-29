@@ -111,7 +111,10 @@ integrity the registry publishes, and removes it when it ends: it is
 AGPL-3.0, and never a dependency or a file of this repository.
 `REPLAYWEBPAGE_TGZ=<path>` gives it the tarball already downloaded, which
 it checks all the same; otherwise it needs the network. It finds Chrome as
-the browser tests do.
+the browser tests do. One of the WACZ files it opens is exported from
+`test/replay/fixtures/full-site.json`, a Full-site capture the extension
+made in real Chrome; `FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs`
+records it again, as a change to what a snapshot holds asks for.
 
 ## Protocol changes
 

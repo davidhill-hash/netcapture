@@ -218,7 +218,9 @@ jobs:
     # The WACZ export opened in ReplayWeb.page (design 11.12 and decision
     # 4): its pages listed, a thumbnail shown, a page replayed from the
     # archive, a snapshot's text searched, and a snapshot's and a socket's
-    # records served. test/replay/replaywebpage.mjs downloads the pinned
+    # records served, and those of a Full-site capture made in real Chrome
+    # (test/replay/fixtures/full-site.json), its frames among them.
+    # test/replay/replaywebpage.mjs downloads the pinned
     # release from the npm registry and checks its integrity; it is AGPL,
     # never a dependency, and never kept. Not blocking, as the validators:
     # a replay tool's release can change what it reads.

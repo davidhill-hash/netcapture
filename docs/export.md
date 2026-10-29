@@ -1119,7 +1119,14 @@ ReplayWeb.page must list the page by its title, show its first screenshot
 as its thumbnail, replay it styled from the archive with its image, find
 it by a word only its snapshot's text holds and no page by one none holds,
 serve the snapshot's document and the socket's frames from their records,
-and ask for nothing but the local server. Its archive information shows
+and ask for nothing but the local server. It opens a second WACZ, of a
+capture the extension made in real Chrome, the Full-site walk of the
+browser tests (`test/replay/fixtures/full-site.json`, which
+`FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs` writes again),
+whose snapshot is as the serializer writes one, with frames, an iframe of
+another site and parts inlined as `data:` URLs: it must list its page with
+its thumbnail and serve its snapshot's document and that frame's from
+their records. Its archive information shows
 "2 invalid" under Validation for any WACZ it opens from a URL, ours among
 them: it records the index's and the pages' hashes without checking them
 then; `wacz validate`, in the validators' job, checks every hash.

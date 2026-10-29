@@ -38,12 +38,18 @@
 // capture pins them off, records none, and marks a body over the limit too
 // large for the server; and the same with uploading off, its outlines kept
 // in this browser.
+//
+//   FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs
+//
+// also writes test/replay/fixtures/full-site.json, the capture as
+// test/replay/replaywebpage.mjs opens it: its HAR download, its load's
+// snapshot and screenshot and its other events, and those two's blobs.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, normalize, sep } from 'node:path';
+import { dirname, extname, join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseCdx, plainOf, readWacz, recordAt } from '../../../cli/tests/wacz-read.mjs';
 import * as h from '../lib/index.mjs';
@@ -399,6 +405,32 @@ await h.scenario('full-site', async (t) => {
     credentials.every((c) => !added.includes(c)) && !waczPlain.includes(h.SECRET) && waczEvents.length > 0 && !waczEvents.some((e) => ['storage', 'idb', 'log'].includes(e.kind)),
     credentials.filter((c) => added.includes(c)).join(', ') || `${waczEvents.length} events`,
   );
+
+  // With FULL_SITE_FIXTURE=1, the capture as test/replay/replaywebpage.mjs
+  // exports and opens it in ReplayWeb.page: its HAR download, its events
+  // but for the snapshots and screenshots other than the load's, and the
+  // blobs of those two, by digest, in base64.
+  if (process.env.FULL_SITE_FIXTURE === '1') {
+    const kept = (har.log._events ?? []).filter((e) => !['snapshot', 'screenshot'].includes(e.kind) || e.id === load.id || e.id === loadShot.id);
+    const digests = new Set();
+    for (const e of kept) {
+      const d = e.detail ?? {};
+      for (const holder of [d.doc, ...(d.frames ?? []).map((f) => f.doc), ...(d.parts ?? []), d.image]) if (holder?._blob?.digest) digests.add(holder._blob.digest);
+    }
+    const blobs = {};
+    for (const digest of [...digests].sort()) {
+      const res = await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=blob&digest=${encodeURIComponent(digest)}`, { headers: { 'x-netcapture-secret': h.SECRET } });
+      if (!res.ok) throw new Error(`blob ${digest}: ${res.status}`);
+      blobs[digest] = Buffer.from(await res.arrayBuffer()).toString('base64');
+    }
+    const fixture = { log: { ...har.log, _events: kept }, blobs };
+    const text = `${JSON.stringify(fixture, null, 1)}\n`;
+    if (text.includes(h.SECRET)) throw new Error('the fixture holds the netcapture secret');
+    const path = join(h.REPO, 'test', 'replay', 'fixtures', 'full-site.json');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, text);
+    t.log(`wrote ${path}: ${kept.length} events, ${digests.size} blobs, ${(text.length / 1024).toFixed(0)} KB`);
+  }
 
   t.section('screens and bundle');
   const screenSaid = await h.cli(['screen', 'GET /snapshot/cases', '--project', PROJECT], { url: ref.url });
