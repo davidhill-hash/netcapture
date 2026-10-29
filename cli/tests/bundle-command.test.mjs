@@ -142,7 +142,7 @@ try {
     assert.match(said[0], new RegExp(`^wrote ${out.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/ · 1 screen · 1 OpenAPI document · 0 channels · 2 assets \\([\\d.]+[BKM]\\) · coverage\\.json$`), said[0]);
     assert.equal(said[1], '  screens    1 folder: 1 snapshot, 1 screenshot, 1 outline');
     assert.match(said[2], /^ {2}files {6}2 scripts, 1 stylesheet, 2 assets \([\d.]+[BKM]\) → urls\.json$/);
-    for (const path of [`${screenDir}/screen.json`, `${screenDir}/endpoints.json`, `${screenDir}/outline.txt`, `${screenDir}/snapshot/index.html`, `${screenDir}/screenshot.webp`, 'openapi-blog.example.com.json', 'channels.json', 'coverage.json', 'urls.json']) assert.ok(files.has(path), `${path}: ${[...files.keys()].join(', ')}`);
+    for (const path of [`${screenDir}/screen.json`, `${screenDir}/endpoints.json`, `${screenDir}/outline.txt`, `${screenDir}/snapshot/index.html`, `${screenDir}/screenshot.webp`, 'openapi-https_blog.example.com.json', 'channels.json', 'coverage.json', 'urls.json']) assert.ok(files.has(path), `${path}: ${[...files.keys()].join(', ')}`);
   });
   check("a screen's folder: the screen whole, what it called and loaded, and its latest outline, snapshot and screenshot of a capture masked as it was recorded", () => {
     const screen = JSON.parse(text(`${screenDir}/screen.json`)).screen;
@@ -175,7 +175,7 @@ try {
     assert.ok(files.has(`assets/${sha(Buffer.from(SHEET)).slice(7)}.css`));
   });
   check('the OpenAPI document, the channels and coverage, as their reports write them, and the resources never stored', () => {
-    const openapi = JSON.parse(text('openapi-blog.example.com.json'));
+    const openapi = JSON.parse(text('openapi-https_blog.example.com.json'));
     assert.equal(openapi.openapi, '3.1.0');
     assert.deepEqual(Object.keys(openapi.paths), ['/api/posts']);
     assert.deepEqual(JSON.parse(text('channels.json')).channels, []);
@@ -221,7 +221,7 @@ try {
       cache: {}, timings: { send: 0, wait: 5, receive: 0 },
     });
     const entries = [entry(`${BLOG}/admin/posts`, 'Document', 'text/html', PAGE)];
-    for (const f of files) entries.push(entry(f.url, f.type, f.type === 'Stylesheet' ? 'text/css' : 'application/javascript', f.text));
+    for (const f of files) entries.push(entry(f.url, f.type, f.mimeType ?? (f.type === 'Stylesheet' ? 'text/css' : 'application/javascript'), f.text));
     return JSON.stringify({ log: { version: '1.2', creator: { name: 'netcapture', version: '1.0.0' }, pages: [{ id: 'page_1', startedDateTime: new Date(T).toISOString(), title: 'Posts' }], entries } });
   };
   const nested = [
@@ -251,6 +251,24 @@ try {
     assert.equal(byUrl.get(`${BLOG}/lib/x.js`), 'scripts/blog.example.com/lib/x.js');
     assert.equal(byUrl.get(`${BLOG}/css/a/`), 'styles/blog.example.com/css/a/index');
     for (const url of [`${BLOG}/js`, `${BLOG}/lib~`, `${BLOG}/css/a`]) assert.match(byUrl.get(url), /\.~[0-9a-f]{8}$/, url);
+  });
+
+  // One API at two origins of one host: plain HTTP and HTTPS.
+  const twoOrigins = [
+    { url: 'http://api.example.com/v1/posts', type: 'Fetch', mimeType: 'application/json', text: '{"posts":[]}' },
+    { url: 'https://api.example.com/v1/posts', type: 'Fetch', mimeType: 'application/json', text: '{"posts":[{"id":1}]}' },
+    { url: 'https://api.example.com/v1/users', type: 'Fetch', mimeType: 'application/json', text: '{"users":[]}' },
+  ];
+  await writeFile(join(dir, 'origins.har'), harOf(twoOrigins));
+  const both = await run(['export', '--format', 'bundle', '--file', join(dir, 'origins.har'), '--out', join(dir, 'origins')], { secret: null });
+  const bothFiles = both.code === 0 ? await filesOf(join(dir, 'origins')) : new Map();
+  check('two origins of one host, http:// and https://, give two OpenAPI documents, each named by its scheme and host, and the summary counts what was written', () => {
+    assert.equal(both.code, 0, both.stderr);
+    const documents = [...bothFiles.keys()].filter((p) => p.startsWith('openapi-')).sort();
+    assert.deepEqual(documents, ['openapi-http_api.example.com.json', 'openapi-https_api.example.com.json']);
+    assert.deepEqual(Object.keys(JSON.parse(bothFiles.get('openapi-http_api.example.com.json').toString()).paths), ['/v1/posts']);
+    assert.deepEqual(Object.keys(JSON.parse(bothFiles.get('openapi-https_api.example.com.json').toString()).paths), ['/v1/posts', '/v1/users']);
+    assert.match(both.stdout, / · 2 OpenAPI documents · /);
   });
 } finally {
   await reference.stop();

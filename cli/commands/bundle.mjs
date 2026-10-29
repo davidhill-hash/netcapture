@@ -7,7 +7,7 @@
 //   screens/<screen>/outline.txt      its latest outline, as `netcapture outline` prints it
 //   screens/<screen>/snapshot/        its latest snapshot, as `netcapture snapshot` writes it
 //   screens/<screen>/screenshot.webp  its latest screenshot
-//   openapi-<origin>.json             each origin's API, as `export --format openapi` writes it
+//   openapi-<scheme>_<host>.json      each origin's API, as `export --format openapi` writes it
 //   channels.json                     the live channels, as `channels --format json` prints them
 //   coverage.json                     coverage, and the resources never stored (--resources)
 //   scripts/<host>/<path>             each script the captures stored, by its URL's path
@@ -158,7 +158,8 @@ export async function exportBundle(ctx, id) {
   const origins = [...new Set(api.inventory.endpoints.map((e) => e.origin))].sort();
   for (const origin of origins) {
     const document = openApiDocument(api.inventory, origin, { examples: examples === 'masked' });
-    await put(`openapi-${slug(new URL(origin).host, 120)}.json`, Buffer.from(`${JSON.stringify(document, null, 2)}\n`, 'utf8'));
+    // By its scheme and host: http:// and https:// of one host are two origins, and two files.
+    await put(`openapi-${slug(origin, 120)}.json`, Buffer.from(`${JSON.stringify(document, null, 2)}\n`, 'utf8'));
   }
   await put('channels.json', json({ format: FORMAT, project, channels: inventory.channels }));
   await put('coverage.json', json({ format: FORMAT, project, coverage, resources }));

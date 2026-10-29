@@ -695,7 +695,7 @@ screens/<screen>/endpoints.json   the endpoints it called, the channels it opene
 screens/<screen>/outline.txt      its latest outline, as `netcapture outline` prints it
 screens/<screen>/snapshot/        its latest snapshot, the folder `netcapture snapshot` writes
 screens/<screen>/screenshot.webp  its latest screenshot
-openapi-<host>.json               each origin's API, as `export --format openapi` writes it
+openapi-<scheme>_<host>.json      each origin's API, as `export --format openapi` writes it
 channels.json                     the live channels, as `channels --format json` prints them
 coverage.json                     coverage, and the resources never stored (`coverage --resources`)
 scripts/<host>/<path>             each script a capture stored, by its URL's path
@@ -706,7 +706,10 @@ urls.json                         each file of scripts/, styles/ and assets/: it
 
 A screen's folder is named by its method, host, path and routing query,
 what is not a letter, a digit, `.`, `_`, `-`, `{` or `}` written `_`
-(`screens/GET_blog.example.com_admin_posts_{postId}_edit`). A file of
+(`screens/GET_blog.example.com_admin_posts_{postId}_edit`), and an
+OpenAPI document by its origin's scheme and host
+(`openapi-https_api.example.com.json`), so that `http://` and `https://`
+of one host are two documents. A file of
 `scripts/` and `styles/` is named by its URL's path, each segment so, a
 path that ends with `/` as `index`, and a query as `.q` and 8 hex digits of
 its hash; a path that is also a directory of another's, as `/js` is of

@@ -1010,7 +1010,7 @@ project uses [Semantic Versioning](https://semver.org/).
   each screen with the screen whole, the endpoints and channels it called
   and the files it loaded, its latest outline as `outline` prints it, its
   latest snapshot as `snapshot` writes it and its latest screenshot; each
-  origin's OpenAPI document; the channels; coverage with the resources
+  origin's OpenAPI document, named by its scheme and host; the channels; coverage with the resources
   never stored; the scripts and stylesheets the captures stored, by their
   URLs' paths, a query told apart by a hash, as is a path that is also
   another's directory, the other assets stored as
