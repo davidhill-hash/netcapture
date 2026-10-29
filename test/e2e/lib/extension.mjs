@@ -820,7 +820,10 @@ export class Extension {
    * asked chrome.downloads for. Under setDownloadBehavior 'allow' Chrome
    * names the file itself and skips the Save As prompt, so the request
    * (filename, saveAs) is observed by wrapping chrome.downloads.download in
-   * the worker. Needs allowDownloads() first.
+   * the worker, which also reads what the URL it is given holds (an object
+   * URL the offscreen document made, which the worker can read as it is of
+   * the extension's origin), for `sameAsRequested`. Needs allowDownloads()
+   * first.
    */
   async saveHar({ captureId = null, timeout = 30_000 } = {}) {
     if (!this.downloadDir) throw new Error('saveHar: call allowDownloads(dir) first');
@@ -845,8 +848,14 @@ export class Extension {
       if (globalThis.__e2eDownloads) return;
       globalThis.__e2eDownloads = [];
       const original = chrome.downloads.download.bind(chrome.downloads);
-      chrome.downloads.download = (options, ...rest) => {
-        globalThis.__e2eDownloads.push({ filename: options?.filename, saveAs: options?.saveAs, url: String(options?.url ?? '') });
+      chrome.downloads.download = async (options, ...rest) => {
+        const url = String(options?.url ?? '');
+        const row = { filename: options?.filename, saveAs: options?.saveAs, url, text: null };
+        globalThis.__e2eDownloads.push(row);
+        // Read before Chrome is asked, which lets go of the URL once done.
+        row.text = await fetch(url)
+          .then((res) => res.text())
+          .catch((err) => `unreadable: ${err}`);
         return original(options, ...rest);
       };
     });
@@ -866,14 +875,12 @@ export class Extension {
       .map(([name]) => name);
     const requested = await this.evaluate(() => globalThis.__e2eDownloads.splice(0));
     const text = files.length === 1 ? await readFile(join(this.downloadDir, files[0]), 'utf8') : null;
-    const prefix = 'data:application/json;base64,';
-    const fromUrl = requested[0]?.url.startsWith(prefix) ? Buffer.from(requested[0].url.slice(prefix.length), 'base64').toString('utf8') : null;
     return {
       messages,
       items,
       files,
-      requested: requested.map(({ url, ...rest }) => ({ ...rest, urlChars: url.length })),
-      sameAsRequested: text != null && text === fromUrl,
+      requested: requested.map(({ url, text: _text, ...rest }) => ({ ...rest, scheme: url.slice(0, url.indexOf(':')), urlChars: url.length })),
+      sameAsRequested: text != null && text === requested[0]?.text,
       har: text ? JSON.parse(text) : null,
     };
   }

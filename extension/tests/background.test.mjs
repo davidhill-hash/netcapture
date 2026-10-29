@@ -46,6 +46,11 @@ const commands = []; // every command sent to a session: { target, method, param
 const sessions = new Map(); // `${tabId}:${sessionId}` -> TargetInfo of a frame or worker Chrome auto-attached
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
+/** The object URLs the offscreen document made, to the Blob each names, until revoked. */
+const objectUrls = new Map();
+/** Downloads Chrome has not said are done; unless held, each is done a moment after it starts. */
+const savesHeld = { hold: false, pending: [] };
+
 const scheduled = new Set(); // names of the alarms set
 const keepalive = { open: false, opened: 0, hold: null }; // the offscreen document that keeps the worker alive
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -72,6 +77,17 @@ const reply = (done, result, error) => {
   }
 };
 const notAttached = (tabId) => `Debugger is not attached to the tab with id: ${tabId}.`;
+let objectUrlCount = 0;
+/** URL.createObjectURL and revokeObjectURL, as the offscreen document has them. */
+const fakeUrls = {
+  createObjectURL: (blob) => {
+    const url = `blob:chrome-extension://${EXTENSION_ID}/save-${++objectUrlCount}`;
+    objectUrls.set(url, blob);
+    return url;
+  },
+  revokeObjectURL: (url) => void objectUrls.delete(url),
+};
+
 
 globalThis.chrome = {
   runtime: {
@@ -82,7 +98,16 @@ globalThis.chrome = {
     onMessage: event('message'),
     onInstalled: event('installed'),
     getManifest: () => ({ version: '0.0.0-test' }),
+    // Only the offscreen document answers the worker's messages, and only
+    // while it is open, as Chrome delivers them.
+    sendMessage: async (msg) => {
+      if (msg?.target !== 'offscreen') throw new Error('Could not establish connection. Receiving end does not exist.');
+      if (!keepalive.open) throw new Error('Could not establish connection. Receiving end does not exist.');
+      const { answerOffscreen } = await import('../har-export.js');
+      return answerOffscreen(msg, fakeUrls);
+    },
   },
+
   storage: {
     local: {
       get: async (defaults) => ({ ...defaults, ...structuredClone(storage) }),
@@ -197,7 +222,17 @@ globalThis.chrome = {
     onEvent: event('debuggerEvent'),
     onDetach: event('debuggerDetach'),
   },
-  downloads: { download: async (options) => downloads.push(options) },
+  downloads: {
+    download: async (options) => {
+      const id = downloads.push(options);
+      const done = () => listeners.downloadChanged?.({ id, state: { previous: 'in_progress', current: 'complete' } });
+      if (savesHeld.hold) savesHeld.pending.push(done);
+      else setTimeout(done, 0);
+      return id;
+    },
+    onChanged: event('downloadChanged'),
+  },
+
   scripting: {
     registerContentScripts: async (scripts) => {
       for (const script of scripts) {
@@ -407,11 +442,21 @@ const store = await import('../store.js');
  */
 const worker = await import('../background.js');
 const send = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
-/** Save .har, read back from the data URL it hands to chrome.downloads: the shown capture's, or `captureId`'s. */
+/**
+ * Save .har, read back from the object URL it hands to chrome.downloads, as
+ * the download reads it: the shown capture's, or `captureId`'s. The URL is
+ * read before the download is done, which lets go of it.
+ */
+const lastSave = { text: null };
 const saveHar = async (captureId) => {
+  savesHeld.hold = true;
   await send({ type: 'download', captureId });
   const { url } = downloads.at(-1);
-  return JSON.parse(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64').toString());
+  const blob = objectUrls.get(url);
+  savesHeld.hold = false;
+  for (const done of savesHeld.pending.splice(0)) done();
+  lastSave.text = await blob.text();
+  return JSON.parse(lastSave.text);
 };
 /** The capture the popup shows: the one recording, or the last one stopped. */
 const shown = async () => (await send({ type: 'status' })).captureId;
@@ -511,8 +556,22 @@ const entry = (path) => ({
 // --- Save .har before any capture -------------------------------------------
 {
   // A fresh install: the popup's Save .har sends the shown capture's id, null.
+  savesHeld.hold = true;
+  const opened = keepalive.opened;
   const saved = await send({ type: 'download', captureId: null });
-  const har = downloads.length ? JSON.parse(Buffer.from(downloads.at(-1).url.split(',')[1], 'base64').toString()) : null;
+  const blob = downloads.length ? objectUrls.get(downloads.at(-1).url) : null;
+  const har = blob ? JSON.parse(await blob.text()) : null;
+  const heldOpen = keepalive.open;
+  savesHeld.hold = false;
+  for (const done of savesHeld.pending.splice(0)) done();
+  await until(() => !keepalive.open, 'the offscreen document closed after the download');
+  check('Save .har is made in the offscreen document, which stays open until the download is done, and then closes', () => {
+    assert.equal(keepalive.opened, opened + 1);
+    assert.equal(heldOpen, true);
+    assert.equal(objectUrls.size, 0);
+    assert.equal(downloads.at(-1).url.startsWith(`blob:chrome-extension://${EXTENSION_ID}/`), true);
+    assert.deepEqual([downloads.at(-1).filename, downloads.at(-1).saveAs], ['capture.har', true]);
+  });
 
   check('Save .har with no capture yet saves an empty HAR, as 1.0.1 did, rather than failing', () => {
     assert.equal(saved.error, undefined);

@@ -843,6 +843,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - A chunk sent again, after a timeout or a service worker restart, carries
   the same entries and pages as the first time. It used to take whatever was
   queued by then.
+- **Save .har** puts its file together from parts, an entry at a time, in the
+  extension's offscreen document, and hands Chrome's downloads an object URL
+  of it, where it made the whole HAR one string, and a data URL of that in
+  base64: what a capture holds in this browser is no longer bounded by the
+  longest string Chrome holds, about 512 MiB, nor held three times over in
+  the service worker's memory while it is saved.
 - The extension's IndexedDB queue is version 3, keyed by capture, with page
   activity queued beside the entries. What 1.0.0 and 1.0.1 left queued is
   kept, and assigned to its capture, when the extension is updated. Going

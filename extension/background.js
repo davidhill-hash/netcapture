@@ -238,13 +238,14 @@ async function paintBadge(state) {
 // ---------------------------------------------------------------------------
 
 /**
- * Whether the worker is to be kept alive: while a capture is recording or
- * stopping, and while a run of the drain is under way or queued (see
- * drainOnce()). A request still waiting for its answer does not keep it
- * alive by itself.
+ * Whether the worker is to be kept alive, and the offscreen document open:
+ * while a capture is recording or stopping, while a run of the drain is
+ * under way or queued (see drainOnce()), and while a Save .har is being made
+ * or downloaded, whose file the document holds (see downloadLocal()). A
+ * request still waiting for its answer does not keep it alive by itself.
  */
 function keepaliveWanted() {
-  return Boolean(live) || drainRunning || drainQueued;
+  return Boolean(live) || drainRunning || drainQueued || savesUnderWay > 0;
 }
 
 let keepaliveChain = Promise.resolve();
@@ -268,8 +269,8 @@ function syncKeepalive() {
         if (open) return;
         await chrome.offscreen.createDocument({
           url: 'offscreen.html',
-          reasons: ['WORKERS'],
-          justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
+          reasons: ['WORKERS', 'BLOBS'],
+          justification: 'Holds a port open so the recorder is not evicted while a capture is running, and makes the file Save .har downloads.',
         });
       } else if (open) {
         await chrome.offscreen.closeDocument();
@@ -2532,58 +2533,77 @@ async function status() {
 // Local HAR, for when no server is configured or the server is unreachable
 // ---------------------------------------------------------------------------
 
-async function buildLocalHar(captureId) {
-  const state = await readState();
-  const record = await store.getCapture(captureId);
-  // Filed under the capture's own project, whatever was picked since.
-  const about = record ?? (state.captureId === captureId ? state : {});
-  const { entries, pages, events } = await store.readAll(captureId);
-  const byId = new Map();
-  for (const page of pages) byId.set(page.id, page);
-  return {
-    log: {
-      version: '1.2',
-      creator: { name: 'netcapture', version: chrome.runtime.getManifest().version },
-      browser: { name: 'Chrome', version: navigator.userAgent },
-      pages: [...byId.values()].map(({ _tabId, _startTs, ...page }) => page),
-      entries: entries.sort((a, b) => String(a.startedDateTime).localeCompare(String(b.startedDateTime))),
-      _capture: {
-        id: captureId,
-        project: about.project,
-        label: about.label,
-        startedAt: about.startedAt,
-        // What it was recorded with, as a server keeps it (see pinPolicy()).
-        ...(about.policy ? { policy: about.policy } : {}),
-      },
-      // Page activity kept here, in the order recorded, as a server's
-      // download carries the events it keeps.
-      ...(events.length ? { _events: events } : {}),
-    },
-  };
-}
+/** Save .har files being made or downloaded, which the offscreen document holds. See keepaliveWanted(). */
+let savesUnderWay = 0;
+/** Downloads of Save .har under way, by id: the object URL each reads, let go once it is done. */
+const saveUrls = new Map();
+/** How long a Save .har's file is held at most, should Chrome never say its download ended. */
+const SAVE_HELD_MS = 60 * 60_000;
 
+/**
+ * Save what a capture holds in this browser as a HAR file. The offscreen
+ * document makes it, as a Blob from the queue, its large bodies put back
+ * from their blobs (see har-export.js), and an object URL of it, which
+ * chrome.downloads reads: a service worker has no object URLs, and the data
+ * URL release 1.0.1 made held the whole HAR as one string, in base64, which
+ * a capture of a whole site can be too large for. The URL is let go once
+ * the download is done, and the document closes when nothing else needs it.
+ */
 async function downloadLocal(captureId) {
-  const har = await buildLocalHar(captureId);
-  // A data URL is the only route to chrome.downloads from an MV3 service
-  // worker: URL.createObjectURL is not available there.
-  const json = JSON.stringify(har);
-  const url = `data:application/json;base64,${bytesToBase64(new TextEncoder().encode(json))}`;
-  await chrome.downloads.download({
-    url,
-    filename: `${captureId || 'capture'}.har`,
-    saveAs: true,
-  });
-  return { entries: har.log.entries.length };
+  const state = await readState();
+  const record = captureId == null ? null : await store.getCapture(captureId);
+  // Filed under the capture's own project, whatever was picked since.
+  const known = record ?? (state.captureId === captureId ? state : {});
+  const about = { project: known.project, label: known.label, startedAt: known.startedAt, policy: known.policy ?? null };
+  savesUnderWay += 1;
+  let url = null;
+  let downloading = false;
+  try {
+    await syncKeepalive();
+    const made = await chrome.runtime.sendMessage({
+      target: 'offscreen',
+      type: 'export-har',
+      captureId,
+      about,
+      version: chrome.runtime.getManifest().version,
+      userAgent: navigator.userAgent,
+    });
+    if (!made?.url) throw new Error(`Save .har: ${made?.error ?? 'the file could not be made'}`);
+    url = made.url;
+    const id = await chrome.downloads.download({ url, filename: `${captureId || 'capture'}.har`, saveAs: true });
+    const timer = setTimeout(() => letGoOfSave(id), SAVE_HELD_MS);
+    saveUrls.set(id, { url, timer });
+    downloading = true;
+    return { entries: made.entries };
+  } finally {
+    // Not downloaded: nothing reads it.
+    if (!downloading) {
+      savesUnderWay -= 1;
+      if (url) revokeSave(url);
+      await syncKeepalive();
+    }
+  }
 }
 
-function bytesToBase64(bytes) {
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(binary);
+/** Let go of a Save .har's file once its download is done. */
+function letGoOfSave(id) {
+  const held = saveUrls.get(id);
+  if (!held) return;
+  saveUrls.delete(id);
+  clearTimeout(held.timer);
+  savesUnderWay = Math.max(0, savesUnderWay - 1);
+  revokeSave(held.url);
+  syncKeepalive();
 }
+
+function revokeSave(url) {
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke-har', url }).catch(() => {});
+}
+
+chrome.downloads.onChanged?.addListener((delta) => {
+  const state = delta?.state?.current;
+  if (state === 'complete' || state === 'interrupted') letGoOfSave(delta.id);
+});
 
 /** Drop what a stopped capture has queued, as the popup's Discard asks. */
 async function discard(captureId) {

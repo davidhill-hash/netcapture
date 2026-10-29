@@ -613,6 +613,12 @@ export async function blobText(captureId, digest) {
   return row?.blob ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(await row.blob.arrayBuffer()) : null;
 }
 
+/** A capture's blob as stored, its payload a Blob, or null when this browser does not hold it. */
+export async function blobPayload(captureId, digest) {
+  const [row] = await blobRows(captureId, [digest]);
+  return row?.blob ? { encoding: row.encoding, blob: row.blob } : null;
+}
+
 /** How many of a capture's blobs wait to upload, and their bytes. */
 export async function blobsWaiting(captureId) {
   if (captureId == null) return { blobs: 0, bytes: 0 };
@@ -650,19 +656,51 @@ export async function counts(captureId) {
 }
 
 /**
- * Everything a capture still holds locally. Used by the local-download path.
- * Nothing for no capture, as before any has started: Save .har then saves an
- * empty HAR, as 1.0.1 did, rather than failing on a key IndexedDB refuses.
+ * What a capture still holds locally of the queues `names`, entries, pages
+ * and events by default, each in the order queued. Nothing for no capture,
+ * as before any has started.
  */
-export async function readAll(captureId) {
-  if (captureId == null) return { entries: [], pages: [], events: [] };
+export async function readAll(captureId, names = Object.keys(QUEUES)) {
+  const out = Object.fromEntries(names.map((name) => [name, []]));
+  if (captureId == null) return out;
   const db = await openDb();
-  const { t } = tx(db, Object.keys(QUEUES), 'readonly');
+  const { t } = tx(db, names, 'readonly');
   const only = IDBKeyRange.only(captureId);
-  const [entries, pages, events] = await Promise.all(
-    Object.keys(QUEUES).map((name) => wrap(t.objectStore(name).index('captureId').getAll(only))),
-  );
-  return { entries: entries.map((row) => row.entry), pages: pages.map((row) => row.page), events: events.map((row) => row.event) };
+  const rows = await Promise.all(names.map((name) => wrap(t.objectStore(name).index('captureId').getAll(only))));
+  names.forEach((name, i) => {
+    out[name] = rows[i].map((row) => row[QUEUES[name]]);
+  });
+  return out;
+}
+
+/**
+ * The keys of a capture's queued entries in the order Save .har writes them:
+ * by startedDateTime, those that started together in the order queued.
+ * Read one at a time, so that a capture whose entries hold large bodies
+ * inline is never held whole; getEntry() reads each.
+ */
+export async function entryKeysInOrder(captureId) {
+  const db = await openDb();
+  const { t } = tx(db, ['entries'], 'readonly');
+  const keys = [];
+  await new Promise((resolve, reject) => {
+    const cursorReq = t.objectStore('entries').index('captureId').openCursor(IDBKeyRange.only(captureId));
+    cursorReq.onerror = () => reject(cursorReq.error);
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) return resolve();
+      keys.push({ key: cursor.primaryKey, started: String(cursor.value.entry?.startedDateTime) });
+      cursor.continue();
+    };
+  });
+  return keys.sort((a, b) => a.started.localeCompare(b.started)).map(({ key }) => key);
+}
+
+/** A queued entry, by its key, or null. */
+export async function getEntry(key) {
+  const db = await openDb();
+  const { t } = tx(db, ['entries'], 'readonly');
+  return (await wrap(t.objectStore('entries').get(key)))?.entry ?? null;
 }
 
 // ---------------------------------------------------------------------------

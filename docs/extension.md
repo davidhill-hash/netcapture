@@ -1028,6 +1028,13 @@ masked.
   the capture's `finish`, run afterwards, so that no single event of the
   service worker runs long: Chrome ends a worker whose event runs for more
   than five minutes, which a long queue against a slow server could take.
+- **Save .har from parts.** The file is put together in the extension's
+  offscreen document, an entry at a time from the queue, as a Blob that
+  Chrome's downloads read through an object URL, so that what a capture
+  holds in this browser is never held as one string: Chrome holds a string
+  of at most about 512 MiB, and a capture with bodies of up to 32 MiB can
+  hold more. Release 1.0.1 made the file one string, and handed it over as a
+  data URL in base64. The document stays open until the download is done.
 
 ## Permissions
 
@@ -1038,7 +1045,7 @@ masked.
 | `tabs` | Discover tabs to attach to |
 | `storage` | Settings and capture state |
 | `alarms` | Periodic upload of pending entries |
-| `offscreen` | Keep the service worker alive while recording, and while uploading after Stop |
+| `offscreen` | Keep the service worker alive while recording, and while uploading after Stop; make the file **Save .har** downloads |
 | `downloads` | **Save .har** |
 | Host access to all URLs | Upload to the configured server and record any site |
 
@@ -1187,5 +1194,6 @@ masked.
 | `record-controls.js` | The Record, Bodies, Cap, Actions and Outlines controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
-| `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |
+| `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop; answers **Save .har** with the file `har-export.js` makes |
+| `har-export.js` | **Save .har**: the HAR of what a capture holds in this browser, made as a Blob from parts, in the offscreen document |
 | `tests/` | Unit tests (`npm test`) |
