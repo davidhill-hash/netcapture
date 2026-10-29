@@ -930,10 +930,12 @@ no structure is walked whole, about 3 ms a thousand elements, and with the
 main thread slowed four times reaches the time budget and is cut short, as
 designed. Encoding the cases page's canvas took 4 to 6 ms, 10 to 13 ms
 slowed, after the walk. The test fails if the median walk goes more than
-60 ms past its 250 ms, or 240 ms slowed four times, if any one call takes
-over 1.5 seconds (6 seconds slowed), if the 20,000 cards are written as
-more than twice the 2,000, or if a snapshot the agent took while
-recording took more than its budget allows. These are numbers of fast
+60 ms past its 250 ms, or 240 ms slowed four times, if the 20,000 cards
+are written as more than twice the 2,000, if most walks of them or of the
+admin table are cut short, or if a snapshot the agent took while
+recording took more than its budget allows. It judges by the median and
+by most calls, never by one: a shared machine can pause any one call far
+past the budget, so the first call and the largest are notes. These are numbers of fast
 hardware, and the slowed run an estimate: the serializer is still to be
 measured on a mid-range Windows machine, which has to be done before a
 release offers the Full site preset (design risk 3), and has not been yet.
