@@ -283,13 +283,17 @@ await h.scenario('blobs-upload', async (t) => {
   const heldToken = h.token('held');
   const heldWant = expected(heldToken);
   const held = await record('blobs-held', heldToken);
-  const waiting = await ext.waitForPopup((p) => p.waiting.some((w) => w.captureId === held.captureId), { what: 'the capture waiting to upload' });
+  // The popup refreshes once a second: what it showed while recording can
+  // be from before the last body was filed.
+  const waiting = await ext
+    .waitForPopup((p) => p.waiting.some((w) => w.captureId === held.captureId) && Boolean(p.blobs?.startsWith('4 (')), { what: 'the capture waiting to upload, with its 4 blobs' })
+    .catch(() => null);
   const counts = (await ext.queueCounts()).byCapture[held.captureId];
   const saved = await ext.saveHar({ captureId: held.captureId });
   t.check(
-    'a capture whose blobs the storage was too busy for waits, its blobs in this browser, which the popup counted while it recorded',
-    counts?.blobs === 4 && counts.entries > 0 && Boolean(waiting) && typeof held.popup.blobs === 'string' && held.popup.blobs.startsWith('4 ('),
-    json({ counts, popup: held.popup.blobs }),
+    'a capture whose blobs the storage was too busy for waits, its blobs in this browser, which the popup counts: 4',
+    counts?.blobs === 4 && counts.entries > 0 && Boolean(waiting),
+    json({ counts, popup: waiting?.blobs ?? null, whileRecording: held.popup.blobs }),
   );
   t.check(
     "Save .har downloads an object URL of the file, as it was asked for",
