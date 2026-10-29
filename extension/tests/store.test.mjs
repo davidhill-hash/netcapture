@@ -402,6 +402,43 @@ const referring = (n, response, post = null) => ({
 }
 
 {
+  // A write whose transaction IndexedDB aborted, as Chrome aborts one whose
+  // blobs it failed to write, wrote nothing: it is tried again, whole, from
+  // its reads, and kept once.
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'r1', project: 'blog', settings: {}, uploadEnabled: true }));
+  idb.abort((ops) => ops.some(([name]) => name === 'entries'));
+  const appended = await store.appendEntry('r1', referring(1, 1), [blob(1)]).then(() => null, (err) => err);
+  const queued = await store.counts('r1');
+  const [row] = await store.blobRows('r1', [DIGEST(1)]);
+  const text = await store.blobText('r1', DIGEST(1));
+  check('a write whose transaction was aborted is tried again, whole, and kept once', () => {
+    assert.equal(appended, null, String(appended));
+    assert.equal(queued.entries, 1);
+    assert.deepEqual([row?.uses, text], [1, blob(1).payload]);
+  });
+
+  // A request that fails, as when the disk is full, fails its transaction
+  // too: so is the record's change, read again on the next try.
+  idb.fail((name, method) => name === 'captures' && method === 'put');
+  const updated = await store.updateCapture('r1', (r) => ({ ...r, failures: r.failures + 1 })).then((r) => r?.failures, (err) => err);
+  check('a write whose request failed is tried again too, its change applied once', () => assert.equal(updated, 1));
+
+  // Every try aborted: the write gives up, and passes the failure on.
+  for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.abort((ops) => ops.some(([name]) => name === 'pages'));
+  const started = Date.now();
+  const failure = await store.appendPage('r1', page(1)).then(() => null, (err) => err);
+  const pages = (await store.counts('r1')).pages;
+  check('a write is tried 3 times at most (WRITE_ATTEMPTS), then fails with what failed it, nothing of it written', () => {
+    assert.equal(store.WRITE_ATTEMPTS, 3);
+    assert.equal(failure?.name, 'DataError');
+    assert.equal(pages, 0);
+    // A short wait between tries, not a long one.
+    assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+  });
+}
+
+{
   // Another capture's blobs are not touched by a discard.
   const { store } = await fresh();
   for (const id of ['d1', 'd2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));

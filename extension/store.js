@@ -24,6 +24,8 @@
 // payload is written once, apart from its record, which changes without it
 // (see "Blobs" below).
 //
+// A write that IndexedDB fails, whole, is tried again (see retried()).
+//
 // Version 4 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
 // entries of one capture, unlabelled, and that capture's seq in `meta`.
 // Opening it upgrades it in place, in one transaction: see upgradeFrom1().
@@ -44,7 +46,7 @@ let dbPromise = null;
 
 function openDb() {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
+  const opened = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (event) => {
       const db = req.result;
@@ -73,9 +75,21 @@ function openDb() {
         t.objectStore('payloads').createIndex('captureId', 'captureId');
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      // A connection Chrome closed, as after an error of its own, is opened
+      // again by the next call, as a write tried again (see retried()).
+      req.result.onclose = () => {
+        if (dbPromise === opened) dbPromise = null;
+      };
+      resolve(req.result);
+    };
+    req.onerror = () => {
+      // Not kept, so that the next call opens it again: nothing was written.
+      if (dbPromise === opened) dbPromise = null;
+      reject(unwritten(req.error));
+    };
   });
+  dbPromise = opened;
   return dbPromise;
 }
 
@@ -148,20 +162,71 @@ function upgradeFrom1(t) {
  * blobs store is on the payloads store too.
  */
 function tx(db, names, mode) {
-  const t = db.transaction(names.includes('blobs') ? [...names, 'payloads'] : names, mode);
+  let t;
+  try {
+    t = db.transaction(names.includes('blobs') ? [...names, 'payloads'] : names, mode);
+  } catch (err) {
+    // As on a connection closing: nothing was written.
+    throw unwritten(err);
+  }
   const done = new Promise((resolve, reject) => {
     t.oncomplete = () => resolve();
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error);
+    t.onerror = () => reject(unwritten(t.error));
+    t.onabort = () => reject(unwritten(t.error ?? new DOMException('The transaction was aborted.', 'AbortError')));
   });
+  // Awaited by a write that commits; one that failed before, on a request
+  // of its own, has its failure from that request.
+  done.catch(() => {});
   return { t, done };
 }
 
 function wrap(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    // A request that fails aborts its transaction.
+    request.onerror = () => reject(unwritten(request.error));
   });
+}
+
+/**
+ * How many times a write is tried: one whose transaction IndexedDB failed
+ * wrote nothing, and is run again, whole, from its reads, after
+ * WRITE_RETRY_MS, and twice that before the third try. Chrome aborts a
+ * transaction whose blobs it could not write (DataError "Failed to write
+ * blobs"), and fails one when the disk is full, which a moment later may
+ * not be.
+ */
+export const WRITE_ATTEMPTS = 3;
+const WRITE_RETRY_MS = 50;
+
+/** Failures IndexedDB reported for a transaction as a whole: it wrote nothing. */
+const UNWRITTEN = new WeakSet();
+function unwritten(err) {
+  if (err !== null && typeof err === 'object') UNWRITTEN.add(err);
+  return err;
+}
+
+/**
+ * `write`, a function of this module that makes one readwrite transaction
+ * and resolves once it has committed, tried WRITE_ATTEMPTS times at most:
+ * again when it failed with what IndexedDB reported of its transaction
+ * (see unwritten()), which then wrote nothing, and its last failure passed
+ * on. A failure of any other kind, such as a value IndexedDB cannot store,
+ * which it throws as it is put, may have left the transaction to commit
+ * what was put before it, and is passed on at once.
+ */
+function retried(write) {
+  return async function (...args) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await write(...args);
+      } catch (err) {
+        if (!UNWRITTEN.has(err) || attempt >= WRITE_ATTEMPTS) throw err;
+        console.warn(`[har] ${write.name} failed, trying again:`, String(err));
+        await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_MS * 2 ** (attempt - 1)));
+      }
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -221,13 +286,13 @@ export function newCapture({ captureId, project, label = '', startedAt = null, s
   };
 }
 
-export async function putCapture(record) {
+export const putCapture = retried(async function putCapture(record) {
   const db = await openDb();
   const { t, done } = tx(db, ['captures'], 'readwrite');
   t.objectStore('captures').put(record);
   await done;
   return record;
-}
+});
 
 export async function getCapture(captureId) {
   if (captureId == null) return null;
@@ -250,7 +315,7 @@ export async function listCaptures() {
  * change made meanwhile elsewhere is not lost. Resolves to the new record, or
  * null when there is none.
  */
-export async function updateCapture(captureId, patch) {
+export const updateCapture = retried(async function updateCapture(captureId, patch) {
   const db = await openDb();
   const { t, done } = tx(db, ['captures'], 'readwrite');
   const store = t.objectStore('captures');
@@ -259,10 +324,10 @@ export async function updateCapture(captureId, patch) {
   if (next) store.put(next);
   await done;
   return next;
-}
+});
 
 /** Delete a capture's record and everything it has queued, its blobs included. */
-export async function discardCapture(captureId) {
+export const discardCapture = retried(async function discardCapture(captureId) {
   const db = await openDb();
   const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs', 'captures'], 'readwrite');
   for (const name of [...Object.keys(QUEUES), 'blobs']) {
@@ -275,7 +340,7 @@ export async function discardCapture(captureId) {
   t.objectStore('captures').delete(captureId);
   await done;
   blobBytesKnown = null;
-}
+});
 
 // ---------------------------------------------------------------------------
 // The queue
@@ -286,7 +351,7 @@ export async function discardCapture(captureId) {
  * toReferences() in blobs.js), in one transaction, so that a queued entry
  * never refers to a blob that is not here.
  */
-export async function appendEntry(captureId, entry, blobs = []) {
+export const appendEntry = retried(async function appendEntry(captureId, entry, blobs = []) {
   const db = await openDb();
   const { t, done } = tx(db, blobs.length ? ['entries', 'blobs'] : ['entries'], 'readwrite');
   t.objectStore('entries').add({ captureId, entry });
@@ -294,21 +359,21 @@ export async function appendEntry(captureId, entry, blobs = []) {
   if (blobs.length) grown = await countUses(t.objectStore('blobs'), captureId, entry, null, blobs);
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
-}
+});
 
-export async function appendPage(captureId, page) {
+export const appendPage = retried(async function appendPage(captureId, page) {
   const db = await openDb();
   const { t, done } = tx(db, ['pages'], 'readwrite');
   t.objectStore('pages').add({ captureId, page });
   await done;
-}
+});
 
-export async function appendEvent(captureId, event) {
+export const appendEvent = retried(async function appendEvent(captureId, event) {
   const db = await openDb();
   const { t, done } = tx(db, ['events'], 'readwrite');
   t.objectStore('events').add({ captureId, event });
   await done;
-}
+});
 
 /**
  * The batch a capture sends next, under the seq after its last acknowledged
@@ -477,7 +542,7 @@ export async function oldestEvents(captureId, limit) {
  * referred to and the new one does not is used by one entry less (see
  * countUses()), in the same transaction.
  */
-export async function replaceEntry(captureId, key, entry) {
+export const replaceEntry = retried(async function replaceEntry(captureId, key, entry) {
   const db = await openDb();
   const { t, done } = tx(db, ['entries', 'blobs'], 'readwrite');
   const entries = t.objectStore('entries');
@@ -486,15 +551,15 @@ export async function replaceEntry(captureId, key, entry) {
   const grown = await countUses(t.objectStore('blobs'), captureId, entry, before);
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
-}
+});
 
 /** Overwrite a pending event under its own key, as replaceEntry() an entry. */
-export async function replaceEvent(captureId, key, event) {
+export const replaceEvent = retried(async function replaceEvent(captureId, key, event) {
   const db = await openDb();
   const { t, done } = tx(db, ['events'], 'readwrite');
   t.objectStore('events').put({ captureId, event }, key);
   await done;
-}
+});
 
 /**
  * Delete an acknowledged batch, from pinBatch(), and record its seq as the
@@ -512,7 +577,7 @@ export async function replaceEvent(captureId, key, event) {
  * so they stay here, for Save .har. The capture is marked `eventsRefused`,
  * in the same transaction, so that none is sent to that server again.
  */
-export async function commitBatch(captureId, batch, { keepEvents = false } = {}) {
+export const commitBatch = retried(async function commitBatch(captureId, batch, { keepEvents = false } = {}) {
   const db = await openDb();
   const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs', 'captures'], 'readwrite');
   const entryStore = t.objectStore('entries');
@@ -548,7 +613,7 @@ export async function commitBatch(captureId, batch, { keepEvents = false } = {})
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
   return next;
-}
+});
 
 // ---------------------------------------------------------------------------
 // Blobs
@@ -645,7 +710,7 @@ export async function blobRows(captureId, digests) {
 }
 
 /** Note that the capture's server has these blobs: nothing need be asked or uploaded of them again for it. */
-export async function markPresent(captureId, digests) {
+export const markPresent = retried(async function markPresent(captureId, digests) {
   if (!digests.length) return;
   const db = await openDb();
   const { t, done } = tx(db, ['blobs'], 'readwrite');
@@ -664,7 +729,7 @@ export async function markPresent(captureId, digests) {
   }
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
-}
+});
 
 /**
  * Note that the capture's server refused these blobs, a Map of digest to
@@ -672,7 +737,7 @@ export async function markPresent(captureId, digests) {
  * an entry that refers to one is left out for that reason (see
  * provideBlobs() in background.js).
  */
-export async function markRejected(captureId, reasons) {
+export const markRejected = retried(async function markRejected(captureId, reasons) {
   if (!reasons.size) return;
   const db = await openDb();
   const { t, done } = tx(db, ['blobs'], 'readwrite');
@@ -688,7 +753,7 @@ export async function markRejected(captureId, reasons) {
   }
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
-}
+});
 
 /**
  * The text a capture's blob holds, as a blob op sends it, or null when this
@@ -804,9 +869,9 @@ export async function getMeta(key, fallback = null) {
   return value === undefined ? fallback : value;
 }
 
-export async function setMeta(key, value) {
+export const setMeta = retried(async function setMeta(key, value) {
   const db = await openDb();
   const { t, done } = tx(db, ['meta'], 'readwrite');
   t.objectStore('meta').put(value, key);
   await done;
-}
+});

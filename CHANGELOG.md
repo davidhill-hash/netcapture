@@ -266,11 +266,13 @@ project uses [Semantic Versioning](https://semver.org/).
   room for (`"queue-full"`), unless the capture has its blob already, which
   one more body refers to at no cost, however large that body's own upload,
   as in base64 for the same bytes, would be. A blob's bytes are written to
-  the browser's storage once, when it is first kept. A chunk reply that
-  does not count the chunk's references, or a `have` the server does not
-  know, as from a server whose operator turned the feature off since
-  recording started, has that chunk sent again under its `seq` with its
-  bodies inline,
+  the browser's storage once, when it is first kept, and a body whose blob
+  the browser could not write, even after trying again, is left out of its
+  entry (`"write-failed"`), its request kept and counted in the popup. A
+  chunk reply that does not count the chunk's references, or a `have` the
+  server does not know, as from a server whose operator turned the feature
+  off since recording started, has that chunk sent again under its `seq`
+  with its bodies inline,
   and the capture's bodies inline from then on, as does a handshake that no
   longer lists the feature. A capture resumed after a service worker restart
   files its bodies against the request limit its policy pinned until its
@@ -1008,8 +1010,11 @@ project uses [Semantic Versioning](https://semver.org/).
 - A write of a recorded entry, page or event to the extension's IndexedDB
   that failed, as when the disk was full, made every write after it fail
   too, unseen, for the rest of the capture: the writes go one after another,
-  and each waited for the one before to succeed. Now a failed write loses
-  only what it was for, and is logged, and recording goes on.
+  and each waited for the one before to succeed. Now a failed write is
+  tried again, up to three tries in all, and one that fails on every try
+  loses only what it was for, and recording goes on: the popup says how
+  many of the capture's requests, pages and events this browser could not
+  keep, and what failed them, and the service worker's console logs each.
 - Both servers, with filesystem storage, flush a file to disk before they
   rename it into place, and its directory after. A capture's files were
   renamed into place unflushed, so a crash or a power cut shortly after an

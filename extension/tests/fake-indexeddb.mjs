@@ -26,6 +26,12 @@
 // fail(test, error) fails the next request test(store, method) picks with
 // `error`, and its transaction with it, as a write fails when the disk is
 // full.
+//
+// abort(test, error) aborts at its commit, with `error` and nothing of it
+// applied, the next readwrite transaction whose writes ([store, op, key,
+// value], in order) test(ops) picks, every request of it having succeeded,
+// as Chrome aborts one whose blobs it failed to write (DataError "Failed to
+// write blobs").
 
 const later = (fn) => setTimeout(fn, 0);
 
@@ -90,6 +96,8 @@ export function installFakeIndexedDB() {
   const holds = [];
   /** Requests to fail, see fail(). */
   const fails = [];
+  /** Commits to abort, see abort(). */
+  const aborts = [];
   /** The failure that picks a request for `name`'s `method`, taken off the list: the error to fail it with, or null. */
   const failFor = (name, method) => {
     const i = fails.findIndex((f) => f.test(name, method));
@@ -140,6 +148,13 @@ export function installFakeIndexedDB() {
     const complete = () => {
       if (finished || outstanding || !active) return;
       finished = true;
+      const refused = ops.length ? aborts.findIndex((a) => a.test(ops)) : -1;
+      if (refused !== -1) {
+        t.error = aborts.splice(refused, 1)[0].error;
+        release?.();
+        t.onabort?.();
+        return;
+      }
       if (ops.length) {
         commits.push(ops);
         for (const op of ops) applyTo(data.get(op[0]), op);
@@ -332,5 +347,10 @@ export function installFakeIndexedDB() {
     fails.push({ test, error });
   }
 
-  return { commits, replay, data, seed, hold, fail };
+  /** Abort at its commit the next readwrite transaction whose writes test(ops) picks, with `error`. */
+  function abort(test, error = Object.assign(new Error('Failed to write blobs (Error)'), { name: 'DataError' })) {
+    aborts.push({ test, error });
+  }
+
+  return { commits, replay, data, seed, hold, fail, abort };
 }

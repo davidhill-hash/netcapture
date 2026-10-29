@@ -260,13 +260,29 @@ function paint(state) {
   paintWaiting(state);
 
   const err = $('#error');
-  const said = [state.detachError, state.lastError].filter(Boolean).join(' ');
+  const said = [state.detachError, notKeptText(state.notKept), state.lastError].filter(Boolean).join(' ');
   if (said) {
     err.textContent = said;
     err.classList.remove('hidden');
   } else {
     err.classList.add('hidden');
   }
+}
+
+/**
+ * What the capture could not keep in this browser, as the worker counts it
+ * (see notKept() in background.js), or null when it kept everything.
+ */
+function notKeptText(notKept) {
+  if (!notKept) return null;
+  const count = (n, one, many) => (n ? [`${n} ${n === 1 ? one : many}`] : []);
+  const parts = [
+    ...count(notKept.entries, 'request', 'requests'),
+    ...count(notKept.bodies, "body (its request kept without it)", "bodies (their requests kept without them)"),
+    ...count(notKept.pages, 'page', 'pages'),
+    ...count(notKept.events, 'event', 'events'),
+  ];
+  return parts.length ? `This browser could not keep ${parts.join(', ')} of this capture (${notKept.error})` : null;
 }
 
 const SERVER_KEEPS_NO_EVENTS = 'This server stores network only; page activity stays in this browser (Save .har).';
