@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+import { fitEvent } from '../page.js';
 import {
   ASSET_LIMITS,
   AssetsMap,
@@ -300,6 +301,15 @@ check('a snapshot event over 256 KiB gives up its last resources, each counted a
   assert.ok(Buffer.byteLength(JSON.stringify({ id: 'abcdef.42', ...event })) <= SNAPSHOT_MAX_BYTES);
   assert.equal(event.missing, 2 + 3000 - event.detail.resources.length);
   assert.ok(event.detail.resources.length > 1000 && event.detail.doc);
+});
+
+check('a snapshot event refused alone by a smaller limit gives up its last resources, each missing, before its documents', () => {
+  const resources = Array.from({ length: 200 }, (_, i) => ({ url: `https://blog.example.com/${i}.png`, mimeType: 'image/png', _blob: { digest: D(i), bytes: 1 } }));
+  const event = { id: 'b.1', kind: 'snapshot', missing: 1, detail: { doc: { mimeType: 'text/html', _blob: { digest: D(1), bytes: 9 } }, resources } };
+  const cut = fitEvent(event, 8000);
+  assert.ok(Buffer.byteLength(JSON.stringify(cut)) <= 8000 && cut.detail.doc && cut.detail.resources.length < 200);
+  assert.equal(cut.missing, 1 + 200 - cut.detail.resources.length);
+  assert.equal(event.detail.resources.length, 200, 'the event itself is unchanged');
 });
 
 // --- the recorder -------------------------------------------------------------------

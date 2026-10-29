@@ -420,14 +420,24 @@ function cutNodes(event, maxBytes, size = () => bytesOf(event)) {
 /**
  * An event cut down to at most `maxBytes` of JSON in UTF-8, as a chunk of
  * a server that takes no larger one has room for: an outline's last nodes
- * left out, as when it is recorded, and, when that is not enough or it is
- * another kind, its detail. The input is not modified; one that fits is
+ * left out, as when it is recorded, a snapshot's last resources, each then
+ * counted as missing, and, when that is not enough or it is another kind,
+ * its detail. The input is not modified; one that fits is
  * returned as it is. See fitBeforeSend() in background.js.
  */
 export function fitEvent(event, maxBytes) {
   if (bytesOf(event) <= maxBytes) return event;
   const out = structuredClone(event);
   if (out.kind === 'outline' && Array.isArray(out.detail?.nodes)) cutNodes(out, maxBytes);
+  // A snapshot gives up its last resources, each then missing, before its documents.
+  if (out.kind === 'snapshot' && Array.isArray(out.detail?.resources)) {
+    let over = bytesOf(out) - maxBytes;
+    const list = out.detail.resources;
+    while (list.length && over > 0) {
+      over -= bytesOf(list.pop()) + 1;
+      out.missing = (out.missing ?? 0) + 1;
+    }
+  }
   if (bytesOf(out) > maxBytes) delete out.detail;
   return out;
 }

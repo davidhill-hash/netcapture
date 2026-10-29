@@ -464,7 +464,7 @@ recorded ([docs/extension.md](extension.md#snapshots-and-screenshots)).
 | `nodes` | How many elements its documents hold, every frame's together |
 | `bytes` | The size of its documents, every frame's together, in UTF-8 |
 | `ms` | How long the top frame's walk took on the page's main thread, in milliseconds |
-| `missing` | How many resources its documents name that the capture stored no body for, as a stylesheet loaded before recording started |
+| `missing` | How many resources its documents name that the capture stored no body for, as a stylesheet loaded before recording started, or that were left out of `detail.resources` to fit a server's request limit |
 | `truncated` | `elements`, `bytes` or `time`, when a frame's walk reached that budget and stopped there: 100,000 elements, 8 million characters, 250 ms. What is open is closed, and the document's `<html>` says so (`data-nc-truncated`) |
 | `skipped` | No detail: `rate`, a snapshot whose place a later one took, as one wanted less than 2 seconds after its tab's last; `cap`, past the capture's 600th, one of a tab a minute at most; `timeout`, the top frame did not answer; `too-large`, its document would not fit the server's request limit; `queue-full`, the blobs waiting in the browser were at their limit |
 | `detail.format` | `snapshot/1`, the rules its documents are written by |
