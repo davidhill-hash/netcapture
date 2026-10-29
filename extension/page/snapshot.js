@@ -170,9 +170,11 @@
 
   /**
    * The cache of sheets a capture's snapshots read, by sheet: { key,
-   * length, foreign, text } for one written inline, or { key, length,
-   * foreign, hex, bytes } for one hoisted into a part the service worker has
-   * stored; `key` the capture's, `length` its number of rules when read.
+   * length, foreign, text, urls } for one written inline, or { key, length,
+   * foreign, hex, bytes, urls } for one hoisted into a part the service
+   * worker has stored; `key` the capture's, `length` its number of rules
+   * when read, `urls` the resources its url()s name, which a snapshot that
+   * takes it from the cache names too.
    */
   let sheetCache = new WeakMap();
   /** The number of rules each linked sheet had when the agent first saw it. */
@@ -361,6 +363,8 @@
       const hash = abs.indexOf('#');
       return hash === -1 ? [masked(abs), ''] : [masked(abs.slice(0, hash)), abs.slice(hash)];
     };
+    /** The URLs a sheet being read names, kept with it in the sheet cache. */
+    let naming = null;
     /** A resource as written: its place in the resource layout, a data: URL up to LIMITS.dataUri, or null for none. */
     const resource = (value, from = base) => {
       const abs = absolute(value, from);
@@ -368,7 +372,10 @@
       if (/^data:/i.test(abs)) return abs.length <= limits.dataUri ? abs : null;
       const [url, hash] = split(abs);
       const path = resourcePath(url + hash);
-      if (path) urls.add(url);
+      if (path) {
+        urls.add(url);
+        naming?.add(url);
+      }
       return path;
     };
     /** A link's URL as written in a data-nc-* attribute: absolute and masked; none for javascript:. */
@@ -408,6 +415,8 @@
       const length = rules.length;
       const cached = sheetCache.get(sheet);
       if (cached && cached.key === cacheKey && cached.length === length && cached.foreign === foreign) {
+        // What it names is named again, though it is not read.
+        for (const url of cached.urls ?? []) urls.add(url);
         if (cached.hex) {
           reused.set(cached.hex, cached.bytes);
           return { hex: cached.hex };
@@ -428,17 +437,20 @@
         }
         lines.push(rule);
       }
+      const named = new Set();
+      naming = named;
       const text = css(lines.join('\n'), from, foreign);
+      naming = null;
       over();
       if (text.length > limits.hoist) {
         const part = `nc-part:${nonce}:${partCount++}`;
         chars += text.length;
         parts.push({ part, mimeType: 'text/css', text });
         // A sheet cut short is not kept to be named again.
-        if (!cut) sheets.push({ part, sheet, length, foreign });
+        if (!cut) sheets.push({ part, sheet, length, foreign, urls: [...named] });
         return { part };
       }
-      if (!cut) sheetCache.set(sheet, { key: cacheKey, length, text, foreign });
+      if (!cut) sheetCache.set(sheet, { key: cacheKey, length, text, foreign, urls: [...named] });
       return { text };
     };
 
@@ -986,10 +998,10 @@
     const taken = awaiting.get(nonce);
     awaiting.delete(nonce);
     if (!taken || !digests || typeof digests !== 'object') return;
-    for (const { part, sheet, length, foreign } of taken.sheets) {
+    for (const { part, sheet, length, foreign, urls } of taken.sheets) {
       const stored = digests[part];
       if (stored && typeof stored.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(stored.digest) && Number.isSafeInteger(stored.bytes)) {
-        sheetCache.set(sheet, { key: taken.key, length, foreign, hex: stored.digest, bytes: stored.bytes });
+        sheetCache.set(sheet, { key: taken.key, length, foreign, hex: stored.digest, bytes: stored.bytes, urls });
       }
     }
   }

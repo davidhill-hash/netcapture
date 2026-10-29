@@ -352,6 +352,12 @@ await h.scenario('snapshot', async (t) => {
   );
 
   t.section('linked sheets and the sheet cache');
+  const again = await snapIn({ nonce: 'Again1' });
+  t.check(
+    "a later snapshot of the capture, whose sheets the cache gives without reading them, still names every resource their url()s name",
+    out.urls.every((u) => again.urls.includes(u)),
+    JSON.stringify(out.urls.filter((u) => !again.urls.includes(u))),
+  );
   const linked = (r) => r.parsed.links.find((l) => l.href?.includes('/snapshot/site.css') && !l.href.includes('cdn'));
   t.check('a linked sheet whose rules no script changed stays a link', linked(out)?.href === w(`/snapshot/site.css%3Ftoken=${token}`), JSON.stringify(linked(out)));
   await page.evaluate(() => window.changeSheet());
