@@ -441,4 +441,20 @@ await h.scenario('snapshot', async (t) => {
     JSON.stringify({ far: paint('far'), near: paint('near'), urls: planted.urls }),
   );
 
+  t.section('one large text or attribute');
+  const LIMIT = 8_000_000;
+  const hugeOf = async (kind) => {
+    await more.evaluate((k) => window.makeHuge(k), kind);
+    const got = await snapIn({ brief: true }, { tab: moreTab });
+    await more.evaluate(() => window.dropHuge());
+    return got;
+  };
+  const hugeText = await hugeOf('text');
+  const hugeAttr = await hugeOf('attr');
+  t.check(
+    'one text node of 20 million characters, or one attribute of 9 million, is cut where the character budget ends, not written whole: the walk stops there, closes what is open and says so',
+    [hugeText, hugeAttr].every((r) => !r.error && r.truncated === 'bytes' && r.chars <= LIMIT + 2_000 && r.htmlEnd.endsWith('</html>') && r.htmlStart.includes('data-nc-truncated="bytes"')),
+    JSON.stringify([hugeText, hugeAttr].map((r) => ({ error: r.error, truncated: r.truncated, chars: r.chars, end: r.htmlEnd?.slice(-80) }))),
+  );
+
 });

@@ -888,7 +888,11 @@ budgets: 100,000 elements, 8 million characters (fewer when one upload to
 the server carries less, as on Vercel, where the worker then cuts a document
 still too large where one upload ends) and 250 ms, the clock read
 every 500 elements and after each stylesheet read from its rules, past
-which it stops, closes what is open and says so. Past a long run's first 100
+which it stops, closes what is open and says so. A stylesheet written as a
+part of its own counts toward the characters, and one text, attribute,
+field's value or stylesheet longer than the characters left, as a large
+JSON response Chrome shows in one `<pre>`, is cut where they end, never
+read or escaped whole. Past a long run's first 100
 rows, items or options, the rest are counted, not walked, and a stylesheet
 the capture's agent wrote before, unchanged, is not read again. Canvases
 are encoded after the walk, asynchronously. The `snapshot-cost` browser

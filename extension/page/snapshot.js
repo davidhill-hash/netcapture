@@ -72,10 +72,13 @@
 //   parent has data-nc-collapsed.
 // - An element Never describe keeps out (pageIgnore) is an empty element of
 //   its size, data-nc-ignored.
-// - Bounded: at most LIMITS.elements elements, LIMITS.chars characters and
-//   LIMITS.ms milliseconds, looked at every LIMITS.check elements and
-//   around each sheet read. Past one, the walk stops and closes what is
-//   open, and the document says which it reached (data-nc-truncated).
+// - Bounded: at most LIMITS.elements elements, LIMITS.chars characters (a
+//   hoisted sheet's counted too) and LIMITS.ms milliseconds, looked at
+//   every LIMITS.check elements and around each sheet read. Past one, the
+//   walk stops and closes what is open, and the document says which it
+//   reached (data-nc-truncated). A text, an attribute, a field's value or
+//   a sheet longer than the characters left is cut where they end, never
+//   read or escaped whole.
 //
 // Resource layout: a resource URL is written as ../w/<scheme>/<host[:port]>
 // <path>, its query after %3F, relative to where the service worker stores
@@ -278,6 +281,39 @@
       out.push(text);
       chars += text.length;
     };
+    /** What the character budget has left once `used` more are written. */
+    const room = (used = 0) => limits.chars - chars - used;
+    /**
+     * Text of the page's, `raw`, as `esc` writes it, no longer than the
+     * character budget has left once `used` more are written. One text node,
+     * attribute or field can hold more than the whole budget (a JSON
+     * response Chrome shows in one <pre>, a data-* attribute holding a
+     * blob): it is cut there, never escaped or copied whole, and the walk
+     * stops (`bytes`). A reference such as &amp; is never cut in two.
+     */
+    const fit = (raw, esc = escText, used = 0) => {
+      const left = room(used);
+      if (raw.length <= left) {
+        const text = esc(raw);
+        if (text.length <= left) return text;
+      }
+      truncated = 'bytes';
+      if (left <= 0) return '';
+      let text = esc(raw.slice(0, left));
+      if (text.length > left) {
+        text = text.slice(0, left);
+        const amp = text.lastIndexOf('&');
+        if (amp !== -1 && !text.includes(';', amp)) text = text.slice(0, amp);
+      }
+      return text.replace(/[\ud800-\udbff]$/, '');
+    };
+    /** `raw` cut to what the budget has left, for text that is rewritten before it is written (CSS); past it, the walk stops. */
+    const clipped = (raw, used = 0) => {
+      const left = Math.max(0, room(used));
+      if (raw.length <= left) return raw;
+      truncated = 'bytes';
+      return raw.slice(0, left).replace(/[\ud800-\udbff]$/, '');
+    };
     /** Whether a budget is reached, as looked at every LIMITS.check elements and after each sheet read. */
     const over = () => {
       if (truncated) return true;
@@ -378,17 +414,31 @@
         }
         return { text: cached.text };
       }
+      // Its rules up to what the budget has left, which a sheet's own part counts toward too.
       const lines = [];
-      for (let i = 0; i < length; i++) lines.push(rules[i].cssText);
+      let read = 0;
+      let cut = false;
+      for (let i = 0; i < length; i++) {
+        const rule = rules[i].cssText;
+        read += rule.length + 1;
+        if (read > room()) {
+          cut = true;
+          truncated = 'bytes';
+          break;
+        }
+        lines.push(rule);
+      }
       const text = css(lines.join('\n'), from, foreign);
       over();
       if (text.length > limits.hoist) {
         const part = `nc-part:${nonce}:${partCount++}`;
+        chars += text.length;
         parts.push({ part, mimeType: 'text/css', text });
-        sheets.push({ part, sheet, length, foreign });
+        // A sheet cut short is not kept to be named again.
+        if (!cut) sheets.push({ part, sheet, length, foreign });
         return { part };
       }
-      sheetCache.set(sheet, { key: cacheKey, length, text, foreign });
+      if (!cut) sheetCache.set(sheet, { key: cacheKey, length, text, foreign });
       return { text };
     };
 
@@ -502,7 +552,7 @@
         if (lower.startsWith('on') || ATTRS_DROPPED.has(lower) || lower.startsWith('data-nc-')) continue;
         if (lower === 'href' || lower === 'xlink:href') {
           if (foreign && (tag === 'use' || tag === 'image' || tag === 'feimage')) {
-            if (value.trim().startsWith('#')) s += ` ${name}="${escAttr(value)}"`;
+            if (value.trim().startsWith('#')) s += ` ${name}="${fit(value, escAttr, s.length)}"`;
             else {
               const path = resource(value);
               if (path) s += ` ${name}="${escAttr(path)}"`;
@@ -531,29 +581,29 @@
           continue;
         }
         if (lower === 'srcset' || lower === 'imagesrcset') {
-          s += ` data-nc-srcset="${escAttr(srcsetOf(value))}"`;
+          s += ` data-nc-srcset="${fit(srcsetOf(clipped(value, s.length)), escAttr, s.length)}"`;
           continue;
         }
         if (lower === 'sizes' && (tag === 'img' || tag === 'source')) {
-          s += ` data-nc-sizes="${escAttr(value)}"`;
+          s += ` data-nc-sizes="${fit(value, escAttr, s.length)}"`;
           continue;
         }
         if (lower === 'style') {
-          const own = css(value, base, foreign);
-          s += ` style="${escAttr(style ? `${own}${own && !own.trim().endsWith(';') ? ';' : ''}${style}` : own)}"`;
+          const own = css(clipped(value, s.length), base, foreign);
+          s += ` style="${fit(style ? `${own}${own && !own.trim().endsWith(';') ? ';' : ''}${style}` : own, escAttr, s.length)}"`;
           styled = true;
           continue;
         }
         // SVG paint, a filter or a clip that names another resource: written to the resource layout, a #fragment of the document's own kept.
         if (foreign && PAINT_ATTRS.has(lower) && /url\(/i.test(value)) {
-          s += ` ${name}="${escAttr(css(value, base))}"`;
+          s += ` ${name}="${fit(css(clipped(value, s.length), base), escAttr, s.length)}"`;
           continue;
         }
         if (/^\s*javascript:/i.test(value)) continue;
         if (tag === 'input' && (lower === 'value' || lower === 'checked')) continue;
         if (tag === 'option' && lower === 'selected') continue;
         if (tag === 'meta' && lower === 'content' && tokenMeta(el)) continue;
-        s += ` ${name}="${escAttr(value)}"`;
+        s += ` ${name}="${fit(value, escAttr, s.length + name.length)}"`;
       }
       if (style && !styled) s += ` style="${escAttr(style)}"`;
       return s;
@@ -610,7 +660,7 @@
         } else if (type === TEXT) {
           const data = node.data;
           if (inRun && !/\S/.test(data)) continue;
-          put(escText(data));
+          put(fit(data));
         }
       }
     };
@@ -701,8 +751,8 @@
         if (name === 'textarea') {
           const value = String(typeof el.value === 'string' ? el.value : textContentOf.call(el) ?? '');
           const reason = reasonOf(el, value);
-          put(escText(reason ? (value ? BULLETS : '') : value));
-        } else put(escText(textContentOf.call(el) ?? ''));
+          put(fit(reason ? (value ? BULLETS : '') : value));
+        } else put(fit(textContentOf.call(el) ?? ''));
         put(`</${tag}>`);
         return;
       }
@@ -733,7 +783,7 @@
         if (got) writeSheet(got, attrs);
         return;
       }
-      put(`<style${attrs}>${css(textContentOf.call(el) ?? '', base, foreign)}</style>`);
+      put(`<style${attrs}>${css(clipped(textContentOf.call(el) ?? '', attrs.length), base, foreign)}</style>`);
     }
 
     function link(el) {
@@ -765,7 +815,7 @@
       for (const a of attributesOf.call(el)) {
         const lower = a.name.toLowerCase();
         if (lower === 'href' || lower.startsWith('on') || ATTRS_DROPPED.has(lower) || lower.startsWith('data-nc-')) continue;
-        s += ` ${a.name}="${escAttr(a.value)}"`;
+        s += ` ${a.name}="${fit(a.value, escAttr, s.length)}"`;
       }
       put(`<link${s} href="${escAttr(path)}">`);
     }
@@ -774,22 +824,22 @@
       const type = String(el.type ?? 'text').toLowerCase();
       if (type === 'checkbox' || type === 'radio') {
         const value = attr(el, 'value');
-        return `${value !== null ? ` value="${escAttr(value)}"` : ''}${el.checked ? ' checked' : ''}`;
+        return `${value !== null ? ` value="${fit(value, escAttr)}"` : ''}${el.checked ? ' checked' : ''}`;
       }
       if (type === 'file') return '';
       if (type === 'hidden') {
         const name = String(attr(el, 'name') ?? '');
         if (mask && (TOKEN_NAME.test(`${name} ${attr(el, 'id') ?? ''}`) || root.netcaptureMask?.keyReason?.(name))) return ' data-nc-masked="token"';
-        return ` value="${escAttr(String(el.value ?? ''))}"`;
+        return ` value="${fit(String(el.value ?? ''), escAttr)}"`;
       }
       if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') {
         const value = attr(el, 'value');
-        return value !== null ? ` value="${escAttr(value)}"` : '';
+        return value !== null ? ` value="${fit(value, escAttr)}"` : '';
       }
       const value = String(el.value ?? '');
       const reason = reasonOf(el, value);
       if (reason) return ` value="${value ? BULLETS : ''}" data-nc-masked="${escAttr(reason)}"`;
-      return value ? ` value="${escAttr(value)}"` : '';
+      return value ? ` value="${fit(value, escAttr)}"` : '';
     }
 
     function imageSrc(el) {
