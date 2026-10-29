@@ -1050,7 +1050,10 @@ with the entries to any server.
   message's text and URL, and a storage key, are masked as free text: the
   URLs in them as URLs, then credentials written as `name=value` or
   `"name": "value"`, card numbers written in groups, and the values typed
-  into credential fields. A storage value is masked whole when its key
+  into credential fields, once the page agents have handed over those
+  typed before, as a request is: the debugger can report a message about
+  a URL a page made of a password before the agent's port has said what
+  was typed. A storage value is masked whole when its key
   names a credential, when it is a card number, and when it is a value a
   credential field held, as it was typed, however short; otherwise it is
   masked as a request body is, a JSON value leaf by leaf, keeping the rest

@@ -262,6 +262,30 @@ export class ActivityRecorder {
     return run;
   }
 
+  /**
+   * Run `work`, which masks and records, after what came before it, and
+   * once the page agents have handed over the values they sent before this
+   * was called, with Mask credentials on: the debugger reports what a page
+   * does on a channel of its own, which can reach the worker before the
+   * agent's port has said what was typed, as Capture.agentsSynced() says of
+   * requests. Everything this records goes through here, so that nothing is
+   * masked by the values known before. Resolves once it is recorded.
+   */
+  masked(work) {
+    let synced = null;
+    try {
+      synced = this.mask ? this.synced() : null;
+    } catch (err) {
+      console.warn('[har] agent sync', String(err));
+    }
+    const run = this.chain.then(async () => {
+      if (synced) await Promise.resolve(synced).catch((err) => console.warn('[har] agent sync', String(err)));
+      return work();
+    });
+    this.chain = run.catch(() => {});
+    return this.watch(run);
+  }
+
   // --- the envelope ---------------------------------------------------------------
 
   /** Whether tab `tabId` is recorded and shows a page on the page sites. */
@@ -434,20 +458,24 @@ export class ActivityRecorder {
     if (url && (this.page.onServer(url) || this.page.excluded(url))) return null;
     const req = str(entry.networkRequestId) && entry.networkRequestId ? clip(entry.networkRequestId, 64) : undefined;
     if (entry.source === 'network' && req && url && this.entryFor(url)) return null;
-    const text = clip(this.freeText(clip(String(entry.text ?? ''), 4 * LOG_TEXT_CHARS)), LOG_TEXT_CHARS);
-    return this.record(this.limiters.log, {
-      kind: 'log',
-      t,
-      tab: source.tabId,
-      url: url ? this.page.url(url) : undefined,
-      page: this.page.page(source.tabId),
-      level: entry.level,
-      source: str(entry.source) && WORD.test(entry.source) ? entry.source : undefined,
-      category: str(entry.category) && WORD.test(entry.category) ? entry.category : undefined,
-      text: text || undefined,
-      line: whole(entry.lineNumber),
-      req,
-      worker: source.sessionId && str(entry.workerId) && entry.workerId ? true : undefined,
+    // The page it is of, as it is now; its text and URL masked once the agents have synced.
+    const page = this.page.page(source.tabId);
+    return this.masked(() => {
+      const text = clip(this.freeText(clip(String(entry.text ?? ''), 4 * LOG_TEXT_CHARS)), LOG_TEXT_CHARS);
+      return this.record(this.limiters.log, {
+        kind: 'log',
+        t,
+        tab: source.tabId,
+        url: url ? this.page.url(url) : undefined,
+        page,
+        level: entry.level,
+        source: str(entry.source) && WORD.test(entry.source) ? entry.source : undefined,
+        category: str(entry.category) && WORD.test(entry.category) ? entry.category : undefined,
+        text: text || undefined,
+        line: whole(entry.lineNumber),
+        req,
+        worker: source.sessionId && str(entry.workerId) && entry.workerId ? true : undefined,
+      });
     });
   }
 
@@ -569,16 +597,12 @@ export class ActivityRecorder {
       }
     }
     if (!baseline && !changes.length) return Promise.resolve();
-    const synced = this.mask ? this.synced() : null;
-    const run = this.chain.then(async () => {
-      if (synced) await synced;
+    return this.masked(async () => {
       // Its URL masked with the values handed over by now, as its values are.
       const base = { ...this.agentEnvelope(source, item.at), area: item.area, origin: clip(source.origin, 2048) };
       if (baseline) await this.emitBaseline(base, baseline);
       for (const change of changes) await this.emitChange(base, change);
     });
-    this.chain = run.catch(() => {});
-    return this.watch(run);
   }
 
   /**
@@ -709,10 +733,15 @@ export class ActivityRecorder {
     return store;
   }
 
-  /** Record the schemas an agent read of its frame's origin. Resolves once they are recorded. */
+  /** Record the schemas an agent read of its frame's origin, its URL masked once the agents have synced. Resolves once they are recorded. */
   agentSchema(source, item) {
     if (!this.fromAgent(source) || !isObject(item) || !Array.isArray(item.databases) || !str(source.origin) || source.origin === 'null') return Promise.resolve();
     const area = this.areaKey(source, 'local');
+    return this.masked(() => this.recordSchemas(source, item, area));
+  }
+
+  /** agentSchema()'s schemas, of the databases of `area`, recorded. */
+  recordSchemas(source, item, area) {
     // At most as many origins' databases are told apart as areas.
     if (!this.schemas.has(area) && this.schemas.size >= STORAGE_LIMITS.areas) return this.refuse(source.tabId, 'idb');
     const known = this.schemas.get(area) ?? new Map();
@@ -773,7 +802,7 @@ export class ActivityRecorder {
       }
     }
     this.schemas.set(area, known);
-    return Promise.resolve();
+    return undefined;
   }
 
   /**

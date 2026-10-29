@@ -747,8 +747,9 @@ project uses [Semantic Versioning](https://semver.org/).
   over. With Mask credentials on, a message's text is masked as free text
   (the URLs in it as URLs, credentials written as `name=value` or
   `"name": "value"`, card numbers in groups, values typed into credential
-  fields) and its URL as a request's. The policy pins it as `console:
-  "browser"`.
+  fields) and its URL as a request's, once the page agents have handed
+  over the values typed before, as a request is. The policy pins it as
+  `console: "browser"`.
 - **Storage**, a switch beside it, off by default and in every preset
   offered: the pages' `localStorage` and `sessionStorage`, as `storage`
   events (docs/events.md), a baseline of each area and then each key set

@@ -122,7 +122,8 @@ usually act as the recorded user until those sessions expire.
   in a field at Start or filled in by a password manager among them: a
   stored value that is one, however short, whole, and one of 4 characters
   or more where a stored value holds it. The worker masks the rest before
-  anything is stored, a log message's text and URL, and a storage key, as
+  anything is stored, once the agents have handed over the values typed
+  before, a log message's text and URL, and a storage key, as
   free text, and a storage value whole by its key, as a card number or as
   any state a credential field of another frame held in the last minute,
   else leaf by leaf as a request body; it keeps a fingerprint of each

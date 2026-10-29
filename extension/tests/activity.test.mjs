@@ -186,6 +186,29 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
+  // A password a person has just typed, which the page puts in the URL of
+  // an image its CSP refuses: the debugger can report the browser's message
+  // before the agent's port has handed over the value typed.
+  let release;
+  const { activity, events, env } = makeRecorder({ synced: () => new Promise((resolve) => (release = resolve)) });
+  activity.logEnabled({ tabId: 7 }, 0);
+  const url = `https://cdn.example.com/pixel.png?q=${encodeURIComponent(PASSWORD)}`;
+  const pending = activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ source: 'security', text: `Refused to load the image '${url}' because it violates the following Content Security Policy directive: "img-src 'self'".`, url }));
+  await sleep(5);
+  const before = events.length;
+  env.live = [{ value: PASSWORD, reason: 'password' }];
+  release?.();
+  await pending;
+  check("a log message's text and URL are masked once the agents have handed over the values typed before, as a request is", () => {
+    assert.equal(before, 0);
+    assert.equal(events.length, 1);
+    for (const secret of [PASSWORD, encodeURIComponent(PASSWORD)]) assert.ok(!strings(events).includes(secret), strings(events));
+    assert.equal(events[0].url, 'https://cdn.example.com/pixel.png?q=%5Bmasked%3Apassword%5D');
+    assert.match(events[0].text, /pixel\.png\?q=%5Bmasked%3Apassword%5D'/);
+  });
+}
+
+{
   const { activity, events, page } = makeRecorder({ pages: ['blog.example.com'] });
   activity.logEnabled({ tabId: 7 }, 0);
   const say = (source, text, extra = {}) => activity.handleEvent(source, 'Log.entryAdded', logEntry({ text, ...extra }));
