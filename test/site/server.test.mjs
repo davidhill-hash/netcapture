@@ -209,6 +209,20 @@ try {
     assert.equal((await fetch(local('/bodies-mix?text=many'))).status, 400);
   });
 
+  await check('/blobs-page fetches the bodies a server with blobs keeps as blobs, of the sizes asked for', async () => {
+    const page = await (await fetch(local('/blobs-page?token=bp&text=70000&binary=80000&post=90000&frame=100000'))).text();
+    assert.ok(page.includes("fetch('/random?bytes=70000&token=' + T + '-text')"), 'the text body');
+    assert.ok(page.includes("fetch('/random?bytes=70000&token=' + T + '-text&again=1')"), 'the same body again');
+    assert.ok(page.includes("fetch('/binary?bytes=80000&seed=' + T + '-binary')"), 'the binary body');
+    assert.ok(page.includes("'p'.repeat(90000 - T.length - 1)") && page.includes("'w'.repeat(100000 - T.length - 1)"), 'the POST and the frame');
+    // The same token gives the same bytes, whatever else the URL says.
+    const one = await (await fetch(local('/random?bytes=70000&token=bp-text'))).text();
+    const two = await (await fetch(local('/random?bytes=70000&token=bp-text&again=1'))).text();
+    assert.equal(one, two);
+    assert.equal(Buffer.byteLength(one), 70000);
+    assert.equal((await fetch(local('/blobs-page?text=many'))).status, 400);
+  });
+
   await check('/redirect follows its hops, also to another host', async () => {
     let res = await fetch(local('/redirect?hops=3&status=301&to=/api/items.json?token=r'), { redirect: 'manual' });
     assert.equal(res.status, 301);

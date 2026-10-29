@@ -362,6 +362,38 @@ const pages = {
     ),
 
   /**
+   * The bodies a capture keeps as blobs on a server with the blobs feature:
+   * JSON of exactly `text` bytes that does not compress (/random), fetched
+   * twice, the second time under another URL, the same bytes both times; a
+   * second such JSON, of its own; `binary` bytes of application/octet-stream
+   * (/binary); a text/plain POST of exactly `post` bytes to /api/sink; a
+   * small JSON; and over a WebSocket, a frame of exactly `frame` characters,
+   * echoed back, before the socket closes. Eight requests with the document
+   * and the socket.
+   */
+  blobsPage: ({ token, text, binary, post, frame }) =>
+    html(
+      'loading',
+      '<p>blobs</p>',
+      finish(`
+        const T = '${token}';
+        await (await fetch('/random?bytes=${text}&token=' + T + '-text')).text();
+        await (await fetch('/random?bytes=${text}&token=' + T + '-text&again=1')).text();
+        await (await fetch('/random?bytes=${text}&token=' + T + '-other')).text();
+        await (await fetch('/binary?bytes=${binary}&seed=' + T + '-binary')).arrayBuffer();
+        const body = T + ':' + 'p'.repeat(${post} - T.length - 1);
+        await (await fetch('/api/sink?kind=' + T + '-post', { method: 'POST', headers: { 'content-type': 'text/plain' }, body })).json();
+        await (await fetch('/api/items.json?token=' + T + '-small')).json();
+        await new Promise((resolve, reject) => {
+          const ws = new WebSocket('ws://' + location.host + '/ws?token=' + T + '-ws');
+          ws.onopen = () => ws.send(T + ':' + 'w'.repeat(${frame} - T.length - 1));
+          ws.onmessage = () => ws.close(1000, 'done');
+          ws.onclose = () => resolve();
+          ws.onerror = () => reject(new Error('the socket failed'));
+        });`),
+    ),
+
+  /**
    * Large entries: a `big`-byte incompressible body, a socket that exchanges
    * `frames` messages of `frame` characters (each echoed) `gap` ms apart and
    * closes, `small` GETs and a POST after both, and with ws2=1 a second such
@@ -2198,6 +2230,19 @@ function routes(site) {
     sendHtml(
       res,
       pages.bodiesMix({ token: p.text('token', 'mix'), text: p.int('text', 3_000_000), binary: p.int('binary', 300_000) }),
+    );
+  });
+  r.set('/blobs-page', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.blobsPage({
+        token: p.text('token', 'blobs'),
+        text: p.int('text', 3_000_000, { min: 100, max: 30_000_000 }),
+        binary: p.int('binary', 300_000, { max: 30_000_000 }),
+        post: p.int('post', 2_000_000, { min: 100, max: 30_000_000 }),
+        frame: p.int('frame', 200_000, { min: 100, max: 10_000_000 }),
+      }),
     );
   });
   r.set('/heavy-page', (req, res, url) => {

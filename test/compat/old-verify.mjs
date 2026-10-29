@@ -8,7 +8,8 @@
 // older client checks a newer server. Within protocol version 1 a server may
 // add, but may not break what an earlier client relies on, also with the
 // blobs feature listed, whose reads must give every capture of a client that
-// uploads no blob as before. Needs the application built; no browser.
+// uploads no blob, as release 1.0.0's does not, as before. Needs the
+// application built; no browser.
 
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';

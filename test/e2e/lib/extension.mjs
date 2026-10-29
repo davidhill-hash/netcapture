@@ -436,6 +436,8 @@ export class Extension {
       return {
         title: $('#title').textContent,
         recording: $('#dot').classList.contains('on'),
+        // The blobs waiting to upload, "4 (12.1 MB)", for a capture whose server takes blobs; null when not shown.
+        blobs: visible('#blobs') ? $('#blobs').textContent : null,
         toggle: $('#toggle').textContent,
         toggleDisabled: $('#toggle').disabled,
         project: $('#project').value,
@@ -918,6 +920,7 @@ export class Extension {
         if (names.includes('entries')) out.entries = await wrap(t.objectStore('entries').count());
         if (names.includes('pages')) out.pages = await wrap(t.objectStore('pages').count());
         if (names.includes('events')) out.events = await wrap(t.objectStore('events').count());
+        if (names.includes('blobs')) out.blobs = await wrap(t.objectStore('blobs').count());
         if (names.includes('captures')) {
           for (const record of await wrap(t.objectStore('captures').getAll())) {
             const only = IDBKeyRange.only(record.captureId);
@@ -925,6 +928,10 @@ export class Extension {
               entries: await wrap(t.objectStore('entries').index('captureId').count(only)),
               pages: await wrap(t.objectStore('pages').index('captureId').count(only)),
               ...(names.includes('events') ? { events: await wrap(t.objectStore('events').index('captureId').count(only)) } : {}),
+              // The blobs whose payload this browser still holds.
+              ...(names.includes('blobs')
+                ? { blobs: (await wrap(t.objectStore('blobs').index('captureId').getAll(only))).filter((row) => row.blob).length, blobsOff: record.blobsOff ?? null }
+                : {}),
               seq: record.seq,
               stopped: record.stopped,
               finished: Boolean(record.finished),
@@ -1036,11 +1043,16 @@ export class Extension {
       });
       try {
         for (const name of db.objectStoreNames) {
-          out.db[name] = await new Promise((res, rej) => {
+          const rows = await new Promise((res, rej) => {
             const r = db.transaction(name, 'readonly').objectStore(name).getAll();
             r.onsuccess = () => res(r.result);
             r.onerror = () => rej(r.error);
           });
+          // A blob's payload is a Blob, which JSON would write as {}: its text, as stored.
+          for (const row of rows) {
+            if (row && typeof row === 'object' && row.blob instanceof Blob) row.blob = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await row.blob.arrayBuffer());
+          }
+          out.db[name] = rows;
         }
       } finally {
         db.close();
