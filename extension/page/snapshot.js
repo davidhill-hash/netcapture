@@ -36,6 +36,9 @@
 //   credentials on a credential's value is eight bullets and
 //   data-nc-masked="<reason>", and a hidden input or a <meta> whose name says
 //   it holds a credential or a token has no value, and data-nc-masked="token".
+// - url() in an SVG presentation attribute (fill, stroke, filter, clip-path,
+//   mask, the markers, cursor) is written to the resource layout, as in a
+//   style attribute.
 // - An image's src is the one it shows (currentSrc); srcset and sizes move to
 //   data-nc-srcset and data-nc-sizes; a blob: image is data-nc-blob, and a
 //   data: one is kept up to LIMITS.dataUri characters.
@@ -150,6 +153,8 @@
   const LINKS_DROPPED = ['preload', 'prefetch', 'modulepreload', 'preconnect', 'dns-prefetch', 'prerender', 'manifest', 'import', 'serviceworker'];
   /** Links whose href is a resource the page shows. */
   const LINK_RESOURCES = ['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'mask-icon'];
+  /** SVG presentation attributes whose value can name a resource with url(): paint servers, filters, clips, masks, markers, cursors. */
+  const PAINT_ATTRS = new Set(['fill', 'stroke', 'filter', 'clip-path', 'mask', 'marker-start', 'marker-mid', 'marker-end', 'cursor']);
   /** Siblings that make a long run: by tag, or by role. */
   const RUN_TAGS = new Set(['tr', 'li', 'option', 'dt', 'dd', 'article']);
   const RUN_ROLES = new Set(['row', 'listitem', 'option', 'treeitem', 'article', 'gridcell']);
@@ -537,6 +542,11 @@
           const own = css(value, base, foreign);
           s += ` style="${escAttr(style ? `${own}${own && !own.trim().endsWith(';') ? ';' : ''}${style}` : own)}"`;
           styled = true;
+          continue;
+        }
+        // SVG paint, a filter or a clip that names another resource: written to the resource layout, a #fragment of the document's own kept.
+        if (foreign && PAINT_ATTRS.has(lower) && /url\(/i.test(value)) {
+          s += ` ${name}="${escAttr(css(value, base))}"`;
           continue;
         }
         if (/^\s*javascript:/i.test(value)) continue;

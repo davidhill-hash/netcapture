@@ -492,7 +492,8 @@ every rule):
 - links, forms and their buttons go nowhere: `href` is in `data-nc-href`, a
   form's `action` in `data-nc-action` and a button's `formaction` in
   `data-nc-formaction`, each absolute and masked;
-- every resource it uses is written as `../w/<scheme>/<host[:port]><path>`,
+- every resource it uses, in an attribute, a style, a stylesheet or SVG
+  paint (`fill="url(…)"`), is written as `../w/<scheme>/<host[:port]><path>`,
   its query after `%3F`, which `detail.resources` maps to its body, and a part
   as `../b/<hex>.<ext>`; a frame as `../s/<hex>`, its document's digest, or
   as `about:blank` with `data-nc-missing` for one not taken in, its masked

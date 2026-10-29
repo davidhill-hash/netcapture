@@ -427,4 +427,18 @@ await h.scenario('snapshot', async (t) => {
   );
   t.check('none of them ran in the page', (await more.evaluate(() => window.plantedRan)) === undefined, String(await more.evaluate(() => window.plantedRan)));
 
+  t.section('SVG paint');
+  const paint = (id) => pm.svg.find((e) => e.attrs.id === id)?.attrs ?? {};
+  const cdnHost = new URL(site.origin('cdn')).host;
+  t.check(
+    "url() in SVG presentation attributes (fill, stroke, filter, ...) is written to the resource layout and named, another origin's and the page's, a fragment of the document's own kept",
+    paint('far').fill === `url("../w/http/${cdnHost}/snapshot/sprite.svg#grad")` &&
+      paint('far').stroke === `url("${w('/snapshot/img/dot.png%3Fv=9')}")` &&
+      paint('near').fill === 'url("#grad")' &&
+      paint('near').filter === 'url("#grad")' &&
+      paint('near')['marker-start'] === 'none' &&
+      planted.urls.includes(`${site.origin('cdn')}/snapshot/sprite.svg`),
+    JSON.stringify({ far: paint('far'), near: paint('near'), urls: planted.urls }),
+  );
+
 });
