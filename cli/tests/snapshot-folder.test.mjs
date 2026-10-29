@@ -183,12 +183,45 @@ check('what the snapshot names and its capture did not store is looked for in ot
   assert.deepEqual(listed[`s/${hex(frameDigest)}.html`], { url: `${B}/frame`, frame: [0] });
   assert.deepEqual([...folder.fromOther], [['20261020-100000-earlier', 1]]);
 });
-check('every document carries the CSP of the folder, after its charset, which lets nothing load from the network or run', () => {
+check('every document carries the CSP of the folder, before any of its own markup, which lets nothing load from the network or run', () => {
   const meta = `<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">`;
   for (const [path, text] of files) if (path.endsWith('.html')) assert.ok(text.includes(meta), path);
-  assert.ok(topOut.startsWith(`<!DOCTYPE html><html><head><meta charset="utf-8">${meta}`));
+  assert.ok(topOut.startsWith(`<!DOCTYPE html>${meta}<html><head><meta charset="utf-8">`), topOut.slice(0, 400));
   assert.ok(SNAPSHOT_CSP.startsWith("default-src 'none';") && !/script-src|connect-src|\*/.test(SNAPSHOT_CSP));
 });
+{
+  // A page that moved its head after its body, and a refresh planted in it
+  // (written as the serializer should never write one): the CSP still goes
+  // where the parser puts it in the head, and no other http-equiv is left.
+  const moved = [
+    '<!DOCTYPE html><html><body><p>first</p>',
+    '<META HTTP-EQUIV="refresh" content="0; url=https://other.example.test/">',
+    '<meta content="a" http-equiv=refresh>',
+    '<meta a=b"c content=">" http-equiv="refresh">',
+    '<p>http-equiv in text stays</p></body>',
+    '<head><meta charset="utf-8"><meta name="nc-snapshot" content="1; url=https://blog.example.com/; t=1"><meta http-equiv="Set-Cookie" content="a=b"></head></html>',
+  ].join('');
+  const quirks = '<html><head><meta http-equiv="refresh" content="0"></head><body>q</body></html>';
+  const docs = new Map([moved, quirks].map((text) => [digestOf(text), enc.encode(text)]));
+  const shot = (text) => ({ kind: 'snapshot', url: `${B}/`, detail: { doc: { mimeType: 'text/html', _blob: { digest: digestOf(text), bytes: 1 } } } });
+  const outOf = async (text) => {
+    const built = await buildSnapshotFolder(shot(text), { blob: async (d) => docs.get(d) ?? null });
+    return dec.decode(built.files.find((f) => f.path === `s/${hex(digestOf(text))}.html`).bytes);
+  };
+  const movedOut = await outOf(moved);
+  const quirksOut = await outOf(quirks);
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">`;
+  const httpEquivs = (text) => (text.match(/http-equiv/gi) ?? []).length;
+  check("a document whose head comes after its body has the CSP straight after its doctype, and one in quirks mode first; no meta http-equiv of the page's is left", () => {
+    assert.ok(movedOut.startsWith(`<!DOCTYPE html>${meta}<html><body><p>first</p>`), movedOut.slice(0, 400));
+    assert.ok(quirksOut.startsWith(`${meta}<html><head>`), quirksOut);
+    // The CSP's own, and the word in the page's text.
+    assert.equal(httpEquivs(movedOut), 2, movedOut);
+    assert.ok(movedOut.includes('<p>http-equiv in text stays</p>') && movedOut.includes('<meta charset="utf-8"><meta name="nc-snapshot"'), movedOut);
+    assert.ok(!/refresh|Set-Cookie/i.test(movedOut), movedOut);
+    assert.equal(httpEquivs(quirksOut), 1, quirksOut);
+  });
+}
 check('links, actions and formactions stay in data-nc-* attributes, and a font of the page no document names is not written', () => {
   assert.ok(topOut.includes('data-nc-href="https://blog.example.com/next?x=1&amp;y=2"') && !/ href="https:/.test(topOut));
   assert.ok(!files.has(`${file(font)}.woff2`));

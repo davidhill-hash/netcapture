@@ -22,8 +22,10 @@
 // depends on a host, a port, a query or a letter case. A stylesheet's own
 // url() and @import are resolved against its URL and rewritten the same
 // way (css-urls.mjs). Every document gets a Content-Security-Policy of its
-// own (SNAPSHOT_CSP), so that nothing in the folder loads from the network
-// or runs, even if the serializer missed something.
+// own (SNAPSHOT_CSP), first, where the parser puts it in the head whatever
+// the page did with its own, and loses any <meta http-equiv> it holds, as a
+// refresh, which no CSP governs: nothing in the folder loads from the
+// network or runs, even if the serializer missed something.
 //
 // With `urls: 'original'` the folder is a reading copy for an agent
 // instead: the links, actions and srcsets the extension moved to data-nc-*
@@ -105,6 +107,73 @@ export function originalUrl(path) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Where the tag whose name ends at `from` (just after `<meta`) ends, and
+ * the names of its attributes, read as the HTML tokenizer reads them: a
+ * quote opens a value only after `=`, an unquoted value ends at white
+ * space or `>`. The end is the text's length for a tag the text does not
+ * close, which a parser drops.
+ */
+function tagAt(text, from) {
+  const names = [];
+  const space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
+  let i = from;
+  for (;;) {
+    while (i < text.length && (space(text[i]) || text[i] === '/')) i += 1;
+    if (i >= text.length) return { end: text.length, names };
+    if (text[i] === '>') return { end: i + 1, names };
+    // A name: up to white space, `/`, `>` or `=`, a leading `=` its own.
+    const start = i;
+    i += 1;
+    while (i < text.length && !space(text[i]) && text[i] !== '/' && text[i] !== '>' && text[i] !== '=') i += 1;
+    names.push(text.slice(start, i).toLowerCase());
+    while (i < text.length && space(text[i])) i += 1;
+    if (text[i] !== '=') continue;
+    i += 1;
+    while (i < text.length && space(text[i])) i += 1;
+    const quote = text[i];
+    if (quote === '"' || quote === "'") {
+      const close = text.indexOf(quote, i + 1);
+      if (close === -1) return { end: text.length, names };
+      i = close + 1;
+    } else {
+      while (i < text.length && !space(text[i]) && text[i] !== '>') i += 1;
+    }
+  }
+}
+
+/**
+ * `text` with every <meta http-equiv> taken out, in any letter case: a
+ * snapshot has none (the extension removes them), and one that is there
+ * anyway, as a refresh, which no Content-Security-Policy governs, must
+ * neither navigate the folder nor set what it allows.
+ */
+function withoutHttpEquiv(text) {
+  const open = /<meta(?=[\s/>])/gi;
+  let out = '';
+  let from = 0;
+  for (let m = open.exec(text); m; m = open.exec(text)) {
+    const tag = tagAt(text, m.index + m[0].length);
+    if (tag.names.includes('http-equiv')) {
+      out += text.slice(from, m.index);
+      from = tag.end;
+    }
+    open.lastIndex = Math.max(open.lastIndex, tag.end);
+  }
+  return from ? out + text.slice(from) : text;
+}
+
+/**
+ * `text` with `meta` where the parser always puts it in the head: straight
+ * after the doctype, or first when there is none. Placed after the page's
+ * own <meta charset>, it would land in the body of a page that moved its
+ * head after its body, where a Content-Security-Policy does nothing.
+ */
+function withHeadFirst(text, meta) {
+  const doctype = /^<!doctype[^>]*>/i.exec(text);
+  return doctype ? `${doctype[0]}${meta}${text.slice(doctype[0].length)}` : `${meta}${text}`;
 }
 
 /** What ends a path of the layout in a document: its attribute's or its CSS string's end. */
@@ -317,10 +386,7 @@ export async function buildSnapshotFolder(event, { blob, fallback = null, urls =
   for (const part of partTexts) files.set(part.path, encoder.encode(rewrite(part.text)));
   for (const doc of texts) {
     const path = `s/${hex(doc.digest)}.html`;
-    let text = rewrite(doc.text);
-    const charset = text.indexOf('<meta charset="utf-8">');
-    text = charset === -1 ? `${csp}${text}` : `${text.slice(0, charset + 22)}${csp}${text.slice(charset + 22)}`;
-    files.set(path, encoder.encode(text));
+    files.set(path, encoder.encode(withHeadFirst(withoutHttpEquiv(rewrite(doc.text)), csp)));
     listed[path] = { url: doc.url, ...(doc.path.length ? { frame: doc.path } : {}) };
   }
   if (original) for (const url of fromDocs) if (!known.has(url.split('#')[0])) missing.add(url.split('#')[0]);

@@ -554,9 +554,11 @@ newest first, through the reports' cache ([Reports](#reports); the first
 look at a project reads its captures, the next only what is new), and named
 in `urls.json` with the capture that had it. Every document carries a
 Content-Security-Policy of its own, `default-src 'none'` with files of the
-folder, inline styles and `data:` images and fonts allowed, so that nothing
-in it loads from the network or runs, even if the serializer missed
-something. Links and forms stay inert, their targets in `data-nc-href`,
+folder, inline styles and `data:` images and fonts allowed, first, where the
+parser puts it in the head even of a page that moved its head after its
+body, and any `<meta http-equiv>` it holds, as a refresh, which no policy
+governs, is taken out: nothing in it loads from the network or runs, even if
+the serializer missed something. Links and forms stay inert, their targets in `data-nc-href`,
 `data-nc-action` and `data-nc-formaction`.
 
 - `--urls original` writes a copy for reading instead, as an agent reads a

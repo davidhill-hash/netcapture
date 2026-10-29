@@ -714,8 +714,9 @@ project uses [Semantic Versioning](https://semver.org/).
   after an event or a request in its tab, as a folder that opens from disk:
   `index.html`, the frames' documents in `s/`, every resource, stylesheet
   part and canvas image in `r/` by digest, `urls.json` and `missing.txt`,
-  every document with a Content-Security-Policy of its own that lets
-  nothing load from the network or run. What the snapshot names that its
+  every document with a Content-Security-Policy of its own, first in its
+  head, and none of the page's `<meta http-equiv>`, so that nothing loads
+  from the network or runs. What the snapshot names that its
   capture did not store is looked for in the project's other captures
   through the reports' cache, whose digests now name the assets each chunk
   stored as blobs (so cached digests are read again once); `--urls
