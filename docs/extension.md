@@ -1005,7 +1005,10 @@ with the entries to any server.
   read, and records a change two agents see once. A value over 8 KB is
   recorded by its length and the SHA-256 of what masking left of it; on a
   server with the `blobs` feature, for a capture whose bodies are stored
-  once, as a blob, which the event refers to. At most 50 events a second a
+  once, as a blob, which the event refers to, at most once a minute for a
+  key, since a page may write a large value at every change, and only
+  while the blobs waiting in this browser are under their limit and one
+  upload carries it; the digest says why otherwise. At most 50 events a second a
   tab, after a burst of 100, and 10,000 a capture, the schemas counted
   with them.
 - **IndexedDB schemas.** The agent lists its origin's databases and opens

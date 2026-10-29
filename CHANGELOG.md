@@ -771,7 +771,8 @@ project uses [Semantic Versioning](https://semver.org/).
   in a new file, `activity.js`, records local storage once per origin
   whichever tabs see a change, splits a baseline larger than one event,
   records a value over 8 KB by its length and digest, or as a blob for a
-  capture whose bodies are stored once, and records at most 50 events a
+  capture whose bodies are stored once, at most once a minute a key and
+  while the local queue of blobs has room, and records at most 50 events a
   second a tab after a burst of 100, and 10,000 a capture. With Mask
   credentials on, a value is masked whole when its key names a
   credential, when it is a card number, and when it is any state a

@@ -54,7 +54,9 @@ export const ACTIVITY_LIMITS = Object.freeze({
 
 /**
  * Storage and schemas: a value of at most `inlineBytes` of JSON is recorded
- * as it is, a longer one by its length and digest (design 3.7); a row shows
+ * as it is, a longer one by its length and digest (design 3.7), or as a
+ * blob at most once in `blobEveryMs` for a key, whose value a page may
+ * write again and again; a row shows
  * at most `rowChars` of it, and `keyChars` of a key; a baseline's parts hold
  * at most `partBytes` of items each; at most `areas` areas are told apart;
  * a name is at most `nameChars`; a schema waits `idbDebounceMs` after the
@@ -72,6 +74,7 @@ export const STORAGE_LIMITS = Object.freeze({
   keyPathItems: 20,
   nameChars: 200,
   idbDebounceMs: 1000,
+  blobEveryMs: 60_000,
 });
 
 /** What a log message keeps: warnings and errors, and at most this much text. */
@@ -163,6 +166,8 @@ export class ActivityRecorder {
    * @param {() => Promise<void>|null} [opts.synced]  settled once the page agents have handed over what they sent before
    * @param {(url: string) => boolean} [opts.entryFor]  whether a request to `url` is recorded as an entry
    * @param {() => boolean} [opts.asBlob]  whether a large value is stored as a blob, on a server that takes them
+   * @param {() => Promise<number>|number} [opts.room]  the bytes the local queue of blobs has left
+   * @param {(blob: object) => boolean} [opts.fits]  whether a blob of { digest, bytes, encoding, payload } fits one upload
    * @param {(bytes: Uint8Array) => Promise<string>} [opts.digest]  `sha256:<hex>` of bytes
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]  a DevTools command, with a time limit
    * @param {(tabId: number, origin: string) => void} [opts.askSchema]  asks an agent of `origin` in the tab for its schemas
@@ -179,13 +184,17 @@ export class ActivityRecorder {
     synced = () => null,
     entryFor = () => true,
     asBlob = () => false,
+    room = () => Infinity,
+    fits = () => true,
     digest = sha256,
     send = async () => null,
     askSchema = () => {},
     limits = ACTIVITY_LIMITS,
     now = () => Date.now(),
   }) {
-    Object.assign(this, { page, mask, live, typed, synced, entryFor, asBlob, digest, send, askSchema, now });
+    Object.assign(this, { page, mask, live, typed, synced, entryFor, asBlob, room, fits, digest, send, askSchema, now });
+    /** When each key's large value was last stored as a blob, by `[area, origin, key]`. */
+    this.blobbed = new Map();
     /** The live values storage is masked by, made again only when what typed() gives changes. */
     this.typedLive = null;
     this.console = Boolean(console);
@@ -521,8 +530,16 @@ export class ActivityRecorder {
     return this.watch(run);
   }
 
-  /** A value as recorded, masked: { value } inline, or { valueRef, bytes } or { valueRef, chars } for one too long; with the blob it refers to, if any. */
-  async recorded(key, raw) {
+  /**
+   * A value as recorded, masked: { value } inline, or { valueRef, bytes } or
+   * { valueRef, chars } for one too long; with the blob it refers to, if
+   * any. A value too long to be inline is a blob, on a server that takes
+   * them, when one upload carries it, the local queue of blobs has room for
+   * it, and its key's value was not stored as one in the last
+   * STORAGE_LIMITS.blobEveryMs: otherwise its digest says why it is not
+   * (`skipped`). `at` names the area, as `[area, origin]`.
+   */
+  async recorded(key, raw, at = []) {
     if (isObject(raw) && raw.masked) return { inline: { masked: raw.masked }, blobs: [] };
     // What the agent left of a value it masked values typed in, masked here as any other.
     if (isObject(raw) && str(raw.text)) raw = raw.text;
@@ -533,14 +550,20 @@ export class ActivityRecorder {
     const text = value.toWellFormed();
     const bytes = utf8.encode(text);
     const digest = await this.digest(bytes);
+    let skipped;
     if (this.asBlob()) {
-      return {
-        ref: { valueRef: { mimeType: 'text/plain', _blob: { digest, bytes: bytes.length } } },
-        row: { bytes: bytes.length },
-        blobs: [{ digest, bytes: bytes.length, encoding: 'text', payload: text, have: true }],
-      };
+      const blob = { digest, bytes: bytes.length, encoding: 'text', payload: text, have: true };
+      const which = JSON.stringify([...at, key]);
+      const last = this.blobbed.get(which);
+      if (last !== undefined && this.now() - last < STORAGE_LIMITS.blobEveryMs) skipped = 'rate-limit';
+      else if (!this.fits(blob)) skipped = 'too-large-for-server';
+      else if (Number(await this.room()) < bytes.length) skipped = 'queue-full';
+      else {
+        this.blobbed.set(which, this.now());
+        return { ref: { valueRef: { mimeType: 'text/plain', _blob: { digest, bytes: bytes.length } } }, row: { bytes: bytes.length }, blobs: [blob] };
+      }
     }
-    return { ref: { valueRef: { bytes: bytes.length, sha256: digest.replace(/^sha256:/, '') } }, row: { bytes: bytes.length }, blobs: [] };
+    return { ref: { valueRef: { bytes: bytes.length, sha256: digest.replace(/^sha256:/, ''), ...(skipped ? { skipped } : {}) } }, row: { bytes: bytes.length }, blobs: [] };
   }
 
   /** A key as recorded: masked as free text, and clipped. */
@@ -554,7 +577,7 @@ export class ActivityRecorder {
     if (change.op === 'clear') return this.record(this.limiters.storage, fields);
     fields.key = this.keyOf(change.key);
     if (change.op === 'remove') return this.record(this.limiters.storage, fields);
-    const got = await this.recorded(change.key, change.value);
+    const got = await this.recorded(change.key, change.value, [base.area, base.origin]);
     if (got.ref) return this.record(this.limiters.storage, { ...fields, ...got.row, detail: got.ref }, got.blobs);
     const value = got.inline;
     if (str(value) && value.length > STORAGE_LIMITS.rowChars) {
@@ -569,7 +592,7 @@ export class ActivityRecorder {
     const blobs = [[]];
     let size = 0;
     for (const [key, raw] of items) {
-      const got = await this.recorded(key, raw);
+      const got = await this.recorded(key, raw, [base.area, base.origin]);
       const item = got.ref ? { key: this.keyOf(key), ...got.ref } : { key: this.keyOf(key), value: got.inline };
       const bytes = jsonBytes(item) + 1;
       if (size + bytes > STORAGE_LIMITS.partBytes && parts.at(-1).length) {

@@ -46,7 +46,7 @@ const sha = (text) => createHash('sha256').update(text).digest('hex');
  * `live` the values typed into credential fields, `recorded` the URLs whose
  * requests are entries, and `sent` the commands sent.
  */
-function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlob = false, limits, pages = ['blog.example.com'], synced = () => null } = {}) {
+function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlob = false, room, fits, limits, pages = ['blog.example.com'], synced = () => null } = {}) {
   const events = [];
   const blobs = [];
   const sent = [];
@@ -81,6 +81,8 @@ function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlo
     synced,
     entryFor: (url) => env.recorded(url),
     asBlob: () => asBlob,
+    ...(room ? { room } : {}),
+    ...(fits ? { fits } : {}),
     send: async (target, method, params) => {
       sent.push({ target, method, params });
       if (method === 'Storage.getStorageKey') return { storageKey: env.storageKey };
@@ -367,6 +369,33 @@ const strings = (value) => JSON.stringify(value);
   check('with blobs, a value over 8 KB is a blob of what masking left of it, which the event refers to', () => {
     assert.deepEqual(events[0].detail, { valueRef: { mimeType: 'text/plain', _blob: { digest: `sha256:${sha(masked)}`, bytes: masked.length } } });
     assert.deepEqual(blobs.map((b) => [b.digest, b.bytes, b.encoding, b.payload === masked]), [[`sha256:${sha(masked)}`, masked.length, 'text', true]]);
+  });
+}
+
+{
+  // A page that writes a large value again and again, as a state library
+  // persists its state at each change; then a queue of blobs with no room
+  // left, and a value no upload carries.
+  const queue = { room: 50_000_000 };
+  const { activity, events, blobs, env } = makeRecorder({ asBlob: true, room: async () => queue.room, fits: (blob) => blob.bytes < 100_000 });
+  const state = (n) => JSON.stringify({ n, rows: 'r'.repeat(20_000) });
+  for (let i = 0; i < 3; i++) {
+    await activity.agentStorage(agent(), { at: env.clock, area: 'local', ops: [{ op: 'set', key: 'persist:root', value: state(i) }] });
+    env.clock += 1000;
+  }
+  env.clock += STORAGE_LIMITS.blobEveryMs;
+  await activity.agentStorage(agent(), { at: env.clock, area: 'local', ops: [{ op: 'set', key: 'persist:root', value: state(3) }] });
+  queue.room = 1000;
+  await activity.agentStorage(agent(), { at: env.clock, area: 'local', ops: [{ op: 'set', key: 'other', value: state(4) }] });
+  await activity.agentStorage(agent(), { at: env.clock, area: 'local', ops: [{ op: 'set', key: 'huge', value: 'h'.repeat(200_000) }] });
+  const refs = events.map((e) => e.detail.valueRef);
+  check(`a key's large value is a blob at most once in ${STORAGE_LIMITS.blobEveryMs / 1000} s, and by its digest in between`, () => {
+    assert.deepEqual(refs.map((r) => (r._blob ? 'blob' : r.skipped)), ['blob', 'rate-limit', 'rate-limit', 'blob', 'queue-full', 'too-large-for-server']);
+    assert.ok(refs.slice(1, 3).every((r) => r.bytes > 8192 && /^[0-9a-f]{64}$/.test(r.sha256)));
+    assert.equal(blobs.length, 2);
+  });
+  check('a large value is no blob when the queue of blobs has no room for it, or one upload does not carry it, and says so', () => {
+    assert.deepEqual([refs[4].skipped, refs[5].skipped, typeof refs[4].sha256, typeof refs[5].sha256], ['queue-full', 'too-large-for-server', 'string', 'string']);
   });
 }
 

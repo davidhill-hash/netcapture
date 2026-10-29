@@ -1635,8 +1635,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
       synced: () => syncAgents(run),
       // A failed request's message says nothing its entry does not, when it has one.
       entryFor: (url) => run.capture.matches(url) && !run.capture.onServer(url),
-      // A large value is a blob when the capture's bodies are, on a server that takes them.
+      // A large value is a blob when the capture's bodies are, on a server
+      // that takes them, while one upload carries it and the local queue of
+      // blobs has room for it, as for a snapshot.
       asBlob: () => run.blobs && !ctx.blobsOff,
+      fits: (blob) => blobOpBytes({ captureId: run.captureId, project: run.config.project, ...blob }) <= blobLimit(run),
+      room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
       send: sendCommandWithin,
       askSchema: (tabId, origin) => askSchema(run, tabId, origin),
     });

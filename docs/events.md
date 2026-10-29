@@ -626,7 +626,7 @@ describe** keeps out, nor its databases.
 | `op` | `baseline`, the area as first read; `set`, a key written; `remove`, a key removed; `clear`, every key removed |
 | `key` | For `set` and `remove`: the key, at most 256 characters, masked as free text |
 | `value` | For `set`: the value, at most 200 characters, `truncated` when it is longer, with the whole of it in `detail.value`; or `{"masked": "<reason>"}` |
-| `bytes` | For a value longer than 8 KB: its length in bytes, of what masking left of it. `detail.valueRef` is then `{bytes, sha256}`, never its text; for a capture whose bodies are stored once on a server with the `blobs` feature, a reference to the text, stored as a blob (`{mimeType, _blob}`) |
+| `bytes` | For a value longer than 8 KB: its length in bytes, of what masking left of it. `detail.valueRef` is then `{bytes, sha256}`, never its text; for a capture whose bodies are stored once on a server with the `blobs` feature, a reference to the text, stored as a blob (`{mimeType, _blob}`), at most once a minute for a key, whose value a page may write again and again: otherwise `{bytes, sha256, skipped}`, `skipped` saying why it is no blob, `rate-limit` (the key's value was one in the last minute), `queue-full` (the blobs waiting in this browser were at their limit) or `too-large-for-server` |
 | `chars` | For a value longer than 1,000,000 characters, which the agent does not read: its length; `detail.valueRef` is `{chars}` |
 | `items`, `total` | For `baseline`: how many keys this event holds, in `detail.items` (`[{key, value}]`, or `{key, valueRef}` for a value too long), and how many the area held, of which the agent reads at most 1,000 |
 | `part`, `parts` | For a baseline larger than one event holds: which part this is, of how many |
