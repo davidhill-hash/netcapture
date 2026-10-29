@@ -738,7 +738,9 @@ project uses [Semantic Versioning](https://semver.org/).
   `cli/lib/zip-store.mjs` have hand-written `.d.mts`.
 - The web UI's capture view has a Snapshots tab for a capture that recorded
   snapshots: it lists them, and **Download folder** saves one as a ZIP of
-  the folder `netcapture snapshot` writes. It renders no snapshot.
+  the folder `netcapture snapshot` writes, on a server that serves
+  `view=blob`, every blob checked against its digest. It renders no
+  snapshot.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

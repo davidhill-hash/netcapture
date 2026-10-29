@@ -23,7 +23,7 @@ import { policyLine } from '../../cli/lib/policy.mjs';
 import { buildTimeline, type Timeline, type TimelineRequest } from '../../cli/timeline.mjs';
 import { ApiError, aborted, apiJson } from './api';
 import { EntryPanel } from './entry';
-import { hasSnapshots } from './snapshot-view';
+import { hasSnapshots, servesBlobs } from './snapshot-view';
 import { SnapshotsTab } from './snapshots';
 import { TimelineTab } from './timeline';
 import { lastEvent, mergeEvents, openingTab, requestMatches, requestRows, type CaptureTab } from './timeline-view';
@@ -80,13 +80,13 @@ function eventsFailure(err: unknown): { error: string } {
   return { error: err instanceof Error ? err.message : 'failed' };
 }
 
-/** Whether this server lists the events views, by its handshake, which needs no secret. A server that cannot say has none. */
-async function hasEventViews(signal?: AbortSignal): Promise<boolean> {
+/** The views this server lists, by its handshake, which needs no secret. A server that cannot say lists none. */
+async function serverViews(signal?: AbortSignal): Promise<unknown[]> {
   const res = await fetch('/api/ingest', { signal });
-  if (!res.ok) return false;
+  if (!res.ok) return [];
   const caps: unknown = await res.json().catch(() => null);
   const views = caps && typeof caps === 'object' ? (caps as { views?: unknown }).views : undefined;
-  return Array.isArray(views) && views.includes('events');
+  return Array.isArray(views) ? views : [];
 }
 
 export function Capture({
@@ -107,6 +107,7 @@ export function Capture({
 }) {
   const [read, setRead] = useState<Read | null>(null);
   const [events, setEvents] = useState<boolean | null>(null);
+  const [blobs, setBlobs] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   // The tab the capture opens on, decided once, by its first read: a
@@ -130,16 +131,18 @@ export function Capture({
     const controller = new AbortController();
     const mine = ++run.current;
     (async () => {
-      const views = await hasEventViews(controller.signal).catch((err: unknown) => {
+      const listed = await serverViews(controller.signal).catch((err: unknown) => {
         if (aborted(err)) throw err;
-        return false;
+        return [] as unknown[];
       });
+      const views = listed.includes('events');
       const [index, rows] = await Promise.all([
         apiJson<IndexResponse>(secret, `${base}&view=index`, { signal: controller.signal }),
         views ? apiJson<EventsResponse>(secret, `${base}&view=events`, { signal: controller.signal }).catch(eventsFailure) : Promise.resolve(null),
       ]);
       if (mine !== run.current) return;
       setEvents(views);
+      setBlobs(servesBlobs(listed));
       setRead(
         rows && 'error' in rows
           ? { index, events: null, eventCount: 0, eventsError: rows.error }
@@ -252,7 +255,7 @@ export function Capture({
           </button>
         </div>
       ) : shown === 'snapshots' ? (
-        <SnapshotsTab secret={secret} base={base} id={id} rows={read.events ?? []} onRefused={onRefused} />
+        <SnapshotsTab secret={secret} base={base} id={id} rows={read.events ?? []} blobs={blobs} onRefused={onRefused} />
       ) : shown === 'timeline' ? (
         <TimelineTab
           secret={secret}

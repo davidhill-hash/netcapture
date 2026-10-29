@@ -796,8 +796,11 @@ uploading off, the policy pins them off (`off: {"snapshots": "server"}`),
 and the popup says so before Start. `netcapture snapshot` writes a
 snapshot as a folder, `netcapture screenshot` a screenshot as its file
 ([docs/cli.md](cli.md)), and the web UI's Snapshots tab lists a capture's
-snapshots, each to download as that folder, zipped. Nothing shows a
-snapshot's HTML: neither the extension nor the web UI renders it.
+snapshots, each to download as that folder, zipped, while the server serves
+blobs (`view=blob`), every blob checked against its digest: a page that
+cannot hash, one not served over HTTPS or from localhost, saves none.
+Nothing shows a snapshot's HTML: neither the extension nor the web UI
+renders it.
 
 - **When.** A tab's top-frame agent asks for one once its page has settled
   after it loaded (once the tab is shown, and the page's fonts are ready or

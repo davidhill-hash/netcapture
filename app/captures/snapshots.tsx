@@ -9,22 +9,34 @@
 import { useState } from 'react';
 
 import { ApiError, apiFetch, apiJson } from './api';
-import { digestOf, snapshotRows, snapshotZip, zipName, type SnapshotRow } from './snapshot-view';
+import { checkedBlob, snapshotRows, snapshotZip, zipName, type SnapshotRow } from './snapshot-view';
 import type { EventRow } from '../../cli/lib/events.mjs';
 import { ErrorLine, fmtBytes, MUTED, NOTE, QUIET_BUTTON, SCROLLER, TABLE, TD, TH } from './ui';
 
-/** A blob of the capture's project, its bytes checked against its digest where the page can hash; null when the server lacks it. */
+/** A blob of the capture's project, its bytes checked against its digest (checkedBlob()); null when the server lacks it. */
 async function readBlob(secret: string, base: string, digest: string): Promise<Uint8Array | null> {
   const res = await apiFetch(secret, `${base}&view=blob&digest=${encodeURIComponent(digest)}`);
   if (res.status === 404) return null;
   if (!res.ok) throw new ApiError(res.status, `failed to read a blob (${res.status})`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  const got = await digestOf(bytes);
-  if (got !== null && got !== digest) throw new ApiError(res.status, 'a blob the server sent is not what its digest says');
-  return bytes;
+  return checkedBlob(new Uint8Array(await res.arrayBuffer()), digest);
 }
 
-export function SnapshotsTab({ secret, base, id, rows, onRefused }: { secret: string; base: string; id: string; rows: EventRow[]; onRefused: () => void }) {
+export function SnapshotsTab({
+  secret,
+  base,
+  id,
+  rows,
+  blobs,
+  onRefused,
+}: {
+  secret: string;
+  base: string;
+  id: string;
+  rows: EventRow[];
+  /** Whether the server serves blobs (view=blob), which a snapshot's folder is read from. */
+  blobs: boolean;
+  onRefused: () => void;
+}) {
   const list = snapshotRows(rows);
   const [busy, setBusy] = useState<number | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -63,6 +75,11 @@ export function SnapshotsTab({ secret, base, id, rows, onRefused }: { secret: st
         A snapshot is the page&apos;s HTML and styles as they were, with its scripts removed. Download folder saves it as a ZIP of the folder{' '}
         <code>netcapture snapshot</code> writes, to open from disk; it is not shown here.
       </p>
+      {blobs ? null : (
+        <p style={NOTE} data-snapshot-said>
+          This server does not serve blobs now (its handshake lists no <code>view=blob</code>), so a snapshot&apos;s folder cannot be read from it.
+        </p>
+      )}
       {error ? <ErrorLine text={error} /> : null}
       {said ? <p style={NOTE} data-snapshot-said>{said}</p> : null}
       <div style={SCROLLER}>
@@ -97,7 +114,7 @@ export function SnapshotsTab({ secret, base, id, rows, onRefused }: { secret: st
                   {row.missing ? <span style={MUTED}> · {row.missing} missing</span> : null}
                 </td>
                 <td style={TD}>
-                  {row.skipped ? null : (
+                  {row.skipped || !blobs ? null : (
                     <button type="button" style={QUIET_BUTTON} disabled={busy !== null} onClick={() => void download(row)} data-download={row.n}>
                       {busy === row.n ? 'Reading…' : 'Download folder'}
                     </button>

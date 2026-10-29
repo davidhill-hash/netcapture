@@ -79,6 +79,25 @@ export async function snapshotZip(event: unknown, blob: (digest: string) => Prom
   return { zip: zipFiles(folder.files), folder };
 }
 
+/** Whether a server serves blobs, `view=blob`, by the views its handshake lists: without it, Download folder has nothing to read. */
+export function servesBlobs(views: readonly unknown[] | null | undefined): boolean {
+  return Array.isArray(views) && views.includes('blob');
+}
+
+/**
+ * A blob's bytes once checked against its digest. Refused when they are not
+ * what it says, as when a server that no longer serves blobs answers with
+ * something else, or when this page cannot hash them (it is not served
+ * over HTTPS or from localhost): bytes it cannot check are never saved as
+ * a snapshot's.
+ */
+export async function checkedBlob(bytes: Uint8Array, digest: string, hash: (bytes: Uint8Array) => Promise<string | null> = digestOf): Promise<Uint8Array> {
+  const got = await hash(bytes);
+  if (got === null) throw new Error('This page cannot check what the server sends against its digest, which needs HTTPS or localhost, so it saves no snapshot.');
+  if (got !== digest) throw new Error('a blob the server sent is not what its digest says');
+  return bytes;
+}
+
 /** The SHA-256 of `bytes`, as a digest, where the page can compute one (a secure context), else null. */
 export async function digestOf(bytes: Uint8Array): Promise<string | null> {
   const subtle = globalThis.crypto?.subtle;
