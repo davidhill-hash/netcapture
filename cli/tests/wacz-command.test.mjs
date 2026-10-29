@@ -452,7 +452,7 @@ try {
     assert.equal(said[5][1], `${join(FIXTURES, 'wacz-keys.json')}: not a HAR: it has no log`);
     assert.equal(said[6][0], 1);
     assert.match(said[6][1], /no capture called 20261027-000000-nothing in acme-shop/);
-    assert.deepEqual(said[7], [1, 'export --format bundle is not in this version of netcapture; --format openapi and --format wacz are']);
+    assert.deepEqual(said[7], [1, 'export --format bundle takes --out <dir>, a new directory']);
     assert.equal(said[8][0], 1);
     assert.match(said[8][1], /^--out .*no-such-dir.*: no such directory$/);
   });

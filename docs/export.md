@@ -794,7 +794,7 @@ and segments are one entry.
 | A revalidated `304` with its body | As the `200` it stands for, with `WARC-JSON-Metadata: {"origStatus":304}` |
 | A `206` whose range is the whole body | As a `200`, without its `Content-Range` |
 | A WebSocket whose handshake was answered (`101`), its handshake and segments joined | Its handshake, as a `response` and a `request` record at the `http(s)://` URL it was made to, the response marked `WARC-Truncated: payloadNotAvailable`; then a `resource` record at its `ws(s)://` URL, `Content-Type: application/jsonl; format="cdp"`, `WARC-Concurrent-To` the handshake's response (below) |
-| A DOM snapshot of a top frame (a [`snapshot` event](events.md#snapshot)) | A `resource` record of each of its documents, the top frame's and each frame's, at `urn:netcapture:dom:<url>`, `text/html; charset=utf-8`, dated when it was taken (below) |
+| A DOM snapshot of a top frame (a [`snapshot` event](events.md#snapshot)) | A `resource` record of each of its documents, `text/html; charset=utf-8`, dated when it was taken: the top frame's at `urn:netcapture:dom:<url>`, and each frame's at `urn:netcapture:frame:<path>:<url>`, its index path in `window.frames` with dots (`1`, `0.0`), since a frame can have its parent's URL, as one a script wrote has, and two records of one URL in one millisecond are one to a replay tool (below) |
 | The first screenshot of each page listed (a [`screenshot` event](events.md#screenshot)) | A `resource` record at `urn:thumbnail:<url>`, the page's URL as `pages.jsonl` gives it, `image/webp`, which ReplayWeb.page shows beside the page in its list |
 | Anything else | Left out, and listed in `skipped.jsonl` ([What is left out](#what-is-left-out)) |
 
@@ -839,7 +839,7 @@ URL it stands for again, which a replay tool answers from the archive's
 own records, its query after `?`; every part, a stylesheet of more than
 16 KB or a canvas, is put back where it is named as a `data:` URL, a
 stylesheet's own URLs made absolute first; and a frame's `../s/<hex>` is
-the `urn:netcapture:dom:` URL of its document's record. Links and forms
+the `urn:netcapture:frame:` URL of its document's record. Links and forms
 stay where the serializer moved them (`data-nc-href`, `data-nc-action`):
 nothing in the record navigates, and no URL of the site is made up for
 what is not the site's. A part or a frame's document the server lacks is

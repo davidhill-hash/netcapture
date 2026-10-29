@@ -978,7 +978,8 @@ project uses [Semantic Versioning](https://semver.org/).
   record of each of its documents at `urn:netcapture:dom:<url>`, its
   resources named by their absolute URLs again, so that a replay tool
   answers them from the archive, its stylesheet and canvas parts put back
-  as `data:` URLs and its frames named by their records' URNs, its links
+  as `data:` URLs and its frames' documents records of their own at
+  `urn:netcapture:frame:<path>:<url>`, which the top one names, its links
   left inert; the text the latest snapshot of a page showed is that
   page's `text` in `pages.jsonl`, which ReplayWeb.page searches, and the
   first screenshot of each page its thumbnail, at `urn:thumbnail:<url>`.

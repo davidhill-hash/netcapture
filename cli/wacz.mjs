@@ -32,10 +32,12 @@
 //     warc-specifications proposal #115), after its handshake's response
 //     and request at the http(s):// URL it was made to, the response
 //     marked `WARC-Truncated: payloadNotAvailable`;
-//   - each DOM snapshot's documents, at urn:netcapture:dom:<url>, their
-//     resources named by their absolute URLs again (snapshot-folder.mjs
-//     archiveDocuments()), and the text the latest snapshot of a page
-//     shows as that page's `text`, for a replay tool's search;
+//   - each DOM snapshot's documents, its top frame's at
+//     urn:netcapture:dom:<url> and each frame's at
+//     urn:netcapture:frame:<path>:<url>, their resources named by their
+//     absolute URLs again (snapshot-folder.mjs archiveDocuments()), and the
+//     text the latest snapshot of a page shows as that page's `text`, for a
+//     replay tool's search;
 //   - the first screenshot of each page listed, at urn:thumbnail:<url>,
 //     which ReplayWeb.page shows in its list of pages.
 //
@@ -94,8 +96,15 @@ export const SECRET_HEADERS = Object.freeze(['cookie', 'set-cookie', 'authorizat
 /** A header whose name holds this is left out whatever --secrets says: netcapture's own secret. */
 const SECRET_HEADER = 'x-netcapture-secret';
 
-/** Where a DOM snapshot's document is in the archive: a URN, as no URL of the site may be made up for it. */
+/** Where a DOM snapshot's top document is in the archive: a URN, as no URL of the site may be made up for it. */
 export const domUri = (url) => `urn:netcapture:dom:${targetOf(url)}`;
+/**
+ * Where one of its frames' documents is: by the frame's index path and
+ * its URL, as a frame can have its parent's URL (about:blank written by
+ * script) or another frame's, and two records of one URL in one
+ * millisecond are one to a replay tool.
+ */
+export const frameUri = (path, url) => `urn:netcapture:frame:${path.join('.')}:${targetOf(url)}`;
 /** Where a page's thumbnail is in the archive, as ReplayWeb.page looks it up by the page's URL. */
 export const thumbnailUri = (url) => `urn:thumbnail:${url}`;
 /** The type of a WebSocket's record: a line of JSON a frame, as Chrome's debugger reports one (provisional). */
@@ -1198,15 +1207,15 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       return;
     }
     const sizes = referenced(event.detail);
-    const built = blob ? await archiveDocuments(event, { blob: (digest) => blobOf(digest, sizes.get(digest)), name: (doc) => domUri(doc.url || 'about:blank') }) : null;
+    const built = blob ? await archiveDocuments(event, { blob: (digest) => blobOf(digest, sizes.get(digest)), name: (doc) => frameUri(doc.path, doc.url || 'about:blank') }) : null;
     if (!built) {
       counts.snapshotsUnread += 1;
       return;
     }
     const seq = eventCount;
     for (const [i, doc] of built.docs.entries()) {
-      const url = doc.path.length ? doc.url : typeof event.url === 'string' ? event.url : '';
-      await writeResource(domUri(url || 'about:blank'), date, 'text/html; charset=utf-8', Buffer.from(doc.html, 'utf8'), {
+      const uri = doc.path.length ? frameUri(doc.path, doc.url || 'about:blank') : domUri((typeof event.url === 'string' && event.url) || 'about:blank');
+      await writeResource(uri, date, 'text/html; charset=utf-8', Buffer.from(doc.html, 'utf8'), {
         id: recordId(captureId, `event:${seq}:${i}`, 'resource'),
         fields: [['WARC-Page-ID', typeof event.page === 'string' ? event.page : '']],
       });

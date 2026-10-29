@@ -892,7 +892,8 @@ try {
       assert.equal(r.headers.get('warc-page-id'), 'page_1');
       assert.ok(digestsHold(r));
     }
-    assert.equal(resourceOf('urn:netcapture:dom:https://pay.example.test/card').length, 2, "each snapshot's frame, at its own URL");
+    assert.equal(resourceOf('urn:netcapture:frame:0:https://pay.example.test/card').length, 2, "each snapshot's frame, at its path and URL");
+    assert.equal(resourceLines.filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length, 2, 'only top documents at urn:netcapture:dom:');
     const line = resourceLines.find((l) => l.json.url === `urn:netcapture:dom:${ORIGIN}/admin/posts`);
     assert.deepEqual([line.json.mime, line.json.status, line.urlkey], ['text/html', '200', line.json.url]);
     assert.equal(shots.summary.snapshots, 2);
@@ -914,9 +915,9 @@ try {
     const image = /url\(&quot;data:image\/webp;base64,([A-Za-z0-9+/=]+)&quot;\)/.exec(domHtml);
     assert.ok(image, domHtml);
     assert.ok(Buffer.from(image[1], 'base64').equals(webp(7)));
-    assert.ok(domHtml.includes('<iframe src="urn:netcapture:dom:https://pay.example.test/card"></iframe>'), domHtml);
+    assert.ok(domHtml.includes('<iframe src="urn:netcapture:frame:0:https://pay.example.test/card"></iframe>'), domHtml);
     assert.ok(!domHtml.includes('../b/') && !domHtml.includes('../s/'), domHtml);
-    const frame = resourceOf('urn:netcapture:dom:https://pay.example.test/card')[0].block.toString('utf8');
+    const frame = resourceOf('urn:netcapture:frame:0:https://pay.example.test/card')[0].block.toString('utf8');
     assert.ok(frame.includes('value="••••••••"'), 'the frame as recorded, masked');
   });
   check("pages.jsonl: a page snapshotted has the text its latest snapshot showed, and the header says there is text", () => {
@@ -979,14 +980,14 @@ try {
   const unmaskedKeep = await exportLog('snapshots-unmasked-keep', unmaskedLog, { blob: readBlob, secrets: 'keep' });
   check('--secrets strip leaves out the snapshots of a capture recorded with Mask credentials off, and keep writes them', () => {
     const strip = readWacz(unmaskedStrip.bytes);
-    assert.equal(strip.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length, 0);
+    assert.equal(strip.index.map(parseCdx).filter((l) => /^urn:netcapture:(dom|frame):/.test(l.json.url)).length, 0);
     assert.equal(strip.pages[0].hasText, false);
     assert.equal(unmaskedStrip.summary.snapshotsLeftOut, 2);
     assert.ok(summaryLines(unmaskedStrip.summary, { out: 'x', secrets: 'strip', events: 'network' }).some((l) => l.includes('2 snapshots left out, recorded with Mask credentials off (--secrets keep includes them)')));
     // Screenshots are never masked, whatever the setting: thumbnails are written either way.
     assert.equal(unmaskedStrip.summary.thumbnails, 2);
     const keep = readWacz(unmaskedKeep.bytes);
-    assert.equal(keep.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length, 4);
+    assert.equal(keep.index.map(parseCdx).filter((l) => /^urn:netcapture:(dom|frame):/.test(l.json.url)).length, 4);
   });
 
   // --- a large index ----------------------------------------------------------------
