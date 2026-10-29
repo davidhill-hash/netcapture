@@ -271,8 +271,9 @@ async function prepareCaseA(t, tag, site, { pickProjectAfterStop = null } = {}) 
     popup.title === 'Not recording' &&
       sameFiles(filesBefore, await snapshot(serverDir)) &&
       queueUpgraded.entries === waiting &&
-      // The database store.js opens: version 3, which keeps page activity too.
-      queueUpgraded.version === 3 &&
+      // The database store.js opens: version 4, which keeps page activity
+      // and blobs too.
+      queueUpgraded.version === 4 &&
       queueUpgraded.byCapture[cap]?.entries === waiting,
     `popup ${popup.entries} / ${popup.uploaded} / ${popup.pending}, error ${json(popup.error)}; queue ${json(queueUpgraded)}; ` +
       `server files unchanged ${sameFiles(filesBefore, await snapshot(serverDir))}`,

@@ -279,6 +279,133 @@ const ids = (list) => list.map((e) => e.id.split('.').pop());
   });
 }
 
+// --- blobs ---------------------------------------------------------------------
+const DIGEST = (n) => `sha256:${String(n).repeat(64)}`;
+const blob = (n, payload = `body ${n} `.repeat(10)) => ({ digest: DIGEST(n), bytes: payload.length, encoding: 'text', payload });
+/** An entry whose response body, and with `post` its request body, refer to these blobs. */
+const referring = (n, response, post = null) => ({
+  request: { method: post ? 'POST' : 'GET', url: `https://example.com/${n}`, ...(post ? { postData: { mimeType: 'application/json', _blob: { digest: DIGEST(post), bytes: 1 } } } : {}) },
+  response: { status: 200, content: { size: 1, mimeType: 'application/json', _blob: { digest: DIGEST(response), bytes: 1 } } },
+});
+{
+  const { idb, store } = await fresh();
+  for (const id of ['b1', 'b2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
+  // Two entries of b1 refer to blob 1, one of them to blob 2 as well; b2's
+  // entry refers to blob 1 too, a record of its own.
+  await store.appendEntry('b1', referring(1, 1), [blob(1)]);
+  await store.appendEntry('b1', referring(2, 1, 2), [blob(1), blob(2)]);
+  await store.appendEntry('b2', referring(3, 1), [blob(1)]);
+  const [one, two] = await store.blobRows('b1', [DIGEST(1), DIGEST(2)]);
+  const other = (await store.blobRows('b2', [DIGEST(1)]))[0];
+  const text = await store.blobText('b1', DIGEST(1));
+  const waiting = await store.blobsWaiting('b1');
+  const bytesBefore = await store.localBlobBytes();
+  const commitsBefore = idb.commits.length;
+  check("an entry's blobs are stored with it, in its transaction, once each, by capture", () => {
+    assert.deepEqual(
+      [one.uses, one.state, one.have, one.encoding, one.bytes, one.size, two.uses],
+      [2, 'pending', true, 'text', blob(1).bytes, Buffer.byteLength(blob(1).payload), 1],
+    );
+    assert.equal(other.uses, 1);
+    assert.equal(text, blob(1).payload);
+    assert.deepEqual(waiting, { blobs: 2, bytes: blob(1).bytes + blob(2).bytes });
+    // Blob 1 for each capture, and blob 2 once.
+    assert.equal(bytesBefore, 2 * Buffer.byteLength(blob(1).payload) + Buffer.byteLength(blob(2).payload));
+  });
+  check('a crash leaves an entry and its blobs both, or neither', () => {
+    // Two captures' records, then one commit for each entry: the fourth
+    // added the second entry and blob 2 together.
+    assert.equal(commitsBefore, 5);
+    const hasBlob2 = (db) => [...db.get('blobs').keys()].some((k) => k[0] === 'b1' && k[1] === DIGEST(2));
+    assert.deepEqual([idb.replay(4).get('entries').has(2), hasBlob2(idb.replay(4))], [true, true]);
+    assert.deepEqual([idb.replay(3).get('entries').has(2), hasBlob2(idb.replay(3))], [false, false]);
+  });
+
+  // A reference this browser did not make, as in an entry cut down or
+  // replaced: nothing is held to upload for it, so no record is made.
+  await store.appendEntry('b2', referring(5, 9));
+  await store.replaceEntry('b2', 3, referring(3, 9));
+  const strange = await store.blobRows('b2', [DIGEST(9), DIGEST(1)]);
+  check('an entry that refers to a blob this browser did not store adds no record of it', () => {
+    assert.equal(strange[0], undefined);
+    // b2's entry 3 no longer refers to blob 1, pending: its record goes.
+    assert.equal(strange[1], undefined);
+  });
+
+  // The server has blob 1; the first entry is acknowledged.
+  await store.markPresent('b1', [DIGEST(1)]);
+  const firstBatch = await store.pinBatch('b1', { maxEntries: 1, maxBytes: 1_000_000 });
+  await store.commitBatch('b1', firstBatch);
+  const [afterFirst] = await store.blobRows('b1', [DIGEST(1)]);
+  // The second entry is sent inline, as to a server that stopped taking
+  // blobs: it refers to none any more.
+  const [[key2]] = [[2]];
+  await store.replaceEntry('b1', key2, entry(2));
+  const [oneAfter, twoAfter] = await store.blobRows('b1', [DIGEST(1), DIGEST(2)]);
+  const bytesAfter = await store.localBlobBytes();
+  check('a blob the server has keeps its payload while a queued entry refers to it, and only its record after', () => {
+    assert.deepEqual([afterFirst.uses, afterFirst.state, afterFirst.blob instanceof Blob], [1, 'present', true]);
+    assert.deepEqual([oneAfter.uses, oneAfter.state, oneAfter.blob, oneAfter.size], [0, 'present', null, 0]);
+  });
+  check('a pending blob no queued entry refers to any more is deleted, and its bytes no longer counted', () => {
+    assert.equal(twoAfter, undefined);
+    // Nothing queued refers to a blob any more, in either capture.
+    assert.equal(bytesAfter, 0);
+  });
+  // A later entry of b1 refers to blob 1 again: the record says the server
+  // has it, and the payload is kept again, for Save .har and a resend inline.
+  await store.appendEntry('b1', referring(4, 1), [blob(1)]);
+  const [again] = await store.blobRows('b1', [DIGEST(1)]);
+  check("a blob referred to again is the server's still, its payload kept again while it is queued", () => {
+    assert.deepEqual([again.uses, again.state, again.blob instanceof Blob], [1, 'present', true]);
+  });
+  await store.discardCapture('b1');
+  const gone = await store.blobRows('b1', [DIGEST(1)]);
+  const kept = await store.blobRows('b2', [DIGEST(1)]);
+  check('discarding a capture deletes its blobs', () => {
+    assert.deepEqual(gone, [undefined]);
+    assert.deepEqual(kept, [undefined]);
+  });
+}
+
+{
+  // Another capture's blobs are not touched by a discard.
+  const { store } = await fresh();
+  for (const id of ['d1', 'd2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEntry('d1', referring(1, 1), [blob(1)]);
+  await store.appendEntry('d2', referring(2, 1), [blob(1)]);
+  await store.discardCapture('d1');
+  const [mine] = await store.blobRows('d1', [DIGEST(1)]);
+  const [theirs] = await store.blobRows('d2', [DIGEST(1)]);
+  check("discarding a capture leaves another capture's blobs, the same ones included", () => {
+    assert.equal(mine, undefined);
+    assert.equal(theirs.uses, 1);
+  });
+}
+
+{
+  // What the version before this one left: version 3 of the database, with
+  // no blobs store.
+  const record = { ...(await fresh()).store.newCapture({ captureId: '20261028-090000-v3', project: 'blog', settings: {}, uploadEnabled: true }) };
+  const { store } = await fresh({
+    version: 3,
+    stores: {
+      entries: { autoIncrement: true, rows: [[1, { captureId: record.captureId, entry: entry(1) }]], indexes: { captureId: 'captureId' } },
+      pages: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      events: { autoIncrement: true, rows: [[1, { captureId: record.captureId, event: event(1) }]], indexes: { captureId: 'captureId' } },
+      meta: { rows: [] },
+      captures: { keyPath: 'captureId', rows: [[record.captureId, record]] },
+    },
+  });
+  const counted = await store.counts(record.captureId);
+  await store.appendEntry(record.captureId, referring(2, 7), [blob(7)]);
+  const [row] = await store.blobRows(record.captureId, [DIGEST(7)]);
+  check('version 3 is upgraded in place: its queue is kept, and a blobs store is added', () => {
+    assert.deepEqual(counted, { entries: 1, pages: 0, events: 1 });
+    assert.equal(row.uses, 1);
+  });
+}
+
 // --- what 1.0.0 and 1.0.1 left ------------------------------------------------
 /** A version 1 database: one capture's entries and pages, unlabelled, and its state. */
 const version1 = ({ state, seq, entries = [], pages = [] }) => ({

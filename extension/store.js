@@ -17,16 +17,23 @@
 // page.js), which go with its chunks to a server that keeps them and stay
 // here, for Save .har, for one that does not.
 //
-// Version 3 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
+// A capture whose server takes blobs keeps its large bodies here as blobs,
+// by capture and digest, which its queued entries refer to (see blobs.js),
+// until no queued entry does: each is uploaded once, before the first chunk
+// that refers to it, and Save .har puts it back into the entries.
+//
+// Version 4 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
 // entries of one capture, unlabelled, and that capture's seq in `meta`.
 // Opening it upgrades it in place, in one transaction: see upgradeFrom1().
 // Version 2 queued entries and pages by capture, as now; version 3 adds the
-// events store, and keeps everything else as it was.
+// events store, and version 4 the blobs store, and each keeps everything
+// else as it was.
 
 import { MAX_BATCH_EVENTS, byteSize, selectBatch } from './batch.js';
+import { referencesOf } from './blobs.js';
 
 const DB_NAME = 'netcapture';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 /** The stores a capture queues records in, and the field each record keeps its value under. */
 const QUEUES = Object.freeze({ entries: 'entry', pages: 'page', events: 'event' });
@@ -54,6 +61,11 @@ function openDb() {
         // A queued event is { captureId, event }.
         db.createObjectStore('events', { autoIncrement: true });
         t.objectStore('events').createIndex('captureId', 'captureId');
+      }
+      if (event.oldVersion < 4) {
+        // A blob, under [captureId, digest] (see putBlobs()).
+        db.createObjectStore('blobs');
+        t.objectStore('blobs').createIndex('captureId', 'captureId');
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -167,6 +179,11 @@ function wrap(request) {
  * `finished` is set once the server acknowledged `finish` while events it
  * does not keep are still queued here. Such a capture has nothing left to
  * upload, and its record stays, with those events, for Save .har.
+ *
+ * For blobs: `blobsOff` says why the capture's bodies go inline, once its
+ * server was found not to take blobs ('have' when it did not answer a
+ * `have`, 'refs' when a chunk's reply did not count its references), and is
+ * null while they may go as blobs (see takesBlobs() in background.js).
  */
 export function newCapture({ captureId, project, label = '', startedAt = null, settings, uploadEnabled, unsentStart = null }) {
   return {
@@ -186,6 +203,7 @@ export function newCapture({ captureId, project, label = '', startedAt = null, s
     eventsRefused: false,
     serverEvents: null,
     finished: false,
+    blobsOff: null,
     pin: null,
     failures: 0,
     retryAt: null,
@@ -233,27 +251,36 @@ export async function updateCapture(captureId, patch) {
   return next;
 }
 
-/** Delete a capture's record and everything it has queued. */
+/** Delete a capture's record and everything it has queued, its blobs included. */
 export async function discardCapture(captureId) {
   const db = await openDb();
-  const { t, done } = tx(db, [...Object.keys(QUEUES), 'captures'], 'readwrite');
-  for (const name of Object.keys(QUEUES)) {
+  const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs', 'captures'], 'readwrite');
+  for (const name of [...Object.keys(QUEUES), 'blobs']) {
     const store = t.objectStore(name);
     for (const key of await wrap(store.index('captureId').getAllKeys(IDBKeyRange.only(captureId)))) store.delete(key);
   }
   t.objectStore('captures').delete(captureId);
   await done;
+  blobBytesKnown = null;
 }
 
 // ---------------------------------------------------------------------------
 // The queue
 // ---------------------------------------------------------------------------
 
-export async function appendEntry(captureId, entry) {
+/**
+ * Queue an entry, and with it the blobs its references name, once each (see
+ * toReferences() in blobs.js), in one transaction, so that a queued entry
+ * never refers to a blob that is not here.
+ */
+export async function appendEntry(captureId, entry, blobs = []) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries'], 'readwrite');
+  const { t, done } = tx(db, blobs.length ? ['entries', 'blobs'] : ['entries'], 'readwrite');
   t.objectStore('entries').add({ captureId, entry });
+  let grown = 0;
+  if (blobs.length) grown = await countUses(t.objectStore('blobs'), captureId, entry, null, blobs);
   await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
 }
 
 export async function appendPage(captureId, page) {
@@ -408,13 +435,19 @@ export async function oldestEvents(captureId, limit) {
 
 /**
  * Overwrite a pending entry under its own key, so it keeps its place in the
- * queue and a restarted worker finds the new version.
+ * queue and a restarted worker finds the new version. A blob the old version
+ * referred to and the new one does not is used by one entry less (see
+ * countUses()), in the same transaction.
  */
 export async function replaceEntry(captureId, key, entry) {
   const db = await openDb();
-  const { t, done } = tx(db, ['entries'], 'readwrite');
-  t.objectStore('entries').put({ captureId, entry }, key);
+  const { t, done } = tx(db, ['entries', 'blobs'], 'readwrite');
+  const entries = t.objectStore('entries');
+  const before = (await wrap(entries.get(key)))?.entry ?? null;
+  entries.put({ captureId, entry }, key);
+  const grown = await countUses(t.objectStore('blobs'), captureId, entry, before);
   await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
 }
 
 /** Overwrite a pending event under its own key, as replaceEntry() an entry. */
@@ -443,9 +476,13 @@ export async function replaceEvent(captureId, key, event) {
  */
 export async function commitBatch(captureId, batch, { keepEvents = false } = {}) {
   const db = await openDb();
-  const { t, done } = tx(db, [...Object.keys(QUEUES), 'captures'], 'readwrite');
+  const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs', 'captures'], 'readwrite');
   const entryStore = t.objectStore('entries');
   for (const key of batch.keys) entryStore.delete(key);
+  // The blobs its entries referred to are used by them no more.
+  let grown = 0;
+  const blobStore = t.objectStore('blobs');
+  for (const entry of batch.entries ?? []) grown += await countUses(blobStore, captureId, null, entry);
   const pageStore = t.objectStore('pages');
   for (const key of batch.pageKeys) pageStore.delete(key);
   const eventKeys = batch.eventKeys ?? [];
@@ -471,7 +508,133 @@ export async function commitBatch(captureId, batch, { keepEvents = false } = {})
     : null;
   if (next) captures.put(next);
   await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
   return next;
+}
+
+// ---------------------------------------------------------------------------
+// Blobs
+// ---------------------------------------------------------------------------
+//
+// A blob is { captureId, digest, bytes, encoding, blob, size, uses, state,
+// have } under [captureId, digest]: its digest, its length, 'text' or
+// 'base64', its payload as a Blob of the text a blob op sends (the body's
+// UTF-8, or its base64), that payload's size, how many queued entries refer
+// to it, 'pending' until the server is known to have it and 'present' after,
+// and whether `have` is asked about it (see blobPlan() in blobs.js).
+//
+// The payload is let go once no queued entry refers to the blob: nothing
+// is left to upload it for, or to put it back into. A blob the server has
+// keeps its record, without the payload, so that the capture's later
+// entries that refer to it again need ask nothing; a pending one goes
+// whole. All of a capture's go with it (discardCapture()).
+
+/** The bytes of payload kept for every capture together, or null until counted. See localBlobBytes(). */
+let blobBytesKnown = null;
+
+/**
+ * Count the uses of the blobs `next` refers to one up and those `before`
+ * referred to one down, as an entry is queued, replaced or committed, in
+ * the transaction of `store`. A blob that `next` refers to and that has no
+ * record is made from `blobs`, the ones toReferences() made; one whose
+ * payload went is given it back. One that ends unused loses its payload.
+ * Resolves to how many bytes of payload were kept more (or, negative, less).
+ */
+async function countUses(store, captureId, next, before, blobs = []) {
+  const now = next ? referencesOf([next]) : new Set();
+  const then = before ? referencesOf([before]) : new Set();
+  let grown = 0;
+  for (const digest of new Set([...now, ...then])) {
+    const change = (now.has(digest) ? 1 : 0) - (then.has(digest) ? 1 : 0);
+    if (!change) continue;
+    const key = [captureId, digest];
+    let row = (await wrap(store.get(key))) ?? null;
+    const made = blobs.find((b) => b.digest === digest);
+    if (change > 0) {
+      if (!row && !made) continue; // nothing to keep: a reference this browser did not make
+      if (!row) row = { captureId, digest, bytes: made.bytes, encoding: made.encoding, blob: null, size: 0, uses: 0, state: 'pending', have: made.have !== false };
+      if (!row.blob && made) {
+        row.blob = new Blob([made.payload]);
+        row.size = row.blob.size;
+        grown += row.size;
+      }
+      row.uses += 1;
+      store.put(row, key);
+    } else if (row) {
+      row.uses = Math.max(0, row.uses - 1);
+      if (row.uses === 0) {
+        grown -= row.size;
+        if (row.state === 'present') store.put({ ...row, blob: null, size: 0 }, key);
+        else store.delete(key);
+      } else {
+        store.put(row, key);
+      }
+    }
+  }
+  return grown;
+}
+
+/** The records of a capture's blobs named by `digests`, in that order: undefined for one it has none of. */
+export async function blobRows(captureId, digests) {
+  const db = await openDb();
+  const { t } = tx(db, ['blobs'], 'readonly');
+  const store = t.objectStore('blobs');
+  return Promise.all(digests.map((digest) => wrap(store.get([captureId, digest]))));
+}
+
+/** Note that the capture's server has these blobs: nothing need be asked or uploaded of them again for it. */
+export async function markPresent(captureId, digests) {
+  if (!digests.length) return;
+  const db = await openDb();
+  const { t, done } = tx(db, ['blobs'], 'readwrite');
+  const store = t.objectStore('blobs');
+  let grown = 0;
+  for (const digest of digests) {
+    const key = [captureId, digest];
+    const row = await wrap(store.get(key));
+    if (!row || row.state === 'present') continue;
+    if (row.uses > 0) store.put({ ...row, state: 'present' }, key);
+    else {
+      grown -= row.size;
+      store.put({ ...row, state: 'present', blob: null, size: 0 }, key);
+    }
+  }
+  await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
+}
+
+/**
+ * The text a capture's blob holds, as a blob op sends it, or null when this
+ * browser does not hold it: its UTF-8 decoded with a byte order mark kept,
+ * which Blob.text() would drop, giving other bytes than were hashed.
+ */
+export async function blobText(captureId, digest) {
+  const [row] = await blobRows(captureId, [digest]);
+  return row?.blob ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(await row.blob.arrayBuffer()) : null;
+}
+
+/** How many of a capture's blobs wait to upload, and their bytes. */
+export async function blobsWaiting(captureId) {
+  if (captureId == null) return { blobs: 0, bytes: 0 };
+  const db = await openDb();
+  const { t } = tx(db, ['blobs'], 'readonly');
+  const rows = await wrap(t.objectStore('blobs').index('captureId').getAll(IDBKeyRange.only(captureId)));
+  const waiting = rows.filter((row) => row.state !== 'present' && row.uses > 0);
+  return { blobs: waiting.length, bytes: waiting.reduce((sum, row) => sum + row.bytes, 0) };
+}
+
+/**
+ * The bytes of payload this browser keeps of blobs, every capture's
+ * together, which LOCAL_BLOBS_MAX bounds: counted once, and kept up to date
+ * by every write of this module.
+ */
+export async function localBlobBytes() {
+  if (blobBytesKnown !== null) return blobBytesKnown;
+  const db = await openDb();
+  const { t } = tx(db, ['blobs'], 'readonly');
+  const rows = await wrap(t.objectStore('blobs').getAll());
+  blobBytesKnown = rows.reduce((sum, row) => sum + (row.size || 0), 0);
+  return blobBytesKnown;
 }
 
 /** How many entries, pages and events a capture has queued. */

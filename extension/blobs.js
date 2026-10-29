@@ -1,0 +1,323 @@
+// Blobs: large bodies stored once per project on a server with the blobs
+// feature (docs/protocol.md, Feature `blobs`), as the extension makes them,
+// measures them and decides what to ask and upload. Pure: no chrome.* and
+// no IndexedDB, so the service worker and Node's tests share it
+// (tests/blobs.test.mjs).
+//
+// A body of BLOB_MIN_BYTES or more, a response's or a request's, is hashed
+// once its entry is masked, and stored in this browser's queue as a blob
+// (see store.js); the entry keeps a reference to it, `_blob: {digest,
+// bytes}` in place of its `text`. Before the chunk that carries the entry
+// goes, the server is asked with `have` which of its blobs the project
+// lacks, and those are uploaded; a chunk goes only once the server has every
+// blob it refers to, and counts them in its reply (`refs`). A body whose blob
+// the server refuses is left out of its entry, and an entry is sent with its
+// bodies inline, as to a server without the feature, once the server is
+// found not to take blobs.
+
+import { utf8Length } from './batch.js';
+
+/**
+ * The smallest body made a blob, in bytes: of its text in UTF-8, or of what
+ * its base64 decodes to. A smaller one stays in its entry, as every body
+ * does on a server without the feature.
+ */
+export const BLOB_MIN_BYTES = 65_536;
+/**
+ * What a blob op leaves of a server's request limit for the rest of a
+ * request: a body whose op would not fit `maxChunkBytes - BLOB_OP_MARGIN` is
+ * never made a blob, and is left out of its entry, as one too large for the
+ * server (design 2.5).
+ */
+export const BLOB_OP_MARGIN = 65_536;
+/** The most digests one `have` asks about (docs/protocol.md). */
+export const HAVE_MAX = 100;
+/** How many blobs are uploaded at once. */
+export const BLOB_UPLOADS = 2;
+/**
+ * The most this browser keeps of blobs waiting to upload, in bytes, for
+ * every capture together: a body that would take the queue past it is left
+ * out of its entry, `_bodySkipped: 'queue-full'`. The extension holds the
+ * unlimitedStorage permission, so Chrome neither refuses nor evicts that
+ * much (docs/extension.md, Permissions).
+ */
+export const LOCAL_BLOBS_MAX = 1024 ** 3;
+
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The UTF-8 bytes of JSON.stringify(text), counted without making it: two
+ * for the quotes, two for a quote, a backslash or one of the control
+ * characters JSON writes as a letter, six for any other control character
+ * and for a lone surrogate, which JSON.stringify writes as \uXXXX, and the
+ * UTF-8 length of anything else.
+ */
+export function jsonStringBytes(text) {
+  let n = 2;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) {
+      if (c === 0x22 || c === 0x5c) n += 2;
+      else if (c >= 0x20) n += 1;
+      else n += c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
+    } else if (c < 0x800) {
+      n += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i += 1;
+    } else if (c >= 0xd800 && c <= 0xdfff) {
+      n += 6;
+    } else {
+      n += 3;
+    }
+  }
+  return n;
+}
+
+/** The member a blob op sends its payload in: `data` for base64, `text` for text. */
+const payloadMember = (encoding) => (encoding === 'base64' ? 'data' : 'text');
+
+/** The `blob` op that uploads a blob (docs/protocol.md, op "blob"). */
+export function blobOp({ captureId, project, digest, bytes, encoding, payload }) {
+  return { op: 'blob', captureId, project, digest, bytes, [payloadMember(encoding)]: payload };
+}
+
+/**
+ * The size of blobOp(), as a server counts a request: the UTF-8 bytes of its
+ * JSON, worked out without serialising the payload, which can be 32 MiB.
+ * Base64 needs no escaping in JSON, so its length is its size.
+ */
+export function blobOpBytes({ captureId, project, digest, bytes, encoding, payload }) {
+  const head = utf8Length(JSON.stringify(blobOp({ captureId, project, digest, bytes, encoding, payload: '' })));
+  return head - 2 + (encoding === 'base64' ? payload.length + 2 : jsonStringBytes(payload));
+}
+
+/** `sha256:` and the 64 lowercase hex digits of the SHA-256 of `bytes`. */
+export async function sha256(bytes) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (const byte of hash) hex += byte.toString(16).padStart(2, '0');
+  return `sha256:${hex}`;
+}
+
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Whether `text` is base64 as a server writes back the bytes it decodes to
+ * (RFC 4648 section 4, padded, with the bits after the last byte zero), so
+ * that a body read back is the text recorded. Chrome hands a binary body
+ * over so; a body masking replaced is not base64 at all.
+ */
+export function canonicalBase64(text) {
+  if (text.length % 4 !== 0 || !BASE64.test(text)) return false;
+  if (text.endsWith('==')) return ALPHABET.indexOf(text[text.length - 3]) % 16 === 0;
+  if (text.endsWith('=')) return ALPHABET.indexOf(text[text.length - 2]) % 4 === 0;
+  return true;
+}
+
+/** The number of bytes base64 `text` decodes to. */
+const base64Bytes = (text) => Math.max(0, Math.floor((text.length * 3) / 4) - (text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0));
+
+function base64ToBytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * The blob a body makes, or null when it stays in its entry: `holder` is a
+ * response's `content` or a request's `postData`, and `base64` whether its
+ * text is base64 (`encoding`, or a request's `_encoding`). A body is a blob
+ * when its text decodes to BLOB_MIN_BYTES or more, as UTF-8 for text, which
+ * needs it to be well-formed Unicode (a lone surrogate has no UTF-8), and
+ * as base64 when it is base64 a server writes back the same (see
+ * canonicalBase64()).
+ *
+ * Resolves to { digest, bytes, encoding, payload }: the digest of the
+ * blob's bytes, their number, 'text' or 'base64', and the text a blob op
+ * sends, which is the body's own.
+ */
+export async function bodyBlob(holder, base64) {
+  if (!isObject(holder) || typeof holder.text !== 'string') return null;
+  const { text } = holder;
+  let bytes;
+  if (base64) {
+    if (base64Bytes(text) < BLOB_MIN_BYTES || !canonicalBase64(text)) return null;
+    bytes = base64ToBytes(text);
+  } else {
+    // No UTF-16 unit takes more than three bytes in UTF-8.
+    if (text.length * 3 < BLOB_MIN_BYTES || !text.isWellFormed()) return null;
+    bytes = new TextEncoder().encode(text);
+  }
+  if (bytes.length < BLOB_MIN_BYTES) return null;
+  return { digest: await sha256(bytes), bytes: bytes.length, encoding: base64 ? 'base64' : 'text', payload: text };
+}
+
+/** The two places an entry's body is, and whether each says its text is base64. */
+const PLACES = Object.freeze([
+  { part: 'response', member: 'content', base64: (holder) => holder?.encoding === 'base64' },
+  { part: 'request', member: 'postData', base64: (holder) => holder?._encoding === 'base64' },
+]);
+
+/**
+ * A body left out of its entry, for `reason`, as fitEntry() in capture.js
+ * leaves one out: a response's content without its text and encoding, a
+ * request's postData with an empty text and without its params and
+ * encoding, and either marked `_bodySkipped`. A reference loses its
+ * `_blob`.
+ */
+export function skippedBody(member, holder, reason) {
+  const { text, _blob, encoding, _encoding, params, ...rest } = holder;
+  if (member === 'postData') return { ...rest, text: '', _bodySkipped: reason };
+  return { ...rest, _bodySkipped: reason };
+}
+
+/** `entry` with the holder at `place` replaced by `next`, copying only the path to it. */
+const withHolder = (entry, { part, member }, next) => ({ ...entry, [part]: { ...entry[part], [member]: next } });
+
+/**
+ * An entry as it is stored for a capture whose server takes blobs: each body
+ * that makes a blob (see bodyBlob()) replaced with a reference to it, its
+ * members but `text` kept and `_blob: {digest, bytes}` added, and the blobs
+ * to store with it, once each.
+ *
+ * `maxOpBytes` is what a blob op may take of the server's limit (see
+ * BLOB_OP_MARGIN): a body whose op would not fit is left out of the entry,
+ * marked 'too-large-for-server', since it would not fit inline either.
+ * `room` is what the local queue has left (see LOCAL_BLOBS_MAX): a body
+ * whose blob would not fit is left out too, marked 'queue-full'. Masking ran
+ * before, so what is hashed is what is kept.
+ *
+ * Resolves to { entry, blobs: [{ digest, bytes, encoding, payload }] }; the
+ * entry is `entry` itself when no body changed.
+ */
+export async function toReferences(entry, { captureId, project, maxOpBytes, room = Infinity }) {
+  let out = entry;
+  const blobs = [];
+  let left = room;
+  for (const place of PLACES) {
+    const holder = out?.[place.part]?.[place.member];
+    const blob = await bodyBlob(holder, place.base64(holder));
+    if (!blob) continue;
+    const known = blobs.some((b) => b.digest === blob.digest);
+    let next;
+    if (!known && blobOpBytes({ captureId, project, ...blob }) > maxOpBytes) {
+      next = skippedBody(place.member, holder, 'too-large-for-server');
+    } else if (!known && blob.payload.length > left) {
+      next = skippedBody(place.member, holder, 'queue-full');
+    } else {
+      const { text, ...rest } = holder;
+      next = { ...rest, _blob: { digest: blob.digest, bytes: blob.bytes } };
+      if (!known) {
+        blobs.push(blob);
+        left -= blob.payload.length;
+      }
+    }
+    out = withHolder(out, place, next);
+  }
+  return { entry: out, blobs };
+}
+
+/**
+ * The digest an object refers to, when it is a reference as docs/protocol.md
+ * defines one: a `_blob` with a digest and a length of 0 or more, and no
+ * `text`, not even "" or null. Null otherwise.
+ */
+export function referenceDigest(holder) {
+  if (!isObject(holder) || Object.hasOwn(holder, 'text')) return null;
+  const blob = holder._blob;
+  return isObject(blob) && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0
+    ? blob.digest
+    : null;
+}
+
+/**
+ * The distinct digests a chunk of `entries` and `events` refers to, as a
+ * server counts them in its reply's `refs`: from an entry's response.content
+ * and request.postData, and any object under an event's detail, detail
+ * included.
+ */
+export function referencesOf(entries, events = []) {
+  const digests = new Set();
+  const add = (holder) => {
+    const digest = referenceDigest(holder);
+    if (digest) digests.add(digest);
+  };
+  for (const entry of entries) {
+    if (!isObject(entry)) continue;
+    if (isObject(entry.response)) add(entry.response.content);
+    if (isObject(entry.request)) add(entry.request.postData);
+  }
+  for (const event of events) {
+    if (!isObject(event)) continue;
+    const stack = [event.detail];
+    while (stack.length) {
+      const value = stack.pop();
+      if (value === null || typeof value !== 'object') continue;
+      add(value);
+      for (const child of Object.values(value)) if (child !== null && typeof child === 'object') stack.push(child);
+    }
+  }
+  return digests;
+}
+
+/**
+ * `entry` with each body whose reference names a digest in `reasons` (a Map
+ * of digest to reason) left out of it, for that reason: 'blob-rejected' for
+ * a blob the server refused, 'too-large-for-server' for one it refused as
+ * too large. The entry itself when none does.
+ */
+export function withoutBlobs(entry, reasons) {
+  let out = entry;
+  for (const place of PLACES) {
+    const holder = out?.[place.part]?.[place.member];
+    const digest = referenceDigest(holder);
+    if (digest && reasons.has(digest)) out = withHolder(out, place, skippedBody(place.member, holder, reasons.get(digest)));
+  }
+  return out;
+}
+
+/**
+ * `entry` with its bodies inline again, as it is sent to a server that does
+ * not take blobs: each reference given back its text, from `texts` (a Map of
+ * digest to the blob's text, or null when this browser no longer holds it),
+ * and its `_blob` dropped. A body whose text is not held is marked
+ * `_blobMissing`, as a server marks a reference to a blob it lacks. The
+ * entry itself when it refers to none.
+ */
+export function inlined(entry, texts) {
+  let out = entry;
+  for (const place of PLACES) {
+    const holder = out?.[place.part]?.[place.member];
+    const digest = referenceDigest(holder);
+    if (!digest) continue;
+    const { _blob, ...rest } = holder;
+    const text = texts.get(digest);
+    out = withHolder(out, place, text == null ? { ...rest, _blobMissing: true } : { ...rest, text });
+  }
+  return out;
+}
+
+/**
+ * What to do about the blobs a chunk refers to, from this browser's records
+ * of them ({ digest, state, have }): `ask`, the digests to ask the server
+ * about with `have`, and `upload`, those to upload without asking. A blob
+ * already found on the server, or uploaded, for this capture (`state`
+ * 'present') needs neither. Content that rarely recurs, as a screenshot or a
+ * page's snapshot does, is marked `have: false` and uploaded without
+ * asking, which saves a request for each (design 7.6); a body may recur, in
+ * this capture or another of the project, and is asked about. A digest with
+ * no record is in neither list: nothing of it is held to upload.
+ */
+export function blobPlan(rows) {
+  const ask = [];
+  const upload = [];
+  for (const row of rows) {
+    if (!row || row.state === 'present') continue;
+    (row.have === false ? upload : ask).push(row.digest);
+  }
+  return { ask, upload };
+}

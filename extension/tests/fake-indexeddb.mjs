@@ -51,12 +51,24 @@ globalThis.IDBKeyRange = {
   bound: (lower, upper) => ({ includes: (k) => compare(k, lower) >= 0 && compare(k, upper) <= 0 }),
 };
 
+/**
+ * One array for every array key of the same value, so that the Maps the
+ * stores are kept in find an array key by its value, as IndexedDB does.
+ */
+const interned = new Map();
+const canon = (key) => {
+  if (!Array.isArray(key)) return key;
+  const id = JSON.stringify(key);
+  if (!interned.has(id)) interned.set(id, key.slice());
+  return interned.get(id);
+};
+
 /** The key a record has at `keyPath` (a property name), or undefined. */
 const keyAt = (value, keyPath) => (value != null && typeof value === 'object' ? value[keyPath] : undefined);
 
 function applyTo(rows, [, op, key, value]) {
-  if (op === 'put') rows.set(key, value);
-  else if (op === 'delete') rows.delete(key);
+  if (op === 'put') rows.set(canon(key), value);
+  else if (op === 'delete') rows.delete(canon(key));
   else rows.clear();
 }
 
@@ -188,11 +200,12 @@ export function installFakeIndexedDB() {
             if (key === undefined && meta.autoIncrement) key = ++meta.next;
             if (!validKey(key)) throw new Error(`DataError: no valid key for ${name}`);
             if (op[1] === 'add' && view(name).some(([k]) => compare(k, key) === 0)) throw new Error('ConstraintError: key exists');
-            ops.push([name, 'put', key, op[3]]);
+            ops.push([name, 'put', canon(key), op[3]]);
             return key;
           }
           if (op[1] === 'put' && typeof op[2] === 'number' && meta.autoIncrement) meta.next = Math.max(meta.next, op[2]);
-          ops.push(op);
+          if (op[1] !== 'clear' && !validKey(op[2])) throw new Error(`DataError: no valid key for ${name}`);
+          ops.push(op[1] === 'clear' ? op : [op[0], op[1], canon(op[2]), op[3]]);
           return op[2];
         }, [name, op[1]]);
       };
@@ -202,7 +215,7 @@ export function installFakeIndexedDB() {
         put: (value, key) => write([name, 'put', meta.keyPath ? undefined : key, structuredClone(value)]),
         delete: (key) => write([name, 'delete', key]),
         clear: () => write([name, 'clear']),
-        get: (key) => request(() => structuredClone(new Map(view(name)).get(key))),
+        get: (key) => request(() => structuredClone(new Map(view(name)).get(canon(key)))),
         getAll: (range) => request(() => view(name).filter(([k]) => inRange(range)(k)).map(([, value]) => structuredClone(value))),
         getAllKeys: (range) => request(() => view(name).filter(([k]) => inRange(range)(k)).map(([key]) => key)),
         count: (range) => request(() => view(name).filter(([k]) => inRange(range)(k)).length),
@@ -281,7 +294,7 @@ export function installFakeIndexedDB() {
   function seed(atVersion, stores) {
     version = atVersion;
     for (const [name, { autoIncrement = false, keyPath = null, rows = [], indexes = {} }] of Object.entries(stores)) {
-      data.set(name, new Map(rows));
+      data.set(name, new Map(rows.map(([k, v]) => [canon(k), v])));
       const next = autoIncrement ? Math.max(0, ...rows.map(([k]) => (typeof k === 'number' ? k : 0))) : 0;
       schema.set(name, { keyPath, autoIncrement, next, indexes: new Map(Object.entries(indexes)) });
     }
