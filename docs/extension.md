@@ -1083,13 +1083,13 @@ with a change every 3 seconds, as is and with the page's main thread
 slowed four times, as the agent measures each read itself, and times a
 read and its comparison alone, 20 times. A read includes what the agent
 masks of it first, and its look at the page's credential fields (see
-Masking above). On an Apple A18 Pro with Chrome 156 on macOS, over three
-runs on 2026-10-29, the ranges of the three:
+Masking above). On an Apple A18 Pro with Chrome 156 on macOS, over five
+runs on 2026-10-29, the ranges of the five:
 
 | Page | Reads in 12 s | Median, 95th percentile, largest | Share of the main thread | A read and its comparison alone, median | Slowed 4x: median, largest |
 |---|---|---|---|---|---|
-| 1,000 values of 1,000 characters | 10 to 12 | 1.8 to 2.0 ms, 2.6 to 3.7 ms, 2.6 to 3.7 ms | 0.15 to 0.19% | 0.2 to 0.4 ms | 0.8 to 1.0 ms, 1.2 to 2.1 ms |
-| 200 values of 10,000 characters | 12 | 0.3 to 0.5 ms, 0.5 to 1.4 ms, 0.5 to 1.4 ms | 0.03 to 0.06% | 0.1 ms or less | 0.1 to 0.5 ms, 0.5 to 4.2 ms |
+| 1,000 values of 1,000 characters | 10 to 12 | 1.5 to 2.1 ms, 2.4 to 3.7 ms, 2.4 to 3.7 ms | 0.13 to 0.20% | 0.2 to 0.4 ms | 0.8 to 1.0 ms, 1.2 to 2.1 ms |
+| 200 values of 10,000 characters | 12 | 0.2 to 0.5 ms, 0.5 to 1.4 ms, 0.5 to 1.4 ms | 0.03 to 0.06% | 0.1 ms or less | 0.1 to 0.5 ms, 0.4 to 4.2 ms |
 
 The largest read is the first, the baseline, which also sends every value.
 Slowing the main thread did not make reads slower here: they are mostly
@@ -1111,13 +1111,13 @@ The same test gives the page of 1,000 values a database whose store holds
 500,000 records, and has the agent read its schemas again each time the
 page creates or deletes a small database, every 3 seconds; it times how
 long each of the agent's counts held its store, as the agent measures it,
-and Chrome's own count of the large store, 3 times. Over three runs on
-2026-10-29, the ranges of the three:
+and Chrome's own count of the large store, 3 times. Over five runs on
+2026-10-29, the ranges of the five:
 
 | | A count of the agent's, median | 95th percentile, largest | Chrome's own count of 500,000 records, median |
 |---|---|---|---|
-| As is | 4.9 to 7.4 ms | 7.9 to 10.7 ms | 109 to 124 ms |
-| Main thread slowed 4x | 4.5 to 4.8 ms | 5.1 to 6.2 ms | 230 to 249 ms |
+| As is | 2.8 to 7.4 ms | 7.9 to 10.7 ms | 104 to 124 ms |
+| Main thread slowed 4x | 4.5 to 5.3 ms | 5.1 to 7.9 ms | 215 to 249 ms |
 
 The test checks that the agent's median count holds the store less than a
 quarter of the time Chrome's own count does, which compares the two on

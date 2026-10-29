@@ -790,10 +790,10 @@ project uses [Semantic Versioning](https://semver.org/).
   sign-in tokens among them, are kept, which the popup says beside the
   switch. Storage alone registers the agent, which records no action
   then. The `background-stream` browser test measures what reading costs,
-  which docs/extension.md gives: a median of 1.8 to 2.0 ms a read of
-  1,000 values of 1,000 characters, under 0.2% of the main thread, and
-  each count of a store of 500,000 records holding it a median of 4.9 to
-  7.4 ms, where Chrome's own count takes 109 to 124 ms. The policy pins it
+  which docs/extension.md gives: a median of 1.5 to 2.1 ms a read of
+  1,000 values of 1,000 characters, 0.13 to 0.20% of the main thread, and
+  each count of a store of 500,000 records holding it a median of 2.8 to
+  7.4 ms, where Chrome's own count takes 104 to 124 ms. The policy pins it
   as `storage: "changes"`.
 - With **Storage** on, cookies say what Chrome says of them: the cookies a
   request sent gain `domain`, `path`, `expires` (an ISO date; none for a
