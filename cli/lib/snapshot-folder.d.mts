@@ -9,6 +9,15 @@ export declare function extensionOf(mimeType: string): string;
 /** Where a resource at `url` is in a snapshot's documents, or null for a URL that is not http(s). */
 export declare function resourcePath(url: string): string | null;
 
+/** A path of the resource layout after its `w/`, and a real query, as a browser asks for it; null for one that leads out of `w/`. */
+export declare function layoutKey(path: string, query?: string): string | null;
+
+/** A stylesheet of a snapshot's resource map as the snapshot viewer serves it: every URL it names as `prefix` and its path of the layout. */
+export declare function layoutSheet(text: string, base: string, prefix: string): string;
+
+/** A snapshot's document as the snapshot viewer serves it: no <meta http-equiv>, and no live link. */
+export declare function inertDocument(text: string): string;
+
 /** The URL a path of the resource layout stands for, and its fragment, or null. */
 export declare function originalUrl(path: string): [string, string] | null;
 

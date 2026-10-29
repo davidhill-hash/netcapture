@@ -104,6 +104,46 @@ export function resourcePath(url) {
   return `../w/${parsed.protocol.slice(0, -1)}/${parsed.host}${parsed.pathname || '/'}${query}`;
 }
 
+/**
+ * A path of the resource layout after its `w/` (`https/blog.example.com/a.css%3Fv=1`)
+ * as a browser asks for it: its segments resolved and its characters
+ * percent-encoded as a URL's path is, so that the path page/snapshot.js
+ * wrote and the one a browser requests from it are the same string. The
+ * snapshot viewer finds a resource of a snapshot's map by it (lib/view.ts):
+ * from resourcePath() of each URL the map names, and from what a request
+ * asks for, its query, should it have a real one, after %3F as the layout
+ * writes one. Null for a path that leads out of `w/`.
+ */
+export function layoutKey(path, query = '') {
+  const tail = query ? `%3F${String(query).replace(/^\?/, '').replace(/\?/g, '%3F')}` : '';
+  let pathname;
+  try {
+    pathname = new URL(`${path}${tail}`, 'http://layout.invalid/w/').pathname;
+  } catch {
+    return null;
+  }
+  return pathname.startsWith('/w/') && pathname.length > 3 ? pathname.slice(3) : null;
+}
+
+/**
+ * The text of a stylesheet of a snapshot's resource map as the snapshot
+ * viewer serves it (lib/view.ts): served from `base`, the URL its body came
+ * from, past its redirects, with every url() and @import it names made
+ * absolute against it, as a browser resolves them, and written as `prefix`
+ * and the path of the resource layout they stand for, their fragment kept,
+ * so that the viewer resolves each through the snapshot's map as it does
+ * what the snapshot's documents name. A URL that is not http(s) is left as
+ * written, as are a data: URL and a fragment alone (css-urls.mjs).
+ */
+export function layoutSheet(text, base, prefix) {
+  return rewriteCssUrls(text, base, (abs) => {
+    const path = resourcePath(abs);
+    if (!path) return null;
+    const hash = abs.indexOf('#');
+    return `${prefix}${path.slice('../w/'.length)}${hash === -1 ? '' : abs.slice(hash)}`;
+  });
+}
+
 /** The URL a path of the resource layout stands for, its fragment apart: [url, fragment], or null for one that is not of the layout. */
 export function originalUrl(path) {
   const m = /^\.\.\/w\/(https?)\/([^/]+)(\/[^#]*)?(#.*)?$/.exec(path);
@@ -123,21 +163,23 @@ export function originalUrl(path) {
  * the names of its attributes, read as the HTML tokenizer reads them: a
  * quote opens a value only after `=`, an unquoted value ends at white
  * space or `>`. The end is the text's length for a tag the text does not
- * close, which a parser drops.
+ * close, which a parser drops. `starts` is where each name begins.
  */
 function tagAt(text, from) {
   const names = [];
+  const starts = [];
   const space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
   let i = from;
   for (;;) {
     while (i < text.length && (space(text[i]) || text[i] === '/')) i += 1;
-    if (i >= text.length) return { end: text.length, names };
-    if (text[i] === '>') return { end: i + 1, names };
+    if (i >= text.length) return { end: text.length, names, starts };
+    if (text[i] === '>') return { end: i + 1, names, starts };
     // A name: up to white space, `/`, `>` or `=`, a leading `=` its own.
     const start = i;
     i += 1;
     while (i < text.length && !space(text[i]) && text[i] !== '/' && text[i] !== '>' && text[i] !== '=') i += 1;
     names.push(text.slice(start, i).toLowerCase());
+    starts.push(start);
     while (i < text.length && space(text[i])) i += 1;
     if (text[i] !== '=') continue;
     i += 1;
@@ -145,7 +187,7 @@ function tagAt(text, from) {
     const quote = text[i];
     if (quote === '"' || quote === "'") {
       const close = text.indexOf(quote, i + 1);
-      if (close === -1) return { end: text.length, names };
+      if (close === -1) return { end: text.length, names, starts };
       i = close + 1;
     } else {
       while (i < text.length && !space(text[i]) && text[i] !== '>') i += 1;
@@ -172,6 +214,48 @@ function withoutHttpEquiv(text) {
     open.lastIndex = Math.max(open.lastIndex, tag.end);
   }
   return from ? out + text.slice(from) : text;
+}
+
+/** The attribute a live link's href becomes in a document the snapshot viewer serves (inertDocument()). */
+const LIVE_HREF = 'data-nc-live-href';
+
+/**
+ * A snapshot's document as the snapshot viewer serves it (lib/view.ts):
+ * every <meta http-equiv> taken out, as withoutHttpEquiv() takes them out
+ * of a folder's, and the `href` and `xlink:href` of every <a> and <area>,
+ * in any letter case, renamed data-nc-live-href. page/snapshot.js moves a
+ * link's href to data-nc-href, and removes every <meta http-equiv>, so
+ * that a snapshot it wrote holds neither and comes out as it went in; this
+ * is for one that holds them all the same, from a serializer's bug or a
+ * client that wrote its own. A Content-Security-Policy stops no
+ * navigation: a live link, clicked, would take the viewer's frame to its
+ * site, and a refresh would without a click. Read as the HTML tokenizer
+ * reads tags (tagAt()), comments passed over, with no parsing: what only
+ * looks like a tag, in a script's text or an attribute's value, can be
+ * changed with it, which changes nothing a browser loads.
+ */
+export function inertDocument(text) {
+  const out = withoutHttpEquiv(String(text));
+  const open = /<!--|<(?:a|area)(?=[\s/>])/gi;
+  let result = '';
+  let from = 0;
+  for (let m = open.exec(out); m; m = open.exec(out)) {
+    // A comment is passed over whole, so that a quote in it does not hide a tag after it.
+    if (m[0] === '<!--') {
+      const close = out.indexOf('-->', m.index + 4);
+      open.lastIndex = close === -1 ? out.length : close + 3;
+      continue;
+    }
+    const tag = tagAt(out, m.index + m[0].length);
+    tag.names.forEach((name, k) => {
+      if (name !== 'href' && name !== 'xlink:href') return;
+      const at = tag.starts[k];
+      result += out.slice(from, at) + LIVE_HREF;
+      from = at + name.length;
+    });
+    open.lastIndex = Math.max(open.lastIndex, tag.end);
+  }
+  return from ? result + out.slice(from) : out;
 }
 
 /**

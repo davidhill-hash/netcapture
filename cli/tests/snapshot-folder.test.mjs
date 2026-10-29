@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { cssUrls, rewriteCssUrls, unescapeCss } from '../lib/css-urls.mjs';
-import { SNAPSHOT_CSP, buildSnapshotFolder, extensionOf, originalUrl, resourcePath, snapshotParts } from '../lib/snapshot-folder.mjs';
+import { SNAPSHOT_CSP, buildSnapshotFolder, extensionOf, inertDocument, layoutKey, layoutSheet, originalUrl, resourcePath, snapshotParts } from '../lib/snapshot-folder.mjs';
 import { crc32, zipFiles } from '../lib/zip-store.mjs';
 
 const results = [];
@@ -67,6 +67,41 @@ check("the resource layout is the extension's, reversible, a query after %3F, a 
   assert.deepEqual(originalUrl('../w/http/cdn.example.com/x%3Fy%3Fz'), ['http://cdn.example.com/x?y?z', '']);
   assert.equal(originalUrl('../w/ftp/x/y'), null);
   assert.deepEqual([extensionOf('text/css; charset=utf-8'), extensionOf('font/woff2'), extensionOf('image/svg+xml'), extensionOf('application/x-unknown')], ['css', 'woff2', 'svg', 'bin']);
+});
+
+// --- what the snapshot viewer serves (lib/view.ts) ------------------------------------
+check('a path of the layout as a browser asks for it is the key the viewer finds it by, whether its query came after %3F or as a real one', () => {
+  const written = resourcePath('https://blog.example.com:8443/a/b.css?v=1&t={2}`x')?.slice('../w/'.length);
+  // A browser percent-encodes in a path what a query keeps as it is.
+  const asked = new URL(written, 'https://netcapture.example.com/view/t/w/').pathname.slice('/view/t/w/'.length);
+  assert.notEqual(asked, written);
+  assert.equal(layoutKey(written), layoutKey(asked));
+  assert.equal(layoutKey('https/blog.example.com:8443/a/b.css', '?v=1&t={2}`x'), layoutKey(written));
+  assert.equal(layoutKey('http/cdn.example.com/x', '?y?z'), layoutKey('http/cdn.example.com/x%3Fy%3Fz'));
+  assert.equal(layoutKey('https/blog.example.com/a/../b.css'), 'https/blog.example.com/b.css');
+  // Nothing outside w/.
+  assert.equal(layoutKey('../s/abc'), null);
+  assert.equal(layoutKey('https/../../s/abc'), null);
+  assert.equal(layoutKey(''), null);
+});
+check("a stylesheet the viewer serves names every URL it holds in the layout under the viewer's path, resolved where it was served from, a fragment kept, data: and what is not http(s) left", () => {
+  const css = `@import "theme.css"; .a { background: url(../img/a.png?v=2#x) } .b { background: url(/root.png) } .c { src: url(https://cdn.example.com/f.woff2) } .d { background: url(data:image/png;base64,AA==) } .e { mask: url('#m') } .f { background: url(chrome://x/y) }`;
+  const out = layoutSheet(css, 'https://cdn.example.com/moved/css/site.css', '/view/T/w/');
+  assert.equal(
+    out,
+    `@import "/view/T/w/https/cdn.example.com/moved/css/theme.css"; .a { background: url("/view/T/w/https/cdn.example.com/moved/img/a.png%3Fv=2#x") } .b { background: url("/view/T/w/https/cdn.example.com/root.png") } .c { src: url("/view/T/w/https/cdn.example.com/f.woff2") } .d { background: url(data:image/png;base64,AA==) } .e { mask: url('#m') } .f { background: url(chrome://x/y) }`,
+  );
+});
+check('a document the viewer serves has no <meta http-equiv>, in any case, and no live link: <a> and <area> keep their href as data-nc-live-href', () => {
+  const html = `<!DOCTYPE html><meta charset="utf-8"><META HTTP-EQUIV=refresh content="0;url=https://evil.example.com/"><meta http-equiv="Content-Security-Policy" content="default-src *"><a data-nc-href="https://blog.example.com/a">kept</a><A HREF="https://evil.example.com/x">live</A><a\nhref='/y' title="t">y</a><area shape=rect href=https://evil.example.com/z><svg><a xlink:href="https://evil.example.com/s"><text>s</text></a></svg><abbr href="x">not a link</abbr><!-- <a title=" --><a href="https://evil.example.com/after-comment">c</a><link rel=stylesheet href="../b/x.css">`;
+  const out = inertDocument(html);
+  assert.ok(!/http-equiv/i.test(out), out);
+  assert.ok(!/<(?:a|area)\b[^>]*\s(?:xlink:)?href=/i.test(out), out);
+  assert.equal((out.match(/data-nc-live-href/g) ?? []).length, 5, out);
+  for (const kept of ['data-nc-href="https://blog.example.com/a"', '<abbr href="x">', '<link rel=stylesheet href="../b/x.css">', '<meta charset="utf-8">', 'data-nc-live-href="https://evil.example.com/x"']) assert.ok(out.includes(kept), kept);
+  // A document page/snapshot.js wrote comes out as it went in.
+  const clean = '<!DOCTYPE html><meta charset="utf-8"><a data-nc-href="https://blog.example.com/">a</a><form data-nc-action="https://blog.example.com/x"></form>';
+  assert.equal(inertDocument(clean), clean);
 });
 
 // --- a folder ---------------------------------------------------------------------
