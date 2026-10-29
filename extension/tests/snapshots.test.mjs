@@ -552,6 +552,37 @@ const recorder = (deps, opts = {}) => {
   check('nothing is snapshotted or screenshotted of a tab whose page is not on the page sites', () => assert.deepEqual(elsewhere.page.events, []));
 }
 {
+  // The tab moves to a site the capture does not record while a snapshot
+  // or a screenshot of it is under way.
+  const surveyed = fakeDeps();
+  const survey = surveyed.survey;
+  surveyed.survey = async () => (await survey()).map((f) => (f.top ? { ...f, url: 'https://bank.example.test/' } : f));
+  const early = recorder(surveyed);
+  await early.rec.want(7, { reason: 'load', at: 1 });
+  const moving = fakeDeps();
+  const serialize = moving.serialize;
+  const late = recorder(moving);
+  moving.serialize = async (tabId, frame, request) => {
+    const reply = await serialize(tabId, frame, request);
+    if (frame.path.length === 0) Object.assign(late.page.tabs.get(7), { url: 'https://bank.example.test/', document: 2 });
+    return reply;
+  };
+  await late.rec.want(7, { reason: 'load', at: 1 });
+  const shooting = fakeDeps();
+  const shoot = recorder(shooting);
+  shoot.rec.snapshots = false;
+  shooting.screenshot = async () => {
+    Object.assign(shoot.page.tabs.get(7), { url: 'https://bank.example.test/', document: 2 });
+    return { data: Buffer.from('RIFF....WEBPVP8 ').toString('base64'), w: 1280, h: 800 };
+  };
+  await shoot.rec.shot(7, { reason: 'action', at: 1 });
+  check('a top frame the survey finds on a site the capture does not record, or a tab that moved to one while it was serialized or its screenshot taken, records nothing', () => {
+    assert.deepEqual(early.page.events, []);
+    assert.deepEqual(late.page.events, []);
+    assert.deepEqual(shoot.page.events, []);
+  });
+}
+{
   const deps = fakeDeps();
   const { page, rec } = recorder(deps, { shots: { ...SCREENSHOT_LIMITS, perCapture: 1, gapMs: 0 } });
   rec.snapshots = false;

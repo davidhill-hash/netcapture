@@ -837,7 +837,10 @@ snapshot's HTML: neither the extension nor the web UI renders it.
   3 seconds, stitches the documents from the deepest frame up, each
   frame's placeholder becoming its document's digest, masks their text with
   the values typed into credential fields, and hashes them. Canvases are
-  encoded to WebP after the walk, off it, at most 16 megapixels in all.
+  encoded to WebP after the walk, off it, at most 16 megapixels in all. A
+  tab that loads another page while its snapshot or screenshot is under
+  way, or whose top frame the survey finds on a page not recorded, records
+  neither.
 - **Resources.** With snapshots on, every stylesheet, font, image and media
   body is a blob at any size, and the extension keeps a map of what it
   stored, by URL, redirects included, also across a worker restart. Each

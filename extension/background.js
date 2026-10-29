@@ -1842,8 +1842,10 @@ function shotDeps(run) {
       for (const report of Array.isArray(results) ? results : []) {
         const result = report?.result;
         if (!result || typeof result !== 'object' || !Array.isArray(result.path)) continue;
-        // Never a frame of the netcapture server, or one the exclude filter leaves out.
-        if (result.top !== true && !run.page.frameMayArm({ frameUrl: result.url })) continue;
+        // Never a frame of the netcapture server, or one the exclude filter
+        // leaves out, nor a top frame whose page the capture does not record,
+        // as one the tab loaded since its snapshot was asked for.
+        if (result.top === true ? !run.page.recordable(result.url) : !run.page.frameMayArm({ frameUrl: result.url })) continue;
         const children = (Array.isArray(result.children) ? result.children : []).filter((c) => !c?.readable || run.page.frameMayArm({ frameUrl: c.url }));
         out.push({ ...result, children, frameId: report.frameId, documentId: report.documentId });
       }

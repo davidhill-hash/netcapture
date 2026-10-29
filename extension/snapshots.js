@@ -528,6 +528,17 @@ export class SnapshotRecorder {
     return !this.closed && this.page.recorded.has(tabId) && this.page.recordable(this.page.tabs.get(tabId)?.url);
   }
 
+  /**
+   * Whether tab `tabId` still shows the document it showed when `document`
+   * (its number then) was read, and the capture records it: a tab that
+   * loaded another page while its snapshot or screenshot was under way has
+   * none of the new page recorded, nor the old page's filed under it.
+   */
+  stillAt(tabId, document) {
+    const tab = this.page.tabs.get(tabId);
+    return this.page.recorded.has(tabId) && this.page.recordable(tab?.url) && (tab?.document ?? 0) === document;
+  }
+
   /** The time a tab's next snapshot may come at: twice as long after each of the document's cut short. */
   gap(tab) {
     return this.limits.gapMs * 2 ** Math.min(tab.cut, 4);
@@ -594,12 +605,14 @@ export class SnapshotRecorder {
   /** Take a snapshot of tab `tabId` now, and its screenshot. Resolves to the snapshot event, or null. */
   async take(tabId, tab, want) {
     if (!this.records(tabId)) return null;
+    const document = this.page.tabs.get(tabId)?.document ?? 0;
     if ((await this.deps.room()) <= 0) return this.skipped(tabId, want, 'queue-full');
     const survey = await this.deps.survey(tabId);
     const chosen = selectFrames(survey, { max: this.limits.frames, minW: this.limits.frameW, minH: this.limits.frameH });
     const top = chosen[0];
     const topReport = (survey ?? []).find((f) => f?.top === true);
-    if (!top || topReport?.prerendering) return null;
+    // The page the survey found must be one the capture records, of the document the tab showed.
+    if (!top || topReport?.prerendering || !this.page.recordable(topReport?.url) || !this.stillAt(tabId, document)) return null;
     const nonce = this.nonce();
     const request = { nonce, cacheKey: this.cacheKey, mask: this.mask, ignore: this.ignore, canvasPixels: Math.floor(this.limits.canvasPixels / chosen.length) };
     // Each frame serializes itself; the top frame's is waited for, the others' at most waitMs once it is in.
@@ -624,6 +637,7 @@ export class SnapshotRecorder {
       }
     }
     const topResult = results.find((r) => r.path.length === 0);
+    if (!this.stillAt(tabId, document) || (topResult && !this.page.recordable(topResult.url))) return null;
     if (!topResult) return this.skipped(tabId, want, 'timeout');
     const stitched = await stitch(results, { nonce, hash: this.deps.hash, fits: this.deps.fits, maskText: this.deps.maskText, frameUrl: this.deps.frameUrl });
     if (!stitched) return this.skipped(tabId, want, 'too-large');
@@ -660,6 +674,7 @@ export class SnapshotRecorder {
       },
     };
     fitSnapshot(fields, this.page.boot, this.page.counter);
+    if (!this.stillAt(tabId, document)) return null;
     if (this.counts.snapshots >= this.limits.perCapture) return this.capped(tabId, tab, want);
     const event = this.page.emit(fields, stitched.blobs);
     if (!event) return null;
@@ -678,6 +693,7 @@ export class SnapshotRecorder {
    */
   async shot(tabId, { reason, of, visible = true, at } = {}) {
     if (!this.screenshots || !this.records(tabId)) return null;
+    const document = this.page.tabs.get(tabId)?.document ?? 0;
     const tab = this.tab(tabId);
     const t = typeof at === 'number' ? at : this.now();
     const base = { kind: 'screenshot', t, tab: tabId, top: true, url: this.page.url(this.page.tabs.get(tabId)?.url), page: this.page.page(tabId), reason, of };
@@ -692,6 +708,8 @@ export class SnapshotRecorder {
     if ((await this.deps.room()) <= 0) return this.page.emit({ ...base, skipped: 'queue-full' });
     tab.shotAt = now;
     const got = await this.deps.screenshot(tabId);
+    // What a tab that loaded another page meanwhile showed is not kept.
+    if (!this.stillAt(tabId, document)) return null;
     if (!got || got.skipped || typeof got.data !== 'string' || !got.data) return this.page.emit({ ...base, skipped: got?.skipped === 'hidden' ? 'hidden' : 'timeout' });
     const bytes = base64ToBytes(got.data);
     const digest = await this.deps.hash(bytes);
