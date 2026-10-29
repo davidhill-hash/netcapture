@@ -233,8 +233,8 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
     parts: [{ part: `nc-part:${N}:0`, mimeType: 'text/css', text: '.a { color: red }' }],
     reused: [{ digest: D(9), bytes: 99 }],
   });
-  const childDoc = frameResult([0], `<iframe src="nc-frame:${N}:0"></iframe><canvas data-nc-canvas="webp" style="background-image:url(&quot;../b/nc-part:${N}:1.webp&quot;)"></canvas>`, {
-    parts: [{ part: `nc-part:${N}:1`, mimeType: 'image/webp', encoding: 'base64', data: Buffer.from('RIFFwebp').toString('base64') }],
+  const childDoc = frameResult([0], `<iframe src="nc-frame:${N}:0"></iframe><canvas data-nc-canvas="webp" style="background-image:url(&quot;../b/nc-part:${N}:0-1.webp&quot;)"></canvas>`, {
+    parts: [{ part: `nc-part:${N}:0-1`, mimeType: 'image/webp', encoding: 'base64', data: Buffer.from('RIFFwebp').toString('base64') }],
   });
   const grandchild = frameResult([0, 0], '<p>deep secret-value-123</p>');
   const stitched = await stitch([top, childDoc, grandchild], { nonce: N, hash, maskText: (text) => text.replace('secret-value-123', '[masked:password]') });
@@ -261,7 +261,7 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
       { mimeType: 'text/css', _blob: { digest: D(9), bytes: 99 } },
       { mimeType: 'image/webp', encoding: 'base64', _blob: { digest: webp, bytes: 8 } },
     ]);
-    assert.deepEqual(stitched.digests, { [`nc-part:${N}:0`]: { digest: sheet, bytes: 17 }, [`nc-part:${N}:1`]: { digest: webp, bytes: 8 } });
+    assert.deepEqual(stitched.digests, { [`nc-part:${N}:0`]: { digest: sheet, bytes: 17 }, [`nc-part:${N}:0-1`]: { digest: webp, bytes: 8 } });
     assert.deepEqual(
       stitched.blobs.map((b) => [b.encoding, b.have]),
       [
@@ -314,6 +314,30 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
     const text = dozen.blobs.find((b) => b.digest === dozen.doc._blob.digest).payload;
     const expected = Array.from({ length: 12 }, (_, i) => `<link rel="stylesheet" href="../b/${digestOf(`.p${i} { color: red }`).slice(7)}.css">`).join('');
     assert.equal(text, expected);
+  });
+  // Two documents that each hoisted a sheet first: each part is named under
+  // its document's path, `nc-part:<nonce>:<path>-<n>`, the top's path empty,
+  // as the agents' sheet caches look the digests up by it after the snapshot.
+  const topSheet = '.top { color: red }';
+  const frameSheet = '.frame { color: blue }';
+  const twoFirsts = await stitch(
+    [
+      frameResult([], `<iframe src="nc-frame:${N}:0"></iframe><link rel="stylesheet" href="../b/nc-part:${N}:0.css">`, { parts: [{ part: `nc-part:${N}:0`, mimeType: 'text/css', text: topSheet }] }),
+      frameResult([0], `<link rel="stylesheet" href="../b/nc-part:${N}:0-0.css"><link rel="stylesheet" href="../b/nc-part:${N}:0.css">`, {
+        parts: [
+          { part: `nc-part:${N}:0-0`, mimeType: 'text/css', text: frameSheet },
+          // Named under the top's path: as each agent numbered its parts from 0 before.
+          { part: `nc-part:${N}:0`, mimeType: 'text/css', text: '.stray { color: green }' },
+        ],
+      }),
+    ],
+    { nonce: N, hash },
+  );
+  check("two documents' first parts are two placeholders, each its own document's digest for the agents' caches; a part a document names under another's path is not taken", () => {
+    assert.deepEqual(twoFirsts.digests, { [`nc-part:${N}:0`]: { digest: digestOf(topSheet), bytes: topSheet.length }, [`nc-part:${N}:0-0`]: { digest: digestOf(frameSheet), bytes: frameSheet.length } });
+    assert.deepEqual(twoFirsts.parts.map((p) => p._blob.digest), [digestOf(topSheet), digestOf(frameSheet)]);
+    const frameText = twoFirsts.blobs.find((b) => b.digest === twoFirsts.frames[0].doc._blob.digest).payload;
+    assert.ok(frameText.startsWith(`<link rel="stylesheet" href="../b/${digestOf(frameSheet).slice(7)}.css">`) && !frameText.includes(digestOf(topSheet).slice(7)), frameText);
   });
   const orphans = await stitch([frameResult([], '<div data-nc-ignored></div>'), frameResult([0], '<p>Account 4412</p><iframe src="nc-frame:Nonce1234:0"></iframe>'), frameResult([0, 0], '<p>deeper</p>')], { nonce: N, hash });
   check('a frame the frame it is in wrote no placeholder for, as one inside an element never described, is left out, with every frame under it', () => {

@@ -228,14 +228,28 @@ await h.scenario('full-site', async (t) => {
   t.section('what is stored');
   const har = await h.cliGetHar(captureId, { url: ref.url, project: PROJECT });
   // What every snapshot of the capture stored, its documents and parts, as the server keeps them.
+  const blobText = async (digest) =>
+    Buffer.from(await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=blob&digest=${digest}`, { headers: { 'x-netcapture-secret': h.SECRET } })).arrayBuffer()).toString('utf8');
   const shotBlobs = [];
+  // Each snapshot's hoisted sheets: the top document's and the same-origin frame's, each over 16 KB, by the blob its link names.
+  const hoisted = [];
+  const sheetOf = async (doc, id) => {
+    const hex = new RegExp(`<link rel="stylesheet" id="${id}" href="\\.\\./b/([0-9a-f]{64})\\.css">`).exec(doc)?.[1];
+    return hex ? blobText(`sha256:${hex}`) : '';
+  };
   for (const e of events.filter((ev) => ev.kind === 'snapshot' && !ev.skipped)) {
     const whole = (await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=event&n=${e.n}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json()).event;
-    for (const holder of [whole.detail.doc, ...(whole.detail.frames ?? []).map((f) => f.doc), ...(whole.detail.parts ?? [])]) {
-      const res = await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=blob&digest=${holder._blob.digest}`, { headers: { 'x-netcapture-secret': h.SECRET } });
-      shotBlobs.push(Buffer.from(await res.arrayBuffer()).toString('utf8'));
-    }
+    for (const holder of [whole.detail.doc, ...(whole.detail.frames ?? []).map((f) => f.doc), ...(whole.detail.parts ?? [])]) shotBlobs.push(await blobText(holder._blob.digest));
+    const frameDoc = whole.detail.frames?.find((f) => h.canonical(f.path) === h.canonical([0]))?.doc;
+    const topSheet = await sheetOf(await blobText(whole.detail.doc._blob.digest), 'big');
+    const frameSheet = frameDoc ? await sheetOf(await blobText(frameDoc._blob.digest), 'frame-big') : '';
+    hoisted.push({ reason: e.reason, top: topSheet.includes('.big-599 {') && !topSheet.includes('.frame-big-'), frame: frameSheet.includes('.frame-big-399 {') && !frameSheet.includes('.big-599') });
   }
+  t.check(
+    "the top document and the same-origin frame each hoist a sheet first; in every snapshot, the load's and those after it whose agents named their sheets from the cache, each document's sheet is its own",
+    hoisted.length >= 3 && hoisted.every((s) => s.top && s.frame),
+    JSON.stringify(hoisted),
+  );
   // The page's credentials are in its own source, which a body keeps as it was (docs/extension.md, What is not masked): they are looked for in the snapshots and events.
   const credentials = ['Tr0ub4dor', '4111111111111111', '4111 1111 1111 1111', `csrf-${token}`, `meta-${token}`];
   t.check(

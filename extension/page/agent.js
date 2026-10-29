@@ -2228,7 +2228,7 @@
       limits: Number.isSafeInteger(req.chars) && req.chars > 0 && req.chars < snapshotter.LIMITS.chars ? { ...snapshotter.LIMITS, chars: req.chars } : snapshotter.LIMITS,
     };
     const path = framePath();
-    const taken = snapshotter.take(options);
+    const taken = snapshotter.take({ ...options, path });
     sample('snapshot', taken.ms);
     const results = [{ ...(await snapshotter.finish(taken)), path }];
     for (const i of Array.isArray(req.adopt) ? req.adopt.slice(0, 8) : []) {
@@ -2240,7 +2240,7 @@
         doc = null;
       }
       if (!doc?.documentElement) continue;
-      const inner = snapshotter.take({ ...options, doc });
+      const inner = snapshotter.take({ ...options, doc, path: [...path, i] });
       results.push({ ...(await snapshotter.finish(inner)), path: [...path, i] });
     }
     return { results };

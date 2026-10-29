@@ -83,7 +83,12 @@
 // Resource layout: a resource URL is written as ../w/<scheme>/<host[:port]>
 // <path>, its query after %3F, relative to where the service worker stores
 // the document (s/<hex>), and a part as ../b/<placeholder>, which the service
-// worker replaces with the part's digest.
+// worker replaces with the part's digest. A placeholder carries the
+// document's path in window.frames before the part's number,
+// nc-part:<nonce>:<i>-<j>-<n> for the document at [i, j] and
+// nc-part:<nonce>:<n> for the top's, so that no two documents of a
+// snapshot, taken by one agent or by two, share one: the service worker
+// names every part's digest to every agent, by placeholder.
 //
 // The page's DOM is read through the DOM's own getters, never the
 // element's: a form's named fields shadow its properties (an input named
@@ -179,7 +184,7 @@
   let sheetCache = new WeakMap();
   /** The number of rules each linked sheet had when the agent first saw it. */
   const linkLengths = new WeakMap();
-  /** The sheets hoisted by each snapshot finished, by nonce, for done() to name by their digests. */
+  /** The sheets hoisted by each snapshot finished, by nonce, every document's it took, for done() to name by their digests. */
   const awaiting = new Map();
 
   // A quote in text too, so that what looks like an attribute of the
@@ -241,6 +246,9 @@
    *
    * `nonce` is the snapshot's, which the placeholders of its frames and
    * parts carry, so that nothing the page wrote can be taken for one;
+   * `path` the document's in window.frames from the top, which its parts'
+   * placeholders carry before their numbers, so that no other document of
+   * the snapshot names one of them;
    * `cacheKey` the capture's, for the sheet cache; `ignore` the selectors of
    * Never describe (ignoreSelectors()); `maskUrl` masks a URL (mask.js), or
    * is null, and `mask` false, with Mask credentials off; `limits` replaces
@@ -252,7 +260,7 @@
    * `parts` the sheets hoisted, { part, mimeType, text }; `reused` those
    * named by digest from the cache, { digest, bytes }.
    */
-  function take({ doc = root.document, nonce = 'n', cacheKey = '', ignore = [], maskUrl = null, mask = true, limits = LIMITS, clock = () => performance.now(), canvasPixels = limits.canvasPixels } = {}) {
+  function take({ doc = root.document, nonce = 'n', path = [], cacheKey = '', ignore = [], maskUrl = null, mask = true, limits = LIMITS, clock = () => performance.now(), canvasPixels = limits.canvasPixels } = {}) {
     const started = clock();
     const view = defaultViewOf.call(doc) ?? root;
     const docUrl = documentUrlOf.call(doc);
@@ -263,6 +271,8 @@
     let count = 0;
     let truncated = null;
     let partCount = 0;
+    /** What this document's parts' placeholders carry before their numbers: its path, each index and a `-`. */
+    const scope = Array.isArray(path) ? path.map((i) => `${i}-`).join('') : '';
     let pixels = 0;
     let htmlAt = -1;
     const urls = new Set();
@@ -443,7 +453,7 @@
       naming = null;
       over();
       if (text.length > limits.hoist) {
-        const part = `nc-part:${nonce}:${partCount++}`;
+        const part = `nc-part:${nonce}:${scope}${partCount++}`;
         chars += text.length;
         parts.push({ part, mimeType: 'text/css', text });
         // A sheet cut short is not kept to be named again.
@@ -892,7 +902,7 @@
       if (!w || !h) return [' data-nc-canvas="blank"', ''];
       if (pixels + w * h > canvasPixels) return [' data-nc-canvas="skipped"', ''];
       pixels += w * h;
-      const part = `nc-part:${nonce}:${partCount++}`;
+      const part = `nc-part:${nonce}:${scope}${partCount++}`;
       canvases.push({ el, part });
       // Longhands, so that a background colour of the page's own stays under it.
       return [` data-nc-canvas="${part}"`, canvasBackground(part)];
@@ -982,7 +992,10 @@
       }
     }
     if (taken.sheets.length) {
-      awaiting.set(taken.nonce, { key: taken.cacheKey, sheets: taken.sheets });
+      // An agent takes its own document and those it adopts under one nonce: done() names all their sheets.
+      const prior = awaiting.get(taken.nonce);
+      awaiting.delete(taken.nonce);
+      awaiting.set(taken.nonce, { key: taken.cacheKey, sheets: [...(prior?.key === taken.cacheKey ? prior.sheets : []), ...taken.sheets] });
       while (awaiting.size > 16) awaiting.delete(awaiting.keys().next().value);
     }
     const { canvases, sheets, ...rest } = taken;

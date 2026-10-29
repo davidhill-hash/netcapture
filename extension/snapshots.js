@@ -344,8 +344,12 @@ function withoutExcluded(html, frameUrl) {
  * A frame (data-nc-frame-url) or an object (data-nc-url) the capture leaves
  * out keeps its placeholder, data-nc-excluded, without its URL.
  *
- * Each part is hashed and its placeholder replaced with its digest; each
- * document, from the deepest frame up, has its frames' placeholders
+ * Each part is hashed and its placeholder replaced with its digest. A
+ * document's parts are named under its path in window.frames
+ * (nc-part:<nonce>:<i>-<j>-<n> at [i, j], page/snapshot.js), and one named
+ * otherwise is not taken, so that no two documents' parts are one
+ * placeholder in `digests`, which every agent is told. Each document, from
+ * the deepest frame up, has its frames' placeholders
  * replaced with `../s/<hex>` of the frame's own document, or about:blank
  * and data-nc-missing for one not taken, is masked, made well-formed and
  * hashed. A part or a frame's document too large for one upload is left
@@ -383,8 +387,10 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
   const htmls = new Map();
   for (const frame of frames) {
     let html = String(frame.html ?? '');
+    // Its own parts' placeholders: its path, then a number.
+    const own = new RegExp(`^nc-part:${nonce}:${frame.path.map((i) => `${Number(i)}-`).join('')}\\d+$`);
     for (const part of Array.isArray(frame.parts) ? frame.parts : []) {
-      if (!isObject(part) || typeof part.part !== 'string' || !part.part.startsWith(`nc-part:${nonce}:`)) continue;
+      if (!isObject(part) || typeof part.part !== 'string' || !own.test(part.part)) continue;
       const base64 = part.encoding === 'base64';
       const payload = base64 ? String(part.data ?? '') : String(part.text ?? '').toWellFormed();
       const bytes = base64 ? base64ToBytes(payload) : utf8.encode(payload);

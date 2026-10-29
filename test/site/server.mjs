@@ -2294,13 +2294,18 @@ const pages = {
        Promise.all([loaded('touch'), loaded('click')]).then(() => (document.body.dataset.ready = 'yes'));`,
     ),
 
-  /** A frame of the snapshot cases' own origin, with a frame of its own when `depth` is 1, its own style and a field. */
+  /**
+   * A frame of the snapshot cases' own origin, with a frame of its own when
+   * `depth` is 1, its own style, one over 16 KB, which a snapshot hoists as
+   * the top document hoists its own first, and a field.
+   */
   snapshotFrame: ({ token, depth }) =>
     html(
       `Frame ${token} ${depth}`,
       `<p class="framed">Same-origin frame ${depth}</p><label>City <input id="city" name="city" value="Leeds"></label>${depth < 2 ? `<iframe id="inner" src="frame?token=${token}&amp;depth=2" width="120" height="60"></iframe>` : ''}`,
       'document.body.dataset.ready = "yes";',
-      '<style>.framed { color: green; }</style>',
+      `<style>.framed { color: green; }</style>
+       <style id="frame-big">${Array.from({ length: 400 }, (_, i) => `.frame-big-${i} { color: rgb(10, ${i % 256}, 30); padding-left: ${i}px; }`).join('\n')}</style>`,
     ),
 
   /** The card form of another origin, its fields filled in by script. */

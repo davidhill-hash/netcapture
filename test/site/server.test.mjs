@@ -782,6 +782,7 @@ try {
     assert.ok(cases.match(/\.big-\d+ \{/g)?.length === 600 && cases.length > 30_000, 'the style over 16 KB');
     const frame = await (await fetch(local('/snapshot/frame?token=sc'))).text();
     assert.ok(frame.includes('src="frame?token=sc&amp;depth=2"') && !(await (await fetch(local('/snapshot/frame?token=sc&depth=2'))).text()).includes('<iframe'), frame);
+    assert.ok(frame.match(/\.frame-big-\d+ \{/g)?.length === 400 && frame.length > 20_000, "the frame's style over 16 KB");
     const card = await (await fetch(local('/snapshot/card?token=sc', 'pay'))).text();
     assert.ok(card.includes('autocomplete="cc-number"') && card.includes("value = '4111111111111111'"), card);
     assert.ok((await (await fetch(local('/snapshot/ad?token=sc&n=2', 'cdn'))).text()).includes('<p>Ad 2</p>'));

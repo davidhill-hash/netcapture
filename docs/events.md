@@ -471,7 +471,7 @@ recorded ([docs/extension.md](extension.md#snapshots-and-screenshots)).
 | `detail.viewport` | The top frame's viewport, as for an outline |
 | `detail.doc` | The top frame's document, a blob of HTML |
 | `detail.frames` | The frames taken in, each by its `path` (its index in `window.frames` of each frame above it, from the top), its masked URL and its document |
-| `detail.parts` | What the documents hold apart: stylesheets of more than 16 KB, and canvases, as WebP; at most 1,000, those past them named as `../b/missing-<n>` |
+| `detail.parts` | What the documents hold apart: stylesheets of more than 16 KB, and canvases, as WebP; at most 1,000, those past them named as `../b/missing-<n>`, in a frame's document with the frame's path before the number (`missing-1-0-3`) |
 | `detail.resources` | For each resource the documents name, and each stylesheet, font, image and media file the page loaded, the body the capture stored for it, through redirects: its URL, type and blob, and for one a redirect led elsewhere, the URL it was served from (`final`), which a stylesheet's own relative URLs resolve against, as Chrome resolved them. At most 1,000 |
 
 A reference's `_blob` is a blob of the capture's project, which `view=blob`

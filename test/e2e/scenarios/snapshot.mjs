@@ -408,6 +408,53 @@ await h.scenario('snapshot', async (t) => {
     JSON.stringify(grown.parts.map((p) => p.part)),
   );
 
+  t.section('parts of two documents');
+  // The top document and the same-origin frame's, each hoisting a sheet
+  // first, taken under one nonce as an agent takes its own and a frame it
+  // adopts, as two agents do in one snapshot. The worker names every part's
+  // digest to every agent (snapshots.js), in one map.
+  const pair = await ext.evaluate(async (id) => {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: id },
+      func: async () => {
+        const S = globalThis.netcaptureSnapshot;
+        const D = globalThis.netcaptureDescribe;
+        S.forget();
+        const frame = document.getElementById('same');
+        const index = [...Array(window.frames.length).keys()].find((i) => window.frames[i] === frame.contentWindow);
+        const opts = { ignore: D.ignoreSelectors(['.account']), maskUrl: globalThis.netcaptureMask.maskUrl, cacheKey: 'cap-pair', clock: () => 0 };
+        const both = async (nonce) => [await S.finish(S.take({ ...opts, nonce })), await S.finish(S.take({ ...opts, nonce, doc: frame.contentDocument, path: [index] }))];
+        const sheets = (r) => r.parts.filter((p) => p.mimeType === 'text/css');
+        const first = await both('Pair1');
+        const digests = {};
+        first.forEach((r, n) => sheets(r).forEach((p, i) => (digests[p.part] = { digest: `sha256:${String(n * 100 + i + 1).padStart(64, 'b')}`, bytes: p.text.length })));
+        S.done('Pair1', digests);
+        const again = await both('Pair2');
+        return {
+          index,
+          first: first.map((r) => sheets(r).map((p) => ({ part: p.part, big: p.text.includes('.big-599 {'), frameBig: p.text.includes('.frame-big-399 {') }))),
+          digests,
+          again: again.map((r) => ({ reused: r.reused.map((x) => x.digest), sheets: sheets(r).map((p) => p.part), links: r.html.match(/<link rel="stylesheet" id="(?:big|frame-big)" href="[^"]+">/g) ?? [] })),
+        };
+      },
+    });
+    return result;
+  }, tabId);
+  const [topFirst, frameFirst] = pair.first ?? [];
+  t.check(
+    "each document's parts are named under its path in window.frames, the top's empty, so that the top's first sheet and the frame's first are two placeholders",
+    topFirst?.length === 1 && topFirst[0].big && topFirst[0].part === 'nc-part:Pair1:0' &&
+      frameFirst?.length === 1 && frameFirst[0].frameBig && frameFirst[0].part === `nc-part:Pair1:${pair.index}-0`,
+    JSON.stringify(pair.first),
+  );
+  const own = (n) => `sha256:${String(n).padStart(64, 'b')}`;
+  t.check(
+    "once both are stored, each document's next snapshot names its own sheet by its own digest, the top's and the frame's taken under one nonce alike, and reads neither again",
+    pair.again?.[0]?.reused.includes(own(1)) && !pair.again[0].reused.includes(own(101)) && pair.again[0].sheets.length === 0 && pair.again[0].links.some((l) => l.includes(`../b/${own(1).slice(7)}.css`)) &&
+      pair.again[1]?.reused.includes(own(101)) && !pair.again[1].reused.includes(own(1)) && pair.again[1].sheets.length === 0 && pair.again[1].links.some((l) => l.includes(`../b/${own(101).slice(7)}.css`)),
+    JSON.stringify({ digests: pair.digests, again: pair.again }),
+  );
+
   t.section('budgets');
   const timed = await snapIn({ jump: 1, limits: { ms: 40, check: 10 } });
   t.check(
