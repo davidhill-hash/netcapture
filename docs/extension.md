@@ -365,7 +365,9 @@ the server, do not change when the operator lists the feature.
   bytes, as a JSON file served as `application/json` and as a download,
   refer to one blob, kept as the body that stored it gave it, the first of
   them or one that gave it back after the blob was uploaded: each is put
-  back as it is encoded, by Save .har and when bodies go inline alike.
+  back as it is encoded, by Save .har and when bodies go inline alike. A
+  blob's bytes are written once, when it is first kept, apart from what
+  counts the entries that refer to it, which changes without them.
 - **What this browser keeps**: for a capture that keeps every body with no
   limit, the popup shows how much the extension keeps in this browser
   (**in this browser**, as Chrome counts the extension's storage, every

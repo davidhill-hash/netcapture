@@ -265,10 +265,12 @@ project uses [Semantic Versioning](https://semver.org/).
   server's limit and one the 1 GiB of blobs waiting in the browser has no
   room for (`"queue-full"`), unless the capture has its blob already, which
   one more body refers to at no cost, however large that body's own upload,
-  as in base64 for the same bytes, would be. A chunk reply that does not
-  count the chunk's references, or a `have` the server does not know, as
-  from a server whose operator turned the feature off since recording
-  started, has that chunk sent again under its `seq` with its bodies inline,
+  as in base64 for the same bytes, would be. A blob's bytes are written to
+  the browser's storage once, when it is first kept. A chunk reply that
+  does not count the chunk's references, or a `have` the server does not
+  know, as from a server whose operator turned the feature off since
+  recording started, has that chunk sent again under its `seq` with its
+  bodies inline,
   and the capture's bodies inline from then on, as does a handshake that no
   longer lists the feature. A capture resumed after a service worker restart
   files its bodies against the request limit its policy pinned until its

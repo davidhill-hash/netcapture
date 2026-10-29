@@ -224,6 +224,7 @@ export function installFakeIndexedDB() {
       };
       const inRange = (range) => (key) => range == null || (range.includes ? range.includes(key) : compare(key, range) === 0);
       const store = {
+        transaction: t,
         add: (value) => write([name, 'add', undefined, structuredClone(value)]),
         put: (value, key) => write([name, 'put', meta.keyPath ? undefined : key, structuredClone(value)]),
         delete: (key) => write([name, 'delete', key]),

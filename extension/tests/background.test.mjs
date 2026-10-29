@@ -5076,6 +5076,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     const sentOps = ops(captureId, from);
     const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
     const rowsAfter = await store.blobRows(captureId, digests);
+    const payloadsAfter = await Promise.all(digests.map((digest) => store.blobPayload(captureId, digest)));
     const kept = server.blobs.get('blog');
     const stored = await store.localBlobBytes();
     const after = await send({ type: 'status' });
@@ -5110,7 +5111,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       assert.deepEqual(chunk.entries.map((e) => contentOf(e)._blob?.digest ?? contentOf(e).text), [digests[0], digests[0], digests[1], digests[2], SMALL]);
     });
     check('once the chunk is acknowledged, this browser keeps no payload of them, only that the server has them', () => {
-      assert.deepEqual(rowsAfter.map((r) => [r.state, r.blob, r.uses]), [['present', null, 0], ['present', null, 0], ['present', null, 0]]);
+      assert.deepEqual(rowsAfter.map((r, i) => [r.state, r.size, payloadsAfter[i], r.uses]), [['present', 0, null, 0], ['present', 0, null, 0], ['present', 0, null, 0]]);
       assert.equal(stored, 0);
       assert.deepEqual(after.blobs, { blobs: 0, bytes: 0 });
     });
@@ -5172,6 +5173,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     server.refuseBlob = null;
     const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
     const local = await store.blobRows(captureId, [sha256(Buffer.from(refusedText)), sha256(Buffer.from(OTHER))]);
+    const localPayloads = await Promise.all(local.map((r) => r && store.blobPayload(captureId, r.digest)));
     await stopAndDrain();
     check("a body whose blob the server refuses is left out of its entry, blob-rejected, or too large for the server after a 413, and the chunk goes", () => {
       assert.deepEqual(chunk.entries.map((e) => contentOf(e)), [
@@ -5181,9 +5183,9 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       // Nothing refers to them any more: their payloads are let go, and
       // what the server said of them is kept, for the capture's later
       // entries that refer to them again.
-      assert.deepEqual(local.map((r) => [r?.state, r?.reason, r?.blob, r?.uses]), [
-        ['rejected', 'blob-rejected', null, 0],
-        ['rejected', 'too-large-for-server', null, 0],
+      assert.deepEqual(local.map((r, i) => [r?.state, r?.reason, r?.size, localPayloads[i], r?.uses]), [
+        ['rejected', 'blob-rejected', 0, null, 0],
+        ['rejected', 'too-large-for-server', 0, null, 0],
       ]);
     });
   }
@@ -5427,6 +5429,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       await respond(captureId, first);
       await send({ type: 'flush' });
       const [committed] = await store.blobRows(captureId, [sha256(Buffer.from(bytes))]);
+      const committedPayload = await store.blobPayload(captureId, sha256(Buffer.from(bytes)));
       server.up = false;
       await respond(captureId, later);
       await send({ type: 'stop' });
@@ -5444,7 +5447,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
         .findLast((e) => e.request.url === later.url);
       const asSaved = har.log?.entries.find((e) => e.request.url === later.url);
       const got = (e) => (e ? [contentOf(e).text === later.body, contentOf(e).text?.length ?? null, contentOf(e).encoding ?? null] : null);
-      seen.push({ label, committed: [committed?.state, Boolean(committed?.blob)], saved: har.error ?? got(asSaved), inline: got(sent) });
+      seen.push({ label, committed: [committed?.state, Boolean(committed?.size || committedPayload)], saved: har.error ?? got(asSaved), inline: got(sent) });
     }
     const wanted = orders.map(([label, , , later]) => ({ label, committed: ['present', false], saved: [true, later.body.length, later.base64 ? 'base64' : null], inline: [true, later.body.length, later.base64 ? 'base64' : null] }));
     check('a body of the other encoding that gives a committed blob its payload back is saved and sent inline as it was recorded', () => {
@@ -5466,6 +5469,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     await respond(captureId, { url: 'https://blog.example.com/api/report.json', body: REPORT });
     await send({ type: 'flush' });
     const [committed] = await store.blobRows(captureId, [digest]);
+    const committedPayload = await store.blobPayload(captureId, digest);
     const from = server.posts.length;
     await respond(captureId, { url: 'https://blog.example.com/download/report.json', body: Buffer.from(REPORT).toString('base64'), mime: 'application/octet-stream', base64: true });
     const [queued] = await queuedEntries(captureId);
@@ -5474,7 +5478,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     const sent = server.posts.slice(from).filter((p) => p.captureId === captureId);
     const carried = sent.flatMap((p) => p.entries ?? []).find((e) => e.request.url.endsWith('/download/report.json'));
     check('on a server of 4,000,000 bytes, a download of a file uploaded as text refers to its blob, whose op in base64 would not fit', () => {
-      assert.deepEqual([committed?.state, Boolean(committed?.blob)], ['present', false]);
+      assert.deepEqual([committed?.state, Boolean(committed?.size || committedPayload)], ['present', false]);
       assert.deepEqual(contentOf(queued), { size: Buffer.byteLength(REPORT), mimeType: 'application/octet-stream', encoding: 'base64', _blob: { digest, bytes: Buffer.byteLength(REPORT) } });
       assert.deepEqual(contentOf(carried)?._blob, { digest, bytes: Buffer.byteLength(REPORT) });
       assert.deepEqual(sent.map((p) => p.op), ['chunk', 'finish']);

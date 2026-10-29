@@ -1693,7 +1693,7 @@ async function fileBlobs(run, entry) {
       // and one whose blob the server has however large its own op would be.
       kept: async (digest) => {
         const [row] = await store.blobRows(run.captureId, [digest]);
-        return row?.blob ? 'payload' : row?.state === 'present' ? 'server' : null;
+        return row?.size ? 'payload' : row?.state === 'present' ? 'server' : null;
       },
     });
   } catch (err) {
