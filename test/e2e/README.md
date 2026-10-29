@@ -71,7 +71,7 @@ exported from the `v1.0.0` tag:
 | `new-verify-old-server.mjs` | `npm run test:compat` | This checkout's conformance suite against release 1.0.0's reference server: only the `v1 clarifications` fail, the sections for the policy and events features and the chunk views are skipped, and a capture the server held is left as it was |
 | `new-cli-old-server.mjs` | `npm run test:compat` | This checkout's reports against release 1.0.0's reference server, which has no chunk views: `endpoints`, `channels`, `screens`, `coverage` and `export --format openapi` read a capture through its HAR download, a piece at a time, say of it what they say of the same HAR read from a file, and read only the listing when run again; `export --format wacz` writes the records, pages and list of the same HAR read from a file; `gc` and `gc --list` say the release keeps no blobs, and exit 1 |
 | `old-reference-server.mjs` | `npm run test:browser` | This checkout's extension records to release 1.0.0's reference server |
-| `old-extension.mjs` | `npm run test:browser` | Release 1.0.0's extension records to this checkout's reference server, and to the application when it is built, both with the events feature, whose replies it ignores |
+| `old-extension.mjs` | `npm run test:browser` | Release 1.0.0's extension records to this checkout's reference server, and to the application when it is built, both with the events feature, whose replies it ignores; this checkout's CLI reads its screens, and its WACZ writes the socket the release recorded as one entry, with its handshake and frames |
 
 ## Writing a scenario
 
