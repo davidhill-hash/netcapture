@@ -435,6 +435,76 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
   return { doc: top, frames: stitched, parts: [...parts.values()], blobs: [...blobs.values()], digests };
 }
 
+// --- masking what was typed --------------------------------------------------------
+
+/** Attributes whose values are a page's words or its links' URLs, which may hold a value typed; the others are what the markup reads (type, for, id, class, name, ...), and the snapshot's own. */
+const WORD_ATTRS = new Set(['value', 'title', 'alt', 'placeholder', 'label', 'content', 'summary', 'abbr', 'aria-label', 'aria-description', 'aria-valuetext', 'aria-placeholder', 'aria-roledescription']);
+const URL_ATTRS = new Set(['data-nc-href', 'data-nc-action', 'data-nc-formaction', 'data-nc-frame-url', 'data-nc-url', 'data-nc-srcset', 'data-nc-from']);
+const holdsWords = (name) => WORD_ATTRS.has(name) || URL_ATTRS.has(name) || (name.startsWith('data-') && !name.startsWith('data-nc-'));
+/** A letter or a digit: a value is masked only where it is not part of a longer word. */
+const ALNUM = /[\p{L}\p{N}]/u;
+/** Markup in a snapshot's document: a comment, a doctype, a tag. Its text, and the values of its attributes, are what is between and inside. */
+const MARKUP = /<!--[\s\S]*?-->|<![^>]*>|<\/?[A-Za-z][^>]*>/g;
+
+/**
+ * `text` with each of `forms` ([form, reason], the longest first) replaced
+ * with [masked:<reason>] where it stands between characters that are not
+ * letters or digits, and the whole of it, trimmed, when it is `exact`'s.
+ */
+function maskWords(text, forms, exact) {
+  const whole = exact.get(text.trim());
+  if (whole !== undefined) return text.replace(text.trim(), `[masked:${whole}]`);
+  let out = text;
+  for (const [form, reason] of forms) {
+    if (!out.includes(form)) continue;
+    let next = '';
+    let from = 0;
+    for (let i = out.indexOf(form); i !== -1; i = out.indexOf(form, i + 1)) {
+      const end = i + form.length;
+      if (i < from || (i > 0 && ALNUM.test(out[i - 1])) || (end < out.length && ALNUM.test(out[end]))) continue;
+      next += `${out.slice(from, i)}[masked:${reason}]`;
+      from = end;
+    }
+    out = from ? next + out.slice(from) : out;
+  }
+  return out;
+}
+
+/**
+ * A snapshot's document with the values typed into credential fields
+ * masked in what the page says: its text, outside its styles, and the
+ * values of attributes that hold words or a link's URL, never the markup
+ * (tag and attribute names, the values the markup reads, such as type,
+ * for and class, resource paths, comments and the snapshot's own meta), so
+ * that the document stays what it was. A value is replaced only where it
+ * is not part of a longer word, and one shorter than 6 characters only as
+ * the whole of a text or a value (design 6.4). `live` is
+ * PageRecorder.liveText()'s, or null for none.
+ */
+export function maskMarkup(html, live) {
+  if (!live || typeof html !== 'string' || !html) return html;
+  const forms = live.within.map(([value, reason]) => [value, reason]);
+  const short = [...live.exact.keys()].filter((value) => value.length < 6);
+  if (!forms.some(([form]) => html.includes(form)) && !short.some((value) => html.includes(value))) return html;
+  let out = '';
+  let from = 0;
+  let inStyle = false;
+  const text = (s) => (inStyle ? s : maskWords(s, forms, live.exact));
+  for (const m of html.matchAll(MARKUP)) {
+    out += text(html.slice(from, m.index));
+    from = m.index + m[0].length;
+    const tag = m[0];
+    const name = /^<\/?([A-Za-z][^\s/>]*)/.exec(tag)?.[1]?.toLowerCase() ?? '';
+    if (name === 'style') inStyle = tag[1] !== '/';
+    if (tag[1] === '!' || tag[1] === '/' || (name === 'meta' && /\sname="nc-snapshot"/.test(tag))) {
+      out += tag;
+      continue;
+    }
+    out += tag.replace(/(\s)([^\s=>"'/]+)="([^"]*)"/g, (whole, space, attr, value) => (holdsWords(attr.toLowerCase()) ? `${space}${attr}="${maskWords(value, forms, live.exact)}"` : whole));
+  }
+  return out + text(html.slice(from));
+}
+
 // --- screenshots -------------------------------------------------------------------
 
 /**

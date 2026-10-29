@@ -21,6 +21,7 @@ import {
   assetOf,
   fitSnapshot,
   isAsset,
+  maskMarkup,
   resourceMap,
   screenshotParams,
   selectFrames,
@@ -326,6 +327,59 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
     refused = err;
   }
   check('a nonce a page could guess is refused', () => assert.match(String(refused), /nonce/));
+}
+
+// --- masking what was typed --------------------------------------------------------
+/** What PageRecorder.liveText() gives for these values typed into credential fields. */
+const liveOf = (entries) => {
+  const exact = new Map(entries);
+  return { exact, within: [...exact].filter(([value]) => value.length >= 6).sort((a, b) => b[0].length - a[0].length) };
+};
+{
+  const live = liveOf([
+    ['password', 'password'],
+    ['shadow', 'password'],
+    ['123456', 'one-time-code'],
+    ['4321', 'pin'],
+  ]);
+  const html = [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="nc-snapshot" content="1; url=https://blog.example.com/?code=123456; t=1789123456789">',
+    '<style>input[type=password] { border: 1px solid } .shadow-box { color: red }</style></head><body>',
+    '<label for="password">Password</label><input type="password" name="password" id="password" autocomplete="current-password" class="password shadow" data-nc-masked="password" value="••••••••">',
+    '<x-host><template shadowrootmode="open" shadowrootdelegatesfocus><b>shadow</b></template></x-host>',
+    '<img src="../w/https/blog.example.com/a.png%3Fv=123456" alt="code 123456"><link rel="stylesheet" href="../b/9123456f.css"><iframe src="../s/0123456789abcdef"></iframe>',
+    '<!-- nc-collapsed: 123,456 more tr -->',
+    '<p>Order 1234567, code 123456.</p><p>shadowed passwords stay</p><span> 4321 </span><span>14321</span>',
+    '<input value="123456" data-x="pin password" title="password">',
+    '</body></html>',
+  ].join('');
+  const out = maskMarkup(html, live);
+  check("a document's markup is never masked: tag and attribute names, the values the markup reads (type, for, id, class, name, autocomplete), its styles, comments, paths and snapshot meta stay as they are", () => {
+    for (const kept of [
+      '<meta name="nc-snapshot" content="1; url=https://blog.example.com/?code=123456; t=1789123456789">',
+      '<style>input[type=password] { border: 1px solid } .shadow-box { color: red }</style>',
+      '<label for="password">',
+      '<input type="password" name="password" id="password" autocomplete="current-password" class="password shadow" data-nc-masked="password" value="••••••••">',
+      '<template shadowrootmode="open" shadowrootdelegatesfocus>',
+      'src="../w/https/blog.example.com/a.png%3Fv=123456"',
+      'href="../b/9123456f.css"',
+      'src="../s/0123456789abcdef"',
+      '<!-- nc-collapsed: 123,456 more tr -->',
+    ])
+      assert.ok(out.includes(kept), kept);
+  });
+  check("a value typed into a credential field is masked in the page's text and in the values of attributes that hold words, only where it is not part of a longer word, and a short one only as the whole text", () => {
+    assert.ok(out.includes('<label for="password">Password</label>'), out);
+    assert.ok(out.includes('<b>[masked:password]</b>'), out);
+    assert.ok(out.includes('alt="code [masked:one-time-code]"'), out);
+    assert.ok(out.includes('<p>Order 1234567, code [masked:one-time-code].</p><p>shadowed passwords stay</p><span> [masked:pin] </span><span>14321</span>'), out);
+    assert.ok(out.includes('<input value="[masked:one-time-code]" data-x="pin [masked:password]" title="[masked:password]">'), out);
+  });
+  check('a document none of the values are in is the same string, and with none typed it is left alone', () => {
+    const plain = '<p>nothing typed here</p>';
+    assert.equal(maskMarkup(plain, live), plain);
+    assert.equal(maskMarkup(html, null), html);
+  });
 }
 
 // --- screenshots and size -----------------------------------------------------------

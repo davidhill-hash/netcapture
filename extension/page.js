@@ -707,12 +707,6 @@ export class PageRecorder {
     return clip(live ? maskLive(masked, live) : masked, TITLE_MAX_CHARS) || undefined;
   }
 
-  /** Text a page shows, as a snapshot's document holds it, with the values typed into credential fields masked in it. */
-  maskText(text) {
-    const live = this.mask ? this.liveText() : null;
-    return live ? maskLive(text, live) : text;
-  }
-
   /** A URL as an event carries it: masked, and clipped. */
   url(raw) {
     return typeof raw === 'string' && raw ? clip(this.maskUrl(raw), URL_MAX_CHARS) : undefined;

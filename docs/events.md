@@ -502,7 +502,9 @@ every rule):
   data-nc-adopted>`, and shadow roots, open and closed, declarative
   `<template shadowrootmode>`;
 - form fields hold what they held, a credential's value as eight bullets and
-  `data-nc-masked`, with Mask credentials on;
+  `data-nc-masked`, with Mask credentials on, and a value typed into a
+  credential field is masked where the text, or an attribute that holds
+  words, shows it as a word of its own, never in the markup;
 - `<a id="nc-scroll">` stands where the page was scrolled to;
 - an element never described is an empty one of its size,
   `data-nc-ignored`; past 100 rows, items or options in a row, the rest are

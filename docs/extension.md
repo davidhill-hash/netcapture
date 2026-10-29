@@ -837,8 +837,13 @@ snapshot's HTML: neither the extension nor the web UI renders it.
   the page's world: no `postMessage` passes between frames, which a page
   could see. It then waits for the requests under way to be filed, at most
   3 seconds, stitches the documents from the deepest frame up, each
-  frame's placeholder becoming its document's digest, masks their text with
-  the values typed into credential fields, and hashes them. Canvases are
+  frame's placeholder becoming its document's digest, masks the values
+  typed into credential fields where their text, or an attribute that
+  holds words (a value, a title, an alt, a `data-*` attribute, a link's
+  URL), has one as a word of its own, never in the markup (tag and
+  attribute names, `type`, `for`, `class`, styles, resource paths), so
+  that a password such as "password" leaves `type="password"` as it is,
+  and hashes them. Canvases are
   encoded to WebP after the walk, off it, at most 16 megapixels in all. A
   tab that loads another page while its snapshot or screenshot is under
   way, or whose top frame the survey finds on a page not recorded, records

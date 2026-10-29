@@ -28,7 +28,7 @@ import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.j
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
-import { AssetsMap, SCREENSHOT_LIMITS, SnapshotRecorder, isAsset, screenshotParams } from './snapshots.js';
+import { AssetsMap, SCREENSHOT_LIMITS, SnapshotRecorder, isAsset, maskMarkup, screenshotParams } from './snapshots.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -1889,7 +1889,7 @@ function shotDeps(run) {
       return blobOpBytes({ captureId: run.captureId, project: run.config.project, ...blob }) <= limit - BLOB_OP_MARGIN;
     },
     room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
-    maskText: (text) => run.page.maskText(text),
+    maskText: (html) => maskMarkup(html, run.page.mask ? run.page.liveText() : null),
     // A frame of the netcapture server, or one the exclude filter leaves out, is not named in its parent's snapshot.
     frameUrl: (url) => run.page.frameMayArm({ frameUrl: url }),
     // The requests under way when a snapshot is stitched, filed, at most

@@ -95,9 +95,11 @@ usually act as the recorded user until those sessions expire.
   serializes the pages recorded, and the frames inside them, as HTML with
   every script, handler, `javascript:` URL, `<base>` and `<meta
   http-equiv>` removed, links and forms moved out of `href` and `action`,
-  and a credential field's value as bullets with Mask credentials on; the
-  service worker asks each frame for it through `chrome.scripting`, never
-  through the page. With **Screenshots** on, it keeps images of the active
+  and a credential field's value as bullets with Mask credentials on, and
+  the service worker masks a value typed into a credential field where the
+  page's text, or an attribute that holds words, shows it as a word of its
+  own, never in the markup; it asks each frame for it through
+  `chrome.scripting`, never through the page. With **Screenshots** on, it keeps images of the active
   tab, which are never masked. Both are stored as blobs on a server with
   the blobs feature. Neither the extension nor the web UI renders a
   snapshot's HTML: the web UI lists snapshots and saves each as a ZIP, and

@@ -676,7 +676,10 @@ project uses [Semantic Versioning](https://semver.org/).
   as `\3c `, those over 16 KB and canvases (WebP, after the walk) as parts
   (at most 1,000, so that the event always fits),
   shadow roots open and closed as declarative templates, form state with a
-  credential's value as eight bullets, the scroll position, long runs past
+  credential's value as eight bullets (and the worker masks a value typed
+  into a credential field where the text, or an attribute that holds
+  words, shows it as a word of its own, never in the markup), the scroll
+  position, long runs past
   100 collapsed, elements never described as empty ones of their size, and
   budgets of 100,000 elements, 8 million characters and 250 ms, past which
   it closes what is open and says so. The resources it uses are written as
