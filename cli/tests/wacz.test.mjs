@@ -928,7 +928,8 @@ try {
   const shotsLog = logOf(snapEntries, { pages: snapPages, events: snapEvents, capture: masked });
   const shots = await exportLog('snapshots', shotsLog, { blob: readBlob });
   const W = readWacz(shots.bytes);
-  const resourceLines = W.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+  const resourceLinesOf = (w) => w.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+  const resourceLines = resourceLinesOf(W);
   const resourceOf = (uri) => resourceLines.filter((l) => l.json.url === uri).map((l) => recordAt(W.warc, l));
   check('a DOM snapshot: a resource record of each of its documents at urn:netcapture:dom:<url>, of HTML, dated when it was taken', () => {
     const tops = resourceOf(`urn:netcapture:dom:${ORIGIN}/admin/posts`);
@@ -976,6 +977,18 @@ try {
     assert.equal(second.id, 'page_2');
     assert.equal(second.text, undefined, 'a page with no snapshot has no text');
     assert.equal(shots.summary.texts, 1);
+  });
+  // A stylesheet part of 4.2 MB, which as a data: URL alone is more than the 5,000,000 characters a document's text is read within.
+  const bigSheet = put(`.x{content:"${'a'.repeat(4_200_000)}"}`);
+  const bigDoc = put(`${snapHead}<html><head><title>Big</title><link rel="stylesheet" href="../b/${bigSheet.digest.slice(7)}.css"></head><body><h1>Visible heading words</h1></body></html>`);
+  const bigEvent = { ...snapshotEvent('b.1', T0 + 1000, 'load', bigDoc), detail: { format: 'snapshot/1', doc: { mimeType: 'text/html', _blob: bigDoc }, parts: [{ mimeType: 'text/css', _blob: bigSheet }] } };
+  const big = await exportLog('snapshot-big-part', logOf([snapEntries[0]], { pages: [snapPages[0]], events: [bigEvent], capture: masked }), { blob: readBlob });
+  check("pages.jsonl: a page's text is read from its snapshot as recorded, before a large stylesheet part is put back in it as a data: URL", () => {
+    const bigWacz = readWacz(big.bytes);
+    const html = resourceLinesOf(bigWacz).map((l) => recordAt(bigWacz.warc, l).block.toString('utf8')).find((t) => t.includes('Visible heading words'));
+    assert.ok(html && html.length > 5_000_000 && html.includes('href="data:text/css;base64,'), 'the record has the part put back');
+    assert.equal(bigWacz.pages[1].text, 'Visible heading words');
+    assert.equal(big.summary.texts, 1);
   });
   check('a page\'s first screenshot is its thumbnail, at urn:thumbnail:<url> as its page line names it, an image/webp of its bytes', () => {
     const thumbs = resourceLines.filter((l) => l.json.url.startsWith('urn:thumbnail:'));

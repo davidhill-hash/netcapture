@@ -436,8 +436,11 @@ function base64Of(bytes) {
 
 /**
  * The documents of snapshot `event`, an event as `view=event` gives it, as
- * a WACZ holds them: [{ path, url, html }], the top frame's first, `path`
- * a frame's index path, `url` its URL as the event names it.
+ * a WACZ holds them: [{ path, url, html, text }], the top frame's first,
+ * `path` a frame's index path, `url` its URL as the event names it, and
+ * `text` the document as the snapshot holds it, before its parts are put
+ * back in it, which is what a page's text is read from: a stylesheet part
+ * of megabytes as a data: URL would take all a tokenizer reads.
  *
  * In each, every path of the resource layout is the absolute URL it stands
  * for, its fragment kept; every part (`../b/<hex>.<ext>`) is a data: URL of
@@ -488,7 +491,7 @@ export async function archiveDocuments(event, { blob, name }) {
     let html = absolute(doc.text);
     html = html.replace(/\.\.\/b\/([0-9a-f]{64})\.[a-z0-9]{1,8}/g, (m, digest) => inline.get(digest) ?? m);
     html = html.replace(/"\.\.\/s\/([0-9a-f]{64})"/g, (m, digest) => (named.has(digest) ? `"${named.get(digest).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : m));
-    return { path: doc.path, url: doc.url, html };
+    return { path: doc.path, url: doc.url, html, text: doc.text };
   });
   return { docs: out, parts: inline.size, missing };
 }

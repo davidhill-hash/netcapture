@@ -967,7 +967,8 @@ declarative shadow root's and a textarea's included, without the head,
 styles, a select's options, a template that is no shadow root's, or an
 element `hidden` or `aria-hidden`, its whitespace collapsed, at most
 100,000 characters, and as far as the tokenizer reads, 20,000 tags and
-5 MB a document. What a snapshot holds is masked as it was recorded, so
+5 MB a document as the snapshot holds it, before its stylesheet and canvas
+parts are put back in its record as `data:` URLs. What a snapshot holds is masked as it was recorded, so
 its text is too. A page's document is the document request
 filed under it that started when the page did, as the extension and
 DevTools start a page, and when that is a redirect, the document its

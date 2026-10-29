@@ -55,4 +55,4 @@ export declare function archiveDocuments(
     blob: (digest: string) => Promise<Uint8Array | null>;
     name: (doc: { path: number[]; url: string; digest: string }) => string;
   },
-): Promise<{ docs: { path: number[]; url: string; html: string }[]; parts: number; missing: number } | null>;
+): Promise<{ docs: { path: number[]; url: string; html: string; text: string }[]; parts: number; missing: number } | null>;

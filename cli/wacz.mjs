@@ -1248,8 +1248,10 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     counts.snapshots += 1;
     if (typeof event.page === 'string') {
       const was = pageTexts.get(event.page);
-      // The top frame's text, then its frames', as the page showed them together.
-      if (!was || was.t <= event.t) pageTexts.set(event.page, { t: event.t, text: built.docs.map((doc) => visibleText(doc.html)).filter(Boolean).join(' ').slice(0, TEXT_MAX).replace(/[\ud800-\udbff]$/, '') });
+      // The top frame's text, then its frames', as the page showed them
+      // together: read from each document as the snapshot holds it, within
+      // the tokenizer's 5 MB, before its parts are put back as data: URLs.
+      if (!was || was.t <= event.t) pageTexts.set(event.page, { t: event.t, text: built.docs.map((doc) => visibleText(doc.text)).filter(Boolean).join(' ').slice(0, TEXT_MAX).replace(/[\ud800-\udbff]$/, '') });
     }
   }
 
