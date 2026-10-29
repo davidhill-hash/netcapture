@@ -32,7 +32,12 @@
 // --format bundle` writes the page's folder with its snapshot, screenshot
 // and outline, and its stylesheets and images. No credential the page
 // holds, and not the netcapture secret, is anywhere the capture is stored
-// or exported.
+// or exported. Then Full site against a server without blobs, as Vercel's
+// default is, with a request limit of 4,000,000 bytes: the popup says it
+// stores no snapshots or screenshots and the body limit that sets, and a
+// capture pins them off, records none, and marks a body over the limit too
+// large for the server; and the same with uploading off, its outlines kept
+// in this browser.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -475,6 +480,71 @@ await h.scenario('full-site', async (t) => {
     await ui.close();
     await app.stop?.();
   }
+
+  // --- Full site where snapshots and screenshots cannot be kept ------------------------
+  // A server without blobs, as a Vercel deployment is by default (decision
+  // 6), with a request limit of 4,000,000 bytes, about Vercel's: the popup
+  // says so under Full site, with the body limit that server's limit sets,
+  // and a capture pins snapshots and screenshots off, records none, and
+  // marks a body over the limit, as Network only would against it.
+  t.section('no blobs');
+  const plain = await h.startReferenceServer({ dataDir: await h.newDir('server-plain'), env: { NETCAPTURE_FEATURES: 'policy,events', NETCAPTURE_MAX_CHUNK_BYTES: '4000000' } });
+  await ext.setSettings({ serverBase: plain.url });
+  const plainNote = await ext.waitForPopup((p) => p.record?.preset === 'full' && /^This server/.test(p.record.blobsNote ?? ''), { what: 'the note of a server without blobs' });
+  t.check(
+    'against a server without blobs, the popup says under Full site that it stores no snapshots or screenshots, and the body limit its request limit sets',
+    plainNote.record.blobsNote === 'This server does not store snapshots or screenshots, and bodies are limited to about 3.9 MB (2.9 MB binary); the server operator can enable blobs.',
+    JSON.stringify(plainNote.record.blobsNote),
+  );
+  /**
+   * Start a capture of Full site, walk `path` in the tab until `settled`,
+   * take Snapshot now, wait for its outline (`server` the one it reaches,
+   * or none) and stop: { policy, events, captureId }.
+   */
+  const walkWithout = async (label, path, { server = null, recorded = [], settled = (p) => h.pageDone(p, { timeout: 60_000 }) } = {}) => {
+    const begun = await ext.startCapture({ label, project: PROJECT });
+    await ext.waitForAttached([tabId]);
+    await page.goto(site.url(path));
+    await settled(page);
+    if (recorded.length) await ext.waitForAllRecorded(recorded, { server, project: PROJECT, timeout: 30_000 });
+    const where = { server, project: PROJECT };
+    await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'load' && e.tab === tabId, { ...where, what: 'the outline of the load', timeout: 30_000 });
+    // Snapshot now, which takes an outline where a snapshot cannot be taken.
+    await ext.snapshotNow();
+    await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'manual' && e.tab === tabId, { ...where, what: 'the outline of Snapshot now', timeout: 30_000 });
+    await ext.stopCapture();
+    const captureId = begun.state.captureId;
+    return { policy: begun.state.policy, captureId, events: await ext.capturedEvents({ server, project: PROJECT, captureId }) };
+  };
+  const plainToken = h.token('fs-plain');
+  const bare = await walkWithout('full site, no blobs', `/blobs-page?token=${plainToken}&text=5000000&binary=100&post=100&frame=100`, { server: plain, recorded: [`${plainToken}-text`, `${plainToken}-small`] });
+  const bareHar = await h.cliGetHar(bare.captureId, { url: plain.url, project: PROJECT });
+  const tooLarge = bareHar.log.entries.find((e) => e.request.url.includes(`${plainToken}-text`))?.response.content ?? null;
+  const pinnedOff = (policy) => h.canonical(policy?.off) === h.canonical({ snapshots: 'server', screenshots: 'server' }) && policy.snapshots === false && policy.screenshots === false && policy.bodies === 'all' && policy.maxBodyBytes === null && policy.outlines === true;
+  t.check(
+    'a Full-site Start against it pins snapshots and screenshots off for the server, with its request limit, every body with no limit and outlines on',
+    pinnedOff(bare.policy) && bare.policy.server?.blobs === false && bare.policy.server.maxChunkBytes === 4_000_000,
+    JSON.stringify(bare.policy),
+  );
+  t.check(
+    'the capture records no snapshot or screenshot, its outlines reach the server, and a body over the limit is marked too large for it',
+    !bare.events.some((e) => e.kind === 'snapshot' || e.kind === 'screenshot') && bare.events.some((e) => e.kind === 'outline') &&
+      tooLarge?._bodySkipped === 'too-large-for-server' && (tooLarge.text ?? '').length < 1000,
+    JSON.stringify({ kinds: [...new Set(bare.events.map((e) => e.kind))], tooLarge: tooLarge && { ...tooLarge, text: tooLarge.text?.slice(0, 40) } }),
+  );
+
+  // With uploading off, which leaves no server to keep a snapshot's blobs on their way to.
+  t.section('uploading off');
+  await ext.setSettings({ uploadEnabled: false });
+  await ext.waitForPopup((p) => p.record?.preset === 'full' && /^Uploading is off/.test(p.record.blobsNote ?? ''), { what: 'the note with uploading off' });
+  const offToken = h.token('fs-off');
+  const kept = await walkWithout('full site, uploading off', `/snapshot/cases?token=${offToken}`, { settled: ready });
+  t.check(
+    'a Full-site capture with uploading off pins snapshots and screenshots off, with no server, and records none, its outlines kept in this browser',
+    pinnedOff(kept.policy) && kept.policy.server === null && !kept.events.some((e) => e.kind === 'snapshot' || e.kind === 'screenshot') && kept.events.filter((e) => e.kind === 'outline').length >= 2,
+    JSON.stringify({ policy: kept.policy, kinds: [...new Set(kept.events.map((e) => e.kind))] }),
+  );
+  await ext.setSettings({ uploadEnabled: true, serverBase: ref.url });
 
   const ms = events.filter((e) => e.kind === 'snapshot' && typeof e.ms === 'number').map((e) => e.ms);
   t.note(`snapshots ${ms.length}, serializer ms ${ms.join(', ')}; ${stopped.state.uploaded} requests uploaded`);
