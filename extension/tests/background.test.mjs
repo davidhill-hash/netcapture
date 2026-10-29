@@ -6045,6 +6045,36 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   server.features = null;
 }
 {
+  // Reload open tabs at Start, by what the tab's current entry says of how
+  // it was reached: only one reached by a GET is reloaded, as DevTools'
+  // Page.reload sends again what the entry was loaded with, a POST
+  // included, with no prompt; an entry a person reloaded says `reload`,
+  // whatever it was first, and any other is loaded again at its URL.
+  const history = screenshots.history;
+  storage.record = { ...ACTIONS, actions: false, reloadAtStart: true };
+  server.features = ['policy', 'events'];
+  const asked = {};
+  for (const transitionType of ['reload', 'form_submit', 'other', 'typed', 'link']) {
+    screenshots.history = { currentIndex: 0, entries: [{ id: 1, url: 'https://example.com/', transitionType }] };
+    const before = commands.length;
+    await send({ type: 'start', label: `reload-${transitionType}`, project: 'blog' });
+    await until(() => commands.slice(before).some((c) => c.target.tabId === 7 && ['Page.reload', 'Page.navigate'].includes(c.method)), `the tab open at Start loaded again (${transitionType})`);
+    asked[transitionType] = commands
+      .slice(before)
+      .filter((c) => c.target.tabId === 7 && ['Page.reload', 'Page.navigate'].includes(c.method))
+      .map((c) => [c.method, c.params]);
+    await stopAndDrain();
+  }
+  check('a tab open at Start is reloaded only when its entry was reached by a GET; one a person reloaded, or a form submitted, or any other, is loaded again at its URL', () => {
+    const navigate = [['Page.navigate', { url: 'https://example.com/' }]];
+    const reload = [['Page.reload', { ignoreCache: true }]];
+    assert.deepEqual(asked, { reload: navigate, form_submit: navigate, other: navigate, typed: reload, link: reload });
+  });
+  screenshots.history = history;
+  storage.record = null;
+  server.features = null;
+}
+{
   // Page snapshots alone, without Actions or Outlines: the agent is armed
   // to ask for snapshots, and records no action.
   storage.record = { ...ACTIONS, actions: false, snapshots: true };

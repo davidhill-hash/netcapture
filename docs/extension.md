@@ -130,7 +130,7 @@ codebases or clients apart on a shared server.
 | Outlines | off | Record what the page shows, as outlines: its landmarks, headings, forms, the controls it shows with what each holds, its dialogs and status messages, and the first rows of its tables and items of its lists, once the page has settled after it loaded, after a click, a submit or Enter, a route change, a change the page made to answer what was typed, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Page activity](#page-activity)). A credential's value is masked with Mask credentials on. |
 | Page snapshots | off | Record the page as it stood, as **snapshots**: its HTML and styles after its scripts ran, with every script removed and its links made inert, and its frames, stitched together, once the page has settled after it loaded, a route change, or a click, a submit or Enter that changed what it shows, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Snapshots and screenshots](#snapshots-and-screenshots)). The stylesheets, fonts, images and media the page loads are kept as blobs at any size, of the types **Response bodies** keeps: with Text only, stylesheets, and fonts and images not at all. Needs a server with the `blobs` feature: without one, or with uploading off, nothing is snapshotted, and the popup says so. A credential's value is masked with Mask credentials on. |
 | Screenshots | off | Record what the active tab shows, as a WebP image, after each snapshot, or with Page snapshots off after each outline, at most one every 2 seconds. **Screenshots are not masked**: whatever is on screen, a credential included, is in them, which the popup says beside the switch. Needs a server with the `blobs` feature, as snapshots do. |
-| Reload open tabs at Start | off | Reload the tabs open when recording starts, on the page sites chosen, or with no page stream on every tab recorded, so that their first page is recorded whole, its stylesheets and images included, as a snapshot of it needs. A page reached by submitting a form is loaded again at its URL, never submitted again. With Page snapshots on and this off, the popup says that the first page of each tab open is incomplete. |
+| Reload open tabs at Start | off | Reload the tabs open when recording starts, on the page sites chosen, or with no page stream on every tab recorded, so that their first page is recorded whole, its stylesheets and images included, as a snapshot of it needs. Only a page reached by typing, a bookmark, a search or a link is reloaded; any other, as one a form submitted or the person reloaded, is loaded again at its URL, never submitted again. With Page snapshots on and this off, the popup says that the first page of each tab open is incomplete. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
@@ -1461,10 +1461,14 @@ masked.
 - A snapshot of a tab open when recording started, whose stylesheets and
   images loaded before the debugger attached, names resources the capture
   has no body for (`missing`): **Reload open tabs at Start** loads them
-  again. Whether a tab's last navigation submitted a form, which is loaded
-  again at its URL rather than reloaded, is read from Chrome's navigation
-  history, which says a form was submitted, not with which method; a page a
-  GET form led to is loaded again as a reload would.
+  again. How a tab's current page was reached is read from Chrome's
+  navigation history, which says how (typed, a link, a form, a reload) but
+  not with which method: only a page reached by typing, a bookmark, a
+  search or a link is reloaded, without the cache; any other, a page a form
+  submitted or one the person reloaded since among them, is loaded again at
+  its URL, never sent again, as DevTools' reload would send a POST again
+  with no prompt. Such a page is loaded with the cache, so a stylesheet or
+  an image served from Chrome's memory cache may still have no body.
 - A canvas the page drew from another origin's image cannot be read
   (`data-nc-canvas="tainted"`), and is empty in the snapshot; one larger
   than the 16 megapixels a snapshot encodes in all is left so

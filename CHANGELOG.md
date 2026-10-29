@@ -715,8 +715,10 @@ project uses [Semantic Versioning](https://semver.org/).
   and need the `blobs` feature as snapshots do.
 - **Reload open tabs at Start**, a switch beside them: each tab open when
   recording starts, on the page sites, is reloaded once attached, so that
-  its first page is recorded whole; a page a form submitted is loaded again
-  at its URL, never submitted again. The policy pins it as `reloadAtStart`.
+  its first page is recorded whole; only a page reached by typing, a
+  bookmark, a search or a link is reloaded, and any other, as one a form
+  submitted, even if the person reloaded it since, is loaded again at its
+  URL, never submitted again. The policy pins it as `reloadAtStart`.
   With Page snapshots on and the switch off, the popup says the first page
   of each tab open is incomplete.
 - `netcapture snapshot <id> <ref>` writes a snapshot, named or the next one

@@ -1917,12 +1917,23 @@ function blobLimit(run) {
 const FILED_MS = 3000;
 
 /**
+ * How a tab's current entry was reached, when that was always a GET: typed
+ * or pasted, a bookmark, a start page, a search, a link. A form's submit
+ * may be a POST, and an entry a person reloaded, or one restored, says
+ * `reload` or `other` whatever it was loaded with.
+ */
+const GET_TRANSITIONS = new Set(['typed', 'address_bar', 'auto_bookmark', 'auto_toplevel', 'generated', 'keyword', 'keyword_generated', 'link']);
+
+/**
  * Reload a tab open at Start (Reload open tabs at Start), so that its first
- * page is recorded whole: a page whose last navigation submitted a form is
- * loaded again at its URL, never submitted again, and any other reloaded
- * without the cache. Through sendCommandWithin(), so that a tab showing a
- * dialog holds nothing up; it is reloaded once it answers. Only a web page
- * on the page sites, or with no page stream on, any web page recorded.
+ * page is recorded whole: a page whose current entry was reached by a GET
+ * (GET_TRANSITIONS) reloaded without the cache, and any other loaded again
+ * at its URL, never submitted again. DevTools' Page.reload sends again what
+ * the entry was loaded with, a POST included, with no prompt: a page a form
+ * submitted and the person reloaded since says `reload`, and would repeat
+ * an order. Through sendCommandWithin(), so that a tab showing a dialog
+ * holds nothing up; it is reloaded once it answers. Only a web page on the
+ * page sites, or with no page stream on, any web page recorded.
  */
 async function reloadTab(run, tabId, url) {
   if (!run.reloadAtStart || !/^https?:/i.test(String(url ?? ''))) return;
@@ -1930,10 +1941,11 @@ async function reloadTab(run, tabId, url) {
   try {
     const history = await sendCommandWithin({ tabId }, 'Page.getNavigationHistory', {});
     const current = history?.entries?.[history.currentIndex];
-    if (current?.transitionType === 'form_submit' && /^https?:/i.test(String(current.url ?? ''))) {
-      await sendCommandWithin({ tabId }, 'Page.navigate', { url: current.url });
-    } else {
+    const again = /^https?:/i.test(String(current?.url ?? '')) ? current.url : url;
+    if (GET_TRANSITIONS.has(current?.transitionType)) {
       await sendCommandWithin({ tabId }, 'Page.reload', { ignoreCache: true });
+    } else {
+      await sendCommandWithin({ tabId }, 'Page.navigate', { url: again });
     }
   } catch (err) {
     console.warn('[har] reload at start', String(err));
