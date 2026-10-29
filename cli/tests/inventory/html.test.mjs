@@ -12,13 +12,16 @@
 // and what a rules file adds to it; url-attributes; a DOM snapshot read
 // through data-nc-href, data-nc-action and data-nc-formaction, with the
 // facts of the same page's HTML; deep nesting, unclosed elements and the
-// caps.
+// caps. And the text a document shows (visibleText()), as a WACZ's pages
+// give it: the body's, a declarative shadow root's and a textarea's, not
+// the head's, a style's, a select's, an inert template's or a hidden
+// element's, words of two blocks kept apart, clipped, in linear time.
 //
 //   node cli/tests/inventory/html.test.mjs
 
 import assert from 'node:assert/strict';
 
-import { CONVENTIONS, LIMITS, PAGE_LIMITS, decodeEntities, htmlFacts, pageFacts, scanTags, tokenize } from '../../inventory/html.mjs';
+import { CONVENTIONS, LIMITS, PAGE_LIMITS, TEXT_MAX, decodeEntities, htmlFacts, pageFacts, scanTags, tokenize, visibleText } from '../../inventory/html.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -289,6 +292,42 @@ check('the tokenizer gives start tags, end tags and text in order, and says when
   const read = tokenize('a<p class=x>b &amp; c</p><!-- d --><br/>e < f', { onStart: (name, attrs) => seen.push(['start', name, { ...attrs }]), onEnd: (name) => seen.push(['end', name]), onText: (text) => seen.push(['text', text]) });
   assert.deepEqual(seen, [['text', 'a'], ['start', 'p', { class: 'x' }], ['text', 'b &amp; c'], ['end', 'p'], ['start', 'br', {}], ['text', 'e '], ['text', '<'], ['text', ' f']]);
   assert.deepEqual(read, { tags: 2, truncated: false });
+});
+
+check('visibleText: the body\'s text, a shadow root\'s and a textarea\'s, and nothing of the head, styles, selects, inert templates or hidden elements', () => {
+  const text = visibleText(
+    `<!DOCTYPE html><html><head><title>Not this</title><style>p::after{content:"no"}</style><meta name="x" content="no"></head><body>` +
+      `<h1>Spring &amp; summer</h1><p>One<b>Two</b></p><div>Three</div><div hidden><div>no</div>still no</div><span aria-hidden="true">no</span>` +
+      `<template><p>inert, no</p></template><my-card><template shadowrootmode="closed"><p>From the shadow</p></template></my-card>` +
+      `<select><option>no option</option></select><textarea>typed &lt;here&gt;</textarea><img alt="Logo"><!-- a comment, no --><noscript>no</noscript></body></html>`,
+  );
+  assert.equal(text, 'Spring & summer OneTwo Three From the shadow typed <here> Logo');
+});
+
+check('visibleText: what is not shown nests as the page nests it, unclosed or with the same name inside', () => {
+  assert.equal(visibleText('<div hidden><div><div>no</div></div>no</div><p>yes</p>'), 'yes');
+  assert.equal(visibleText('<section hidden>no <p>no'), '');
+  assert.equal(visibleText('<p>a</p><br><p>b</p>'), 'a b');
+});
+
+check('visibleText: at most TEXT_MAX characters by default, or `max`, never half a surrogate pair', () => {
+  assert.equal(TEXT_MAX, 100_000);
+  assert.equal(visibleText(`<p>${'word '.repeat(50_000)}</p>`).length, TEXT_MAX);
+  assert.equal(visibleText(`<p>${'😀'.repeat(10)}</p>`, { max: 5 }), '😀😀');
+  assert.equal(visibleText(''), '');
+  assert.equal(visibleText(null), '');
+});
+
+check('visibleText: hostile input is read in time linear in its size', () => {
+  const time = (n) => {
+    const input = '<div hidden>'.repeat(n) + '<p>'.repeat(n) + '&amp'.repeat(n);
+    const start = performance.now();
+    visibleText(input);
+    return performance.now() - start;
+  };
+  time(1000);
+  const [small, large] = [5_000, 40_000].map(time);
+  assert.ok(large / Math.max(small, 0.5) < 30, `${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`);
 });
 
 console.log('html');

@@ -20,14 +20,34 @@
 // the body Chrome kept is the 200 it stands for, and the entries of a live
 // channel are one. Only an entry whose response is complete is written: a
 // body that was not kept, a request that failed, a preflight, a partial
-// 206, a beacon, an event stream, a WebSocket (whose provisional records
-// are a later version's) and what is not http(s) are listed in
+// 206, a beacon, an event stream and what is not http(s) are listed in
 // skipped.jsonl instead, as a replay tool would take a response with no
 // body for an empty one, and an empty script breaks its page.
 //
+// Besides the network, the archive holds, as `resource` records:
+//
+//   - each WebSocket whose handshake was answered, its frames in one
+//     record at its ws(s):// URL, `application/jsonl; format="cdp"`, a
+//     line of { ts, type, opcode, payloadData } a frame (provisional: IIPC
+//     warc-specifications proposal #115), after its handshake's response
+//     and request at the http(s):// URL it was made to, the response
+//     marked `WARC-Truncated: payloadNotAvailable`;
+//   - each DOM snapshot's documents, at urn:netcapture:dom:<url>, their
+//     resources named by their absolute URLs again (snapshot-folder.mjs
+//     archiveDocuments()), and the text the latest snapshot of a page
+//     shows as that page's `text`, for a replay tool's search;
+//   - the first screenshot of each page listed, at urn:thumbnail:<url>,
+//     which ReplayWeb.page shows in its list of pages.
+//
+// Snapshots and screenshots are blobs, read with `blob(digest, bytes)`,
+// which the command gives the writer when the server serves view=blob; a
+// local HAR holds none of them (docs/export.md).
+//
 // The writer streams: records go into the ZIP as their entries are given,
 // so it holds one body at a time, and the index's lines; the events go
-// to a temporary file of their own until the archive is complete. With a
+// to a temporary file of their own until the archive is complete, and so
+// do a WebSocket's frames, segment by segment, until its channel is
+// joined at the end. With a
 // file to write, each entry's local header is written again in place once
 // its size and CRC are known; to a stream, they follow it in a data
 // descriptor. Record ids derive from the capture's id and the entry's
@@ -45,7 +65,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip as gzipCallback } from 'node:zlib';
 
-import { isSegment, normaliseEntries, normaliseEntry } from './lib/normalise.mjs';
+import { TEXT_MAX, visibleText } from './inventory/html.mjs';
+import { isSegment, joinChannel, normaliseEntry } from './lib/normalise.mjs';
+import { archiveDocuments } from './lib/snapshot-folder.mjs';
 // A classic script that defines globalThis.netcaptureMask: the network
 // masker, applied again to requests and events with --secrets strip.
 import '../extension/mask.js';
@@ -71,6 +93,13 @@ export const QUERY_MAX = 4096;
 export const SECRET_HEADERS = Object.freeze(['cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-auth-token', 'x-csrf-token']);
 /** A header whose name holds this is left out whatever --secrets says: netcapture's own secret. */
 const SECRET_HEADER = 'x-netcapture-secret';
+
+/** Where a DOM snapshot's document is in the archive: a URN, as no URL of the site may be made up for it. */
+export const domUri = (url) => `urn:netcapture:dom:${targetOf(url)}`;
+/** Where a page's thumbnail is in the archive, as ReplayWeb.page looks it up by the page's URL. */
+export const thumbnailUri = (url) => `urn:thumbnail:${url}`;
+/** The type of a WebSocket's record: a line of JSON a frame, as Chrome's debugger reports one (provisional). */
+export const WEBSOCKET_TYPE = 'application/jsonl; format="cdp"';
 
 /**
  * The kinds of event --events network keeps: netcapture's own, of the page
@@ -740,6 +769,12 @@ function typedLeftOut(event) {
  * `id` at least; `secrets` 'strip' or 'keep', `events` 'network' or 'all';
  * `software` names the writer; `created` is when the WACZ is made.
  *
+ * `blob(digest, bytes)` resolves to the bytes of a blob of the capture's
+ * project, checked against its digest, or null when they are not to be
+ * had; `bytes` is the size its reference says. Without it, as for a local
+ * HAR, snapshots and screenshots, whose events only refer to their blobs,
+ * are counted as not read.
+ *
  * Give it the capture's items in turn, then finish():
  *   page(page)            a HAR page; the last given of an id counts
  *   entry(entry, n)       an entry, `n` its place in the capture (view=index's)
@@ -747,7 +782,7 @@ function typedLeftOut(event) {
  * finish() resolves to the summary: { pages, responses, skipped, events, ... }.
  * abort() removes what it holds of a failed export.
  */
-export async function createWaczWriter({ sink, capture, secrets = 'strip', events = 'network', software = 'netcapture', created = new Date(), zip64Limit } = {}) {
+export async function createWaczWriter({ sink, capture, secrets = 'strip', events = 'network', software = 'netcapture', created = new Date(), zip64Limit, blob = null } = {}) {
   if (!['strip', 'keep'].includes(secrets)) throw new Error('secrets is strip or keep');
   if (!['network', 'all'].includes(events)) throw new Error('events is network or all');
   const strip = secrets === 'strip';
@@ -780,11 +815,33 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     eventsMasked: 0,
     eventsLeftOut: 0,
     eventKindsLeftOut: {},
+    channels: 0,
+    frames: 0,
+    snapshots: 0,
+    snapshotDocs: 0,
+    snapshotsUnread: 0,
+    snapshotsLeftOut: 0,
+    screenshots: 0,
+    thumbnails: 0,
+    thumbnailsUnread: 0,
   };
   let eventsFile = null;
   let eventsBuffer = [];
   let eventsBytes = 0;
   let tempDir = null;
+  // A WebSocket's frames, a segment at a time, as lines of its record, until its channel is joined.
+  let spool = null;
+  // How many events were given, which names a snapshot's records.
+  let eventCount = 0;
+  // Of each page, the text of its latest snapshot of the top frame, and its first screenshot.
+  const pageTexts = new Map();
+  const pageShots = new Map();
+
+  /** A directory of the writer's own, for its temporary files. */
+  async function ownDir() {
+    tempDir ??= await mkdtemp(join(tmpdir(), 'netcapture-wacz-'));
+    return tempDir;
+  }
 
   /** Write one record; resolves to where it is in the WARC: { offset, length }. */
   async function writeRecord(fields, block, mime) {
@@ -795,6 +852,25 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     await warc.write(member);
     return { offset, length: member.length };
   }
+
+  /**
+   * Write a `resource` record of `payload` at `uri`, dated `date` (ISO), its
+   * type `contentType`, with `fields` besides, and index it, as a replay
+   * tool looks a resource up: by its URI, with its type and status 200.
+   */
+  async function writeResource(uri, date, contentType, payload, { id, fields = [] }) {
+    const digest = `sha256:${sha256(payload)}`;
+    const where = await writeRecord(
+      [['WARC-Type', 'resource'], ['WARC-Record-ID', id], ['WARC-Date', date], ['WARC-Target-URI', uri], ...fields, ['Content-Type', contentType], ['WARC-Payload-Digest', digest], ['WARC-Block-Digest', digest]],
+      payload,
+      contentType,
+    );
+    const line = { url: uri, digest, mime: baseType(contentType), filename: WARC_NAME, offset: String(where.offset), length: String(where.length), status: '200' };
+    cdx.push(`${surt(uri)} ${date.replace(/[-:T.Z]/g, '')} ${JSON.stringify(line)}`);
+  }
+
+  /** A blob a snapshot or a screenshot refers to, or null when there is no reading it. */
+  const blobOf = async (digest, bytes) => (blob ? ((await blob(digest, bytes)) ?? null) : null);
 
   /** The response's HTTP head and payload, as the record has them. */
   function responseBlock(entry, status, bodiless) {
@@ -864,8 +940,13 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     return { head: Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'utf8'), payload: body.bytes, text: body.text, contentType, truncated: body.truncated };
   }
 
-  /** Write `entry` (normalised) as its response and request records, and index it. */
-  async function writePair(entry, n) {
+  /**
+   * Write `entry` (normalised) as its response and request records, and
+   * index it. A WebSocket's handshake (`handshake`) is written so, its
+   * response marked as one whose payload, the socket's frames, is not in
+   * it, and counted with its channel.
+   */
+  async function writePair(entry, n, { handshake = false } = {}) {
     const request = entry.request;
     const response = entry.response;
     const content = isObject(response.content) ? response.content : {};
@@ -897,6 +978,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
         ['WARC-Resource-Type', resourceType],
         ['WARC-Identified-Payload-Type', chromeType && chromeType !== 'x-unknown' && headerType && chromeType !== headerType ? chromeType : ''],
         ['WARC-JSON-Metadata', entry._revalidated ? JSON.stringify({ origStatus: 304 }) : ''],
+        ['WARC-Truncated', handshake ? 'payloadNotAvailable' : ''],
         ['Content-Type', 'application/http; msgtype=response'],
         ['WARC-Payload-Digest', payloadDigest],
         ['WARC-Block-Digest', blockDigest],
@@ -931,6 +1013,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       ...(key ? { method, requestBody: key.requestBody } : {}),
     };
     cdx.push(`${key ? key.urlkey : surt(uri)} ${date.replace(/[-:T.Z]/g, '')} ${JSON.stringify(line)}`);
+    if (handshake) return responseId;
     if (bodiless) counts.bodiless += 1;
     else counts.responses += 1;
     if (entry._revalidated) counts.revalidated += 1;
@@ -968,15 +1051,183 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     });
   }
 
-  /** A live channel's segment, held, without its frames' data, until the channel is joined at the end. */
-  function hold(entry, n) {
+  /**
+   * A live channel's segment, held until the channel is joined at the end:
+   * its handshake's request and response without their bodies, its frames
+   * counted, and a WebSocket's frames, as the lines of its record (see
+   * frameLine()), put in the spool, the place of its lines kept.
+   */
+  async function hold(entry, n) {
     const light = { ...entry, _n: n };
     for (const key of ['_webSocketMessages', '_eventSourceMessages']) if (Array.isArray(entry[key])) light[key] = new Array(entry[key].length).fill(0);
-    delete light.request;
-    delete light.response;
-    light.request = { method: entry.request?.method, url: entry.request?.url };
-    light.response = { status: entry.response?.status };
+    const request = isObject(entry.request) ? entry.request : {};
+    const response = isObject(entry.response) ? entry.response : {};
+    light.request = { method: request.method, url: request.url, httpVersion: request.httpVersion, headers: Array.isArray(request.headers) ? request.headers : [], queryString: [], cookies: [] };
+    light.response = { status: response.status, statusText: response.statusText, httpVersion: response.httpVersion, headers: Array.isArray(response.headers) ? response.headers : [], content: { size: 0, mimeType: '' } };
+    if (Array.isArray(entry._webSocketMessages) || Number(entry._webSocketMessagesDropped) > 0) {
+      const lines = (Array.isArray(entry._webSocketMessages) ? entry._webSocketMessages : []).map((m) => frameLine(m));
+      const dropped = Number(entry._webSocketMessagesDropped);
+      // As the normaliser fills them in, so that line i is the channel's frame i.
+      if (Number.isSafeInteger(dropped) && dropped > 0 && dropped <= 1000) for (let i = 0; i < dropped; i++) lines.push(frameLine({ _dropped: true }));
+      if (lines.length) light._spool = await spoolLines(lines.join(''));
+    }
     channels.push(light);
+  }
+
+  /** A frame as a line of a WebSocket's record: { ts, type, opcode, payloadData }, flagged when it was cut short or left out. */
+  function frameLine(message) {
+    if (!isObject(message) || message._dropped) return `${JSON.stringify({ dropped: true })}\n`;
+    let data = typeof message.data === 'string' ? message.data : '';
+    if (strip && message.type === 'send') {
+      const masked = MASK.maskFrame({ type: 'send', opcode: message.opcode, data });
+      if (masked) data = masked.text;
+    }
+    const line = {
+      ts: typeof message.time === 'number' && Number.isFinite(message.time) ? message.time : null,
+      type: message.type === 'send' || message.type === 'receive' ? message.type : String(message.type ?? ''),
+      opcode: Number.isSafeInteger(message.opcode) ? message.opcode : null,
+      payloadData: data,
+      ...(message._truncated ? { truncated: true, ...(Number.isSafeInteger(message._bytes) ? { bytes: message._bytes } : {}) } : {}),
+    };
+    return `${JSON.stringify(line)}\n`;
+  }
+
+  /** `text` added to the spool; resolves to where it is: { offset, length } in bytes. */
+  async function spoolLines(text) {
+    if (!spool) {
+      const path = join(await ownDir(), 'frames.jsonl');
+      spool = { path, handle: await open(path, 'w+', 0o600), bytes: 0 };
+    }
+    const bytes = Buffer.from(text, 'utf8');
+    const at = { offset: spool.bytes, length: bytes.length };
+    for (let done = 0; done < bytes.length; ) done += (await spool.handle.write(bytes, done, bytes.length - done, spool.bytes + done)).bytesWritten;
+    spool.bytes += bytes.length;
+    return at;
+  }
+
+  /** What the spool holds at `at`, from spoolLines(). */
+  async function unspool(at) {
+    const bytes = Buffer.alloc(at.length);
+    for (let done = 0; done < at.length; ) {
+      const { bytesRead } = await spool.handle.read(bytes, done, at.length - done, at.offset + done);
+      if (!bytesRead) throw new Error('the spool of WebSocket frames is shorter than what was written to it');
+      done += bytesRead;
+    }
+    return bytes;
+  }
+
+  /**
+   * Each live channel once, its segments joined: a WebSocket whose
+   * handshake was answered (101) as its handshake's records and a resource
+   * of its frames; any other, and an event stream, listed in skipped.jsonl.
+   */
+  async function writeChannels() {
+    const byChannel = new Map();
+    for (const light of channels.sort((a, b) => a._n - b._n)) {
+      const key = JSON.stringify([light._tabId ?? null, light._requestId, light._resourceType ?? null]);
+      if (!byChannel.has(key)) byChannel.set(key, []);
+      byChannel.get(key).push(light);
+    }
+    for (const pieces of byChannel.values()) {
+      const joined = normaliseEntry(joinChannel(pieces));
+      const n = pieces[0]._n;
+      const frames = (joined._webSocketMessages?.length ?? 0) + (joined._eventSourceMessages?.length ?? 0);
+      const said = `${joined._segments} ${joined._segments === 1 ? 'segment' : 'segments'}, ${frames} ${frames === 1 ? 'frame' : 'frames'}`;
+      const verdict = verdictOf(joined) ?? { reason: 'websocket' };
+      const url = String(joined.request.url);
+      const scheme = /^(wss?):\/\//i.exec(url)?.[1]?.toLowerCase();
+      if (verdict.reason !== 'websocket' || !scheme || Number(joined.response?.status) !== 101 || !Number.isFinite(Date.parse(joined.startedDateTime))) {
+        const why = verdict.reason === 'websocket' && Number(joined.response?.status) !== 101 ? (joined._error ? String(joined._error) : `no handshake answered (status ${Number(joined.response?.status) || 0})`) : verdict.detail;
+        skip(joined, n, { reason: verdict.reason, detail: why ?? '' }, said);
+        continue;
+      }
+      // Its handshake, at the http(s) URL it was made to.
+      let handshake = { ...joined, request: { ...joined.request, url: url.replace(/^ws/i, 'http') } };
+      if (strip) handshake = remasked(handshake);
+      const responseId = await writePair(handshake, n, { handshake: true });
+      // Its frames, every segment's in order, each segment once.
+      const seen = new Set();
+      const parts = [];
+      for (const piece of [...pieces].sort((a, b) => a._segment - b._segment)) {
+        if (seen.has(piece._segment)) continue;
+        seen.add(piece._segment);
+        if (piece._spool) parts.push(await unspool(piece._spool));
+      }
+      const target = strip ? MASK.maskUrl(url) : url;
+      const date = new Date(Date.parse(joined.startedDateTime)).toISOString();
+      await writeResource(targetOf(target), date, WEBSOCKET_TYPE, Buffer.concat(parts), {
+        id: recordId(captureId, n, 'resource'),
+        fields: [
+          ['WARC-Concurrent-To', responseId],
+          ['WARC-Page-ID', typeof joined.pageref === 'string' ? joined.pageref : ''],
+        ],
+      });
+      counts.channels += 1;
+      counts.frames += frames;
+    }
+  }
+
+  /** Every `_blob` a snapshot's detail refers to, by digest: the size each reference says. */
+  function referenced(detail) {
+    const sizes = new Map();
+    const walk = (value, depth) => {
+      if (depth > 6 || value === null || typeof value !== 'object') return;
+      if (Array.isArray(value)) return value.forEach((v) => walk(v, depth + 1));
+      if (isObject(value._blob) && typeof value._blob.digest === 'string' && Number.isSafeInteger(value._blob.bytes)) sizes.set(value._blob.digest, value._blob.bytes);
+      for (const v of Object.values(value)) walk(v, depth + 1);
+    };
+    walk(detail, 0);
+    return sizes;
+  }
+
+  /** When an event was, as a WARC-Date: its `t`, else null. */
+  const dateOf = (event) => (typeof event.t === 'number' && Number.isFinite(event.t) && Number.isFinite(new Date(Math.floor(event.t)).getTime()) ? new Date(Math.floor(event.t)).toISOString() : null);
+
+  /**
+   * A snapshot of a top frame, as its documents' resource records, and the
+   * text the top frame's shows as its page's, the latest kept. Left out,
+   * with --secrets strip, of a capture not masked as it was recorded, whose
+   * snapshots hold what was typed as it was typed; not read when its blobs
+   * are not to be had.
+   */
+  async function writeSnapshot(event) {
+    const date = dateOf(event);
+    if (!date || !isObject(event.detail)) return;
+    if (strip && !maskedAtSource) {
+      counts.snapshotsLeftOut += 1;
+      return;
+    }
+    const sizes = referenced(event.detail);
+    const built = blob ? await archiveDocuments(event, { blob: (digest) => blobOf(digest, sizes.get(digest)), name: (doc) => domUri(doc.url || 'about:blank') }) : null;
+    if (!built) {
+      counts.snapshotsUnread += 1;
+      return;
+    }
+    const seq = eventCount;
+    for (const [i, doc] of built.docs.entries()) {
+      const url = doc.path.length ? doc.url : typeof event.url === 'string' ? event.url : '';
+      await writeResource(domUri(url || 'about:blank'), date, 'text/html; charset=utf-8', Buffer.from(doc.html, 'utf8'), {
+        id: recordId(captureId, `event:${seq}:${i}`, 'resource'),
+        fields: [['WARC-Page-ID', typeof event.page === 'string' ? event.page : '']],
+      });
+      counts.snapshotDocs += 1;
+    }
+    counts.snapshots += 1;
+    if (typeof event.page === 'string') {
+      const was = pageTexts.get(event.page);
+      // The top frame's text, then its frames', as the page showed them together.
+      if (!was || was.t <= event.t) pageTexts.set(event.page, { t: event.t, text: built.docs.map((doc) => visibleText(doc.html)).filter(Boolean).join(' ').slice(0, TEXT_MAX).replace(/[\ud800-\udbff]$/, '') });
+    }
+  }
+
+  /** A screenshot of a top frame, kept as its page's thumbnail when it is the page's first. */
+  function noteScreenshot(event) {
+    const image = event.detail?.image;
+    const ref = isObject(image?._blob) ? image._blob : null;
+    if (!ref || !/^sha256:[0-9a-f]{64}$/.test(String(ref.digest)) || !Number.isSafeInteger(ref.bytes) || typeof event.page !== 'string' || !dateOf(event)) return;
+    counts.screenshots += 1;
+    const was = pageShots.get(event.page);
+    if (!was || event.t < was.t) pageShots.set(event.page, { t: event.t, date: dateOf(event), digest: ref.digest, bytes: ref.bytes, type: baseType(image.mimeType) || 'image/webp' });
   }
 
   /**
@@ -1038,8 +1289,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
   async function writeEvents(final = false) {
     if (!eventsBuffer.length || (!final && eventsBytes < 1_000_000)) return;
     if (!eventsFile) {
-      tempDir = await mkdtemp(join(tmpdir(), 'netcapture-wacz-'));
-      eventsFile = { path: join(tempDir, 'events.jsonl'), handle: null, bytes: 0 };
+      eventsFile = { path: join(await ownDir(), 'events.jsonl'), handle: null, bytes: 0 };
       eventsFile.handle = await open(eventsFile.path, 'w', 0o600);
     }
     const bytes = Buffer.from(eventsBuffer.join(''), 'utf8');
@@ -1060,7 +1310,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       counts.entries += 1;
       if (!isObject(raw) || !isObject(raw.request) || typeof raw.request.url !== 'string') return skip(raw, n, { reason: 'invalid', detail: 'not an entry' });
       if (typeof raw._loaderId === 'string') loaderIds = true;
-      if (isSegment(raw)) return hold(raw, n);
+      if (isSegment(raw)) return await hold(raw, n);
       let entry = normaliseEntry(raw);
       if (strip) {
         const masked = remasked(entry);
@@ -1074,7 +1324,13 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
 
     async event(raw) {
       if (!isObject(raw)) return;
+      eventCount += 1;
       const kind = typeof raw.kind === 'string' ? raw.kind : '';
+      // What the page showed, written whatever --events keeps of the events.
+      if ((kind === 'snapshot' || kind === 'screenshot') && typeof raw.skipped !== 'string' && raw.top !== false) {
+        if (kind === 'snapshot') await writeSnapshot(raw);
+        else noteScreenshot(raw);
+      }
       if (events === 'network' && !kept.has(kind)) {
         counts.eventsLeftOut += 1;
         counts.eventKindsLeftOut[kind] = (counts.eventKindsLeftOut[kind] ?? 0) + 1;
@@ -1090,13 +1346,29 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     },
 
     async finish() {
-      // Each live channel once, its segments joined.
-      for (const channel of normaliseEntries(channels.sort((a, b) => a._n - b._n))) {
-        const frames = (channel._webSocketMessages?.length ?? 0) + (channel._eventSourceMessages?.length ?? 0);
-        const verdict = verdictOf(channel) ?? { reason: 'websocket' };
-        skip(channel, channel._n, verdict, `${channel._segments} ${channel._segments === 1 ? 'segment' : 'segments'}, ${frames} ${frames === 1 ? 'frame' : 'frames'}`);
-      }
+      await writeChannels();
       skipped.sort((a, b) => a.n - b.n);
+
+      // The pages: each top-level document loaded with GET whose 200 is written.
+      const listed = [];
+      for (const [id, doc] of pageDocuments()) {
+        const page = pages.get(id);
+        // A title is masked as a URL is, as the extension masks one: a page without one is titled with its URL.
+        listed.push({ id, url: doc.url, ts: doc.date, title: (strip && page.title ? MASK.maskUrl(page.title) : page.title) || doc.url, n: doc.n });
+      }
+      listed.sort((a, b) => a.ts.localeCompare(b.ts) || a.n - b.n);
+      // Each listed page's first screenshot, as its thumbnail.
+      for (const page of listed) {
+        const shot = pageShots.get(page.id);
+        if (!shot) continue;
+        const bytes = await blobOf(shot.digest, shot.bytes);
+        if (!bytes) {
+          counts.thumbnailsUnread += 1;
+          continue;
+        }
+        await writeResource(thumbnailUri(page.url), shot.date, shot.type, Buffer.from(bytes), { id: recordId(captureId, `thumbnail:${page.id}`, 'resource'), fields: [['WARC-Page-ID', page.id]] });
+        counts.thumbnails += 1;
+      }
       files.push(await warc.end());
 
       // The index, sorted as bytes are.
@@ -1120,15 +1392,12 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
         files.push(await zip.add('indexes/index.idx', Buffer.from(idx.join(''), 'utf8')));
       }
 
-      // The pages: each top-level document loaded with GET whose 200 is written.
-      const listed = [];
-      for (const [id, doc] of pageDocuments()) {
-        const page = pages.get(id);
-        // A title is masked as a URL is, as the extension masks one: a page without one is titled with its URL.
-        listed.push({ id, url: doc.url, ts: doc.date, title: (strip && page.title ? MASK.maskUrl(page.title) : page.title) || doc.url, n: doc.n });
-      }
-      listed.sort((a, b) => a.ts.localeCompare(b.ts) || a.n - b.n);
-      const pagesText = [JSON.stringify({ format: 'json-pages-1.0', id: 'pages', title: 'All Pages', hasText: false }), ...listed.map(({ id, url, ts, title }) => JSON.stringify({ id, url, ts, title }))].join('\n');
+      // A page's text, when a snapshot of it was written: what its latest showed.
+      const texts = listed.map((page) => pageTexts.get(page.id)?.text ?? '');
+      const pagesText = [
+        JSON.stringify({ format: 'json-pages-1.0', id: 'pages', title: 'All Pages', hasText: texts.some(Boolean) }),
+        ...listed.map(({ id, url, ts, title }, i) => JSON.stringify({ id, url, ts, title, ...(texts[i] ? { text: texts[i] } : {}) })),
+      ].join('\n');
       files.push(await zip.add('pages/pages.jsonl', Buffer.from(`${pagesText}\n`, 'utf8')));
 
       const summary = {
@@ -1148,6 +1417,16 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
         eventsMasked: counts.eventsMasked,
         eventsLeftOut: counts.eventsLeftOut,
         eventKindsLeftOut: counts.eventKindsLeftOut,
+        websockets: counts.channels,
+        frames: counts.frames,
+        snapshots: counts.snapshots,
+        snapshotDocs: counts.snapshotDocs,
+        snapshotsUnread: counts.snapshotsUnread,
+        snapshotsLeftOut: counts.snapshotsLeftOut,
+        screenshots: counts.screenshots,
+        thumbnails: counts.thumbnails,
+        thumbnailsUnread: counts.thumbnailsUnread,
+        texts: texts.filter(Boolean).length,
         secrets,
         eventsMode: events,
       };
@@ -1159,7 +1438,16 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
         created: createdText,
         secrets,
         events,
-        written: { pages: summary.pages, responses: summary.responses + summary.bodiless, skipped: summary.skipped, events: summary.events, eventsLeftOut: summary.eventsLeftOut },
+        written: {
+          pages: summary.pages,
+          responses: summary.responses + summary.bodiless,
+          skipped: summary.skipped,
+          events: summary.events,
+          eventsLeftOut: summary.eventsLeftOut,
+          websockets: summary.websockets,
+          snapshots: summary.snapshots,
+          thumbnails: summary.thumbnails,
+        },
       };
       files.push(await zip.add('netcapture/capture.json', Buffer.from(`${JSON.stringify({ capture: meta, export: exported }, null, 2)}\n`, 'utf8')));
 
@@ -1204,15 +1492,18 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       await zip.add('datapackage.json', packageBytes);
       await zip.add('datapackage-digest.json', Buffer.from(`${JSON.stringify({ path: 'datapackage.json', hash: `sha256:${sha256(packageBytes)}` }, null, 2)}\n`, 'utf8'));
       const { bytes } = await zip.close();
+      await spool?.handle.close();
       if (tempDir) await rm(tempDir, { recursive: true, force: true });
       return { ...summary, bytes, files: files.map((f) => f.name) };
     },
 
     async abort() {
-      try {
-        await eventsFile?.handle?.close();
-      } catch {
-        /* closed already */
+      for (const file of [eventsFile, spool]) {
+        try {
+          await file?.handle?.close();
+        } catch {
+          /* closed already */
+        }
       }
       if (tempDir) await rm(tempDir, { recursive: true, force: true });
     },

@@ -193,6 +193,76 @@ export function htmlFacts(text) {
   return facts;
 }
 
+// --- what a page shows: its text ----------------------------------------------
+
+/** The elements whose text read as text: raw text but a template's, whose content a shadow root's template shows. */
+const TEXT_RAW = new Set([...RAW_TEXT].filter((name) => name !== 'template'));
+/** Elements whose content is not shown: of the head, and a template that is no shadow root's. */
+const UNSHOWN = new Set(['head', 'select', 'datalist', 'svg', 'math', 'object', 'iframe', 'frame', 'canvas']);
+/** Elements a line breaks at, so that the words of two are never run together. */
+const BLOCKS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure',
+  'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'summary', 'table',
+  'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul', 'label', 'button', 'option', 'img', 'input', 'textarea',
+]);
+/** How much text visibleText() gives at most, by default. */
+export const TEXT_MAX = 100_000;
+
+/**
+ * The text a document shows, as a replay tool's search reads it: the text
+ * of its body, a textarea's included, its whitespace collapsed, at most
+ * `max` characters, with nothing of its head, its styles and scripts, a
+ * select's options, an element `hidden`, a template that is no shadow
+ * root's or a comment. A DOM snapshot's declarative shadow roots
+ * (`<template shadowrootmode>`) are shown, so their text is read. Read by
+ * the tokenizer, so as far as its tags and characters go (LIMITS).
+ */
+export function visibleText(input, { max = TEXT_MAX } = {}) {
+  if (typeof input !== 'string' || !input) return '';
+  const pieces = [];
+  let length = 0;
+  // The outermost element not shown, and how deep its name is nested in it.
+  let hidden = null;
+  const add = (text) => {
+    if (length > max) return;
+    pieces.push(text);
+    length += text.length;
+  };
+  tokenize(input, {
+    raw: TEXT_RAW,
+    onStart(name, attrs, inner) {
+      if (hidden) {
+        if (name === hidden.name) hidden.depth += 1;
+        return;
+      }
+      const unshown =
+        UNSHOWN.has(name) ||
+        (name === 'template' && attrs.shadowrootmode === undefined && attrs.shadowroot === undefined) ||
+        (attrs.hidden !== undefined && name !== 'input') ||
+        String(attrs['aria-hidden'] ?? '').toLowerCase() === 'true';
+      if (unshown && !VOID.has(name)) {
+        hidden = { name, depth: 1 };
+        return;
+      }
+      if (BLOCKS.has(name)) add(' ');
+      if (name === 'textarea' && inner !== null) add(` ${decodeEntities(inner)} `);
+      else if (name === 'img' && attrs.alt) add(` ${attrs.alt} `);
+    },
+    onEnd(name) {
+      if (hidden) {
+        if (name === hidden.name && --hidden.depth === 0) hidden = null;
+        return;
+      }
+      if (BLOCKS.has(name)) add(' ');
+    },
+    onText(text) {
+      if (!hidden) add(decodeEntities(text));
+    },
+  });
+  const text = pieces.join('').replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max).replace(/[\ud800-\udbff]$/, '') : text;
+}
+
 // --- what a page offers: forms, links and controls -------------------------
 
 /** The conventions table (conventions.json): the attributes by which frameworks make an element a link, a request or a control. */

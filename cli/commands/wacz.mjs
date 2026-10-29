@@ -73,8 +73,13 @@ async function captureOfFile(file) {
   return { ...meta, id: isName(meta.id) ? meta.id : basename(String(file)).replace(/\.har$/i, ''), project: isName(meta.project) ? meta.project : null };
 }
 
-/** The lines the export prints once it has written `out`. */
-export function summaryLines(summary, { out, secrets, events }) {
+/**
+ * The lines the export prints once it has written `out`. `unread` says why
+ * snapshots and screenshots, which are blobs, were not read, when some
+ * were not: `file` for a local HAR, `server` for a server that serves no
+ * blobs.
+ */
+export function summaryLines(summary, { out, secrets, events, unread = 'server' }) {
   const lines = [`wrote ${out === '-' ? 'the WACZ to standard output' : plain(out, 1000)} (${fmtBytes(summary.bytes)})`];
   lines.push(`  pages      ${counted(summary.pages, 'top-level document')} with a stored body`);
   const responses = [`${count(summary.responses)} with bodies${summary.revalidated ? ` (${counted(summary.revalidated, 'revalidated 304')} written as 200)` : ''}`];
@@ -82,6 +87,7 @@ export function summaryLines(summary, { out, secrets, events }) {
   if (summary.redirects) responses.push(counted(summary.redirects, 'redirect'));
   const bodiless = summary.bodiless - summary.redirects;
   if (bodiless) responses.push(`${count(bodiless)} with no body by their status`);
+  if (summary.websockets) responses.push(`${counted(summary.websockets, 'WebSocket channel')} (provisional records)`);
   lines.push(`  responses  ${responses.join(' · ')}`);
   if (summary.skipped) {
     const by = Object.entries(SKIP_LABELS)
@@ -91,6 +97,14 @@ export function summaryLines(summary, { out, secrets, events }) {
   } else {
     lines.push('  skipped    none');
   }
+  // What the page showed, for a capture that recorded it.
+  const extras = [];
+  if (summary.snapshots) extras.push(`${counted(summary.snapshots, 'DOM snapshot')} (urn:netcapture:dom)${summary.texts ? `, the text of ${counted(summary.texts, 'page')}` : ''}`);
+  if (summary.thumbnails) extras.push(counted(summary.thumbnails, 'thumbnail'));
+  if (summary.snapshotsLeftOut) extras.push(`${counted(summary.snapshotsLeftOut, 'snapshot')} left out, recorded with Mask credentials off (--secrets keep includes them)`);
+  const notRead = [summary.snapshotsUnread && counted(summary.snapshotsUnread, 'snapshot'), summary.thumbnailsUnread && counted(summary.thumbnailsUnread, 'thumbnail')].filter(Boolean);
+  if (notRead.length) extras.push(`${notRead.join(' and ')} not written: ${unread === 'file' ? 'they are blobs of the server, which a HAR does not hold; export the capture by its id' : 'the server does not serve their blobs (view=blob)'}`);
+  if (extras.length) lines.push(`  extras     ${extras.join(' · ')}`);
   const left = summary.eventsLeftOut ? `; ${counted(summary.eventsLeftOut, 'storage, log or other event')} left out` : '';
   lines.push(`  events     ${summary.events ? `${count(summary.events)} → netcapture/events.jsonl` : 'none written'}${left}`);
   const what = [
@@ -100,7 +114,7 @@ export function summaryLines(summary, { out, secrets, events }) {
   ].join('; ');
   const risk = secrets === 'strip' && events === 'network' ? 'tokens a server issued may still be in requests, responses and URLs' : 'this WACZ is a credential: keep it as you keep the capture';
   lines.push(`  secrets    ${what};`, `             ${risk}`);
-  lines.push('replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)');
+  lines.push('replayable offline in ReplayWeb.page, with the bodies the capture kept (Full site keeps every body)');
   return lines;
 }
 
@@ -138,6 +152,8 @@ export async function exportWacz({ client, flag }, id) {
   };
   let capture;
   let items;
+  // Snapshots' and screenshots' blobs, read from the server that serves them.
+  let blob = null;
   if (file != null) {
     capture = await captureOfFile(file).catch(unreadable);
     // Only what reading the file throws is the file's: a failure to write is --out's.
@@ -154,6 +170,7 @@ export async function exportWacz({ client, flag }, id) {
     const project = await client.projectOf(id);
     capture = await rowOf(client, project, id);
     const reader = createReader({ client, cache: null, rules: parseRules('') });
+    if (await reader.servesBlobs()) blob = (digest, bytes) => reader.blobBytes(id, project, digest, bytes);
     const requests = Number.isSafeInteger(capture.entries) ? `${counted(capture.entries, 'request')} ` : '';
     items = reader.items(capture, project, {
       // Every body stored as a blob reference, whatever its type.
@@ -169,7 +186,7 @@ export async function exportWacz({ client, flag }, id) {
     ...(opened.writeAt ? { writeAt: (bytes, at) => opened.writeAt(bytes, at).catch(unwritable) } : {}),
     close: () => opened.close().catch(unwritable),
   };
-  const writer = await createWaczWriter({ sink, capture, secrets, events, software: `netcapture ${VERSION}`, created: createdAt() });
+  const writer = await createWaczWriter({ sink, capture, secrets, events, software: `netcapture ${VERSION}`, created: createdAt(), blob });
   let summary;
   try {
     for await (const item of items) {
@@ -186,5 +203,5 @@ export async function exportWacz({ client, flag }, id) {
     if (partial) await rm(partial, { force: true });
     throw err;
   }
-  for (const line of summaryLines(summary, { out: path ?? '-', secrets, events })) say(line);
+  for (const line of summaryLines(summary, { out: path ?? '-', secrets, events, unread: file != null ? 'file' : 'server' })) say(line);
 }

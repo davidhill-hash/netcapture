@@ -6,7 +6,14 @@
 // it, a POST's and a PUT's by the golden vectors warcio.js and wabac.js
 // gave; the pages and their header line; why each entry left out was left
 // out; a revalidated 304 written as the 200 it stands for; a live
-// channel's segments joined and listed once; secret headers removed and
+// channel's segments joined, an event stream's listed once and a
+// WebSocket's written as its handshake and a resource of its frames; a DOM
+// snapshot's documents at urn:netcapture:dom:, their resources absolute
+// and their parts and frames put back, and the page's text from the
+// latest; each page's first screenshot as its thumbnail; none of either
+// without blobs to read, a part or a frame the server lacks left as named,
+// and the snapshots of a capture recorded with masking off left out with
+// strip; secret headers removed and
 // requests masked again by default, and what was typed left out of the
 // events of a capture recorded with masking off, and kept with keep, but
 // never netcapture's own secret; the --events filter; text bodies as UTF-8;
@@ -59,7 +66,7 @@ const unzip = spawnSync('unzip', ['-v'], { encoding: 'utf8' }).status === 0;
 let fileSeq = 0;
 
 /** A HAR's log written as a WACZ, `name` naming it in WACZ_OUT; resolves to { bytes, summary, path }. */
-async function exportLog(name, log, { secrets, events, stream = false, zip64Limit, capture } = {}) {
+async function exportLog(name, log, { secrets, events, stream = false, zip64Limit, capture, blob = null } = {}) {
   const path = join(dir, `export-${++fileSeq}.wacz`);
   let sink;
   let out = null;
@@ -69,7 +76,7 @@ async function exportLog(name, log, { secrets, events, stream = false, zip64Limi
   } else {
     sink = await fileSink(path);
   }
-  const writer = await createWaczWriter({ sink, capture: capture ?? log._capture ?? { id: 'made' }, secrets, events, software: 'netcapture test', created: CREATED, zip64Limit });
+  const writer = await createWaczWriter({ sink, capture: capture ?? log._capture ?? { id: 'made' }, secrets, events, software: 'netcapture test', created: CREATED, zip64Limit, blob });
   for (const page of log.pages ?? []) writer.page(page);
   for (const [n, entry] of (log.entries ?? []).entries()) await writer.entry(entry, n);
   for (const event of log._events ?? []) await writer.event(event);
@@ -279,7 +286,9 @@ try {
   // --- a capture exported --------------------------------------------------------
   const network = await exportLog('network', NETWORK.log);
   const wacz = readWacz(network.bytes);
-  const lines = wacz.index.map(parseCdx);
+  // The lines of responses, each followed by its request, and of resources, as a WebSocket's frames are.
+  const lines = wacz.index.map(parseCdx).filter((l) => /^https?:/.test(l.json.url));
+  const resources = wacz.index.map(parseCdx).filter((l) => !/^https?:/.test(l.json.url));
   check('the shop walk exports: every file of WACZ 1.1.1, stored', () => {
     assert.deepEqual([...wacz.files.keys()], ['archive/data.warc.gz', 'indexes/index.cdx', 'pages/pages.jsonl', 'netcapture/capture.json', 'netcapture/skipped.jsonl', 'datapackage.json', 'datapackage-digest.json']);
     for (const e of wacz.zip.entries.values()) assert.equal(e.method, 0);
@@ -305,7 +314,7 @@ try {
       assert.equal(request.headers.get('warc-target-uri'), line.json.url);
       assert.equal(request.headers.get('warc-date'), record.headers.get('warc-date'));
     }
-    assert.equal(wacz.records.length, lines.length * 2);
+    assert.equal(wacz.records.length, lines.length * 2 + resources.length);
   });
   check('every record\'s block and payload digests are those of its bytes, and its id a urn:uuid of its own', () => {
     for (const record of wacz.records) assert.ok(digestsHold(record), record.headers.get('warc-target-uri'));
@@ -316,6 +325,11 @@ try {
   check('the index: sorted as bytes are, each line keyed by its URL\'s SURT and a 17-digit time, with its members', () => {
     const sorted = [...wacz.index].map((l) => Buffer.from(l)).sort(Buffer.compare).map((b) => b.toString());
     assert.deepEqual(wacz.index, sorted);
+    for (const line of resources) {
+      assert.match(line.timestamp, /^\d{17}$/);
+      assert.deepEqual(Object.keys(line.json), ['url', 'digest', 'mime', 'filename', 'offset', 'length', 'status']);
+      assert.equal(line.urlkey, line.json.url);
+    }
     for (const line of lines) {
       assert.match(line.timestamp, /^\d{17}$/);
       const members = Object.keys(line.json);
@@ -390,21 +404,63 @@ try {
     const by = (reason) => skipped.filter((s) => s.reason === reason);
     assert.deepEqual(by('binary').map((s) => s.url), Array(3).fill('http://cdn.example.test:8792/shop/logo.png?v=1'));
     assert.equal(by('ping').length, 3);
-    assert.equal(by('websocket').length, 3, 'one line per channel, its segments joined');
-    assert.equal(by('eventsource').length, 3);
-    assert.match(by('websocket')[0].detail, /^2 segments, 3 frames$/);
-    assert.equal(by('websocket')[0].url, 'ws://blog.example.test:8790/ws?quiet=1&feed=shop&token=walk-shop');
-    assert.equal(by('websocket')[0].n, 9);
+    assert.equal(by('websocket').length, 0, 'every WebSocket written');
+    assert.equal(by('eventsource').length, 3, 'one line per event stream, its segments joined');
     assert.match(by('eventsource')[0].detail, /^2 segments, 3 frames$/);
     for (const s of skipped) assert.deepEqual(Object.keys(s), ['n', 'method', 'url', 'status', 'type', 'reason', 'detail']);
-    assert.equal(skipped.length + lines.length, NETWORK.log.entries.length - 6, 'every entry once: the channels\' 12 entries as 6 lines');
-    assert.deepEqual(network.summary.skippedBy, { binary: 3, ping: 3, websocket: 3, eventsource: 3 });
+    assert.equal(skipped.length + lines.length, NETWORK.log.entries.length - 6, 'every entry once: each channel\'s 2 entries as 1 line, a WebSocket\'s as its handshake\'s');
+    assert.deepEqual(network.summary.skippedBy, { binary: 3, ping: 3, eventsource: 3 });
+  });
+  const sockets = resources.filter((l) => l.json.url.startsWith('ws:'));
+  check('a WebSocket: a resource record of its frames at its ws:// URL, of every segment, a line each, as Chrome\'s debugger reports them', () => {
+    assert.equal(sockets.length, 3, 'one record per socket, its segments joined');
+    assert.equal(network.summary.websockets, 3);
+    for (const line of sockets) {
+      assert.equal(line.json.url, 'ws://blog.example.test:8790/ws?quiet=1&feed=shop&token=walk-shop');
+      assert.equal(line.json.mime, 'application/jsonl');
+      assert.equal(line.json.status, '200');
+      const record = recordAt(wacz.warc, line);
+      assert.equal(record.headers.get('warc-type'), 'resource');
+      assert.equal(record.headers.get('content-type'), 'application/jsonl; format="cdp"');
+      assert.ok(digestsHold(record));
+      const frames = record.block.toString('utf8').trimEnd().split('\n').map((l) => JSON.parse(l));
+      assert.equal(frames.length, 3);
+      for (const frame of frames) assert.deepEqual(Object.keys(frame), ['ts', 'type', 'opcode', 'payloadData']);
+      assert.deepEqual(frames[0], { ts: frames[0].ts, type: 'send', opcode: 1, payloadData: '{"type":"subscribe","channel":"cart"}' });
+      assert.ok(frames.every((f) => f.ts > 1.7e9 && f.ts < 2e9), 'seconds since the epoch, as recorded');
+      assert.ok(frames.some((f) => f.type === 'receive'));
+    }
+  });
+  check('a WebSocket\'s handshake: a 101 response and its request at the http:// URL it was made to, its payload marked as not in it, the frames\' record concurrent with it', () => {
+    const handshakes = lines.filter((l) => l.json.url === 'http://blog.example.test:8790/ws?quiet=1&feed=shop&token=walk-shop');
+    assert.equal(handshakes.length, 3);
+    for (const line of handshakes) {
+      assert.equal(line.json.status, '101');
+      const record = recordAt(wacz.warc, line);
+      assert.equal(record.headers.get('warc-truncated'), 'payloadNotAvailable');
+      const http = parseHttp(record.block);
+      assert.equal(http.line, 'HTTP/1.1 101 Switching Protocols');
+      assert.ok(http.headers.some(([n, v]) => n.toLowerCase() === 'upgrade' && v.toLowerCase() === 'websocket'), JSON.stringify(http.headers));
+      const at = wacz.records.findIndex((r) => r.offset === Number(line.json.offset));
+      const request = parseHttp(wacz.records[at + 1].block);
+      assert.match(request.line, /^GET \/ws\?quiet=1&feed=shop&token=walk-shop HTTP\/1\.1$/);
+      const frames = wacz.records[at + 2];
+      assert.equal(frames.headers.get('warc-type'), 'resource');
+      assert.equal(frames.headers.get('warc-concurrent-to'), record.headers.get('warc-record-id'));
+      assert.equal(frames.headers.get('warc-date'), record.headers.get('warc-date'));
+    }
   });
   check('capture.json: the capture\'s metadata and policy, and what the export did', () => {
     const json = JSON.parse(wacz.files.get('netcapture/capture.json').toString());
     assert.equal(json.capture.id, '20261027-141752-shop-network');
     assert.equal(json.capture.policy.preset, 'network');
-    assert.deepEqual(json.export, { software: 'netcapture test', created: '2026-10-27T15:00:00Z', secrets: 'strip', events: 'network', written: { pages: 5, responses: lines.length, skipped: skipped.length, events: 0, eventsLeftOut: 0 } });
+    assert.deepEqual(json.export, {
+      software: 'netcapture test',
+      created: '2026-10-27T15:00:00Z',
+      secrets: 'strip',
+      events: 'network',
+      written: { pages: 5, responses: lines.length - 3, skipped: skipped.length, events: 0, eventsLeftOut: 0, websockets: 3, snapshots: 0, thumbnails: 0 },
+    });
   });
   check('datapackage.json: WACZ 1.1.1\'s, each file with its SHA-256 and size, names lower-case and distinct; its digest in datapackage-digest.json', () => {
     const dp = wacz.datapackage;
@@ -750,6 +806,187 @@ try {
   const retitled = await exportLog('retitled', { ...madeLog, pages: [{ ...madeLog.pages[0], title: made[0].request.url }, ...madeLog.pages, { ...madeLog.pages[0], title: 'Admin, read later' }] });
   check('pages: of a page given more than once, the last version counts, as a server keeps it', () => {
     assert.deepEqual(readWacz(retitled.bytes).pages.slice(1).map((p) => [p.id, p.title]), [['page_1', 'Admin, read later']]);
+  });
+
+  // --- what the page showed: snapshots and thumbnails --------------------------------
+  // Blobs as a server keeps them, by digest; a snapshot's documents and parts,
+  // in the resource layout, and screenshots, as the extension records them.
+  const blobs = new Map();
+  const asked = [];
+  const put = (bytes) => {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8');
+    const digest = `sha256:${createHash('sha256').update(buf).digest('hex')}`;
+    blobs.set(digest, buf);
+    return { digest, bytes: buf.length };
+  };
+  const readBlob = async (digest, bytes) => {
+    asked.push([digest, bytes]);
+    return blobs.get(digest) ?? null;
+  };
+  const webp = (n) => Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(16, n)]);
+  const sheet = put('.big{background:url("../w/https/cdn.example.com/img/bg.png%3Fv=3")}');
+  const canvas = put(webp(7));
+  const card = put('<!DOCTYPE html><html><body><p>Pay with card</p><input data-nc-masked="card" value="••••••••"></body></html>');
+  const snapHead = '<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1; url=https://blog.example.com/admin/posts; t=1">';
+  const topDoc = (words) =>
+    put(
+      `${snapHead}<html><head><title>Posts</title><link rel="stylesheet" href="../w/https/blog.example.com/assets/app.css%3Fv=2"><link rel="stylesheet" href="../b/${sheet.digest.slice(7)}.css"></head>` +
+        `<body><h1>${words}</h1><a data-nc-href="https://blog.example.com/admin/posts/42">Spring update</a><img src="../w/https/blog.example.com/img/logo.png">` +
+        `<canvas style="background-image:url(&quot;../b/${canvas.digest.slice(7)}.webp&quot;)"></canvas><iframe src="../s/${card.digest.slice(7)}"></iframe><style>h1{}</style></body></html>`,
+    );
+  const firstDoc = topDoc('All posts');
+  const laterDoc = topDoc('Posts after the dialog');
+  const shotA = put(webp(1));
+  const shotB = put(webp(2));
+  const shotC = put(webp(3));
+  const snapPages = [
+    { id: 'page_1', startedDateTime: new Date(T0).toISOString(), title: 'Posts' },
+    { id: 'page_2', startedDateTime: new Date(T0 + 5000).toISOString(), title: 'Post 42' },
+  ];
+  const snapEntries = [
+    entry(0, `${ORIGIN}/admin/posts`, { type: 'Document', mime: 'text/html', text: '<title>Posts</title>', headers: [ct('text/html')] }),
+    entry(100, `${ORIGIN}/assets/app.css?v=2`, { type: 'Stylesheet', mime: 'text/css', text: 'h1{color:red}', headers: [ct('text/css')] }),
+    { ...entry(5000, `${ORIGIN}/admin/posts/42`, { type: 'Document', mime: 'text/html', text: '<title>Post 42</title>', headers: [ct('text/html')] }), pageref: 'page_2' },
+  ];
+  const snapshotEvent = (id, t, reason, doc, page = 'page_1', url = `${ORIGIN}/admin/posts`) => ({
+    id,
+    kind: 'snapshot',
+    t,
+    tab: 3,
+    top: true,
+    url,
+    page,
+    reason,
+    title: 'Posts',
+    detail: {
+      format: 'snapshot/1',
+      doc: { mimeType: 'text/html', _blob: doc },
+      frames: [{ path: [0], url: 'https://pay.example.test/card', doc: { mimeType: 'text/html', _blob: card } }],
+      parts: [{ mimeType: 'text/css', _blob: sheet }, { mimeType: 'image/webp', encoding: 'base64', _blob: canvas }],
+      resources: [{ url: `${ORIGIN}/assets/app.css?v=2`, mimeType: 'text/css', _blob: put('h1{color:red}') }],
+    },
+  });
+  const shotEvent = (id, t, image, page = 'page_1', extra = {}) => ({ id, kind: 'screenshot', t, tab: 3, top: true, url: `${ORIGIN}/admin/posts`, page, reason: 'load', w: 1280, h: 800, detail: { image: { mimeType: 'image/webp', encoding: 'base64', _blob: image } }, ...extra });
+  const snapEvents = [
+    snapshotEvent('a.1', T0 + 1000, 'load', firstDoc),
+    shotEvent('a.2', T0 + 1010, shotA),
+    shotEvent('a.3', T0 + 900, shotB, 'page_1', { skipped: 'hidden', detail: undefined }),
+    snapshotEvent('a.4', T0 + 3000, 'action', laterDoc),
+    shotEvent('a.5', T0 + 3010, shotB),
+    shotEvent('a.6', T0 + 6000, shotC, 'page_2', { url: `${ORIGIN}/admin/posts/42` }),
+    { id: 'a.7', kind: 'snapshot', t: T0 + 7000, tab: 3, top: true, url: `${ORIGIN}/admin/posts/42`, page: 'page_2', reason: 'stop', skipped: 'timeout' },
+  ];
+  const masked = { id: '20261027-090000-shots', project: 'blog', label: 'shots', policy: { preset: 'full', maskCredentials: true } };
+  const shotsLog = logOf(snapEntries, { pages: snapPages, events: snapEvents, capture: masked });
+  const shots = await exportLog('snapshots', shotsLog, { blob: readBlob });
+  const W = readWacz(shots.bytes);
+  const resourceLines = W.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+  const resourceOf = (uri) => resourceLines.filter((l) => l.json.url === uri).map((l) => recordAt(W.warc, l));
+  check('a DOM snapshot: a resource record of each of its documents at urn:netcapture:dom:<url>, of HTML, dated when it was taken', () => {
+    const tops = resourceOf(`urn:netcapture:dom:${ORIGIN}/admin/posts`);
+    assert.equal(tops.length, 2, 'both snapshots of the page, the one not taken left out');
+    assert.deepEqual(tops.map((r) => r.headers.get('warc-date')).sort(), [new Date(T0 + 1000).toISOString(), new Date(T0 + 3000).toISOString()]);
+    for (const r of tops) {
+      assert.equal(r.headers.get('warc-type'), 'resource');
+      assert.equal(r.headers.get('content-type'), 'text/html; charset=utf-8');
+      assert.equal(r.headers.get('warc-page-id'), 'page_1');
+      assert.ok(digestsHold(r));
+    }
+    assert.equal(resourceOf('urn:netcapture:dom:https://pay.example.test/card').length, 2, "each snapshot's frame, at its own URL");
+    const line = resourceLines.find((l) => l.json.url === `urn:netcapture:dom:${ORIGIN}/admin/posts`);
+    assert.deepEqual([line.json.mime, line.json.status, line.urlkey], ['text/html', '200', line.json.url]);
+    assert.equal(shots.summary.snapshots, 2);
+    assert.equal(shots.summary.snapshotDocs, 4);
+  });
+  const domHtml = resourceOf(`urn:netcapture:dom:${ORIGIN}/admin/posts`).find((r) => r.headers.get('warc-date') === new Date(T0 + 1000).toISOString()).block.toString('utf8');
+  check("a DOM snapshot's resources are named by their absolute URLs again, its query back after ?, so that a replay tool answers them from the archive", () => {
+    assert.ok(!domHtml.includes('../w/'), domHtml);
+    assert.ok(domHtml.includes('href="https://blog.example.com/assets/app.css?v=2"'), domHtml);
+    assert.ok(domHtml.includes('src="https://blog.example.com/img/logo.png"'), domHtml);
+    // Links stay where the serializer moved them: nothing in the archive navigates.
+    assert.ok(domHtml.includes('<a data-nc-href="https://blog.example.com/admin/posts/42">'), domHtml);
+    assert.ok(domHtml.startsWith(snapHead.slice(0, 40)));
+  });
+  check("a DOM snapshot's parts are put back where they are named, as data: URLs, a stylesheet's own URLs absolute; its frames named by their documents' URNs", () => {
+    const css = /href="data:text\/css;base64,([A-Za-z0-9+/=]+)"/.exec(domHtml);
+    assert.ok(css, domHtml);
+    assert.equal(Buffer.from(css[1], 'base64').toString('utf8'), '.big{background:url("https://cdn.example.com/img/bg.png?v=3")}');
+    const image = /url\(&quot;data:image\/webp;base64,([A-Za-z0-9+/=]+)&quot;\)/.exec(domHtml);
+    assert.ok(image, domHtml);
+    assert.ok(Buffer.from(image[1], 'base64').equals(webp(7)));
+    assert.ok(domHtml.includes('<iframe src="urn:netcapture:dom:https://pay.example.test/card"></iframe>'), domHtml);
+    assert.ok(!domHtml.includes('../b/') && !domHtml.includes('../s/'), domHtml);
+    const frame = resourceOf('urn:netcapture:dom:https://pay.example.test/card')[0].block.toString('utf8');
+    assert.ok(frame.includes('value="••••••••"'), 'the frame as recorded, masked');
+  });
+  check("pages.jsonl: a page snapshotted has the text its latest snapshot showed, and the header says there is text", () => {
+    assert.deepEqual(W.pages[0], { format: 'json-pages-1.0', id: 'pages', title: 'All Pages', hasText: true });
+    const [first, second] = W.pages.slice(1);
+    assert.equal(first.id, 'page_1');
+    assert.equal(first.text, 'Posts after the dialog Spring update Pay with card');
+    assert.equal(second.id, 'page_2');
+    assert.equal(second.text, undefined, 'a page with no snapshot has no text');
+    assert.equal(shots.summary.texts, 1);
+  });
+  check('a page\'s first screenshot is its thumbnail, at urn:thumbnail:<url> as its page line names it, an image/webp of its bytes', () => {
+    const thumbs = resourceLines.filter((l) => l.json.url.startsWith('urn:thumbnail:'));
+    assert.deepEqual(thumbs.map((l) => l.json.url).sort(), [`urn:thumbnail:${W.pages[1].url}`, `urn:thumbnail:${W.pages[2].url}`].sort());
+    const [one] = resourceOf(`urn:thumbnail:${ORIGIN}/admin/posts`);
+    assert.ok(one.block.equals(webp(1)), 'the first taken, not the one skipped nor the later one');
+    assert.equal(one.headers.get('content-type'), 'image/webp');
+    assert.equal(one.headers.get('warc-date'), new Date(T0 + 1010).toISOString());
+    assert.equal(one.headers.get('warc-page-id'), 'page_1');
+    assert.ok(digestsHold(one));
+    assert.deepEqual([shots.summary.thumbnails, shots.summary.screenshots], [2, 3]);
+  });
+  check('every blob is read by the size its reference says, and checked against its digest by the reader that gives it', () => {
+    for (const [digest, bytes] of asked) assert.equal(blobs.get(digest)?.length, bytes, digest);
+    assert.ok(asked.length >= 8);
+  });
+  check("the events are kept as recorded, their blobs as references, and the summary says what the archive holds of the page", () => {
+    const written = W.files.get('netcapture/events.jsonl').toString().trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(written.map((e) => e.id), snapEvents.map((e) => e.id));
+    assert.equal(written[0].detail.doc._blob.digest, firstDoc.digest);
+    const said = summaryLines(shots.summary, { out: 'x.wacz', secrets: 'strip', events: 'network' });
+    assert.ok(said.includes('  extras     2 DOM snapshots (urn:netcapture:dom), the text of 1 page · 2 thumbnails'), said.join('\n'));
+  });
+  // From a local HAR, which holds no blob: nothing of the page, said.
+  const noBlobs = await exportLog('snapshots-no-blobs', shotsLog);
+  check('without blobs to read, as from a local HAR, no snapshot or thumbnail is written, the pages have no text, and the summary says why', () => {
+    const w = readWacz(noBlobs.bytes);
+    assert.equal(w.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:')).length, 0);
+    assert.equal(w.pages[0].hasText, false);
+    assert.deepEqual([noBlobs.summary.snapshotsUnread, noBlobs.summary.thumbnailsUnread], [2, 2]);
+    const said = summaryLines(noBlobs.summary, { out: 'x.wacz', secrets: 'strip', events: 'network', unread: 'file' });
+    assert.ok(said.includes('  extras     2 snapshots and 2 thumbnails not written: they are blobs of the server, which a HAR does not hold; export the capture by its id'), said.join('\n'));
+  });
+  // A blob the server lacks: a part is left where it was named, a frame keeps its path, the top document leaves the snapshot out.
+  const gone = new Set([sheet.digest, card.digest, laterDoc.digest]);
+  const partial = await exportLog('snapshots-partial', shotsLog, { blob: async (digest) => (gone.has(digest) ? null : blobs.get(digest) ?? null) });
+  check("a blob the server lacks: a part or a frame's document stays as the snapshot named it, and a snapshot whose own document is gone is not written", () => {
+    const w = readWacz(partial.bytes);
+    const tops = w.index.map(parseCdx).filter((l) => l.json.url === `urn:netcapture:dom:${ORIGIN}/admin/posts`);
+    assert.equal(tops.length, 1);
+    const text = recordAt(w.warc, tops[0]).block.toString('utf8');
+    assert.ok(text.includes(`href="../b/${sheet.digest.slice(7)}.css"`) && text.includes(`src="../s/${card.digest.slice(7)}"`), text);
+    assert.ok(text.includes('data:image/webp;base64,'));
+    assert.equal(partial.summary.snapshotsUnread, 1);
+    assert.equal(w.pages[1].text, 'All posts Spring update');
+  });
+  // Recorded with Mask credentials off: what was typed is in the snapshots as it was typed.
+  const unmaskedLog = { ...shotsLog, _capture: { ...masked, policy: { preset: 'full', maskCredentials: false } } };
+  const unmaskedStrip = await exportLog('snapshots-unmasked', unmaskedLog, { blob: readBlob });
+  const unmaskedKeep = await exportLog('snapshots-unmasked-keep', unmaskedLog, { blob: readBlob, secrets: 'keep' });
+  check('--secrets strip leaves out the snapshots of a capture recorded with Mask credentials off, and keep writes them', () => {
+    const strip = readWacz(unmaskedStrip.bytes);
+    assert.equal(strip.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length, 0);
+    assert.equal(strip.pages[0].hasText, false);
+    assert.equal(unmaskedStrip.summary.snapshotsLeftOut, 2);
+    assert.ok(summaryLines(unmaskedStrip.summary, { out: 'x', secrets: 'strip', events: 'network' }).some((l) => l.includes('2 snapshots left out, recorded with Mask credentials off (--secrets keep includes them)')));
+    // Screenshots are never masked, whatever the setting: thumbnails are written either way.
+    assert.equal(unmaskedStrip.summary.thumbnails, 2);
+    const keep = readWacz(unmaskedKeep.bytes);
+    assert.equal(keep.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length, 4);
   });
 
   // --- a large index ----------------------------------------------------------------

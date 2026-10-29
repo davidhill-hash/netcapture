@@ -630,8 +630,9 @@ standard output.
 
 `export <id> --format wacz` writes one capture as a
 [WACZ 1.1.1](https://specs.webrecorder.net/wacz/1.1.1/) file: its requests
-and responses as WARC/1.1 records, an index a replay tool looks them up
-by, and the list of its pages. [ReplayWeb.page](https://replayweb.page)
+and responses as WARC/1.1 records, its WebSockets' frames, its DOM
+snapshots and a thumbnail of each page, an index a replay tool looks them
+up by, and the list of its pages, with the text each showed. [ReplayWeb.page](https://replayweb.page)
 opens it offline and lets a person click through the pages as they were
 recorded, as far as what was recorded allows ([Replay
 limits](#replay-limits)). Version 1.1.1 and not the 1.2.0 draft, whose
@@ -642,7 +643,8 @@ CRC-32, the records, the index and the package.
 ### What it holds
 
 ```
-archive/data.warc.gz      a response and a request record for each entry written
+archive/data.warc.gz      a response and a request record for each entry written, and resource
+                          records of WebSockets' frames, DOM snapshots and thumbnails
 indexes/index.cdx         the records' CDXJ index; index.cdx.gz and index.idx from 2,048 lines on
 pages/pages.jsonl         the top-level documents loaded with GET
 netcapture/capture.json   the capture's metadata and policy, and what the export did
@@ -675,7 +677,14 @@ a blob reference is read from its blob with `view=blob`, whatever its type
 and size, as its entry comes, at most 4 entries ahead of the one being
 written, and let go of once it is: never all of a chunk's bodies at once.
 One the server lacks is left out as not read, and `skipped.jsonl` says
-its blob is not on the server. A capture's id, which record ids
+its blob is not on the server. A snapshot's documents and parts and a
+screenshot's image, which the events only refer to, are read the same
+way, through the HAR download too, on a server that serves `view=blob`,
+each checked against its digest and read no further than its reference
+says. A local HAR holds none of them, the extension's **Save .har** and
+a server's download alike (a download puts back entries' bodies, never
+events'), so from `--file` no snapshot or thumbnail is written, and the
+summary says so. A capture's id, which record ids
 derive from, is its listing's, or the `_capture.id` of a HAR, wherever
 `_capture` is in its `log` (a server's download gives it before the
 entries, the extension's **Save .har** after them), when it is a name as
@@ -693,6 +702,9 @@ and segments are one entry.
 | An http(s) request answered with a whole body, or with a status that has no body by its definition: 1xx, 204, 205, 3xx (a redirect's hops included) and an answer to HEAD | A `response` record, then a `request` record with the same `WARC-Target-URI` (the URL without its fragment) and `WARC-Date` (to the millisecond), the request's `WARC-Concurrent-To` the response's id |
 | A revalidated `304` with its body | As the `200` it stands for, with `WARC-JSON-Metadata: {"origStatus":304}` |
 | A `206` whose range is the whole body | As a `200`, without its `Content-Range` |
+| A WebSocket whose handshake was answered (`101`), its handshake and segments joined | Its handshake, as a `response` and a `request` record at the `http(s)://` URL it was made to, the response marked `WARC-Truncated: payloadNotAvailable`; then a `resource` record at its `ws(s)://` URL, `Content-Type: application/jsonl; format="cdp"`, `WARC-Concurrent-To` the handshake's response (below) |
+| A DOM snapshot of a top frame (a [`snapshot` event](events.md#snapshot)) | A `resource` record of each of its documents, the top frame's and each frame's, at `urn:netcapture:dom:<url>`, `text/html; charset=utf-8`, dated when it was taken (below) |
+| The first screenshot of each page listed (a [`screenshot` event](events.md#screenshot)) | A `resource` record at `urn:thumbnail:<url>`, the page's URL as `pages.jsonl` gives it, `image/webp`, which ReplayWeb.page shows beside the page in its list |
 | Anything else | Left out, and listed in `skipped.jsonl` ([What is left out](#what-is-left-out)) |
 
 A response record also carries `WARC-Protocol` (`http/1.1`, `h2`, `h3`),
@@ -709,6 +721,44 @@ when its type is compressed already (images but SVG, BMP and icons, audio,
 video, WOFF fonts, archives and PDF), and at its default level otherwise.
 A body that a later record repeats is written again: no `revisit`
 records.
+
+A `resource` record's index line has its URL as its key, its type as
+`mime` and `status` `200`, as a replay tool answers one.
+
+**A WebSocket's frames** are one line each, in the order of its segments,
+as Chrome's debugger reports a frame: `{"ts": 1793110672.933, "type":
+"send", "opcode": 1, "payloadData": "{\"type\":\"subscribe\"}"}`, `ts` in
+seconds since the epoch as the capture recorded it, `type` `send` or
+`receive`, a binary frame's `payloadData` in base64 (`opcode` 2). A frame
+the capture kept cut short says `"truncated": true` and its length,
+`"bytes"`; a frame left out of a segment to fit an upload is
+`{"dropped": true}` in its place, so that line *i* is the channel's
+frame *i*, as `_masked` places count them. This record is provisional:
+WARC has no record type of its own for a WebSocket yet, and this follows
+the shape proposed to IIPC (warc-specifications, proposal #115), which a
+later version will follow if it changes. A replay tool does not play it
+back ([Replay limits](#replay-limits)), but it holds the conversation for
+whoever reads the archive. A socket whose handshake no `101` answered is
+left out, and listed.
+
+**A DOM snapshot's documents** are written as
+[`netcapture snapshot`](cli.md) reads them, but for the archive: every
+resource the layout names (`../w/<scheme>/<host><path>`) is the absolute
+URL it stands for again, which a replay tool answers from the archive's
+own records, its query after `?`; every part, a stylesheet of more than
+16 KB or a canvas, is put back where it is named as a `data:` URL, a
+stylesheet's own URLs made absolute first; and a frame's `../s/<hex>` is
+the `urn:netcapture:dom:` URL of its document's record. Links and forms
+stay where the serializer moved them (`data-nc-href`, `data-nc-action`):
+nothing in the record navigates, and no URL of the site is made up for
+what is not the site's. A part or a frame's document the server lacks is
+left as the snapshot named it; a snapshot whose top document it lacks is
+not written, and counted.
+
+The records are written as their entries and events come, but a
+WebSocket's, whose segments come apart, after the last entry: its frames
+wait in a temporary file of their own until then, a segment at a time,
+and thumbnails, which need the pages listed, are written last.
 
 ### Headers and bodies
 
@@ -792,8 +842,19 @@ one to a replay tool, which shows one of them.
 "pages", "title": "All Pages", "hasText": false}`, without which a replay
 tool drops the first page, then lists each page of the capture whose
 document was loaded with GET and is written as a `200`: `{ id, url, ts,
-title }`, `id` its HAR page, `ts` its response record's `WARC-Date`, and
-`title` the page's, or its URL. A page's document is the document request
+title, text }`, `id` its HAR page, `ts` its response record's `WARC-Date`,
+`title` the page's, or its URL, and `text` what the latest DOM snapshot
+written of the page showed, its top frame's text and then its frames',
+which ReplayWeb.page searches its pages by; a page with no snapshot has
+none, and the first line says `"hasText": true` when any page has. The
+text is read from the snapshot's documents by the reports' tokenizer
+(`cli/inventory/html.mjs`, `visibleText()`): the text of the body, a
+declarative shadow root's and a textarea's included, without the head,
+styles, a select's options, a template that is no shadow root's, or an
+element `hidden` or `aria-hidden`, its whitespace collapsed, at most
+100,000 characters, and as far as the tokenizer reads, 20,000 tags and
+5 MB a document. What a snapshot holds is masked as it was recorded, so
+its text is too. A page's document is the document request
 filed under it that started when the page did, as the extension and
 DevTools start a page, and when that is a redirect, the document its
 `Location` leads to, hop by hop. In a capture whose entries have no
@@ -831,7 +892,7 @@ when they started, is not always its place on the server.
 | `partial` | A `206` that is part of a body |
 | `ping` | A beacon, whose answer a page never reads |
 | `eventsource` | An event stream, with how many segments and messages |
-| `websocket` | A WebSocket, with how many segments and frames: this version writes none, as replay cannot play one back |
+| `websocket` | A WebSocket whose handshake was not answered with `101`, with why, and how many segments and frames |
 | `scheme` | What is not http(s), as `data:` and `blob:` |
 | `invalid` | What is not a request: no HTTP method, or no time it started |
 
@@ -871,6 +932,17 @@ what a capture holds of a person's sessions.
   token or a client secret in the body of a token request, or the token in
   its JSON answer, which a request's masking would not keep out. Response
   bodies are written as recorded.
+- Of a capture whose policy does not say it was masked as it was
+  recorded, `--secrets strip` also leaves out its DOM snapshots, which
+  hold what was typed as it was typed, and so the pages' text; the
+  summary counts them. `--secrets keep` writes them.
+- Screenshots are never masked, whatever Mask credentials says
+  ([docs/extension.md](extension.md#snapshots-and-screenshots)): a page's
+  thumbnail, its first screenshot, shows what its tab showed then, and is
+  written with either flag.
+- A WebSocket's frames the page sent are masked again as request bodies
+  are with `--secrets strip`; the frames it received are written as
+  recorded, as response bodies are.
 - With `--events network`, the default, `events.jsonl` holds the page
   activity netcapture records (`session`, `navigate`, `tab`, `dialog`,
   `mark`, `gap`, the actions, `link`, `outline`, `snapshot`,
@@ -892,7 +964,8 @@ would run its scripts in the origin that holds the secret.
 ### Replay limits
 
 - Live WebSocket and server-sent updates do not replay: the replay layer
-  stubs WebSocket, and this version writes no records for live channels.
+  stubs WebSocket. A WebSocket's frames are in its record, to read; an
+  event stream's are not written.
 - A single-page app's routes are not pages of their own: one is reached by
   replaying its page and clicking through to it.
 - A page loaded by POST cannot be opened from the page list.
@@ -900,5 +973,25 @@ would run its scripts in the origin that holds the secret.
   from the live site.
 - A capture replays with the bodies it kept. Network only keeps text
   bodies up to 2 MB, so its pages replay without their fonts, images and
-  large bundles; Custom with Bodies All and No limit keeps every body
-  Chrome gives, up to 32 MiB each.
+  large bundles; Full site, and Custom with Bodies All and No limit, keeps
+  every body Chrome gives, up to 32 MiB each.
+- A DOM snapshot is a record to read, not a page of the list: ReplayWeb.page
+  lists the pages the capture loaded, and serves a snapshot's document
+  when its `urn:netcapture:dom:` URL is asked for.
+
+### ReplayWeb.page
+
+A CI job of its own, which does not block a merge, opens a WACZ the
+export writes in [ReplayWeb.page](https://replayweb.page) 2.5.3, its
+release fetched from the npm registry when the job runs and checked
+against the integrity the registry publishes, never a dependency of
+netcapture and never kept (it is AGPL-3.0): `npm run test:replay`
+(`test/replay/replaywebpage.mjs`), which needs the network and a Chrome.
+ReplayWeb.page must list the page by its title, show its first screenshot
+as its thumbnail, replay it styled from the archive with its image, find
+it by a word only its snapshot's text holds and no page by one none holds,
+serve the snapshot's document and the socket's frames from their records,
+and ask for nothing but the local server. Its archive information shows
+"2 invalid" under Validation for any WACZ it opens from a URL, ours among
+them: it records the index's and the pages' hashes without checking them
+then; `wacz validate`, in the validators' job, checks every hash.

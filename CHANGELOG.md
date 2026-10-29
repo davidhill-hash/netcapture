@@ -954,12 +954,31 @@ project uses [Semantic Versioning](https://semver.org/).
   binary one as its bytes. What a replay tool would read wrongly, as a body
   that was not kept, a failed request, a preflight or a beacon, is listed in
   `netcapture/skipped.jsonl` with why, instead of written, and so is each
-  live channel, its handshake and segments as one line: this version writes
-  no records for WebSockets or event streams. By default
+  event stream, its handshake and segments as one line. A WebSocket whose
+  handshake was answered is written as its handshake's response and
+  request at the `http(s)://` URL it was made to, the response marked
+  `WARC-Truncated: payloadNotAvailable`, and a `resource` record of its
+  frames at its `ws(s)://` URL, `application/jsonl; format="cdp"`, a line
+  `{ts, type, opcode, payloadData}` a frame across its segments, one cut
+  short flagged `truncated`, one left out to fit an upload `dropped`
+  (provisional, after IIPC's proposal #115), which ReplayWeb.page serves
+  but does not play back. Each DOM snapshot of a top frame is a `resource`
+  record of each of its documents at `urn:netcapture:dom:<url>`, its
+  resources named by their absolute URLs again, so that a replay tool
+  answers them from the archive, its stylesheet and canvas parts put back
+  as `data:` URLs and its frames named by their records' URNs, its links
+  left inert; the text the latest snapshot of a page showed is that
+  page's `text` in `pages.jsonl`, which ReplayWeb.page searches, and the
+  first screenshot of each page its thumbnail, at `urn:thumbnail:<url>`.
+  Snapshots and screenshots are read with `view=blob`, from a server that
+  serves it, each checked against its digest; a local HAR holds none, and
+  the summary says so. By default
   it leaves out cookies, authorization and other secret headers, masks
-  the credentials a person types in requests again, their URLs, headers and
+  the credentials a person types in requests and in the frames a page
+  sends again, their URLs, headers and
   bodies, but not the tokens a server issued, leaves what was typed out
-  of the events of a capture recorded with Mask credentials off, and leaves
+  of the events, and the snapshots out, of a capture recorded with Mask
+  credentials off, and leaves
   out storage and log events
   (`--secrets keep` and `--events all` keep them, and say the file is then a
   credential); the `x-netcapture-secret` header is never written. It reads
@@ -968,8 +987,10 @@ project uses [Semantic Versioning](https://semver.org/).
   piece at a time, or a local HAR with `--file`, writes as it reads, and
   gives the same bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
   to standard output. CI checks the files it writes with py-wacz's `wacz
-  validate` and `warcio check`, in a job of their own that does not block a
-  merge.
+  validate` and `warcio check`, and opens one in ReplayWeb.page 2.5.3,
+  fetched from the npm registry and checked against its integrity, never
+  a dependency (`npm run test:replay`), in jobs of their own that do not
+  block a merge.
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin

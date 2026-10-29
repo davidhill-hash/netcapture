@@ -326,6 +326,27 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
     return new TextDecoder('utf-8', { ignoreBOM: true }).decode(read_.tail);
   }
 
+  /**
+   * The bytes of the blob `digest` of capture `id` of `project`, checked
+   * against its digest, as a Buffer: null when the server lacks it, serves
+   * no view=blob, or sends more than `length`, the size its reference says
+   * (64 MiB when it says none). Read before the reads ahead. The WACZ
+   * export reads a snapshot's and a screenshot's blobs so.
+   */
+  async function blobBytes(id, project, digest, length = null) {
+    if (!(await offered()).blob || !DIGEST.test(String(digest))) return null;
+    const path = withProject(id, project, `&view=blob&digest=${digest}`);
+    const most = Number.isSafeInteger(length) && length >= 0 ? length : 64 * 1024 * 1024;
+    const bytes = await run(() => get(path, { notFound: false, read: (res) => bounded(res, most) }), { first: true });
+    if (!bytes) return null;
+    if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== digest) corrupt(id, digest);
+    read.blobs += 1;
+    read.blobBytes += bytes.length;
+    return bytes;
+  }
+  /** Whether the server serves blobs (view=blob). */
+  const servesBlobs = async () => (await offered()).blob;
+
   /** The error of a server whose blob is not the bytes of its digest. */
   function corrupt(id, digest) {
     fail(`the server's blob ${digest} of ${plain(id, 120)} does not hash to its digest: the server is storing other bytes at that digest`);
@@ -606,7 +627,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
     }
   }
 
-  return { listing, readCaptures, items, read };
+  return { listing, readCaptures, items, blobBytes, servesBlobs, read };
 }
 
 const meta = (row) => ({ id: row.id, startedAt: row.startedAt ?? null, endedAt: row.endedAt ?? null, status: row.status ?? null, entries: row.entries ?? null, policy: row.policy ?? null });
