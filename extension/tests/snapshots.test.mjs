@@ -382,6 +382,23 @@ const liveOf = (entries) => {
   });
 }
 
+{
+  // Values with characters the serializer writes as references: & < > ".
+  const live = liveOf([
+    ['Tr0ub&dor"9', 'password'],
+    ['p<w>d!x1', 'password'],
+    ['1&23', 'pin'],
+  ]);
+  const html = '<p>Your new password is Tr0ub&amp;dor&quot;9.</p><input value="p&lt;w&gt;d!x1"><span title="Tr0ub&amp;dor&quot;9">x</span><span> 1&amp;23 </span><a data-nc-href="https://blog.example.com/reset?pw=Tr0ub%26dor%229">reset</a>';
+  const out = maskMarkup(html, live);
+  check('a value typed with & < > or " is found as the document writes it, as character references, in text, in attribute values and in a link URL-encoded, the short one as the whole text', () => {
+    assert.equal(
+      out,
+      '<p>Your new password is [masked:password].</p><input value="[masked:password]"><span title="[masked:password]">x</span><span> [masked:pin] </span><a data-nc-href="https://blog.example.com/reset?pw=[masked:password]">reset</a>',
+    );
+  });
+}
+
 // --- screenshots and size -----------------------------------------------------------
 check('a screenshot is the visual viewport as WebP, at most 1,280 image pixels across at one pixel per CSS pixel', () => {
   assert.deepEqual(SCREENSHOT_LIMITS, { perCapture: 600, gapMs: 2000, timeoutMs: 3000, width: 1280, quality: 60 });

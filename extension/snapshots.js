@@ -446,14 +446,20 @@ const ALNUM = /[\p{L}\p{N}]/u;
 /** Markup in a snapshot's document: a comment, a doctype, a tag. Its text, and the values of its attributes, are what is between and inside. */
 const MARKUP = /<!--[\s\S]*?-->|<![^>]*>|<\/?[A-Za-z][^>]*>/g;
 
+/** Text as page/snapshot.js writes it in a document, its text and its attributes alike: & < > and " as references. */
+const escHtml = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const unescHtml = (text) => (text.includes('&') ? text.replace(/&(?:amp|lt|gt|quot);/g, (m) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' })[m]) : text);
+
 /**
  * `text` with each of `forms` ([form, reason], the longest first) replaced
  * with [masked:<reason>] where it stands between characters that are not
- * letters or digits, and the whole of it, trimmed, when it is `exact`'s.
+ * letters or digits, and the whole of it, trimmed, when what it says is
+ * `exact`'s.
  */
 function maskWords(text, forms, exact) {
-  const whole = exact.get(text.trim());
-  if (whole !== undefined) return text.replace(text.trim(), `[masked:${whole}]`);
+  const trimmed = text.trim();
+  const whole = exact.get(unescHtml(trimmed));
+  if (whole !== undefined) return text.replace(trimmed, `[masked:${whole}]`);
   let out = text;
   for (const [form, reason] of forms) {
     if (!out.includes(form)) continue;
@@ -478,14 +484,24 @@ function maskWords(text, forms, exact) {
  * for and class, resource paths, comments and the snapshot's own meta), so
  * that the document stays what it was. A value is replaced only where it
  * is not part of a longer word, and one shorter than 6 characters only as
- * the whole of a text or a value (design 6.4). `live` is
- * PageRecorder.liveText()'s, or null for none.
+ * the whole of a text or a value (design 6.4). It is looked for as the
+ * document writes it, its & < > and " as character references, and in a
+ * link's URL encoded too. `live` is PageRecorder.liveText()'s, or null for
+ * none.
  */
 export function maskMarkup(html, live) {
   if (!live || typeof html !== 'string' || !html) return html;
-  const forms = live.within.map(([value, reason]) => [value, reason]);
-  const short = [...live.exact.keys()].filter((value) => value.length < 6);
-  if (!forms.some(([form]) => html.includes(form)) && !short.some((value) => html.includes(value))) return html;
+  // Each value as the document writes it, its & < > " as references, and in a link's URL encoded too.
+  const longest = (list) => [...new Map(list.map(([form, reason]) => [form, reason]))].sort((a, b) => b[0].length - a[0].length);
+  const forms = longest(live.within.flatMap(([value, reason]) => [[value, reason], [escHtml(value), reason]]));
+  const urlForms = longest(
+    live.within.flatMap(([value, reason]) => {
+      const encoded = encodeURIComponent(value);
+      return [[value, reason], [escHtml(value), reason], [encoded, reason], [encoded.replace(/%20/g, '+'), reason]];
+    }),
+  );
+  const short = [...live.exact.keys()].filter((value) => value.length < 6).map(escHtml);
+  if (!urlForms.some(([form]) => html.includes(form)) && !short.some((value) => html.includes(value))) return html;
   let out = '';
   let from = 0;
   let inStyle = false;
@@ -500,7 +516,11 @@ export function maskMarkup(html, live) {
       out += tag;
       continue;
     }
-    out += tag.replace(/(\s)([^\s=>"'/]+)="([^"]*)"/g, (whole, space, attr, value) => (holdsWords(attr.toLowerCase()) ? `${space}${attr}="${maskWords(value, forms, live.exact)}"` : whole));
+    out += tag.replace(/(\s)([^\s=>"'/]+)="([^"]*)"/g, (whole, space, attr, value) => {
+      const name = attr.toLowerCase();
+      if (!holdsWords(name)) return whole;
+      return `${space}${attr}="${maskWords(value, URL_ATTRS.has(name) ? urlForms : forms, live.exact)}"`;
+    });
   }
   return out + text(html.slice(from));
 }
