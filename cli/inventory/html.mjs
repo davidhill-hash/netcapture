@@ -270,13 +270,25 @@ export function visibleText(input, { max = TEXT_MAX } = {}) {
 /** Attributes that name no resource a page loaded: links, actions, a frame not taken in, and a srcset's candidates the browser did not choose. */
 const NOT_LOADED = new Set(['data-nc-href', 'data-nc-action', 'data-nc-formaction', 'data-nc-frame-url', 'data-nc-url', 'data-nc-from', 'data-nc-srcset', 'data-nc-sizes']);
 
-/** Each path of the resource layout in `text`, as the URL it stands for, without its fragment. */
+/** The rest of a path of the resource layout: up to where its attribute, CSS string, url() or srcset candidate ends. */
+const LAYOUT_PATH = /[^"'()<>\s\\,]*/y;
+
+/**
+ * Each path of the resource layout in `text`, as the URL it stands for,
+ * without its fragment. The search goes on from where each path ends, as
+ * the snapshot folder's does (snapshot-folder.mjs eachLayoutPath()), so a
+ * run of ../w/ with nothing to end it, which a page's CSS can hold, is
+ * read once: linear in the text.
+ */
 function layoutUrls(text, add) {
-  for (let at = text.indexOf('../w/'); at !== -1; at = text.indexOf('../w/', at + 5)) {
-    let end = at + 5;
-    while (end < text.length && !/["'()<>\s\\,]/.test(text[end])) end += 1;
+  let at = text.indexOf('../w/');
+  while (at !== -1) {
+    LAYOUT_PATH.lastIndex = at + 5;
+    LAYOUT_PATH.exec(text);
+    const end = LAYOUT_PATH.lastIndex;
     const url = originalUrl(text.slice(at, end).replace(/&amp;/g, '&'));
     if (url) add(url[0]);
+    at = text.indexOf('../w/', end);
   }
 }
 

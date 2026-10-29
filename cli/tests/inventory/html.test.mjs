@@ -21,7 +21,7 @@
 
 import assert from 'node:assert/strict';
 
-import { CONVENTIONS, LIMITS, PAGE_LIMITS, TEXT_MAX, decodeEntities, htmlFacts, pageFacts, scanTags, tokenize, visibleText } from '../../inventory/html.mjs';
+import { CONVENTIONS, LIMITS, PAGE_LIMITS, TEXT_MAX, decodeEntities, htmlFacts, pageFacts, scanTags, snapshotRefs, tokenize, visibleText } from '../../inventory/html.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -328,6 +328,23 @@ check('visibleText: hostile input is read in time linear in its size', () => {
   time(1000);
   const [small, large] = [5_000, 40_000].map(time);
   assert.ok(large / Math.max(small, 0.5) < 30, `${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`);
+});
+
+check('snapshotRefs: the resource layout repeated with nothing to end it, in a stylesheet, an inline style and attributes, is read in time linear in its size', () => {
+  // A page's CSS text is serialized as it is: a string of ../w/ with no
+  // delimiter is read once, from where each path ends, not again from each ../w/ in it.
+  const run = '../w/a'.repeat(Math.ceil(1_000_000 / 6));
+  const attr = '../w/a'.repeat(Math.ceil(4096 / 6));
+  const doc = `<!DOCTYPE html><html><head><style>.a{content:"${run}"}</style></head><body>${`<div style="background:url(${attr})"></div>`.repeat(1000)}</body></html>`;
+  const started = performance.now();
+  const sheet = snapshotRefs(`.a{content:"${run}"}`, { css: true });
+  const page = snapshotRefs(doc);
+  const took = performance.now() - started;
+  assert.ok(sheet.size <= 1 && page.size <= 2, `${sheet.size} ${page.size}`);
+  assert.ok(took < 3000, `${Math.round(took)} ms`);
+  // Each path ends where its attribute, string or url() does.
+  const named = snapshotRefs('<img src="../w/https/cdn.example.com/a.png"><div style="background:url(../w/https/cdn.example.com/b.png),url(\'../w/https/cdn.example.com/c.png\')">');
+  assert.deepEqual([...named.keys()], ['https://cdn.example.com/a.png', 'https://cdn.example.com/b.png', 'https://cdn.example.com/c.png']);
 });
 
 console.log('html');
