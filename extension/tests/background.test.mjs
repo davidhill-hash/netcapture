@@ -6164,6 +6164,49 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 
 // --- the background stream: the browser's log and storage --------------------
 {
+  // Nothing changes for a capture that does not opt in: Network only, Light
+  // and Standard send none of the background stream's commands, on the tab
+  // or on what is attached in it, and arm no agent to read storage.
+  server.features = ['policy', 'events'];
+  for (const [name, record] of [
+    ['Network only', null],
+    ['Light', { ...ACTIONS, preset: 'light' }],
+    ['Standard', { ...ACTIONS, preset: 'standard', outlines: true }],
+  ]) {
+    storage.record = record;
+    const sent = commands.length;
+    const capture = await send({ type: 'start', label: `no-background-${name}`, project: 'blog' });
+    sessions.set('7:NOBG1', { targetId: 'NB1', type: 'iframe', url: 'https://example.com/frame' });
+    listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', { sessionId: 'NOBG1', targetInfo: { targetId: 'NB1', type: 'iframe', url: 'https://example.com/frame' } });
+    await until(() => commands.slice(sent).some((c) => c.method === 'Network.enable' && c.target.sessionId === 'NOBG1'), `the frame enabled under ${name}`);
+    const hello = await helloFrom(contentScript());
+    const port = record ? await agentPortFrom(contentScript()) : null;
+    listeners.debuggerEvent({ tabId: 7 }, 'Storage.indexedDBListUpdated', { origin: 'https://example.com', storageKey: 'https://example.com/', bucketId: '1' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await stopAndDrain();
+    sessions.delete('7:NOBG1');
+    const methods = commands.slice(sent).map((c) => c.method);
+    check(`${name} sends no Log.enable, no Storage command and no Runtime.enable, on the tab or on a frame attached in it`, () => {
+      assert.deepEqual(methods.filter((m) => m === 'Log.enable' || m === 'Runtime.enable' || m.startsWith('Storage.') || m.startsWith('DOMStorage.') || m.startsWith('IndexedDB.')), []);
+      assert.ok(capture.policy.console !== 'browser' && capture.policy.storage !== 'changes', JSON.stringify(capture.policy));
+    });
+    check(`${name} arms no agent to read storage, nor asks one for schemas`, () => {
+      if (!record) {
+        assert.equal(hello.arm, false);
+        return;
+      }
+      assert.equal(hello.arm, true);
+      assert.ok(!('storage' in hello.policy), JSON.stringify(hello.policy));
+      const arm = port.sent.find((m) => m.t === 'arm');
+      assert.ok(arm && !('storage' in arm.policy) && !('schemas' in arm), JSON.stringify(arm));
+      assert.ok(!port.sent.some((m) => m.t === 'idb'));
+    });
+  }
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // Console alone: Log is enabled on every session of a recorded tab, and
   // the browser's warnings and errors are recorded, those it replays from
   // before the attach left out; no agent is registered for it.
@@ -6232,6 +6275,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   const sent = commands.length;
   const capture = await send({ type: 'start', label: 'storage', project: 'blog' });
   const { captureId } = capture;
+  const registeredMeanwhile = new Map(registered);
   const top = await helloFrom(contentScript());
   const port = await agentPortFrom(contentScript());
   // A frame of the same origin, and one of another, armed after the top frame.
@@ -6271,8 +6315,10 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   await stopAndDrain();
   const events = sentEvents(captureId);
   const entry = chunks(captureId).flatMap((c) => c.entries ?? []).find((e) => e.request.url === 'https://example.com/api/me');
-  check('Storage alone registers the agent and arms it to read storage, recording no action', () => {
-    assert.deepEqual(registered.size, 0);
+  check('Storage alone registers the agent, with page/storage.js, and arms it to read storage, recording no action; Stop unregisters it', () => {
+    assert.equal(registeredMeanwhile.size, 1);
+    assert.ok([...registeredMeanwhile.values()][0]?.js?.includes('page/storage.js'), JSON.stringify([...registeredMeanwhile.values()]));
+    assert.equal(registered.size, 0);
     assert.deepEqual(top.policy, { actions: false, outlines: false, snapshots: false, maskCredentials: true, storage: true });
     assert.equal(capture.policy.storage, 'changes');
   });
