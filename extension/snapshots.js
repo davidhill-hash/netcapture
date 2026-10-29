@@ -125,9 +125,10 @@ export function assetOf(entry) {
  * A capture's assets map: URL -> { digest, bytes, mimeType, status } or
  * { redirect }, for every stylesheet, font, image and media entry it
  * stored, the latest of each URL, at most ASSET_LIMITS.urls URLs; and for
- * each HAR page, the URLs of its assets, at most ASSET_LIMITS.perPage. The
- * map is kept in IndexedDB too (store.js), so that a worker restart does
- * not lose it; the pages' lists are memory only.
+ * each HAR page, the URLs of its assets, the hops of their redirects among
+ * them, at most ASSET_LIMITS.perPage. The map is kept in IndexedDB too
+ * (store.js), so that a worker restart does not lose it; the pages' lists
+ * are memory only.
  */
 export class AssetsMap {
   constructor({ limits = ASSET_LIMITS } = {}) {
@@ -142,8 +143,11 @@ export class AssetsMap {
     if (!found) return null;
     if (!this.urls.has(found.url) && this.urls.size >= this.limits.urls) return null;
     this.urls.set(found.url, found.item);
+    // A redirect's hop too: a URL only a stylesheet names, as an @import or
+    // a font, is in the snapshot's map only through its page's list, by the
+    // URL the sheet names, which is the hop's.
     const page = entry.pageref;
-    if (typeof page === 'string' && found.item.digest) {
+    if (typeof page === 'string') {
       let list = this.pages.get(page);
       if (!list) {
         list = new Set();
@@ -197,7 +201,8 @@ export class AssetsMap {
  * stylesheet's relative URLs resolve against, as Chrome resolved them.
  * `missing` counts the URLs named that the capture stored no body for. A
  * page's asset no document names, as a font a stylesheet loads, is in the
- * map when it is stored, and not missing when it is not.
+ * map when it is stored, by the URL the stylesheet names it by, which can be
+ * a redirect's, and not missing when it is not.
  */
 export function resourceMap(urls, assets, { pageUrls = [], max = SNAPSHOT_LIMITS.resources, hops = SNAPSHOT_LIMITS.redirects } = {}) {
   const resources = [];

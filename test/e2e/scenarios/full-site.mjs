@@ -174,6 +174,17 @@ await h.scenario('full-site', async (t) => {
       !/\/snapshot\/(?:more\.css|img\/dot\.png\?v=10)$/m.test(missingText),
     JSON.stringify({ movedResource, movedFile, said: urls[movedFile], movedText, missing: missingText.split('\n').filter((l) => l.includes('/snapshot/')) }),
   );
+  // A sheet the page links names an @import and a font, each behind a redirect, that no document names; the sheet it imports is the linked moved one's bytes, one file for both.
+  const importedFile = Object.entries(urls).find(([, u]) => (u.urls ?? []).some((v) => v.endsWith('/snapshot/moved.css?from=import')))?.[0];
+  const importedText = importedFile ? (files.get(importedFile)?.toString('utf8') ?? '') : '';
+  const fontFile = Object.entries(urls).find(([, u]) => (u.urls ?? []).some((v) => v.endsWith('/redirect?to=/snapshot/font.woff2')))?.[0];
+  t.check(
+    "an @import and a font that only a linked sheet names, each behind a redirect, are files of the folder, the imported sheet's own @import and image resolved against where it was served from, none missing",
+    /\/snapshot\/moved\/sheet\.css\?/.test(urls[importedFile]?.url ?? '') && /@import "[0-9a-f]{64}\.css";/.test(importedText) && /url\("[0-9a-f]{64}\.png"\)/.test(importedText) &&
+      /^r\/[0-9a-f]{64}\.woff2$/.test(fontFile ?? '') && files.has(fontFile) && urls[fontFile]?.url?.endsWith('/snapshot/font.woff2') &&
+      !/\/snapshot\/(?:moved\.css\?from=import|moved\/more\.css|moved\/img\/dot\.png\?v=10)$|\/redirect\?to=\/snapshot\/font\.woff2$/m.test(missingText),
+    JSON.stringify({ importedFile, said: urls[importedFile], importedText, fontFile, font: urls[fontFile], missing: missingText.split('\n').filter((l) => l.includes('/snapshot/') || l.includes('/redirect')) }),
+  );
   t.check(
     'every document carries the folder\'s own CSP',
     docs.every(([, text]) => text.includes('<meta http-equiv="Content-Security-Policy" content="default-src \'none\';')),

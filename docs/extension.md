@@ -864,11 +864,12 @@ renders it.
   body is a blob at any size, and the extension keeps a map of what it
   stored, by URL, redirects included, also across a worker restart. Each
   snapshot carries its resource map, from it: the body of each resource its
-  documents name, and of each the page loaded, up to 1,000, through up to 5
-  redirects, with the URL a redirect led to, which a stylesheet's own
-  relative URLs resolve against, and how many it names that the capture
-  has no body for (`missing`), as a stylesheet loaded before recording
-  started. A stylesheet larger than 16 KB is a part of its own, as a canvas
+  documents name, and of each the page loaded, by each URL it was asked for,
+  a redirect's included, as an @import or a font only a stylesheet names,
+  up to 1,000, through up to 5 redirects, with the URL a redirect led to,
+  which a stylesheet's own relative URLs resolve against, and how many it
+  names that the capture has no body for (`missing`), as a stylesheet
+  loaded before recording started. A stylesheet larger than 16 KB is a part of its own, as a canvas
   is, at most 1,000 a snapshot, so that its event always fits; one the agent wrote
   before in the capture, unchanged, is named by its digest and neither read
   nor sent again.

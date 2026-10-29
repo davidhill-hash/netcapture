@@ -121,6 +121,8 @@ export const archiveScript = (token) => `document.body.dataset.app = '${token}';
 
 /** A 1x1 transparent PNG. */
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+/** The body /snapshot/font.woff2 serves as font/woff2: a WOFF2 signature and bytes no font is made of, which Chrome loads and cannot decode. */
+export const FONT = Buffer.from([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0, 255, 254, 128, 1, 2, 3, 4]);
 
 /**
  * The types /typed serves a body as, by the name its `as` takes: types of
@@ -2067,7 +2069,8 @@ const pages = {
    * (window.changeSheet()), one that stays as it is, with a query, one with
    * no extension, one of another origin, and one a redirect serves from
    * another directory, its image and @import relative to where it was served
-   * from (window.changeMoved() adds a rule to it); an inline style a script added
+   * from (window.changeMoved() adds a rule to it), and one that alone names an
+   * @import and a font, each behind a redirect; an inline style a script added
    * a rule to, with url(), :defined and a string that would close it, one
    * over 16 KB, and adopted sheets; open and closed shadow roots and a slot;
    * an undefined custom element; scripts, handlers, javascript: links,
@@ -2098,7 +2101,7 @@ const pages = {
       `Snapshot ${token}`,
       `<main>
          <h1>Snapshot cases</h1>
-         <p class="plain" id="plain">Styled by a linked sheet</p> <p class="extensionless">Styled by a sheet with no extension</p> <p class="moved" id="moved">Styled by a sheet a redirect moved</p>
+         <p class="plain" id="plain">Styled by a linked sheet</p> <p class="extensionless">Styled by a sheet with no extension</p> <p class="moved" id="moved">Styled by a sheet a redirect moved</p> <p class="fonted" id="fonted">Set in a font a sheet names behind a redirect</p>
          <button type="button" id="show">Show details</button>
          <div id="details" class="hidden" role="dialog" aria-label="Details"><h2>Details</h2><ul>${Array.from({ length: 24 }, (_, i) => `<li>Detail ${i + 1}</li>`).join('')}</ul></div>
          <div style="height:320px"></div>
@@ -2203,7 +2206,7 @@ const pages = {
          image.onerror = resolve;
          image.src = '${cdn}/image.png?token=${token}';
        });
-       Promise.all([...frames, tainted, new Promise((r) => (document.readyState === 'complete' ? r() : addEventListener('load', r, { once: true })))]).then(() => {
+       Promise.all([...frames, tainted, document.fonts.load('1em NcFonted').catch(() => {}), new Promise((r) => (document.readyState === 'complete' ? r() : addEventListener('load', r, { once: true })))]).then(() => {
          scrollTo(0, 300);
          document.body.dataset.ready = 'yes';
        });`,
@@ -2213,6 +2216,7 @@ const pages = {
        <link rel="stylesheet" href="style?token=${token}">
        <link rel="stylesheet" href="${cdn}/snapshot/site.css?token=${token}&amp;from=cdn">
        <link rel="stylesheet" href="moved.css?token=${token}">
+       <link rel="stylesheet" href="imports.css?token=${token}">
        <link rel="preload" href="plain.css" as="style"><link rel="prefetch" href="next"><link rel="manifest" href="manifest.json"><link rel="dns-prefetch" href="//cdn.example.test">
        <meta http-equiv="refresh" content="3600;url=https://other.example.test/">
        <meta http-equiv="content-security-policy" content="object-src 'none'">
@@ -2780,6 +2784,11 @@ function routes(site) {
   r.set('/snapshot/moved/sheet.css', (req, res) => send(res, 200, 'text/css', '@import "more.css";\n.moved { background: url("img/dot.png?v=10") no-repeat; }\n'));
   r.set('/snapshot/moved/more.css', (req, res) => send(res, 200, 'text/css', '.moved { color: maroon; }\n'));
   r.set('/snapshot/moved/img/dot.png', (req, res) => send(res, 200, 'image/png', PNG));
+  /** A stylesheet that alone names an @import and a font, each behind a redirect, which the page's documents never name. */
+  r.set('/snapshot/imports.css', (req, res) =>
+    send(res, 200, 'text/css', '@import url("moved.css?from=import");\n@font-face { font-family: NcFonted; src: url("/redirect?to=/snapshot/font.woff2") format("woff2"); }\n.fonted { font-family: NcFonted, sans-serif; }\n'),
+  );
+  r.set('/snapshot/font.woff2', (req, res) => send(res, 200, 'font/woff2', FONT));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

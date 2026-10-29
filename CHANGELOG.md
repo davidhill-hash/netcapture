@@ -686,7 +686,8 @@ project uses [Semantic Versioning](https://semver.org/).
   250 ms, past which
   it closes what is open and says so. The resources it uses are written as
   `../w/<scheme>/<host><path>`, which the event's resource map gives the
-  stored body of, through redirects, with the URL a redirect led to
+  stored body of, through redirects, by each URL the page asked for, as an
+  @import or a font only a stylesheet names, with the URL a redirect led to
   (`final`), which a stylesheet's own relative URLs resolve against. At
   most 8 frames are taken in, the top frame, those on its site, those a
   person clicked or typed in and those shown at 200 by 100 pixels or more,

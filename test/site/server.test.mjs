@@ -797,6 +797,10 @@ try {
     assert.ok(movedSheet.includes('@import "more.css";') && movedSheet.includes('url("img/dot.png?v=10")'), movedSheet);
     assert.ok((await (await fetch(local('/snapshot/moved/more.css'))).text()).includes('.moved { color: maroon; }'));
     assert.equal((await fetch(local('/snapshot/moved/img/dot.png'))).headers.get('content-type'), 'image/png');
+    const imports = await (await fetch(local('/snapshot/imports.css'))).text();
+    assert.ok(imports.includes('@import url("moved.css?from=import");') && imports.includes('src: url("/redirect?to=/snapshot/font.woff2")') && cases.includes('<link rel="stylesheet" href="imports.css?token=sc">'), imports);
+    const font = await fetch(local('/snapshot/font.woff2'));
+    assert.ok(font.headers.get('content-type') === 'font/woff2' && Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString('latin1') === 'wOF2');
     assert.equal((await fetch(local('/snapshot/frame?depth=3'))).status, 400);
   });
 

@@ -28,6 +28,7 @@ import {
   selectFrames,
   stitch,
 } from '../snapshots.js';
+import { buildSnapshotFolder } from '../../cli/lib/snapshot-folder.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -87,7 +88,7 @@ check("an asset is the body it stored as a blob, its fragment dropped, a 304 tha
   assert.equal(assetOf(entry({ url: 'data:text/css,a{}' })), null);
   assert.equal(assetOf(entry({ url: 'https://blog.example.com/i.png', type: 'Image', mime: 'image/png', encoding: 'base64' })).item.encoding, 'base64');
 });
-check('the assets map resolves a URL through its redirects, at most five hops and never round a loop, and lists each page\'s assets', () => {
+check('the assets map resolves a URL through its redirects, at most five hops and never round a loop, and lists each page\'s assets, the hops of its redirects among them', () => {
   const assets = new AssetsMap();
   for (let i = 0; i < 6; i++) assets.note(entry({ url: `https://cdn.example.com/hop${i}`, type: 'Image', status: 302, redirect: `/hop${i + 1}` }));
   assets.note(entry({ url: 'https://cdn.example.com/hop6', type: 'Image', mime: 'image/png', digest: D(7) }));
@@ -97,7 +98,7 @@ check('the assets map resolves a URL through its redirects, at most five hops an
   assert.equal(assets.resolve('https://cdn.example.com/hop0'), null);
   assert.equal(assets.resolve('https://cdn.example.com/loop'), null);
   assert.deepEqual(assets.pageUrls('page_a_2'), ['https://blog.example.com/a.css']);
-  assert.deepEqual(assets.pageUrls('page_a_1'), ['https://cdn.example.com/hop6']);
+  assert.deepEqual(assets.pageUrls('page_a_1'), [...Array.from({ length: 7 }, (_, i) => `https://cdn.example.com/hop${i}`), 'https://cdn.example.com/loop']);
 });
 check('the assets map keeps at most 20,000 URLs, its latest of each, and a resumed capture loads what it kept', () => {
   assert.equal(ASSET_LIMITS.urls, 20_000);
@@ -131,6 +132,40 @@ check("a snapshot's resources are the bodies stored for what its documents name 
     missing: 1,
   });
 });
+{
+  // A linked sheet whose @import and font only it names, each behind a
+  // redirect to another host: the documents name the sheet alone, so the
+  // map has the rest from the page's list, its hops with them.
+  const B = 'https://blog.example.com';
+  const C = 'https://cdn.example.com';
+  const linked = '@import url("theme.css");\n@font-face { font-family: F; src: url(/fonts/f.woff2) }\n';
+  const theme = '.t { background: url(bg.png) }\n';
+  const bodies = new Map([linked, theme, 'png', 'woff2'].map((text) => [digestOf(text), new TextEncoder().encode(text)]));
+  const top = `<!DOCTYPE html><html><head><link rel="stylesheet" href="../w/https/blog.example.com/a.css"></head><body></body></html>`;
+  bodies.set(digestOf(top), new TextEncoder().encode(top));
+  const assets = new AssetsMap();
+  assets.note(entry({ url: `${B}/a.css`, digest: digestOf(linked) }));
+  assets.note(entry({ url: `${B}/theme.css`, status: 302, redirect: `${C}/v2/theme.css` }));
+  assets.note(entry({ url: `${C}/v2/theme.css`, digest: digestOf(theme) }));
+  assets.note(entry({ url: `${C}/v2/bg.png`, type: 'Image', mime: 'image/png', digest: digestOf('png') }));
+  assets.note(entry({ url: `${B}/fonts/f.woff2`, type: 'Font', mime: 'font/woff2', status: 302, redirect: `${C}/f/f.woff2` }));
+  assets.note(entry({ url: `${C}/f/f.woff2`, type: 'Font', mime: 'font/woff2', digest: digestOf('woff2') }));
+  const map = resourceMap([`${B}/a.css`], assets, { pageUrls: assets.pageUrls('page_a_1') });
+  const event = { kind: 'snapshot', url: `${B}/`, detail: { doc: { mimeType: 'text/html', _blob: { digest: digestOf(top), bytes: 1 } }, resources: map.resources } };
+  const folder = await buildSnapshotFolder(event, { blob: async (d) => bodies.get(d) ?? null });
+  check("an @import and a font only a linked sheet names, each behind a redirect, are in its page's map by the URL the sheet names, with where they led (`final`), so that the folder writes them and the imported sheet's own url() resolves where it was served from", () => {
+    assert.deepEqual(
+      map.resources.filter((r) => r.final).map((r) => [r.url, r.final]),
+      [
+        [`${B}/theme.css`, `${C}/v2/theme.css`],
+        [`${B}/fonts/f.woff2`, `${C}/f/f.woff2`],
+      ],
+    );
+    assert.deepEqual(folder.missing, []);
+    const themeFile = folder.files.find((f) => f.path === `r/${digestOf(theme).slice(7)}.css`);
+    assert.ok(themeFile && new TextDecoder().decode(themeFile.bytes).includes(`url("${digestOf('png').slice(7)}.png")`), themeFile ? new TextDecoder().decode(themeFile.bytes) : 'no theme file');
+  });
+}
 check('at most 1,000 resources; a URL named past them is counted as missing', () => {
   assert.equal(SNAPSHOT_LIMITS.resources, 1000);
   const assets = new AssetsMap();
