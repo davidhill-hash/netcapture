@@ -1,0 +1,507 @@
+// The background stream (activity.js): the browser's log messages, Web
+// Storage as the page agent reads it, and IndexedDB schemas, replayed through
+// the recorder with stand-ins for Chrome, and the events that come out.
+// activity.js takes every Chrome dependency as an argument, so it runs in
+// Node with no browser.
+//
+//   node extension/tests/activity.test.mjs
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
+import { ACTIVITY_EVENTS, ACTIVITY_KINDS, ACTIVITY_LIMITS, ActivityRecorder, STORAGE_LIMITS } from '../activity.js';
+import { EVENT_MAX_BYTES, EVENT_ROW_MAX_BYTES, PageRecorder } from '../page.js';
+// A classic script that defines globalThis.netcaptureMask.
+import '../mask.js';
+
+const MASK = globalThis.netcaptureMask;
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    // Bodies run synchronously: await the events, then check. A promise here
+    // would settle after this line and report "ok" whatever it held.
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the events before check()');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const SERVER = 'https://captures.example.com';
+const PASSWORD = 'hunter2-Fixture!';
+const CARD = '4242 4242 4242 4242';
+const utf8 = new TextEncoder();
+const bytesOf = (value) => utf8.encode(JSON.stringify(value)).length;
+const sha = (text) => createHash('sha256').update(text).digest('hex');
+
+/**
+ * A page recorder that records tab 7 on blog.example.com, and an activity
+ * recorder on it, with stand-ins for Chrome: `clock` is what now() reads,
+ * `live` the values typed into credential fields, `recorded` the URLs whose
+ * requests are entries, and `sent` the commands sent.
+ */
+function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlob = false, limits, pages = ['blog.example.com'], synced = () => null } = {}) {
+  const events = [];
+  const blobs = [];
+  const sent = [];
+  const asked = [];
+  const env = { clock: 1_789_208_120_000, live: [], recorded: (url) => !url.includes('/not-recorded/'), storageKey: 'https://blog.example.com/' };
+  const live = () => (mask ? mask.liveValues(env.live) : null);
+  const page = new PageRecorder({
+    boot: 'q7m2xa',
+    maskUrl: (url) => (mask ? mask.maskUrl(url, live()) : url),
+    mask,
+    pageRef: (tabId) => (tabId === 7 ? 'page_a1b2c3d4_1' : null),
+    onServer: (url) => typeof url === 'string' && url.startsWith(SERVER),
+    excluded: (url) => typeof url === 'string' && url.includes('/analytics/'),
+    pages,
+    agents: storage,
+    actions: false,
+    onEvent: (event, held) => {
+      events.push(event);
+      blobs.push(...held);
+    },
+    now: () => env.clock,
+  });
+  page.track(7, 'https://blog.example.com/admin');
+  page.tab(7).mainFrame = 'MAIN';
+  const activity = new ActivityRecorder({
+    page,
+    console: logs,
+    storage,
+    mask,
+    live,
+    synced,
+    entryFor: (url) => env.recorded(url),
+    asBlob: () => asBlob,
+    send: async (target, method, params) => {
+      sent.push({ target, method, params });
+      if (method === 'Storage.getStorageKey') return { storageKey: env.storageKey };
+      return {};
+    },
+    askSchema: (tabId, origin) => asked.push([tabId, origin]),
+    now: () => env.clock,
+    ...(limits ? { limits } : {}),
+  });
+  return { page, activity, events, blobs, sent, asked, env };
+}
+
+/** What a page agent's port is, as background.js binds it. */
+const agent = ({ tabId = 7, frameId = 0, url = 'https://blog.example.com/admin', origin = new URL(url).origin } = {}) => ({ tabId, frameId, url, origin });
+const logEntry = (entry) => ({ entry: { level: 'error', source: 'javascript', text: 'Something failed', timestamp: 1_789_208_121_000, ...entry } });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Every string in `value`, its keys included. */
+const strings = (value) => JSON.stringify(value);
+
+// --- the browser's log -------------------------------------------------------------
+
+{
+  const { activity, events, env } = makeRecorder();
+  activity.logEnabled({ tabId: 7 }, 1_789_208_120_500);
+  const kinds = [...ACTIVITY_KINDS];
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ level: 'warning', source: 'deprecation', text: 'Deprecated API', url: 'https://blog.example.com/app.js', lineNumber: 41 }));
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ level: 'info', text: 'an info' }));
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ level: 'verbose', source: 'violation', text: '[Violation] handler took 150ms' }));
+  // Replayed by Log.enable: Chrome keeps what was logged before the attach.
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ text: 'before the attach', timestamp: 1_789_208_120_400 }));
+  // A frame's own session, enabled later, replays its own.
+  activity.logEnabled({ tabId: 7, sessionId: 'S1' }, 1_789_208_125_000);
+  await activity.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Log.entryAdded', logEntry({ text: 'a frame, before its attach', timestamp: 1_789_208_124_000 }));
+  await activity.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Log.entryAdded', logEntry({ text: 'a frame, after', timestamp: 1_789_208_125_100 }));
+  // A failed request that is an entry already, and one that is not.
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ source: 'network', text: 'Failed to load resource: 404', url: 'https://blog.example.com/missing.png', networkRequestId: '44.2' }));
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ source: 'network', text: 'Failed to load resource: 404', url: 'https://blog.example.com/not-recorded/x.png', networkRequestId: '44.3' }));
+  env.clock += 5000;
+  check('the background stream records log, storage and idb events, from the Log and Storage domains', () => {
+    assert.deepEqual(kinds.sort(), ['idb', 'log', 'storage']);
+    assert.deepEqual([...ACTIVITY_EVENTS].sort(), ['Log.entryAdded', 'Storage.indexedDBListUpdated']);
+  });
+  check("a warning or an error the browser logs in a recorded tab is a log event: its level, source, text, URL, line, tab and page; info and verbose messages are not", () => {
+    assert.deepEqual(events[0], {
+      id: 'q7m2xa.1',
+      kind: 'log',
+      t: 1_789_208_121_000,
+      tab: 7,
+      url: 'https://blog.example.com/app.js',
+      page: 'page_a1b2c3d4_1',
+      level: 'warning',
+      source: 'deprecation',
+      text: 'Deprecated API',
+      line: 41,
+    });
+    assert.ok(!events.some((e) => e.text === 'an info' || /Violation/.test(e.text ?? '')));
+  });
+  check('what Log.enable replays from before the session was enabled is not recorded, per session', () => {
+    assert.deepEqual(
+      events.map((e) => e.text),
+      ['Deprecated API', 'a frame, after', 'Failed to load resource: 404'],
+    );
+  });
+  check("a failed request's message is not recorded when its request is an entry, and is, with its request id, when it is not", () => {
+    const failed = events.filter((e) => e.source === 'network');
+    assert.deepEqual(failed.map((e) => [e.url, e.req]), [['https://blog.example.com/not-recorded/x.png', '44.3']]);
+  });
+}
+
+{
+  const { activity, events, env } = makeRecorder();
+  activity.logEnabled({ tabId: 7 }, 0);
+  env.live = [{ value: PASSWORD, reason: 'password' }];
+  const say = (text, extra = {}) => activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ text, ...extra }));
+  await say(`Access to fetch at 'https://api.example.com/login?password=${encodeURIComponent(PASSWORD)}&x=1' from origin 'https://blog.example.com' has been blocked`);
+  await say('Form field: password=abc123secret; otp=482913');
+  await say(`Card ${CARD} declined; the password ${PASSWORD} is wrong`);
+  await say('x'.repeat(2000));
+  await say('A URL', { url: 'https://blog.example.com/verify?otp=482913' });
+  check('a URL in the text, the URL of the message, key=value pairs of credentials, card numbers and the values typed into credential fields are masked', () => {
+    const all = strings(events);
+    for (const secret of [PASSWORD, encodeURIComponent(PASSWORD), 'abc123secret', '482913', CARD]) assert.ok(!all.includes(secret), `${secret} in ${all}`);
+    assert.match(events[0].text, /password=%5Bmasked%3Apassword%5D/);
+    // As a form's fields, in the encoding masking uses there.
+    assert.match(events[1].text, /password=%5Bmasked%3Apassword%5D; otp=%5Bmasked%3Aone-time-code%5D/);
+    assert.match(events[2].text, /\[masked:card\]/);
+    assert.equal(events[4].url, 'https://blog.example.com/verify?otp=%5Bmasked%3Aone-time-code%5D');
+  });
+  check('a log text is at most 500 characters, and its row within the row limit', () => {
+    assert.equal(events[3].text.length, 500);
+    assert.ok(events.every((e) => bytesOf(e) <= EVENT_ROW_MAX_BYTES));
+  });
+}
+
+{
+  const { activity, events, page } = makeRecorder({ pages: ['blog.example.com'] });
+  activity.logEnabled({ tabId: 7 }, 0);
+  const say = (source, text, extra = {}) => activity.handleEvent(source, 'Log.entryAdded', logEntry({ text, ...extra }));
+  // Not recorded: a tab the capture does not record, one on another site, the netcapture server, an excluded document.
+  await say({ tabId: 9 }, 'tab 9');
+  page.track(8, 'https://other.example.org/');
+  await say({ tabId: 8 }, 'another site');
+  await say({ tabId: 7 }, 'the server', { url: `${SERVER}/api/captures` });
+  await say({ tabId: 7 }, 'excluded', { url: 'https://blog.example.com/analytics/collect' });
+  check("nothing is logged from a tab not recorded, a page off the page sites, the netcapture server or a URL the exclude filter leaves out", () => assert.deepEqual(events, []));
+}
+
+{
+  const { activity, events } = makeRecorder({ console: false });
+  activity.logEnabled({ tabId: 7 }, 0);
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({}));
+  check('with Console off nothing is logged', () => assert.deepEqual(events, []));
+}
+
+{
+  const { activity, events, env } = makeRecorder();
+  activity.logEnabled({ tabId: 7 }, 0);
+  for (let i = 0; i < 15; i++) await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ text: `burst ${i}` }));
+  env.clock += 1500;
+  await sleep(ACTIVITY_LIMITS.gapMs + 50);
+  const logs = events.filter((e) => e.kind === 'log');
+  const gap = events.find((e) => e.kind === 'gap');
+  check('a tab logs at most 10 a second; what is over is a rate-limit gap of log events, with how many and since when', () => {
+    assert.equal(logs.length, ACTIVITY_LIMITS.log.burst);
+    assert.deepEqual([gap?.reason, gap?.kinds, gap?.dropped, gap?.tab, gap?.since], ['rate-limit', ['log'], 5, 7, 1_789_208_120_000]);
+  });
+}
+
+{
+  const { activity, events, env } = makeRecorder({ limits: { ...ACTIVITY_LIMITS, log: { rate: 1000, burst: 1000, perCapture: 3 } } });
+  activity.logEnabled({ tabId: 7 }, 0);
+  activity.counts = { logs: 1, storage: 0 };
+  for (let i = 0; i < 5; i++) await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ text: `n ${i}` }));
+  env.clock += 10;
+  await activity.drain();
+  check('a capture logs at most its cap, counting on from those recorded before a restart; what is over is a cap gap, said by Stop at the latest', () => {
+    assert.equal(events.filter((e) => e.kind === 'log').length, 2);
+    const gap = events.find((e) => e.kind === 'gap');
+    assert.deepEqual([gap?.reason, gap?.kinds, gap?.dropped], ['cap', ['log'], 3]);
+    assert.deepEqual(activity.counts, { logs: 3, storage: 0 });
+  });
+}
+
+// --- Web Storage --------------------------------------------------------------------
+
+{
+  const { activity, events } = makeRecorder();
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', op: 'baseline', total: 2, items: [['theme', 'dark'], ['draft', '{"title":"Spring"}']] });
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'session', op: 'baseline', total: 0, items: [] });
+  // Another tab of the same site shows the same local storage, and one changed key.
+  activity.page.track(8, 'https://blog.example.com/admin/posts');
+  await activity.agentStorage(agent({ tabId: 8, url: 'https://blog.example.com/admin/posts' }), { at: 1_789_208_122_000, area: 'local', op: 'baseline', total: 2, items: [['theme', 'light'], ['draft', '{"title":"Spring"}']] });
+  await activity.agentStorage(agent(), { at: 1_789_208_123_000, area: 'local', ops: [{ op: 'set', key: 'theme', value: 'light' }, { op: 'set', key: 'seen', value: '3' }, { op: 'remove', key: 'draft' }] });
+  await activity.agentStorage(agent(), { at: 1_789_208_124_000, area: 'session', ops: [{ op: 'set', key: 'tab', value: 'a' }, { op: 'clear' }, { op: 'clear' }] });
+  check("an area's first report is its baseline: its keys and values, in its detail", () => {
+    assert.deepEqual(events[0], {
+      id: 'q7m2xa.1',
+      kind: 'storage',
+      t: 1_789_208_121_000,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: 'https://blog.example.com/admin',
+      page: 'page_a1b2c3d4_1',
+      op: 'baseline',
+      area: 'local',
+      origin: 'https://blog.example.com',
+      items: 2,
+      total: 2,
+      detail: { items: [{ key: 'theme', value: 'dark' }, { key: 'draft', value: '{"title":"Spring"}' }] },
+    });
+    assert.deepEqual([events[1].op, events[1].area, events[1].items, events[1].detail], ['baseline', 'session', 0, { items: [] }]);
+  });
+  check("local storage is the origin's, in every tab: another tab's baseline says only what changed, and a change two agents see is recorded once", () => {
+    const rest = events.slice(2).map((e) => [e.tab, e.op, e.area, e.key, e.value]);
+    assert.deepEqual(rest, [
+      [8, 'set', 'local', 'theme', 'light'],
+      [7, 'set', 'local', 'seen', '3'],
+      [7, 'remove', 'local', 'draft', undefined],
+      [7, 'set', 'session', 'tab', 'a'],
+      [7, 'clear', 'session', undefined, undefined],
+    ]);
+  });
+}
+
+{
+  const { activity, events, env } = makeRecorder();
+  env.live = [{ value: PASSWORD, reason: 'password' }];
+  const items = [
+    ['password', 'plain-secret'],
+    ['user.pin', '7391'],
+    ['remember', PASSWORD],
+    ['cardOnFile', CARD],
+    ['draft', '{"title":"Spring","password":"json-secret","card":{"number":"4242424242424242"},"n":12345678901234567890,"price":1.50}'],
+    ['note', `the code is ${PASSWORD} today`],
+    ['return', `https://blog.example.com/login?password=${PASSWORD}`],
+    ['token', 'class-b-token-kept'],
+    [`cache:${CARD}`, 'x'],
+  ];
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', op: 'baseline', total: items.length, items });
+  await activity.agentStorage(agent(), { at: 1_789_208_122_000, area: 'local', ops: [{ op: 'set', key: 'otp', value: '482913' }, { op: 'set', key: 'draft2', value: `{"pw":"${PASSWORD}"}` }] });
+  const all = strings(events);
+  const value = (key) => events[0].detail.items.find((i) => i.key === key)?.value;
+  check('a value under a credential key, a card number and a value typed into a credential field are masked whole', () => {
+    assert.deepEqual([value('password'), value('user.pin'), value('remember'), value('cardOnFile')], [{ masked: 'password' }, { masked: 'pin' }, { masked: 'password' }, { masked: 'card' }]);
+    assert.deepEqual(events[1].value, { masked: 'one-time-code' });
+  });
+  check("JSON values are masked leaf by leaf, as request bodies are, keeping the rest of their bytes; text and URLs by the values typed and their keys; class B values are kept", () => {
+    assert.equal(value('draft'), '{"title":"Spring","password":"[masked:password]","card":{"number":"[masked:card]"},"n":12345678901234567890,"price":1.50}');
+    assert.equal(value('note'), 'the code is [masked:password] today');
+    assert.match(value('return'), /^https:\/\/blog\.example\.com\/login\?password=%5Bmasked%3Apassword%5D$/);
+    assert.equal(value('token'), 'class-b-token-kept');
+    assert.equal(events[2].value, '{"pw":"[masked:password]"}');
+  });
+  check('a card number in a key is masked in it', () => assert.ok(events[0].detail.items.some((i) => i.key === 'cache:[masked:card]')));
+  check('no credential is anywhere in the storage events', () => {
+    for (const secret of ['plain-secret', '7391', PASSWORD, CARD, 'json-secret', '4242424242424242', '482913']) assert.ok(!all.includes(secret), `${secret} in ${all}`);
+  });
+}
+
+{
+  const { activity, events } = makeRecorder({ mask: null });
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', op: 'baseline', total: 1, items: [['password', 'kept']] });
+  check('with Mask credentials off, values are recorded as they are', () => assert.deepEqual(events[0].detail.items, [{ key: 'password', value: 'kept' }]));
+}
+
+{
+  const { activity, events, blobs } = makeRecorder();
+  const long = 'a'.repeat(300);
+  const large = JSON.stringify({ rows: Array.from({ length: 400 }, (_, i) => ({ i, title: `post ${i}`, password: 'in-a-large-value' })) });
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', ops: [{ op: 'set', key: 'long', value: long }, { op: 'set', key: 'large', value: large }, { op: 'set', key: 'huge', value: { over: 3_000_000 } }] });
+  const masked = large.replaceAll('"in-a-large-value"', '"[masked:password]"');
+  check('a value longer than a row holds is clipped in it, whole in its detail', () => {
+    assert.deepEqual([events[0].value.length, events[0].truncated, events[0].detail.value], [STORAGE_LIMITS.rowChars, true, long]);
+  });
+  check('a value over 8 KB is recorded by its length and the SHA-256 of what masking left of it, never its text', () => {
+    assert.deepEqual([events[1].value, events[1].bytes, events[1].detail], [undefined, masked.length, { valueRef: { bytes: masked.length, sha256: sha(masked) } }]);
+    assert.ok(!strings(events).includes('post 12'));
+    assert.deepEqual(blobs, []);
+  });
+  check('one too large for the agent to read is recorded by its length alone', () => assert.deepEqual([events[2].detail, events[2].chars], [{ valueRef: { chars: 3_000_000 } }, 3_000_000]));
+  check('every storage event fits the event limit', () => assert.ok(events.every((e) => bytesOf(e) <= EVENT_MAX_BYTES)));
+}
+
+{
+  const { activity, events, blobs } = makeRecorder({ asBlob: true });
+  const large = JSON.stringify({ rows: Array.from({ length: 400 }, (_, i) => ({ i, pin: '9876' })) });
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', ops: [{ op: 'set', key: 'large', value: large }] });
+  const masked = large.replaceAll('"9876"', '"[masked:pin]"');
+  check('with blobs, a value over 8 KB is a blob of what masking left of it, which the event refers to', () => {
+    assert.deepEqual(events[0].detail, { valueRef: { mimeType: 'text/plain', _blob: { digest: `sha256:${sha(masked)}`, bytes: masked.length } } });
+    assert.deepEqual(blobs.map((b) => [b.digest, b.bytes, b.encoding, b.payload === masked]), [[`sha256:${sha(masked)}`, masked.length, 'text', true]]);
+  });
+}
+
+{
+  const { activity, events } = makeRecorder();
+  const items = Array.from({ length: 200 }, (_, i) => [`key-${i}`, `value ${i} `.padEnd(1000, 'x')]);
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', op: 'baseline', total: 1500, items });
+  check('a baseline larger than one event is split in parts, each within the event limit, with every key once', () => {
+    assert.ok(events.length > 1);
+    assert.ok(events.every((e, i) => e.op === 'baseline' && e.part === i + 1 && e.parts === events.length && e.total === 1500 && bytesOf(e) <= EVENT_MAX_BYTES));
+    assert.deepEqual(events.flatMap((e) => e.detail.items.map((item) => item.key)), items.map(([key]) => key));
+    assert.equal(events.reduce((n, e) => n + e.items, 0), 200);
+  });
+}
+
+{
+  // A live value the agent of another frame sends meanwhile: the values are masked once the agents have synced.
+  let release;
+  const { activity, events, env } = makeRecorder({ synced: () => new Promise((resolve) => (release = resolve)) });
+  const pending = activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', ops: [{ op: 'set', key: 'saved', value: PASSWORD }] });
+  await sleep(5);
+  const before = events.length;
+  env.live = [{ value: PASSWORD, reason: 'password' }];
+  release();
+  await pending;
+  check('storage values are masked once the agents have handed over the values typed before', () => {
+    assert.equal(before, 0);
+    assert.deepEqual(events[0].value, { masked: 'password' });
+  });
+}
+
+{
+  const { activity, events, page } = makeRecorder();
+  page.track(8, 'https://other.example.org/');
+  await activity.agentStorage(agent({ tabId: 8, url: 'https://other.example.org/' }), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['a', 'b']] });
+  await activity.agentStorage(agent({ tabId: 9 }), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['a', 'b']] });
+  await activity.agentStorage(agent({ frameId: 3, url: 'https://blog.example.com/analytics/frame' }), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['a', 'b']] });
+  await activity.agentStorage(agent(), { at: 1, area: 'cookies', op: 'baseline', total: 1, items: [['a', 'b']] });
+  await activity.agentStorage(agent(), { at: 1, area: 'local', ops: [{ op: 'set', key: 7, value: 'b' }, { op: 'set', key: 'k', value: 7 }, { op: 'drop', key: 'k' }] });
+  const off = makeRecorder({ storage: false });
+  await off.activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['a', 'b']] });
+  check('nothing is recorded from a tab not recorded, a page off the page sites, an excluded frame, an area or an op that is none, or with Storage off', () => {
+    assert.deepEqual(events, []);
+    assert.deepEqual(off.events, []);
+  });
+}
+
+{
+  const { activity, events } = makeRecorder({ limits: { ...ACTIVITY_LIMITS, storage: { rate: 1000, burst: 3, perCapture: 100 } } });
+  await activity.agentStorage(agent(), { at: 1, area: 'local', ops: Array.from({ length: 5 }, (_, i) => ({ op: 'set', key: `k${i}`, value: String(i) })) });
+  await activity.drain();
+  const gap = events.find((e) => e.kind === 'gap');
+  check('storage events are rate-limited on their own, and what is over is a gap of storage events', () => {
+    assert.equal(events.filter((e) => e.kind === 'storage').length, 3);
+    assert.deepEqual([gap?.reason, gap?.kinds, gap?.dropped], ['rate-limit', ['storage'], 2]);
+  });
+}
+
+// --- IndexedDB schemas ---------------------------------------------------------------
+
+const POSTS = { name: 'posts', keyPath: 'id', autoIncrement: true, count: 3, indexes: [{ name: 'by_title', keyPath: 'title', unique: false, multiEntry: false }] };
+const DRAFTS = { name: 'drafts', keyPath: null, autoIncrement: false, count: 0, indexes: [] };
+
+{
+  const { activity, events } = makeRecorder();
+  const report = (databases, extra = {}) => activity.agentSchema(agent(), { at: 1_789_208_121_000, total: databases.length, databases, ...extra });
+  await report([{ name: 'blog', version: 3, stores: [POSTS, DRAFTS] }]);
+  await report([{ name: 'blog', version: 3, stores: [POSTS, DRAFTS] }]);
+  await report([{ name: 'blog', version: 4, stores: [{ ...POSTS, indexes: [...POSTS.indexes, { name: 'by_tag', keyPath: ['tag', 'id'], unique: true, multiEntry: true }] }, DRAFTS] }]);
+  // A database that could not be read is no sign it is gone.
+  await report([{ name: 'blog', version: 4, error: 'timeout' }]);
+  await report([]);
+  check("a database's schema is an idb event: its version, stores, key paths, indexes and record counts, never its records", () => {
+    assert.deepEqual(events[0], {
+      id: 'q7m2xa.1',
+      kind: 'idb',
+      t: 1_789_208_121_000,
+      tab: 7,
+      frame: 'MAIN',
+      top: true,
+      url: 'https://blog.example.com/admin',
+      page: 'page_a1b2c3d4_1',
+      op: 'schema',
+      origin: 'https://blog.example.com',
+      db: 'blog',
+      version: 3,
+      stores: 2,
+      records: 3,
+      detail: { stores: [POSTS, DRAFTS] },
+    });
+  });
+  check('the same schema again is not recorded; a changed one is; a database no longer listed is deleted', () => {
+    assert.deepEqual(
+      events.map((e) => [e.op, e.db, e.version]),
+      [
+        ['schema', 'blog', 3],
+        ['schema', 'blog', 4],
+        ['deleted', 'blog', undefined],
+      ],
+    );
+    assert.deepEqual(events[1].detail.stores[0].indexes[1], { name: 'by_tag', keyPath: ['tag', 'id'], unique: true, multiEntry: true });
+  });
+}
+
+{
+  const { activity, events } = makeRecorder();
+  const stores = Array.from({ length: 100 }, (_, i) => ({ name: `store-${i}-${'n'.repeat(150)}`, keyPath: 'k'.repeat(500), autoIncrement: false, count: i, indexes: Array.from({ length: 5 }, (_, j) => ({ name: `index ${j}`, keyPath: 'p'.repeat(100), unique: false, multiEntry: false })) }));
+  await activity.agentSchema(agent(), { at: 1, total: 1, databases: [{ name: 'x'.repeat(500), version: 1, stores }] });
+  check('a schema larger than an event holds keeps its first stores and says how many more it has; names and key paths are clipped', () => {
+    const [event] = events;
+    assert.ok(bytesOf(event) <= EVENT_MAX_BYTES && bytesOf({ ...event, detail: undefined }) <= EVENT_ROW_MAX_BYTES);
+    assert.equal(event.stores, 100);
+    assert.equal(event.more, 100 - event.detail.stores.length);
+    assert.equal(event.db.length, STORAGE_LIMITS.nameChars);
+    assert.ok(event.detail.stores.every((s) => s.keyPath.length === STORAGE_LIMITS.nameChars));
+  });
+}
+
+{
+  const { activity, sent, asked, env } = makeRecorder();
+  await activity.watchIdb(7);
+  await activity.watchIdb(7);
+  env.storageKey = 'https://app.example.com/';
+  await activity.watchIdb(7);
+  await activity.handleEvent({ tabId: 7 }, 'Storage.indexedDBListUpdated', { origin: 'https://blog.example.com', storageKey: 'https://blog.example.com/', bucketId: '2' });
+  await activity.handleEvent({ tabId: 7 }, 'Storage.indexedDBListUpdated', { origin: 'https://blog.example.com', storageKey: 'https://blog.example.com/', bucketId: '2' });
+  await activity.handleEvent({ tabId: 7 }, 'Storage.indexedDBContentUpdated', { origin: 'https://blog.example.com', databaseName: 'blog', objectStoreName: 'posts' });
+  const early = asked.length;
+  await sleep(STORAGE_LIMITS.idbDebounceMs + 50);
+  check("each storage key of a tab's page is tracked once, through the debugger's Storage domain", () => {
+    assert.deepEqual(
+      sent.map((s) => [s.method, s.params]),
+      [
+        ['Storage.getStorageKey', { frameId: 'MAIN' }],
+        ['Storage.trackIndexedDBForStorageKey', { storageKey: 'https://blog.example.com/' }],
+        ['Storage.getStorageKey', { frameId: 'MAIN' }],
+        ['Storage.getStorageKey', { frameId: 'MAIN' }],
+        ['Storage.trackIndexedDBForStorageKey', { storageKey: 'https://app.example.com/' }],
+      ],
+    );
+  });
+  check('a change to the list of databases asks the agents of that origin in the tab for its schema once it settles, and a change to records does not', () => {
+    assert.equal(early, 0);
+    assert.deepEqual(asked, [[7, 'https://blog.example.com']]);
+  });
+}
+
+{
+  const { activity, events, sent } = makeRecorder({ storage: false });
+  await activity.watchIdb(7);
+  await activity.agentSchema(agent(), { at: 1, total: 1, databases: [{ name: 'blog', version: 1, stores: [] }] });
+  check('with Storage off no schema is read or recorded', () => {
+    assert.deepEqual(sent, []);
+    assert.deepEqual(events, []);
+  });
+}
+
+{
+  const { activity, events, asked } = makeRecorder();
+  await activity.handleEvent({ tabId: 7 }, 'Storage.indexedDBListUpdated', { origin: 'https://blog.example.com' });
+  await activity.drain();
+  await sleep(STORAGE_LIMITS.idbDebounceMs + 50);
+  activity.logEnabled({ tabId: 7 }, 0);
+  await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({}));
+  await activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 0, items: [] });
+  check('nothing is asked or recorded after Stop', () => {
+    assert.deepEqual(asked, []);
+    assert.deepEqual(events, []);
+  });
+}
+
+console.log('activity');
+console.log(results.join('\n'));
