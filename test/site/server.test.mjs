@@ -743,6 +743,19 @@ try {
     assert.equal((await fetch(local('/outline/storm?layout=flat'))).status, 400);
   });
 
+  await check('/snapshot/more holds elements made with names a parser never makes, SVG paint with url()s, the huge text on demand and a frame to focus', async () => {
+    const more = await (await fetch(local('/snapshot/more?token=sm'))).text();
+    for (const part of [
+      '<title>Snapshot more sm</title>',
+      "plant(HTML, 'SCRIPT', {}, 'window.plantedRan = 1')",
+      "plant(SVG, 'Script', {}, 'window.plantedRan = 3')",
+      `fill="url(${site.origin('cdn')}/snapshot/sprite.svg#grad)"`,
+      "pre.textContent = 'x'.repeat(20_000_000);",
+      '<iframe id="touch" src="frame?token=sm&amp;depth=2"',
+    ])
+      assert.ok(more.includes(part), part);
+  });
+
   await check('/snapshot/cases holds what a snapshot is checked against, with its frames, sheets and image', async () => {
     const cases = await (await fetch(local('/snapshot/cases?token=sc'))).text();
     for (const part of [

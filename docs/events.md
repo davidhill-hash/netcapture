@@ -486,7 +486,9 @@ every rule):
 
 - every `<script>`, `<noscript>`, `on*` handler, `javascript:` URL, `<base>`,
   `<meta http-equiv>` and preload is removed; an `<object>` or `<embed>` is
-  an empty element of its size;
+  an empty element of its size; an element is read by its name in lower
+  case, as a parser reads it back, so that one a script named `SCRIPT` is
+  removed too;
 - links, forms and their buttons go nowhere: `href` is in `data-nc-href`, a
   form's `action` in `data-nc-action` and a button's `formaction` in
   `data-nc-formaction`, each absolute and masked;

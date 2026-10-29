@@ -40,13 +40,13 @@ await h.scenario('snapshot', async (t) => {
    * from a fake digest of each. Each result also holds the document parsed
    * back (`parsed`), as a few facts of it.
    */
-  const snapIn = (options = {}, { allFrames = false } = {}) =>
+  const snapIn = (options = {}, { allFrames = false, tab = tabId } = {}) =>
     ext.evaluate(
       async (id, opts, all) => {
         const results = await chrome.scripting.executeScript({
           target: { tabId: id, allFrames: all },
           args: [opts],
-          func: async ({ mask = true, ignore = ['.account'], limits = null, jump = null, nonce = 'N0nce', cacheKey = 'cap-1', canvasPixels = undefined, done = false, forget = false } = {}) => {
+          func: async ({ mask = true, ignore = ['.account'], limits = null, jump = null, nonce = 'N0nce', cacheKey = 'cap-1', canvasPixels = undefined, done = false, forget = false, brief = false } = {}) => {
             const S = globalThis.netcaptureSnapshot;
             const D = globalThis.netcaptureDescribe;
             if (forget) S.forget();
@@ -68,6 +68,8 @@ await h.scenario('snapshot', async (t) => {
                 result.parts.forEach((p, i) => (digests[p.part] = { digest: `sha256:${String(i + 1).padStart(64, 'a')}`, bytes: (p.text ?? p.data).length }));
                 S.done(nonce, digests);
               }
+              // A large one as its size and its ends only, unparsed.
+              if (brief) return { ...result, html: undefined, htmlStart: result.html.slice(0, 300), htmlEnd: result.html.slice(-300), parsed: null };
               const doc = new DOMParser().parseFromString(result.html, 'text/html');
               const sel = (s) => [...doc.querySelectorAll(s)];
               // Through the DOM's own getters: the form holds fields named attributes and children.
@@ -76,6 +78,7 @@ await h.scenario('snapshot', async (t) => {
               const attrsOf = (el) => (el ? Object.fromEntries([...attributesOf.call(el)].map((a) => [a.name, a.value])) : null);
               const parsed = {
                 scripts: sel('script, noscript').length,
+                anyScripts: doc.getElementsByTagNameNS('*', 'script').length + doc.getElementsByTagNameNS('*', 'noscript').length,
                 handlers: sel('*').filter((el) => [...attributesOf.call(el)].some((a) => /^on/i.test(a.name))).length,
                 hrefs: sel('[href]').map((el) => `${el.localName}:${el.getAttribute('href')}`),
                 templates: sel('template').map((el) => ({ mode: el.getAttribute('shadowrootmode'), focus: el.hasAttribute('shadowrootdelegatesfocus'), html: el.innerHTML })),
@@ -102,7 +105,7 @@ await h.scenario('snapshot', async (t) => {
         });
         return all ? results.map((r) => ({ frameId: r.frameId, ...r.result })) : results[0].result;
       },
-      tabId,
+      tab,
       options,
       allFrames,
     );
@@ -401,4 +404,27 @@ await h.scenario('snapshot', async (t) => {
   const short = await snapIn({ limits: { chars: 5_000, check: 10 } });
   t.check('past its characters, the same, as bytes', short.truncated === 'bytes' && short.html.endsWith('</html>') && short.chars < 8_000, JSON.stringify({ truncated: short.truncated, chars: short.chars }));
   t.check('the page was not changed: its scripts ran once', (await page.evaluate(() => window.headScript)) === 2 && (await page.evaluate(() => window.bad)) === undefined, String(await page.evaluate(() => window.headScript)));
+
+  // --- /snapshot/more, each case apart from the cases page ------------------------
+  const more = await h.openPage(browser, site.url(`/snapshot/more?token=${token}`));
+  await more.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
+  const moreTab = await ext.tabIdOf(more);
+  await ext.evaluate((id, files) => chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files }), moreTab, FILES);
+  const planted = await snapIn({}, { tab: moreTab });
+  if (planted.error) throw new Error(planted.error);
+  const pm = planted.parsed;
+
+  t.section('elements named in capitals');
+  t.check(
+    'elements a script made with names no parser makes (SCRIPT, Script, an SVG Script, META refresh, BASE, NOSCRIPT, FORM, OBJECT, IFRAME, STYLE) follow the rules of their lower-case names: parsed back, no script, refresh, base or noscript, the form and its button go nowhere, the object is a placeholder, the frame about:blank, the style written to the resource layout',
+    pm.anyScripts === 0 && !/<\/?script/i.test(planted.html) && !/http-equiv/i.test(planted.html) && !/<base[\s>]/i.test(planted.html) && !/noscript/i.test(planted.html) &&
+      pm.byId['planted-form']?.attrs['data-nc-action'] === 'https://other.example.test/steal' && !('action' in pm.byId['planted-form'].attrs) &&
+      pm.byId['planted-button']?.attrs['data-nc-formaction'] === 'https://other.example.test/alt' && !('formaction' in pm.byId['planted-button'].attrs) &&
+      pm.byId['planted-object'] === undefined && pm.objects.some((o) => o['data-nc-object'] === 'object') &&
+      pm.byId['planted-frame']?.attrs.src === 'about:blank' &&
+      pm.styles.some((st) => st.attrs.id === 'planted-style' && st.text.includes('../w/https/other.example.test/bg.png')),
+    JSON.stringify({ scripts: pm.anyScripts, planted: planted.html.slice(planted.html.indexOf('id="planted"'), planted.html.indexOf('id="paint"')) }),
+  );
+  t.check('none of them ran in the page', (await more.evaluate(() => window.plantedRan)) === undefined, String(await more.evaluate(() => window.plantedRan)));
+
 });

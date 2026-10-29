@@ -45,6 +45,10 @@
 //   the pixels "skipped".
 // - An undefined custom element has data-nc-undefined, and CSS that tells
 //   defined elements from others (`:defined`) is written to read it.
+// - Every rule goes by an element's name in lower case, which is how a
+//   parser reads it back: one a script made as SCRIPT, META or an SVG
+//   Script (createElementNS) is removed, or rewritten, as its lower-case
+//   name is.
 // - Removed: script, noscript, every on* attribute, javascript: URLs,
 //   <meta http-equiv>, <meta name=referrer>, <base>, integrity,
 //   crossorigin, nonce, ping, srcdoc, and links that preload, prefetch,
@@ -431,7 +435,7 @@
       let n = 0;
       let head = null;
       for (const child of list) {
-        const tag = localNameOf.call(child);
+        const tag = localNameOf.call(child).toLowerCase();
         const role = attr(child, 'role');
         const k = RUN_TAGS.has(tag) || (role && RUN_ROLES.has(role)) ? `${tag}|${role ?? ''}` : null;
         if (k !== null && k === key) {
@@ -492,7 +496,7 @@
         const value = a.value;
         if (lower.startsWith('on') || ATTRS_DROPPED.has(lower) || lower.startsWith('data-nc-')) continue;
         if (lower === 'href' || lower === 'xlink:href') {
-          if (foreign && (tag === 'use' || tag === 'image' || tag === 'feImage')) {
+          if (foreign && (tag === 'use' || tag === 'image' || tag === 'feimage')) {
             if (value.trim().startsWith('#')) s += ` ${name}="${escAttr(value)}"`;
             else {
               const path = resource(value);
@@ -609,44 +613,49 @@
         truncated = 'bytes';
         return;
       }
+      // The element as it is written, and the name its rules go by: the one
+      // a parser reads it back as. A script can make an element named
+      // SCRIPT, META or Script (createElementNS), which no parser makes and
+      // which, written as it is, is read back as a live script or refresh.
       const tag = localNameOf.call(el);
-      if (tag === 'script' || tag === 'noscript' || tag === 'base') return;
+      const name = tag.toLowerCase();
+      if (name === 'script' || name === 'noscript' || name === 'base') return;
       // The page's own charset too: a snapshot is UTF-8, and says so first.
-      if (tag === 'meta' && (has(el, 'http-equiv') || has(el, 'charset') || String(attr(el, 'name') ?? '').toLowerCase() === 'referrer')) return;
+      if (name === 'meta' && (has(el, 'http-equiv') || has(el, 'charset') || String(attr(el, 'name') ?? '').toLowerCase() === 'referrer')) return;
       // An SVG animation that would set a link at run time.
-      if (foreign && (tag === 'set' || tag === 'animate') && /href/i.test(String(attr(el, 'attributeName') ?? ''))) return;
-      const inForeign = foreign || tag === 'svg' || tag === 'math';
-      if (ignored(el)) return placeholder(el, tag, ' data-nc-ignored');
-      if (PLACEHOLDERS.has(tag)) {
+      if (foreign && (name === 'set' || name === 'animate') && /href/i.test(String(attr(el, 'attributeName') ?? ''))) return;
+      const inForeign = foreign || name === 'svg' || name === 'math';
+      if (ignored(el)) return placeholder(el, name, ' data-nc-ignored');
+      if (PLACEHOLDERS.has(name)) {
         const url = linkUrl(attr(el, 'data') ?? attr(el, 'src') ?? attr(el, 'code') ?? '');
-        return placeholder(el, tag, ` data-nc-object="${tag}"${url ? ` data-nc-url="${escAttr(url)}"` : ''}`);
+        return placeholder(el, name, ` data-nc-object="${name}"${url ? ` data-nc-url="${escAttr(url)}"` : ''}`);
       }
-      if (tag === 'link') return link(el);
-      if (tag === 'style') return style(el, inForeign);
+      if (name === 'link') return link(el);
+      if (name === 'style') return style(el, inForeign);
       if (depth > limits.depth) return;
 
       // What the element's state gives it, besides its own attributes.
       let extra = '';
       let background = '';
-      if (tag === 'input') extra += inputState(el);
-      else if (tag === 'option') {
+      if (name === 'input') extra += inputState(el);
+      else if (name === 'option') {
         const select = closest.call(el, 'select');
         if (el.selected && !(select && maskedSelects.has(select))) extra += ' selected';
-      } else if (tag === 'select') {
+      } else if (name === 'select') {
         const reason = mask ? D.fieldReason(el) : null;
         if (reason) {
           maskedSelects.add(el);
           extra += ` data-nc-masked="${escAttr(reason)}"`;
         }
-      } else if (tag === 'form') {
+      } else if (name === 'form') {
         const action = attr(el, 'action');
         const url = linkUrl(action && action.trim() ? action : docUrl);
         if (url) extra += ` data-nc-action="${escAttr(url)}"`;
-      } else if (tag === 'img') extra += imageSrc(el);
-      else if (tag === 'iframe' || tag === 'frame') extra += frameSrc(el);
-      else if (tag === 'canvas') [extra, background] = canvasOf(el);
-      else if (tag === 'meta' && tokenMeta(el) && has(el, 'content')) extra += ' data-nc-masked="token"';
-      if (tag.includes('-')) {
+      } else if (name === 'img') extra += imageSrc(el);
+      else if (name === 'iframe' || name === 'frame') extra += frameSrc(el);
+      else if (name === 'canvas') [extra, background] = canvasOf(el);
+      else if (name === 'meta' && tokenMeta(el) && has(el, 'content')) extra += ' data-nc-masked="token"';
+      if (name.includes('-')) {
         try {
           if (!matches.call(el, ':defined')) extra += ' data-nc-undefined';
         } catch {
@@ -654,20 +663,22 @@
         }
       }
       // Where an element inside the page was scrolled to; the page's own scroll is the anchor's.
-      if ((firstElementChildOf.call(el) || tag === 'textarea') && el !== docElement && el !== body) {
+      if ((firstElementChildOf.call(el) || name === 'textarea') && el !== docElement && el !== body) {
         const x = scrollLeftOf.call(el);
         const y = scrollTopOf.call(el);
         if (x || y) extra += ` data-nc-scroll="${Math.round(x)},${Math.round(y)}"`;
       }
-      const list = tag === 'template' ? null : elementChildren.call(el);
+      // A template's own content, which one a script named TEMPLATE has none of.
+      const content = name === 'template' ? el.content : null;
+      const list = content ? null : elementChildren.call(el);
       const runs = list && list.length > limits.run ? runsOf(list) : null;
       if (runs) extra += ` data-nc-collapsed="${runs.total}"`;
 
       if (el === docElement) htmlAt = out.length;
-      put(`<${tag}${attrsOf(el, tag, inForeign, background)}${extra}>`);
-      if (VOID.has(tag)) return;
+      put(`<${tag}${attrsOf(el, name, inForeign, background)}${extra}>`);
+      if (VOID.has(name)) return;
 
-      if (tag === 'head' && depth <= 1) {
+      if (name === 'head' && depth <= 1) {
         put('<meta charset="utf-8">');
         put(`<meta name="nc-snapshot" content="${escAttr(`1; url=${masked(docUrl)}; t=${Math.round(Date.now())}`)}">`);
       }
@@ -676,21 +687,21 @@
         const y = Math.round(view.scrollY ?? 0);
         put(`<a id="nc-scroll" style="position:absolute;left:${x}px;top:${y}px;width:1px;height:1px"></a>`);
       }
-      if (TEXT_ONLY.has(tag) && !inForeign) {
-        if (tag === 'textarea') {
-          const value = String(el.value ?? '');
+      if (TEXT_ONLY.has(name) && !inForeign) {
+        if (name === 'textarea') {
+          const value = String(typeof el.value === 'string' ? el.value : textContentOf.call(el) ?? '');
           const reason = reasonOf(el, value);
           put(escText(reason ? (value ? BULLETS : '') : value));
         } else put(escText(textContentOf.call(el) ?? ''));
         put(`</${tag}>`);
         return;
       }
-      if (tag === 'iframe' || tag === 'frame') {
+      if (name === 'iframe' || name === 'frame') {
         put(`</${tag}>`);
         return;
       }
       // A shadow root, as a declarative one, first.
-      const shadow = shadowOf(el, tag);
+      const shadow = shadowOf(el, name);
       if (shadow) {
         put(`<template shadowrootmode="${shadow.mode === 'closed' ? 'closed' : 'open'}"${shadow.delegatesFocus ? ' shadowrootdelegatesfocus' : ''}>`);
         const kids = fragmentChildren.call(shadow);
@@ -698,7 +709,7 @@
         adopted(shadow);
         put('</template>');
       }
-      if (tag === 'template') children(el.content, depth, inForeign, null);
+      if (content) children(content, depth, inForeign, null);
       else children(el, depth, inForeign, runs);
       if (el === body || (el === docElement && !body)) adopted(doc);
       put(`</${tag}>`);
@@ -818,7 +829,7 @@
     if (compatModeOf.call(doc) !== 'BackCompat') put('<!DOCTYPE html>');
     if (docElement) element(docElement, 0, false);
     // What was open is closed: the walk unwound through each element's end.
-    if (truncated && htmlAt !== -1) out[htmlAt] = out[htmlAt].replace(/^<html/, `<html data-nc-truncated="${truncated}"`);
+    if (truncated && htmlAt !== -1) out[htmlAt] = out[htmlAt].replace(/^<html/i, (open) => `${open} data-nc-truncated="${truncated}"`);
     const viewport = {
       w: Math.round(view.innerWidth ?? 0),
       h: Math.round(view.innerHeight ?? 0),

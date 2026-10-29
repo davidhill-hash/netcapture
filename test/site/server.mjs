@@ -2217,6 +2217,76 @@ const pages = {
     );
   },
 
+  /**
+   * More of what a snapshot is checked against
+   * (test/e2e/scenarios/snapshot.mjs), each kept apart from the cases page:
+   * elements a script made with createElementNS under names that are not
+   * lower case (an HTML or SVG script, a meta refresh, a base, a noscript, a
+   * form, an object, a frame and a style), which no parser makes and which,
+   * written as they are, parse back as live ones; SVG paint that names
+   * url()s of another origin and of the page; window.makeHuge('text') puts
+   * one text node of 20 million characters into the page, and
+   * makeHuge('attr') an attribute of 9 million, half of them `&`
+   * (window.dropHuge() takes them out); and two frames of the page's
+   * origin, one whose field a script focuses (window.focusFrame()), which
+   * no person did, and one for a person's click. Ready when its body's
+   * data-ready is yes.
+   */
+  snapshotMore: ({ token, cdn }) =>
+    html(
+      `Snapshot more ${token}`,
+      `<main>
+         <h1>More snapshot cases</h1>
+         <div id="planted"></div>
+         <svg id="paint" width="20" height="20"><defs><linearGradient id="grad"><stop offset="0"/></linearGradient></defs><rect id="far" width="5" height="5" fill="url(${cdn}/snapshot/sprite.svg#grad)" stroke="url('img/dot.png?v=9')"/><rect id="near" width="5" height="5" fill="url(#grad)" filter="url( #grad )" marker-start="none"/></svg>
+         <div id="huge-box"></div>
+         <iframe id="touch" src="frame?token=${token}&amp;depth=2" width="300" height="150"></iframe>
+         <iframe id="click" src="frame?token=${token}&amp;depth=2&amp;n=2" width="300" height="150"></iframe>
+       </main>`,
+      `const $ = (id) => document.getElementById(id);
+       const HTML = 'http://www.w3.org/1999/xhtml';
+       const SVG = 'http://www.w3.org/2000/svg';
+       const plant = (ns, name, attrs = {}, text = '') => {
+         const el = document.createElementNS(ns, name);
+         for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+         if (text) el.textContent = text;
+         return el;
+       };
+       const form = plant(HTML, 'FORM', { id: 'planted-form', action: 'https://other.example.test/steal' });
+       form.append(plant(HTML, 'BUTTON', { id: 'planted-button', formaction: 'https://other.example.test/alt' }, 'Go'));
+       const svg = plant(SVG, 'svg');
+       svg.append(plant(SVG, 'Script', {}, 'window.plantedRan = 3'), plant(SVG, 'SCRIPT', {}, 'window.plantedRan = 4'));
+       $('planted').append(
+         plant(HTML, 'SCRIPT', {}, 'window.plantedRan = 1'),
+         plant(HTML, 'Script', {}, 'window.plantedRan = 2'),
+         plant(HTML, 'META', { 'http-equiv': 'refresh', content: '0; url=https://other.example.test/' }),
+         plant(HTML, 'BASE', { href: 'https://other.example.test/' }),
+         plant(HTML, 'NOSCRIPT', {}, 'planted noscript'),
+         plant(HTML, 'OBJECT', { id: 'planted-object', data: 'https://other.example.test/x.swf', width: '10', height: '10' }),
+         plant(HTML, 'IFRAME', { id: 'planted-frame', src: 'https://other.example.test/' }),
+         plant(HTML, 'STYLE', { id: 'planted-style' }, '.planted { background: url(https://other.example.test/bg.png) }'),
+         form,
+         svg,
+       );
+       window.makeHuge = (kind) => {
+         if (kind === 'text') {
+           const pre = document.createElement('pre');
+           pre.id = 'huge';
+           pre.textContent = 'x'.repeat(20_000_000);
+           $('huge-box').append(pre);
+         } else {
+           const div = document.createElement('div');
+           div.id = 'huge-attr';
+           div.dataset.blob = 'y&'.repeat(4_500_000);
+           $('huge-box').append(div);
+         }
+       };
+       window.dropHuge = () => $('huge-box').replaceChildren();
+       window.focusFrame = () => $('touch').contentDocument.getElementById('city').focus();
+       const loaded = (id) => new Promise((resolve) => ($(id).contentDocument?.readyState === 'complete' && $(id).contentWindow.location.href !== 'about:blank' ? resolve() : $(id).addEventListener('load', resolve, { once: true })));
+       Promise.all([loaded('touch'), loaded('click')]).then(() => (document.body.dataset.ready = 'yes'));`,
+    ),
+
   /** A frame of the snapshot cases' own origin, with a frame of its own when `depth` is 1, its own style and a field. */
   snapshotFrame: ({ token, depth }) =>
     html(
@@ -2678,6 +2748,7 @@ function routes(site) {
   // Snapshots (see pages.snapshotCases and the pages it frames). Its <base> is /snapshot/.
   const snapToken = (url) => params(url).text('token', 'snapshot');
   r.set('/snapshot/cases', (req, res, url) => sendHtml(res, pages.snapshotCases({ token: snapToken(url), pay: site.origin('pay'), cdn: site.origin('cdn') })));
+  r.set('/snapshot/more', (req, res, url) => sendHtml(res, pages.snapshotMore({ token: snapToken(url), cdn: site.origin('cdn') })));
   r.set('/snapshot/frame', (req, res, url) => sendHtml(res, pages.snapshotFrame({ token: snapToken(url), depth: params(url).int('depth', 1, { min: 1, max: 2 }) })));
   r.set('/snapshot/card', (req, res, url) => sendHtml(res, pages.snapshotCard({ token: snapToken(url) })));
   r.set('/snapshot/ad', (req, res, url) => sendHtml(res, pages.snapshotAd({ token: snapToken(url), n: params(url).int('n', 1, { max: 9 }) })));
