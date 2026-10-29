@@ -115,14 +115,19 @@ usually act as the recorded user until those sessions expire.
   pages' `localStorage` and `sessionStorage`, about once a second, and the
   schemas of their IndexedDB databases, from its isolated world, hooking
   nothing in the page: a database's stores, indexes and record counts,
-  never its records, and nothing of Cache Storage or service workers. It
-  hands what it read to the service worker over its port, in memory only;
-  the worker masks it before anything is stored, a log message's text and
-  URL, and a storage key, as free text, and a storage value whole by its
-  key, as a card number or as any state a credential field held in the
-  last minute, else leaf by leaf as a request body, and records a value
-  over 8 KB by its length and digest only, unless the capture stores its
-  bodies as blobs. Each request's cookies gain their attributes, and those
+  never its records, and nothing of Cache Storage or service workers.
+  Before it hands what it read to the service worker over its port, in
+  memory only, the agent masks by every value a credential field of its
+  document held, as typed, for as long as the document lives, one already
+  in a field at Start or filled in by a password manager among them: a
+  stored value that is one, however short, whole, and one of 4 characters
+  or more where a stored value holds it. The worker masks the rest before
+  anything is stored, a log message's text and URL, and a storage key, as
+  free text, and a storage value whole by its key, as a card number or as
+  any state a credential field of another frame held in the last minute,
+  else leaf by leaf as a request body; it keeps a fingerprint of each
+  stored value, never the value, and records a value over 8 KB by its
+  length and digest only, unless the capture stores its bodies as blobs. Each request's cookies gain their attributes, and those
   Chrome withheld are listed without their values. See
   [Browser messages and storage](docs/extension.md#browser-messages-and-storage).
 

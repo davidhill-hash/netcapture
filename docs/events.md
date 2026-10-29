@@ -909,9 +909,14 @@ In the [background stream](#the-background-stream):
   credential fields; its `url` as request URLs are;
 - a storage value is `{"masked": "<reason>"}` when its key names a
   credential (`password`, `user.pin`, `otp`), when it is a card number, or
-  when it is a value a credential field held as it was typed, in the last
-  minute: a page that stores a field's value at each input is read
-  between two of them. Otherwise it is masked as a request body is: a JSON
+  when it is a value a credential field held as it was typed, however
+  short: a page that stores a field's value at each input is read between
+  two of them. The page agent masks by every value a credential field of
+  its document held, for as long as the document lives, one already in a
+  field at Start or filled in by a password manager among them, and the
+  service worker by those typed in the origin's other frames in the last
+  minute ([docs/extension.md](extension.md#browser-messages-and-storage)).
+  Otherwise it is masked as a request body is: a JSON
   value leaf by leaf, keeping the rest of its bytes, a URL as a URL, and
   text by the values typed into credential fields; its key is masked as
   free text. Values stored under other keys, such as a sign-in token under
