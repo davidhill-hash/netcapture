@@ -20,8 +20,10 @@
 // page holding a password typed before it, which the page stored. Then
 // what reading storage costs
 // the page's main thread, on pages holding 1 and 2 million characters of it, as is and
-// with the CPU slowed four times, written to background-cost.json and given
-// in docs/extension.md.
+// with the CPU slowed four times, and how long the agent's count of a
+// store of 500,000 records and of one of 20,000 holds each, both past
+// what it counts, written to background-cost.json and given in
+// docs/extension.md.
 
 import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -34,8 +36,13 @@ import { storageCookie, storageFrameSecret, storageSecrets } from '../../site/se
 const PROJECT = 'blog';
 /** How long the agent reads a heavy page's storage for, in milliseconds. */
 const COST_MS = Number(process.env.BACKGROUND_COST_MS) || 12_000;
-/** The records of the first heavy page's database, which a count of Chrome's walks one by one. */
+/**
+ * The records of the heavy pages' databases, which a count of Chrome's walks
+ * one by one: the first's, and the second's, 25 times fewer, twice as many
+ * as the agent counts (page/storage.js LIMITS.countKeys).
+ */
 const RECORDS = 500_000;
+const FEWER = 20_000;
 
 await h.scenario('background-stream', async (t) => {
   const dataDir = await h.newDir('server');
@@ -278,9 +285,10 @@ await h.scenario('background-stream', async (t) => {
   t.section('cost');
   const heavy = {
     '1M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-a&keys=1000&size=1000&records=${RECORDS}`, 'app')),
-    '2M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-b&keys=200&size=10000`, 'cdn')),
+    '2M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-b&keys=200&size=10000&records=${FEWER}`, 'cdn')),
   };
-  for (const p of Object.values(heavy)) await p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 30_000 });
+  // Writing 500,000 records takes the page 25 seconds on the Mac and on GitHub's runner alike, and twice that on a loaded machine.
+  for (const p of Object.values(heavy)) await p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 90_000 });
   // A password typed before Start, still in its field, which the page
   // stored: the first page goes, so that this one's agent is the one that
   // reads the storage of its origin first.
@@ -368,6 +376,34 @@ await h.scenario('background-stream', async (t) => {
       id,
       n,
     );
+  /**
+   * The agent's own schema read, `n` times, in its world, of an origin whose
+   * only database is `heavy`: how long each count held the store, as the
+   * agent measures it (the median and the slowest, in ms), and what it said
+   * of the store.
+   */
+  const counts = (id, n) =>
+    ext.evaluate(
+      async (tab, times) => {
+        const [top] = await chrome.scripting.executeScript({
+          target: { tabId: tab },
+          args: [times],
+          func: async (count) => {
+            const ms = [];
+            let store = null;
+            for (let i = 0; i < count; i++) {
+              const report = await globalThis.netcaptureStorage.schema({ held: (held) => ms.push(held) });
+              store = report?.databases.find((db) => db.name === 'heavy')?.stores?.[0] ?? null;
+            }
+            ms.sort((a, b) => a - b);
+            return { n: ms.length, p50: ms[Math.floor(ms.length / 2)], max: ms.at(-1), store, cap: globalThis.netcaptureStorage.LIMITS.countKeys };
+          },
+        });
+        return top.result;
+      },
+      id,
+      n,
+    );
   const measure = async (label) => {
     const out = {};
     for (const [name, id] of Object.entries(tabs)) {
@@ -386,9 +422,21 @@ await h.scenario('background-stream', async (t) => {
       const read = stats.storage ?? null;
       const hold = stats['schema-hold'] ?? null;
       out[name] = { elapsed, read, hold, bench: await bench(id, 20), share: read ? (read.mean * read.n) / elapsed : null };
-      if (name === '1M characters') out[name].fullCount = await fullCount(id, 3);
+      // The origin's other databases gone (touch, and the card frame's on the
+      // second's origin), and the agent's read of the schemas that asks for
+      // over: its count of the heavy store alone, 10 times.
+      await heavy[name].evaluate(async () => {
+        for (const { name: db } of await indexedDB.databases()) {
+          if (db !== 'heavy') await new Promise((resolve) => (indexedDB.deleteDatabase(db).onsuccess = () => resolve()));
+        }
+      });
+      await h.sleep(2500);
+      out[name].counts = await counts(id, 10);
+      out[name].fullCount = await fullCount(id, 3);
+      const { counts: c, fullCount: full } = out[name];
       t.note(`${label} ${name}: ${read?.n ?? 0} reads in ${elapsed} ms, p50 ${read?.p50?.toFixed(2)} ms, p95 ${read?.p95?.toFixed(2)} ms, max ${read?.max?.toFixed(2)} ms, ${((out[name].share ?? 0) * 100).toFixed(3)}% of the main thread; read and diff alone p50 ${out[name].bench.p50.toFixed(2)} ms`);
-      if (hold) t.note(`${label} ${name}: ${hold.n} store counts, each holding its store p50 ${hold.p50.toFixed(1)} ms, p95 ${hold.p95.toFixed(1)} ms, max ${hold.max.toFixed(1)} ms${out[name].fullCount ? `; Chrome's own count of ${out[name].fullCount.records} records p50 ${out[name].fullCount.p50.toFixed(1)} ms` : ''}`);
+      if (hold) t.note(`${label} ${name}: while recording, ${hold.n} store counts, each holding its store p50 ${hold.p50.toFixed(1)} ms, p95 ${hold.p95.toFixed(1)} ms, max ${hold.max.toFixed(1)} ms`);
+      t.note(`${label} ${name}: the agent's count of the store of ${full.records} records, ${c.n} times, said ${JSON.stringify(c.store?.countOver !== undefined ? { countOver: c.store.countOver } : { count: c.store?.count })} and held it p50 ${c.p50?.toFixed(1)} ms, max ${c.max?.toFixed(1)} ms; Chrome's own count of it p50 ${full.p50.toFixed(1)} ms`);
     }
     return out;
   };
@@ -415,12 +463,30 @@ await h.scenario('background-stream', async (t) => {
       );
     }
     const big = all['1M characters'];
+    const fewer = all['2M characters'];
     t.check(
-      `${label}: the agent reads the schemas again as the list of databases changes, and its count of a store of ${RECORDS} records holds it a fraction of the time Chrome's own count does`,
-      big.hold && big.hold.n >= 2 && big.fullCount?.records === RECORDS && big.hold.p50 < big.fullCount.p50 / 4,
-      JSON.stringify({ hold: big.hold, fullCount: big.fullCount }),
+      `${label}: the agent reads the schemas again as the list of databases changes`,
+      Object.values(all).every((m) => m.hold && m.hold.n >= 2),
+      JSON.stringify(Object.fromEntries(Object.entries(all).map(([name, m]) => [name, m.hold]))),
+    );
+    // What the agent says of itself: it stopped at its cap. And what it
+    // costs, which no machine's speed changes the shape of: a count that
+    // stops at the cap holds a store of 25 times the records no longer
+    // than one of twice the cap, where Chrome's own count of every record
+    // holds it longer as the store grows (the notes give both).
+    const capped = (m, records) => m.fullCount?.records === records && m.counts?.n === 10 && m.counts.store?.countOver === m.counts.cap && m.counts.store.count === undefined;
+    t.check(
+      `${label}: the agent's count of a store of ${RECORDS} records, and of one of ${FEWER}, stops at its cap and says so, and holds the larger store no longer than the smaller: a median at most twice the smaller's and 1 ms`,
+      capped(big, RECORDS) && capped(fewer, FEWER) && big.counts.p50 <= 2 * fewer.counts.p50 + 1,
+      JSON.stringify({ [RECORDS]: { counts: big.counts, fullCount: big.fullCount }, [FEWER]: { counts: fewer.counts, fullCount: fewer.fullCount } }),
     );
   }
+  const heavySchemas = (secondHar.log._events ?? []).filter((e) => e.kind === 'idb' && e.op === 'schema' && e.db === 'heavy');
+  t.check(
+    `the capture records each heavy store as holding more than the agent counts: countOver 10000, for ${RECORDS} records and for ${FEWER}`,
+    Object.values(tabs).every((tab) => heavySchemas.some((e) => e.tab === tab && e.recordsOver === true && e.detail?.stores?.[0]?.countOver === 10_000 && e.detail.stores[0].count === undefined)),
+    JSON.stringify(heavySchemas.map((e) => [e.tab, e.records, e.recordsOver, e.detail?.stores])),
+  );
 });
 
 /** Every file under `dir`, as one text, gzip-compressed files read uncompressed, to look for what must not be there. */

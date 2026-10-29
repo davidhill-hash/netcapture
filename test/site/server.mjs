@@ -2521,18 +2521,17 @@ const pages = {
    * A page whose localStorage holds `keys` values of `size` characters, and
    * with `records`, the IndexedDB database `heavy`, whose store `rows`
    * holds that many records, for what reading them costs the agent. Touch
-   * writes a key, and creates the database `touch` or deletes it, which
-   * changes the list of databases. Ready when its body's data-ready is yes.
+   * writes a key, and creates the database `touch`, or deletes it when it
+   * is there, which changes the list of databases. Ready when its body's
+   * data-ready is yes.
    */
   storageHeavy: ({ token, keys, size, records }) =>
     html(
       `Storage heavy ${token}`,
       `<main><h1>Storage heavy</h1><button type="button" id="touch">Touch</button></main>`,
-      `let touched = false;
-       document.getElementById('touch').addEventListener('click', () => {
+      `document.getElementById('touch').addEventListener('click', async () => {
          localStorage.setItem('touched', String(Date.now()));
-         touched = !touched;
-         if (!touched) return void indexedDB.deleteDatabase('touch');
+         if ((await indexedDB.databases()).some((db) => db.name === 'touch')) return void indexedDB.deleteDatabase('touch');
          const req = indexedDB.open('touch', 1);
          req.onupgradeneeded = () => req.result.createObjectStore('t');
          req.onsuccess = () => req.result.close();

@@ -154,7 +154,8 @@
    * for a store that holds more than `over` records, `ms` how long the
    * transaction held the store. Chrome counts by walking every record, and
    * the page's writes to the store, and its upgrades, wait for the
-   * transaction to end: a million records take half a second. A cursor
+   * transaction to end: a million records take half a second on a Mac
+   * (docs/extension.md, What reading storage costs). A cursor
    * that skips LIMITS.countKeys records says whether there are more, and
    * only a store with no more than that is counted. Null when it cannot be
    * read. `onTx` is told of the transaction while it runs, so that it can be

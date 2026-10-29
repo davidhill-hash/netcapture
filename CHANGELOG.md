@@ -791,10 +791,12 @@ project uses [Semantic Versioning](https://semver.org/).
   switch. Storage alone registers the agent, which records no action
   then. The `background-stream` browser test measures what reading costs,
   which docs/extension.md gives: a median of 1.5 to 2.1 ms a read of
-  1,000 values of 1,000 characters, 0.13 to 0.20% of the main thread, and
-  each count of a store of 500,000 records holding it a median of 2.8 to
-  7.4 ms, where Chrome's own count takes 104 to 124 ms. The policy pins it
-  as `storage: "changes"`.
+  1,000 values of 1,000 characters, 0.13 to 0.20% of the main thread, on
+  a Mac, and each count of the agent's holding its store as long for
+  500,000 records as for 20,000, a median of 2.0 to 3.5 ms there, where
+  Chrome's own count of 500,000 records takes 114 to 236 ms; on a GitHub
+  Actions Linux runner, where Chrome counts them in 12 ms, the agent's
+  count took 6.3 ms. The policy pins it as `storage: "changes"`.
 - With **Storage** on, cookies say what Chrome says of them: the cookies a
   request sent gain `domain`, `path`, `expires` (an ISO date; none for a
   session cookie), `httpOnly`, `secure`, `sameSite` and `partitionKey`,

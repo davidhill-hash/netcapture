@@ -1104,24 +1104,36 @@ than 2% of the main thread, which a slow machine still holds to.
 A schema read runs off the main thread, in the database's own process,
 but holds each store while it counts its records: the page's writes to the
 store, and its upgrades, wait for it. Chrome counts a store by walking
-every record, which on the same machine took 130 to 180 ms for 300,000
-records and 580 ms for 1,000,000, so the agent walks at most 20,000 records
-of a store (see [Browser messages and storage](#browser-messages-and-storage)).
-The same test gives the page of 1,000 values a database whose store holds
-500,000 records, and has the agent read its schemas again each time the
-page creates or deletes a small database, every 3 seconds; it times how
-long each of the agent's counts held its store, as the agent measures it,
-and Chrome's own count of the large store, 3 times. Over five runs on
-2026-10-29, the ranges of the five:
+every record, which takes the longer the more it holds: on the Mac above,
+130 to 180 ms for 300,000 records and 580 ms for 1,000,000. So the agent
+walks at most 20,000 records of a store, and says of one holding more
+than 10,000 that it does (see
+[Browser messages and storage](#browser-messages-and-storage)), which
+holds a store about as long whatever it holds. The same test gives the
+page of 1,000 values a database whose store holds 500,000 records, and
+the page of 200 values one of 20,000, and has the agent read its schemas
+again each time the page creates or deletes a small database, every 3
+seconds; then, with each page's other databases deleted, it has the agent
+read the schemas 10 times, and times how long each count held the store,
+as the agent measures it, and Chrome's own count of the store, 3 times.
+On the Mac, over four runs on 2026-10-29, the ranges of the four:
 
-| | A count of the agent's, median | 95th percentile, largest | Chrome's own count of 500,000 records, median |
-|---|---|---|---|
-| As is | 2.8 to 7.4 ms | 7.9 to 10.7 ms | 104 to 124 ms |
-| Main thread slowed 4x | 4.5 to 5.3 ms | 5.1 to 7.9 ms | 215 to 249 ms |
+| | The agent's count of 20,000 records, median | Of 500,000, median | Chrome's own count of 20,000, median | Of 500,000, median |
+|---|---|---|---|---|
+| As is | 2.4 to 3.5 ms | 2.0 to 3.1 ms | 4.3 to 5.0 ms | 114 to 236 ms |
+| Main thread slowed 4x | 4.2 to 5.0 ms | 4.5 to 4.8 ms | 6.8 to 8.7 ms | 213 to 273 ms |
 
-The test checks that the agent's median count holds the store less than a
-quarter of the time Chrome's own count does, which compares the two on
-the machine that runs them.
+On a GitHub Actions Linux runner (Intel Xeon Platinum 8573C, 2 CPUs,
+Chrome 156), in one run on 2026-10-29, Chrome's own count of the 500,000
+records took a median of 12 ms (31 ms with the main thread slowed), and
+the agent's counts while recording held the store a median of 6.3 ms
+(14.9 ms): half the time Chrome's count took there, where on the Mac it
+was a fiftieth or less. How the agent's count compares with Chrome's
+depends on the machine; that it stops at 10,000 records does not. So the
+test checks what holds on any machine: that the agent says of both
+stores that they hold more than 10,000 records, as it reads them and in
+the capture, and that it holds the store of 500,000 no longer than the
+one of 20,000, a median at most twice that and 1 ms.
 
 ### Value links
 
