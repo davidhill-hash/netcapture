@@ -274,6 +274,14 @@ export interface CaptureStore {
   readEvents(key: string): Promise<unknown[]>;
   /** The raw text of a seq's events. Null when nothing is stored at the key; throws as readEvents does. */
   readEventsText(key: string): Promise<string | null>;
+  /**
+   * The events one seq of a capture was sent with, as stored, from one read
+   * of that seq's events object and no listing: what the snapshot viewer
+   * resolves its token's event from (lib/view.ts). Null when the seq has
+   * none stored, or for a seq that is not an integer of 1 or more; any
+   * other failure throws, as readEvents does.
+   */
+  readSeqEvents(project: string, id: string, seq: number): Promise<unknown[] | null>;
 
   /**
    * A capture's chunks in seq order, with the stored sizes of their entries,
