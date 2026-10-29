@@ -109,6 +109,23 @@ export const frameUri = (path, url) => `urn:netcapture:frame:${path.join('.')}:$
 export const thumbnailUri = (url) => `urn:thumbnail:${url}`;
 /** The type of a WebSocket's record: a line of JSON a frame, as Chrome's debugger reports one (provisional). */
 export const WEBSOCKET_TYPE = 'application/jsonl; format="cdp"';
+/**
+ * How long before its segment began a frame's time can be and be a time of
+ * day still, as the channels report reads it (inventory/digest.mjs): release
+ * 1.0.0 recorded Chrome's monotonic clock, seconds since the computer started.
+ */
+const FRAME_SLACK_MS = 60_000;
+
+/**
+ * Whether `raw` is a WebSocket recorded as one entry, not as a live
+ * channel's segments: as release 1.0.0 recorded each socket at its close
+ * and Chrome DevTools saves one, by its ws(s):// URL, its type or its frames.
+ */
+function isLoneSocket(raw) {
+  if (isSegment(raw)) return false;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(raw.request.url)?.[1]?.toLowerCase();
+  return scheme === 'ws' || scheme === 'wss' || String(raw._resourceType ?? '').toLowerCase() === 'websocket' || Array.isArray(raw._webSocketMessages);
+}
 
 /**
  * The kinds of event --events network keeps: netcapture's own, of the page
@@ -1074,7 +1091,8 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     light.request = { method: request.method, url: request.url, httpVersion: request.httpVersion, headers: Array.isArray(request.headers) ? request.headers : [], queryString: [], cookies: [] };
     light.response = { status: response.status, statusText: response.statusText, httpVersion: response.httpVersion, headers: Array.isArray(response.headers) ? response.headers : [], content: { size: 0, mimeType: '' } };
     if (Array.isArray(entry._webSocketMessages) || Number(entry._webSocketMessagesDropped) > 0) {
-      const lines = (Array.isArray(entry._webSocketMessages) ? entry._webSocketMessages : []).map((m) => frameLine(m));
+      const start = Date.parse(entry.startedDateTime);
+      const lines = (Array.isArray(entry._webSocketMessages) ? entry._webSocketMessages : []).map((m) => frameLine(m, start));
       const dropped = Number(entry._webSocketMessagesDropped);
       // As the normaliser fills them in, so that line i is the channel's frame i.
       if (Number.isSafeInteger(dropped) && dropped > 0 && dropped <= 1000) for (let i = 0; i < dropped; i++) lines.push(frameLine({ _dropped: true }));
@@ -1083,8 +1101,14 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
     channels.push(light);
   }
 
-  /** A frame as a line of a WebSocket's record: { ts, type, opcode, payloadData }, flagged when it was cut short or left out. */
-  function frameLine(message) {
+  /**
+   * A frame as a line of a WebSocket's record: { ts, type, opcode,
+   * payloadData }, flagged when it was cut short or left out. `ts` is its
+   * time in seconds since the epoch, or null when what was recorded is no
+   * time of day, as release 1.0.0's monotonic clock is not: before `start`,
+   * when its segment began, by more than the slack.
+   */
+  function frameLine(message, start) {
     if (!isObject(message) || message._dropped) return `${JSON.stringify({ dropped: true })}\n`;
     let data = typeof message.data === 'string' ? message.data : '';
     if (strip && message.type === 'send') {
@@ -1092,7 +1116,7 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       if (masked) data = masked.text;
     }
     const line = {
-      ts: typeof message.time === 'number' && Number.isFinite(message.time) ? message.time : null,
+      ts: typeof message.time === 'number' && Number.isFinite(message.time) && Number.isFinite(start) && message.time * 1000 >= start - FRAME_SLACK_MS ? message.time : null,
       type: message.type === 'send' || message.type === 'receive' ? message.type : String(message.type ?? ''),
       opcode: Number.isSafeInteger(message.opcode) ? message.opcode : null,
       payloadData: data,
@@ -1320,6 +1344,8 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       if (!isObject(raw) || !isObject(raw.request) || typeof raw.request.url !== 'string') return skip(raw, n, { reason: 'invalid', detail: 'not an entry' });
       if (typeof raw._loaderId === 'string') loaderIds = true;
       if (isSegment(raw)) return await hold(raw, n);
+      // A WebSocket of one entry, as release 1.0.0 and DevTools record one: a channel of one segment, under a key no request id is.
+      if (isLoneSocket(raw)) return await hold({ ...raw, _segment: 0, _requestId: `\u0000entry ${n}` }, n);
       let entry = normaliseEntry(raw);
       if (strip) {
         const masked = remasked(entry);

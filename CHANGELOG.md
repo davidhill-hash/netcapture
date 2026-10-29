@@ -968,12 +968,15 @@ project uses [Semantic Versioning](https://semver.org/).
   that was not kept, a failed request, a preflight or a beacon, is listed in
   `netcapture/skipped.jsonl` with why, instead of written, and so is each
   event stream, its handshake and segments as one line. A WebSocket whose
-  handshake was answered is written as its handshake's response and
-  request at the `http(s)://` URL it was made to, the response marked
-  `WARC-Truncated: payloadNotAvailable`, and a `resource` record of its
-  frames at its `ws(s)://` URL, `application/jsonl; format="cdp"`, a line
-  `{ts, type, opcode, payloadData}` a frame across its segments, one cut
-  short flagged `truncated`, one left out to fit an upload `dropped`
+  handshake was answered, its segments joined or recorded as one entry, as
+  release 1.0.0 and Chrome DevTools record one, is written as its
+  handshake's response and request at the `http(s)://` URL it was made
+  to, the response marked `WARC-Truncated: payloadNotAvailable`, and a
+  `resource` record of its frames at its `ws(s)://` URL,
+  `application/jsonl; format="cdp"`, a line `{ts, type, opcode,
+  payloadData}` a frame across its segments, `ts` null for release
+  1.0.0's, which is no time of day, one cut short flagged `truncated`, one
+  left out to fit an upload `dropped`
   (provisional, after IIPC's proposal #115), which ReplayWeb.page serves
   but does not play back. Each DOM snapshot of a top frame is a `resource`
   record of each of its documents at `urn:netcapture:dom:<url>`, its

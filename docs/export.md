@@ -813,7 +813,7 @@ and segments are one entry.
 | An http(s) request answered with a whole body, or with a status that has no body by its definition: 1xx, 204, 205, 3xx (a redirect's hops included) and an answer to HEAD | A `response` record, then a `request` record with the same `WARC-Target-URI` (the URL without its fragment) and `WARC-Date` (to the millisecond), the request's `WARC-Concurrent-To` the response's id |
 | A revalidated `304` with its body | As the `200` it stands for, with `WARC-JSON-Metadata: {"origStatus":304}` |
 | A `206` whose range is the whole body | As a `200`, without its `Content-Range` |
-| A WebSocket whose handshake was answered (`101`), its handshake and segments joined | Its handshake, as a `response` and a `request` record at the `http(s)://` URL it was made to, the response marked `WARC-Truncated: payloadNotAvailable`; then a `resource` record at its `ws(s)://` URL, `Content-Type: application/jsonl; format="cdp"`, `WARC-Concurrent-To` the handshake's response (below) |
+| A WebSocket whose handshake was answered (`101`), its handshake and segments joined, or its one entry, as release 1.0.0 recorded a socket and Chrome DevTools saves one | Its handshake, as a `response` and a `request` record at the `http(s)://` URL it was made to, the response marked `WARC-Truncated: payloadNotAvailable`; then a `resource` record at its `ws(s)://` URL, `Content-Type: application/jsonl; format="cdp"`, `WARC-Concurrent-To` the handshake's response (below) |
 | A DOM snapshot of a top frame (a [`snapshot` event](events.md#snapshot)) | A `resource` record of each of its documents, `text/html; charset=utf-8`, dated when it was taken: the top frame's at `urn:netcapture:dom:<url>`, and each frame's at `urn:netcapture:frame:<path>:<url>`, its index path in `window.frames` with dots (`1`, `0.0`), since a frame can have its parent's URL, as one a script wrote has, and two records of one URL in one millisecond are one to a replay tool (below) |
 | The first screenshot of each page listed (a [`screenshot` event](events.md#screenshot)) | A `resource` record at `urn:thumbnail:<url>`, the page's URL as `pages.jsonl` gives it, `image/webp`, which ReplayWeb.page shows beside the page in its list |
 | Anything else | Left out, and listed in `skipped.jsonl` ([What is left out](#what-is-left-out)) |
@@ -844,7 +844,10 @@ seconds since the epoch as the capture recorded it, `type` `send` or
 the capture kept cut short says `"truncated": true` and its length,
 `"bytes"`; a frame left out of a segment to fit an upload is
 `{"dropped": true}` in its place, so that line *i* is the channel's
-frame *i*, as `_masked` places count them. This record is provisional:
+frame *i*, as `_masked` places count them. A frame whose time is no time
+of day, more than a minute before its segment began, has `ts` null:
+release 1.0.0 recorded Chrome's monotonic clock, seconds since the
+computer started, as the channels report reads it. This record is provisional:
 WARC has no record type of its own for a WebSocket yet, and this follows
 the shape proposed to IIPC (warc-specifications, proposal #115), which a
 later version will follow if it changes. A replay tool does not play it

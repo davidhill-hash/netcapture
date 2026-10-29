@@ -450,6 +450,54 @@ try {
       assert.equal(frames.headers.get('warc-date'), record.headers.get('warc-date'));
     }
   });
+  // A WebSocket as one entry, as release 1.0.0 recorded one (its frames' times Chrome's monotonic clock) and as Chrome DevTools saves one.
+  const lone = logOf([
+    entry(0, 'https://blog.example.com/admin', { type: 'Document', mime: 'text/html', text: '<!doctype html><title>Admin</title>' }),
+    entry(10, 'ws://blog.example.com/live?token=one', {
+      status: 101,
+      type: 'WebSocket',
+      mime: 'x-unknown',
+      _tabId: 4,
+      _webSocketMessages: [
+        { type: 'send', time: 81234.5, opcode: 1, data: '{"op":"hello"}' },
+        { type: 'receive', time: 81234.75, opcode: 1, data: '{"op":"welcome"}' },
+      ],
+    }),
+    entry(20, 'wss://blog.example.com/feed', {
+      status: 101,
+      type: 'websocket',
+      mime: 'x-unknown',
+      headers: [{ name: 'Upgrade', value: 'websocket' }, { name: 'Connection', value: 'Upgrade' }],
+      _webSocketMessages: [{ type: 'receive', time: (T0 + 30) / 1000, opcode: 1, data: '{"post":7}' }],
+    }),
+    // One whose handshake was never answered.
+    entry(40, 'wss://blog.example.com/refused', { status: 0, type: 'websocket', mime: 'x-unknown', _webSocketMessages: [] }),
+  ]);
+  const loneOut = await exportLog('lone-websockets', lone);
+  const loneWacz = readWacz(loneOut.bytes);
+  const loneLines = loneWacz.index.map(parseCdx);
+  check('a WebSocket recorded as one entry, by release 1.0.0 or in a DevTools HAR, is written as its handshake and its frames; one never answered is skipped with why', () => {
+    assert.equal(loneOut.summary.websockets, 2, JSON.stringify(loneOut.summary));
+    assert.deepEqual(loneOut.summary.skippedBy, { websocket: 1 });
+    const one = loneLines.find((l) => l.json.url === 'ws://blog.example.com/live?token=one');
+    const devtools = loneLines.find((l) => l.json.url === 'wss://blog.example.com/feed');
+    assert.ok(one && devtools, loneLines.map((l) => l.json.url).join(', '));
+    const framesOf = (line) => recordAt(loneWacz.warc, line).block.toString('utf8').trimEnd().split('\n').map((l) => JSON.parse(l));
+    // Release 1.0.0's times are not times of day: none is given.
+    assert.deepEqual(framesOf(one), [
+      { ts: null, type: 'send', opcode: 1, payloadData: '{"op":"hello"}' },
+      { ts: null, type: 'receive', opcode: 1, payloadData: '{"op":"welcome"}' },
+    ]);
+    assert.deepEqual(framesOf(devtools), [{ ts: (T0 + 30) / 1000, type: 'receive', opcode: 1, payloadData: '{"post":7}' }]);
+    for (const url of ['http://blog.example.com/live?token=one', 'https://blog.example.com/feed']) {
+      const handshake = loneLines.find((l) => l.json.url === url);
+      assert.equal(handshake?.json.status, '101', url);
+      assert.equal(recordAt(loneWacz.warc, handshake).headers.get('warc-truncated'), 'payloadNotAvailable');
+    }
+    const refused = loneWacz.files.get('netcapture/skipped.jsonl').toString().trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(refused.map((s) => [s.url, s.reason, s.detail]), [['wss://blog.example.com/refused', 'websocket', 'no handshake answered (status 0) · 1 segment, 0 frames']]);
+  });
+
   check('capture.json: the capture\'s metadata and policy, and what the export did', () => {
     const json = JSON.parse(wacz.files.get('netcapture/capture.json').toString());
     assert.equal(json.capture.id, '20261027-141752-shop-network');
