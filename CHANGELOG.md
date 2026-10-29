@@ -246,44 +246,43 @@ project uses [Semantic Versioning](https://semver.org/).
   larger one over once its request is done, up to just under 32 MiB. A
   capture resumed after a service worker restart keeps the limits it
   started with.
-- The extension stores large bodies once per project on a server that
-  offers the `blobs` feature, for a capture that keeps every body with no
-  limit (**Response bodies** set to everything and **Largest body to keep**
-  set to No limit): a response or request body of 64 KiB or more, masked first, is kept in the browser as a
-  blob of SHA-256, and its entry refers to it (`_blob: {digest, bytes}` in
-  place of its `text`). Before a chunk goes, `have` asks which of its blobs
-  the project lacks, those are uploaded, at most 2 at a time, and the chunk
-  follows once the server has them all; a body the project has already,
-  from this capture or another, is not uploaded again. A chunk refers to at
-  most 64 MiB of blobs the server may lack, and blobs waiting call for an
-  upload once they come to as much; each is kept as uploaded as it goes,
-  and a run of the upload after Stop starts none once its time is up. A
-  blob the server refuses leaves its body out of the entry, and every
-  later one of the capture with the same digest, without asking or
-  uploading it again (`_bodySkipped: "blob-rejected"`, or
-  `"too-large-for-server"` for a `413`), as does one that would not fit
-  the server's limit and one the 1 GiB of blobs waiting in the browser has
-  no room for (`"queue-full"`). A chunk reply that does not count the
-  chunk's references, or a `have` the server does not know, as from a
-  server whose operator turned the feature off since recording started, has
-  that chunk sent again under its `seq` with its bodies inline, and the
-  capture's bodies inline from then on, as does a handshake that no longer
-  lists the feature. A capture resumed after a service worker restart files
-  its bodies against the request limit its policy pinned until its server
-  answers. Every other capture, Network only, Light and Standard among
-  them, keeps its bodies in its entries on such a server, so what it stores
-  and what it costs the server do not change when the server lists the
-  feature. Against a server without the feature, bodies stay in their
-  entries as before. A capture whose server did not answer when recording
-  started holds its large bodies as blobs until a handshake answers, then
-  uploads them to a server that takes them or sends them inline. The popup
-  counts the blobs waiting to upload, and **Save .har** puts their bodies
-  back. The extension holds the `unlimitedStorage` permission, which Chrome
-  shows no warning for, so that what waits to upload is neither refused nor
-  evicted for Chrome's quota; for a capture that keeps every body with no
-  limit the popup shows how much the extension keeps in this browser, and
-  past 2 GiB, whatever is recorded, warns that Save .har may fail and that
-  uploading does not.
+- The extension stores large bodies once per project on a server that offers
+  the `blobs` feature, for a capture that keeps every body with no limit
+  (**Response bodies** set to everything and **Largest body to keep** set to
+  No limit): a response or request body of 64 KiB or more, masked first, is
+  kept in the browser as a blob of SHA-256, and its entry refers to it
+  (`_blob: {digest, bytes}` in place of its `text`). Before a chunk goes,
+  `have` asks which of its blobs the project lacks, those are uploaded, at
+  most 2 at a time, and the chunk follows once the server has them all; a
+  body the project has already, from this capture or another, is not
+  uploaded again. A chunk refers to at most 64 MiB of blobs the server may
+  lack, and blobs waiting call for an upload once they come to as much; each
+  is kept as uploaded as it goes, and a run of the upload after Stop starts
+  none once its time is up. A blob the server refuses leaves its body out of
+  the entry, and every later one of the capture with the same digest,
+  without asking or uploading it again (`_bodySkipped: "blob-rejected"`, or
+  `"too-large-for-server"` for a `413`), as does one that would not fit the
+  server's limit and one the 1 GiB of blobs waiting in the browser has no
+  room for (`"queue-full"`). A chunk reply that does not count the chunk's
+  references, or a `have` the server does not know, as from a server whose
+  operator turned the feature off since recording started, has that chunk
+  sent again under its `seq` with its bodies inline, and the capture's
+  bodies inline from then on, as does a handshake that no longer lists the
+  feature. A capture resumed after a service worker restart files its bodies
+  against the request limit its policy pinned until its server answers.
+  Every other capture, Network only, Light and Standard among them, keeps
+  its bodies in its entries on such a server, so what it stores and what it
+  costs the server do not change when the server lists the feature. Against
+  a server without the feature, bodies stay in their entries as before. A
+  capture whose server did not answer when recording started holds its large
+  bodies as blobs until a handshake answers, then uploads them to a server
+  that takes them or sends them inline. The popup counts the blobs waiting
+  to upload, and **Save .har** puts their bodies back. The extension holds
+  the `unlimitedStorage` permission, which Chrome shows no warning for, so
+  that what waits to upload is neither refused nor evicted for Chrome's
+  quota; for a capture that keeps every body with no limit the popup shows
+  how much the extension keeps in this browser, and past 2 GiB, whatever is
+  recorded, warns that Save .har may fail and that uploading does not.
 - The extension holds at most 128 MiB of response bodies at once, from when
   it asks Chrome for a body until the entry is stored: a body that does not
   fit beside those being read waits for them, and is kept as unavailable
@@ -291,12 +290,12 @@ project uses [Semantic Versioning](https://semver.org/).
   report beforehand, as from the cache, counts as large as the largest body
   kept until it is read. A request body Chrome hands over once its request
   is done, as it does one of more than 1,000,000 bytes, is read under the
-  same budget, counted as large as its Content-Length says, or 32 MiB. Body reads Chrome has not answered for 5 seconds,
-  as of a tab showing a dialog, give their room back, and their tab reads
-  no more until they answer, so that one stuck tab does not hold up every
-  other tab's bodies. A page that loads many bodies of up to 32 MiB at
-  once, as under No limit, could otherwise hold them all in the service
-  worker's memory together.
+  same budget, counted as large as its Content-Length says, or 32 MiB. Body
+  reads Chrome has not answered for 5 seconds, as of a tab showing a dialog,
+  give their room back, and their tab reads no more until they answer, so
+  that one stuck tab does not hold up every other tab's bodies. A page that
+  loads many bodies of up to 32 MiB at once, as under No limit, could
+  otherwise hold them all in the service worker's memory together.
 - **Actions**, a switch under **Streams** in the popup and in Settings, off
   by default: the extension also records page activity, as events, from the
   debugger connection it holds for the network, so that no script runs in
