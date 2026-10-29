@@ -825,7 +825,10 @@ their way to a server (a capture recorded with uploading off keeps its
 bodies inline in its entries), and **Save .har** carries no event's
 blobs, so a snapshot recorded locally could never be read back. `netcapture snapshot` writes a
 snapshot as a folder, `netcapture screenshot` a screenshot as its file
-([docs/cli.md](cli.md)), and the web UI's Snapshots tab lists a capture's
+([docs/cli.md](cli.md)), `netcapture export --format wacz` a capture's
+snapshots as records and each page's first screenshot as its thumbnail,
+and `export --format bundle` each screen's latest of both
+([docs/export.md](export.md)), and the web UI's Snapshots tab lists a capture's
 snapshots, each to download as that folder, zipped, while the server serves
 blobs (`view=blob`), every blob checked against its digest: a page that
 cannot hash, one not served over HTTPS or from localhost, saves none.

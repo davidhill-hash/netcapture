@@ -78,7 +78,9 @@ await h.scenario('compat-new-cli-old-server', async (t) => {
       JSON.stringify(facts(old)) === JSON.stringify(facts(file)) &&
       JSON.stringify(old.pages) === JSON.stringify(file.pages) &&
       old.files.get('netcapture/skipped.jsonl').equals(file.files.get('netcapture/skipped.jsonl')) &&
-      old.records.length === 68,
+      // 34 entries' response and request, and 3 WebSockets' handshake pair and frames.
+      old.records.length === 77 &&
+      file.records.length === 77,
     wrote,
   );
 
@@ -88,7 +90,7 @@ await h.scenario('compat-new-cli-old-server', async (t) => {
   const bundleFiles = await readdir(bundleDir, { recursive: true }).catch(() => []);
   t.check(
     'export --format bundle reads the reports through the download and the stylesheets and scripts with view=entry, and says the release keeps no page activity',
-    /^wrote .* · \d+ screens? · 2 OpenAPI documents · \d+ channels? · 0 assets \(0B\) · coverage\.json$/m.test(bundled) &&
+    /^wrote .* · \d+ screens? · 2 OpenAPI documents · \d+ channels? · 0 assets \(0B?\) · coverage\.json$/m.test(bundled) &&
       bundled.includes('note       the server keeps no page activity (no "events" feature): no outline, snapshot or screenshot') &&
       bundleFiles.some((f) => /^styles[\\/]/.test(f)) && bundleFiles.some((f) => /^scripts[\\/]/.test(f)) && bundleFiles.includes('coverage.json'),
     `${bundled.trim()} | ${bundleFiles.filter((f) => !f.startsWith('screens')).join(', ')}`,
