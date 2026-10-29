@@ -22,7 +22,9 @@
 // page holds, and not the netcapture secret, is anywhere the capture is
 // stored.
 
-import { readFile, readdir } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { cp, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as h from '../lib/index.mjs';
@@ -211,6 +213,48 @@ await h.scenario('full-site', async (t) => {
     sheet?.response?.content?._blob?.digest?.startsWith('sha256:') && sheet.response.content.text?.includes('.plain'),
     JSON.stringify(sheet?.response?.content ?? null).slice(0, 300),
   );
+  // --- the web UI's Snapshots tab, when the application is built -------------------
+  t.section('web UI');
+  if (!existsSync(join(h.REPO, '.next', 'BUILD_ID'))) {
+    t.note('the application is not built (npm run build): its Snapshots tab is not checked');
+  } else {
+    // Both servers keep one layout on disk: the application reads what the reference server stored.
+    const appDir = await h.newDir('app');
+    await cp(dataDir, appDir, { recursive: true });
+    const app = await h.startApp({ dataDir: appDir, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' } });
+    const ui = await h.openPage(browser);
+    const downloads = await h.newDir('downloads');
+    const session = await ui.createCDPSession();
+    await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+    const findText = async (p, selector, text) =>
+      (await p.waitForFunction((sel, want) => [...document.querySelectorAll(sel)].find((el) => el.textContent.includes(want)) ?? null, { polling: 50, timeout: 15_000 }, selector, text)).asElement();
+    await ui.goto(`${app.url}/captures`);
+    await ui.waitForSelector('form input[type=password]', { timeout: 15_000 });
+    await ui.type('form input[type=password]', h.SECRET);
+    await ui.click('form button');
+    await (await findText(ui, 'button', PROJECT)).click();
+    await (await findText(ui, 'button', 'full site')).click();
+    await (await findText(ui, '[role=tab]', 'Snapshots')).click();
+    await ui.waitForSelector('[data-snapshots] tbody tr', { timeout: 15_000 });
+    const tabRows = await ui.$$eval('[data-snapshots] tbody tr', (trs) => trs.map((tr) => tr.textContent));
+    const rendered = await ui.evaluate(() => ({ frames: document.querySelectorAll('iframe').length, said: document.body.innerText.includes('Snapshot cases') }));
+    await ui.click(`[data-download="${ids.get(load.id)}"]`);
+    const zipPath = join(downloads, `${captureId}-e${ids.get(load.id)}.zip`);
+    await h.waitFor(() => existsSync(zipPath) && !existsSync(`${zipPath}.crdownload`), { what: 'the ZIP downloaded', timeout: 20_000 });
+    const unzipped = join(downloads, 'unzipped');
+    execFileSync('unzip', ['-q', zipPath, '-d', unzipped]);
+    const zipped = new Map();
+    for (const sub of ['s', 'r']) for (const name of await readdir(join(unzipped, sub)).catch(() => [])) zipped.set(`${sub}/${name}`, await readFile(join(unzipped, sub, name)));
+    t.check(
+      "the web UI's Snapshots tab lists the capture's snapshots, renders none of them, and Download folder saves the folder `netcapture snapshot` writes, as a ZIP",
+      tabRows.length === events.filter((e) => e.kind === 'snapshot').length && tabRows.some((r) => r.includes('load') && r.includes('screenshot')) && rendered.frames === 0 &&
+        zipped.size === files.size && [...files].every(([path, bytes]) => zipped.get(path)?.equals(bytes)),
+      JSON.stringify({ rows: tabRows.length, rendered, zipped: zipped.size, folder: files.size }),
+    );
+    await ui.close();
+    await app.stop?.();
+  }
+
   const ms = events.filter((e) => e.kind === 'snapshot' && typeof e.ms === 'number').map((e) => e.ms);
   t.note(`snapshots ${ms.length}, serializer ms ${ms.join(', ')}; ${stopped.state.uploaded} requests uploaded`);
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');

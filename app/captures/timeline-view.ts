@@ -15,7 +15,7 @@ import { linkNote } from '../../cli/lib/fields.mjs';
 import { pickOutlines } from '../../cli/lib/outline.mjs';
 import { activityRecorded, selectLines, timelineLines, type Carried, type Timeline, type TimelineLine, type TimelineRequest } from '../../cli/timeline.mjs';
 
-export type CaptureTab = 'timeline' | 'requests';
+export type CaptureTab = 'timeline' | 'requests' | 'snapshots';
 export type RequestsShown = 'api' | 'all' | 'none';
 
 const str = (v: unknown): v is string => typeof v === 'string' && v !== '';

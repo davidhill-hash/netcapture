@@ -2,7 +2,8 @@
 
 // One capture: a header card with what it was recorded with (the policy
 // line, as `netcapture index` prints it), then its Timeline and its
-// Requests. The Timeline is the CLI's (cli/timeline.mjs), and needs a
+// Requests, and for a capture that recorded snapshots its Snapshots, each
+// to download as a folder, never shown (snapshots.tsx). The Timeline is the CLI's (cli/timeline.mjs), and needs a
 // server with the events views; without them, the Requests are all there
 // is, as before. A capture opens on its Timeline when it recorded page
 // activity, on its Requests otherwise (timeline-view.ts, openingTab()).
@@ -22,6 +23,8 @@ import { policyLine } from '../../cli/lib/policy.mjs';
 import { buildTimeline, type Timeline, type TimelineRequest } from '../../cli/timeline.mjs';
 import { ApiError, aborted, apiJson } from './api';
 import { EntryPanel } from './entry';
+import { hasSnapshots } from './snapshot-view';
+import { SnapshotsTab } from './snapshots';
 import { TimelineTab } from './timeline';
 import { lastEvent, mergeEvents, openingTab, requestMatches, requestRows, type CaptureTab } from './timeline-view';
 import {
@@ -181,7 +184,11 @@ export function Capture({
   if (!read || !timeline) return error ? <ErrorLine text={error} /> : <p style={NOTE}>Loading…</p>;
 
   const meta = read.index.capture;
-  const shown: CaptureTab = events ? (tab ?? opening) : 'requests';
+  // Snapshots, for a capture that recorded them, on a server with the events views.
+  const snapshots = Boolean(events) && hasSnapshots(meta, read.events);
+  const tabs: CaptureTab[] = ['timeline', 'requests', ...(snapshots ? (['snapshots'] as const) : [])];
+  const asked = events ? (tab ?? opening) : 'requests';
+  const shown: CaptureTab = tabs.includes(asked) ? asked : 'requests';
   return (
     <div>
       <div
@@ -213,7 +220,7 @@ export function Capture({
 
       {events ? (
         <div role="tablist" aria-label="Capture views" style={{ display: 'flex', gap: 6, margin: '0 0 12px' }}>
-          {(['timeline', 'requests'] as const).map((name) => (
+          {tabs.map((name) => (
             <button
               key={name}
               type="button"
@@ -228,7 +235,7 @@ export function Capture({
                 background: shown === name ? '#8882' : 'transparent',
               }}
             >
-              {name === 'timeline' ? 'Timeline' : 'Requests'}
+              {name === 'timeline' ? 'Timeline' : name === 'snapshots' ? 'Snapshots' : 'Requests'}
             </button>
           ))}
         </div>
@@ -244,6 +251,8 @@ export function Capture({
             {refreshing ? 'Refreshing…' : 'Try again'}
           </button>
         </div>
+      ) : shown === 'snapshots' ? (
+        <SnapshotsTab secret={secret} base={base} id={id} rows={read.events ?? []} onRefused={onRefused} />
       ) : shown === 'timeline' ? (
         <TimelineTab
           secret={secret}
