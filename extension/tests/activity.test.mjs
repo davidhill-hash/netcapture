@@ -318,22 +318,39 @@ const strings = (value) => JSON.stringify(value);
 
 {
   // What the agent masked already, by a value a credential field of its document held.
-  // Each with the fingerprint of what was stored (page/storage.js).
   const { activity, events } = makeRecorder();
-  await activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 3, items: [['remember', { masked: 'password', fingerprint: 's:3:1a2b3c' }], ['code', { masked: 'not a reason!' }], ['form', { text: '{"pw":"[masked:password]","user":"ann"}', fingerprint: 's:26:9z8y7x' }]] });
+  const fp = (text) => globalThis.netcaptureStorage.fingerprint(text);
+  await activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 3, items: [['remember', { masked: 'password', fingerprint: fp('Typ') }], ['code', { masked: 'not a reason!' }], ['form', { text: '{"pw":"[masked:password]","user":"ann"}', fingerprint: fp('{"pw":"Type","user":"ann"}') }]] });
   await activity.agentStorage(agent(), {
     at: 2,
     area: 'local',
     ops: [
-      { op: 'set', key: 'remember', value: { masked: 'password', fingerprint: 's:3:1a2b3c' } },
-      { op: 'set', key: 'remember', value: { masked: 'password', fingerprint: 's:4:4d5e6f' } },
-      { op: 'set', key: 'form', value: { text: '{"pw":"[masked:password]","user":"ann"}', fingerprint: 's:27:5w4v3u' } },
+      { op: 'set', key: 'remember', value: { masked: 'password', fingerprint: fp('Typ') } },
+      { op: 'set', key: 'remember', value: { masked: 'password', fingerprint: fp('Type') } },
+      { op: 'set', key: 'form', value: { text: '{"pw":"[masked:password]","user":"ann"}', fingerprint: fp('{"pw":"Typed","user":"ann"}') } },
       { op: 'set', key: 'pin', value: { masked: 'pin', fingerprint: 'not a fingerprint' } },
     ],
   });
+  // Another tab's agent, which saw nothing typed, reports what the page stored as it is.
+  activity.page.track(8, 'https://blog.example.com/admin/posts');
+  await activity.agentStorage(agent({ tabId: 8, url: 'https://blog.example.com/admin/posts' }), { at: 3, area: 'local', ops: [{ op: 'set', key: 'remember', value: 'Type' }] });
   check("a value the agent masked is recorded masked, each state written over another as a change, by what was stored; a reason that is none is dropped", () => {
     assert.deepEqual(events[0].detail.items, [{ key: 'remember', value: { masked: 'password' } }, { key: 'form', value: '{"pw":"[masked:password]","user":"ann"}' }]);
     assert.deepEqual(events.slice(1).map((e) => [e.op, e.key, e.value]), [['set', 'remember', { masked: 'password' }], ['set', 'form', '{"pw":"[masked:password]","user":"ann"}'], ['set', 'pin', { masked: 'pin' }]]);
+  });
+}
+
+{
+  // What the worker keeps of an area, to tell a change by, for as long as it records.
+  const { activity, events, env } = makeRecorder();
+  env.live = [{ value: PASSWORD, reason: 'password' }];
+  const big = `{"token":"${'t'.repeat(9000)}","pw":"${PASSWORD}"}`;
+  await activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 3, items: [['remember', PASSWORD], ['state', big], ['note', 'kept-in-the-clear']] });
+  await activity.agentStorage(agent(), { at: 2, area: 'local', ops: [{ op: 'set', key: 'remember', value: PASSWORD }, { op: 'set', key: 'note', value: 'changed-note' }] });
+  const kept = JSON.stringify([...activity.areas].map(([area, model]) => [area, [...model]]));
+  check("the worker keeps no value of an area, only what tells a change: the secrets masking took out of what was recorded are not held", () => {
+    for (const value of [PASSWORD, 'kept-in-the-clear', 'changed-note', 'tttttttt']) assert.ok(!kept.includes(value), `${value} in ${kept.slice(0, 200)}`);
+    assert.deepEqual(events.slice(1).map((e) => [e.op, e.key, e.value]), [['set', 'note', 'changed-note']]);
   });
 }
 

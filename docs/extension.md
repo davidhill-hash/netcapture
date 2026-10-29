@@ -1002,8 +1002,9 @@ with the entries to any server.
   10 seconds while the page is hidden; once more as the page is hidden or
   goes, and at Stop, which waits for it. Local storage is the origin's in
   every tab, so the service worker keeps what each area held as last
-  read, and records a change two agents see once. A value over 8 KB is
-  recorded by its length and the SHA-256 of what masking left of it; on a
+  read, and records a change two agents see once: each key with a
+  fingerprint of its value, its length and a hash, never the value. A
+  value over 8 KB is recorded by its length and the SHA-256 of what masking left of it; on a
   server with the `blobs` feature, for a capture whose bodies are stored
   once, as a blob, which the event refers to, at most once a minute for a
   key, since a page may write a large value at every change, and only

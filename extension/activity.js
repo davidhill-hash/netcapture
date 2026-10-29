@@ -35,6 +35,10 @@
 // index names are names, not values, and are recorded as they are.
 
 import { sha256 } from './blobs.js';
+// A classic script that defines globalThis.netcaptureStorage, which the page agent reads storage with.
+import './page/storage.js';
+
+const STORE = globalThis.netcaptureStorage;
 
 /** The kinds of event the background stream records. */
 export const ACTIVITY_KINDS = Object.freeze(new Set(['log', 'storage', 'idb']));
@@ -103,6 +107,18 @@ function clip(text, max) {
   if (typeof text !== 'string' || text.length <= max) return text;
   const cut = text.slice(0, max);
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * What the worker keeps of a storage value, to tell a change by, never the
+ * value, which may hold a secret that masking takes out of what is
+ * recorded: a text's fingerprint (page/storage.js), the one the agent sent
+ * with a value it masked, or what an object says.
+ */
+function fingerprint(value) {
+  if (str(value)) return STORE.fingerprint(value);
+  if (str(value.fingerprint)) return value.fingerprint;
+  return value.masked ? `m:${value.masked}` : `o:${value.over}`;
 }
 
 /** `value` when it is a whole number from 0 to `max`, else undefined. */
@@ -204,7 +220,7 @@ export class ActivityRecorder {
     this.gapTimer = null;
     /** When Log was enabled on each session, by `${tabId}:${sessionId}`: what is older was replayed. */
     this.logSince = new Map();
-    /** What each storage area holds, as the agents last reported it: area key -> Map(key -> value). */
+    /** What each storage area holds, as the agents last reported it: area key -> Map(key -> fingerprint() of its value). */
     this.areas = new Map();
     /** The schemas recorded, by `${area}\n${db}`, as JSON, and the databases of each area. */
     this.schemas = new Map();
@@ -409,7 +425,9 @@ export class ActivityRecorder {
   // `{ over: <chars> }`. Local storage is the origin's in every tab, and
   // session storage the tab's: what each area holds is kept here as the
   // agents last said it, so that what two agents both see is recorded once,
-  // and a baseline of an area known already says only what differs.
+  // and a baseline of an area known already says only what differs: each
+  // key by a fingerprint of its value, never the value itself, which is
+  // masked only as it is recorded.
 
   /** The key of an area: its kind, the frame's origin, the tab for session storage, and the page's origin for a frame of another (partitioned storage). */
   areaKey(source, area) {
@@ -441,11 +459,6 @@ export class ActivityRecorder {
     return undefined;
   }
 
-  /** Whether two values are one: an agent's masked value by the fingerprint of what was stored. */
-  static same(a, b) {
-    return a === b || (isObject(a) && isObject(b) && a.over === b.over && a.masked === b.masked && a.fingerprint === b.fingerprint);
-  }
-
   /**
    * Record what an agent read of its frame's storage. The areas are brought
    * up to date at once, in the order reports come, and what changed is
@@ -469,15 +482,16 @@ export class ActivityRecorder {
       const total = whole(item.total) ?? items.length;
       if (!model) {
         if (this.areas.size >= STORAGE_LIMITS.areas) return Promise.resolve();
-        model = new Map(items);
+        model = new Map(items.map(([k, value]) => [k, fingerprint(value)]));
         this.areas.set(key, model);
         baseline = { items, total };
       } else {
         const seen = new Set();
         for (const [k, value] of items) {
           seen.add(k);
-          if (!model.has(k) || !ActivityRecorder.same(model.get(k), value)) {
-            model.set(k, value);
+          const print = fingerprint(value);
+          if (model.get(k) !== print) {
+            model.set(k, print);
             changes.push({ op: 'set', key: k, value });
           }
         }
@@ -512,8 +526,10 @@ export class ActivityRecorder {
           continue;
         }
         const value = ActivityRecorder.valueOf(op.value);
-        if (value === undefined || (model.has(op.key) && ActivityRecorder.same(model.get(op.key), value))) continue;
-        model.set(op.key, value);
+        if (value === undefined) continue;
+        const print = fingerprint(value);
+        if (model.get(op.key) === print) continue;
+        model.set(op.key, print);
         changes.push({ op: 'set', key: op.key, value });
       }
     }
