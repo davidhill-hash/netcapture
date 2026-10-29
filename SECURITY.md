@@ -156,7 +156,13 @@ setting says:
   auth headers** did not cover it.
 - Leave `NETCAPTURE_REVEAL_PASSWORD` unset unless you need it, and use a strong
   value if you do.
-- Delete captures when they are no longer needed.
+- Delete captures when they are no longer needed. On a server that offers
+  the `blobs` feature, which is off unless its operator lists it, a body
+  stored as a blob is kept once for the whole project, under `blobs/` beside
+  the captures, and outlives the deletion of every capture that refers to
+  it: no request removes a blob yet. Remove a project's blobs by hand, from
+  `blobs/<project>/` on disk or in the Blob store, once its captures are
+  deleted. Captures and `blobs/` both hold credentials.
 - Leave **Mask credentials** on. Turn it off only to record a login that has
   to be replayed, with test credentials.
 - Enable **Redact cookies and auth headers** in the extension when recorded
@@ -204,14 +210,22 @@ a single mistyped command was enough. Check that your server:
 - checks each storage path or key where it is built: on a filesystem, that it
   resolves inside the capture's own directory; in an object store, that it has
   no `.` or `..` segment, since the store's API resolves those in the URL it
-  puts the key in. This includes keys returned by a listing.
+  puts the key in. This includes keys returned by a listing;
+- with the `blobs` feature, where a project's name and a blob's digest become
+  a path, checks the digest's form, `sha256:` and 64 lowercase hex digits,
+  before it is used, and holds the path inside that project's own blobs, as
+  inside a capture's directory. Blobs are a root of their own: a path that
+  leads from there into the captures, or out of the data directory, is
+  refused.
 
-`netcapture verify <url>` checks the first point under **v1 clarifications**.
-Those checks are safe to run against a server that still accepts such names:
-the suite sends a read first, sends a `start` with such a name only once a
-`finish` with the same names, which writes nothing for a capture that does
-not exist, was refused, and never sends a delete that could reach stored
-data.
+`netcapture verify <url>` checks the first point under **v1 clarifications**,
+and under **blobs**, for a server with that feature, that a `have` with such
+a project or `captureId` is refused. Those checks are safe to run against a
+server that still accepts such names: the suite sends a read first, sends a
+`start` with such a name only once a `finish` with the same names, which
+writes nothing for a capture that does not exist, was refused, never sends a
+delete that could reach stored data, and sends such names to no blob op but
+`have`, which only looks a blob up.
 
 **The secret in a web UI.** Send the secret only in the
 `x-netcapture-secret` header, from a page on the server's own origin, as the

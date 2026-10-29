@@ -90,8 +90,11 @@ await h.scenario('compat-new-verify-old-server', async (t) => {
     unrecognised.join(' | '),
   );
   t.check(
-    'the sections for the policy and events features and the chunk views are skipped, as not advertised',
-    lines.includes('skip  policy: not advertised') && lines.includes('skip  events: not advertised') && lines.includes('skip  chunk views: not advertised'),
+    'the sections for the policy, events and blobs features and the chunk views are skipped, as not advertised',
+    lines.includes('skip  policy: not advertised') &&
+      lines.includes('skip  events: not advertised') &&
+      lines.includes('skip  blobs: not advertised') &&
+      lines.includes('skip  chunk views: not advertised'),
     lines.filter((line) => line.startsWith('skip')).join(' | ') || 'no section skipped',
   );
   t.check(

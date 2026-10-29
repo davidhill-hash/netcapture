@@ -1,12 +1,16 @@
 // The CaptureStore interface and the record types it moves. A capture is a meta
 // record plus a numbered sequence of chunks, each with the pages and, under the
-// events feature, the events sent with it. This is the extension point for a
-// new storage backend; two rules a backend must honour:
+// events feature, the events sent with it. Under the blobs feature, a project
+// also has blobs, each stored once by the digest of its bytes. This is the
+// extension point for a new storage backend; three rules a backend must
+// honour:
 //
 //   - writeChunk and writeEvents are idempotent on (project, id, seq). A
 //     retried chunk replaces itself and is never appended a second time.
 //   - Reads see writes immediately. A capture is read while still recording, so
 //     a cached chunk list yields a truncated HAR.
+//   - A blob is never visible at its address until all of it is stored there:
+//     missingBlobs must not find one half written.
 
 export interface CaptureMeta {
   id: string;
@@ -43,6 +47,14 @@ export interface HarEntry {
   _tabId?: number;
   _error?: string;
   [key: string]: unknown;
+}
+
+/**
+ * The form an object is written in. `compress` stores it gzipped, which the
+ * application does while it offers the blobs feature (see app/api/ingest).
+ */
+export interface AtRest {
+  compress?: boolean;
 }
 
 /** One stored chunk as view=chunks lists it. */
@@ -87,22 +99,55 @@ export interface CaptureStore {
   // --- writes (the ingest route) --------------------------------------------
   /** Creates the meta record for a new capture, in status 'recording'. */
   startCapture(meta: Omit<CaptureMeta, 'status'>): Promise<CaptureMeta>;
-  /** Stores one batch of entries and its pages. Idempotent on (project,id,seq). */
+  /**
+   * Stores one batch of entries and its pages. Idempotent on (project,id,seq).
+   * With `compress`, the entries are stored gzipped, and the pages, which
+   * are small, as they are; every read takes either form.
+   */
   writeChunk(
     project: string,
     id: string,
     seq: number,
     entries: unknown[],
     pages: unknown[],
+    options?: AtRest,
   ): Promise<void>;
   /**
    * Stores the events sent with one seq (the `events` feature), as sent,
    * replacing any stored at (project, id, seq). An empty list removes them:
-   * a seq sent again without events has none.
+   * a seq sent again without events has none. With `compress`, they are
+   * stored gzipped.
    */
-  writeEvents(project: string, id: string, seq: number, events: unknown[]): Promise<void>;
+  writeEvents(project: string, id: string, seq: number, events: unknown[], options?: AtRest): Promise<void>;
   /** Marks a capture finished. Returns null if no such capture is stored. */
   finishCapture(project: string, id: string, patch: Partial<CaptureMeta>): Promise<CaptureMeta | null>;
+
+  // --- blobs (the blobs feature) ----------------------------------------------
+  /**
+   * Which of `digests` the project has no blob for, in the order given. Each
+   * digest is one lib/blobs.ts accepts. Throws StorageBusy when the storage
+   * asks to be retried later.
+   */
+  missingBlobs(project: string, digests: string[]): Promise<string[]>;
+  /**
+   * Stores a blob at its address in the project, replacing what is there:
+   * the same bytes, since the address is their digest. The caller has
+   * checked that `bytes` hash to `digest`. With `compress`, the blob is
+   * stored gzipped. Throws StorageBusy as missingBlobs does.
+   */
+  writeBlob(project: string, digest: string, bytes: Uint8Array, options?: AtRest): Promise<void>;
+  /**
+   * Stores the digests a chunk of one seq references, as an object of their
+   * own at the key refsObject() gives, refs/<seq>/<hex>.json in the capture,
+   * beside any the seq was sent with before: nothing is replaced, and the
+   * same digests sent again are the same object, with the same bytes. They
+   * are what a later sweep of the project's blobs keeps, so the route stores
+   * them before the chunk, and only a capture's deletion removes them: two
+   * uploads of a seq can overlap, and whichever chunk and events are stored,
+   * every blob they refer to stays listed. An empty list stores nothing.
+   * Throws StorageBusy as writeBlob does.
+   */
+  writeRefs(project: string, id: string, seq: number, digests: string[]): Promise<void>;
 
   // --- reads ----------------------------------------------------------------
   /**

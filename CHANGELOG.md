@@ -72,6 +72,49 @@ project uses [Semantic Versioning](https://semver.org/).
   with it. It sends no more events, and warns, when a reply does not count
   the ones it was sent, and says so when the server does not offer the
   feature.
+- The `blobs` feature's uploads, on both servers, for content stored once
+  per project by its SHA-256: `have` asks which of up to 100 digests a
+  project lacks, and `blob` uploads one, as text or as base64 data, which
+  the server checks for its length and digest before it stores anything,
+  and refuses with 400 when it fails, so that no wrong bytes are ever kept
+  under a digest. Blobs belong to a project, need no capture, and are stored
+  beside the captures, at `blobs/<project>/sha256/<hh>/<hex>`; on the
+  filesystem each is written whole, flushed to disk and renamed into place,
+  and a file of no bytes at the address of a blob that has some, as a crash
+  could leave one, is reported missing. A chunk may
+  refer to a blob from an entry's `response.content` or `request.postData`,
+  or from anywhere under an event's `detail`, with a `_blob` and no `text`;
+  every chunk reply of a server with the feature counts the blobs the chunk
+  refers to (`"refs": 3`), and the server keeps each seq's references, a
+  file for each set of them the seq is sent with, at
+  `refs/<seq>/<sha256>.json` in the capture, written before the chunk and
+  never overwritten, so that two uploads of a seq that overlap, as a resend
+  racing the original, cannot leave its stored chunk referring to a blob
+  its refs do not list. While the application offers blobs, a
+  store that rate-limits it, as Vercel Blob does, is answered with 503 and
+  `Retry-After`, on every upload, a chunk's included. The feature is
+  not complete: neither server puts a blob's content back into downloads
+  yet, nor removes the blobs no capture refers to, and no client uses it.
+  Both servers therefore offer it, on any storage, only when
+  `NETCAPTURE_FEATURES` lists it, to test it; on Vercel Blob it is to stay
+  so, since one person recording a whole site can otherwise lock a Hobby
+  store for 30 days, and docs/self-hosting.md says what it costs there.
+  docs/protocol.md defines the feature, the ops and what a reference is.
+  The conformance suite checks it under `blobs`, or with `--assume blobs`,
+  with uploads a server must refuse, references to blobs no one uploads,
+  and one upload it must keep, of the empty blob, the one blob a run leaves
+  on a server that conforms, in the project `zzzz-verify`, since no request
+  removes a blob yet.
+- Gzip at rest: while it offers the `blobs` feature, the application stores
+  chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
+  cent of their size, and a capture's listed size is what is stored. Both
+  servers read stored objects in either form, told apart by gzip's magic
+  number, so that data stored before, or by the other server, which stores
+  everything as it is, reads as it did. A deployment that does not list
+  blobs, as none does by default, with filesystem storage or on Vercel,
+  stores what it stored before, and can still be rolled back to an earlier
+  release; one that has offered blobs cannot (docs/self-hosting.md,
+  Upgrades).
 - The popup chooses what to **Record**: Network only, Light, which adds
   **Actions** (below), Standard, which adds **Outlines** (below) to Light,
   or Custom, with **Streams** for the body settings, Bodies (Text, All or
@@ -769,6 +812,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Both servers, with filesystem storage, flush a file to disk before they
+  rename it into place, and its directory after. A capture's files were
+  renamed into place unflushed, so a crash or a power cut shortly after an
+  upload, on a filesystem that can write the rename before the data, as
+  ext4 does for a new file and XFS does, could leave a chunk or a capture's
+  metadata empty after the extension had been told it was stored, and had
+  discarded its own copy.
 - A document the **Never record URLs matching** filter leaves out has a page
   of the capture with an empty title. Its page was titled with its URL, so
   the URL of a page the filter was to keep out was uploaded all the same.

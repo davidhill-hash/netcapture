@@ -84,7 +84,8 @@ if (!given) {
   dir = await mkdtemp(join(tmpdir(), 'netcapture-dot-names-'));
   base = `http://127.0.0.1:${await freePort()}`;
   server = spawn(process.execPath, [SERVER, dir, '--port', new URL(base).port], {
-    env: { ...process.env, NETCAPTURE_SECRET: SECRET },
+    // Blobs listed, which the server does only when named, so that their ops are tried.
+    env: { ...process.env, NETCAPTURE_SECRET: SECRET, NETCAPTURE_FEATURES: 'policy,events,blobs' },
     stdio: 'ignore',
   });
 }
@@ -131,8 +132,18 @@ async function tree() {
 function refusals(name) {
   const capture = { captureId: ID, project: PROJECT };
   const rows = [];
-  for (const op of ['start', 'chunk', 'finish']) {
-    const extra = op === 'chunk' ? { seq: 1, entries: [{ dots: name }], pages: [], events: [{ id: 'dots', kind: 'click', t: 1 }] } : {};
+  // A blob of the blobs feature, whose project names a directory under
+  // blobs/: the empty one, which a server that took the name would store,
+  // under blobs/acme-shop/ for a dot-only captureId and under <data>/sha256/
+  // for the project "..", which the tree check would find. A digest it does
+  // not have would be refused for that alone, whatever the name.
+  const blob = { digest: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', bytes: 0, text: '' };
+  for (const op of ['start', 'chunk', 'finish', 'have', 'blob']) {
+    const extra = {
+      chunk: { seq: 1, entries: [{ dots: name }], pages: [], events: [{ id: 'dots', kind: 'click', t: 1 }] },
+      have: { digests: [blob.digest] },
+      blob,
+    }[op] ?? {};
     rows.push([`POST ${op} with captureId ${JSON.stringify(name)}`, () => ingest({ op, ...capture, ...extra, captureId: name })]);
     rows.push([`POST ${op} with project ${JSON.stringify(name)}`, () => ingest({ op, ...capture, ...extra, project: name })]);
   }

@@ -25,7 +25,12 @@ jobs:
       - run: npm run build
       - run: npm test
 
+      # Both servers list blobs only when named, until they read them back;
+      # named here, so that the blobs section and tests run. The Docker job
+      # below checks a server as it starts.
       - name: Conformance, reference server
+        env:
+          NETCAPTURE_FEATURES: policy,events,blobs
         run: |
           node reference-server/server.mjs "$RUNNER_TEMP/reference" --port 8787 &
           npx --yes wait-on -t 30000 http-get://127.0.0.1:8787/api/ingest
@@ -34,6 +39,7 @@ jobs:
       - name: Conformance, application (filesystem storage)
         env:
           NETCAPTURE_DIR: ${{ runner.temp }}/app
+          NETCAPTURE_FEATURES: policy,events,blobs
         run: |
           npx next start -p 3000 &
           npx --yes wait-on -t 30000 http-get://127.0.0.1:3000/api/ingest
@@ -46,6 +52,8 @@ jobs:
           node reference-server/tests/chunk-views.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/policy.test.mjs http://127.0.0.1:3000
           node reference-server/tests/events.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/at-rest.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/blobs.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
 
   browser:
     # The browser tests in three shards side by side, each a job of its own,

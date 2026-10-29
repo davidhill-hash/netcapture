@@ -5,6 +5,11 @@
 //   captures/<project>/<id>/chunks/000001.json a batch of HAR entries, as uploaded
 //   captures/<project>/<id>/pages/000001.json  the navigations in that batch
 //   captures/<project>/<id>/events/000001.json the page activity sent with it
+//   captures/<project>/<id>/refs/000001/<hex>.json
+//                                              the blobs a chunk sent as seq 1
+//                                              references, one object for each
+//                                              set sent (the blobs feature)
+//   blobs/<project>/sha256/<hh>/<hex>          a blob of the project (the blobs feature)
 //
 // Chunking keeps a capture readable while it is still recording, limits a
 // failed upload to one retry, and keeps reassembly a concatenation in sequence
@@ -13,19 +18,26 @@
 
 import 'server-only';
 
-import { del, get, list, put } from '@vercel/blob';
+import { BlobNotFoundError, BlobServiceRateLimited, del, get, head, list, put } from '@vercel/blob';
 
 import {
+  blobAtRest,
+  blobKey,
   captureKey,
   chunkRows,
   dedupePages,
   eventRows,
   isStorageKey,
+  jsonAtRest,
   pad,
   pageOf,
   projectKey,
+  readInOrder,
+  refsObject,
   ROOT,
+  StorageBusy,
   storedArray,
+  storedText,
   summariseProjects,
 } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
@@ -55,7 +67,7 @@ async function readJson<T>(pathname: string): Promise<T | null> {
     // cached listing or chunk would yield a truncated HAR.
     const result = await get(pathname, { access: 'private', useCache: false });
     if (!result || result.statusCode !== 200 || !result.stream) return null;
-    return JSON.parse(await new Response(result.stream).text()) as T;
+    return JSON.parse(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer()))) as T;
   } catch (err) {
     const message = String(err);
     if (!/not found|404/i.test(message)) console.warn('[store] read failed:', pathname, message);
@@ -64,7 +76,7 @@ async function readJson<T>(pathname: string): Promise<T | null> {
 }
 
 /**
- * An object's text, or null when there is no such object. Unlike readJson(),
+ * An object's text, gzipped or not, or null when there is no such object. Unlike readJson(),
  * any other failure throws, so that a caller can tell "not stored" from
  * "could not be read".
  */
@@ -79,20 +91,57 @@ async function readText(pathname: string): Promise<string | null> {
   }
   if (!result) return null;
   if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${pathname}: status ${result.statusCode}`);
-  return new Response(result.stream).text();
+  return storedText(Buffer.from(await new Response(result.stream).arrayBuffer()));
+}
+
+/**
+ * A blob call's failure, as the route should answer it: Vercel Blob's rate
+ * limit becomes StorageBusy, which the route answers with 503 and
+ * Retry-After while it offers blobs, so that a client waits rather than
+ * retries at once.
+ */
+function blobFailure(err: unknown): unknown {
+  return err instanceof BlobServiceRateLimited ? new StorageBusy(Math.max(1, err.retryAfter || 1), err) : err;
 }
 
 // addRandomSuffix:false with allowOverwrite:true makes a write idempotent on
 // its pathname, so a retried chunk replaces itself instead of adding a copy.
-async function writeJson(pathname: string, value: unknown): Promise<void> {
-  await put(pathname, JSON.stringify(value), {
-    access: 'private',
-    contentType: 'application/json',
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    cacheControlMaxAge: 0,
-  });
+// With `compress`, the object is the gzip of the JSON, and says so in its
+// type; a read tells the two forms apart by their bytes, not by the type.
+async function writeJson(pathname: string, value: unknown, compress = false): Promise<void> {
+  const data = await jsonAtRest(value, compress);
+  try {
+    await put(pathname, data, {
+      access: 'private',
+      contentType: compress ? 'application/gzip' : 'application/json',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 0,
+    });
+  } catch (err) {
+    throw blobFailure(err);
+  }
 }
+
+/** Deletes objects of the upload route, failing as writeJson() does. */
+async function remove(pathname: string): Promise<void> {
+  try {
+    await del(pathname);
+  } catch (err) {
+    throw blobFailure(err);
+  }
+}
+
+/**
+ * How long a blob may be cached, in seconds. A blob's address is the digest
+ * of its bytes, so what is stored there never changes, and a read the CDN
+ * answers costs no operation. Chunks, events and metadata, which do change,
+ * are written with 0 and read past the cache.
+ */
+const BLOB_CACHE_SECONDS = 365 * 24 * 60 * 60;
+
+/** How many lookups one `have` keeps in flight: Hobby allows about 20 a second. */
+const HAVE_CONCURRENCY = 10;
 
 async function listUnder(prefix: string) {
   const found: { pathname: string; size: number }[] = [];
@@ -116,18 +165,26 @@ export const blobStore: CaptureStore = {
     return doc;
   },
 
-  async writeChunk(project, id, seq, entries, pages) {
-    await writeJson(chunkPath(project, id, seq), entries);
+  async writeChunk(project, id, seq, entries, pages, options) {
+    await writeJson(chunkPath(project, id, seq), entries, Boolean(options?.compress));
     if (pages?.length) await writeJson(pagePath(project, id, seq), pages);
   },
 
-  async writeEvents(project, id, seq, events) {
+  async writeEvents(project, id, seq, events, options) {
     const pathname = eventsPath(project, id, seq);
     // A delete of an object that is not stored succeeds, and costs no
     // operation that Vercel bills, so a seq sent without events needs no
     // listing first to find out whether it had some.
-    if (events.length) await writeJson(pathname, events);
-    else await del(pathname);
+    if (events.length) await writeJson(pathname, events, Boolean(options?.compress));
+    else await remove(pathname);
+  },
+
+  // One put, of an object no other list is ever written to: no read before
+  // it, and no delete when a seq is sent again without references.
+  async writeRefs(project, id, seq, digests) {
+    if (!digests.length) return;
+    const refs = refsObject(project, id, seq, digests);
+    await writeJson(refs.key, refs.digests);
   },
 
   async finishCapture(project, id, patch) {
@@ -136,6 +193,41 @@ export const blobStore: CaptureStore = {
     const next: CaptureMeta = { ...current, ...patch, status: 'finished' };
     await writeJson(metaPath(project, id), next);
     return next;
+  },
+
+  // One head() for each digest, a simple operation, HAVE_CONCURRENCY at a
+  // time: a hundred take about five seconds at Hobby's rate.
+  async missingBlobs(project, digests) {
+    const keys = digests.map((digest) => blobKey(project, digest));
+    const present: boolean[] = [];
+    const lookup = (key: string) =>
+      head(key).then(
+        () => true,
+        (err) => {
+          if (err instanceof BlobNotFoundError) return false;
+          throw blobFailure(err);
+        },
+      );
+    for await (const found of readInOrder(keys, lookup, HAVE_CONCURRENCY)) present.push(found);
+    return digests.filter((_, i) => !present[i]);
+  },
+
+  // One put(), at the blob's final address: the route has checked the bytes
+  // against the digest in memory, so nothing unchecked is ever stored there.
+  async writeBlob(project, digest, bytes, options) {
+    const key = blobKey(project, digest);
+    const data = await blobAtRest(bytes, Boolean(options?.compress));
+    try {
+      await put(key, data, {
+        access: 'private',
+        contentType: 'application/octet-stream',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        cacheControlMaxAge: BLOB_CACHE_SECONDS,
+      });
+    } catch (err) {
+      throw blobFailure(err);
+    }
   },
 
   async listCaptures(project, limit, before) {

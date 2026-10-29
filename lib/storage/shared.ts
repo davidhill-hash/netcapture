@@ -1,10 +1,21 @@
 // Helpers shared by every storage backend: name validation, the listing order,
-// paging, HAR assembly and ordered concurrent reads.
+// paging, HAR assembly, ordered concurrent reads and the form objects take at
+// rest.
+
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gunzip, gzip } from 'node:zlib';
 
 import { PROTOCOL_VERSION } from '../protocol';
 import type { CaptureMeta, ChunkInfo, EventsKey } from './types';
 
 export const ROOT = 'captures';
+/**
+ * The root of the blobs feature's objects: a sibling of captures/, never
+ * below it, where every listing takes the third segment of a key for a
+ * capture id.
+ */
+export const BLOB_ROOT = 'blobs';
 export const DEFAULT_PROJECT = 'default';
 
 export const pad = (n: number) => String(n).padStart(6, '0');
@@ -70,6 +81,59 @@ export function projectKey(project: string): string {
 export function captureKey(project: string, id: string, ...path: string[]): string {
   if (!isName(id)) throw new Error(`invalid capture id: ${JSON.stringify(id)}`);
   return [projectKey(project), id, ...path].join('/');
+}
+
+/** `sha256:` and 64 lowercase hex digits, as lib/blobs.ts checks a digest. */
+const DIGEST = /^sha256:([0-9a-f]{64})$/;
+
+/** The digest of no bytes: the one blob that is stored as no bytes. */
+export const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/**
+ * The storage key of a blob, `blobs/<project>/sha256/<hh>/<hex>`, the first
+ * two hex digits a shard so that no directory holds them all. It throws, as
+ * captureKey() does, unless the project is a valid name and the digest is
+ * one, so every key it builds lies under that project's own blobs. Blobs
+ * belong to a project, not to a capture: one is stored once however many
+ * captures of the project reference it.
+ */
+export function blobKey(project: string, digest: string): string {
+  if (!isName(project)) throw new Error(`invalid project name: ${JSON.stringify(project)}`);
+  const hex = DIGEST.exec(digest)?.[1];
+  if (!hex) throw new Error(`invalid digest: ${JSON.stringify(digest)}`);
+  return `${BLOB_ROOT}/${project}/sha256/${hex.slice(0, 2)}/${hex}`;
+}
+
+/**
+ * Where one set of the digests a seq's chunk references is stored (the blobs
+ * feature), and the list stored there: `captures/<project>/<id>/refs/<seq>/<hex>.json`,
+ * the digests sorted and each once, as JSON, and <hex> the SHA-256 of that
+ * JSON, the object's bytes. A seq sent again with other references gets an
+ * object of its own beside the first, and one sent again with the same
+ * references lands on the same key with the same bytes, so that no refs
+ * object is ever replaced by another list. Two uploads of a seq can overlap,
+ * and whichever of them stores the seq's chunk or events last, the blobs
+ * they refer to stay listed, which one object per seq that each upload
+ * rewrote could not promise without a lock. It throws, as captureKey() does,
+ * for a name that is not one.
+ */
+export function refsObject(project: string, id: string, seq: number, digests: string[]): { key: string; digests: string[] } {
+  const listed = [...new Set(digests)].sort();
+  const hex = createHash('sha256').update(JSON.stringify(listed)).digest('hex');
+  return { key: captureKey(project, id, 'refs', pad(seq), `${hex}.json`), digests: listed };
+}
+
+/**
+ * A storage failure that a client should retry after `retryAfter` seconds,
+ * such as Vercel Blob's rate limit. The ingest route answers it with 503 and
+ * Retry-After, where other failures are a 502.
+ */
+export class StorageBusy extends Error {
+  retryAfter: number;
+  constructor(retryAfter: number, cause?: unknown) {
+    super(`storage is busy; retry in ${retryAfter} s`, { cause });
+    this.retryAfter = retryAfter;
+  }
 }
 
 /**
@@ -189,6 +253,44 @@ export function summariseProjects(
       newest: row.newest,
     }))
     .sort((a, b) => newestFirst(a.newest ?? '', b.newest ?? ''));
+}
+
+/**
+ * Whether stored bytes are gzip: they begin with its magic number, 1f 8b.
+ * Neither JSON nor UTF-8 text can begin so (0x8b continues a character, and
+ * 0x1f begins none), so a stored object is the gzip of its text when its
+ * bytes begin so, and its text when they do not. Every read takes either
+ * form, so that objects stored before compression at rest, or by a server
+ * that stores them as they are, such as the reference server, mix freely
+ * with compressed ones (docs/protocol.md, Storage layout).
+ */
+export function isGzip(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+const gunzipped = promisify(gunzip);
+const gzipped = promisify(gzip);
+
+/** The text of a stored object, from its bytes, gzipped or not. */
+export async function storedText(bytes: Buffer): Promise<string> {
+  return (isGzip(bytes) ? await gunzipped(bytes) : bytes).toString('utf8');
+}
+
+/** What is stored for a JSON value: its text, or with `compress` the gzip of it. */
+export async function jsonAtRest(value: unknown, compress: boolean): Promise<string | Buffer> {
+  const text = JSON.stringify(value);
+  return compress ? gzipped(text) : text;
+}
+
+/**
+ * What is stored for a blob: its gzip when `compress` asks for it, as the
+ * application stores a blob uploaded as text, and its bytes otherwise. A blob
+ * whose own bytes begin as gzip does, such as a body that is a gzip file, is
+ * stored gzipped whatever `compress` says: a reader takes stored bytes that
+ * begin so for the gzip of the blob, and would otherwise unpack it.
+ */
+export async function blobAtRest(bytes: Uint8Array, compress: boolean): Promise<Buffer> {
+  return compress || isGzip(bytes) ? gzipped(bytes) : Buffer.from(bytes);
 }
 
 /**

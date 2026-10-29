@@ -18,8 +18,17 @@
 // events, and this extension sends none yet: it must upload as before, the
 // chunks must list and hold no events, view=events must list none, and the
 // download must have no _events, as from a server without the feature.
+//
+// Each is tried as it starts, which does not offer the blobs feature, and
+// with it listed in NETCAPTURE_FEATURES. With it, chunk replies count the
+// blobs a chunk references, and the application stores chunks gzipped; this
+// extension uses no blobs yet either. It must upload as before: no blob is
+// stored, no chunk references one, and every read is the same, whether the
+// chunks are stored gzipped, as by the application with blobs, or as they
+// are, as by the reference server and by either server without them.
 
 import { existsSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as h from '../lib/index.mjs';
 
@@ -34,11 +43,23 @@ const read = async (server, path) => {
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 
+/** Every file under a directory, relative to it; [] for one that does not exist. */
+const filesUnder = async (dir) =>
+  (await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => []))
+    .filter((item) => item.isFile())
+    .map((item) => join(item.parentPath, item.name).slice(dir.length + 1));
+
 await h.scenario('chunk-views', async (t) => {
   const site = await h.startFixtureSite();
-  const servers = [['reference server', async () => h.startReferenceServer({ dataDir: await h.newDir('reference') })]];
+  // [name, start, whether the server offers blobs, whether it stores a capture's chunks gzipped]
+  const withBlobs = { NETCAPTURE_FEATURES: 'policy,events,blobs' };
+  const servers = [
+    ['reference server', async (dataDir) => h.startReferenceServer({ dataDir }), false, false],
+    ['reference server with blobs', async (dataDir) => h.startReferenceServer({ dataDir, env: withBlobs }), true, false],
+  ];
   if (existsSync(join(h.REPO, '.next', 'BUILD_ID'))) {
-    servers.push(['application', async () => h.startApp({ dataDir: await h.newDir('app') })]);
+    servers.push(['application', async (dataDir) => h.startApp({ dataDir }), false, false]);
+    servers.push(['application with blobs', async (dataDir) => h.startApp({ dataDir, env: withBlobs }), true, true]);
   } else {
     t.note('the application is not built, so only the reference server is tried; `npm run build` adds it');
   }
@@ -46,15 +67,19 @@ await h.scenario('chunk-views', async (t) => {
   const { browser, ext } = chrome;
   t.log(`${await browser.version()} (pid ${chrome.pid}), extension ${chrome.extensionId} ${await ext.manifestVersion()}`);
 
-  for (const [name, start] of servers) {
+  for (const [name, start, blobs, gzipped] of servers) {
     t.section(name);
-    const server = await start();
+    const dataDir = await h.newDir(name.replace(/\s+/g, '-'));
+    const server = await start(dataDir);
     t.log(`${name} ${server.url}, fixture site ${site.origin('blog')}`);
 
     const caps = await (await fetch(`${server.url}/api/ingest`)).json();
     t.check(
-      'the handshake lists the chunk views, the events views, and the policy and events features',
-      ['chunks', 'chunk', 'events', 'event'].every((v) => caps.views.includes(v)) && caps.features?.includes('policy') && caps.features?.includes('events'),
+      `the handshake lists the chunk views, the events views, and the policy and events features${blobs ? ', and blobs' : ', and not blobs'}`,
+      ['chunks', 'chunk', 'events', 'event'].every((v) => caps.views.includes(v)) &&
+        caps.features?.includes('policy') &&
+        caps.features?.includes('events') &&
+        caps.features?.includes('blobs') === blobs,
       `views ${JSON.stringify(caps.views)}, features ${JSON.stringify(caps.features)}`,
     );
 
@@ -154,6 +179,31 @@ await h.scenario('chunk-views', async (t) => {
       "the chunks' pages, the last version of each, are the download's pages",
       pages.length >= BATCHES.length && h.canonical(asDownloaded) === h.canonical(har.body?.log?.pages ?? null),
       `${pages.length} page records in the chunks, ${lastOf.size} pages; ${har.body?.log?.pages?.length} in the download`,
+    );
+
+    // What is stored: no blob, no refs, and the chunks in the form the
+    // server keeps them, which no read above showed.
+    const files = await filesUnder(dataDir);
+    const chunkFiles = files.filter((path) => /[\\/]chunks[\\/]\d+\.json$/.test(path));
+    const forms = new Set();
+    for (const path of chunkFiles) {
+      const bytes = await readFile(join(dataDir, path));
+      forms.add(bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gzip' : 'plain');
+    }
+    t.check(
+      'the extension stores no blob and references none: nothing under blobs/, no refs file',
+      !files.some((path) => path.startsWith('blobs') || /[\\/]refs[\\/]/.test(path)),
+      files.filter((path) => path.startsWith('blobs') || /refs/.test(path)).join(', ') || `${files.length} files, none of either`,
+    );
+    t.check(
+      `the policy pinned at Start says the server ${blobs ? 'offered' : 'did not offer'} blobs`,
+      har.body?.log?._capture?.policy?.server?.blobs === blobs,
+      JSON.stringify(har.body?.log?._capture?.policy?.server),
+    );
+    t.check(
+      `the chunks are stored ${gzipped ? 'gzipped' : 'as they are'}, and every read above was the same`,
+      chunkFiles.length === seqs.length && forms.size === 1 && forms.has(gzipped ? 'gzip' : 'plain'),
+      `${chunkFiles.length} chunk files: ${[...forms].join(', ')}`,
     );
 
     await server.stop();

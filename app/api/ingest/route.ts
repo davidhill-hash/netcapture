@@ -1,21 +1,24 @@
 // The recorder's upload endpoint.
 //
 //   GET  /api/ingest   capabilities handshake, unauthenticated
-//   POST /api/ingest   ops 'start', 'chunk' and 'finish', all idempotent
+//   POST /api/ingest   ops 'start', 'chunk' and 'finish', and with the blobs
+//                      feature 'have' and 'blob', all idempotent
 //
 // The recorder discards its local copy of a batch only after a 200, so a failed
 // request costs a retry rather than a gap in the timeline.
 
 import {
-  Capabilities,
+  type Capabilities,
   DEFAULT_MAX_CHUNK_BYTES,
   ENCODING_HEADER,
+  MAX_HAVE_DIGESTS,
   PROTOCOL_VERSION,
   RESPONSE_HEADERS,
   VERCEL_MAX_CHUNK_BYTES,
 } from '../../../lib/protocol';
-import { acceptEventCount, acceptPolicy, advertisedFeatures, eventsAdvertised } from '../../../lib/features';
-import { authorized, DEFAULT_PROJECT, safeName, store } from '../../../lib/store';
+import { blobUpload, chunkReferences, haveDigests } from '../../../lib/blobs';
+import { acceptEventCount, acceptPolicy, advertisedFeatures, blobsAdvertised, eventsAdvertised } from '../../../lib/features';
+import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -112,8 +115,13 @@ export async function POST(req: Request): Promise<Response> {
   if (!id) return Response.json({ error: 'bad captureId' }, { status: 400, headers: RESPONSE_HEADERS });
   if (!project) return Response.json({ error: 'bad project' }, { status: 400, headers: RESPONSE_HEADERS });
 
+  const refused = (error: string) => Response.json({ error }, { status: 400, headers: RESPONSE_HEADERS });
+  // The ops of a feature this server does not advertise are ops it does not
+  // know: a client that finds `have` refused stops using blobs.
+  const op = payload.op === 'have' || payload.op === 'blob' ? (blobsAdvertised() ? payload.op : null) : payload.op;
+
   try {
-    switch (payload.op) {
+    switch (op) {
       case 'start': {
         // Stored only while the feature is advertised; otherwise ignored, as
         // any field the server does not recognise is.
@@ -139,20 +147,50 @@ export async function POST(req: Request): Promise<Response> {
         }
         const entries = Array.isArray(payload.entries) ? payload.entries : [];
         const pages = Array.isArray(payload.pages) ? payload.pages : [];
-        if (!eventsAdvertised()) {
-          await store.writeChunk(project, id, seq, entries, pages);
-          return Response.json({ ok: true, seq, entries: entries.length }, { headers: RESPONSE_HEADERS });
-        }
         // The events feature: the seq's events, stored as sent, replace what
         // it had. An absent field, an empty list or anything that is not a
         // list means none, and removes what the seq had, as a chunk sent
         // again replaces its entries. The reply counts what was stored: a
         // client that sent events and finds no count in the reply learns
-        // that this server did not keep them. The two writes are of
-        // different objects, so they go out together.
-        const events = Array.isArray(payload.events) ? payload.events : [];
-        await Promise.all([store.writeChunk(project, id, seq, entries, pages), store.writeEvents(project, id, seq, events)]);
-        return Response.json({ ok: true, seq, entries: entries.length, events: events.length }, { headers: RESPONSE_HEADERS });
+        // that this server did not keep them. Without the feature, events
+        // are a field this server does not recognise.
+        const events = eventsAdvertised() ? (Array.isArray(payload.events) ? payload.events : []) : null;
+        // The blobs feature: the blobs the chunk's entries and events
+        // reference, kept by seq for the sweep that frees the blobs no
+        // capture references, and counted in the reply, which tells a client
+        // that this server knows them for references. Whichever chunk and
+        // events end up stored at the seq, the ones sent before or these,
+        // which may yet fail to be stored or be overtaken by an upload of
+        // the seq that overlaps this one, their references must be listed,
+        // or a sweep would free blobs they refer to. So they are stored
+        // before the chunk, as an object for this set of references alone,
+        // which nothing replaces or removes but the capture's deletion: one
+        // put, and no read (writeRefs).
+        const blobs = blobsAdvertised();
+        const refs = blobs ? chunkReferences(entries, events ?? []) : [];
+        if (refs.length) await store.writeRefs(project, id, seq, refs);
+        // While this server offers blobs, it stores entries and events
+        // gzipped, which keeps 15 to 30 per cent of their size: storage is
+        // what runs out first on Vercel Hobby. Every read takes either form,
+        // but a server of a release before blobs reads only the plain one,
+        // so a deployment that has not turned blobs on keeps storing that,
+        // and can still be rolled back.
+        const atRest = { compress: blobs };
+        // Different objects, so they go out together.
+        await Promise.all([
+          store.writeChunk(project, id, seq, entries, pages, atRest),
+          events ? store.writeEvents(project, id, seq, events, atRest) : null,
+        ]);
+        return Response.json(
+          {
+            ok: true,
+            seq,
+            entries: entries.length,
+            ...(events ? { events: events.length } : {}),
+            ...(blobs ? { refs: refs.length } : {}),
+          },
+          { headers: RESPONSE_HEADERS },
+        );
       }
 
       case 'finish': {
@@ -171,10 +209,44 @@ export async function POST(req: Request): Promise<Response> {
         return Response.json({ ok: true, capture: meta }, { headers: RESPONSE_HEADERS });
       }
 
+      // The blobs feature. Blobs belong to the project, not to the capture,
+      // which need not exist yet: a client uploads a chunk's blobs before
+      // the chunk. `have` answers for this project alone, so that whether
+      // another project holds some content cannot be asked.
+      case 'have': {
+        const digests = haveDigests(payload.digests);
+        if (!digests) return refused(`digests must be a list of at most ${MAX_HAVE_DIGESTS} sha256 digests`);
+        const missing = digests.length ? await store.missingBlobs(project, digests) : [];
+        return Response.json({ ok: true, missing }, { headers: RESPONSE_HEADERS });
+      }
+
+      // A blob is decoded and checked against its length and digest here,
+      // in memory, before anything is stored: bytes that do not hash to
+      // their address must never be found there, or every later `have`
+      // would report them present. A blob sent as text is stored gzipped,
+      // as chunks and events are while this server offers blobs.
+      case 'blob': {
+        const upload = blobUpload(payload);
+        if ('error' in upload) return refused(upload.error);
+        await store.writeBlob(project, upload.digest, upload.bytes, { compress: upload.text });
+        return Response.json({ ok: true, digest: upload.digest, bytes: upload.bytes.length }, { headers: RESPONSE_HEADERS });
+      }
+
       default:
         return Response.json({ error: 'unknown op' }, { status: 400, headers: RESPONSE_HEADERS });
     }
   } catch (err) {
+    // Vercel Blob's rate limit, on any op: the client is told when to come
+    // back. Only while this server offers blobs, which multiply what a
+    // recording asks of the store; a deployment that does not answers as it
+    // did before them, with 502.
+    if (err instanceof StorageBusy && blobsAdvertised()) {
+      const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
+      return Response.json(
+        { error: 'storage is busy', retryAfter },
+        { status: 503, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(retryAfter) } },
+      );
+    }
     console.error('[ingest]', err);
     return Response.json({ error: 'ingest failed' }, { status: 502, headers: RESPONSE_HEADERS });
   }

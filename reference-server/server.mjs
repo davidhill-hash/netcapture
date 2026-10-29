@@ -13,8 +13,8 @@
 //                               precedence)
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
 //   NETCAPTURE_FEATURES         the optional features to advertise, comma
-//                               separated, or "none"; default every feature
-//                               this server implements (policy, events)
+//                               separated, or "none"; default policy and
+//                               events, and blobs only when named
 //
 // A capture holds live session cookies, so it is a credential; running this
 // server keeps captures on the machine that recorded them. The implementation
@@ -23,10 +23,11 @@
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { createGunzip } from 'node:zlib';
+import { createGunzip, gunzip, gzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 
 const PROTOCOL_VERSION = 1;
 const MAX_CHUNK_BYTES = Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) || 64_000_000;
@@ -37,21 +38,29 @@ const MAX_POLICY_BYTES = 4096;
 //
 // A feature is a bundle of behaviour a client uses only when the handshake
 // lists it. NETCAPTURE_FEATURES chooses which of its features this server
-// lists: unset or blank, all of them; "none", none; otherwise the names
-// given, and a name it does not implement is reported when it starts. A
-// feature not listed is not used either: the server then behaves as one
+// lists: unset or blank, all of them but blobs; "none", none; otherwise the
+// names given, and a name it does not implement is reported when it starts.
+// A feature not listed is not used either: the server then behaves as one
 // without it, which ignores a start's policy and a chunk's events, as it
-// ignores any field it does not recognise, and does not know the views
-// events and event.
+// ignores any field it does not recognise, does not know the views events
+// and event, and answers the ops have and blob as ops it does not know.
+//
+// Blobs are listed only when named. A server lists a feature only when it
+// implements the whole of it, and this one stores blobs and the references to
+// them but does not yet put them back into the reads, nor remove the ones no
+// capture refers to (docs/protocol.md, Feature `blobs`). Named, they can be
+// tested before that.
 
-const IMPLEMENTED_FEATURES = ['policy', 'events'];
+const IMPLEMENTED_FEATURES = ['policy', 'events', 'blobs'];
+/** Implemented, and listed only when NETCAPTURE_FEATURES names them. */
+const NAMED_ONLY = ['blobs'];
 
 function resolveFeatures(raw) {
   const names = String(raw ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter(Boolean);
-  if (!names.length) return { features: [...IMPLEMENTED_FEATURES], ignored: [] };
+  if (!names.length) return { features: IMPLEMENTED_FEATURES.filter((name) => !NAMED_ONLY.includes(name)), ignored: [] };
   if (names.length === 1 && names[0].toLowerCase() === 'none') return { features: [], ignored: [] };
   return {
     features: IMPLEMENTED_FEATURES.filter((name) => names.includes(name)),
@@ -61,6 +70,7 @@ function resolveFeatures(raw) {
 
 const { features: FEATURES, ignored: IGNORED_FEATURES } = resolveFeatures(process.env.NETCAPTURE_FEATURES);
 const EVENTS = FEATURES.includes('events');
+const BLOBS = FEATURES.includes('blobs');
 
 /**
  * A start's `policy` as it is stored: a plain object whose compact JSON is at
@@ -96,9 +106,19 @@ if (!SECRET) {
 //   <root>/captures/<project>/<id>/chunks/000001.json
 //   <root>/captures/<project>/<id>/pages/000001.json
 //   <root>/captures/<project>/<id>/events/000001.json   the events feature
+//   <root>/captures/<project>/<id>/refs/000001/<hex>.json
+//                                                       the blobs a chunk sent as
+//                                                       seq 1 references, one file
+//                                                       for each set (the blobs feature)
 //
 // Chunks are numbered, so re-POSTing seq 4 overwrites seq 4, its events
-// included. That property is what makes a retry after a timeout safe.
+// included. That property is what makes a retry after a timeout safe. A
+// seq's refs are the exception: they are added to, never overwritten (see
+// the chunk op).
+//
+// Files are written as they are. The main application stores chunks and
+// events gzipped while it offers blobs, in the same layout, and every read
+// here takes a file in either form (see storedText()).
 
 const CAPTURES = join(ROOT, 'captures');
 const pad = (n) => String(n).padStart(6, '0');
@@ -142,32 +162,90 @@ const dir = (project, id) => {
   return path === `${CAPTURES}${sep}${project}${sep}${id}` ? path : null;
 };
 
+/**
+ * Whether stored bytes are gzip: they begin with its magic number, 1f 8b,
+ * which neither JSON nor UTF-8 text can begin with. This server stores its
+ * files as they are, and the main application stores chunks and events
+ * gzipped while it offers blobs; every read here takes either form, so that
+ * it serves a directory either server wrote (docs/protocol.md, Storage
+ * layout).
+ */
+const isGzip = (bytes) => bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+const gunzipped = promisify(gunzip);
+
+/** The text of a stored file, gzipped or not. */
+async function storedText(path) {
+  const bytes = await readFile(path);
+  return (isGzip(bytes) ? await gunzipped(bytes) : bytes).toString('utf8');
+}
+
 async function readJson(path, fallback = null) {
   if (!inside(path)) return fallback;
   try {
-    return JSON.parse(await readFile(path, 'utf8'));
+    return JSON.parse(await storedText(path));
   } catch {
     return fallback;
   }
 }
 
-async function writeJson(path, value) {
-  if (!inside(path)) throw new Error(`refusing to write outside ${CAPTURES}: ${path}`);
-  await mkdir(dirname(path), { recursive: true });
-  // Write to a temp file and rename, which is atomic within a filesystem, so a
-  // reader tailing a live capture never sees a half-written chunk. The temp
-  // name is unique to this write: a resent chunk can race the original whose
-  // acknowledgement was lost, and with a shared name both would write into one
-  // file and publish it half-written. With a name per write, each renames a
-  // complete file and the last one wins.
-  const tmp = `${path}.${randomUUID()}.tmp`;
+/**
+ * Flushes a directory's entries to disk, a rename into it among them. A
+ * platform that cannot open a directory, as Windows cannot, or flush one, is
+ * left to its own guarantees; any other failure throws.
+ */
+async function syncDirectory(path) {
+  let handle;
   try {
-    await writeFile(tmp, JSON.stringify(value));
+    handle = await open(path, 'r');
+  } catch {
+    return;
+  }
+  try {
+    await handle.sync();
+  } catch (err) {
+    if (!['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR', 'EBADF'].includes(err.code)) throw err;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Writes `data` to `tmp`, flushes it to disk, renames it to `path`, and
+ * flushes the directory of `path`. Rename is atomic within a filesystem, so
+ * no reader finds `path` half written; the flushes make it durable, so that
+ * after a crash or a power cut `path` holds all of `data` or what it held
+ * before. Without them, a filesystem that writes data later than it renames,
+ * as ext4 with delayed allocation does for a new name, and XFS, can be left
+ * with the name and no bytes: a blob that dedupe then keeps for good, or a
+ * refs file that lists nothing a sweep should keep.
+ */
+async function writeDurably(tmp, data, path) {
+  try {
+    const handle = await open(tmp, 'w');
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(tmp, path);
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => {});
     throw err;
   }
+  await syncDirectory(dirname(path));
+}
+
+async function writeJson(path, value) {
+  if (!inside(path)) throw new Error(`refusing to write outside ${CAPTURES}: ${path}`);
+  await mkdir(dirname(path), { recursive: true });
+  // Written to a temp file and renamed, durably (writeDurably), so a reader
+  // tailing a live capture never sees a half-written chunk, nor does one
+  // after a crash. The temp name is unique to this write: a resent chunk can
+  // race the original whose acknowledgement was lost, and with a shared name
+  // both would write into one file and publish it half-written. With a name
+  // per write, each renames a complete file and the last one wins.
+  await writeDurably(`${path}.${randomUUID()}.tmp`, JSON.stringify(value), path);
 }
 
 /**
@@ -202,6 +280,196 @@ async function walk(path) {
   };
   await visit(path);
   return found.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+// --- blobs (the blobs feature) -----------------------------------------------
+//
+//   <root>/blobs/<project>/sha256/<hh>/<hex>   a blob: bytes stored once in a
+//                                              project, under their SHA-256
+//   <root>/blobs/<project>/tmp/<random>.tmp    a blob being written
+//
+// Blobs belong to a project, not to a capture, and live beside captures/,
+// never below it, where every listing takes the third segment of a path for
+// a capture id. The first two hex digits of the digest are a directory of
+// their own, so that no directory holds every blob. A blob is checked against
+// its length and digest before anything is written, then written whole under
+// a temporary name and renamed to its address: no `have` ever finds bytes
+// there that do not hash to it, which dedupe would otherwise make permanent.
+
+const BLOBS_DIR = join(ROOT, 'blobs');
+const DIGEST = /^sha256:([0-9a-f]{64})$/;
+/** The most digests one `have` asks about. */
+const MAX_HAVE_DIGESTS = 100;
+const gzipped = promisify(gzip);
+
+/**
+ * The directory of one project's blobs, or null unless it is exactly that:
+ * one level below blobs/, under the name as given, which resolving the path
+ * did not change. As dir() holds a capture's paths to captures/.
+ */
+const blobsOf = (project) => {
+  if (!safeName(project)) return null;
+  const path = resolve(BLOBS_DIR, project);
+  return path === `${BLOBS_DIR}${sep}${project}` ? path : null;
+};
+
+/** Where a project's blob lives, or null for a name or a digest that is not one. */
+function blobPath(project, digest) {
+  const own = blobsOf(project);
+  const hex = DIGEST.exec(String(digest))?.[1];
+  return own && hex ? join(own, 'sha256', hex.slice(0, 2), hex) : null;
+}
+
+/**
+ * A `blob` op's payload, decoded and checked, as { bytes, text }, or as
+ * { error } for a 400. The bytes are the UTF-8 encoding of `text`, or `data`
+ * decoded from base64, padded as RFC 4648 writes it; exactly one of the two
+ * is sent, and they must be `bytes` long and hash to `digest`. A text that is
+ * not well-formed Unicode has no UTF-8 encoding to hash.
+ */
+function blobUpload({ digest, bytes: length, ...payload }) {
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) return { error: 'digest must be sha256: and 64 lowercase hex digits' };
+  if (!Number.isSafeInteger(length) || length < 0) return { error: 'bytes must be an integer of 0 or more' };
+  const hasText = Object.hasOwn(payload, 'text');
+  if (hasText === Object.hasOwn(payload, 'data')) return { error: 'a blob carries text or data, not both and not neither' };
+  let bytes;
+  if (hasText) {
+    if (typeof payload.text !== 'string') return { error: 'text must be a string' };
+    if (!payload.text.isWellFormed()) return { error: 'text is not well-formed Unicode' };
+    bytes = Buffer.from(payload.text, 'utf8');
+  } else {
+    // Buffer reads base64 leniently; what does not encode back to itself is not base64.
+    bytes = typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : null;
+    if (!bytes || bytes.toString('base64') !== payload.data) return { error: 'data must be base64' };
+  }
+  if (bytes.length !== length) return { error: `the payload is ${bytes.length} bytes, not ${length}` };
+  if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== digest) return { error: 'the payload does not hash to its digest' };
+  return { bytes, text: hasText };
+}
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The digest an object refers to, when it is a reference (docs/protocol.md,
+ * References), or null: a `_blob` that is an object with a digest and a
+ * length of 0 or more, and no `text` at all, not even "" or null. An object
+ * that has a text holds its body itself, whatever its `_blob` says.
+ */
+function referenceDigest(holder) {
+  if (!isObject(holder) || Object.hasOwn(holder, 'text')) return null;
+  const blob = holder._blob;
+  return isObject(blob) && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0
+    ? blob.digest
+    : null;
+}
+
+/**
+ * The distinct digests a chunk references, sorted, from exactly these
+ * places: an entry's response.content and request.postData, and any object
+ * under an event's detail, detail included. A `_blob` anywhere else, or a
+ * malformed one, is stored as sent and counted nowhere; a reference to a
+ * blob this server does not have is one all the same. A detail is walked
+ * with a stack of its own, so that a deeply nested one cannot overflow the
+ * call stack.
+ */
+function chunkReferences(entries, events) {
+  const digests = new Set();
+  const add = (holder) => {
+    const digest = referenceDigest(holder);
+    if (digest) digests.add(digest);
+  };
+  for (const entry of entries) {
+    if (!isObject(entry)) continue;
+    if (isObject(entry.response)) add(entry.response.content);
+    if (isObject(entry.request)) add(entry.request.postData);
+  }
+  for (const event of events) {
+    if (!isObject(event)) continue;
+    const stack = [event.detail];
+    while (stack.length) {
+      const value = stack.pop();
+      if (value === null || typeof value !== 'object') continue;
+      add(value);
+      for (const child of Object.values(value)) if (child !== null && typeof child === 'object') stack.push(child);
+    }
+  }
+  return [...digests].sort();
+}
+
+/** The digest of no bytes: the one blob that is stored as no bytes. */
+const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/**
+ * Whether a project has a blob, from the file at its address. A file of no
+ * bytes is one only at the empty blob's address: any other blob has bytes,
+ * and so has the gzip of any. One with none was left by a crash on a
+ * filesystem that did not keep the flush writeBlob() makes, and is missing
+ * until it is uploaded again.
+ */
+async function hasBlob(project, digest) {
+  try {
+    const info = await stat(blobPath(project, digest));
+    return info.isFile() && (info.size > 0 || digest === EMPTY_DIGEST);
+  } catch (err) {
+    // Not there, or its shard not made yet; anything else is not an answer.
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
+/**
+ * How old a file under a project's blobs/<project>/tmp/ must be to be what a
+ * write that never finished left, as one the process was killed during: a
+ * write in progress is seconds old.
+ */
+const LEFTOVER_MS = 60 * 60 * 1000;
+/** The projects whose leftovers under tmp/ this process has removed. */
+const tidied = new Set();
+
+/**
+ * Removes what writes that never finished left under a project's tmp/: its
+ * files older than LEFTOVER_MS. Once per project for the life of the
+ * process, at its first blob write there, which a process killed and
+ * started again makes before long. Nothing else would ever remove them.
+ */
+async function removeLeftovers(project) {
+  if (tidied.has(project)) return;
+  tidied.add(project);
+  const tmp = join(blobsOf(project), 'tmp');
+  let names;
+  try {
+    names = await readdir(tmp);
+  } catch {
+    return; // no tmp/ yet
+  }
+  const before = Date.now() - LEFTOVER_MS;
+  for (const name of names) {
+    const path = join(tmp, name);
+    const info = await stat(path).catch(() => null);
+    if (info?.isFile() && info.mtimeMs < before) await rm(path, { force: true });
+  }
+}
+
+/**
+ * Stores checked bytes at their address in a project. They are stored as
+ * they are, except bytes that begin as gzip does, such as a body that is a
+ * gzip file: a read takes stored bytes that begin so for the gzip of what
+ * was stored (see storedText()), so those are stored gzipped, and read back
+ * as they came.
+ */
+async function writeBlob(project, digest, bytes) {
+  const path = blobPath(project, digest);
+  const own = blobsOf(project);
+  if (!path || !own) throw new Error(`refusing a blob path outside ${BLOBS_DIR}`);
+  const data = isGzip(bytes) ? await gzipped(bytes) : bytes;
+  await removeLeftovers(project).catch((err) => console.warn(`could not remove what writes left under tmp/ of ${project}: ${err}`));
+  // Named .tmp, as every temporary file is, which every walk of the tree skips.
+  const tmp = join(own, 'tmp', `${randomUUID()}.tmp`);
+  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(tmp), { recursive: true });
+  // A blob is at its address whole or not at all, after a crash too, and two
+  // uploads of one digest each rename a whole file.
+  await writeDurably(tmp, data, path);
 }
 
 // --- the four routes --------------------------------------------------------
@@ -318,20 +586,49 @@ async function ingest(req, res, url) {
     if (!Number.isInteger(seq) || seq < 1) return json(res, 400, { error: 'bad seq' });
     const entries = Array.isArray(payload.entries) ? payload.entries : [];
     const pages = Array.isArray(payload.pages) ? payload.pages : [];
-    await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
-    if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
-    if (!EVENTS) return json(res, 200, { ok: true, seq, entries: entries.length });
     // The events feature: the seq's events, stored as sent, replace what it
     // had. An absent field, an empty list or anything that is not a list
     // means none, and removes what the seq had, as a chunk sent again
     // replaces its entries. The reply counts what was stored: a client that
     // sent events and finds no count in the reply learns that this server
-    // did not keep them.
-    const events = Array.isArray(payload.events) ? payload.events : [];
-    const path = join(capture, 'events', `${pad(seq)}.json`);
-    if (events.length) await writeJson(path, events);
-    else if (inside(path)) await rm(path, { force: true });
-    return json(res, 200, { ok: true, seq, entries: entries.length, events: events.length });
+    // did not keep them. Without the feature, events are a field this
+    // server does not recognise.
+    const events = EVENTS ? (Array.isArray(payload.events) ? payload.events : []) : null;
+    // The blobs feature: the blobs the chunk's entries and events reference,
+    // kept by seq in refs/ for the sweep that frees the blobs no capture
+    // references, and counted in the reply, which tells a client that this
+    // server knows them for references. Whichever chunk and events end up
+    // stored at the seq, the ones sent before or these, which may yet fail
+    // to be written, their references must be listed, or a sweep would free
+    // blobs they refer to. Two uploads of a seq can also overlap, a resend
+    // racing the original whose acknowledgement was lost, and one refs file
+    // per seq that each rewrote could end as one upload's references beside
+    // the other's chunk. So each set of references a seq is sent with is a
+    // file of its own, written before the chunk, named by the SHA-256 of
+    // its bytes, the digests sorted, as JSON: the same set sent again is the
+    // same file, with the same bytes, so no write changes what a refs file
+    // lists, and only the capture's deletion removes one. A seq sent again
+    // with other references, or none, keeps what it listed, which a sweep
+    // may keep a blob longer for, and never shorter.
+    const refs = BLOBS ? chunkReferences(entries, events ?? []) : [];
+    if (refs.length) {
+      const name = createHash('sha256').update(JSON.stringify(refs)).digest('hex');
+      await writeJson(join(capture, 'refs', pad(seq), `${name}.json`), refs);
+    }
+    await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
+    if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
+    if (events) {
+      const path = join(capture, 'events', `${pad(seq)}.json`);
+      if (events.length) await writeJson(path, events);
+      else if (inside(path)) await rm(path, { force: true });
+    }
+    return json(res, 200, {
+      ok: true,
+      seq,
+      entries: entries.length,
+      ...(events ? { events: events.length } : {}),
+      ...(BLOBS ? { refs: refs.length } : {}),
+    });
   }
 
   if (payload.op === 'finish') {
@@ -352,6 +649,28 @@ async function ingest(req, res, url) {
     return json(res, 200, { ok: true, capture: next });
   }
 
+  // The blobs feature. Blobs belong to the project, not to the capture, which
+  // need not exist yet: a client uploads a chunk's blobs before the chunk.
+  // `have` answers for this project alone, so that whether another project
+  // holds some content cannot be asked.
+  if (payload.op === 'have' && BLOBS) {
+    const { digests } = payload;
+    if (!Array.isArray(digests) || digests.length > MAX_HAVE_DIGESTS || !digests.every((d) => typeof d === 'string' && DIGEST.test(d))) {
+      return json(res, 400, { error: `digests must be a list of at most ${MAX_HAVE_DIGESTS} sha256 digests` });
+    }
+    // Each once, in the order first given.
+    const asked = [...new Set(digests)];
+    const present = await Promise.all(asked.map((digest) => hasBlob(project, digest)));
+    return json(res, 200, { ok: true, missing: asked.filter((_, i) => !present[i]) });
+  }
+
+  if (payload.op === 'blob' && BLOBS) {
+    const upload = blobUpload(payload);
+    if (upload.error) return json(res, 400, { error: upload.error });
+    await writeBlob(project, payload.digest, upload.bytes);
+    return json(res, 200, { ok: true, digest: payload.digest, bytes: upload.bytes.length });
+  }
+
   return json(res, 400, { error: 'unknown op' });
 }
 
@@ -359,11 +678,11 @@ async function chunksOf(capture) {
   return (await walk(join(capture, 'chunks'))).map((f) => f.path);
 }
 
-/** A file's text, or null when there is no such file. Any other failure throws. */
+/** A file's text, gzipped or not, or null when there is no such file. Any other failure throws. */
 async function readText(path) {
   if (!inside(path)) return null;
   try {
-    return await readFile(path, 'utf8');
+    return await storedText(path);
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;

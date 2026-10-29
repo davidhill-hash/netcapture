@@ -164,13 +164,15 @@ async function featureChecks(label, base, dir) {
       absent: await ingest(chunk(ID, 6, { entries: [] })),
       notArray: await ingest(chunk(ID, 7, { entries: [], events: { kind: 'click' } })),
     };
+    // A server that has the blobs feature too counts references in `refs`.
+    const replyOf = ({ body: { refs: _refs, ...body } = {} }) => body;
     check(`${label}: a chunk's reply counts the events it stored`, () => {
-      assert.deepEqual(replies.withEvents.body, { ok: true, seq: 1, entries: 2, events: 2 });
-      assert.deepEqual(replies.noEntries.body, { ok: true, seq: 2, entries: 0, events: 1 });
-      assert.deepEqual(again.replaced.body, { ok: true, seq: 4, entries: 0, events: 1 });
+      assert.deepEqual(replyOf(replies.withEvents), { ok: true, seq: 1, entries: 2, events: 2 });
+      assert.deepEqual(replyOf(replies.noEntries), { ok: true, seq: 2, entries: 0, events: 1 });
+      assert.deepEqual(replyOf(again.replaced), { ok: true, seq: 4, entries: 0, events: 1 });
     });
     check(`${label}: and is 0 for a chunk without events, with an empty list, or with events that are not a list`, () => {
-      assert.deepEqual(replies.without.body, { ok: true, seq: 3, entries: 1, events: 0 });
+      assert.deepEqual(replyOf(replies.without), { ok: true, seq: 3, entries: 1, events: 0 });
       assert.deepEqual([again.empty.body?.events, again.absent.body?.events, again.notArray.body?.events], [0, 0, 0]);
       assert.equal(again.notArray.status, 200);
     });
@@ -408,7 +410,8 @@ async function offChecks(label, base) {
       assert.equal(caps.views.includes('events') || caps.views.includes('event'), false, JSON.stringify(caps.views));
     });
     check(`${label}: a chunk's reply has no events count, and finish stores none`, () => {
-      assert.deepEqual(reply.body, { ok: true, seq: 1, entries: 1 });
+      const { refs: _refs, ...body } = reply.body;
+      assert.deepEqual(body, { ok: true, seq: 1, entries: 1 });
       assert.equal('events' in finished.body.capture, false);
     });
     check(`${label}: view=events and view=event are answered with the HAR download, which has no _events`, () => {

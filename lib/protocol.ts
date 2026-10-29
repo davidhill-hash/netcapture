@@ -48,6 +48,13 @@ export const VERCEL_MAX_CHUNK_BYTES = 4_000_000;
  */
 export const MAX_POLICY_BYTES = 4096;
 
+/**
+ * The most digests one `have` asks about (docs/protocol.md, Feature
+ * `blobs`). A longer list is refused with 400, so that one request does a
+ * bounded amount of work: on Vercel Blob, a lookup per digest.
+ */
+export const MAX_HAVE_DIGESTS = 100;
+
 export interface Capabilities {
   protocol: number;
   server: string;

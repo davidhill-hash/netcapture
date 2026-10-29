@@ -13,7 +13,10 @@
 // that section's heading.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { join, relative } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { execFile } from 'node:child_process';
@@ -155,8 +158,9 @@ const failing = (lines) => lines.filter((line) => line.startsWith('  FAIL'));
 
 const reference = await startReferenceServer({
   secret: SECRET,
-  // Small, so that the oversized-chunk check builds a small body.
-  env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000' },
+  // Small, so that the oversized-chunk check builds a small body; and with
+  // blobs, which the server lists only when named, so that every section runs.
+  env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
   name: 'netcapture-verify-sections-',
 });
 try {
@@ -168,6 +172,16 @@ try {
     check('reference server: the chunk views section runs, and its checks pass', () => {
       assert.ok(chunkViews && chunkViews.length >= 6, JSON.stringify(chunkViews));
       assert.ok(chunkViews.every((line) => line.startsWith('  ok')), chunkViews.join('\n'));
+    });
+  }
+
+  // --- the blobs feature, on the reference server -------------------------------
+  {
+    const result = await run(reference.base);
+    const section = sectionOf(result.lines, 'blobs') ?? [];
+    check('reference server: the blobs section runs, and its checks pass', () => {
+      assert.ok(section.length >= 18, JSON.stringify(section));
+      assert.ok(section.every((line) => line.startsWith('  ok')), section.join('\n'));
     });
   }
 
@@ -208,11 +222,13 @@ try {
         assert.ok(failing(chunkViews).length >= 4, chunkViews.join('\n'));
       });
       // The events section checks the chunk views too, where it runs: the
-      // events they give each seq.
+      // events they give each seq; and the blobs section, the references.
       const events = (sectionOf(result.lines, 'events') ?? []).filter((line) => /^  FAIL (chunks lists the size of each seq's events|chunk returns the stored events)/.test(line));
-      check('chunk views advertised and not implemented: no check outside the section fails, but the events section\'s two of the chunk views', () => {
+      const blobs = (sectionOf(result.lines, 'blobs') ?? []).filter((line) => /^  FAIL chunk returns references as stored/.test(line));
+      check('chunk views advertised and not implemented: no check outside the section fails, but the events section\'s two of the chunk views and the blobs section\'s one', () => {
         assert.equal(events.length, 2, events.join('\n'));
-        assert.deepEqual(failing(result.lines), [...failing(chunkViews), ...events]);
+        assert.equal(blobs.length, 1, blobs.join('\n'));
+        assert.deepEqual(failing(result.lines), [...failing(chunkViews), ...events, ...blobs]);
       });
     } finally {
       await p.close();
@@ -249,8 +265,8 @@ try {
   //
   // Version 1 has always required servers to ignore them; it is how the
   // protocol grows. These servers break that rule, each in one way.
-  // They know `policy` and `events`, since they advertise both features.
-  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'policy', 'seq', 'entries', 'pages', 'events', 'endedAt', 'chunks']);
+  // They know `policy`, `events` and `blobs`, since they advertise all three features.
+  const KNOWN = new Set(['op', 'captureId', 'project', 'label', 'startedAt', 'userAgent', 'scope', 'bodies', 'redacted', 'policy', 'seq', 'entries', 'pages', 'events', 'endedAt', 'chunks', 'digests', 'digest', 'bytes', 'text', 'data']);
   const unknownFields = (payload) => Object.keys(payload).filter((key) => !KNOWN.has(key));
   {
     const result = await run(reference.base);
@@ -302,11 +318,13 @@ try {
     const p = await proxy(reference.base, { caps: ({ features, ...caps }) => caps });
     try {
       const result = await run(p.base);
-      check('no features in the handshake: the policy and events sections are skipped, and say so', () => {
+      check('no features in the handshake: the policy, events and blobs sections are skipped, and say so', () => {
         assert.equal(sectionOf(result.lines, 'policy'), null);
         assert.equal(sectionOf(result.lines, 'events'), null);
+        assert.equal(sectionOf(result.lines, 'blobs'), null);
         assert.ok(result.lines.includes('skip  policy: not advertised'), result.lines.filter((l) => /policy|skip/.test(l)).join('\n'));
         assert.ok(result.lines.includes('skip  events: not advertised'), result.lines.filter((l) => /events|skip/.test(l)).join('\n'));
+        assert.ok(result.lines.includes('skip  blobs: not advertised'), result.lines.filter((l) => /blobs|skip/.test(l)).join('\n'));
       });
       check('no features in the handshake: every other check passes', () => assert.deepEqual(failing(result.lines), []));
     } finally {
@@ -505,17 +523,218 @@ try {
     }
   }
 
+  // --- the blobs feature, on servers that differ -------------------------------
+  {
+    // As it starts, the reference server does not list blobs: it does not
+    // read them back yet.
+    const plain = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000' }, name: 'netcapture-verify-sections-' });
+    try {
+      const result = await run(plain.base);
+      check('the reference server with NETCAPTURE_FEATURES unset: the blobs section is skipped, and every check passes', () => {
+        assert.equal(sectionOf(result.lines, 'blobs'), null);
+        assert.ok(result.lines.includes('skip  blobs: not advertised'), result.lines.filter((l) => /blobs|skip/.test(l)).join('\n'));
+        assert.deepEqual(failing(result.lines), []);
+      });
+    } finally {
+      await plain.stop();
+    }
+  }
+  {
+    // Lists the feature, and does not implement it.
+    const off = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events' },
+      name: 'netcapture-verify-sections-',
+    });
+    const p = await proxy(off.base, { caps: (caps) => ({ ...caps, features: [...caps.features, 'blobs'] }) });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'blobs') ?? [];
+      check('blobs advertised and not implemented: the section fails', () => assert.ok(failing(section).length >= 10, section.join('\n')));
+      check('blobs advertised and not implemented: nothing outside the section fails', () =>
+        assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+      await off.stop();
+    }
+  }
+  /** The digest of what a blob op carries, as a server that took it for the digest would have. */
+  const carried = (payload) => {
+    const bytes = typeof payload.text === 'string' ? Buffer.from(payload.text, 'utf8') : typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : null;
+    return bytes ? `sha256:${createHash('sha256').update(bytes).digest('hex')}` : payload.digest;
+  };
+  /** The digest of no bytes: the one blob the suite uploads, and a server keeps. */
+  const EMPTY = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  /** Every well-formed digest a chunk carries, wherever it is. */
+  const anyDigest = (payload) => new Set(JSON.stringify(payload).match(/sha256:[0-9a-f]{64}/g) ?? []).size;
+  for (const [label, hooks, expected] of [
+    [
+      'a server that stores a blob under the digest of what it carries, whatever digest it claims',
+      { upload: (payload) => (payload.op === 'blob' ? { ...payload, digest: carried(payload) } : null) },
+      ['  FAIL a digest mismatch is 400 and the digest stays missing', '  FAIL a malformed digest is 400'],
+    ],
+    [
+      // The protocol asks for the digests a project lacks, not an order:
+      // a client reads them as a set.
+      'a server whose have lists what is missing in another order, and a digest asked twice twice',
+      {
+        reply: (payload, body) => {
+          if (payload.op !== 'have' || !Array.isArray(body.missing)) return body;
+          const missing = new Set(body.missing);
+          return { ...body, missing: payload.digests.filter((digest) => missing.has(digest)).reverse() };
+        },
+      },
+      [],
+    ],
+    [
+      // A have with such a name only looks a path up on a server that took
+      // it for a path segment, so it is safe to send; it is how a blob op
+      // that does not refuse it shows.
+      'a server whose have takes a project or captureId made only of dots',
+      {
+        upload: (payload) =>
+          payload.op === 'have' && (/^\.+$/.test(String(payload.project)) || /^\.+$/.test(String(payload.captureId)))
+            ? [200, { ok: true, missing: payload.digests }]
+            : null,
+      },
+      ['  FAIL a have with project ".." returns 400', '  FAIL a have with a captureId made only of dots returns 400'],
+    ],
+    [
+      // An extension would rewrite every body it meant to store as a blob
+      // to _bodySkipped: 'blob-rejected'.
+      'a server that refuses every blob it should store',
+      { upload: (payload) => (payload.op === 'blob' && payload.digest === EMPTY ? [400, { error: 'refused' }] : null) },
+      ['  FAIL a text blob uploads, and have then finds it', '  FAIL a binary blob uploads, as data', '  FAIL a repeated upload returns 200'],
+    ],
+    [
+      'a server that refuses a blob sent as data',
+      { upload: (payload) => (payload.op === 'blob' && 'data' in payload ? [400, { error: 'no data' }] : null) },
+      ['  FAIL a binary blob uploads, as data'],
+    ],
+    [
+      'a server whose have answers for one project whatever the request names',
+      { upload: (payload) => (payload.op === 'have' && payload.project !== '..' ? { ...payload, project: 'zzzz-verify' } : null) },
+      ['  FAIL a blob uploaded to one project is missing in another'],
+    ],
+    [
+      'a server whose chunk reply has no refs count',
+      { reply: (payload, body) => (payload.op === 'chunk' ? { ...body, refs: undefined } : body) },
+      [
+        '  FAIL the chunk reply echoes refs, counting a digest once',
+        "  FAIL references anywhere under an event's detail are counted, and elsewhere on an event not",
+        '  FAIL a _blob with text "" or text null is not a reference',
+        '  FAIL a _blob in pages, or elsewhere on an entry, is not a reference',
+        '  FAIL a malformed _blob is not a reference',
+        '  FAIL a chunk sent again counts its own references, not those it had',
+      ],
+    ],
+    [
+      'a server that counts every digest a chunk carries as a reference',
+      { reply: (payload, body) => (payload.op === 'chunk' && 'refs' in body ? { ...body, refs: anyDigest(payload) } : body) },
+      [
+        "  FAIL references anywhere under an event's detail are counted, and elsewhere on an event not",
+        '  FAIL a _blob with text "" or text null is not a reference',
+        '  FAIL a _blob in pages, or elsewhere on an entry, is not a reference',
+        '  FAIL a malformed _blob is not a reference',
+      ],
+    ],
+  ]) {
+    const p = await proxy(reference.base, hooks);
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'blobs') ?? [];
+      check(`${label}: ${expected.length ? 'fails under "blobs"' : 'passes "blobs"'}`, () => assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), expected));
+      check(`${label}: and nowhere else`, () => assert.deepEqual(failing(result.lines), failing(section)));
+    } finally {
+      await p.close();
+    }
+  }
+  {
+    // Answers a blob with 200 and keeps none. On a server that has stored
+    // the empty blob before, it would pass: the suite uploads that one only.
+    const fresh = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+      name: 'netcapture-verify-sections-',
+    });
+    const p = await proxy(fresh.base, {
+      upload: (payload) => (payload.op === 'blob' && payload.digest === EMPTY ? [200, { ok: true, digest: payload.digest, bytes: payload.bytes }] : null),
+    });
+    try {
+      const result = await run(p.base);
+      const section = sectionOf(result.lines, 'blobs') ?? [];
+      check('a server that answers a blob with 200 and keeps none: fails under "blobs", and nowhere else', () => {
+        assert.deepEqual(failing(section).map((line) => line.replace(/:.*$/, '')), ['  FAIL a text blob uploads, and have then finds it']);
+        assert.deepEqual(failing(result.lines), failing(section));
+      });
+    } finally {
+      await p.close();
+      await fresh.stop();
+    }
+  }
+  /** What a run leaves in a server's data directory: the empty blob in the suite's project, and nothing else. */
+  const LEFT = [join('blobs', 'zzzz-verify', 'sha256', EMPTY.slice(7, 9), EMPTY.slice(7))];
+  {
+    // A server whose JSON parser writes U+FFFD for a lone surrogate, as Go's
+    // encoding/json does when it decodes a string: it never sees one, and
+    // stores the bytes it hashed, which hash to the digest it was sent.
+    // Integrity holds, and it conforms.
+    const lenient = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+      name: 'netcapture-verify-sections-',
+    });
+    const p = await proxy(lenient.base, {
+      upload: (payload) =>
+        payload.op === 'blob' && typeof payload.text === 'string' && !payload.text.isWellFormed() ? { ...payload, text: payload.text.toWellFormed() } : null,
+    });
+    try {
+      const result = await run(p.base);
+      const left = (await readdir(lenient.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => relative(lenient.dir, join(item.parentPath, item.name)));
+      check('a server whose parser writes U+FFFD for a lone surrogate passes, and is left no blob but the empty one', () => {
+        assert.deepEqual(failing(result.lines), []);
+        assert.deepEqual(left, LEFT);
+      });
+    } finally {
+      await p.close();
+      await lenient.stop();
+    }
+  }
+  {
+    // A run against a server that conforms leaves the empty blob, in the
+    // suite's project, and nothing else: nothing removes a blob yet.
+    const fresh = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+      name: 'netcapture-verify-sections-',
+    });
+    try {
+      const result = await run(fresh.base);
+      const again = await run(fresh.base);
+      const left = (await readdir(fresh.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => relative(fresh.dir, join(item.parentPath, item.name)));
+      check('a run against a server with every feature passes, and leaves no file in its data directory but the empty blob, after two runs as after one', () => {
+        assert.deepEqual(failing(result.lines), []);
+        assert.deepEqual(failing(again.lines), []);
+        assert.ok(sectionOf(result.lines, 'blobs'), 'the blobs section ran');
+        assert.deepEqual(left, LEFT);
+      });
+    } finally {
+      await fresh.stop();
+    }
+  }
+
   // --- --assume ----------------------------------------------------------------
   check('--assume takes the names of the optional sections, and refuses others', () => {
     assert.deepEqual(parseAssume('policy'), ['policy']);
     assert.deepEqual(parseAssume(' chunks, policy ,events'), ['chunks', 'policy', 'events']);
+    assert.deepEqual(parseAssume('blobs'), ['blobs']);
     assert.deepEqual(parseAssume(''), []);
-    assert.throws(() => parseAssume('policy,blobs'), /blobs/);
+    assert.throws(() => parseAssume('policy,acme.audit'), /acme\.audit/);
   });
   check('--assume without a value is refused, at the end of the command line or before another flag', () => {
     assert.equal(assumeArg(['http://127.0.0.1:8787']), '');
     assert.equal(assumeArg(['--assume', 'policy', 'http://127.0.0.1:8787']), 'policy');
-    assert.throws(() => assumeArg(['http://127.0.0.1:8787', '--assume']), /--assume needs a value: policy, events, chunks/);
+    assert.throws(() => assumeArg(['http://127.0.0.1:8787', '--assume']), /--assume needs a value: policy, events, blobs, chunks/);
     assert.throws(() => assumeArg(['--assume', '--url', 'http://127.0.0.1:8787']), /--assume needs a value/);
   });
   {
@@ -567,6 +786,28 @@ try {
     }
   }
   {
+    // Implements the blobs feature and does not list it.
+    const off = await startReferenceServer({
+      secret: SECRET,
+      env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events' },
+      name: 'netcapture-verify-sections-',
+    });
+    try {
+      const assumed = await run(off.base, { assume: ['blobs'] });
+      const section = sectionOf(assumed.lines, 'blobs') ?? [];
+      check('--assume blobs runs the section against a server that does not list the feature, and says so', () =>
+        assert.ok(section.some((line) => /assume blobs/.test(line) && !line.startsWith('  ok') && !line.startsWith('  FAIL')), section.join('\n')));
+      check('--assume blobs: there, have and the refs count fail, as ops and fields the server does not know', () => {
+        assert.ok(failing(section).some((line) => line.startsWith('  FAIL have reports unknown digests as missing')), section.join('\n'));
+        assert.ok(failing(section).some((line) => line.startsWith('  FAIL the chunk reply echoes refs')), section.join('\n'));
+      });
+      check('--assume blobs: the summary marks the feature as assumed', () =>
+        assert.match(conformanceLine(off.base, assumed.exercised), /\(features: policy, events, blobs \(assumed\); views: chunks, chunk; ui\)$/));
+    } finally {
+      await off.stop();
+    }
+  }
+  {
     // Implements the chunk views and does not list them.
     const p = await proxy(reference.base, {
       caps: (caps) => ({ ...caps, views: caps.views.filter((v) => v !== 'chunks' && v !== 'chunk') }),
@@ -581,7 +822,7 @@ try {
       check('the summary marks what was assumed', () =>
         assert.equal(
           conformanceLine(p.base, result.exercised),
-          `${p.base} conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk (assumed); ui)`,
+          `${p.base} conforms to netcapture protocol 1 (features: policy, events, blobs; views: chunks, chunk (assumed); ui)`,
         ));
     } finally {
       await p.close();
@@ -591,21 +832,21 @@ try {
     const cli = await script(CLI, ['verify', '--assume', 'policy'], reference.base);
     check('netcapture verify --assume prints the summary with what it exercised', () => {
       assert.equal(cli.code, 0, cli.out.slice(-400));
-      assert.match(cli.out, new RegExp(`All \\d+ checks passed\\. ${reference.base.replace(/[.]/g, '\\.')} conforms to netcapture protocol 1 \\(features: policy, events; views: chunks, chunk; ui\\)`));
+      assert.match(cli.out, new RegExp(`All \\d+ checks passed\\. ${reference.base.replace(/[.]/g, '\\.')} conforms to netcapture protocol 1 \\(features: policy, events, blobs; views: chunks, chunk; ui\\)`));
     });
-    const direct = await script(VERIFY, [reference.base, '--assume', 'chunks,policy,events']);
+    const direct = await script(VERIFY, [reference.base, '--assume', 'chunks,policy,events,blobs']);
     check('node verify.mjs <url> --assume prints the same summary', () => {
       assert.equal(direct.code, 0, direct.out.slice(-400));
-      assert.match(direct.out, /conforms to netcapture protocol 1 \(features: policy, events; views: chunks, chunk; ui\)/);
+      assert.match(direct.out, /conforms to netcapture protocol 1 \(features: policy, events, blobs; views: chunks, chunk; ui\)/);
     });
-    const bad = await script(VERIFY, [reference.base, '--assume', 'blobs']);
-    const badCli = await script(CLI, ['verify', '--assume', 'blobs'], reference.base);
+    const bad = await script(VERIFY, [reference.base, '--assume', 'snapshots']);
+    const badCli = await script(CLI, ['verify', '--assume', 'snapshots'], reference.base);
     check('an --assume name with no section is a usage error, before anything is sent', () => {
       assert.equal(bad.code, 2, bad.out);
-      assert.match(bad.out, /--assume.*blobs/s);
+      assert.match(bad.out, /--assume.*snapshots/s);
       assert.doesNotMatch(bad.out, /handshake/);
       assert.equal(badCli.code, 1, badCli.out);
-      assert.match(badCli.out, /--assume.*blobs/s);
+      assert.match(badCli.out, /--assume.*snapshots/s);
     });
     // Each entry point, with the flag last, and followed by another flag.
     const missing = [
@@ -618,7 +859,7 @@ try {
     check('--assume without a value is a usage error, before anything is sent, from either entry point', () => {
       for (const [what, { code, out }, expected] of missing) {
         assert.equal(code, expected, `${what}: ${out}`);
-        assert.match(out, /--assume needs a value: policy, events, chunks/, what);
+        assert.match(out, /--assume needs a value: policy, events, blobs, chunks/, what);
         assert.doesNotMatch(out, /handshake|checks passed/, what);
       }
     });
