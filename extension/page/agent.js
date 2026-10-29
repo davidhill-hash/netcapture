@@ -84,6 +84,15 @@
 // tab's frames (snapInfo()) and has each chosen frame serialize itself
 // (snapshot(), page/snapshot.js), through chrome.scripting, which reaches a
 // frame whether its agent is armed or not, and never through the page.
+//
+// With Storage on, it reads its frame's localStorage and sessionStorage and
+// the schemas of its origin's databases (page/storage.js), which Chrome's
+// debugger cannot reach: a baseline once its port is armed, then what
+// changed, about once a second, as the page is hidden or goes, and at
+// Stop; the schemas again when the worker says the list of databases
+// changed. It hooks nothing, so the page cannot tell. The worker masks and
+// records them (activity.js). With Storage alone, it records no action:
+// only those, and the live values of credential fields, which mask them.
 
 (function (root) {
   'use strict';
@@ -114,6 +123,7 @@
   const mask = root.netcaptureMask;
   const outliner = root.netcaptureOutline ?? null;
   const snapshotter = root.netcaptureSnapshot ?? null;
+  const storageReader = root.netcaptureStorage ?? null;
   if (!describe) return;
 
   const PORT_NAME = 'netcapture-page';
@@ -167,6 +177,8 @@
   const TOGGLES = new Set(['class', 'hidden', 'open', 'style', 'aria-hidden', 'aria-expanded']);
   /** Roles of what an outline showing it for the first time makes a snapshot worth taking. */
   const SURFACES = new Set(['dialog', 'alertdialog', 'menu', 'tabpanel', 'listbox']);
+  /** How long Stop waits for the schemas of a frame's databases, within the worker's wait for every agent. */
+  const FINAL_SCHEMAS_MS = 400;
   /** How long a load's snapshot waits for the page's fonts. */
   const FONTS_MS = 1000;
   /** The most frames snapInfo() looks through the document for, and elements it looks at. */
@@ -263,6 +275,12 @@
   let snapNodes = null;
   let heldSnap = null;
   let touched = false;
+  /**
+   * The Storage stream: what this frame's storage held at the last read the
+   * worker was sent, by area, the timer of the next read, how long it waits,
+   * and the schema read under way and whether another is wanted after it.
+   */
+  let watching = null;
   const stats = {};
 
   function alive() {
@@ -393,6 +411,8 @@
       outlines: answer.policy?.outlines === true && outliner !== null,
       // Asked for by the top frame alone: a snapshot takes the frames in.
       snapshots: answer.policy?.snapshots === true && snapshotter !== null && isTop,
+      // Web Storage and IndexedDB schemas, read here (page/storage.js).
+      storage: answer.policy?.storage === true && storageReader !== null,
       ignore: describe.ignoreSelectors(answer.ignore),
       // The worker found this frame inside an element never described, in a frame above it.
       frameIgnored: answer.frameIgnored === true,
@@ -434,6 +454,7 @@
     outlineGap = OUTLINE_MS;
     snapNodes = null;
     heldSnap = null;
+    unwatchStorage();
     portReady = false;
     if (port) {
       const gone = port;
@@ -763,6 +784,8 @@
   function onHidden(event) {
     if (event.type === 'visibilitychange' && root.document.visibilityState !== 'hidden') return;
     flushAll();
+    // What the page wrote to its storage before it went, while the port may still deliver it.
+    if (watching) readStorage();
     // A document going away is outlined no more: the next one takes its load.
     if (event.type === 'pagehide') stopOutlines();
   }
@@ -1756,6 +1779,9 @@
         flushBuffer();
         if (heldOutline) sendOutline(heldOutline);
         if (heldSnap) sendSnap(heldSnap);
+        // Storage read afresh: a worker that armed this port knows nothing of what it read before.
+        if (config.storage) watchStorage();
+        else unwatchStorage();
         if (loadOnArm) {
           loadOnArm = false;
           outlineAfter('load');
@@ -1765,14 +1791,25 @@
       case 'disarm':
         disarm();
         return;
-      case 'final':
+      case 'final': {
         flushAll();
         finalOutline();
-        try {
-          from.postMessage({ t: 'flushed' });
-        } catch {
-          // Gone meanwhile.
-        }
+        const flushed = () => {
+          try {
+            from.postMessage({ t: 'flushed' });
+          } catch {
+            // Gone meanwhile.
+          }
+        };
+        // Storage as it is at Stop, and the schemas, which take a moment to read.
+        if (!watching) return flushed();
+        readStorage();
+        finalSchemas().then(flushed, flushed);
+        return;
+      }
+      case 'idb':
+        // The debugger said this origin's list of databases changed.
+        if (watching) readSchemas();
         return;
       case 'sync': {
         // What a page sent waits for this in the worker: a credential's live
@@ -2251,6 +2288,100 @@
 
   // --- the namespace ---------------------------------------------------------------------
 
+  // --- storage ---------------------------------------------------------------------
+  //
+  // With Storage on, the agent reads its frame's localStorage and
+  // sessionStorage (page/storage.js) once the port is armed, as a baseline,
+  // and then about once a second, sending only what changed since the last
+  // read the worker was sent; again as the page is hidden or goes, and at
+  // Stop. A read while the port is down is put off, so that nothing read is
+  // lost. It reads the schemas of its origin's databases once armed, when
+  // the worker says the list of databases changed, and at Stop.
+
+  /** Start, or start afresh: a baseline of each area, its schemas, and a read every so often. */
+  function watchStorage() {
+    if (!storageReader) return;
+    clearTimeout(watching?.timer);
+    watching = { last: {}, timer: null, wait: storageReader.LIMITS.pollMs, schemas: null, again: false };
+    readStorage();
+    readSchemas();
+  }
+
+  function unwatchStorage() {
+    if (!watching) return;
+    clearTimeout(watching.timer);
+    watching = null;
+  }
+
+  /** Read each area, and send its baseline, or what changed since the last read sent; then wait for the next. */
+  function readStorage() {
+    if (!watching) return;
+    clearTimeout(watching.timer);
+    watching.timer = null;
+    if (port && portReady) {
+      const started = performance.now();
+      const at = Date.now();
+      try {
+        for (const area of storageReader.AREAS) {
+          const now = storageReader.read(area);
+          if (!now) continue;
+          const last = watching.last[area];
+          const item = last ? { at, area, ops: storageReader.diff(last, now) } : { at, area, op: 'baseline', items: storageReader.pairs(now.items), total: now.total };
+          if (item.ops && !item.ops.length) {
+            watching.last[area] = now;
+            continue;
+          }
+          port.postMessage({ t: 'storage', item });
+          watching.last[area] = now;
+        }
+      } catch {
+        // A port gone meanwhile: read again once it is back, from the last sent.
+      }
+      const ms = performance.now() - started;
+      sample('storage', ms);
+      const { pollMs, maxMs, share } = storageReader.LIMITS;
+      watching.wait = Math.min(maxMs, Math.max(pollMs, ms / share));
+    }
+    // Hidden, a page is read less often: it changes its storage less, and timers run late.
+    const wait = root.document.visibilityState === 'hidden' ? storageReader.LIMITS.maxMs : watching.wait;
+    watching.timer = setTimeout(readStorage, wait);
+  }
+
+  /** Read the origin's schemas and send them: one read at a time, another after it when asked meanwhile. */
+  function readSchemas() {
+    if (!watching) return Promise.resolve();
+    if (watching.schemas) {
+      watching.again = true;
+      return watching.schemas;
+    }
+    const w = watching;
+    w.schemas = storageReader
+      .schema()
+      .then((report) => {
+        if (report && watching === w && port && portReady) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
+      })
+      .catch(() => {})
+      .finally(() => {
+        w.schemas = null;
+        if (w.again && watching === w) {
+          w.again = false;
+          readSchemas();
+        }
+      });
+    return w.schemas;
+  }
+
+  /** At Stop: the schemas as they are, waited for at most FINAL_SCHEMAS_MS. */
+  function finalSchemas() {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, FINAL_SCHEMAS_MS);
+      readSchemas().then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
   /**
    * What the listeners cost, per listener, and the answers to the worker's
    * syncs (`sync`): calls, mean, median, 95th percentile and largest, in
@@ -2286,6 +2417,7 @@
       frameIgnored: inIgnoredFrame(),
       outlines: Boolean(config?.outlines),
       settling: Boolean(settling),
+      storage: Boolean(watching),
       gap: outlineGap,
     }),
     stats: statsOf,

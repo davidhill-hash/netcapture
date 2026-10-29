@@ -512,12 +512,18 @@ check("a server's features of other vendors are not the policy's business", () =
   assert.deepEqual(server, { policy: false, events: true, blobs: false, maxChunkBytes: 1 });
 });
 
-check('this version records actions, outlines, snapshots and screenshots, and reloads the tabs open at Start, but records neither the console nor storage', () =>
-  assert.deepEqual(BUILT, ['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart']),
+check('this version records actions, outlines, snapshots, screenshots, the console and storage, and reloads the tabs open at Start', () =>
+  assert.deepEqual(BUILT, ['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage', 'reloadAtStart']),
 );
 
-check('a page stream this version cannot record is pinned off, and says why', () => {
-  const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: 'unknown' });
+check('Full site pins the console and storage on, whatever the server offers', () => {
+  const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: { features: ['policy', 'events'] } });
+  assert.deepEqual([policy.console, policy.storage], ['browser', 'changes']);
+  assert.deepEqual(policy.off, { snapshots: 'server', screenshots: 'server' });
+});
+
+check('a page stream a version cannot record, as one a later version saved, is pinned off, and says why', () => {
+  const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: 'unknown', built: ['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart'] });
   assert.equal(policy.actions, true);
   assert.equal(policy.outlines, true);
   for (const stream of ['snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], true, stream);
@@ -718,6 +724,11 @@ check('the policy line names what was pinned off, and why', () => {
   const full = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS });
   assert.equal(
     policyLine({ policy: full }),
+    'Full site · pages all sites · bodies all ≤32MiB (no limit) · actions · outlines · console · storage · snapshots off (server) · screenshots off (server) · credentials masked · cookies kept',
+  );
+  const older = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, built: ['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart'] });
+  assert.equal(
+    policyLine({ policy: older }),
     'Full site · pages all sites · bodies all ≤32MiB (no limit) · actions · outlines · snapshots off (server) · screenshots off (server) · console off (extension) · storage off (extension) · credentials masked · cookies kept',
   );
 });
