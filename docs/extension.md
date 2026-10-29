@@ -895,6 +895,11 @@ whatever their name:
   text whose file part, of a type that is not text, holds one, in any of
   those forms, as the same form would be with a binary file beside it.
 
+A value with a lone surrogate, as a field cut inside an emoji by its
+`maxlength` or by the page's script holds, is looked for in each of these
+forms as it is and with U+FFFD in its place, as a form, `fetch`,
+`XMLHttpRequest`, `TextEncoder` and a URL send it (`%EF%BF%BD` in a URL).
+
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
 port delivers it, and Chrome the tab it opens: each is masked once the

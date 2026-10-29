@@ -4138,6 +4138,65 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // A password typed into a field cut inside an emoji: half of it, a lone
+  // surrogate, which the agent reports as it is and the page sends as
+  // U+FFFD. While it was a live value, masking threw: the page's actions
+  // and requests were lost, and a Stop with a request still in flight
+  // failed, leaving the capture stopping.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const { captureId } = await send({ type: 'start', label: 'lone-surrogate', project: 'blog' });
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const TYPED = 'hunter\ud83d2-pw';
+  const SENT = encodeURIComponent(TYPED.toWellFormed());
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'live', items: [{ f: 'q1w2e3:21', v: TYPED, r: 'password', c: true, at: Date.now() }] });
+  port.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), button: 0, count: 1, target: SAVE_BUTTON }] });
+  const click = await eventSeen(captureId, (e) => e.kind === 'click', 'the click').catch(() => null);
+  const stored = async () => [...(await store.readAll(captureId)).entries, ...chunks(captureId).flatMap((c) => c.entries ?? [])];
+  bodies.lone1 = 'ok';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'lone1',
+    wallTime: Date.now() / 1000 + 0.05,
+    timestamp: 3000,
+    type: 'Fetch',
+    request: { url: 'https://example.com/api/session', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, postData: `user=ada&k=${SENT}`, hasPostData: true },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'lone1', type: 'Fetch', response: { status: 200, mimeType: 'text/plain', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'lone1', timestamp: 3000.1, encodedDataLength: 2 });
+  let finished = null;
+  for (const deadline = Date.now() + 2000; !finished && Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 2))) {
+    finished = (await stored()).find((e) => e._requestId === 'lone1') ?? null;
+  }
+  // Still in flight when Stop is clicked.
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: 'lone2',
+    wallTime: Date.now() / 1000,
+    timestamp: 3001,
+    type: 'Fetch',
+    request: { url: `https://example.com/api/slow?k=${SENT}`, method: 'GET', headers: {} },
+  });
+  const stopped = await send({ type: 'stop' });
+  // Stopped again when that failed, so that the checks after this one start from no capture.
+  if (stopped.error) await send({ type: 'stop' });
+  await drained(captureId);
+  const uploaded = chunks(captureId).flatMap((c) => c.entries ?? []);
+  check("a typed value with a lone surrogate: the page's actions and requests are recorded", () => {
+    assert.equal(click?.name, 'Save');
+    assert.ok(finished, 'the request was not stored');
+  });
+  check('and Stop stops, with a request still in flight', () => assert.deepEqual([stopped.error, stopped.recording, stopped.stopping], [undefined, false, false]));
+  check('and it is masked where the page sends it as U+FFFD, in a request and in one still in flight at Stop', () => {
+    const byId = (id) => uploaded.find((e) => e._requestId === id);
+    assert.equal(byId('lone1')?.request.postData.text, 'user=ada&k=%5Bmasked%3Apassword%5D');
+    assert.equal(byId('lone2')?.request.url, 'https://example.com/api/slow?k=%5Bmasked%3Apassword%5D');
+    assert.equal(JSON.stringify(uploaded).includes(SENT), false);
+  });
+  storage.record = null;
+  server.features = null;
+}
+
+{
   // A single-page app that loads at a sign-in view the exclude filter leaves
   // out, and moves on to its dashboard within the same document: its top
   // frame's agent, turned away at the load, is asked to say hello again,
