@@ -1,6 +1,6 @@
 import { BAKED_SERVER_BASE } from './baked.js';
 import { loadRecord, saveRecord } from './config.js';
-import { fullBodies, normalizePages, pagesLabel, siteOf } from './policy.js';
+import { fullBodies, normalizePages, pagesLabel, shotsNote, siteOf } from './policy.js';
 import { recordAfter, showRecord, switchesOf } from './record-controls.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -101,6 +101,7 @@ const recordControls = {
   storage: $('#storage'),
   reloadAtStart: $('#reloadAtStart'),
   summary: $('#recordSummary'),
+  note: $('#presetNote'),
 };
 /**
  * The notes beside the switches: that pixels are never masked, and before
@@ -324,15 +325,9 @@ function paintPageNote(state, record, settings) {
           : '';
   $('#pageNote').textContent = text;
   $('#pageNote').classList.toggle('hidden', !text);
-  // Snapshots and screenshots are stored as blobs: before Start, said when the server cannot keep them.
-  const shots = !state.recording && (record?.snapshots === true || record?.screenshots === true);
-  const blobs = !shots
-    ? ''
-    : !settings.uploadEnabled
-      ? 'Uploading is off: snapshots and screenshots are not recorded.'
-      : Array.isArray(known) && !known.includes('blobs')
-        ? 'This server does not store snapshots or screenshots (it does not offer blobs); the server operator can enable them.'
-        : '';
+  // Snapshots and screenshots are stored as blobs: before Start, said when the next capture cannot keep them.
+  const maxChunkBytes = settings.serverFeatures?.serverBase === base ? settings.serverFeatures.maxChunkBytes : null;
+  const blobs = state.recording ? '' : shotsNote(record, { uploadEnabled: Boolean(settings.uploadEnabled), features: known, maxChunkBytes });
   $('#blobsNote').textContent = blobs;
   $('#blobsNote').classList.toggle('hidden', !blobs);
 }

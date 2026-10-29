@@ -163,13 +163,29 @@ export const PRESET_LABELS = Object.freeze({
 
 /**
  * The presets the popup and Settings offer, besides Custom: Network only;
- * Light, which adds Actions, read with `netcapture timeline`; and Standard,
- * which adds Outlines, read with `netcapture outline`. Full site is not
- * offered yet: it comes once its WACZ additions are built (design 16.2,
- * step 24). Its snapshots, screenshots, console and storage are offered
- * under Custom meanwhile.
+ * Light, which adds Actions, read with `netcapture timeline`; Standard,
+ * which adds Outlines, read with `netcapture outline`; and Full site, which
+ * keeps every body and adds snapshots, screenshots, the browser's messages
+ * and storage, for studying or rebuilding a site, read with `netcapture
+ * snapshot`, the reports and `export --format wacz` or `bundle`. Network
+ * only is the default, and no setting is ever made Full site but by a
+ * person choosing it.
  */
-export const OFFERED_PRESETS = Object.freeze(['network', 'light', 'standard']);
+export const OFFERED_PRESETS = Object.freeze(['network', 'light', 'standard', 'full']);
+
+/**
+ * What the popup and Settings say beside a preset, besides what it records
+ * (recordSummary()): Full site's cost, from design 13.2, and what it
+ * records that is not masked.
+ */
+const PRESET_NOTES = Object.freeze({
+  full: 'About 50–150 MB stored per hour of use. Screenshots are not masked, and storage often holds sign-in tokens, which are not either.',
+});
+
+/** The note the popup and Settings show under a record of a preset that has one, or null. */
+export function presetNote(record) {
+  return isObject(record) && Object.hasOwn(PRESET_NOTES, record.preset) ? PRESET_NOTES[record.preset] : null;
+}
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isCap = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 1;
@@ -309,6 +325,31 @@ export function recordsShots(policy) {
 /** The most of a WebSocket frame or an event stream's message kept under `record`, in bytes. */
 export function frameCeiling(record) {
   return fullBodies(record) ? FULL_FRAME_LIMIT : FRAME_LIMIT;
+}
+
+/** Bytes in MB, to one decimal place, rounded down: what a server takes is never said to be more than it is. */
+const megabytes = (bytes) => (Math.floor(bytes / 100_000) / 10).toLocaleString('en-US', { minimumFractionDigits: 1 });
+
+/**
+ * What the popup says before Start of a record with snapshots or
+ * screenshots that the next capture cannot keep, or '': with uploading
+ * off, that they are not recorded, since a snapshot is nothing but
+ * references to blobs, which this browser keeps only on their way to a
+ * server (docs/extension.md, Snapshots and screenshots); and against a
+ * server whose last handshake (`features`, null when not known) listed no
+ * `blobs`, that it stores none, and, when its request limit
+ * (`maxChunkBytes`) is under the record's cap, what that leaves of a body
+ * (design 2.5: a request's limit less 65,536 bytes, as text; three
+ * quarters of it in base64).
+ */
+export function shotsNote(record, { uploadEnabled = true, features = null, maxChunkBytes = null } = {}) {
+  if (!(record?.snapshots === true || record?.screenshots === true)) return '';
+  if (!uploadEnabled) return 'Uploading is off: snapshots and screenshots are not recorded, since this browser keeps them only on their way to the server.';
+  if (!Array.isArray(features) || features.includes('blobs')) return '';
+  const limit = Number.isSafeInteger(maxChunkBytes) && maxChunkBytes > 65_536 ? maxChunkBytes - 65_536 : null;
+  const cut = limit !== null && record.bodies !== 'none' && (record.maxBodyBytes ?? Infinity) > limit;
+  const bodies = cut ? `, and bodies are limited to about ${megabytes(limit)} MB (${megabytes(Math.floor(limit / 4) * 3)} MB binary)` : '';
+  return `This server does not store snapshots or screenshots${bodies}; the server operator can enable blobs.`;
 }
 
 /** A cap as the popup and Settings name it. */

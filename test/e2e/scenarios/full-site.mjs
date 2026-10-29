@@ -1,13 +1,15 @@
-// A Full-site walkthrough in real Chrome, with snapshots and screenshots:
-// what design 16.2 step 22 records, chosen as Custom in the popup, since the
-// Full site preset stays hidden until its other streams are built (design
-// 16.2, step 24): every body with no limit, Actions, Outlines, Page
-// snapshots, Screenshots and Reload open tabs at Start, against the
-// reference server with the blobs feature.
+// A Full-site walkthrough in real Chrome: the Full site preset chosen in
+// the popup (design 2.2: every body with no limit, Actions, Outlines, Page
+// snapshots, Screenshots, Console, Storage and Reload open tabs at Start),
+// against the reference server with the blobs feature.
 //
 //   node test/e2e/scenarios/full-site.mjs
 //
-// The snapshot cases page of the fixture site (/snapshot/cases) is open
+// The popup offers Full site, says what it records and costs, that
+// screenshots are not masked, and with uploading off that snapshots and
+// screenshots are not recorded; a switch changed makes it Custom, and Full
+// site picked again sets it back. The snapshot cases page of the fixture
+// site (/snapshot/cases) is open
 // before Start, and reloaded by it, so that its first page is recorded
 // whole. Its load is snapshotted once it settles, with a screenshot; a
 // person shows a dialog, which changes what the page shows by removing a
@@ -49,16 +51,34 @@ await h.scenario('full-site', async (t) => {
   await ready(page);
   const tabId = await ext.tabIdOf(page);
 
-  t.section('Custom, with snapshots');
-  await ext.chooseRecording({ bodies: 'all', cap: null, actions: true, outlines: true, snapshots: true, screenshots: true, reloadAtStart: false });
-  const unreloaded = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === false, { what: 'Snapshots chosen, no reload' });
-  await ext.chooseRecording({ reloadAtStart: true });
-  const chosen = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === true, { what: 'Snapshots chosen' });
+  t.section('Full site');
+  await ext.chooseRecording({ preset: 'full' });
+  const chosen = await ext.waitForPopup((p) => p.record?.preset === 'full' && p.record.presetNote !== null, { what: 'Full site chosen' });
   t.check(
-    'the popup offers Page snapshots, Screenshots and Reload open tabs at Start under Custom, says screenshots are not masked, that the first page of open tabs is incomplete only while the reload is off, and still offers no Full site',
-    chosen.record.preset === 'custom' && chosen.record.screenshots === true && chosen.record.screenshotNote === true && unreloaded.record.reloadNote === true && chosen.record.reloadNote === false &&
-      !chosen.record.presets.includes('full') && chosen.record.summary.includes('snapshots, screenshots, open tabs reloaded at Start'),
-    JSON.stringify({ chosen: chosen.record, unreloaded: unreloaded.record.reloadNote }),
+    'the popup offers Full site, which switches on every stream and the reload with every body kept, and says what it stores an hour and that screenshots are not masked',
+    chosen.record.presets.includes('full') && chosen.record.bodies === 'all' && chosen.record.cap === 'none' && chosen.record.snapshots === true && chosen.record.screenshots === true &&
+      chosen.record.console === 'browser' && chosen.record.storage === true && chosen.record.reloadAtStart === true &&
+      chosen.record.summary === 'Requests and responses, all bodies with no size limit, WebSocket frames up to 1 MiB, actions, outlines, snapshots, screenshots, console, storage, open tabs reloaded at Start' &&
+      /about 50–150 MB stored per hour of use/i.test(chosen.record.presetNote) && /Screenshots are not masked/.test(chosen.record.presetNote) && chosen.record.screenshotNote === true && chosen.record.reloadNote === false && chosen.record.blobsNote === null,
+    JSON.stringify(chosen.record),
+  );
+  // With uploading off, snapshots and screenshots stay off, which the popup says under the Record choice.
+  await ext.setSettings({ uploadEnabled: false });
+  const offline = await ext.waitForPopup((p) => p.record?.blobsNote !== null, { what: 'the note with uploading off' });
+  t.check(
+    'with uploading off, the popup says under Full site that snapshots and screenshots are not recorded, and why',
+    offline.record.preset === 'full' && /^Uploading is off: snapshots and screenshots are not recorded, since this browser keeps them only on their way to the server/.test(offline.record.blobsNote),
+    JSON.stringify({ note: offline.record.blobsNote, streamsOpen: offline.record.streamsOpen }),
+  );
+  await ext.setSettings({ uploadEnabled: true });
+  await ext.chooseRecording({ reloadAtStart: false });
+  const unreloaded = await ext.waitForPopup((p) => p.record?.preset === 'custom' && p.record.reloadAtStart === false, { what: 'Full site without the reload' });
+  await ext.chooseRecording({ preset: 'full' });
+  const again = await ext.waitForPopup((p) => p.record?.preset === 'full' && p.record.reloadAtStart === true, { what: 'Full site picked again' });
+  t.check(
+    'a switch changed makes the choice Custom, with no preset note, and the reload off says the first page of open tabs is incomplete; Full site picked again sets every switch back',
+    unreloaded.record.presetNote === null && unreloaded.record.reloadNote === true && again.record.reloadNote === false && again.record.presetNote !== null && again.record.blobsNote === null,
+    JSON.stringify({ unreloaded: unreloaded.record, again: again.record.preset }),
   );
   const navigations = [];
   page.on('framenavigated', (frame) => {
@@ -68,8 +88,9 @@ await h.scenario('full-site', async (t) => {
   const { captureId, policy } = started.state;
   await ext.waitForAttached([tabId]);
   t.check(
-    'the capture pins snapshots, screenshots and the reload on the site of the tab, nothing turned off',
-    policy?.snapshots === true && policy.screenshots === true && policy.reloadAtStart === true && policy.server?.blobs === true && !policy.off && h.canonical(policy.pages) === h.canonical(['blog.example.test']),
+    'the capture pins Full site: every body with no limit, snapshots, screenshots, console, storage and the reload on the site of the tab, nothing turned off',
+    policy?.preset === 'full' && policy.bodies === 'all' && policy.maxBodyBytes === null && policy.snapshots === true && policy.screenshots === true && policy.console === 'browser' && policy.storage === 'changes' &&
+      policy.reloadAtStart === true && policy.server?.blobs === true && !policy.off && h.canonical(policy.pages) === h.canonical(['blog.example.test']),
     JSON.stringify(policy),
   );
 

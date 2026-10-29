@@ -47,7 +47,7 @@ await h.scenario('standard-outlines', async (t) => {
   t.check(
     'the Record choice offers Standard, which switches on Actions and Outlines over Network only, and shows the Pages line',
     record.preset === 'standard' && record.actions === true && record.outlines === true && record.bodies === 'text' &&
-      h.canonical(idle.record.presets) === h.canonical(['network', 'light', 'standard', 'custom']) &&
+      h.canonical(idle.record.presets) === h.canonical(['network', 'light', 'standard', 'full', 'custom']) &&
       idle.record.actions === true && idle.record.outlines === true &&
       idle.record.summary === 'Requests and responses, text bodies up to 2 MB, actions, outlines' &&
       idle.pages?.text === 'blog.example.test',

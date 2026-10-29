@@ -225,14 +225,23 @@ project uses [Semantic Versioning](https://semver.org/).
   Upgrades).
 - The popup chooses what to **Record**: Network only, Light, which adds
   **Actions** (below), Standard, which adds **Outlines** (below) to Light,
-  or Custom, with **Streams** for the body settings, Bodies (Text, All or
-  None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit), Actions,
-  Outlines, Page snapshots, Screenshots, Console (Off or Browser
+  Full site, or Custom, with **Streams** for the body settings, Bodies
+  (Text, All or None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit),
+  Actions, Outlines, Page snapshots, Screenshots, Console (Off or Browser
   messages), Storage and Reload open tabs at Start (all below). Each
   change is saved at once, and while recording the controls show what the
-  capture started with. Settings has the same choice. The preset that
-  records more of the page, Full site, comes in a later version, once its
-  WACZ additions are built.
+  capture started with. Settings has the same choice. **Full site** keeps
+  every body, of every type and with no size limit, and is Standard with
+  Page snapshots, Screenshots, Console (Browser messages), Storage and
+  Reload open tabs at Start, to study or rebuild a site; under it the
+  popup says it stores about 50–150 MB an hour of use, that screenshots
+  are not masked and that storage often holds sign-in tokens, which are
+  not either, and before Start, when uploading is off, that snapshots and
+  screenshots are not recorded, since the browser keeps them only on their
+  way to the server, or when the server does not offer blobs, that it
+  stores none and how large a body it takes. Network only stays the
+  default, and no setting, of release 1.0 or since, is made Full site but
+  by choosing it.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,

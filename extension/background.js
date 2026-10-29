@@ -2406,7 +2406,7 @@ function handshake(ctx) {
     .then(async (caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
-      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features);
+      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features, ctx.uploader.maxChunkBytes);
       if (caps && !ctx.uploader.features.includes('blobs')) await blobsWithdrawn(ctx);
     })
     .finally(() => {
@@ -2441,11 +2441,13 @@ const FEATURES_KEPT_MS = 10 * 60_000;
 
 /**
  * Keep what a server said it offers, for the popup, which says before Start
- * when page activity would stay in this browser (see paintPageNote() in
- * popup.js). Best-effort.
+ * when page activity would stay in this browser, and when snapshots and
+ * screenshots would not be kept and how large a body the server takes (see
+ * paintPageNote() in popup.js): its features and its request limit.
+ * Best-effort.
  */
-function rememberFeatures(serverBase, features) {
-  return chrome.storage.local.set({ serverFeatures: { serverBase, features, at: Date.now() } }).catch(() => {});
+function rememberFeatures(serverBase, features, maxChunkBytes = null) {
+  return chrome.storage.local.set({ serverFeatures: { serverBase, features, maxChunkBytes: Number.isSafeInteger(maxChunkBytes) ? maxChunkBytes : null, at: Date.now() } }).catch(() => {});
 }
 
 /**
@@ -2456,7 +2458,7 @@ async function learnFeatures(config) {
   const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
   if (serverFeatures?.serverBase === config.serverBase && Date.now() - serverFeatures.at < FEATURES_KEPT_MS) return;
   const uploader = new Uploader(config);
-  if (await uploader.handshake()) await rememberFeatures(config.serverBase, uploader.features);
+  if (await uploader.handshake()) await rememberFeatures(config.serverBase, uploader.features, uploader.maxChunkBytes);
 }
 
 /** Chrome's major version, for the policy. */

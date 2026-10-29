@@ -508,7 +508,10 @@ export class Extension {
               storageNote: $('#storageNote') ? visible('#storageNote') : null,
               screenshotNote: visible('#screenshotNote'),
               reloadNote: $('#reloadNote') ? visible('#reloadNote') : null,
-              blobsNote: $('#blobsNote') && visible('#blobsNote') ? $('#blobsNote').textContent : null,
+              // Shown, and not inside a closed <details>, as Streams is until it is opened.
+              blobsNote: $('#blobsNote') && visible('#blobsNote') && !$('#blobsNote').closest('details:not([open])') ? $('#blobsNote').textContent : null,
+              // The note under a preset that has one, Full site's; null in a release without it, or when hidden.
+              presetNote: $('#presetNote') && visible('#presetNote') && !$('#presetNote').closest('details:not([open])') ? $('#presetNote').textContent : null,
               summary: $('#recordSummary').textContent,
               disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true) && ($('#outlines')?.disabled ?? true),
               streamsOpen: $('#streams').open,

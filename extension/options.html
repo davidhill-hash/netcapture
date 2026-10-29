@@ -9,6 +9,7 @@
       h2 { font-size: 15px; margin: 28px 0 6px; }
       label { display: block; margin-top: 12px; font-weight: 500; }
       .hint { color: #6e6e73; font-weight: 400; font-size: 12.5px; margin-top: 2px; }
+      .hint.warn { color: #8b5a00; }
       input[type='text'], input[type='password'], input[type='number'], textarea, select {
         width: 100%; box-sizing: border-box; padding: 7px 9px; margin-top: 4px;
         border: 1px solid #d2d2d7; border-radius: 6px; font: inherit;
@@ -64,11 +65,18 @@
         Network only with Actions: what happens on the page as well, which
         <code>netcapture timeline</code> reads with the requests. Standard is
         Light with Outlines: what the page showed, which
-        <code>netcapture outline</code> reads. Custom is any choice of the
-        settings below that is no preset's.
+        <code>netcapture outline</code> reads. Full site keeps every body,
+        of every type and with no size limit, and is Standard with Page
+        snapshots, Screenshots, Console, Storage and Reload open tabs at
+        Start, to study or rebuild a site: about 50–150 MB stored per hour of
+        use. Its snapshots and screenshots need uploading on and a server
+        with the blobs feature: this browser keeps them only on their way to
+        the server. Custom is any choice of the settings below that is no
+        preset's.
       </div>
       <select id="preset"></select>
       <div class="hint" id="recordSummary"></div>
+      <div class="hint warn" id="presetNote" hidden></div>
     </label>
     <label>Response bodies
       <select id="bodies">

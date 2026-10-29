@@ -3,7 +3,7 @@
 // Settings share: showing a record, or a capture's pinned policy, in them,
 // and the record a change to them makes. The rules are policy.js's.
 
-import { BODY_CAPS, OFFERED_PRESETS, PRESET_LABELS, capLabel, presetRecord, recordSummary, withSwitches } from './policy.js';
+import { BODY_CAPS, OFFERED_PRESETS, PRESET_LABELS, capLabel, presetNote, presetRecord, recordSummary, withSwitches } from './policy.js';
 
 /** A cap as a <select> value: bytes, or 'none' for No limit. */
 const capValue = (cap) => (cap === null ? 'none' : String(cap));
@@ -34,7 +34,8 @@ function setOptions(select, options, value) {
  * { preset, bodies, cap } <select>s, the `actions`, `outlines`,
  * `snapshots`, `screenshots` and `reloadAtStart` checkboxes, an optional
  * `console` <select> (Off, Browser messages) and `storage` checkbox (on for
- * `changes`), and an optional `summary` element.
+ * `changes`), an optional `summary` element, and an optional `note`
+ * element, shown with the preset's note (presetNote()) and hidden without.
  *
  * Record offers the presets this version offers and Custom, and Cap the caps
  * of policy.js. Each also offers the value shown when it is not one of those,
@@ -63,6 +64,13 @@ export function showRecord(controls, record, { disabled = false } = {}) {
   if (controls.console) controls.console.value = record.console === 'browser' ? 'browser' : 'off';
   if (controls.storage) controls.storage.checked = record.storage === 'changes';
   if (controls.summary) controls.summary.textContent = recordSummary(record);
+  if (controls.note) {
+    const note = presetNote(record);
+    controls.note.textContent = note ?? '';
+    // Settings hide by the attribute, the popup by its class.
+    controls.note.hidden = !note;
+    controls.note.classList.toggle('hidden', !note);
+  }
   for (const control of switchesOf(controls)) control.disabled = disabled;
 }
 

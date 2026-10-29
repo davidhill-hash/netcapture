@@ -14,8 +14,8 @@ import * as h from '../lib/index.mjs';
 const PROJECT = 'blog';
 const TEXT_BYTES = 3_000_000;
 const BINARY_BYTES = 300_000;
-/** The Record choices this version offers: Full site records streams it does not. */
-const OFFERED = ['network', 'light', 'standard', 'custom'];
+/** The Record choices this version offers. */
+const OFFERED = ['network', 'light', 'standard', 'full', 'custom'];
 
 await h.scenario('recording-settings', async (t) => {
   const ref = await h.startReferenceServer({ dataDir: await h.newDir('server') });

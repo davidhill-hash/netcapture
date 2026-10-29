@@ -123,7 +123,7 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
-| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the nine settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version, once its WACZ additions are built; its Page snapshots, Screenshots, Console, Storage and Reload open tabs at Start are offered under Custom meanwhile. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Full site** keeps every body, of every type and with no size limit, and is Standard with **Page snapshots**, **Screenshots**, **Console** (Browser messages), **Storage** and **Reload open tabs at Start**: the whole site, to study or rebuild it, which `netcapture snapshot`, the reports and `netcapture export --format wacz` or `--format bundle` read ([docs/export.md](export.md)); the popup says it stores about 50–150 MB an hour of use (design 13.2), that screenshots are not masked, and that storage often holds sign-in tokens, which are not either. Its snapshots and screenshots need uploading on and a server with the `blobs` feature, and the popup says so before Start when either is missing (see [Snapshots and screenshots](#snapshots-and-screenshots)); without them it records the rest. No setting is ever made Full site but by choosing it: Network only stays the default, an upgrade keeps what was chosen, and nine settings that happen to be Full site's, chosen one by one, are named Full site. **Custom** is any other choice of the nine settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. With **Response bodies** set to everything and No limit, as for a capture of a whole site, a WebSocket frame or an event stream's message is kept up to 1 MiB (1,048,576 bytes), where otherwise up to 65,536 bytes. A request body is kept whatever the setting, up to what Chrome hands over (see [Limitations](#limitations)). A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
@@ -813,14 +813,17 @@ With **Screenshots** on, it records what the tab showed too, as an image.
 Both are kept as blobs, so both need a server whose operator lists the
 [`blobs` feature](protocol.md#blobs); on a server without it, or with
 uploading off, the policy pins them off (`off: {"snapshots": "server"}`),
-and the popup says so before Start. With uploading off this differs from
-the design, whose Full site keeps everything in the browser then (design
-13.5): a snapshot is nothing but references to its blobs, this version
-keeps blobs in the browser only on their way to a server (a capture
-recorded with uploading off keeps its bodies inline in its entries), and
-**Save .har** carries no event's blobs, so a snapshot recorded locally
-could never be read back. Keeping them, and saving them with the HAR, is
-left for when the Full site preset is offered. `netcapture snapshot` writes a
+and the popup says so before Start, under the Record choice: "Uploading is
+off: snapshots and screenshots are not recorded, since this browser keeps
+them only on their way to the server", or that the server does not store
+them, with how large a body it takes when that is less than the record
+keeps. This holds for **Full site** too, which records the rest with
+uploading off, and differs from the design, whose Full site keeps
+everything in the browser then (design 13.5): a snapshot is nothing but
+references to its blobs, this version keeps blobs in the browser only on
+their way to a server (a capture recorded with uploading off keeps its
+bodies inline in its entries), and **Save .har** carries no event's
+blobs, so a snapshot recorded locally could never be read back. `netcapture snapshot` writes a
 snapshot as a folder, `netcapture screenshot` a screenshot as its file
 ([docs/cli.md](cli.md)), and the web UI's Snapshots tab lists a capture's
 snapshots, each to download as that folder, zipped, while the server serves
@@ -963,8 +966,9 @@ recording took more than its budget allows. It judges by the median and
 by most calls, never by one: a shared machine can pause any one call far
 past the budget, so the first call and the largest are notes. These are numbers of fast
 hardware, and the slowed run an estimate: the serializer is still to be
-measured on a mid-range Windows machine, which has to be done before a
-release offers the Full site preset (design risk 3), and has not been yet.
+measured on a mid-range Windows machine, which design risk 3 asks for
+before release 1.3.0, the first to offer the Full site preset, is tagged,
+and which has not been done yet.
 
 ### Browser messages and storage
 
