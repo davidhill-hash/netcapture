@@ -128,22 +128,26 @@ function whole(value, max = Number.MAX_SAFE_INTEGER) {
 
 /**
  * A token bucket of `rate` a second and `burst` per tab, and a count against
- * `perCapture`, for one kind. take() says whether one more may be recorded;
- * what may not is held as the gap to say, with how many and since when.
+ * `perCapture`, for one kind, or two that share it (storage and idb). take()
+ * says whether one more may be recorded; what may not is held as the gap to
+ * say, with how many, since when, and of which kinds.
  */
 class Limiter {
   constructor(kind, { rate, burst, perCapture }, now) {
     Object.assign(this, { kind, rate, burst, perCapture, now });
     this.count = 0;
     this.buckets = new Map();
-    /** The gaps to say, by `${tab}\n${reason}`: { reason, tab, since, dropped }. */
+    /** The gaps to say, by `${tab}\n${reason}`: { reason, tab, since, dropped, kinds }. */
     this.gaps = new Map();
   }
 
-  /** null when one more may be recorded, and is counted; else why not, 'rate-limit' or 'cap'. With `rate` false, only the cap counts. */
-  take(tab, { rate = true } = {}) {
+  /**
+   * null when one more of `kind` may be recorded, and is counted; else why
+   * not, 'rate-limit' or 'cap'. With `rate` false, only the cap counts.
+   */
+  take(tab, { rate = true, kind = this.kind } = {}) {
     const now = this.now();
-    if (this.count >= this.perCapture) return this.drop(tab, 'cap', now);
+    if (this.count >= this.perCapture) return this.drop(tab, 'cap', now, kind);
     if (!rate) {
       this.count += 1;
       return null;
@@ -153,16 +157,18 @@ class Limiter {
     bucket.tokens = Math.min(this.burst, bucket.tokens + (Math.max(0, now - bucket.at) / 1000) * this.rate);
     bucket.at = now;
     this.buckets.set(key, bucket);
-    if (bucket.tokens < 1) return this.drop(tab, 'rate-limit', now);
+    if (bucket.tokens < 1) return this.drop(tab, 'rate-limit', now, kind);
     bucket.tokens -= 1;
     this.count += 1;
     return null;
   }
 
-  drop(tab, reason, now) {
+  /** `n` of `kind` not recorded, for `reason`: held as the gap to say. */
+  drop(tab, reason, now, kind = this.kind, n = 1) {
     const key = `${tab ?? ''}\n${reason}`;
-    const gap = this.gaps.get(key) ?? { reason, tab, since: now, dropped: 0 };
-    gap.dropped += 1;
+    const gap = this.gaps.get(key) ?? { reason, tab, since: now, dropped: 0, kinds: new Set() };
+    gap.dropped += n;
+    gap.kinds.add(kind);
     this.gaps.set(key, gap);
     return reason;
   }
@@ -222,8 +228,10 @@ export class ActivityRecorder {
     this.logSince = new Map();
     /** What each storage area holds, as the agents last reported it: area key -> Map(key -> fingerprint() of its value). */
     this.areas = new Map();
-    /** The schemas recorded, by `${area}\n${db}`, as JSON, and the databases of each area. */
+    /** The schemas recorded of each area's databases: area key -> Map(db -> JSON), at most STORAGE_LIMITS.areas areas. */
     this.schemas = new Map();
+    /** The areas whose databases past those the agent reads were said as a gap. */
+    this.unread = new Set();
     /** The storage keys whose databases are tracked, by tab; the schema reads waiting for the list to settle. */
     this.tracked = new Map();
     this.listTimers = new Map();
@@ -265,11 +273,24 @@ export class ActivityRecorder {
    */
   record(limiter, fields, blobs = [], { rate = true } = {}) {
     if (this.closed) return null;
-    if (limiter.take(fields.tab ?? null, { rate })) {
+    if (limiter.take(fields.tab ?? null, { rate, kind: fields.kind })) {
       this.gapSoon();
       return null;
     }
     return this.page.emit(fields, blobs);
+  }
+
+  /**
+   * `n` reports of `kind` from tab `tab` that a limit of STORAGE_LIMITS keeps
+   * out, as an area or a database past the most told apart: a `cap` gap,
+   * said as the others are, so that what is not recorded never reads as
+   * nothing having happened. Resolves at once.
+   */
+  refuse(tab, kind, n = 1) {
+    if (this.closed) return Promise.resolve();
+    this.limiters.storage.drop(tab ?? null, 'cap', this.now(), kind, n);
+    this.gapSoon();
+    return Promise.resolve();
   }
 
   /** The gaps held are said once a second has passed since the first. */
@@ -283,7 +304,7 @@ export class ActivityRecorder {
 
   sayGaps() {
     for (const limiter of Object.values(this.limiters)) {
-      for (const gap of limiter.gaps.values()) this.page.gap({ reason: gap.reason, since: gap.since, dropped: gap.dropped, kinds: [limiter.kind], tab: gap.tab });
+      for (const gap of limiter.gaps.values()) this.page.gap({ reason: gap.reason, since: gap.since, dropped: gap.dropped, kinds: [...gap.kinds], tab: gap.tab });
       limiter.gaps.clear();
     }
   }
@@ -481,7 +502,7 @@ export class ActivityRecorder {
       }
       const total = whole(item.total) ?? items.length;
       if (!model) {
-        if (this.areas.size >= STORAGE_LIMITS.areas) return Promise.resolve();
+        if (this.areas.size >= STORAGE_LIMITS.areas) return this.refuse(source.tabId, 'storage');
         model = new Map(items.map(([k, value]) => [k, fingerprint(value)]));
         this.areas.set(key, model);
         baseline = { items, total };
@@ -507,7 +528,7 @@ export class ActivityRecorder {
     } else {
       if (!Array.isArray(item.ops)) return Promise.resolve();
       if (!model) {
-        if (this.areas.size >= STORAGE_LIMITS.areas) return Promise.resolve();
+        if (this.areas.size >= STORAGE_LIMITS.areas) return this.refuse(source.tabId, 'storage');
         model = new Map();
         this.areas.set(key, model);
       }
@@ -678,9 +699,18 @@ export class ActivityRecorder {
   agentSchema(source, item) {
     if (!this.fromAgent(source) || !isObject(item) || !Array.isArray(item.databases) || !str(source.origin) || source.origin === 'null') return Promise.resolve();
     const area = this.areaKey(source, 'local');
+    // At most as many origins' databases are told apart as areas.
+    if (!this.schemas.has(area) && this.schemas.size >= STORAGE_LIMITS.areas) return this.refuse(source.tabId, 'idb');
     const known = this.schemas.get(area) ?? new Map();
     const listed = new Set();
-    let complete = whole(item.total) === item.databases.length;
+    const total = whole(item.total);
+    let complete = total === item.databases.length;
+    // The databases past those the agent reads (page/storage.js LIMITS.databases), said once an origin.
+    const unread = (total ?? 0) - Math.min(item.databases.length, STORAGE_LIMITS.databases);
+    if (unread > 0 && !this.unread.has(area)) {
+      this.unread.add(area);
+      this.refuse(source.tabId, 'idb', unread);
+    }
     const base = { ...this.agentEnvelope(source, item.at), origin: clip(source.origin, 2048) };
     for (const raw of item.databases.slice(0, STORAGE_LIMITS.databases)) {
       if (!isObject(raw) || !str(raw.name)) continue;
@@ -693,7 +723,10 @@ export class ActivityRecorder {
       const version = whole(raw.version);
       const json = JSON.stringify([version ?? null, all]);
       if (known.get(raw.name) === json) continue;
-      if (!known.has(raw.name) && known.size >= STORAGE_LIMITS.databases) continue;
+      if (!known.has(raw.name) && known.size >= STORAGE_LIMITS.databases) {
+        this.refuse(source.tabId, 'idb');
+        continue;
+      }
       known.set(raw.name, json);
       // As many of its stores as fit, its first.
       const stores = [];

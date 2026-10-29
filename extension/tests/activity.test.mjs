@@ -477,6 +477,40 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
+  // Schemas past the rate they share with storage.
+  const { activity, events } = makeRecorder({ limits: { ...ACTIVITY_LIMITS, storage: { rate: 1000, burst: 2, perCapture: 100 } } });
+  await activity.agentSchema(agent(), { at: 1, total: 4, databases: Array.from({ length: 4 }, (_, i) => ({ name: `db${i}`, version: 1, stores: [] })) });
+  await activity.drain();
+  const gap = events.find((e) => e.kind === 'gap');
+  check('schemas dropped for the rate they share with storage are a gap of idb events, not of storage', () => {
+    assert.deepEqual([gap?.reason, gap?.kinds, gap?.dropped], ['rate-limit', ['idb'], 2]);
+  });
+}
+
+{
+  // More areas than the worker tells apart, and more databases.
+  const { activity, events, page } = makeRecorder({ pages: 'all', limits: { ...ACTIVITY_LIMITS, storage: { rate: 1e6, burst: 1e6, perCapture: 1e6 } } });
+  for (let i = 0; i <= STORAGE_LIMITS.areas; i++) {
+    const url = `https://site-${i}.example.com/`;
+    page.track(100 + i, url);
+    await activity.agentStorage(agent({ tabId: 100 + i, url }), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['k', 'v']] });
+  }
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ name: `db${i}`, version: 1, stores: [] }));
+  await activity.agentSchema(agent(), { at: 1, total: STORAGE_LIMITS.databases, databases: many(STORAGE_LIMITS.databases) });
+  await activity.agentSchema(agent(), { at: 2, total: 60, databases: [...many(STORAGE_LIMITS.databases - 1), { name: 'late', version: 1, stores: [] }] });
+  await activity.drain();
+  const gaps = events.filter((e) => e.kind === 'gap').map((e) => [e.reason, e.kinds.join(), e.dropped, e.tab]);
+  check('an area past those the worker tells apart is a cap gap of storage, never nothing at all', () => {
+    assert.equal(events.filter((e) => e.kind === 'storage').length, STORAGE_LIMITS.areas);
+    assert.ok(gaps.some((g) => g[0] === 'cap' && g[1] === 'storage' && g[2] === 1 && g[3] === 100 + STORAGE_LIMITS.areas), JSON.stringify(gaps));
+  });
+  check("a database past those an origin's are told apart by, and those the agent does not read, are a cap gap of idb", () => {
+    assert.ok(!events.some((e) => e.kind === 'idb' && e.db === 'late'));
+    assert.ok(gaps.some((g) => g[0] === 'cap' && g[1] === 'idb' && g[2] === 1 + (60 - STORAGE_LIMITS.databases) && g[3] === 7), JSON.stringify(gaps));
+  });
+}
+
+{
   // Two large areas read at once: every part of each baseline is kept, the rate counting each baseline once.
   const { activity, events } = makeRecorder({ limits: { ...ACTIVITY_LIMITS, storage: { rate: 1, burst: 2, perCapture: 1000 } } });
   const items = Array.from({ length: 60 }, (_, i) => [`key-${i}`, `value ${i} `.padEnd(1000, 'x')]);

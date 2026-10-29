@@ -992,26 +992,27 @@ with the entries to any server.
   DOMStorage and IndexedDB domains, so the [page agent](#the-page-agent)
   reads storage from inside the page, in its isolated world, which shares
   the frame's origin, and so its storage, with none of the page's scripts.
-  It hooks nothing, and a page cannot tell it is read. Nothing is read in
-  a frame inside an element **Never describe** keeps out, checked again
-  at each read, since a page can move a frame. Once armed, it
-  reads its frame's `localStorage` and `sessionStorage` as a baseline, at
-  most 1,000 keys of each, and then about once a second, sending what
-  changed: less often where a read costs more, so that reading takes at
-  most 0.4% of the main thread, but at least every 10 seconds, and every
-  10 seconds while the page is hidden; once more as the page is hidden or
-  goes, and at Stop, which waits for it. Local storage is the origin's in
-  every tab, so the service worker keeps what each area held as last
-  read, and records a change two agents see once: each key with a
-  fingerprint of its value, its length and a hash, never the value. A
-  value over 8 KB is recorded by its length and the SHA-256 of what masking left of it; on a
-  server with the `blobs` feature, for a capture whose bodies are stored
-  once, as a blob, which the event refers to, at most once a minute for a
-  key, since a page may write a large value at every change, and only
-  while the blobs waiting in this browser are under their limit and one
-  upload carries it; the digest says why otherwise. At most 50 events a second a
-  tab, after a burst of 100, and 10,000 a capture, the schemas counted
-  with them.
+  It hooks nothing, and a page cannot tell it is read. Nothing is read in a
+  frame inside an element **Never describe** keeps out, checked again at
+  each read, since a page can move a frame. Once armed, it reads its frame's
+  `localStorage` and `sessionStorage` as a baseline, at most 1,000 keys of
+  each, and then about once a second, sending what changed: less often where
+  a read costs more, so that reading takes at most 0.4% of the main thread,
+  but at least every 10 seconds, and every 10 seconds while the page is
+  hidden; once more as the page is hidden or goes, and at Stop, which waits
+  for it. Local storage is the origin's in every tab, so the service worker
+  keeps what each area held as last read, and records a change two agents
+  see once: each key with a fingerprint of its value, its length and a hash,
+  never the value. A value over 8 KB is recorded by its length and the
+  SHA-256 of what masking left of it; on a server with the `blobs` feature,
+  for a capture whose bodies are stored once, as a blob, which the event
+  refers to, at most once a minute for a key, since a page may write a large
+  value at every change, and only while the blobs waiting in this browser
+  are under their limit and one upload carries it; the digest says why
+  otherwise. At most 50 events a second a tab, after a burst of 100, and
+  10,000 a capture, the schemas counted with them, and at most 500 areas and
+  50 databases an origin told apart; what is over is a `gap` that names the
+  kinds left out.
 - **IndexedDB schemas.** The agent lists its origin's databases and opens
   each without a version, which never upgrades it, for its stores, their
   key paths and indexes, and how many records each holds, never a record:

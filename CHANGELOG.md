@@ -773,7 +773,9 @@ project uses [Semantic Versioning](https://semver.org/).
   records a value over 8 KB by its length and digest, or as a blob for a
   capture whose bodies are stored once, at most once a minute a key and
   while the local queue of blobs has room, and records at most 50 events a
-  second a tab after a burst of 100, and 10,000 a capture. With Mask
+  second a tab after a burst of 100, and 10,000 a capture, and tells
+  apart at most 500 areas and 50 databases an origin, a `gap` naming the
+  kinds left out of each. With Mask
   credentials on, a value is masked whole when its key names a
   credential, when it is a card number, and when it is any state a
   credential field held, as typed, however short, as a page that stores a
