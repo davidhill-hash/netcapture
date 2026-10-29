@@ -404,6 +404,29 @@ const strings = (value) => JSON.stringify(value);
   });
 }
 
+{
+  // Two large areas read at once: every part of each baseline is kept, the rate counting each baseline once.
+  const { activity, events } = makeRecorder({ limits: { ...ACTIVITY_LIMITS, storage: { rate: 1, burst: 2, perCapture: 1000 } } });
+  const items = Array.from({ length: 60 }, (_, i) => [`key-${i}`, `value ${i} `.padEnd(1000, 'x')]);
+  await activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 60, items });
+  await activity.agentStorage(agent(), { at: 1, area: 'session', op: 'baseline', total: 60, items });
+  await activity.drain();
+  check("a baseline's parts after its first take nothing of the rate: one read is no burst of changes", () => {
+    const parts = events.filter((e) => e.op === 'baseline');
+    assert.ok(parts.length > 4, String(parts.length));
+    assert.equal(parts.reduce((n, e) => n + e.items, 0), 120);
+    assert.ok(!events.some((e) => e.kind === 'gap'));
+  });
+}
+
+{
+  const { activity, events } = makeRecorder();
+  activity.logEnabled({ tabId: 7, sessionId: 'W1' }, 0);
+  activity.forgetSession({ tabId: 7, sessionId: 'W1' });
+  await activity.handleEvent({ tabId: 7, sessionId: 'W1' }, 'Log.entryAdded', logEntry({}));
+  check('a session that went is forgotten, and a message said on it then is not recorded', () => assert.deepEqual(events, []));
+}
+
 // --- IndexedDB schemas ---------------------------------------------------------------
 
 const POSTS = { name: 'posts', keyPath: 'id', autoIncrement: true, count: 3, indexes: [{ name: 'by_title', keyPath: 'title', unique: false, multiEntry: false }] };

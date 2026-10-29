@@ -113,10 +113,14 @@ class Limiter {
     this.gaps = new Map();
   }
 
-  /** null when one more may be recorded, and is counted; else why not, 'rate-limit' or 'cap'. */
-  take(tab) {
+  /** null when one more may be recorded, and is counted; else why not, 'rate-limit' or 'cap'. With `rate` false, only the cap counts. */
+  take(tab, { rate = true } = {}) {
     const now = this.now();
     if (this.count >= this.perCapture) return this.drop(tab, 'cap', now);
+    if (!rate) {
+      this.count += 1;
+      return null;
+    }
     const key = tab ?? '';
     const bucket = this.buckets.get(key) ?? { tokens: this.burst, at: now };
     bucket.tokens = Math.min(this.burst, bucket.tokens + (Math.max(0, now - bucket.at) / 1000) * this.rate);
@@ -221,10 +225,14 @@ export class ActivityRecorder {
     return page.recorded.has(tabId) && page.recordable(page.tabs.get(tabId)?.url);
   }
 
-  /** Record `fields` of `kind`'s limiter; null when a cap or the rate keeps it out. */
-  record(limiter, fields, blobs = []) {
+  /**
+   * Record `fields` of `kind`'s limiter; null when a cap or the rate keeps
+   * it out. With `rate` false, only the capture's cap does: the parts of a
+   * baseline after its first are one read, not a burst of changes.
+   */
+  record(limiter, fields, blobs = [], { rate = true } = {}) {
     if (this.closed) return null;
-    if (limiter.take(fields.tab ?? null)) {
+    if (limiter.take(fields.tab ?? null, { rate })) {
       this.gapSoon();
       return null;
     }
@@ -323,7 +331,7 @@ export class ActivityRecorder {
     this.logSince.set(ActivityRecorder.sessionKey(target), at);
   }
 
-  /** A session went: what it was enabled at is forgotten. */
+  /** A session went (Target.detachedFromTarget): what it was enabled at is forgotten. */
   forgetSession(target) {
     this.logSince.delete(ActivityRecorder.sessionKey(target));
   }
@@ -561,6 +569,7 @@ export class ActivityRecorder {
           detail: { items: parts[i] },
         },
         blobs[i],
+        { rate: i === 0 },
       );
     }
   }

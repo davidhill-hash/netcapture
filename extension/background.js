@@ -547,6 +547,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   // The browser's log, and the Storage domain's word that a page's databases changed.
   if (live.activity && ACTIVITY_EVENTS.has(method)) live.activity.handleEvent(source, method, params).catch((err) => console.warn('[har] activity event failed', method, String(err)));
+  if (live.activity && method === 'Target.detachedFromTarget' && params?.sessionId) live.activity.forgetSession({ tabId: source.tabId, sessionId: params.sessionId });
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
