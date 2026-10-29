@@ -709,7 +709,11 @@ what is not a letter, a digit, `.`, `_`, `-`, `{` or `}` written `_`
 (`screens/GET_blog.example.com_admin_posts_{postId}_edit`). A file of
 `scripts/` and `styles/` is named by its URL's path, each segment so, a
 path that ends with `/` as `index`, and a query as `.q` and 8 hex digits of
-its hash, so that two URLs are never one file; one URL is written once,
+its hash; a path that is also a directory of another's, as `/js` is of
+`/js/app.js`, or that another URL's path already is once made a name and
+set in one case, is written beside it as `.~` and 8 hex digits of a hash
+of its URL, which no URL's path makes, so that two URLs are never one file
+and no file is a directory; one URL is written once,
 from the newest capture that stored it. Its latest outline, snapshot and
 screenshot are those of the newest capture that recorded one, read with
 `view=events`, `view=event` and `view=blob`; the snapshot's resources

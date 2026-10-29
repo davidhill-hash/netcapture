@@ -1012,7 +1012,8 @@ project uses [Semantic Versioning](https://semver.org/).
   latest snapshot as `snapshot` writes it and its latest screenshot; each
   origin's OpenAPI document; the channels; coverage with the resources
   never stored; the scripts and stylesheets the captures stored, by their
-  URLs' paths, a query told apart by a hash, the other assets stored as
+  URLs' paths, a query told apart by a hash, as is a path that is also
+  another's directory, the other assets stored as
   blobs by digest, and `urls.json` naming each file's URLs and capture.
   It reads blobs with `view=blob`, every one checked against its digest,
   and bodies kept in entries with `view=entry`; with `--secrets strip`,

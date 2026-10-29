@@ -84,6 +84,34 @@ function codePath(url) {
   return `${slug(parsed.host, 80)}/${name}`;
 }
 
+/**
+ * Where each of `items`, the scripts and stylesheets in the order of their
+ * URLs, is written: a Map of each to its path, by its URL (codePath()).
+ * A path that is also a directory of another's, as /js is of /js/app.js
+ * and a of a/index, or that another URL's path already is once made a
+ * name and set in one case, as a file system that ignores case sees it,
+ * is written beside it as `<path>.~` and 8 hex digits of a hash of its
+ * URL, which no URL's path makes (slug() writes ~ as _): no file is ever
+ * a directory too, whatever order they come in.
+ */
+function codePaths(items) {
+  const base = (item) => `${item.type === 'stylesheet' ? 'styles' : 'scripts'}/${codePath(item.url)}`;
+  const dirs = new Set();
+  for (const item of items) {
+    const parts = base(item).toLowerCase().split('/');
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
+  }
+  const taken = new Set();
+  const out = new Map();
+  for (const item of items) {
+    let path = base(item);
+    if (dirs.has(path.toLowerCase()) || taken.has(path.toLowerCase())) path = `${path}.~${hash8(item.url)}`;
+    taken.add(path.toLowerCase());
+    out.set(item, path);
+  }
+  return out;
+}
+
 /** Whether `dir` is a directory with something in it. */
 async function holdsFiles(dir) {
   try {
@@ -113,8 +141,12 @@ export async function exportBundle(ctx, id) {
   const wrote = { files: 0, bytes: 0 };
   const put = async (path, bytes) => {
     const at = join(root, ...path.split('/'));
-    await mkdir(dirname(at), { recursive: true });
-    await writeFile(at, bytes);
+    try {
+      await mkdir(dirname(at), { recursive: true });
+      await writeFile(at, bytes);
+    } catch (err) {
+      fail(`could not write ${plain(join(out, path), 1000)}: ${plain(err?.code ?? err?.message ?? err, 200)}`);
+    }
     wrote.files += 1;
     wrote.bytes += bytes.length;
   };
@@ -238,13 +270,8 @@ export async function exportBundle(ctx, id) {
   }
   const urls = {};
   const files = { scripts: 0, styles: 0, assets: 0, bytes: 0 };
-  const paths = new Set();
-  const codeFile = (item) => {
-    let path = `${item.type === 'stylesheet' ? 'styles' : 'scripts'}/${codePath(item.url)}`;
-    if (paths.has(path.toLowerCase())) path = `${path}.${hash8(item.url)}`;
-    paths.add(path.toLowerCase());
-    return path;
-  };
+  const items = [...code.values()].sort((a, b) => (a.url < b.url ? -1 : 1));
+  const pathOf = codePaths(items);
   // From --file, each body the HAR holds of those URLs, the last of each: a download's blobs are put back as text.
   const fromFile = new Map();
   if (!online) {
@@ -258,13 +285,13 @@ export async function exportBundle(ctx, id) {
     if (!isObject(content) || typeof content.text !== 'string') return null;
     return content.encoding === 'base64' ? Buffer.from(content.text, 'base64') : Buffer.from(content.text, 'utf8');
   };
-  for (const item of [...code.values()].sort((a, b) => (a.url < b.url ? -1 : 1))) {
+  for (const item of items) {
     let bytes = null;
     if (!online) bytes = bodyOf(fromFile.get(item.url));
     else if (item.blob) bytes = hasBlobs ? await blobReader(client, item.capture, project)(item.blob) : null;
     else bytes = bodyOf(await client.entry(item.capture, project, item.n));
     if (!bytes) continue;
-    const path = codeFile(item);
+    const path = pathOf.get(item);
     await put(path, Buffer.from(bytes));
     urls[path] = { url: item.url, capture: item.capture };
     files[item.type === 'stylesheet' ? 'styles' : 'scripts'] += 1;

@@ -208,6 +208,50 @@ try {
     assert.match(offline.stdout, /note {7}from a local HAR: no snapshot, screenshot, outline or blob, which a server serves/);
     assert.ok(existsSync(join(dir, 'offline', 'coverage.json')));
   });
+
+  // A HAR whose scripts' and stylesheets' URL paths are both a file and a directory of another, in either order.
+  const T = Date.parse('2026-10-27T12:00:00Z');
+  /** A local HAR of a page of blog.example.com and `files`, each { url, type, text }. */
+  const harOf = (files) => {
+    let n = 0;
+    const entry = (url, type, mimeType, text) => ({
+      pageref: 'page_1', startedDateTime: new Date(T + n * 10).toISOString(), time: 5, _resourceType: type, _tabId: 3, _frameId: 'TOP', _requestId: `R${++n}`,
+      request: { method: 'GET', url, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 0 },
+      response: { status: 200, statusText: 'OK', headers: [{ name: 'Content-Type', value: mimeType }], cookies: [], content: { size: text.length, mimeType, text }, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: -1 },
+      cache: {}, timings: { send: 0, wait: 5, receive: 0 },
+    });
+    const entries = [entry(`${BLOG}/admin/posts`, 'Document', 'text/html', PAGE)];
+    for (const f of files) entries.push(entry(f.url, f.type, f.type === 'Stylesheet' ? 'text/css' : 'application/javascript', f.text));
+    return JSON.stringify({ log: { version: '1.2', creator: { name: 'netcapture', version: '1.0.0' }, pages: [{ id: 'page_1', startedDateTime: new Date(T).toISOString(), title: 'Posts' }], entries } });
+  };
+  const nested = [
+    // A file, then a directory of the same name: /js, then /js/app.js.
+    { url: `${BLOG}/js`, type: 'Script', text: 'window.js = 1;' },
+    { url: `${BLOG}/js/app.js`, type: 'Script', text: 'window.app = 2;' },
+    // A directory, then a file of its name: /lib/x.js sorts before /lib~, whose ~ is written _ and dropped.
+    { url: `${BLOG}/lib/x.js`, type: 'Script', text: 'window.x = 3;' },
+    { url: `${BLOG}/lib~`, type: 'Script', text: 'window.lib = 4;' },
+    // A path and the same path ending with /: a and a/index.
+    { url: `${BLOG}/css/a`, type: 'Stylesheet', text: '.a{}' },
+    { url: `${BLOG}/css/a/`, type: 'Stylesheet', text: '.a-index{}' },
+  ];
+  await writeFile(join(dir, 'nested.har'), harOf(nested));
+  const clash = await run(['export', '--format', 'bundle', '--file', join(dir, 'nested.har'), '--out', join(dir, 'nested')], { secret: null });
+  const clashFiles = clash.code === 0 ? await filesOf(join(dir, 'nested')) : new Map();
+  check('a script or a stylesheet whose path is also a directory of another, in either order, is written beside it under a name no URL makes, and urls.json says which', () => {
+    assert.equal(clash.code, 0, clash.stderr);
+    const urls = JSON.parse(clashFiles.get('urls.json')?.toString() ?? '{}');
+    const byUrl = new Map(Object.entries(urls).map(([path, v]) => [v.url, path]));
+    for (const f of nested) {
+      const path = byUrl.get(f.url);
+      assert.ok(path, `${f.url}: ${JSON.stringify(urls)}`);
+      assert.equal(clashFiles.get(path)?.toString(), f.text, path);
+    }
+    assert.equal(byUrl.get(`${BLOG}/js/app.js`), 'scripts/blog.example.com/js/app.js');
+    assert.equal(byUrl.get(`${BLOG}/lib/x.js`), 'scripts/blog.example.com/lib/x.js');
+    assert.equal(byUrl.get(`${BLOG}/css/a/`), 'styles/blog.example.com/css/a/index');
+    for (const url of [`${BLOG}/js`, `${BLOG}/lib~`, `${BLOG}/css/a`]) assert.match(byUrl.get(url), /\.~[0-9a-f]{8}$/, url);
+  });
 } finally {
   await reference.stop();
   await rm(dir, { recursive: true, force: true });
