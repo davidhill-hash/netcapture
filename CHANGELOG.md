@@ -1015,9 +1015,10 @@ project uses [Semantic Versioning](https://semver.org/).
   and the files it loaded, its latest outline as `outline` prints it, its
   latest snapshot as `snapshot` writes it and its latest screenshot; each
   origin's OpenAPI document, named by its scheme and host; the channels; coverage with the resources
-  never stored; the scripts and stylesheets the captures stored, by their
-  URLs' paths, a query told apart by a hash, as is a path that is also
-  another's directory, the other assets stored as
+  never stored; the scripts and stylesheets the captures stored, each
+  known by Chrome's type of it, or by its MIME type in a HAR of another
+  tool, which gives none, by their URLs' paths, a query told apart by a
+  hash, as is a path that is also another's directory, the other assets stored as
   blobs by digest, and `urls.json` naming each file's URLs and capture.
   It reads blobs with `view=blob`, every one checked against its digest,
   and bodies kept in entries from the chunk that holds them, each chunk

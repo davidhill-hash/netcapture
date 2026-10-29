@@ -11,9 +11,11 @@
 // apart, the assets by digest, and urls.json naming each. With --secrets
 // strip, the default, the capture recorded with masking off gives no
 // snapshot or outline, and keep takes them; a directory that is not empty
-// is refused; and from a local --file, the reports, the scripts the HAR
+// is refused; from a local --file, the reports, the scripts the HAR
 // holds and its outlines, one the same as an earlier one too, and a note
-// that the rest is the server's, its scripts read a body at a time.
+// that the rest is the server's, its scripts read a body at a time; and a
+// HAR of another tool, whose entries have no Chrome type, from --file and
+// imported, its scripts and stylesheets known by their MIME types.
 //
 //   node cli/tests/bundle-command.test.mjs
 
@@ -287,6 +289,44 @@ try {
     assert.equal(byUrl.get(`${BLOG}/lib/x.js`), 'scripts/blog.example.com/lib/x.js');
     assert.equal(byUrl.get(`${BLOG}/css/a/`), 'styles/blog.example.com/css/a/index');
     for (const url of [`${BLOG}/js`, `${BLOG}/lib~`, `${BLOG}/css/a`]) assert.match(byUrl.get(url), /\.~[0-9a-f]{8}$/, url);
+  });
+
+  // A HAR of another tool, as Firefox and Playwright write one: no entry has
+  // Chrome's type (`_resourceType`), so its scripts and stylesheets are
+  // known by their responses' MIME types; read from --file, and imported to
+  // the server, from which their bodies, kept in their entries, are read
+  // with view=chunk.
+  const SHOP = 'https://shop.example.com';
+  const other = [
+    { url: `${SHOP}/static/app.js`, mimeType: 'application/javascript', text: 'window.app = "other tool";' },
+    { url: `${SHOP}/static/legacy.js`, mimeType: 'text/javascript; charset=utf-8', text: 'var legacy = 1;' },
+    { url: `${SHOP}/static/module.mjs`, mimeType: 'text/ecmascript', text: 'export const m = 1;' },
+    { url: `${SHOP}/static/site.css`, mimeType: 'text/css; charset=utf-8', text: '.shop{color:teal}' },
+    { url: `${SHOP}/static/data.txt`, mimeType: 'text/plain', text: 'not code' },
+    { url: `${SHOP}/static/config.json`, mimeType: 'application/json', text: '{"code":false}' },
+  ];
+  const otherHar = JSON.parse(harOf([]));
+  otherHar.log.creator = { name: 'Firefox', version: '140.0' };
+  otherHar.log.entries = [harEntry(0, `${SHOP}/cart`, 'Document', 'text/html', PAGE), ...other.map((f, i) => harEntry(i + 1, f.url, null, f.mimeType, f.text))];
+  for (const e of otherHar.log.entries) for (const key of Object.keys(e)) if (key.startsWith('_')) delete e[key];
+  await writeFile(join(dir, 'other-tool.har'), JSON.stringify(otherHar));
+  const fromOther = await run(['export', '--format', 'bundle', '--file', join(dir, 'other-tool.har'), '--out', join(dir, 'other-tool')], { secret: null });
+  const otherFiles = fromOther.code === 0 ? await filesOf(join(dir, 'other-tool')) : new Map();
+  const imported = await run(['import', join(dir, 'other-tool.har'), '--project', 'acme-shop', '--label', 'other tool'], { base });
+  const fromImported = imported.code === 0 ? await run(['export', '--format', 'bundle', '--project', 'acme-shop', '--out', join(dir, 'imported')], { base }) : imported;
+  const importedFiles = fromImported.code === 0 ? await filesOf(join(dir, 'imported')) : new Map();
+  check("a HAR of another tool, whose entries have no Chrome type: its scripts and stylesheets known by their MIME types, from --file and imported to the server, and nothing else", () => {
+    assert.ok(otherHar.log.entries.every((e) => !('_resourceType' in e)));
+    for (const [what, made, written] of [['--file', fromOther, otherFiles], ['imported', fromImported, importedFiles]]) {
+      assert.equal(made.code, 0, `${what}: ${made.stderr}`);
+      assert.equal(written.get('scripts/shop.example.com/static/app.js')?.toString(), other[0].text, what);
+      assert.equal(written.get('scripts/shop.example.com/static/legacy.js')?.toString(), other[1].text, what);
+      assert.equal(written.get('scripts/shop.example.com/static/module.mjs')?.toString(), other[2].text, what);
+      assert.equal(written.get('styles/shop.example.com/static/site.css')?.toString(), other[3].text, what);
+      const code = [...written.keys()].filter((p) => p.startsWith('scripts/') || p.startsWith('styles/')).sort();
+      assert.deepEqual(code, ['scripts/shop.example.com/static/app.js', 'scripts/shop.example.com/static/legacy.js', 'scripts/shop.example.com/static/module.mjs', 'styles/shop.example.com/static/site.css'], what);
+      assert.match(made.stdout, /^ {2}files {6}3 scripts, 1 stylesheet, 0 assets /m, what);
+    }
   });
 
   // One API at two origins of one host: plain HTTP and HTTPS.

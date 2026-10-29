@@ -69,6 +69,17 @@ const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/|(?:text|applica
 /** The kinds of static file a rebuild bundle writes by their URL's path (export --format bundle). */
 const CODE_TYPES = new Set(['script', 'stylesheet']);
 /**
+ * Which of CODE_TYPES a static file is: Chrome's type of it, or, for an
+ * entry of none, as a HAR of another tool holds, its response's MIME type
+ * (bodyKind()); null for any other.
+ */
+function codeType(entry) {
+  const type = String(entry._resourceType ?? '').toLowerCase();
+  if (type) return CODE_TYPES.has(type) ? type : null;
+  const kind = bodyKind(entry.response?.content?.mimeType);
+  return kind === 'js' ? 'script' : kind === 'css' ? 'stylesheet' : null;
+}
+/**
  * On a response's content that holds no text, the end of the text it
  * stands for, as a string: the reader (reader.mjs) puts the end of a
  * script's or a stylesheet's blob here, where its sourceMappingURL is,
@@ -452,8 +463,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!/^https?:\/\//i.test(url) || url.length > 2048 || own(digest.assets, url)) return;
     const state = fetchState(entry);
     // A script's or a stylesheet's body kept in its entry: where it is, for the rebuild bundle.
-    const type = String(entry._resourceType ?? '').toLowerCase();
-    if (state.s === 'stored' && CODE_TYPES.has(type)) Object.assign(state, { n, t: type });
+    const type = codeType(entry);
+    if (state.s === 'stored' && type) Object.assign(state, { n, t: type });
     const key = maskedUrl(url);
     const was = own(digest.fetched, key);
     if (was && FETCH_RANK.indexOf(was.s) <= FETCH_RANK.indexOf(state.s)) return;
@@ -477,8 +488,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!/^https?:\/\//i.test(url) || url.length > 2048) return;
     if (!own(digest.assets, url) && assets >= ASSETS_MAX) return;
     if (!own(digest.assets, url)) assets += 1;
-    const type = String(raw._resourceType ?? '').toLowerCase();
-    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100), ...(CODE_TYPES.has(type) ? { type } : {}) });
+    const type = codeType(raw);
+    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100), ...(type ? { type } : {}) });
   }
   // Where a tab's requests are filed: its routes, from events, and its pages' documents.
   const routes = new Map(Object.entries(state?.routes ?? {}).map(([tab, route]) => [tab, [route]]));

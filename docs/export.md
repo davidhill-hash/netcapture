@@ -721,7 +721,11 @@ from the newest capture that stored it. Its latest outline, snapshot and
 screenshot are those of the newest capture that recorded one, read with
 `view=events`, `view=event` and `view=blob`; the snapshot's resources
 missing from its capture are looked up in the project's others, as
-`netcapture snapshot` looks them up. A script's or a stylesheet's body is
+`netcapture snapshot` looks them up. A script or a stylesheet is one by
+Chrome's type of it (`_resourceType`), or, in an entry of no type, as a
+HAR of another tool such as Firefox or Playwright holds, by its response's
+MIME type: `text/css`, or one that names `javascript` or `ecmascript`,
+never by its URL. A script's or a stylesheet's body is
 read from its blob, or, when its entry kept it, from the chunk that holds
 it with `view=chunk`, each chunk once for all the bodies it holds, where
 the reports' digests say it is, or with `view=entry`, which reads a
