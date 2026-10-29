@@ -1,0 +1,312 @@
+// A WACZ that `netcapture export --format wacz` writes, opened in
+// ReplayWeb.page, as a person opens one (design 11.12 and decision 4): a
+// smoke test, run by CI in a job that does not block a merge, as the WACZ
+// validators are. ReplayWeb.page is AGPL-3.0 and no dependency of
+// netcapture: a pinned release is downloaded from the npm registry when the
+// test runs, checked against its published integrity, served from
+// 127.0.0.1 with the WACZ, and never kept in the repository.
+//
+//   node test/replay/replaywebpage.mjs
+//   REPLAYWEBPAGE_TGZ=<replaywebpage-2.5.3.tgz> node test/replay/replaywebpage.mjs
+//
+// It needs the network to fetch the release, unless REPLAYWEBPAGE_TGZ names
+// the tarball already downloaded (which is checked all the same), and a
+// Chrome, as the browser tests find one (CHROME_PATH). Chrome is headless,
+// on a new profile, and loads nothing but what the local server serves.
+//
+// The WACZ is written by cli/wacz.mjs from a capture made here: a page and
+// its stylesheet and image, a WebSocket, a DOM snapshot of the page with a
+// word that only the snapshot holds, and a screenshot, its bytes and the
+// image's taken by Chrome itself. ReplayWeb.page must list the page by its
+// title, show its screenshot as the page's thumbnail, replay the page
+// styled from the archive with its image, find it by the snapshot's word,
+// and serve the snapshot's document and the socket's frames from their
+// records.
+
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { extname, join, normalize, sep } from 'node:path';
+
+import { createWaczWriter, fileSink } from '../../cli/wacz.mjs';
+import { resourcePath } from '../../cli/lib/snapshot-folder.mjs';
+import * as h from '../e2e/lib/index.mjs';
+
+/** The release run, and the integrity the npm registry publishes for its tarball. */
+export const REPLAYWEBPAGE = Object.freeze({
+  version: '2.5.3',
+  tarball: 'https://registry.npmjs.org/replaywebpage/-/replaywebpage-2.5.3.tgz',
+  integrity: 'sha512-nCj2PSON3BxeSJKE8AsYPyULv0XPZKJWfy4l9PyQre9SqwLZ+WKZVs/sfLqPOQ4GrH+0YkjbwOhr8cSTH08gsQ==',
+});
+
+const ORIGIN = 'https://blog.example.test';
+const PAGE_URL = `${ORIGIN}/smoke`;
+/** A word only the snapshot holds: the page's own HTML does not. */
+const SNAPSHOT_WORD = 'quokkaword';
+const T0 = Date.UTC(2026, 9, 27, 9);
+
+/** The release's tarball: REPLAYWEBPAGE_TGZ, or fetched; either checked against its integrity. */
+async function tarball(dir) {
+  let bytes;
+  if (process.env.REPLAYWEBPAGE_TGZ) bytes = await readFile(process.env.REPLAYWEBPAGE_TGZ);
+  else {
+    const res = await fetch(REPLAYWEBPAGE.tarball);
+    if (!res.ok) throw new Error(`${REPLAYWEBPAGE.tarball}: ${res.status}`);
+    bytes = Buffer.from(await res.arrayBuffer());
+  }
+  const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+  if (integrity !== REPLAYWEBPAGE.integrity) throw new Error(`replaywebpage ${REPLAYWEBPAGE.version}: integrity ${integrity}, the registry publishes ${REPLAYWEBPAGE.integrity}`);
+  const file = join(dir, `replaywebpage-${REPLAYWEBPAGE.version}.tgz`);
+  await writeFile(file, bytes);
+  // Extracted in a directory of its own, and only read from: its files are served, never run here.
+  execFileSync('tar', ['-xzf', file, '-C', dir]);
+  return join(dir, 'package');
+}
+
+/** A server on 127.0.0.1 of the release's files and of `wacz` at /archive.wacz, with ranges, as ReplayWeb.page reads a WACZ by its parts. */
+async function serve(root, wacz) {
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml', '.wasm': 'application/wasm' };
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname);
+    asked.push(path);
+    try {
+      let bytes;
+      let type;
+      if (path === '/archive.wacz') {
+        bytes = wacz;
+        type = 'application/octet-stream';
+      } else {
+        const file = normalize(join(root, path === '/' ? 'index.html' : path));
+        if (!file.startsWith(root + sep)) throw new Error('outside');
+        if (!(await stat(file)).isFile()) throw new Error('not a file');
+        bytes = await readFile(file);
+        type = TYPES[extname(file)] ?? 'application/octet-stream';
+      }
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+      const head = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
+      if (range) {
+        const start = Number(range[1]);
+        const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+        res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${bytes.length}`, 'content-length': end - start + 1 });
+        res.end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
+        return;
+      }
+      res.writeHead(200, { ...head, 'content-length': bytes.length });
+      res.end(req.method === 'HEAD' ? undefined : bytes);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () =>
+    new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+  return { url: `http://127.0.0.1:${server.address().port}`, asked, close };
+}
+
+/** An entry of the capture, as the extension records one. */
+function entry(ms, url, { type, mime, text, encoding, status = 200, headers = [], pageref = 'page_1', ...extra }) {
+  return {
+    pageref,
+    startedDateTime: new Date(T0 + ms).toISOString(),
+    time: 5,
+    request: { method: 'GET', url, httpVersion: 'http/1.1', headers: [{ name: 'Host', value: new URL(url).host }], queryString: [], cookies: [], headersSize: -1, bodySize: 0 },
+    response: {
+      status,
+      statusText: status === 101 ? 'Switching Protocols' : 'OK',
+      httpVersion: 'http/1.1',
+      headers: [...(mime ? [{ name: 'Content-Type', value: mime }] : []), ...headers],
+      cookies: [],
+      content: { size: text?.length ?? 0, mimeType: mime ?? '', ...(text !== undefined ? { text } : {}), ...(encoding ? { encoding } : {}) },
+      redirectURL: '',
+      headersSize: -1,
+      bodySize: -1,
+    },
+    cache: {},
+    timings: { send: 0, wait: 5, receive: 0 },
+    _resourceType: type,
+    _loaderId: 'L1',
+    ...extra,
+  };
+}
+
+/** The WACZ of a capture made here, its images Chrome's: { bytes, summary }. */
+async function makeWacz(dir, { png, webp }) {
+  const blobs = new Map();
+  const put = (bytes) => {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8');
+    const digest = `sha256:${createHash('sha256').update(buf).digest('hex')}`;
+    blobs.set(digest, buf);
+    return { digest, bytes: buf.length };
+  };
+  const page = `<!doctype html><html><head><title>Smoke page</title><link rel="stylesheet" href="/smoke.css"></head><body><h1 id="heading">Archived heading</h1><img id="logo" src="/logo.png" width="40" height="30"></body></html>`;
+  const snapshot = put(
+    `<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1; url=${PAGE_URL}; t=1"><html><head><title>Smoke page</title><link rel="stylesheet" href="${resourcePath(`${ORIGIN}/smoke.css`)}"></head>` +
+      `<body><h1 id="heading">Archived heading</h1><p>A ${SNAPSHOT_WORD} the page showed after a click.</p><img src="${resourcePath(`${ORIGIN}/logo.png`)}"></body></html>`,
+  );
+  const shot = put(webp);
+  const sheet = 'h1 { color: rgb(0, 128, 0); }';
+  const frames = [
+    { type: 'send', time: (T0 + 400) / 1000, opcode: 1, data: '{"type":"subscribe","channel":"posts"}' },
+    { type: 'receive', time: (T0 + 450) / 1000, opcode: 1, data: '{"event":"post.updated","id":42}' },
+  ];
+  const ws = { _requestId: 'ws.1', _tabId: 3 };
+  const entries = [
+    entry(0, PAGE_URL, { type: 'Document', mime: 'text/html; charset=utf-8', text: page }),
+    entry(50, `${ORIGIN}/smoke.css`, { type: 'Stylesheet', mime: 'text/css', text: sheet }),
+    entry(60, `${ORIGIN}/logo.png`, { type: 'Image', mime: 'image/png', text: png.toString('base64'), encoding: 'base64' }),
+    entry(300, 'wss://blog.example.test/live', { type: 'WebSocket', status: 101, headers: [{ name: 'Upgrade', value: 'websocket' }, { name: 'Connection', value: 'Upgrade' }], _segment: 0, ...ws }),
+    entry(300, 'wss://blog.example.test/live', { type: 'WebSocket', status: 101, _segment: 1, _webSocketMessages: frames, ...ws }),
+  ];
+  const events = [
+    { id: 'r.1', kind: 'snapshot', t: T0 + 1000, tab: 3, top: true, url: PAGE_URL, page: 'page_1', reason: 'load', title: 'Smoke page', detail: { format: 'snapshot/1', doc: { mimeType: 'text/html', _blob: snapshot }, resources: [] } },
+    { id: 'r.2', kind: 'screenshot', t: T0 + 1010, tab: 3, top: true, url: PAGE_URL, page: 'page_1', reason: 'load', w: 320, h: 200, detail: { image: { mimeType: 'image/webp', encoding: 'base64', _blob: shot } } },
+  ];
+  const path = join(dir, 'archive.wacz');
+  const sink = await fileSink(path);
+  const writer = await createWaczWriter({
+    sink,
+    capture: { id: '20261027-090000-smoke', project: 'blog', label: 'smoke', policy: { preset: 'full', maskCredentials: true } },
+    software: 'netcapture smoke test',
+    created: new Date(T0),
+    blob: async (digest) => blobs.get(digest) ?? null,
+  });
+  writer.page({ id: 'page_1', startedDateTime: new Date(T0).toISOString(), title: 'Smoke page', _tabId: 3 });
+  for (const [n, e] of entries.entries()) await writer.entry(e, n);
+  for (const e of events) await writer.event(e);
+  const summary = await writer.finish();
+  await sink.close();
+  return { bytes: await readFile(path), summary };
+}
+
+/** In the page: the elements matching `selector` in the document and in every shadow root under it. */
+function deepAll(selector) {
+  const out = [];
+  const walk = (root) => {
+    out.push(...root.querySelectorAll(selector));
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot);
+  };
+  walk(document);
+  return out;
+}
+
+await h.scenario('replaywebpage', async (t) => {
+  t.section('the release');
+  const dir = await h.newDir('replaywebpage');
+  const root = await tarball(dir);
+  t.check(`ReplayWeb.page ${REPLAYWEBPAGE.version} downloaded, its integrity the registry's`, true, root);
+
+  const { browser } = await h.launchChrome({ extension: null });
+  // The images Chrome encodes itself: the screenshot as WebP, as the extension records one.
+  const drawn = await h.openPage(browser);
+  await drawn.setViewport({ width: 320, height: 200 });
+  await drawn.setContent('<body style="margin:0;background:#1d6fe0"><h1 style="color:#fff;font:40px sans-serif;margin:40px">netcapture</h1></body>');
+  const webp = Buffer.from(await drawn.screenshot({ type: 'webp', quality: 60 }));
+  const png = Buffer.from(await drawn.screenshot({ type: 'png', clip: { x: 0, y: 0, width: 40, height: 30 } }));
+  await drawn.close();
+  const { bytes, summary } = await makeWacz(dir, { png, webp });
+  t.check('the WACZ holds the page, its socket, its snapshot and its thumbnail', summary.pages === 1 && summary.websockets === 1 && summary.snapshots === 1 && summary.thumbnails === 1 && summary.texts === 1, JSON.stringify(summary));
+
+  const server = await serve(root, bytes);
+  try {
+    t.section('ReplayWeb.page');
+    const source = `${server.url}/archive.wacz`;
+    const ui = await h.openPage(browser);
+    const away = [];
+    ui.on('request', (req) => {
+      if (!req.url().startsWith(`${server.url}/`) && !/^(data|blob|about|chrome-extension):/.test(req.url())) away.push(req.url());
+    });
+    await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(source)}`);
+    // The texts of the leaves of every shadow tree, as the page list shows them.
+    const texts = (find) =>
+      eval(find)('*')
+        .filter((el) => el.childElementCount === 0 && el.localName !== 'style')
+        .map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+    const listed = await ui
+      .waitForFunction((read, find) => eval(read)(find).includes('Smoke page'), { polling: 250, timeout: 60_000 }, `(${texts})`, `(${deepAll})`)
+      .then(() => true, () => false);
+    t.check('it opens the WACZ and lists the page by its title', listed, listed ? 'listed' : 'not listed within 60 s');
+    const thumbnail = await ui
+      .waitForFunction((find) => eval(find)('img.thumbnail').find((img) => img.complete && img.naturalWidth > 0)?.getAttribute('src') ?? null, { polling: 250, timeout: 30_000 }, `(${deepAll})`)
+      .then((handle) => handle.jsonValue(), () => null);
+    t.check("it shows the page's screenshot as its thumbnail, at urn:thumbnail:<url>", typeof thumbnail === 'string' && thumbnail.endsWith(`/urn:thumbnail:${PAGE_URL}`), String(thumbnail));
+
+    // The replay prefix, from the thumbnail's URL: <prefix>/<ts>id_/urn:thumbnail:<url>.
+    const prefix = typeof thumbnail === 'string' ? thumbnail.slice(0, thumbnail.indexOf('/urn:thumbnail:')) : null;
+    const served = async (url) =>
+      prefix ? ui.evaluate(async (u) => {
+        const res = await fetch(u);
+        return { status: res.status, type: res.headers.get('content-type'), text: await res.text() };
+      }, `${new URL(prefix, server.url).href}/${url}`) : null;
+    const dom = await served(`urn:netcapture:dom:${PAGE_URL}`);
+    t.check(
+      "it serves the snapshot's document from its record, its resources named by their absolute URLs",
+      dom?.status === 200 && /^text\/html/.test(dom.type ?? '') && dom.text.includes(SNAPSHOT_WORD) && dom.text.includes(`href="${ORIGIN}/smoke.css"`),
+      JSON.stringify(dom ? { ...dom, text: dom.text.slice(0, 200) } : null),
+    );
+    const socket = await served('wss://blog.example.test/live');
+    const socketLines = socket?.status === 200 ? socket.text.trim().split('\n').map((line) => JSON.parse(line)) : [];
+    t.check(
+      "it serves the socket's frames from their record, a line of JSON a frame",
+      socketLines.length === 2 && socketLines[1].payloadData === '{"event":"post.updated","id":42}' && /^application\/jsonl/.test(socket.type ?? ''),
+      JSON.stringify(socket ? { ...socket, text: socket.text.slice(0, 200) } : null),
+    );
+
+    // The page replayed: styled by its stylesheet, its image drawn, from the archive.
+    await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(source)}#view=pages&url=${encodeURIComponent(PAGE_URL)}`);
+    const replayed = await h
+      .waitFor(
+        async () => {
+          for (const frame of ui.frames()) {
+            const seen = await frame
+              .evaluate(() => {
+                const heading = document.getElementById('heading');
+                const logo = document.getElementById('logo');
+                return heading ? { color: getComputedStyle(heading).color, image: logo?.naturalWidth ?? 0 } : null;
+              })
+              .catch(() => null);
+            if (seen && seen.color === 'rgb(0, 128, 0)' && seen.image > 0) return seen;
+          }
+          return null;
+        },
+        { timeout: 60_000, what: 'the page replayed' },
+      )
+      .catch(() => null);
+    t.check('it replays the page, styled by its stylesheet and with its image, from the archive', replayed !== null, JSON.stringify(replayed));
+
+    // Found by the word only its snapshot's text holds, which pages.jsonl gives as the page's text.
+    const searched = async (word) =>
+      ui
+        .waitForFunction(
+          (read, find) => {
+            const all = eval(read)(find);
+            const count = all.find((text) => /^\d+ pages?$/.test(text));
+            return count ? { count, text: all.find((text) => text.includes('Archived heading')) ?? null } : null;
+          },
+          { polling: 250, timeout: 30_000 },
+          `(${texts})`,
+          `(${deepAll})`,
+        )
+        .then((handle) => handle.jsonValue(), () => null);
+    await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(source)}#view=pages&query=${SNAPSHOT_WORD}`);
+    const found = await searched(SNAPSHOT_WORD);
+    await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(source)}#view=pages&query=nosuchwordanywhere`);
+    const none = await searched('nosuchwordanywhere');
+    t.check(
+      `a search of its pages for "${SNAPSHOT_WORD}", a word only the snapshot's text holds, finds the page and shows that text; a word in none finds none`,
+      found?.count === '1 page' && found.text?.includes(SNAPSHOT_WORD) && none?.count === '0 pages',
+      JSON.stringify({ found, none }),
+    );
+    t.check('ReplayWeb.page asked for nothing but the local server', away.length === 0, away.slice(0, 5).join(', ') || 'none');
+    await ui.close();
+  } finally {
+    await server.close();
+    // The release is not kept, in the run directory or the logs CI uploads.
+    await rm(root, { recursive: true, force: true });
+    await rm(join(dir, `replaywebpage-${REPLAYWEBPAGE.version}.tgz`), { force: true });
+  }
+});
