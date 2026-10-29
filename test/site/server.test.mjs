@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
+import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, storageCookie, storageEncoded, storageSecrets, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -754,6 +754,34 @@ try {
       '<iframe id="touch" src="frame?token=sm&amp;depth=2"',
     ])
       assert.ok(more.includes(part), part);
+  });
+
+  await check("/storage writes its storage, databases and cookies from secrets its source holds only base64-encoded, and refuses other origins' images", async () => {
+    const res = await fetch(local('/storage?token=st'));
+    assert.equal(res.headers.get('content-security-policy'), "img-src 'self'");
+    const page = await res.text();
+    assert.ok(page.includes(`atob('${storageEncoded('st')}')`), 'the secrets, encoded');
+    assert.deepEqual(JSON.parse(Buffer.from(storageEncoded('st'), 'base64').toString()), storageSecrets('st'));
+    for (const secret of Object.values(storageSecrets('st'))) assert.ok(!page.includes(secret), secret);
+    for (const part of [
+      '<input type="password" id="pw" name="pw" autocomplete="current-password">',
+      "localStorage.setItem('remember', e.target.value)",
+      "localStorage.setItem('password', S.password);",
+      "indexedDB.open(name, version)",
+      "createIndex('by_title', 'title', { unique: false })",
+      "console.error(S.console);",
+      `img.src = '${site.origin('cdn')}/image.png?password=' + encodeURIComponent(S.blocked);`,
+      "indexedDB.deleteDatabase('cache')",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    const cookie = await fetch(local('/storage/cookie?token=st'));
+    assert.deepEqual(cookie.headers.getSetCookie(), [`nc_store=${storageCookie('st')}; Path=/; SameSite=Strict; HttpOnly`, 'nc_refused=1; Path=/; SameSite=None', 'nc_scoped=1; Path=/storage/scoped']);
+    assert.deepEqual(await (await fetch(local('/storage/api?token=st'))).json(), { ok: true });
+    const heavy = await (await fetch(local('/storage/heavy?token=hv&keys=10&size=50', 'app'))).text();
+    assert.ok(heavy.includes("for (let i = 0; i < 10; i++) localStorage.setItem('key-' + i, ('hv-' + i + '-').padEnd(50, 'v'));"), heavy);
+    assert.equal((await fetch(local('/storage/heavy?keys=9000'))).status, 400);
+    assert.equal((await fetch(local('/storage?token=a%20b'))).status, 400);
   });
 
   await check('/snapshot/cases holds what a snapshot is checked against, with its frames, sheets and image', async () => {
