@@ -503,6 +503,7 @@ export class Extension {
               screenshots: $('#screenshots') ? $('#screenshots').checked : null,
               reloadAtStart: $('#reloadAtStart') ? $('#reloadAtStart').checked : null,
               screenshotNote: visible('#screenshotNote'),
+              reloadNote: $('#reloadNote') ? visible('#reloadNote') : null,
               blobsNote: $('#blobsNote') && visible('#blobsNote') ? $('#blobsNote').textContent : null,
               summary: $('#recordSummary').textContent,
               disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true) && ($('#outlines')?.disabled ?? true),

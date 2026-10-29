@@ -100,6 +100,16 @@ const recordControls = {
   reloadAtStart: $('#reloadAtStart'),
   summary: $('#recordSummary'),
 };
+/**
+ * The notes beside the switches: that pixels are never masked, and before
+ * Start, with snapshots on and the reload off, that the page each open tab
+ * shows is snapshotted without what it loaded before Start (design 4.8).
+ */
+function paintRecordNotes(record, recording) {
+  $('#screenshotNote').classList.toggle('hidden', record?.screenshots !== true);
+  $('#reloadNote').classList.toggle('hidden', recording || record?.snapshots !== true || record?.reloadAtStart === true);
+}
+
 /** The record the Record controls show, which a change to them starts from. */
 let shownRecord = null;
 
@@ -111,8 +121,7 @@ let shownRecord = null;
 function paintRecord(state, stored) {
   const recording = Boolean(state.recording);
   const record = recording ? (state.policy ?? state.settings?.record ?? stored) : stored;
-  // Pixels are never masked, which the switch says beside it.
-  $('#screenshotNote').classList.toggle('hidden', record?.screenshots !== true);
+  paintRecordNotes(record, recording);
   // Not while one of them has the focus: a repaint would close an open choice.
   if (!recording && Object.values(recordControls).includes(document.activeElement) && shownRecord) return;
   shownRecord = record;
@@ -128,7 +137,7 @@ for (const control of switchesOf(recordControls)) {
     const next = recordAfter(recordControls, control, shownRecord);
     shownRecord = await saveRecord(next);
     showRecord(recordControls, shownRecord);
-    $('#screenshotNote').classList.toggle('hidden', shownRecord?.screenshots !== true);
+    paintRecordNotes(shownRecord, false);
     if (custom) $('#streams').open = true;
     // The Pages line, with page activity switched on or off.
     paintPages({}, shownRecord, await proposedPages());

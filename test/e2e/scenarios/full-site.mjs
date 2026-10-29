@@ -46,13 +46,15 @@ await h.scenario('full-site', async (t) => {
   const tabId = await ext.tabIdOf(page);
 
   t.section('Custom, with snapshots');
-  await ext.chooseRecording({ bodies: 'all', cap: null, actions: true, outlines: true, snapshots: true, screenshots: true, reloadAtStart: true });
+  await ext.chooseRecording({ bodies: 'all', cap: null, actions: true, outlines: true, snapshots: true, screenshots: true, reloadAtStart: false });
+  const unreloaded = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === false, { what: 'Snapshots chosen, no reload' });
+  await ext.chooseRecording({ reloadAtStart: true });
   const chosen = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === true, { what: 'Snapshots chosen' });
   t.check(
-    'the popup offers Page snapshots, Screenshots and Reload open tabs at Start under Custom, says screenshots are not masked, and still offers no Full site',
-    chosen.record.preset === 'custom' && chosen.record.screenshots === true && chosen.record.screenshotNote === true &&
+    'the popup offers Page snapshots, Screenshots and Reload open tabs at Start under Custom, says screenshots are not masked, that the first page of open tabs is incomplete only while the reload is off, and still offers no Full site',
+    chosen.record.preset === 'custom' && chosen.record.screenshots === true && chosen.record.screenshotNote === true && unreloaded.record.reloadNote === true && chosen.record.reloadNote === false &&
       !chosen.record.presets.includes('full') && chosen.record.summary.includes('snapshots, screenshots, open tabs reloaded at Start'),
-    JSON.stringify(chosen.record),
+    JSON.stringify({ chosen: chosen.record, unreloaded: unreloaded.record.reloadNote }),
   );
   const navigations = [];
   page.on('framenavigated', (frame) => {
@@ -307,5 +309,11 @@ async function serveFolder(dir) {
     }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { url: `http://127.0.0.1:${server.address().port}`, missed, close: () => new Promise((resolve) => server.close(resolve)) };
+  // Every connection is closed with the server: a socket Chrome opened ahead and never sent a request on would hold close() up for a minute.
+  const close = () =>
+    new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+  return { url: `http://127.0.0.1:${server.address().port}`, missed, close };
 }

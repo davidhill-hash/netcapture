@@ -708,6 +708,8 @@ project uses [Semantic Versioning](https://semver.org/).
   recording starts, on the page sites, is reloaded once attached, so that
   its first page is recorded whole; a page a form submitted is loaded again
   at its URL, never submitted again. The policy pins it as `reloadAtStart`.
+  With Page snapshots on and the switch off, the popup says the first page
+  of each tab open is incomplete.
 - `netcapture snapshot <id> <ref>` writes a snapshot, named or the next one
   after an event or a request in its tab, as a folder that opens from disk:
   `index.html`, the frames' documents in `s/`, every resource, stylesheet
