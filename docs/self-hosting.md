@@ -91,7 +91,10 @@ time, and the application gives it 300 seconds: a project whose captures
 keep more than about 15,000 reference objects that were not read before
 (an estimate, at about 50 reads a second) cannot be reported or swept in
 that time, and `gc` gets the `504` Vercel answers. The references it read
-are cached, so running it again gets further.
+are cached, so running it again gets further. A rebuild bundle
+(`export --format bundle`) reads, besides what the reports read, each
+chunk that holds a script or a stylesheet kept in its entry once, and a
+blob for each file it writes ([docs/export.md](export.md#bundle)).
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as

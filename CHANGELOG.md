@@ -1019,7 +1019,9 @@ project uses [Semantic Versioning](https://semver.org/).
   another's directory, the other assets stored as
   blobs by digest, and `urls.json` naming each file's URLs and capture.
   It reads blobs with `view=blob`, every one checked against its digest,
-  and bodies kept in entries with `view=entry`; with `--secrets strip`,
+  and bodies kept in entries from the chunk that holds them, each chunk
+  once, with `view=chunk`, or with `view=entry` from a server without
+  chunk views; with `--secrets strip`,
   the default, it leaves out the outlines and snapshots of captures
   recorded with Mask credentials off. From `--file`, the reports and the
   scripts and stylesheets the HAR holds. The reports' digests name where

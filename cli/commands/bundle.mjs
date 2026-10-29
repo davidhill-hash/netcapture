@@ -18,7 +18,9 @@
 // The reports are read as every report reads them, with the cache; then
 // what the folders hold is read from the server: events with view=events
 // and view=event, blobs with view=blob and bodies kept in their entries
-// with view=entry, every blob checked against its digest. A screen's
+// from the chunk that holds them with view=chunk, each chunk once, or with
+// view=entry from a server without chunk views, every blob checked against
+// its digest. A screen's
 // latest outline, snapshot and screenshot are those of its newest capture
 // that recorded one. With `--secrets strip`, the default, the snapshots and
 // outlines of a capture not masked as it was recorded, which hold what was
@@ -38,6 +40,7 @@ import { fmtBytes } from '../lib/format.mjs';
 import { outlineLines } from '../lib/outline.mjs';
 import { buildSnapshotFolder, extensionOf } from '../lib/snapshot-folder.mjs';
 import { buildResourceCoverage } from '../inventory/coverage.mjs';
+import { maskedUrl } from '../inventory/mask.mjs';
 import { harItems } from '../inventory/har-split.mjs';
 import { FORMAT, buildInventory, canonicalJson } from '../inventory/merge.mjs';
 import { openApiDocument } from '../inventory/openapi.mjs';
@@ -138,7 +141,6 @@ export async function exportBundle(ctx, id) {
   if (!screens.length && !inventory.endpoints.length) fail(`${plain(inventory.project, 80)} has no screens and no endpoints to bundle`);
   const project = inventory.project;
   const resources = buildResourceCoverage({ screens, captures, inventory });
-  const wrote = { files: 0, bytes: 0 };
   const put = async (path, bytes) => {
     const at = join(root, ...path.split('/'));
     try {
@@ -147,8 +149,6 @@ export async function exportBundle(ctx, id) {
     } catch (err) {
       fail(`could not write ${plain(join(out, path), 1000)}: ${plain(err?.code ?? err?.message ?? err, 200)}`);
     }
-    wrote.files += 1;
-    wrote.bytes += bytes.length;
   };
   const json = (value) => Buffer.from(`${canonicalJson(value)}\n`, 'utf8');
   await mkdir(root, { recursive: true });
@@ -171,6 +171,7 @@ export async function exportBundle(ctx, id) {
   const features = Array.isArray(caps?.features) ? caps.features : [];
   const hasEvents = online && features.includes('events') && views.includes('events') && views.includes('event');
   const hasBlobs = online && features.includes('blobs') && views.includes('blob');
+  const hasChunks = online && views.includes('chunk');
   const byId = new Map(captures.map((c) => [c.id, c]));
   // Whether a capture's events and snapshots go in: with --secrets strip, only one masked as it was recorded.
   const shown = (capture) => secrets === 'keep' || byId.get(capture)?.policy?.maskCredentials === true;
@@ -192,14 +193,63 @@ export async function exportBundle(ctx, id) {
     }
   }
   const fallback = async (urls) => new Map(urls.filter((url) => stored.has(url)).map((url) => [url, stored.get(url)]));
-
-  // --- a folder a screen --------------------------------------------------------------
-  const done = { screens: 0, snapshots: 0, screenshots: 0, outlines: 0, left: 0 };
-  const taken = new Set();
   const latestOf = (s, kind) =>
     (s.latest ?? [])
       .filter((l) => l.kind === kind && /^e\d+$/.test(l.ref))
       .sort((a, b) => (a.capture < b.capture ? 1 : a.capture > b.capture ? -1 : 0));
+
+  // --- which scripts, styles and assets, and where each goes ---------------------------------
+  // Each URL once, from its newest capture: a blob, or a body kept in its
+  // entry, with where that entry is: its n, its chunk's seq and its place
+  // in that chunk, so that a chunk is read once for all it holds.
+  const code = new Map();
+  const assets = new Map();
+  for (const capture of [...captures].sort((a, b) => (a.id < b.id ? 1 : -1))) {
+    let offset = 0;
+    for (const [k, digest] of (capture.digests ?? []).entries()) {
+      const seq = capture.seqs?.[k];
+      for (const [url, hit] of Object.entries(digest?.assets ?? {})) {
+        if (!DIGEST.test(String(hit?.digest))) continue;
+        if (hit.type === 'script' || hit.type === 'stylesheet' || /css|javascript/i.test(String(hit.mimeType))) {
+          if (!code.has(url)) code.set(url, { url, type: hit.type ?? (/css/i.test(String(hit.mimeType)) ? 'stylesheet' : 'script'), blob: hit.digest, bytes: hit.bytes, capture: capture.id });
+        }
+        if (hit.type !== 'script' && !/javascript/i.test(String(hit.mimeType))) {
+          const at = `assets/${hit.digest.slice(7)}.${extensionOf(hit.mimeType)}`;
+          const was = assets.get(at);
+          if (was) was.urls.add(url);
+          else assets.set(at, { digest: hit.digest, bytes: hit.bytes, mimeType: hit.mimeType, urls: new Set([url]), capture: capture.id });
+        }
+      }
+      for (const [url, state] of Object.entries(digest?.fetched ?? {})) {
+        if (state?.s === 'stored' && (state.t === 'script' || state.t === 'stylesheet') && Number.isSafeInteger(state.n) && !code.has(url)) {
+          code.set(url, { url, type: state.t, n: state.n, seq: Number.isSafeInteger(seq) && seq > 0 ? seq : null, at: state.n - offset, capture: capture.id });
+        }
+      }
+      offset += Number.isSafeInteger(digest?.entries) ? digest.entries : 0;
+    }
+  }
+  const urls = {};
+  const files = { scripts: 0, styles: 0, assets: 0, bytes: 0 };
+  const items = [...code.values()].sort((a, b) => (a.url < b.url ? -1 : 1));
+  const pathOf = codePaths(items);
+  // What each path holds once written: a body written again, as a local HAR's later fetch of a URL, replaces it.
+  const lengths = new Map();
+  const writeCode = async (item, bytes) => {
+    const path = pathOf.get(item);
+    await put(path, Buffer.from(bytes));
+    if (!lengths.has(path)) files[item.type === 'stylesheet' ? 'styles' : 'scripts'] += 1;
+    lengths.set(path, bytes.length);
+    urls[path] = { url: item.url, capture: item.capture };
+  };
+  const bodyOf = (entry) => {
+    const content = entry?.response?.content;
+    if (!isObject(content) || typeof content.text !== 'string') return null;
+    return content.encoding === 'base64' ? Buffer.from(content.text, 'base64') : Buffer.from(content.text, 'utf8');
+  };
+
+  // --- a folder a screen --------------------------------------------------------------
+  const done = { screens: 0, snapshots: 0, screenshots: 0, outlines: 0, left: 0 };
+  const taken = new Set();
   for (const s of screens) {
     let name = screenSlug(s);
     while (taken.has(name.toLowerCase())) name = `${screenSlug(s).slice(0, 110)}-${hash8(`${name}${taken.size}`)}`;
@@ -246,68 +296,65 @@ export async function exportBundle(ctx, id) {
     }
   }
 
-  // --- scripts, styles and assets ---------------------------------------------------------
-  // Each URL once, from its newest capture: a blob, or a body kept in its entry.
-  const code = new Map();
-  const assets = new Map();
-  for (const capture of [...captures].sort((a, b) => (a.id < b.id ? 1 : -1))) {
-    for (const digest of capture.digests ?? []) {
-      for (const [url, hit] of Object.entries(digest?.assets ?? {})) {
-        if (!DIGEST.test(String(hit?.digest))) continue;
-        if (hit.type === 'script' || hit.type === 'stylesheet' || /css|javascript/i.test(String(hit.mimeType))) {
-          if (!code.has(url)) code.set(url, { url, type: hit.type ?? (/css/i.test(String(hit.mimeType)) ? 'stylesheet' : 'script'), blob: hit.digest, bytes: hit.bytes, capture: capture.id });
-        }
-        if (hit.type !== 'script' && !/javascript/i.test(String(hit.mimeType))) {
-          const at = `assets/${hit.digest.slice(7)}.${extensionOf(hit.mimeType)}`;
-          const was = assets.get(at);
-          if (was) was.urls.add(url);
-          else assets.set(at, { digest: hit.digest, bytes: hit.bytes, mimeType: hit.mimeType, urls: new Set([url]), capture: capture.id });
-        }
-      }
-      for (const [url, state] of Object.entries(digest?.fetched ?? {})) {
-        if (state?.s === 'stored' && (state.t === 'script' || state.t === 'stylesheet') && Number.isSafeInteger(state.n) && !code.has(url)) code.set(url, { url, type: state.t, n: state.n, capture: capture.id });
-      }
-    }
-  }
-  const urls = {};
-  const files = { scripts: 0, styles: 0, assets: 0, bytes: 0 };
-  const items = [...code.values()].sort((a, b) => (a.url < b.url ? -1 : 1));
-  const pathOf = codePaths(items);
   // From --file, each body the HAR holds of those URLs, the last of each: a download's blobs are put back as text.
-  const fromFile = new Map();
   if (!online) {
-    for await (const item of harItems(createReadStream(file))) {
-      const url = item.kind === 'entry' && typeof item.value?.request?.url === 'string' ? item.value.request.url.split('#')[0] : null;
-      if (url && code.has(url) && typeof item.value.response?.content?.text === 'string') fromFile.set(url, item.value);
+    const fromFile = new Map();
+    for await (const it of harItems(createReadStream(file))) {
+      const url = it.kind === 'entry' && typeof it.value?.request?.url === 'string' ? it.value.request.url.split('#')[0] : null;
+      if (url && code.has(url) && typeof it.value.response?.content?.text === 'string') fromFile.set(url, it.value);
+    }
+    for (const item of items) {
+      const bytes = bodyOf(fromFile.get(item.url));
+      if (bytes) await writeCode(item, bytes);
     }
   }
-  const bodyOf = (entry) => {
-    const content = entry?.response?.content;
-    if (!isObject(content) || typeof content.text !== 'string') return null;
-    return content.encoding === 'base64' ? Buffer.from(content.text, 'base64') : Buffer.from(content.text, 'utf8');
-  };
-  for (const item of items) {
-    let bytes = null;
-    if (!online) bytes = bodyOf(fromFile.get(item.url));
-    else if (item.blob) bytes = hasBlobs ? await blobReader(client, item.capture, project)(item.blob) : null;
-    else bytes = bodyOf(await client.entry(item.capture, project, item.n));
-    if (!bytes) continue;
-    const path = pathOf.get(item);
-    await put(path, Buffer.from(bytes));
-    urls[path] = { url: item.url, capture: item.capture };
-    files[item.type === 'stylesheet' ? 'styles' : 'scripts'] += 1;
-    files.bytes += bytes.length;
-  }
-  if (hasBlobs) {
-    for (const [path, asset] of [...assets].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-      const bytes = await blobReader(client, asset.capture, project)(asset.digest);
-      if (!bytes) continue;
-      await put(path, Buffer.from(bytes));
-      urls[path] = { urls: [...asset.urls].sort(), mimeType: asset.mimeType, capture: asset.capture };
-      files.assets += 1;
-      files.bytes += bytes.length;
+
+  // --- from the server: scripts, styles and assets ----------------------------------------
+  if (online) {
+    // A body kept in its entry is read from its chunk (view=chunk), each
+    // chunk once for every body it holds; view=entry, which reads a
+    // capture's chunks from its first up to the entry's, only from a server
+    // without chunk views, or for an entry not where its digest said.
+    const bySeq = new Map();
+    const one = async (item) => (item.blob ? (hasBlobs ? await blobReader(client, item.capture, project)(item.blob) : null) : bodyOf(await client.entry(item.capture, project, item.n)));
+    for (const item of items) {
+      if (!item.blob && hasChunks && item.seq !== null) {
+        const key = JSON.stringify([item.capture, item.seq]);
+        if (!bySeq.has(key)) bySeq.set(key, []);
+        bySeq.get(key).push(item);
+        continue;
+      }
+      const bytes = await one(item);
+      if (bytes) await writeCode(item, bytes);
+    }
+    for (const list of bySeq.values()) {
+      const { capture, seq } = list[0];
+      const path = withProject(capture, project, `&view=chunk&seq=${seq}`);
+      const entries = (await jsonOf(await client.api(path), path)).entries;
+      for (const item of list) {
+        const entry = Array.isArray(entries) ? entries[item.at] : undefined;
+        const url = typeof entry?.request?.url === 'string' ? maskedUrl(entry.request.url.split('#')[0]) : null;
+        const content = entry?.response?.content;
+        let bytes = null;
+        if (url !== item.url) bytes = await one(item);
+        else if (typeof content?.text === 'string') bytes = bodyOf(entry);
+        // A body the chunk view gives as a blob reference, as a server with blobs does.
+        else if (hasBlobs && isObject(content?._blob) && DIGEST.test(String(content._blob.digest))) bytes = await blobReader(client, capture, project)(content._blob.digest);
+        if (bytes) await writeCode(item, bytes);
+      }
+    }
+    if (hasBlobs) {
+      for (const [path, asset] of [...assets].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+        const bytes = await blobReader(client, asset.capture, project)(asset.digest);
+        if (!bytes) continue;
+        await put(path, Buffer.from(bytes));
+        urls[path] = { urls: [...asset.urls].sort(), mimeType: asset.mimeType, capture: asset.capture };
+        files.assets += 1;
+        lengths.set(path, bytes.length);
+      }
     }
   }
+  files.bytes = [...lengths.values()].reduce((n, b) => n + b, 0);
   await put('urls.json', json(urls));
 
   const assetBytes = Object.entries(urls).filter(([p]) => p.startsWith('assets/')).reduce((n, [p]) => n + (assets.get(p)?.bytes ?? 0), 0);

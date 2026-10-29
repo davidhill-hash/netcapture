@@ -564,7 +564,8 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
 
   /**
    * The digests of the captures of `project` in `rows` (listing rows), each
-   * { id, startedAt, endedAt, status, entries, digests }. `refresh` is a
+   * { id, startedAt, endedAt, status, entries, digests, seqs }, `seqs` the
+   * seq each digest is of, 0 for one of a whole HAR download. `refresh` is a
    * set of ids, or 'all', to read again whatever the cache holds.
    */
   async function readCaptures(project, rows, { refresh = new Set() } = {}) {
@@ -574,7 +575,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
       const cached = again ? null : await cache?.readCapture(project, row.id);
       if (cached && sameKey(cached.key, keyOf(row))) {
         read.cached += 1;
-        out.push({ ...meta(row), digests: cached.chunks.map((c) => c.digest) });
+        out.push({ ...meta(row), digests: cached.chunks.map((c) => c.digest), seqs: cached.chunks.map((c) => c.seq) });
         continue;
       }
       read.read += 1;
@@ -587,7 +588,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
       }
       const { records } = done;
       if (row.status === 'finished' || !(await chunkViews())) await cache?.writeCapture(project, row.id, { key: keyOf(row), chunks: records });
-      out.push({ ...meta(row), digests: records.map((r) => r.digest) });
+      out.push({ ...meta(row), digests: records.map((r) => r.digest), seqs: records.map((r) => r.seq) });
     }
     return out;
   }

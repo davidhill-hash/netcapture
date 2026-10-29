@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { createServer, request } from 'node:http';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -71,6 +72,7 @@ async function filesOf(root) {
   return out;
 }
 
+let proxy = null;
 const reference = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-bundle-ref-' });
 try {
   const base = reference.base;
@@ -87,6 +89,7 @@ try {
   const SHEET = '.admin{color:rebeccapurple;background:url("/img/logo.png")}';
   const VENDOR = 'window.vendor = 3;';
   const APP_JS = 'console.log("admin");\n//# sourceMappingURL=app.js.map\n';
+  const EXTRA_JS = 'window.extra = true;';
   const PAGE = `<!doctype html><html><head><title>Posts – Blog admin</title><link rel="stylesheet" href="/assets/app.css"></head><body><h1>Posts</h1><form method="get" action="/admin/posts" aria-label="Search"><input name="q"><button>Search</button></form><img src="/img/logo.png"></body></html>`;
 
   /** A capture of the posts page, `masked` saying whether it was recorded with Mask credentials on. */
@@ -112,6 +115,7 @@ try {
       entry(0, `${BLOG}/admin/posts`, 'Document', { size: PAGE.length, mimeType: 'text/html', text: PAGE }, [{ name: 'Content-Type', value: 'text/html' }]),
       entry(10, `${BLOG}/assets/app.css`, 'Stylesheet', { size: SHEET.length, mimeType: 'text/css', _blob: sheet }),
       entry(20, `${BLOG}/assets/app.js`, 'Script', { size: APP_JS.length, mimeType: 'application/javascript', text: APP_JS }),
+      entry(25, `${BLOG}/assets/extra.js`, 'Script', { size: EXTRA_JS.length, mimeType: 'application/javascript', text: EXTRA_JS }),
       entry(30, `${BLOG}/assets/vendor.js?v=3`, 'Script', { size: VENDOR.length, mimeType: 'application/javascript', _blob: vendor }),
       entry(40, `${BLOG}/img/logo.png`, 'Image', { size: PNG.length, mimeType: 'image/png', encoding: 'base64', _blob: logo }),
       entry(50, `${BLOG}/api/posts?page=1`, 'Fetch', { size: 11, mimeType: 'application/json', text: '{"posts":[]}' }, [{ name: 'Content-Type', value: 'application/json' }]),
@@ -131,8 +135,21 @@ try {
   await capture(MASKED, { masked: true, t0: Date.parse('2026-10-27T10:00:00Z'), word: 'masked' });
   await capture(CLEAR, { masked: false, t0: Date.parse('2026-10-27T11:00:00Z'), word: 'clear' });
 
+  // The server, through a proxy that notes what each run asks it.
+  const asked = [];
+  proxy = createServer((req, res) => {
+    asked.push(req.url);
+    const upstream = request(`${base}${req.url}`, { method: req.method, headers: req.headers }, (answer) => {
+      res.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(res);
+    });
+    req.pipe(upstream);
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const proxied = `http://127.0.0.1:${proxy.address().port}`;
+
   const out = join(dir, 'bundle');
-  const made = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', out], { base });
+  const made = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', out], { base: proxied });
   const files = made.code === 0 ? await filesOf(out) : new Map();
   const screenDir = 'screens/GET_blog.example.com_admin_posts';
   const text = (path) => files.get(path)?.toString('utf8') ?? '';
@@ -141,7 +158,7 @@ try {
     const said = made.stdout.trimEnd().split('\n');
     assert.match(said[0], new RegExp(`^wrote ${out.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/ · 1 screen · 1 OpenAPI document · 0 channels · 2 assets \\([\\d.]+[BKM]\\) · coverage\\.json$`), said[0]);
     assert.equal(said[1], '  screens    1 folder: 1 snapshot, 1 screenshot, 1 outline');
-    assert.match(said[2], /^ {2}files {6}2 scripts, 1 stylesheet, 2 assets \([\d.]+[BKM]\) → urls\.json$/);
+    assert.match(said[2], /^ {2}files {6}3 scripts, 1 stylesheet, 2 assets \([\d.]+[BKM]\) → urls\.json$/);
     for (const path of [`${screenDir}/screen.json`, `${screenDir}/endpoints.json`, `${screenDir}/outline.txt`, `${screenDir}/snapshot/index.html`, `${screenDir}/screenshot.webp`, 'openapi-https_blog.example.com.json', 'channels.json', 'coverage.json', 'urls.json']) assert.ok(files.has(path), `${path}: ${[...files.keys()].join(', ')}`);
   });
   check("a screen's folder: the screen whole, what it called and loaded, and its latest outline, snapshot and screenshot of a capture masked as it was recorded", () => {
@@ -164,6 +181,7 @@ try {
   check('scripts and stylesheets by their URLs\' paths, a query told apart; assets by digest; urls.json naming each with its capture', () => {
     assert.equal(text('styles/blog.example.com/assets/app.css'), SHEET);
     assert.equal(text('scripts/blog.example.com/assets/app.js'), APP_JS);
+    assert.equal(text('scripts/blog.example.com/assets/extra.js'), EXTRA_JS);
     const vendor = [...files.keys()].find((p) => /^scripts\/blog\.example\.com\/assets\/vendor\.js\.q[0-9a-f]{8}$/.test(p));
     assert.ok(vendor && text(vendor) === VENDOR, [...files.keys()].join(', '));
     const urls = JSON.parse(text('urls.json'));
@@ -182,6 +200,18 @@ try {
     const coverage = JSON.parse(text('coverage.json'));
     assert.deepEqual(Object.keys(coverage), ['coverage', 'format', 'project', 'resources']);
     assert.ok(coverage.resources.resources.some((s) => s.resources.some((r) => r.reason === 'source-map' && r.url === `${BLOG}/assets/app.js.map`)), JSON.stringify(coverage.resources));
+  });
+
+  // Once the reports are cached, a run reads only what the bundle needs: the bodies kept in entries from their chunk, once a chunk.
+  asked.length = 0;
+  const counted = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', join(dir, 'counted')], { base: proxied });
+  const countedFiles = counted.code === 0 ? await filesOf(join(dir, 'counted')) : new Map();
+  check("the scripts and stylesheets kept in entries are read from the chunk that holds them, each chunk once, never with view=entry, which reads a capture's chunks from its first", () => {
+    assert.equal(counted.code, 0, counted.stderr);
+    const views = asked.map((u) => new URL(u, 'http://x').searchParams.get('view'));
+    assert.equal(views.filter((v) => v === 'entry').length, 0, asked.join('\n'));
+    assert.deepEqual(asked.filter((u) => u.includes('view=chunk&')).map((u) => [new URL(u, 'http://x').pathname.split('/').pop(), new URL(u, 'http://x').searchParams.get('seq')]), [[CLEAR, '1']], asked.join('\n'));
+    for (const path of ['scripts/blog.example.com/assets/app.js', 'scripts/blog.example.com/assets/extra.js']) assert.ok(countedFiles.get(path)?.equals(files.get(path)), path);
   });
 
   const keep = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', join(dir, 'kept'), '--secrets', 'keep'], { base });
@@ -203,6 +233,7 @@ try {
   check('from a local --file: the reports and the scripts and stylesheets the HAR holds, no snapshot, screenshot or asset, and a note saying why', () => {
     assert.equal(offline.code, 0, offline.stderr);
     assert.equal(offlineFiles.get('scripts/blog.example.com/assets/app.js')?.toString(), APP_JS);
+    assert.equal(offlineFiles.get('scripts/blog.example.com/assets/extra.js')?.toString(), EXTRA_JS);
     assert.equal(offlineFiles.get('styles/blog.example.com/assets/app.css')?.toString(), SHEET, 'a body the download put back from its blob');
     assert.ok(![...offlineFiles.keys()].some((p) => p.includes('/snapshot/') || p.endsWith('.webp') || p.startsWith('assets/')), [...offlineFiles.keys()].join(', '));
     assert.match(offline.stdout, /note {7}from a local HAR: no snapshot, screenshot, outline or blob, which a server serves/);
@@ -270,7 +301,9 @@ try {
     assert.deepEqual(Object.keys(JSON.parse(bothFiles.get('openapi-https_api.example.com.json').toString()).paths), ['/v1/posts', '/v1/users']);
     assert.match(both.stdout, / · 2 OpenAPI documents · /);
   });
+
 } finally {
+  if (proxy) await new Promise((resolve) => proxy.close(resolve));
   await reference.stop();
   await rm(dir, { recursive: true, force: true });
 }

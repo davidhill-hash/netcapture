@@ -722,8 +722,16 @@ screenshot are those of the newest capture that recorded one, read with
 `view=events`, `view=event` and `view=blob`; the snapshot's resources
 missing from its capture are looked up in the project's others, as
 `netcapture snapshot` looks them up. A script's or a stylesheet's body is
-read from its blob, or with `view=entry` when its entry kept it, every blob
-checked against its digest. With `--secrets strip`, the default, the
+read from its blob, or, when its entry kept it, from the chunk that holds
+it with `view=chunk`, each chunk once for all the bodies it holds, where
+the reports' digests say it is, or with `view=entry`, which reads a
+capture's chunks from its first up to the entry's, from a server without
+chunk views; every blob is checked against its digest. A run reads the
+reports from the cache, as every report does, and then these again: on
+Vercel Blob, the events of each capture it takes an outline, a snapshot
+or a screenshot from, a chunk read for each chunk that holds a script or
+a stylesheet kept in its entry, and a blob read for each file, snapshot
+document and part and screenshot. With `--secrets strip`, the default, the
 outlines and snapshots of a capture not masked as it was recorded, which
 hold what was typed as it was typed, are left out, and the summary counts
 them; `--secrets keep` takes them. Screenshots, which are never masked,
