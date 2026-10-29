@@ -1,0 +1,240 @@
+// A snapshot as a folder (cli/lib/snapshot-folder.mjs), with the CSS
+// rewriter it uses (cli/lib/css-urls.mjs) and the web UI's ZIP of it
+// (cli/lib/zip-store.mjs): the r/ rewrite of resources in the reversible
+// layout, a query and a file with no extension included, the frames'
+// documents, the meta CSP in every document, stylesheets' own URLs, the
+// cross-capture fallback, --urls original, and the ZIP read back by unzip.
+// That the folder opens from disk with no network request is checked in
+// Chrome (test/e2e/scenarios/full-site.mjs).
+//
+//   node cli/tests/snapshot-folder.test.mjs
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { cssUrls, rewriteCssUrls, unescapeCss } from '../lib/css-urls.mjs';
+import { SNAPSHOT_CSP, buildSnapshotFolder, extensionOf, originalUrl, resourcePath, snapshotParts } from '../lib/snapshot-folder.mjs';
+import { crc32, zipFiles } from '../lib/zip-store.mjs';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    if (typeof out?.then === 'function') {
+      out.catch(() => {});
+      throw new Error('check bodies must be synchronous; await the work before check()');
+    }
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const digestOf = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+const hex = (digest) => digest.slice(7);
+
+// --- the CSS rewriter -------------------------------------------------------------
+check('url() in its three forms and @import with a string are rewritten against the stylesheet, a fragment alone and data: left', () => {
+  const css = `@import "a.css"; @import 'b.css' print; .x { background: url(img/x.png?v=1) } .y { background: url( "../y.png#h" ) } .z { mask: url('#m') } .d { background: url(data:image/png;base64,AA==) }`;
+  const out = rewriteCssUrls(css, 'https://blog.example.com/css/site.css', (abs) => `<${abs}>`);
+  assert.equal(
+    out,
+    '@import "<https://blog.example.com/css/a.css>"; @import "<https://blog.example.com/css/b.css>" print; .x { background: url("<https://blog.example.com/css/img/x.png?v=1>") } .y { background: url("<https://blog.example.com/y.png#h>") } .z { mask: url(\'#m\') } .d { background: url(data:image/png;base64,AA==) }',
+  );
+  assert.deepEqual(cssUrls(css, 'https://blog.example.com/css/site.css'), [
+    'https://blog.example.com/css/img/x.png?v=1',
+    'https://blog.example.com/y.png',
+    'https://blog.example.com/css/a.css',
+    'https://blog.example.com/css/b.css',
+  ]);
+  assert.equal(rewriteCssUrls('a { b: url(x.png) }', 'https://blog.example.com/', () => null), 'a { b: url(x.png) }');
+  assert.equal(unescapeCss('\\3c /style\\3e \\"'), '</style>"');
+});
+
+// --- the layout -------------------------------------------------------------------
+check("the resource layout is the extension's, reversible, a query after %3F, a ? in it as %3F, its fragment apart", () => {
+  assert.equal(resourcePath('https://blog.example.com:8443/a/b.css?v=1&t=2'), '../w/https/blog.example.com:8443/a/b.css%3Fv=1&t=2');
+  assert.equal(resourcePath('http://cdn.example.com/x?y?z'), '../w/http/cdn.example.com/x%3Fy%3Fz');
+  assert.equal(resourcePath('data:text/css,a'), null);
+  assert.deepEqual(originalUrl('../w/https/blog.example.com:8443/a/b.css%3Fv=1&t=2#frag'), ['https://blog.example.com:8443/a/b.css?v=1&t=2', '#frag']);
+  assert.deepEqual(originalUrl('../w/http/cdn.example.com/x%3Fy%3Fz'), ['http://cdn.example.com/x?y?z', '']);
+  assert.equal(originalUrl('../w/ftp/x/y'), null);
+  assert.deepEqual([extensionOf('text/css; charset=utf-8'), extensionOf('font/woff2'), extensionOf('image/svg+xml'), extensionOf('application/x-unknown')], ['css', 'woff2', 'svg', 'bin']);
+});
+
+// --- a folder ---------------------------------------------------------------------
+const B = 'https://blog.example.com';
+const css = '.a { background: url(img/dot.png) } @import url("/missing.css");';
+const font = 'woff2 bytes';
+const png = 'png bytes';
+const other = 'logo bytes';
+const style = '.style { color: black }';
+const part = `.big { background: url("../w/https/blog.example.com/img/dot.png") }`;
+const frameHtml = '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><p>frame</p></body></html>';
+const frameDigest = digestOf(frameHtml);
+const top = [
+  '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="nc-snapshot" content="1; url=https://blog.example.com/admin; t=1">',
+  `<link rel="stylesheet" href="../w/https/blog.example.com/css/site.css%3Fv=3&amp;t=x">`,
+  `<link rel="stylesheet" href="../w/https/blog.example.com/style">`,
+  `<link rel="stylesheet" href="../b/${hex(digestOf(part))}.css">`,
+  '</head><body>',
+  `<div style="background:url(&quot;../w/https/blog.example.com/img/dot.png&quot;)"></div>`,
+  `<img src="../w/https/cdn.example.com/logo.png">`,
+  `<img src="../w/https/blog.example.com/gone.png">`,
+  `<a data-nc-href="https://blog.example.com/next?x=1&amp;y=2">Next</a><form data-nc-action="https://blog.example.com/save"><button data-nc-formaction="https://blog.example.com/alt">Go</button></form>`,
+  `<img data-nc-srcset="https://blog.example.com/a.png 1x" src="../w/https/blog.example.com/img/dot.png">`,
+  `<iframe src="../s/${hex(frameDigest)}"></iframe>`,
+  '<p>text that says ../w/ is left</p>',
+  '</body></html>',
+].join('');
+const topDigest = digestOf(top);
+const blobs = new Map(
+  [
+    [top],
+    [frameHtml],
+    [css],
+    [font],
+    [png],
+    [style],
+    [part],
+    [other],
+  ].map(([text]) => [digestOf(text), enc.encode(text)]),
+);
+const event = {
+  kind: 'snapshot',
+  url: `${B}/admin`,
+  detail: {
+    doc: { mimeType: 'text/html', _blob: { digest: topDigest, bytes: 1 } },
+    frames: [{ path: [0], url: `${B}/frame`, doc: { mimeType: 'text/html', _blob: { digest: frameDigest, bytes: 1 } } }, { path: 'x', doc: { _blob: { digest: 'sha256:nope' } } }],
+    parts: [{ mimeType: 'text/css', _blob: { digest: digestOf(part), bytes: 1 } }],
+    resources: [
+      { url: `${B}/css/site.css?v=3&t=x`, mimeType: 'text/css', _blob: { digest: digestOf(css), bytes: 1 } },
+      { url: `${B}/css/img/dot.png`, mimeType: 'image/png', _blob: { digest: digestOf(png), bytes: 1 } },
+      { url: `${B}/img/dot.png`, mimeType: 'image/png', _blob: { digest: digestOf(png), bytes: 1 } },
+      { url: `${B}/style`, mimeType: 'text/css', _blob: { digest: digestOf(style), bytes: 1 } },
+      { url: `${B}/fonts/a.woff2`, mimeType: 'font/woff2', _blob: { digest: digestOf(font), bytes: 1 } },
+      { url: 'javascript:alert(1)', mimeType: 'text/css', _blob: { digest: digestOf(css), bytes: 1 } },
+    ],
+  },
+};
+const asked = [];
+const fallback = async (urls) => {
+  asked.push(...urls);
+  return new Map([[`https://cdn.example.com/logo.png`, { digest: digestOf(other), mimeType: 'image/png', capture: '20261020-100000-earlier' }]]);
+};
+const folder = await buildSnapshotFolder(event, { blob: async (d) => blobs.get(d) ?? null, fallback, capture: '20261029-100000-blog' });
+const files = new Map(folder.files.map((f) => [f.path, dec.decode(f.bytes)]));
+const topOut = files.get(`s/${hex(topDigest)}.html`);
+const file = (text) => `r/${hex(digestOf(text))}`;
+
+check('what a snapshot names is read from its detail, and what is malformed left out', () => {
+  const parts = snapshotParts(event);
+  assert.deepEqual(parts.docs.map((d) => d.path), [[], [0]]);
+  assert.ok(!parts.resources.has('javascript:alert(1)'));
+});
+check('the folder holds index.html, the frame documents in s/, every file in r/ by its digest and type, urls.json and missing.txt', () => {
+  assert.deepEqual(
+    [...files.keys()].sort(),
+    [
+      'index.html',
+      'missing.txt',
+      `${file(css)}.css`,
+      `${file(other)}.png`,
+      `${file(png)}.png`,
+      `${file(part)}.css`,
+      `${file(style)}.css`,
+      `s/${hex(frameDigest)}.html`,
+      `s/${hex(topDigest)}.html`,
+      'urls.json',
+    ].sort(),
+  );
+  assert.match(files.get('index.html'), new RegExp(`url=s/${hex(topDigest)}\\.html#nc-scroll`));
+  assert.deepEqual([folder.index, folder.frames, folder.resources], [`s/${hex(topDigest)}.html`, 1, 5]);
+});
+check("each ../w/ path is the file its body is in, a query's and an extensionless one's too, in an attribute, a style attribute and CSS; a part's ../b/ is in r/; a frame its document", () => {
+  assert.ok(topOut.includes(`href="../${file(css)}.css"`), topOut);
+  assert.ok(topOut.includes(`href="../${file(style)}.css"`));
+  assert.ok(topOut.includes(`href="../${file(part)}.css"`));
+  assert.ok(topOut.includes(`url(&quot;../${file(png)}.png&quot;)`));
+  assert.ok(topOut.includes(`<iframe src="${hex(frameDigest)}.html">`));
+  assert.ok(files.get(`${file(part)}.css`).includes(`url("../${file(png)}.png")`));
+});
+check("a stylesheet's own URLs are resolved against its URL and named by their files beside it; one no capture stored stays as it was, and is missing", () => {
+  const sheet = files.get(`${file(css)}.css`);
+  assert.ok(sheet.includes(`url("${hex(digestOf(png))}.png")`), sheet);
+  assert.ok(sheet.includes('@import url("/missing.css")'), sheet);
+  assert.deepEqual(folder.missing, [`${B}/gone.png`, `${B}/missing.css`]);
+  assert.equal(files.get('missing.txt'), `${B}/gone.png\n${B}/missing.css\n`);
+});
+check('what the snapshot names and its capture did not store is looked for in other captures, said in urls.json, and counted', () => {
+  assert.deepEqual(asked.sort(), [`${B}/gone.png`, `${B}/missing.css`, 'https://cdn.example.com/logo.png'].sort());
+  assert.ok(topOut.includes(`src="../${file(other)}.png"`));
+  const listed = JSON.parse(files.get('urls.json'));
+  assert.deepEqual(listed[`${file(other)}.png`], { url: 'https://cdn.example.com/logo.png', urls: ['https://cdn.example.com/logo.png'], capture: '20261020-100000-earlier' });
+  // One body at two URLs is one file, which says both.
+  assert.deepEqual(listed[`${file(png)}.png`].urls.sort(), [`${B}/css/img/dot.png`, `${B}/img/dot.png`]);
+  assert.deepEqual(listed[`s/${hex(frameDigest)}.html`], { url: `${B}/frame`, frame: [0] });
+  assert.deepEqual([...folder.fromOther], [['20261020-100000-earlier', 1]]);
+});
+check('every document carries the CSP of the folder, after its charset, which lets nothing load from the network or run', () => {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">`;
+  for (const [path, text] of files) if (path.endsWith('.html')) assert.ok(text.includes(meta), path);
+  assert.ok(topOut.startsWith(`<!DOCTYPE html><html><head><meta charset="utf-8">${meta}`));
+  assert.ok(SNAPSHOT_CSP.startsWith("default-src 'none';") && !/script-src|connect-src|\*/.test(SNAPSHOT_CSP));
+});
+check('links, actions and formactions stay in data-nc-* attributes, and a font of the page no document names is not written', () => {
+  assert.ok(topOut.includes('data-nc-href="https://blog.example.com/next?x=1&amp;y=2"') && !/ href="https:/.test(topOut));
+  assert.ok(!files.has(`${file(font)}.woff2`));
+  assert.ok(topOut.includes('<p>text that says ../w/ is left</p>'));
+});
+const reading = await buildSnapshotFolder(event, { blob: async (d) => blobs.get(d) ?? null, urls: 'original' });
+const readingTop = dec.decode(reading.files.find((f) => f.path === `s/${hex(topDigest)}.html`).bytes);
+check('--urls original writes the real URLs back: links, actions, formactions and srcsets, and each resource absolute, in an attribute and in CSS', () => {
+  assert.ok(readingTop.includes('<a href="https://blog.example.com/next?x=1&amp;y=2">'));
+  assert.ok(readingTop.includes('<form action="https://blog.example.com/save"><button formaction="https://blog.example.com/alt">'));
+  assert.ok(readingTop.includes('srcset="https://blog.example.com/a.png 1x"'));
+  assert.ok(readingTop.includes('href="https://blog.example.com/css/site.css?v=3&amp;t=x"'));
+  assert.ok(readingTop.includes('url(&quot;https://blog.example.com/img/dot.png&quot;)'));
+  assert.ok(readingTop.includes(`<iframe src="${hex(frameDigest)}.html">`));
+  assert.ok(!reading.files.some((f) => f.path.startsWith('r/') && !f.path.endsWith('.css')), 'no resource files');
+  assert.ok(dec.decode(reading.files.find((f) => f.path === `${file(part)}.css`).bytes).includes('url("https://blog.example.com/img/dot.png")'));
+});
+let refused = null;
+try {
+  await buildSnapshotFolder({ kind: 'snapshot', detail: { doc: { _blob: { digest: digestOf('x'), bytes: 1 } } } }, { blob: async () => null });
+} catch (err) {
+  refused = err;
+}
+check('a snapshot whose document the server lacks is refused', () => assert.match(String(refused), /lacks the snapshot's document/));
+
+// --- the ZIP ----------------------------------------------------------------------
+const zip = zipFiles(folder.files);
+const dir = mkdtempSync(join(tmpdir(), 'nc-zip-'));
+let listing = '';
+let unzipped = null;
+try {
+  writeFileSync(join(dir, 'snap.zip'), zip);
+  listing = execFileSync('unzip', ['-t', join(dir, 'snap.zip')], { encoding: 'utf8' });
+  execFileSync('unzip', ['-q', join(dir, 'snap.zip'), '-d', join(dir, 'out')]);
+  unzipped = readFileSync(join(dir, 'out', `s/${hex(topDigest)}.html`), 'utf8');
+} catch (err) {
+  listing = String(err);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+check("the web UI's ZIP of the folder is read back whole by unzip, each file as the folder holds it", () => {
+  assert.equal(crc32(enc.encode('123456789')), 0xcbf43926);
+  assert.match(listing, /No errors detected/);
+  assert.equal(unzipped, topOut);
+  assert.throws(() => zipFiles([{ path: '../x', bytes: new Uint8Array() }]), /not a file name/);
+});
+
+console.log('snapshot-folder');
+console.log(results.join('\n'));

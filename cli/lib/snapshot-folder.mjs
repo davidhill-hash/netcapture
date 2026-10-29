@@ -1,0 +1,346 @@
+// A snapshot event as a folder that opens from disk: what `netcapture
+// snapshot --out` writes and the web UI's Download folder zips. Pure, and no
+// dependencies, so the CLI and the web UI build the same folder
+// (snapshot-folder.d.mts); the caller fetches each blob, checked against
+// its digest, and writes or zips the files.
+//
+//   index.html           a refresh to s/<hex>.html#nc-scroll
+//   s/<hex>.html         the frame documents
+//   r/<hex>.<ext>        every resource, hoisted sheet and canvas image, by
+//                        digest, its extension from its MIME type
+//   urls.json            each file, the URL it was recorded at (`url`), every
+//                        URL it stands for (`urls`, as one body can be several
+//                        URLs'), and the capture it came from when another one
+//   missing.txt          the URLs the snapshot names that no capture stored
+//
+// A snapshot's documents name their resources in the reversible layout the
+// extension writes (page/snapshot.js): ../w/<scheme>/<host[:port]><path>,
+// its query after %3F, and their parts as ../b/<hex>.<ext>. Each is
+// rewritten to ../r/<hex>.<ext> by finding the literal ../w/ and reading
+// up to where its attribute or CSS string ends, and looking what it names
+// up in the snapshot's resource map: no HTML is parsed, and no file name
+// depends on a host, a port, a query or a letter case. A stylesheet's own
+// url() and @import are resolved against its URL and rewritten the same
+// way (css-urls.mjs). Every document gets a Content-Security-Policy of its
+// own (SNAPSHOT_CSP), so that nothing in the folder loads from the network
+// or runs, even if the serializer missed something.
+//
+// With `urls: 'original'` the folder is a reading copy for an agent
+// instead: the links, actions and srcsets the extension moved to data-nc-*
+// attributes are put back, and the resource layout is the absolute URLs it
+// stands for, so that the HTML names the real site.
+
+import { rewriteCssUrls } from './css-urls.mjs';
+
+/** What every document of a snapshot folder allows: files of the folder, inline styles and data: images and fonts, nothing else. */
+export const SNAPSHOT_CSP =
+  "default-src 'none'; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file: data:; media-src 'self' file:; frame-src 'self' file:";
+
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const hex = (digest) => digest.slice(7);
+const encoder = new TextEncoder();
+
+/** The extension a file of `mimeType` is named with. */
+export function extensionOf(mimeType) {
+  const type = String(mimeType ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  const known = {
+    'text/css': 'css',
+    'text/html': 'html',
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/gif': 'gif',
+    'image/webp': 'webp',
+    'image/avif': 'avif',
+    'image/svg+xml': 'svg',
+    'image/x-icon': 'ico',
+    'image/vnd.microsoft.icon': 'ico',
+    'image/bmp': 'bmp',
+    'font/woff2': 'woff2',
+    'font/woff': 'woff',
+    'font/ttf': 'ttf',
+    'font/otf': 'otf',
+    'application/font-woff': 'woff',
+    'application/font-woff2': 'woff2',
+    'application/x-font-ttf': 'ttf',
+    'application/vnd.ms-fontobject': 'eot',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'audio/mpeg': 'mp3',
+    'audio/ogg': 'ogg',
+    'audio/wav': 'wav',
+  };
+  return known[type] ?? 'bin';
+}
+
+/**
+ * Where a resource at `url` is in a snapshot's documents: ../w/<scheme>/
+ * <host[:port]><path>, its query after %3F (a `?` in it as %3F too), as
+ * page/snapshot.js writes it. Null for a URL that is not http(s).
+ */
+export function resourcePath(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const query = parsed.search ? `%3F${parsed.search.slice(1).replace(/\?/g, '%3F')}` : '';
+  return `../w/${parsed.protocol.slice(0, -1)}/${parsed.host}${parsed.pathname || '/'}${query}`;
+}
+
+/** The URL a path of the resource layout stands for, its fragment apart: [url, fragment], or null for one that is not of the layout. */
+export function originalUrl(path) {
+  const m = /^\.\.\/w\/(https?)\/([^/]+)(\/[^#]*)?(#.*)?$/.exec(path);
+  if (!m) return null;
+  const [, scheme, host, rest = '/', fragment = ''] = m;
+  const at = rest.indexOf('%3F');
+  const url = at === -1 ? `${scheme}://${host}${rest}` : `${scheme}://${host}${rest.slice(0, at)}?${rest.slice(at + 3).replace(/%3F/g, '?')}`;
+  try {
+    return [new URL(url).href, fragment];
+  } catch {
+    return null;
+  }
+}
+
+/** What ends a path of the layout in a document: its attribute's or its CSS string's end. */
+const ENDS = /["'<>\s\\]|&quot;|&#39;|&#x27;/;
+
+/** `text` with each ../w/ path given to `swap(path)`, whose string replaces it, null leaving it. */
+function eachLayoutPath(text, swap) {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf('../w/', from);
+    if (at === -1) return out + text.slice(from);
+    const rest = text.slice(at);
+    const end = ENDS.exec(rest)?.index ?? rest.length;
+    const written = rest.slice(0, end);
+    // In an attribute, & is &amp;: the path as the page wrote it.
+    const path = written.replace(/&amp;/g, '&');
+    const next = swap(path);
+    // Written back as it was read: escaped in an attribute, as it is in CSS.
+    const attribute = written.includes('&amp;');
+    out += text.slice(from, at) + (next === null ? written : attribute ? next.replace(/&/g, '&amp;') : next);
+    from = at + end;
+  }
+}
+
+/**
+ * The documents, parts and resources a snapshot event's detail names:
+ * { docs: [{ path, url, digest }], parts: [{ digest, mimeType }],
+ * resources: Map(url -> { digest, mimeType }) }. What is malformed is left
+ * out, so that a page cannot name a file of its own.
+ */
+export function snapshotParts(event) {
+  const detail = isObject(event?.detail) ? event.detail : {};
+  const blobOf = (holder) => (isObject(holder?._blob) && DIGEST.test(String(holder._blob.digest)) ? holder._blob.digest : null);
+  const docs = [];
+  const top = blobOf(detail.doc);
+  if (top) docs.push({ path: [], url: typeof event.url === 'string' ? event.url : '', digest: top });
+  for (const frame of Array.isArray(detail.frames) ? detail.frames : []) {
+    const digest = blobOf(frame?.doc);
+    if (digest && Array.isArray(frame.path) && frame.path.every((i) => Number.isSafeInteger(i) && i >= 0)) docs.push({ path: frame.path, url: typeof frame.url === 'string' ? frame.url : '', digest });
+  }
+  const parts = [];
+  for (const part of Array.isArray(detail.parts) ? detail.parts : []) {
+    const digest = blobOf(part);
+    if (digest) parts.push({ digest, mimeType: String(part.mimeType ?? '') });
+  }
+  const resources = new Map();
+  for (const resource of Array.isArray(detail.resources) ? detail.resources : []) {
+    const digest = blobOf(resource);
+    if (digest && typeof resource.url === 'string' && /^https?:\/\//i.test(resource.url)) resources.set(resource.url.split('#')[0], { digest, mimeType: String(resource.mimeType ?? '') });
+  }
+  return { docs, parts, resources };
+}
+
+/**
+ * Build the folder of snapshot `event`, an event as `view=event` gives it.
+ *
+ * `blob(digest)` resolves to the blob's bytes, checked against the digest,
+ * or null when the server lacks it; `fallback(urls)`, for the URLs the
+ * snapshot names and its resource map has no body for, to a Map of URL to
+ * { digest, mimeType, capture } from other captures of the project, or
+ * null for none; `urls` 'folder' or 'original' (see the top); `capture` the
+ * snapshot's own capture, for urls.json.
+ *
+ * Resolves to { files: [{ path, bytes }], index, frames, resources,
+ * fromOther: Map(capture -> n), missing: [url], bytes }, `index` the path
+ * of the top document, `bytes` its size; or throws when the event is no
+ * snapshot with a document.
+ */
+export async function buildSnapshotFolder(event, { blob, fallback = null, urls = 'folder', capture = null } = {}) {
+  if (event?.kind !== 'snapshot') throw new Error('not a snapshot');
+  const { docs, parts, resources } = snapshotParts(event);
+  if (!docs.length || docs[0].path.length) throw new Error('the snapshot names no document');
+  const original = urls === 'original';
+  const files = new Map();
+  const listed = {};
+  const missing = new Set();
+  const fromOther = new Map();
+  const fetched = new Map();
+  const get = async (digest) => {
+    if (!fetched.has(digest)) fetched.set(digest, await blob(digest));
+    return fetched.get(digest);
+  };
+  const decode = (bytes) => new TextDecoder('utf-8').decode(bytes);
+
+  // What each URL is stored as: the snapshot's map, then other captures'.
+  const known = new Map(resources);
+  const asked = new Set();
+  const lookUp = async (wanted) => {
+    const fresh = [...new Set(wanted)].filter((url) => !known.has(url) && !asked.has(url));
+    for (const url of fresh) asked.add(url);
+    if (!fresh.length || !fallback) return;
+    const found = await fallback(fresh);
+    for (const [url, hit] of found ?? []) {
+      if (isObject(hit) && DIGEST.test(String(hit.digest)) && fresh.includes(url)) known.set(url, { digest: hit.digest, mimeType: String(hit.mimeType ?? ''), capture: hit.capture });
+    }
+  };
+  /** The file a URL is written to, once its body is in the folder; null for one no capture stored, or whose blob is gone. */
+  const written = new Map();
+  const fileOf = (url) => written.get(url.split('#')[0]) ?? null;
+
+  // The documents' text, and every resource URL they name.
+  const texts = [];
+  for (const doc of docs) {
+    const bytes = await get(doc.digest);
+    if (!bytes) {
+      if (!doc.path.length) throw new Error(`the server lacks the snapshot's document (${doc.digest})`);
+      continue;
+    }
+    texts.push({ ...doc, text: decode(bytes) });
+  }
+  const partTexts = [];
+  for (const part of parts) {
+    const bytes = await get(part.digest);
+    if (!bytes) continue;
+    const path = `r/${hex(part.digest)}.${extensionOf(part.mimeType)}`;
+    if (part.mimeType.startsWith('text/css')) partTexts.push({ ...part, path, text: decode(bytes) });
+    else files.set(path, bytes);
+    listed[path] = { part: true };
+  }
+  const named = (text) => {
+    const out = [];
+    eachLayoutPath(text, (path) => {
+      const url = originalUrl(path);
+      if (url) out.push(url[0]);
+      return null;
+    });
+    return out;
+  };
+  const fromDocs = [...texts, ...partTexts].flatMap((t) => named(t.text));
+
+  // The resources, in the folder mode: each stored body as a file, a
+  // stylesheet's own URLs looked up too, up to three stylesheets deep.
+  if (!original) {
+    let wanted = fromDocs;
+    const sheets = [];
+    for (let depth = 0; depth < 4 && wanted.length; depth++) {
+      await lookUp(wanted);
+      const next = [];
+      for (const url of new Set(wanted)) {
+        const key = url.split('#')[0];
+        if (written.has(key)) continue;
+        const hit = known.get(key);
+        if (!hit) {
+          missing.add(key);
+          continue;
+        }
+        const bytes = await get(hit.digest);
+        if (!bytes) {
+          missing.add(key);
+          continue;
+        }
+        const path = `r/${hex(hit.digest)}.${extensionOf(hit.mimeType)}`;
+        written.set(key, path);
+        // One file can stand for several URLs, whose bodies are the same
+        // bytes; a stylesheet at two URLs is written once, its own URLs
+        // resolved against the first.
+        const said = listed[path];
+        if (said?.urls) said.urls.push(key);
+        else listed[path] = { url: key, urls: [key], ...(hit.capture && hit.capture !== capture ? { capture: hit.capture } : {}) };
+        if (said?.urls) continue;
+        if (hit.capture && hit.capture !== capture) fromOther.set(hit.capture, (fromOther.get(hit.capture) ?? 0) + 1);
+        if (hit.mimeType.startsWith('text/css') && depth < 3) {
+          const text = decode(bytes);
+          sheets.push({ path, url: key, text });
+          rewriteCssUrls(text, key, (abs) => {
+            next.push(abs.split('#')[0]);
+            return null;
+          });
+        } else files.set(path, bytes);
+      }
+      wanted = next;
+    }
+    // Stylesheets last, once every file they name is known; a URL found
+    // only past the last level is written as it was, absolute, and missing.
+    for (const sheet of sheets) {
+      const text = rewriteCssUrls(sheet.text, sheet.url, (abs) => {
+        const file = fileOf(abs);
+        if (!file) missing.add(abs.split('#')[0]);
+        return file ? file.slice(2) + (abs.includes('#') ? abs.slice(abs.indexOf('#')) : '') : null;
+      });
+      files.set(sheet.path, encoder.encode(text));
+    }
+  }
+
+  /** A path of the layout as the folder writes it: its file, or in the original mode its URL. */
+  const swap = (path) => {
+    const url = originalUrl(path);
+    if (!url) return null;
+    if (original) return url[0] + url[1];
+    const file = fileOf(url[0]);
+    return file ? `../${file}${url[1]}` : null;
+  };
+  const csp = `<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">`;
+  const rewrite = (text) => {
+    let out = eachLayoutPath(text, swap);
+    // Parts, and the frames' documents in this folder.
+    out = out.replace(/\.\.\/b\/([0-9a-f]{64})\.([a-z0-9]{1,8})/g, '../r/$1.$2');
+    out = out.replace(/"\.\.\/s\/([0-9a-f]{64})"/g, '"$1.html"');
+    if (original) {
+      out = out
+        .replace(/ data-nc-href="/g, ' href="')
+        .replace(/ data-nc-action="/g, ' action="')
+        .replace(/ data-nc-formaction="/g, ' formaction="')
+        .replace(/ data-nc-srcset="/g, ' srcset="')
+        .replace(/ data-nc-sizes="/g, ' sizes="');
+    }
+    return out;
+  };
+  for (const part of partTexts) files.set(part.path, encoder.encode(rewrite(part.text)));
+  for (const doc of texts) {
+    const path = `s/${hex(doc.digest)}.html`;
+    let text = rewrite(doc.text);
+    const charset = text.indexOf('<meta charset="utf-8">');
+    text = charset === -1 ? `${csp}${text}` : `${text.slice(0, charset + 22)}${csp}${text.slice(charset + 22)}`;
+    files.set(path, encoder.encode(text));
+    listed[path] = { url: doc.url, ...(doc.path.length ? { frame: doc.path } : {}) };
+  }
+  if (original) for (const url of fromDocs) if (!known.has(url.split('#')[0])) missing.add(url.split('#')[0]);
+  const index = `s/${hex(docs[0].digest)}.html`;
+  files.set(
+    'index.html',
+    encoder.encode(
+      `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}<meta http-equiv="refresh" content="0; url=${index}#nc-scroll"><title>netcapture snapshot</title></head><body><p><a href="${index}#nc-scroll">Open the snapshot</a></p></body></html>`,
+    ),
+  );
+  files.set('urls.json', encoder.encode(`${JSON.stringify(listed, null, 2)}\n`));
+  const gone = [...missing].sort();
+  files.set('missing.txt', encoder.encode(gone.length ? `${gone.join('\n')}\n` : ''));
+  return {
+    files: [...files].map(([path, bytes]) => ({ path, bytes })),
+    index,
+    frames: texts.length - 1,
+    resources: written.size,
+    fromOther,
+    missing: gone,
+    bytes: files.get(index)?.length ?? 0,
+  };
+}
