@@ -1155,7 +1155,11 @@ masked.
   waits for them, and is marked `_bodyUnavailable` when Chrome has
   discarded it by then. A body whose length Chrome did not report before it
   is read, as one served from the cache, is counted as large as the largest
-  body kept until it is read. A body larger than 128 MiB is not kept
+  body kept until it is read. Chrome does not answer a tab's body reads
+  while its page shows a dialog or is stuck in a script: after 5 seconds
+  their room is given back, so that other tabs' bodies are read meanwhile,
+  and that tab reads no more until they answer; its late bodies are still
+  kept, and counted once they come. A body larger than 128 MiB is not kept
   anyway: Chrome keeps at most 32 MiB of one.
 - Request POST data larger than 1,000,000 bytes is not kept, or larger than
   32 MiB with every body kept with no limit.

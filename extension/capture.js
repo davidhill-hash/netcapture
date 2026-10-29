@@ -130,6 +130,19 @@ export class BodyBudget {
   }
 }
 
+/**
+ * How long a body read Chrome has not answered holds its room in the
+ * budget, in milliseconds. Chrome does not answer a read of a tab whose page
+ * shows a dialog, or is stuck in a script, until it is free again, and the
+ * budget is the worker's, every tab's together: a stuck tab's reads would
+ * otherwise hold up every other tab's bodies, and their entries, for as long.
+ * After this their room is lent back, and the tab reads no more bodies until
+ * they answer; a body that comes late counts again once it is read. So a
+ * stuck tab holds back at most what it was granted before, which can come
+ * in beside what other tabs hold, at most twice the budget at once.
+ */
+export const BODY_LEND_MS = 5_000;
+
 /** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
 const PAGE_TITLE_MAX_CHARS = 300;
 /**
@@ -701,8 +714,9 @@ export class Capture {
    *        holds at once (see BODIES_IN_FLIGHT); a body's permit is released
    *        once what onEntry() returned for its entry has settled. None
    *        counts nothing.
+   * @param {number} [opts.lendAfterMs]  see BODY_LEND_MS
    */
-  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS, budget = null }) {
+  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS, budget = null, lendAfterMs = BODY_LEND_MS }) {
     this.config = config;
     this.matches = matches;
     this.excluded = excluded;
@@ -716,6 +730,13 @@ export class Capture {
     this.tabReadMs = tabReadMs;
     this.segments = segments;
     this.budget = budget;
+    this.lendAfterMs = lendAfterMs;
+    /**
+     * By tab, its body reads Chrome has not answered for lendAfterMs, whose
+     * room was lent back to the budget: { count, done }, `done` settling
+     * once they all have. The tab's next reads wait for it (see readBody()).
+     */
+    this.stalled = new Map();
     /**
      * The URL each page was opened at, as the tab reported it, unmasked: a
      * title is taken only while the tab still shows it. Kept apart from the
@@ -2115,8 +2136,8 @@ export class Capture {
       // read at once, whatever the budget held.
       const reported = record.decodedLength || record.encodedLength || 0;
       const ceiling = Number.isFinite(this.config.maxBodyBytes) ? this.config.maxBodyBytes : BODIES_IN_FLIGHT;
-      if (this.budget) record.permit = await this.budget.acquire(reported || ceiling);
-      const body = await this.fetchBody(record);
+      if (this.budget) record.permit = await this.roomToRead(record.tabId, reported || ceiling);
+      const body = await this.readLending(record);
       // Then counted as what it holds: when that is more than Chrome said,
       // and whatever it is when Chrome said nothing.
       if (record.permit) {
@@ -2137,6 +2158,50 @@ export class Capture {
     }
     if (this.config.bodies === 'none') return undefined;
     return { skipped: record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary' };
+  }
+
+  /**
+   * A permit of the budget for a body of `bytes` of tab `tabId`, once none
+   * of that tab's reads is stalled (see BODY_LEND_MS): a permit granted
+   * while one was is given back, and asked for again once they answer.
+   */
+  async roomToRead(tabId, bytes) {
+    for (;;) {
+      while (this.stalled.has(tabId)) await this.stalled.get(tabId).done;
+      const permit = await this.budget.acquire(bytes);
+      if (!this.stalled.has(tabId)) return permit;
+      permit.release();
+    }
+  }
+
+  /**
+   * fetchBody(), its permit's room lent back to the budget when Chrome has
+   * not answered within lendAfterMs, and the tab marked stalled until it
+   * does (see BODY_LEND_MS). readBody() counts the body again once read.
+   */
+  async readLending(record) {
+    const { permit, tabId } = record;
+    if (!permit) return this.fetchBody(record);
+    let stall = null;
+    const timer = setTimeout(() => {
+      stall = this.stalled.get(tabId);
+      if (!stall) {
+        let resolve;
+        stall = { count: 0, done: new Promise((r) => (resolve = r)), resolve: () => resolve() };
+        this.stalled.set(tabId, stall);
+      }
+      stall.count += 1;
+      permit.resize(0);
+    }, this.lendAfterMs);
+    try {
+      return await this.fetchBody(record);
+    } finally {
+      clearTimeout(timer);
+      if (stall && --stall.count === 0) {
+        if (this.stalled.get(tabId) === stall) this.stalled.delete(tabId);
+        stall.resolve();
+      }
+    }
   }
 
   async fetchPostData(record) {

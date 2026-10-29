@@ -279,7 +279,10 @@ project uses [Semantic Versioning](https://semver.org/).
   fit beside those being read waits for them, and is kept as unavailable
   when Chrome has discarded it meanwhile; one whose length Chrome did not
   report beforehand, as from the cache, counts as large as the largest body
-  kept until it is read. A page that loads many bodies of up to 32 MiB at
+  kept until it is read. Body reads Chrome has not answered for 5 seconds,
+  as of a tab showing a dialog, give their room back, and their tab reads
+  no more until they answer, so that one stuck tab does not hold up every
+  other tab's bodies. A page that loads many bodies of up to 32 MiB at
   once, as under No limit, could otherwise hold them all in the service
   worker's memory together.
 - **Actions**, a switch under **Streams** in the popup and in Settings, off

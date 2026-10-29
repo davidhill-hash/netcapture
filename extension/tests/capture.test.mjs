@@ -3461,6 +3461,69 @@ const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
 }
 
 {
+  // A tab whose body reads Chrome does not answer, as while its page shows
+  // a dialog: after a while their bytes are lent back to the budget, so
+  // that another tab's bodies are read and its entries stored meanwhile,
+  // and that tab reads no more bodies until those answer. Each still
+  // counts once it comes.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  const stuck = new Map(); // requestId -> answer
+  const stored = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    lendAfterMs: 20,
+    onPage: () => {},
+    onEntry: (entry) => void stored.push([entry.request.url, entry.response.content.text?.length ?? null]),
+    send: async (target, method, params) => {
+      if (method !== 'Network.getResponseBody') return {};
+      asked.push(params.requestId);
+      const body = { body: 'x'.repeat(80), base64Encoded: false };
+      if (target.tabId !== 7) return body;
+      return new Promise((resolve) => stuck.set(params.requestId, () => resolve(body)));
+    },
+  });
+  const get = async (tab, id) => {
+    await capture.handleEvent(tab, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(tab, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    await capture.handleEvent(tab, 'Network.dataReceived', { requestId: id, dataLength: 80, encodedDataLength: 80 });
+    return capture.handleEvent(tab, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 80 });
+  };
+  const OTHER = { tabId: 9 };
+  const a1 = get(TAB, 'a1');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const b1 = get(OTHER, 'b1');
+  const a2 = get(TAB, 'a2');
+  const settled = await Promise.race([b1.then(() => 'stored'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 500))]);
+  const storedWhileStuck = [...stored];
+  const askedWhileStuck = [...asked];
+  stuck.get('a1')();
+  await a1;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  stuck.get('a2')?.();
+  await a2;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check("a tab whose body reads Chrome does not answer lends their room back after a while: another tab's bodies are read meanwhile", () => {
+    assert.equal(settled, 'stored');
+    assert.deepEqual(storedWhileStuck, [['https://example.com/b1', 80]]);
+  });
+  check('and that tab reads no more bodies until those answer, which are kept when they do', () => {
+    assert.deepEqual(askedWhileStuck, ['a1', 'b1']);
+    assert.deepEqual(stored.slice(1), [['https://example.com/a1', 80], ['https://example.com/a2', 80]]);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
+}
+
+{
   // Stop's drain files a request still waiting for room in the budget
   // without its body: what it was waiting for is not kept once it gets it.
   const budget = new BodyBudget(100);
