@@ -280,7 +280,8 @@
   /**
    * The Storage stream: what this frame's storage held at the last read the
    * worker was sent, by area, the timer of the next read, how long it waits,
-   * and the schema read under way and whether another is wanted after it.
+   * the schema reads (page/storage.js's schemaReads()) and the timer of the
+   * first.
    */
   let watching = null;
   const stats = {};
@@ -2312,7 +2313,7 @@
     clearTimeout(was?.timer);
     clearTimeout(was?.schemaTimer);
     if (was?.onLoad) root.removeEventListener('load', was.onLoad);
-    watching = { last: {}, timer: null, wait: storageReader.LIMITS.pollMs, schemas: null, again: false, schemaTimer: null, onLoad: null };
+    watching = { last: {}, timer: null, wait: storageReader.LIMITS.pollMs, reads: null, schemaTimer: null, onLoad: null };
     readStorage();
     if (config.schemas) schemasAfterLoad();
   }
@@ -2371,37 +2372,38 @@
     watching.timer = setTimeout(readStorage, wait);
   }
 
+  /** The schema reads of `w`, made when first wanted: each report sent while `w` is what is watched and the port is up. */
+  function schemaReadsOf(w) {
+    w.reads ??= storageReader.schemaReads(
+      (report) => {
+        if (watching === w && port && portReady) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
+      },
+      { held: (ms) => sample('schema-hold', ms) },
+    );
+    return w.reads;
+  }
+
   /** Read the origin's schemas and send them: one read at a time, another after it when asked meanwhile. */
   function readSchemas() {
     if (!watching) return Promise.resolve();
-    if (watching.schemas) {
-      watching.again = true;
-      return watching.schemas;
-    }
-    const w = watching;
-    clearTimeout(w.schemaTimer);
-    w.schemaTimer = null;
-    w.schemas = storageReader
-      .schema({ held: (ms) => sample('schema-hold', ms) })
-      .then((report) => {
-        if (report && watching === w && port && portReady) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
-      })
-      .catch(() => {})
-      .finally(() => {
-        w.schemas = null;
-        if (w.again && watching === w) {
-          w.again = false;
-          readSchemas();
-        }
-      });
-    return w.schemas;
+    clearTimeout(watching.schemaTimer);
+    watching.schemaTimer = null;
+    return schemaReadsOf(watching).read();
   }
 
-  /** At Stop: the schemas as they are, waited for at most FINAL_SCHEMAS_MS. */
+  /**
+   * At Stop: the schemas as they are, waited for at most FINAL_SCHEMAS_MS.
+   * A read started at once, alongside one under way, which listed the
+   * databases before and may miss the last change.
+   */
   function finalSchemas() {
+    if (!watching) return Promise.resolve();
+    clearTimeout(watching.schemaTimer);
+    watching.schemaTimer = null;
+    const reading = schemaReadsOf(watching).fresh();
     return new Promise((resolve) => {
       const timer = setTimeout(resolve, FINAL_SCHEMAS_MS);
-      readSchemas().then(() => {
+      reading.then(() => {
         clearTimeout(timer);
         resolve();
       });

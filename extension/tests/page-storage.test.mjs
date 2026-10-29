@@ -248,5 +248,36 @@ function fakeIdb(dbs, { ready = () => Promise.resolve(), stalled = new Set() } =
   delete globalThis.indexedDB;
 }
 
+{
+  // A read under way at Stop, which listed the databases before the page
+  // created another: what Stop reads must have that one.
+  // The first read's open of `slow` waits, as behind a page's upgrade, until
+  // released; the read at Stop opens it at once.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let opens = 0;
+  const dbs = { slow: { version: 1, stores: { s: 1 } } };
+  const idb = fakeIdb(dbs, { ready: (name) => (name === 'slow' && ++opens === 1 ? held : Promise.resolve()) });
+  globalThis.indexedDB = idb;
+  const posted = [];
+  const reads = S.schemaReads((report) => posted.push(report.databases.map((db) => db.name)));
+  reads.read();
+  await sleep(5);
+  dbs.late = { version: 1, stores: { l: 0 } };
+  let done = false;
+  await reads.fresh().then(() => (done = true));
+  const atStop = posted.slice();
+  release();
+  await sleep(50);
+  check('the read at Stop has the last change, even with a read under way that listed the databases before it', () => {
+    assert.ok(done);
+    assert.ok(atStop.some((names) => names.includes('late')), JSON.stringify(atStop));
+  });
+  check('and the read under way, done after it, is not handed over after it', () => {
+    assert.deepEqual(posted, [['slow', 'late']]);
+  });
+  delete globalThis.indexedDB;
+}
+
 console.log('page-storage');
 console.log(results.join('\n'));

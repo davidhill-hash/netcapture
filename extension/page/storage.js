@@ -341,5 +341,51 @@
     return { databases, total: list.length };
   }
 
-  root.netcaptureStorage = Object.freeze({ LIMITS, AREAS, read, diff, pairs, schema });
+  /**
+   * Schema reads, each report handed to `post`: read() starts one, or, while
+   * one is under way, asks for another after it, so that reads come one at
+   * a time. fresh() starts one at once, alongside any under way, which
+   * listed the databases before it was called and may miss the last
+   * change, as at Stop, and resolves once that one has been handed over.
+   * A read done after a later one was handed over is not handed over: what
+   * the worker hears last is the newest. `options` go to schema().
+   */
+  function schemaReads(post, options = {}) {
+    let running = null;
+    let again = false;
+    let started = 0;
+    let handed = 0;
+    const start = () => {
+      const n = ++started;
+      return schema(options)
+        .then((report) => {
+          if (!report || n < handed) return;
+          handed = n;
+          post(report);
+        })
+        .catch(() => {});
+    };
+    const read = () => {
+      if (running) {
+        again = true;
+        return running;
+      }
+      running = start().finally(() => {
+        running = null;
+        if (again) {
+          again = false;
+          read();
+        }
+      });
+      return running;
+    };
+    const fresh = () => {
+      // What was asked meanwhile, this read has.
+      again = false;
+      return start();
+    };
+    return { read, fresh };
+  }
+
+  root.netcaptureStorage = Object.freeze({ LIMITS, AREAS, read, diff, pairs, schema, schemaReads });
 })(globalThis);
