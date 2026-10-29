@@ -167,7 +167,9 @@
   /** The sheets hoisted by each snapshot finished, by nonce, for done() to name by their digests. */
   const awaiting = new Map();
 
-  const escText = (s) => (/[&<>]/.test(s) ? s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;')) : s);
+  // A quote in text too, so that what looks like an attribute of the
+  // snapshot's own, as ` data-nc-href="`, is only ever one it wrote.
+  const escText = (s) => (/[&<>"]/.test(s) ? s.replace(/[&<>"]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;')) : s);
   const escAttr = (s) => (/[&"<>]/.test(s) ? s.replace(/[&"<>]/g, (c) => (c === '&' ? '&amp;' : c === '"' ? '&quot;' : c === '<' ? '&lt;' : '&gt;')) : s);
 
   /** `text` with its runs of white space made one space, trimmed and clipped. */

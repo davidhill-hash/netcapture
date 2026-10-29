@@ -122,6 +122,45 @@
         </div>
       </span>
     </div>
+    <div class="check">
+      <input type="checkbox" id="snapshots" />
+      <span>Page snapshots
+        <div class="hint">
+          Records the page as it stood: its HTML and styles after its scripts
+          ran, with every script removed and its links made inert, and its
+          frames, once the page has loaded and settled, after a route change
+          or an action that changed what it shows, when the popup's Snapshot
+          now is clicked, and at Stop. Its stylesheets, fonts and images are
+          kept as stored once by the server, which needs the server's blobs
+          feature: without it nothing is snapshotted. Only on the sites chosen
+          when recording starts. With Mask credentials on, a password's, a
+          one-time code's or a card number's value is shown as bullets.
+          <code>netcapture snapshot</code> writes one as a folder to open.
+        </div>
+      </span>
+    </div>
+    <div class="check">
+      <input type="checkbox" id="screenshots" />
+      <span>Screenshots
+        <div class="hint">
+          Records what the active tab shows, as a WebP image, with each
+          snapshot, or with each outline when snapshots are off, at most one
+          every 2 seconds. Screenshots are not masked: whatever is on screen,
+          a credential included, is in them. Needs the server's blobs feature.
+        </div>
+      </span>
+    </div>
+    <div class="check">
+      <input type="checkbox" id="reloadAtStart" />
+      <span>Reload open tabs at Start
+        <div class="hint">
+          Reloads the tabs open when recording starts, on the sites chosen, so
+          that their first page is recorded whole, its stylesheets and images
+          included. A page reached by submitting a form is loaded again at its
+          URL, never submitted again.
+        </div>
+      </span>
+    </div>
     <label>Tabs
       <select id="scope">
         <option value="all-tabs">Every tab, including ones opened later</option>

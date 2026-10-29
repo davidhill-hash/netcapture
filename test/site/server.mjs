@@ -2081,7 +2081,10 @@ const pages = {
    * the page scrolled; SVG with a use, an image, a link and a style; and
    * frames: of the same origin, with a frame of its own, the card form on
    * pay.example.test, srcdoc, about:blank written by script, sandboxed, and
-   * two small ad-like frames on cdn.example.test, one of 1x1. Ready when its
+   * two small ad-like frames on cdn.example.test, one of 1x1; and for a
+   * walkthrough, text styled by the linked sheets and a dialog of 24 items a
+   * button shows by removing a class (data-shown counts it). The frames are
+   * where the page, scrolled by 300 pixels, shows them. Ready when its
    * body's data-ready is yes.
    */
   snapshotCases: ({ token, pay, cdn }) => {
@@ -2093,6 +2096,17 @@ const pages = {
       `Snapshot ${token}`,
       `<main>
          <h1>Snapshot cases</h1>
+         <p class="plain" id="plain">Styled by a linked sheet</p> <p class="extensionless">Styled by a sheet with no extension</p>
+         <button type="button" id="show">Show details</button>
+         <div id="details" class="hidden" role="dialog" aria-label="Details"><h2>Details</h2><ul>${Array.from({ length: 24 }, (_, i) => `<li>Detail ${i + 1}</li>`).join('')}</ul></div>
+         <div style="height:320px"></div>
+         <iframe id="same" src="frame?token=${token}" width="300" height="150"></iframe>
+         <iframe id="pay" src="${pay}/snapshot/card?token=${token}" width="320" height="160"></iframe>
+         <iframe id="srcdoc" srcdoc="<p>srcdoc frame</p>" width="200" height="100"></iframe>
+         <iframe id="blank" width="200" height="100"></iframe>
+         <iframe id="sandboxed" sandbox="" srcdoc="<p>sandboxed frame</p>" width="200" height="100"></iframe>
+         <iframe id="ad1" src="${cdn}/snapshot/ad?token=${token}&amp;n=1" width="120" height="60"></iframe>
+         <iframe id="ad2" src="${cdn}/snapshot/ad?token=${token}&amp;n=2" width="1" height="1"></iframe>
          <p class="bg quote" id="hello" onclick="alert(1)" data-nc-href="https://evil.example.test/" integrity="sha256-abc" crossorigin="anonymous" nonce="n1" ping="ping">Hello</p>
          <div id="styled" style="background:url(img/dot.png?v=8);width:4px;height:4px"></div>
          <p><a id="next" href="next?x=1&amp;token=${token}" ping="ping">Next</a> <a id="js" href="javascript:alert(1)">JS</a></p>
@@ -2125,13 +2139,6 @@ const pages = {
          <div id="scroller" style="height:100px;overflow:auto"><div style="height:1000px">tall</div></div>
          <svg id="svg" width="20" height="20"><defs><symbol id="sym"><rect width="5" height="5"/></symbol></defs><use href="#sym"/><image href="img/dot.png?v=6" width="5" height="5"/><a href="next?svg=1"><text y="10">svg link</text></a><style>.svg-r { fill: red } .amp::after { content: "a&amp;b" }</style></svg>
          <noscript><p>noscript text</p></noscript>
-         <iframe id="same" src="frame?token=${token}" width="300" height="150"></iframe>
-         <iframe id="pay" src="${pay}/snapshot/card?token=${token}" width="320" height="160"></iframe>
-         <iframe id="srcdoc" srcdoc="<p>srcdoc frame</p>" width="200" height="100"></iframe>
-         <iframe id="blank" width="200" height="100"></iframe>
-         <iframe id="sandboxed" sandbox="" srcdoc="<p>sandboxed frame</p>" width="200" height="100"></iframe>
-         <iframe id="ad1" src="${cdn}/snapshot/ad?token=${token}&amp;n=1" width="120" height="60"></iframe>
-         <iframe id="ad2" src="${cdn}/snapshot/ad?token=${token}&amp;n=2" width="1" height="1"></iframe>
        </main>
        <div style="height:3000px">spacer</div>`,
       `const $ = (id) => document.getElementById(id);
@@ -2178,6 +2185,11 @@ const pages = {
        written.write('<p id="written">written frame</p>');
        written.close();
        $('scroller').scrollTop = 120;
+       // Details shown by removing a class, which adds no element: an action a snapshot follows.
+       $('show').addEventListener('click', () => {
+         $('details').classList.remove('hidden');
+         document.body.dataset.shown = String(Number(document.body.dataset.shown || 0) + 1);
+       });
        const frames = [...document.querySelectorAll('iframe[src]')].map((f) => new Promise((resolve) => f.addEventListener('load', resolve, { once: true })));
        const tainted = new Promise((resolve) => {
          const image = new Image();
@@ -2199,7 +2211,7 @@ const pages = {
        <meta http-equiv="content-security-policy" content="object-src 'none'">
        <meta name="referrer" content="no-referrer">
        <meta name="csrf-token" content="meta-${token}">
-       <style id="inline">body { margin: 0 } .bg { background: url("img/dot.png?v=1") } x-later:not(:defined) { opacity: .5 } x-later:defined { opacity: 1 }</style>
+       <style id="inline">body { margin: 0 } .hidden { display: none } .bg { background: url("img/dot.png?v=1") } x-later:not(:defined) { opacity: .5 } x-later:defined { opacity: 1 }</style>
        <style id="big">${big}</style>
        <script>window.headScript = 1;</script>`,
     );

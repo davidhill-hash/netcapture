@@ -21,13 +21,14 @@
 // masks credentials wherever a request sends them.
 
 import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf, usesBlobs } from './policy.js';
+import { POST_LIMIT, fullBodies, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf, usesBlobs } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
-import { BATCH_BLOB_BYTES, BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobPlan, inlined, referenceDigest, referencesOf, toReferences, withoutBlobs } from './blobs.js';
+import { BATCH_BLOB_BYTES, BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobOpBytes, blobPlan, inlined, referenceDigest, referencesOf, sha256, toReferences, withoutBlobs, withoutEventBlobs } from './blobs.js';
 import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
+import { AssetsMap, SCREENSHOT_LIMITS, SnapshotRecorder, isAsset, screenshotParams } from './snapshots.js';
 import { Uploader } from './upload.js';
 import * as store from './store.js';
 
@@ -138,6 +139,9 @@ const EMPTY_STATE = {
   links: 0,
   /** Outlines recorded (see page.js), which a resume counts on from, for the same reason. */
   outlines: 0,
+  /** Snapshots and screenshots recorded (see snapshots.js), which a resume counts on from, for their caps. */
+  snapshots: 0,
+  screenshots: 0,
   uploadEnabled: false,
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
@@ -411,6 +415,8 @@ async function attachTab(tabId, url, { existing = false } = {}) {
       if (tab && ctx.capture.onServer(tab.pendingUrl || tab.url)) await letGo(ctx, tabId);
     }
     if (ctx.attached.has(tabId)) injectAgent(ctx, tabId, url);
+    // A tab open at Start, reloaded when asked to, not waited for.
+    if (existing && ctx.attached.has(tabId) && ctx.reloadAtStart) reloadTab(ctx, tabId, url);
   } catch (err) {
     // Stop's detach fails a command still waiting for an answer ("Detached
     // while handling command."). That is Stop at work, not a tab Chrome
@@ -617,7 +623,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // injects new ones, which a live agent's guard would otherwise keep out.
 
 /** The agent's content script: its id, its port's name, and its files, in order. */
-export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/outline.js', 'page/agent.js']) });
+export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/agent.js']) });
 /**
  * How long Stop waits for the armed agents to hand over what they hold, in
  * milliseconds: longer with Outlines on, for each to take its frame's last.
@@ -669,7 +675,12 @@ async function registerAgent(run) {
     // A Chrome that cannot keep the secret from content scripts runs no
     // agent: nothing a person does is recorded, and a gap says so.
     run.agents = false;
-    const kinds = [...(run.actions ? ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag'] : []), ...(run.outlines ? ['outline'] : [])];
+    const kinds = [
+      ...(run.actions ? ['click', 'submit', 'key', 'scroll', 'input', 'file', 'drag'] : []),
+      ...(run.outlines ? ['outline'] : []),
+      ...(run.snapshots ? ['snapshot'] : []),
+      ...(run.screenshots ? ['screenshot'] : []),
+    ];
     run.page?.gap({ reason: 'agent-unavailable', kinds });
     return;
   }
@@ -783,7 +794,9 @@ function armReply(run) {
   return {
     arm: true,
     boot: BOOT,
-    policy: { actions: run.actions, outlines: run.outlines, maskCredentials: run.config.maskCredentials !== false },
+    // `snapshots`: the top frame asks for a snapshot after a settle, for a
+    // screenshot too, with screenshots and neither snapshots nor outlines.
+    policy: { actions: run.actions, outlines: run.outlines, snapshots: run.agentShots, maskCredentials: run.config.maskCredentials !== false },
     ignore: ignoreList(run),
   };
 }
@@ -990,6 +1003,11 @@ function agentPort(port) {
       // Not waited for: a load's outline waits for its navigation, and the
       // actions after it go on meanwhile.
       run.page.agentOutline(binding, msg.item);
+      return;
+    }
+    if (msg?.t === 'snap' && live === run && run.page && !run.agentsClosed && run.attached.has(binding.tabId) && !run.refused.has(binding.tabId)) {
+      // Nor is a snapshot: the recorder takes it once the page lets it.
+      run.page.agentSnapshot(binding, msg.item);
       return;
     }
     if ((msg?.t !== 'acts' && msg?.t !== 'live') || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
@@ -1264,18 +1282,23 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // it goes (see sendStart()). One whose start went without a policy, as one
   // begun by release 1.0, is given none.
   const pinsPolicy = !resume || (!prior?.policy && Boolean(prior?.unsentStart));
+  const uploader = new Uploader(config);
   // Page activity, as the policy pins it, or will: a resumed capture records
-  // what its policy says, and one given no policy records none.
-  const recording = prior?.policy ?? (pinsPolicy ? resolvePolicy({ record: config.record, settings: config }) : null);
+  // what its policy says, and one given no policy records none. Until the
+  // server answers, what it offers is unknown, which leaves snapshots and
+  // screenshots on, to be pinned off if it lacks blobs; with uploads off
+  // there is no server to keep them.
+  const recording = prior?.policy ?? (pinsPolicy ? resolvePolicy({ record: config.record, settings: config, server: uploader.enabled ? 'unknown' : null }) : null);
   const actions = recording?.actions === true;
   const outlines = recording?.outlines === true;
+  const snapshots = recording?.snapshots === true;
+  const screenshots = recording?.screenshots === true;
   // Whether this browser session saw the capture start, which only a worker
   // restart leaves true (see LIVE_KEY).
   const sameSession = resume
     ? (await chrome.storage.session?.get(LIVE_KEY).catch(() => null))?.[LIVE_KEY] === captureId
     : false;
   await chrome.storage.session?.set({ [LIVE_KEY]: captureId }).catch(() => {});
-  const uploader = new Uploader(config);
   // The active tab of the window whose popup asked for Start, or of the last
   // focused window when the request names none.
   const inWindow = Number.isInteger(windowId) ? { windowId } : { currentWindow: true };
@@ -1358,11 +1381,20 @@ async function start({ label, project = null, windowId = null, resume = null, st
     page: null,
     /** Value links, with Actions on (see links.js): what was committed, compared with what requests send. */
     links: null,
-    /** Whether the page agent records, with Actions or Outlines on, and the ports of the armed ones. See injectAgent(). */
-    agents: actions || outlines,
-    /** The page streams it records: Actions, and Outlines. */
+    /** Whether the page agent records, with Actions, Outlines, Snapshots or Screenshots on, and the ports of the armed ones. See injectAgent(). */
+    agents: actions || outlines || snapshots || screenshots,
+    /** The page streams it records: Actions, Outlines, Snapshots and Screenshots. */
     actions,
     outlines,
+    snapshots,
+    screenshots,
+    /** Whether a top frame's agent asks for snapshots: with them on, or with screenshots and no outline to follow. */
+    agentShots: snapshots || (screenshots && !outlines),
+    /** The snapshots and screenshots recorder, and the assets map its snapshots name their resources from (see snapshots.js). */
+    shots: null,
+    assets: snapshots ? new AssetsMap() : null,
+    /** Whether the tabs open at Start are reloaded (see reloadTab()), never on a resume. */
+    reloadAtStart: !resume && recording?.reloadAtStart === true,
     ports: new Set(),
     /** Set by Stop once the agents have handed over what they held: nothing they send is recorded after. */
     agentsClosed: false,
@@ -1375,12 +1407,18 @@ async function start({ label, project = null, windowId = null, resume = null, st
     /** Whether its session event has been recorded. See sendSession(). */
     sessionSent: false,
     /**
-     * Whether its large bodies are filed as blobs (see fileBlobs()): its
-     * policy says the server offered them at Start. Set once the policy is
-     * pinned; until then, and when the server turns out not to take them
-     * (ctx.blobsOff), bodies stay in their entries.
+     * Whether its large bodies, and with snapshots its assets, are filed as
+     * blobs (see fileBlobs()): its policy says the server offered them at
+     * Start. Set once the policy is pinned; until then, bodies stay in their
+     * entries, and with snapshots the assets are held as blobs, as for a
+     * server not known yet, for its first page's snapshot to name them, and
+     * put back inline should the server not take blobs (see inlineBatch());
+     * when the server turns out not to take them (ctx.blobsOff), they stay
+     * in their entries.
      */
-    blobs: filesBlobs(prior),
+    blobs: filesBlobs(prior) || (!resume && uploader.enabled && snapshots),
+    /** Which bodies are filed as blobs: those of BLOB_MIN_BYTES or more, with no limit on bodies; assets, with snapshots (see toReferences()). */
+    blobKinds: { large: fullBodies(recording), assets: snapshots },
     /**
      * The request limit its policy pinned, which its bodies are filed
      * against until this worker's handshake answers (see fileBlobs()).
@@ -1446,7 +1484,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
       return queueWrite(run, async () => {
         const filed = filing ? await fileBlobs(run, entry) : { entry, blobs: [] };
         if (filing) ctx.pendingBytes += pendingBytesOf(filed.entry);
-        await store.appendEntry(captureId, filed.entry, filed.blobs);
+        // What the snapshots name: the asset's body by its digest, or where it redirected.
+        const asset = filing && run.assets ? run.assets.note(filed.entry) : null;
+        await store.appendEntry(captureId, filed.entry, filed.blobs, asset);
         for (const blob of filed.blobs) ctx.pendingBlobBytes += blob.payload.length;
         const state = await writeState({
           entries: run.capture.stats.entries,
@@ -1483,9 +1523,16 @@ async function start({ label, project = null, windowId = null, resume = null, st
       agents: true,
       actions,
       outlines,
-      // A route of a tab's page: its top frame's agent takes the new view's outline.
+      snapshots: run.agentShots,
+      // A snapshot a top frame's agent asked for, which the recorder takes, with its screenshot.
+      onSnapshot: (tabId, want) => (live === run && run.shots ? run.shots.want(tabId, want) : null),
+      // A top frame's outline, which a screenshot follows when snapshots are off.
+      onOutline: (event, visible) => {
+        if (live === run && run.shots && !run.shots.snapshots && event.tab != null) run.shots.shot(event.tab, { reason: event.reason, of: event.of, visible, at: event.t }).catch(() => {});
+      },
+      // A route of a tab's page: its top frame's agent takes the new view's outline and snapshot.
       onRoute: (tabId) => {
-        if (run.outlines && live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'route' }, { frameId: 0 });
+        if ((run.outlines || run.agentShots) && live === run && run.attached.has(tabId)) toAgents(tabId, { t: 'route' }, { frameId: 0 });
       },
       // A tab whose page leaves them, or goes where nothing is recorded, has its agents disarmed.
       onLeave: (tabId) => disarmTab(run, tabId),
@@ -1502,11 +1549,28 @@ async function start({ label, project = null, windowId = null, resume = null, st
       // A navigation's URL, and a tab's, is masked once the agents have
       // handed over the values they sent before it, as a request's is.
       synced: () => syncAgents(run),
-      onEvent: (event) => queueEvent(run, event),
+      onEvent: (event, blobs) => queueEvent(run, event, blobs),
     });
     // A resumed capture counts on from the outlines it recorded before, for
     // its cap (OUTLINE_LIMITS.perCapture), as its links are.
     if (resume) run.page.outlineCount = Number(resume.outlines) || 0;
+  }
+  if (run.page && (snapshots || screenshots)) {
+    run.shots = new SnapshotRecorder({
+      page: run.page,
+      assets: run.assets ?? new AssetsMap(),
+      snapshots,
+      screenshots,
+      cacheKey: captureId,
+      mask: config.maskCredentials !== false,
+      ignore: ignoreList(run),
+      deps: shotDeps(run),
+    });
+    // And from the snapshots and screenshots, and with the assets map it kept.
+    if (resume) {
+      run.shots.counts = { snapshots: Number(resume.snapshots) || 0, screenshots: Number(resume.screenshots) || 0 };
+      if (run.assets) run.assets.load(await store.assetRows(captureId).catch(() => []));
+    }
   }
   // The armed agents' ports went with the old worker: they are asked back now.
   if (resume && run.agents) recallAgents(run);
@@ -1594,6 +1658,14 @@ async function start({ label, project = null, windowId = null, resume = null, st
     .then((record) => {
       run.blobs = filesBlobs(record);
       run.serverLimit = pinnedLimit(record);
+      // What the server offered decides snapshots and screenshots: pinned off without blobs.
+      if (record?.policy) {
+        run.blobKinds = { large: fullBodies(record.policy), assets: record.policy.snapshots === true };
+        if (run.shots) {
+          run.shots.snapshots = record.policy.snapshots === true;
+          run.shots.screenshots = record.policy.screenshots === true;
+        }
+      }
       sendSession(run, record?.policy ?? null, { t: startedAt });
     })
     .catch((err) => console.warn('[har] policy', String(err)))
@@ -1682,6 +1754,8 @@ async function fileBlobs(run, entry) {
     return await toReferences(entry, {
       captureId: run.captureId,
       project: run.config.project,
+      large: run.blobKinds.large,
+      asset: run.blobKinds.assets ? isAsset : () => false,
       maxOpBytes: limit - BLOB_OP_MARGIN,
       // Unknown, before any handshake of the server has answered: a body too
       // large for the default stays inline, for the upload to cut when the
@@ -1700,6 +1774,163 @@ async function fileBlobs(run, entry) {
     console.warn('[har] blobs', String(err));
     return { entry, blobs: [] };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots and screenshots (snapshots.js)
+// ---------------------------------------------------------------------------
+//
+// The snapshot recorder is pure; what it needs of Chrome is here. A
+// snapshot surveys a tab's frames and has each chosen frame serialize
+// itself through chrome.scripting, which runs a function in the agent's
+// isolated world of a frame whether the agent is armed or not, and never
+// in the page's: nothing passes through the page. A screenshot is the
+// debugger's Page.captureScreenshot, as WebP, which Chrome encodes.
+
+/** How long the survey of a tab's frames, and a frame's serialization, are waited for, in milliseconds. */
+const SURVEY_MS = 1500;
+const SERIALIZE_MS = 5000;
+
+/** Run in every frame of a tab: what its agent says of the frame, or null. */
+function surveyFrame() {
+  try {
+    return globalThis.__netcapture?.snapInfo?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Run in one frame: its agent's snapshot of it (page/snapshot.js), or null. */
+function serializeFrame(request) {
+  try {
+    return globalThis.__netcapture?.snapshot?.(request) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Run in one frame: the digests of its parts stored, for its agent's sheet cache. */
+function snapDoneIn(nonce, digests) {
+  try {
+    globalThis.__netcapture?.snapDone?.(nonce, digests);
+  } catch {
+    // An agent gone meanwhile.
+  }
+}
+
+/** `promise`, or `fallback` once `ms` have passed. */
+function within(ms, promise, fallback = null) {
+  let timer;
+  return Promise.race([promise, new Promise((resolve) => (timer = setTimeout(resolve, ms, fallback)))]).finally(() => clearTimeout(timer));
+}
+
+/** The frame a snapshot's request goes to: by its document, so that a frame that loaded another meanwhile is not asked. */
+const frameTarget = (tabId, frame) => (frame.documentId ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [frame.frameId] });
+
+/** What the snapshot recorder of `run` needs of Chrome (see SnapshotRecorder in snapshots.js). */
+function shotDeps(run) {
+  return {
+    async survey(tabId) {
+      if (!chrome.scripting) return [];
+      const results = await within(SURVEY_MS, chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: surveyFrame }).catch(() => null));
+      const out = [];
+      for (const report of Array.isArray(results) ? results : []) {
+        const result = report?.result;
+        if (!result || typeof result !== 'object' || !Array.isArray(result.path)) continue;
+        // Never a frame of the netcapture server, or one the exclude filter leaves out.
+        if (result.top !== true && !run.page.frameMayArm({ frameUrl: result.url })) continue;
+        const children = (Array.isArray(result.children) ? result.children : []).filter((c) => !c?.readable || run.page.frameMayArm({ frameUrl: c.url }));
+        out.push({ ...result, children, frameId: report.frameId, documentId: report.documentId });
+      }
+      return out;
+    },
+    async serialize(tabId, frame, request) {
+      const results = await within(SERIALIZE_MS, chrome.scripting.executeScript({ target: frameTarget(tabId, frame), func: serializeFrame, args: [request] }).catch(() => null));
+      return Array.isArray(results) ? (results[0]?.result ?? null) : null;
+    },
+    done(tabId, frame, nonce, digests) {
+      chrome.scripting?.executeScript({ target: frameTarget(tabId, frame), func: snapDoneIn, args: [nonce, digests] }).catch(() => {});
+    },
+    async shown(tabId) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab?.active) return false;
+      const win = await chrome.windows.get(tab.windowId).catch(() => null);
+      return Boolean(win) && win.state !== 'minimized';
+    },
+    async screenshot(tabId) {
+      const target = { tabId };
+      try {
+        const metrics = await sendCommandWithin(target, 'Page.getLayoutMetrics', {}, SCREENSHOT_LIMITS.timeoutMs);
+        // Device pixels to CSS pixels, from the two viewports Chrome reports.
+        const css = Number(metrics?.cssVisualViewport?.clientWidth);
+        const device = Number(metrics?.visualViewport?.clientWidth);
+        const asked = screenshotParams(metrics, { dpr: css > 0 && device > 0 ? device / css : 1 });
+        if (!asked) return { skipped: 'hidden' };
+        const shot = await sendCommandWithin(target, 'Page.captureScreenshot', asked.params, SCREENSHOT_LIMITS.timeoutMs);
+        return typeof shot?.data === 'string' ? { data: shot.data, w: asked.w, h: asked.h } : { skipped: 'timeout' };
+      } catch {
+        return { skipped: 'timeout' };
+      }
+    },
+    hash: sha256,
+    fits(blob) {
+      const { ctx } = run;
+      const limit = !ctx.handshaken && run.serverLimit ? run.serverLimit : ctx.uploader.maxChunkBytes;
+      return blobOpBytes({ captureId: run.captureId, project: run.config.project, ...blob }) <= limit - BLOB_OP_MARGIN;
+    },
+    room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
+    maskText: (text) => run.page.maskText(text),
+    // The requests under way when a snapshot is stitched, filed, at most
+    // FILED_MS: an entry waits for the agents to sync before it is, and the
+    // resources of a page just loaded would be missing from its snapshot.
+    filed: () =>
+      waitAtMost(
+        FILED_MS,
+        Promise.allSettled([...run.inflight]).then(() => run.writes),
+      ),
+  };
+}
+
+/** How long a snapshot waits for the requests under way to be filed, in milliseconds. */
+const FILED_MS = 3000;
+
+/**
+ * Reload a tab open at Start (Reload open tabs at Start), so that its first
+ * page is recorded whole: a page whose last navigation submitted a form is
+ * loaded again at its URL, never submitted again, and any other reloaded
+ * without the cache. Through sendCommandWithin(), so that a tab showing a
+ * dialog holds nothing up; it is reloaded once it answers. Only a web page
+ * on the page sites, or with no page stream on, any web page recorded.
+ */
+async function reloadTab(run, tabId, url) {
+  if (!run.reloadAtStart || !/^https?:/i.test(String(url ?? ''))) return;
+  if (run.page && !run.page.recordable(url)) return;
+  try {
+    const history = await sendCommandWithin({ tabId }, 'Page.getNavigationHistory', {});
+    const current = history?.entries?.[history.currentIndex];
+    if (current?.transitionType === 'form_submit' && /^https?:/i.test(String(current.url ?? ''))) {
+      await sendCommandWithin({ tabId }, 'Page.navigate', { url: current.url });
+    } else {
+      await sendCommandWithin({ tabId }, 'Page.reload', { ignoreCache: true });
+    }
+  } catch (err) {
+    console.warn('[har] reload at start', String(err));
+  }
+}
+
+/** How long Stop waits for the snapshots and screenshots of the tabs it records, in milliseconds. */
+const SHOTS_FINAL_MS = 3000;
+
+/**
+ * Stop's snapshots: of each tab recorded whose page is on the page sites, as
+ * it is now, and its screenshot, at most SHOTS_FINAL_MS, while the tabs are
+ * attached; then nothing more is taken.
+ */
+async function finalShots(run) {
+  if (!run.shots) return;
+  const tabs = [...run.attached].filter((tabId) => run.shots.records(tabId));
+  await waitAtMost(SHOTS_FINAL_MS, Promise.all(tabs.map((tabId) => run.shots.want(tabId, { reason: 'stop' }))));
+  run.shots.close();
 }
 
 /**
@@ -1733,12 +1964,23 @@ function sendSession(run, policy, { t } = {}) {
  * chunk such a call sends carries only the few entries queued by then, and
  * the entries' own triggers and the alarm decide.
  */
-function queueEvent(run, event) {
+function queueEvent(run, event, blobs = []) {
   const { captureId, ctx } = run;
   queueWrite(run, async () => {
-    await store.appendEvent(captureId, event);
-    await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0, outlines: run.page.outlineCount }, { captureId });
+    await store.appendEvent(captureId, event, blobs);
+    for (const blob of blobs) ctx.pendingBlobBytes += blob.payload.length;
+    await writeState(
+      {
+        events: run.eventsBefore + run.page.stats.events,
+        links: run.links?.stats.links ?? 0,
+        outlines: run.page.outlineCount,
+        ...(run.shots ? run.shots.counts : {}),
+      },
+      { captureId },
+    );
     if (!sendsEvents(ctx)) return;
+    // Blobs waiting call for an upload once they come to as much as a batch may refer to.
+    if (ctx.pendingBlobBytes >= BLOB_BATCH.bytes) flushSoon(captureId);
     // Counted once stored, so that the upload it calls for finds it queued.
     ctx.pendingEvents += 1;
     if (ctx.pendingEvents >= EVENTS_FLUSH.count) {
@@ -1795,8 +2037,10 @@ async function stop() {
   for (const timer of ctx.reattach.values()) clearTimeout(timer);
   ctx.reattach.clear();
   // The armed agents hand over what they still hold, while the tabs are
-  // attached, and are then recorded no more.
+  // attached, and are then recorded no more; then the snapshots and
+  // screenshots of the pages as they are, which need the debugger too.
   await finalAgents(ctx);
+  await finalShots(ctx);
   const agentTabs = new Set([...ctx.attached, ...[...ctx.ports].map((binding) => binding.tabId)]);
   // Detaching fails every command still waiting for an answer ("Detached while
   // handling command."), so handlers still reading a body when Stop was clicked
@@ -2446,7 +2690,8 @@ async function fitEventBeforeSend(captureId, ctx, batch) {
  * upload starts after it, and the next run uploads the rest.
  */
 async function provideBlobs(captureId, ctx, batch, deadline = Infinity) {
-  const digests = [...referencesOf(batch.entries)];
+  // The blobs of the events it carries too: a snapshot's documents, parts and resources, a screenshot's image.
+  const digests = [...referencesOf(batch.entries, eventsOf(batch) ?? [])];
   if (!digests.length) return false;
   if (!takesBlobs(ctx)) return inlineBatch(captureId, ctx, batch);
   const rows = await store.blobRows(captureId, digests);
@@ -2511,13 +2756,19 @@ async function provideBlobs(captureId, ctx, batch, deadline = Infinity) {
     const next = withoutBlobs(batch.entries[i], refused);
     if (next !== batch.entries[i]) await store.replaceEntry(captureId, batch.keys[i], next);
   }
+  // An event's reference to a blob refused is left out of it, saying why.
+  for (let i = 0; i < batch.eventKeys.length; i++) {
+    const next = withoutEventBlobs(batch.events[i], refused);
+    if (next !== batch.events[i]) await store.replaceEvent(captureId, batch.eventKeys[i], next);
+  }
   await store.unpin(captureId);
   return true;
 }
 
 /**
  * Put a batch's entries' bodies back inline, from the blobs this browser
- * holds, for a server that does not take blobs, and let go of its pin:
+ * holds, for a server that does not take blobs, and leave out what its
+ * events refer to, with a gap, and let go of its pin:
  * resolves to true, the batch to be pinned again. An entry that is then too
  * large for the server is cut down as fitBeforeSend() cuts one, its bodies
  * marked 'too-large-for-server'.
@@ -2528,6 +2779,16 @@ async function provideBlobs(captureId, ctx, batch, deadline = Infinity) {
  */
 async function inlineBatch(captureId, ctx, batch) {
   const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq);
+  // What an event refers to is never put back inline (design 7.6): its
+  // references are left out, and a gap says which kinds lost them.
+  const dropped = [];
+  for (let i = 0; i < batch.eventKeys.length; i++) {
+    const next = withoutEventBlobs(batch.events[i], null);
+    if (next === batch.events[i]) continue;
+    await store.replaceEvent(captureId, batch.eventKeys[i], next);
+    dropped.push(batch.events[i]);
+  }
+  if (dropped.length) await refusedEvents(captureId, dropped);
   for (let i = 0; i < batch.entries.length; i++) {
     const entry = batch.entries[i];
     const digests = [...referencesOf([entry])];
@@ -3042,10 +3303,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return status();
       }
       case 'snapshot': {
-        // The popup's Snapshot now: the outlines of the tab it was clicked
-        // over, taken now, after a mark of the moment with Actions on.
+        // The popup's Snapshot now: the outlines, the snapshot and the
+        // screenshot of the tab it was clicked over, taken now, after a mark
+        // of the moment with Actions on.
         const run = live;
-        if (!run?.page || !run.outlines || run.stopping) return { ...(await status()), error: 'this capture does not record outlines' };
+        if (!run?.page || !(run.outlines || run.shots) || run.stopping) return { ...(await status()), error: 'this capture does not record outlines, snapshots or screenshots' };
         const inWindow = Number.isInteger(msg.windowId) ? { windowId: msg.windowId } : { currentWindow: true };
         const [tab] = await chrome.tabs.query({ active: true, ...inWindow });
         // A tab with no agents armed by this capture has nothing to outline:
@@ -3054,7 +3316,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (tab?.id == null || !run.attached.has(tab.id)) return notRecorded();
         const asked = await run.page.snapshotNow({ tabId: tab.id, text: typeof msg.text === 'string' ? msg.text : '' });
         if (asked == null || !run.attached.has(asked)) return notRecorded();
-        toAgents(asked, { t: 'outline' });
+        if (run.outlines) toAgents(asked, { t: 'outline' });
+        // Not waited for: the popup is answered once the mark is queued.
+        if (run.shots) {
+          const of = run.page.tabs.get(asked)?.manual?.of ?? undefined;
+          const taken = run.shots.snapshots ? run.shots.want(asked, { reason: 'manual', of }) : run.shots.shot(asked, { reason: 'manual', of });
+          taken.catch((err) => console.warn('[har] snapshot now', String(err)));
+        }
         await run.writes;
         return status();
       }

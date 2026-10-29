@@ -498,6 +498,12 @@ export class Extension {
               caps: [...$('#cap').options].map((o) => [o.value, o.textContent]),
               actions: $('#actions') ? $('#actions').checked : null,
               outlines: $('#outlines') ? $('#outlines').checked : null,
+              // Null in a release without them.
+              snapshots: $('#snapshots') ? $('#snapshots').checked : null,
+              screenshots: $('#screenshots') ? $('#screenshots').checked : null,
+              reloadAtStart: $('#reloadAtStart') ? $('#reloadAtStart').checked : null,
+              screenshotNote: visible('#screenshotNote'),
+              blobsNote: $('#blobsNote') && visible('#blobsNote') ? $('#blobsNote').textContent : null,
               summary: $('#recordSummary').textContent,
               disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true) && ($('#outlines')?.disabled ?? true),
               streamsOpen: $('#streams').open,
@@ -506,6 +512,9 @@ export class Extension {
         // Page activity: the events counter, and Mark, shown for a capture
         // that records it; the note that it stays in this browser.
         events: $('#events') && visible('dd.events') ? num('#events') : null,
+        // The snapshot and screenshot counters, shown while a capture that records them records.
+        snapshots: $('#snapshotCount') && visible('dd.snapshots') ? num('#snapshotCount') : null,
+        screenshots: $('#screenshotCount') && visible('dd.screenshots') ? num('#screenshotCount') : null,
         // The Pages line, shown when page activity is recorded; null in a
         // release without it, or when it is hidden.
         pages: $('#pages') && visible('#pages')
@@ -604,7 +613,7 @@ export class Extension {
    * Picking Custom saves nothing, since the switches are what make a record
    * Custom: it opens Streams.
    */
-  async chooseRecording({ preset, bodies, cap, actions, outlines } = {}, { page: over } = {}) {
+  async chooseRecording({ preset, bodies, cap, actions, outlines, snapshots, screenshots, reloadAtStart } = {}, { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);
     await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
     const steps = [
@@ -624,22 +633,15 @@ export class Extension {
         return record && saved(record);
       }, { timeout: 5000, what: `${selector} ${value} saved` });
     }
-    if (actions !== undefined) {
-      // The switch is under Streams, which is opened to click it.
+    // Each switch is under Streams, which is opened to click it.
+    for (const [name, value] of Object.entries({ actions, outlines, snapshots, screenshots, reloadAtStart })) {
+      if (value === undefined) continue;
       await page.$eval('#streams', (el) => (el.open = true));
-      if ((await page.$eval('#actions', (el) => el.checked)) !== actions) await page.click('#actions');
+      if ((await page.$eval(`#${name}`, (el) => el.checked)) !== value) await page.click(`#${name}`);
       await waitFor(async () => {
         const { record } = await this.getSettings(['record']);
-        return record?.actions === actions;
-      }, { timeout: 5000, what: `Actions ${actions} saved` });
-    }
-    if (outlines !== undefined) {
-      await page.$eval('#streams', (el) => (el.open = true));
-      if ((await page.$eval('#outlines', (el) => el.checked)) !== outlines) await page.click('#outlines');
-      await waitFor(async () => {
-        const { record } = await this.getSettings(['record']);
-        return record?.outlines === outlines;
-      }, { timeout: 5000, what: `Outlines ${outlines} saved` });
+        return record?.[name] === value;
+      }, { timeout: 5000, what: `${name} ${value} saved` });
     }
     return (await this.getSettings(['record'])).record;
   }

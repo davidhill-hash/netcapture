@@ -318,7 +318,9 @@ const NONCE = /^[A-Za-z0-9]{8,64}$/;
  * replaced with `../s/<hex>` of the frame's own document, or about:blank
  * and data-nc-missing for one not taken, is masked, made well-formed and
  * hashed. A part or a frame's document too large for one upload is left
- * out as one not taken; a top document too large is no snapshot at all.
+ * out as one not taken; a top document too large is no snapshot at all. A
+ * frame whose placeholder the frame it is in did not write, as one inside
+ * an element never described, is left out whole.
  *
  * Resolves to { doc, frames, parts, blobs, digests } — `doc` and each of
  * `frames` ({ path, url, doc }) with `{ mimeType, _blob }`, `parts` their
@@ -327,8 +329,19 @@ const NONCE = /^[A-Za-z0-9]{8,64}$/;
  * bytes }, for the agents' sheet cache — or null when the top document did
  * not fit.
  */
-export async function stitch(frames, { nonce, hash, fits = () => true, maskText = (text) => text }) {
+export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text }) {
   if (!NONCE.test(String(nonce))) throw new Error('a snapshot needs a nonce of 8 to 64 letters and digits');
+  // Only frames the frame they are in wrote a placeholder for, from the top
+  // down: one inside an element never described has none, and nothing of it
+  // is kept.
+  const raw = new Map(all.map((f) => [keyOf(f.path), String(f.html ?? '')]));
+  const included = new Set(['']);
+  for (const frame of [...all].sort((a, b) => a.path.length - b.path.length)) {
+    if (!frame.path.length) continue;
+    const parent = keyOf(frame.path.slice(0, -1));
+    if (included.has(parent) && raw.get(parent)?.includes(`"nc-frame:${nonce}:${frame.path.at(-1)}"`)) included.add(keyOf(frame.path));
+  }
+  const frames = all.filter((f) => included.has(keyOf(f.path)));
   const blobs = new Map();
   const parts = new Map();
   const digests = {};
@@ -428,7 +441,8 @@ export function newNonce() {
  *
  * A snapshot is wanted (want()) by a tab's top-frame agent once its page
  * has settled after a load, a route change or an action that changed what
- * it shows, by Snapshot now (`manual`) and by Stop (`stop`). It is taken at
+ * it shows, by Snapshot now (`manual`) and by Stop (`stop`); with
+ * screenshots and no snapshots, such a want takes a screenshot alone. It is taken at
  * most once a tab every SNAPSHOT_LIMITS.gapMs, twice as long after each
  * snapshot of the document that was cut short; one wanted sooner waits for
  * its time, and one wanted meanwhile takes its place, the one it replaced
@@ -454,6 +468,7 @@ export function newNonce() {
  *   fits(blob)                             whether a blob fits one upload
  *   room()                                 the bytes the local queue has left
  *   maskText(text)                         a document's text with the values of credential fields masked
+ *   filed()                                settles once the requests under way are filed, or soon after
  */
 export class SnapshotRecorder {
   constructor({ page, assets, snapshots = false, screenshots = false, cacheKey = '', mask = true, ignore = [], deps, limits = SNAPSHOT_LIMITS, shots = SCREENSHOT_LIMITS, now = () => Date.now(), nonce = newNonce }) {
@@ -498,7 +513,9 @@ export class SnapshotRecorder {
    * event it follows. Resolves once it is taken or put off; see the class.
    */
   want(tabId, { reason, of, at, visible = true } = {}) {
-    if (!this.snapshots || !SNAPSHOT_REASONS.includes(reason) || !this.records(tabId)) return Promise.resolve(null);
+    if (!SNAPSHOT_REASONS.includes(reason) || !this.records(tabId)) return Promise.resolve(null);
+    // With screenshots and no snapshots, what a snapshot would follow takes a screenshot alone.
+    if (!this.snapshots) return this.screenshots ? this.shot(tabId, { reason, of, visible, at }) : Promise.resolve(null);
     const tab = this.tab(tabId);
     if (tab.cut >= this.limits.truncations && !AFTER_TRUNCATIONS.has(reason)) return Promise.resolve(null);
     const want = { reason, of, at: typeof at === 'number' ? at : this.now(), visible };
@@ -586,6 +603,8 @@ export class SnapshotRecorder {
     const stitched = await stitch(results, { nonce, hash: this.deps.hash, fits: this.deps.fits, maskText: this.deps.maskText });
     if (!stitched) return this.skipped(tabId, want, 'too-large');
     const urls = [...new Set(results.flatMap((r) => (Array.isArray(r.urls) ? r.urls.filter((u) => typeof u === 'string') : [])))];
+    // What the page loaded and is still being filed is in the assets map before it is read.
+    await this.deps.filed?.();
     const pageRef = this.page.page(tabId);
     const { resources, missing } = resourceMap(urls, this.assets, { pageUrls: pageRef ? this.assets.pageUrls(pageRef) : [], max: this.limits.resources, hops: this.limits.redirects });
     const truncated = ['elements', 'bytes', 'time'].includes(topResult.truncated) ? topResult.truncated : results.find((r) => ['elements', 'bytes', 'time'].includes(r.truncated))?.truncated;

@@ -66,14 +66,14 @@ const PAGE_SWITCHES = Object.freeze(['actions', 'outlines', 'snapshots', 'screen
 /**
  * The page switches this version records: actions (what the debugger
  * reports, navigations, tabs and dialogs, and what the page agent sees a
- * person do; see page.js) and outlines (page/outline.js). The record and the
- * policy hold the others, so that a record saved by a later version keeps
- * them, and a policy says they were off, but nothing in this version
- * records snapshots, screenshots, the console or storage, or reloads tabs at
- * Start. A switch that is on and not built here is pinned off (see
- * resolvePolicy()).
+ * person do; see page.js), outlines (page/outline.js), snapshots
+ * (page/snapshot.js and snapshots.js) and screenshots, and the reload of
+ * the tabs open at Start. The record and the policy hold the others, so
+ * that a record saved by a later version keeps them, and a policy says they
+ * were off, but nothing in this version records the console or storage. A
+ * switch that is on and not built here is pinned off (see resolvePolicy()).
  */
-export const BUILT = Object.freeze(['actions', 'outlines']);
+export const BUILT = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart']);
 
 /** The page streams, whose events a capture records with the events feature. */
 const PAGE_STREAMS = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage']);
@@ -165,8 +165,11 @@ export const PRESET_LABELS = Object.freeze({
 /**
  * The presets the popup and Settings offer, besides Custom: Network only;
  * Light, which adds Actions, read with `netcapture timeline`; and Standard,
- * which adds Outlines, read with `netcapture outline`. Full site switches on
- * page streams that this version does not record yet.
+ * which adds Outlines, read with `netcapture outline`. Full site is not
+ * offered yet: it switches on the console and storage, which this version
+ * does not record, and comes once they and its WACZ additions are built
+ * (design 16.2, step 24). Its snapshots and screenshots are offered under
+ * Custom meanwhile.
  */
 export const OFFERED_PRESETS = Object.freeze(['network', 'light', 'standard']);
 
@@ -279,18 +282,30 @@ export function fullBodies(record) {
 }
 
 /**
- * Whether a capture pinned with `policy` stores its large bodies as blobs:
- * it keeps every body with no limit (see fullBodies()), as Full site does,
- * the one preset that uses the feature, and its server offered the blobs
- * feature when it started, or did not answer then (`server: 'unknown'`),
- * in which case they are held as blobs until a handshake says whether the
- * server takes them. Network only, Light, Standard and a capped Custom
- * keep their bodies in their entries on every server, as against one of
- * release 1.0: their stored captures, and the operations they cost a
- * server, do not change when its operator lists blobs for someone else.
+ * Whether a capture pinned with `policy` stores blobs: it keeps every body
+ * with no limit (see fullBodies()), as Full site does, whose large bodies
+ * are blobs, or it records snapshots or screenshots (see recordsShots()),
+ * and its server offered the blobs feature when it started, or did not
+ * answer then (`server: 'unknown'`), in which case they are held as blobs
+ * until a handshake says whether the server takes them. Network only,
+ * Light, Standard and a capped Custom without snapshots or screenshots keep
+ * their bodies in their entries on every server, as against one of release
+ * 1.0: their stored captures, and the operations they cost a server, do not
+ * change when its operator lists blobs for someone else.
  */
 export function usesBlobs(policy) {
-  return fullBodies(policy) && (policy.server?.blobs === true || policy.server === 'unknown');
+  return (fullBodies(policy) || recordsShots(policy)) && (policy.server?.blobs === true || policy.server === 'unknown');
+}
+
+/**
+ * Whether a capture pinned with `policy` records snapshots or screenshots,
+ * which are stored as blobs, and for which, with snapshots, the
+ * stylesheets, fonts, images and media its pages use are stored as blobs at
+ * any size, for the snapshots to name by their digests (design 3.2). Both
+ * are pinned off on a server without blobs.
+ */
+export function recordsShots(policy) {
+  return isObject(policy) && (policy.snapshots === true || policy.screenshots === true);
 }
 
 /** The most of a WebSocket frame or an event stream's message kept under `record`, in bytes. */
@@ -447,7 +462,8 @@ export function pagesLabel(pages) {
  * The resolved values are kept, not just the preset's name, because what a
  * preset includes changes between versions. A switch this version does not
  * record (`built`), and snapshots and screenshots on a server known to lack
- * blobs, are pinned off with the reason in `off`. Clipped to
+ * blobs, or with uploads off (`server` null), which leaves no server to
+ * store them, are pinned off with the reason in `off`. Clipped to
  * POLICY_MAX_BYTES (see clipPolicy()).
  */
 export function resolvePolicy({ record, settings = {}, maskRules = null, server = null, pages = 'all', extension = null, chrome = null, built = BUILT } = {}) {
@@ -462,7 +478,7 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
       ? null
       : !built.includes(name)
         ? 'extension'
-        : (name === 'snapshots' || name === 'screenshots') && isObject(offered) && !offered.blobs
+        : (name === 'snapshots' || name === 'screenshots') && (offered === null || (isObject(offered) && !offered.blobs))
           ? 'server'
           : null;
     if (why) off[name] = why;
@@ -665,5 +681,6 @@ export function recordSummary(record) {
   const streams = ['actions', 'outlines', 'snapshots', 'screenshots'].filter((name) => record[name] === true);
   if (record.console && record.console !== 'off') streams.push('console');
   if (record.storage && record.storage !== 'off') streams.push('storage');
+  if (record.reloadAtStart === true) streams.push('open tabs reloaded at Start');
   return [`Requests and responses, ${bodies}`, ...streams].join(', ');
 }

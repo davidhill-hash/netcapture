@@ -89,7 +89,17 @@ function paintProjects(projects, selected, recording) {
   }
 }
 
-const recordControls = { preset: $('#preset'), bodies: $('#bodies'), cap: $('#cap'), actions: $('#actions'), outlines: $('#outlines'), summary: $('#recordSummary') };
+const recordControls = {
+  preset: $('#preset'),
+  bodies: $('#bodies'),
+  cap: $('#cap'),
+  actions: $('#actions'),
+  outlines: $('#outlines'),
+  snapshots: $('#snapshots'),
+  screenshots: $('#screenshots'),
+  reloadAtStart: $('#reloadAtStart'),
+  summary: $('#recordSummary'),
+};
 /** The record the Record controls show, which a change to them starts from. */
 let shownRecord = null;
 
@@ -101,6 +111,8 @@ let shownRecord = null;
 function paintRecord(state, stored) {
   const recording = Boolean(state.recording);
   const record = recording ? (state.policy ?? state.settings?.record ?? stored) : stored;
+  // Pixels are never masked, which the switch says beside it.
+  $('#screenshotNote').classList.toggle('hidden', record?.screenshots !== true);
   // Not while one of them has the focus: a repaint would close an open choice.
   if (!recording && Object.values(recordControls).includes(document.activeElement) && shownRecord) return;
   shownRecord = record;
@@ -116,6 +128,7 @@ for (const control of switchesOf(recordControls)) {
     const next = recordAfter(recordControls, control, shownRecord);
     shownRecord = await saveRecord(next);
     showRecord(recordControls, shownRecord);
+    $('#screenshotNote').classList.toggle('hidden', shownRecord?.screenshots !== true);
     if (custom) $('#streams').open = true;
     // The Pages line, with page activity switched on or off.
     paintPages({}, shownRecord, await proposedPages());
@@ -220,16 +233,22 @@ function paint(state) {
   const streams = state.policy ?? state.settings?.record;
   const actions = streams?.actions === true;
   const outlines = streams?.outlines === true;
+  const snapshots = streams?.snapshots === true;
   for (const el of document.querySelectorAll('.events')) el.classList.toggle('hidden', !pageStreamsOn(streams));
   $('#events').textContent = (state.events || 0).toLocaleString();
+  // Counters only for the streams a capture records.
+  for (const el of document.querySelectorAll('.snapshots')) el.classList.toggle('hidden', !(on && snapshots));
+  for (const el of document.querySelectorAll('.screenshots')) el.classList.toggle('hidden', !(on && streams?.screenshots === true));
+  $('#snapshotCount').textContent = (state.snapshots || 0).toLocaleString();
+  $('#screenshotCount').textContent = (state.screenshots || 0).toLocaleString();
   // Large bodies stored once per project, for a capture whose server takes
   // them: those still waiting to upload, and their bytes.
   for (const el of document.querySelectorAll('.blobs')) el.classList.toggle('hidden', !state.blobs);
   $('#blobs').textContent = state.blobs ? `${state.blobs.blobs.toLocaleString()} (${fmtBytes(state.blobs.bytes)})` : '0';
-  $('#markRow').classList.toggle('hidden', !(on && (actions || outlines) && !state.stopping));
+  $('#markRow').classList.toggle('hidden', !(on && (actions || outlines || snapshots) && !state.stopping));
   $('#markText').classList.toggle('hidden', !actions);
   $('#mark').classList.toggle('hidden', !actions);
-  $('#snapshot').classList.toggle('hidden', !outlines);
+  $('#snapshot').classList.toggle('hidden', !(outlines || snapshots));
 
   const link = $('#link');
   if (state.browseUrl) {
@@ -291,6 +310,17 @@ function paintPageNote(state, record, settings) {
           : '';
   $('#pageNote').textContent = text;
   $('#pageNote').classList.toggle('hidden', !text);
+  // Snapshots and screenshots are stored as blobs: before Start, said when the server cannot keep them.
+  const shots = !state.recording && (record?.snapshots === true || record?.screenshots === true);
+  const blobs = !shots
+    ? ''
+    : !settings.uploadEnabled
+      ? 'Uploading is off: snapshots and screenshots are not recorded.'
+      : Array.isArray(known) && !known.includes('blobs')
+        ? 'This server does not store snapshots or screenshots (it does not offer blobs); the server operator can enable them.'
+        : '';
+  $('#blobsNote').textContent = blobs;
+  $('#blobsNote').classList.toggle('hidden', !blobs);
 }
 
 /** A Discard clicked once, by capture id: the time until which a second click discards. */
@@ -631,8 +661,9 @@ $('#mark').addEventListener('click', async () => {
 $('#markText').addEventListener('keydown', (event) => {
   if (event.key === 'Enter') $('#mark').click();
 });
-// Snapshot now: the outlines of the tab the popup was opened over, taken
-// now, with a mark of the moment, and its note, with Actions on.
+// Snapshot now: the outlines and the snapshot of the tab the popup was
+// opened over, taken now, with a mark of the moment, and its note, with
+// Actions on.
 $('#snapshot').addEventListener('click', async () => {
   const button = $('#snapshot');
   button.disabled = true;

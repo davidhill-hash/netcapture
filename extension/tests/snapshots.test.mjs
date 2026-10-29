@@ -265,6 +265,12 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
     assert.deepEqual(tight.frames, []);
     assert.equal(none, null);
   });
+  const orphans = await stitch([frameResult([], '<div data-nc-ignored></div>'), frameResult([0], '<p>Account 4412</p><iframe src="nc-frame:Nonce1234:0"></iframe>'), frameResult([0, 0], '<p>deeper</p>')], { nonce: N, hash });
+  check('a frame the frame it is in wrote no placeholder for, as one inside an element never described, is left out, with every frame under it', () => {
+    assert.deepEqual(orphans.frames, []);
+    assert.equal(orphans.blobs.length, 1);
+    assert.ok(!orphans.blobs[0].payload.includes('4412'));
+  });
   let refused = null;
   try {
     await stitch([frameResult([], '')], { nonce: 'x', hash });
