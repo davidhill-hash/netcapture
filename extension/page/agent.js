@@ -2328,7 +2328,11 @@
   // three deep, a key), is masked whole. Either carries the fingerprint of what
   // was stored (page/storage.js), so that the worker tells one state
   // written over another. The worker masks the rest as before, by the
-  // values typed in other frames too.
+  // values typed in other frames too, and by the names of credentials and
+  // card numbers, which the agent leaves to it. That runs on the page's
+  // main thread: a value goes to the masker only when one linear look at
+  // its escapes says it could hold a typed value (mask.mayHoldLive()), and
+  // each that does is timed, as `storage-mask` in stats().
 
   /** The values credential fields of this document held, as typed, the latest last: value -> reason. */
   const typedStates = new Map();
@@ -2380,7 +2384,10 @@
     // written: the masker says which values those may be, rather than a look
     // for the values as they were typed, which misses one written encoded.
     if (!mask.mayHoldLive(value, typedLive)) return value;
-    const r = mask.maskStored(value, typedLive);
+    // By the values typed alone: the worker masks by the names of credentials and card numbers after.
+    const started = performance.now();
+    const r = mask.maskStored(value, typedLive, { liveOnly: true });
+    sample('storage-mask', performance.now() - started);
     if (r?.masked) return masked(r.masked);
     return r ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
   }

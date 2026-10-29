@@ -1401,9 +1401,169 @@ check('the masker is a classic script that defines netcaptureMask and nothing el
     const states = M.liveValues(['pass', 'passw', 'passwo', 'password'].map((value) => ({ value, reason: 'password' })));
     assert.equal(M.mayHoldLive('{"theme":"dark","seen":3}', states), false);
     assert.equal(M.mayHoldLive('my-passport-9', states), true);
-    assert.equal(M.mayHoldLive('a%20b', states), true);
+    assert.equal(M.mayHoldLive('pa%73s', states), true);
+    assert.equal(M.mayHoldLive('a%20b', states), false);
     assert.equal(M.mayHoldLive('anything', M.liveValues([])), false);
     assert.equal(M.mayHoldLive('anything', null), false);
+  });
+}
+
+{
+  // What the page agent masks costs the page's main thread (§18 risk 3):
+  // once a credential is typed, a stored value goes to the masker only
+  // when it could hold a state of it, not whenever it holds an escape, as
+  // nearly every JSON with strings in it, URL, form and piece of markup a
+  // page stores does. Each value here is a few hundred KB of what pages
+  // store, rewritten at each action, and holds none of the states.
+  const typed = 'C@rr3ct-Horse-9';
+  const live = M.liveValues([...typed].map((_, i) => ({ value: typed.slice(0, i + 1), reason: 'password' })));
+  const rows = Array.from({ length: 3000 }, (_, i) => ({ id: i, title: `Post "${i}"`, body: `line one\nline two ${i}`, url: `https://blog.example.com/p/${i}?ref=a%20b&next=%2Fhome%3Ftab%3D2`, meta: JSON.stringify({ k: `k${i}`, at: '10:42' }) }));
+  const heavy = {
+    'a JSON state with nested JSON strings, line breaks and URL-encoded URLs': JSON.stringify({ rows }),
+    'that as a JSON string, as JSON.stringify() writes a stored state again': JSON.stringify(JSON.stringify({ rows })),
+    'a form with URL-encoded URLs and text': rows.map((r) => `u${r.id}=${encodeURIComponent(`${r.url} é ${r.title}`)}`).join('&'),
+    'markup with references': rows.map((r) => `<p class="c${r.id}">${r.title} &amp; more &lt;b&gt; &#39;x&#39; &quot;q&quot;</p>`).join(''),
+    'JSON as HTML-safe encoders write it': JSON.stringify({ rows }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026'),
+    'JSON with escaped slashes': JSON.stringify({ rows }).replace(/\//g, '\\/'),
+  };
+  check('a value that holds escapes, but none that could read as a state of what was typed, is not handed to the masker, however long', () => {
+    for (const [how, text] of Object.entries(heavy)) {
+      assert.ok(text.length > 100_000, how);
+      assert.equal(M.mayHoldLive(text, live), false, how);
+      assert.equal(M.maskStored(text, live, { liveOnly: true }), null, how);
+    }
+  });
+  // Each a few characters inside text like the above, so that one look in all of it finds them.
+  const holds = {
+    'a state as it is': `{"a":"x","b":"C@rr3"}`,
+    'one an escape of one of its characters writes': `{"b":"C%40rr3"}`,
+    'JSON escapes of all of them': `{"b":"\\u0043\\u0040\\u0072\\u0072"}`,
+    'numeric references': `<v>&#67;&#64;&#x72;&#114;</v>`,
+    'URI-encoded twice, read as a form in a form': `s=${encodeURIComponent(`v=${encodeURIComponent('C@rr')}`)}`,
+    'a percent sign from a JSON escape': `{"q":"v=C\\u002540rr"}`,
+    'a backslash from %5C, then JSON': `s=${encodeURIComponent('{"v":"C\\u0040rr"}')}`,
+    'an ampersand from %26 before #': `v=C%26%2364;rr`,
+    'a semicolon from %3B ending a reference': `v=C&#64%3Brr`,
+    'a name XML does not define, in XML': `<v>C&commat;rr</v>`,
+    'CDATA sections, which XML reads across': `note C@<![CDATA[rr]]>3 end`,
+    'a comment XML reads across': `<v>C@<!-- x -->rr3</v>`,
+    'a typed character above 0x7F, URI-encoded': ['é-pass', `v=${encodeURIComponent('é-pa')}`],
+  };
+  check('and is when it could, by an escape of one of its characters, an escape read from escapes, markup XML reads across, or a reference to any character in XML', () => {
+    for (const [how, sample] of Object.entries(holds)) {
+      const [value, text] = Array.isArray(sample) ? sample : [typed, sample];
+      const states = M.liveValues([...value].map((_, i) => ({ value: value.slice(0, i + 1), reason: 'password' })));
+      // Alone, and at the end of a long text of the same shape, which the look reads to its end.
+      const long = text.startsWith('<') ? text + heavy['markup with references'] : heavy['a JSON state with nested JSON strings, line breaks and URL-encoded URLs'] + text;
+      assert.equal(M.mayHoldLive(text, states), true, how);
+      assert.equal(M.mayHoldLive(long, states), true, `${how}, at the end of a long text`);
+    }
+  });
+  check('an escape a later reading makes of what an earlier one read is read as what it makes: URI-encoded twice, a space; a reference escaped, a quote', () => {
+    assert.equal(M.mayHoldLive(`v=${encodeURIComponent('https://blog.example.com/?q=a b')}`.replace(/%/g, '%25'), live), false);
+    assert.equal(M.mayHoldLive('<p>it&amp;#39;s</p>', live), false);
+    assert.equal(M.mayHoldLive(JSON.stringify(JSON.stringify({ html: '\u003cb\u003e' })), live), false);
+    assert.equal(M.mayHoldLive(`v=${encodeURIComponent(encodeURIComponent('C@rr'))}`, live), true);
+    assert.equal(M.mayHoldLive('<p>&amp;#67;@rr</p>', live), true);
+  });
+  check('a reference to a name XML does not define reads as any character only in what is read as XML', () => {
+    assert.equal(M.mayHoldLive('note C&commat;rr3 here', live), false);
+    assert.equal(M.mayHoldLive('<p>note C&commat;rr3</p>', live), true);
+    assert.equal(M.mayHoldLive(JSON.stringify('<p>note C&commat;rr3</p>'), live), true);
+  });
+
+  // Every text the masker finds a state in, the look says it could: texts
+  // made of pieces of what was typed, each character as it is or written
+  // as an escape the masker reads, and of what text around such values
+  // holds, in a body of JSON, a JSON string, XML or a form, or none.
+  let seed = 20261029;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const hex = (n, width) => n.toString(16).toUpperCase().padStart(width, '0');
+  const bytes = (c) => [...new TextEncoder().encode(c)];
+  const escapes = [
+    (c) => bytes(c).map((b) => `%${hex(b, 2)}`).join(''),
+    (c) => `%u${hex(c.charCodeAt(0), 4)}`,
+    (c) => `\\u${hex(c.charCodeAt(0), 4).toLowerCase()}`,
+    (c) => `\\u{${c.codePointAt(0).toString(16)}}`,
+    (c) => `&#${c.codePointAt(0)};`,
+    (c) => `&#x${c.codePointAt(0).toString(16)};`,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c] ?? c,
+    (c) => ({ '"': '\\"', '\\': '\\\\', '/': '\\/' })[c] ?? c,
+    (c) => bytes(c).map((b) => `%25${hex(b, 2)}`).join(''),
+    (c) => `\\u0025${hex(c.codePointAt(0) & 0xff, 2)}`,
+    (c) => `%5Cu${hex(c.charCodeAt(0), 4)}`,
+    (c) => `&amp;#${c.codePointAt(0)};`,
+    (c) => `%26%23${c.codePointAt(0)}%3B`,
+    (c) => `&#37;${hex(c.codePointAt(0) & 0xff, 2)}`,
+    (c) => (c.codePointAt(0) <= 0xff ? `%${hex(c.codePointAt(0), 2)}` : c),
+  ];
+  const around = ['{"v":"', '"}', '"', '&', '=', '&v=', '<v>', '</v>', '<![CDATA[', ']]>', '<!--', '-->', '<?p ', '?>', '\\', '%', '+', ' ', '\n', ';', '#', '&nbsp;', '\\"', '\\\\', '%22', '%20', '%26', '\\u0022', '\\u003c', '&amp;', '&lt;', '{', '}', ':', ',', '\u0085'];
+  const passwords = ['C@rr3ct-Horse', 'hunter22pw', 'p4ss/w0rd', 'Tr0ub4dor&3', 'ab"cd\\ef', 'é-pässwörd', 'x%41y+z<9>', 'zz;yy#ww{1}', "it's-a:b.c_d", 'Pa55 word!?'];
+  const missed = [];
+  let found = 0;
+  let passed = 0;
+  for (let n = 0; n < 4000; n++) {
+    const value = [...pick(passwords)];
+    const states = M.liveValues(value.map((_, i) => ({ value: value.slice(0, i + 1).join(''), reason: 'password' })));
+    const parts = [];
+    for (let k = 2 + Math.floor(random() * 8); k > 0; k--) {
+      const r = random();
+      if (r < 0.45) {
+        const from = random() < 0.5 ? 0 : Math.floor(random() * value.length);
+        const to = random() < 0.5 ? value.length : Math.min(value.length, from + 1 + Math.floor(random() * 6));
+        parts.push(value.slice(from, to).map((c) => (random() < 0.35 ? pick(escapes)(c) : c)).join(''));
+      } else if (r < 0.8) parts.push(pick(around));
+      else parts.push(pick(escapes)(pick([...'aZ09%\\&#;{}<!?[-:._/"\'+ =@é€', ...value])));
+    }
+    let text = parts.join('');
+    const wrap = random();
+    if (wrap < 0.15) text = JSON.stringify(text);
+    else if (wrap < 0.25) text = JSON.stringify({ v: text });
+    else if (wrap < 0.32) text = `<s><v>${text}</v></s>`;
+    else if (wrap < 0.38) text = `a=1&v=${text}`;
+    const finds = M.maskStored(text, states, { liveOnly: true }) !== null || M.maskText(text, '', states).masked.some((m) => m.live !== undefined);
+    const may = M.mayHoldLive(text, states);
+    if (finds) found += 1;
+    if (!may) passed += 1;
+    if (finds && !may) missed.push(text);
+  }
+  check('of thousands of texts made of what was typed, as it is and in escapes, and of what text around it holds, the look says yes of every one the masker finds a state in, and no of others', () => {
+    assert.deepEqual(missed, []);
+    assert.ok(found > 200 && passed > 150, `found in ${found}, passed over ${passed}`);
+  });
+}
+
+{
+  // The page agent masks by the values typed alone (liveOnly), as the
+  // worker masks every value after it, by the names of credentials and
+  // card numbers too (activity.js maskValue()): what the two leave is what
+  // the masker leaves of the value read whole.
+  const typed = 'C@rr3ct-Horse-9';
+  const live = M.liveValues([...typed].map((_, i) => ({ value: typed.slice(0, i + 1), reason: 'password' })));
+  const card = '4111 1111 1111 1111';
+  const texts = [
+    JSON.stringify({ password: 'C@rr3ct', note: `pay ${card} now`, v: 'C@rr3' }),
+    JSON.stringify(JSON.stringify({ pin: '1234', q: `password=${encodeURIComponent('C@rr3ct')}&a=1` })),
+    `token=abc&v=${encodeURIComponent('C@rr')}&card=${encodeURIComponent(card)}`,
+  ];
+  const worker = (key, value) => {
+    const reason = M.keyReason(key, '', value);
+    if (reason) return { masked: reason };
+    const r = M.maskStored(value, null);
+    return r?.masked ? { masked: r.masked } : (r?.text ?? value);
+  };
+  const agent = (value, liveOnly) => {
+    const r = M.maskStored(value, live, { liveOnly });
+    return r?.masked ? { masked: r.masked } : (r?.text ?? value);
+  };
+  check('the page agent masks the values typed alone, and the worker the names and card numbers after it, as the masker masks the value whole', () => {
+    for (const text of texts) {
+      const alone = agent(text, true);
+      assert.equal(typeof alone === 'string' && alone.includes(card.replace(/ /g, '')), false);
+      assert.ok(typeof alone !== 'string' || alone.includes('1111') || !text.includes('1111'), 'card numbers are left to the worker');
+      same(worker('state', alone), plain(worker('state', agent(text, false))), text);
+    }
   });
 }
 

@@ -796,13 +796,21 @@ project uses [Semantic Versioning](https://semver.org/).
   none, and a value still holding one of 6 characters or more as typed
   where the masker reads none, as XML inside a JSON leaf, whole;
   otherwise leaf by leaf as a request body is, a JSON string by what it
-  holds; keys as free text. Values stored under other names,
+  holds; keys as free text. On the page's main thread, the agent first
+  looks at a value's escapes, in one pass, and hands the masker only a
+  value that holds a typed value as it is or an escape that could read as
+  part of one, and masks by those values alone, leaving the names of
+  credentials and card numbers to the worker: JSON, markup, forms and
+  URLs full of escapes cost a page that look, not the masker. Values stored under other names,
   sign-in tokens among them, are kept, which the popup says beside the
   switch. Storage alone registers the agent, which records no action
   then. The `background-stream` browser test measures what reading costs,
   which docs/extension.md gives: a median of 1.5 to 2.1 ms a read of
   1,000 values of 1,000 characters, 0.13 to 0.20% of the main thread, on
-  a Mac, and each count of the agent's holding its store as long for
+  a Mac; on a page with a password typed before Start whose three values
+  of 200,000 characters full of escapes it writes again at each change,
+  one holding the password, the masker for that one alone, 9.8 to 22 ms a
+  read, and 0.53 to 0.59% of the main thread; and each count of the agent's holding its store as long for
   500,000 records as for 20,000, a median of 2.0 to 3.5 ms there, where
   Chrome's own count of 500,000 records takes 114 to 236 ms; on a GitHub
   Actions Linux runner, where Chrome counts them in 12 ms, the agent's

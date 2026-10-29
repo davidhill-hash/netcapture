@@ -21,7 +21,10 @@
 // page holding a password typed before it, which the page stored. Then
 // what reading storage costs
 // the page's main thread, on pages holding 1 and 2 million characters of it, as is and
-// with the CPU slowed four times, and how long the agent's count of a
+// with the CPU slowed four times, and on one with a password typed before
+// Start whose three large values full of escapes the page writes again at
+// each change, one of them holding the password, which the agent masks
+// there; and how long the agent's count of a
 // store of 500,000 records and of one of 20,000 holds each, both past
 // what it counts, written to background-cost.json and given in
 // docs/extension.md.
@@ -44,6 +47,8 @@ const COST_MS = Number(process.env.BACKGROUND_COST_MS) || 12_000;
  */
 const RECORDS = 500_000;
 const FEWER = 20_000;
+/** The characters of each of the three values full of escapes the third heavy page writes again at each change. */
+const ESCAPED = 200_000;
 
 await h.scenario('background-stream', async (t) => {
   const dataDir = await h.newDir('server');
@@ -315,9 +320,18 @@ await h.scenario('background-stream', async (t) => {
   const heavy = {
     '1M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-a&keys=1000&size=1000&records=${RECORDS}`, 'app')),
     '2M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-b&keys=200&size=10000&records=${FEWER}`, 'cdn')),
+    'escaped values': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-e&keys=100&size=1000&records=1000&escaped=${ESCAPED}`, 'pay')),
   };
+  /** The pages whose databases are past what the agent counts. */
+  const counted = ['1M characters', '2M characters'];
   // Writing 500,000 records takes the page 25 seconds on the Mac and on GitHub's runner alike, and twice that on a loaded machine.
   for (const p of Object.values(heavy)) await p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 90_000 });
+  // A password typed before Start into the third, which the page keeps,
+  // URL-encoded, in one of its values full of escapes: once its agent
+  // knows it, it looks at each of them, and masks that one.
+  const escTyped = `Esc@${token}#9`;
+  await heavy['escaped values'].bringToFront();
+  await heavy['escaped values'].type('#pw', escTyped, { delay: 5 });
   // A password typed before Start, still in its field, which the page
   // stored: the first page goes, so that this one's agent is the one that
   // reads the storage of its origin first.
@@ -364,7 +378,7 @@ await h.scenario('background-stream', async (t) => {
               ms.push(performance.now() - started);
             }
             ms.sort((a, b) => a - b);
-            return { keys: last.total, p50: ms[Math.floor(ms.length / 2)], max: ms.at(-1) };
+            return { keys: last.total, p50: ms[Math.floor(ms.length / 2)], max: ms.at(-1), limits: { share: S.LIMITS.share, maxMs: S.LIMITS.maxMs } };
           },
         });
         return top.result;
@@ -450,7 +464,9 @@ await h.scenario('background-stream', async (t) => {
       const stats = (await agentOf(id)).stats ?? {};
       const read = stats.storage ?? null;
       const hold = stats['schema-hold'] ?? null;
-      out[name] = { elapsed, read, hold, bench: await bench(id, 20), share: read ? (read.mean * read.n) / elapsed : null };
+      // Each value the agent handed the masker, and how long it took.
+      const mask = stats['storage-mask'] ?? null;
+      out[name] = { elapsed, read, hold, mask, bench: await bench(id, 20), share: read ? (read.mean * read.n) / elapsed : null };
       // The origin's other databases gone (touch, and the card frame's on the
       // second's origin), and the agent's read of the schemas that asks for
       // over: its count of the heavy store alone, 10 times.
@@ -464,6 +480,7 @@ await h.scenario('background-stream', async (t) => {
       out[name].fullCount = await fullCount(id, 3);
       const { counts: c, fullCount: full } = out[name];
       t.note(`${label} ${name}: ${read?.n ?? 0} reads in ${elapsed} ms, p50 ${read?.p50?.toFixed(2)} ms, p95 ${read?.p95?.toFixed(2)} ms, max ${read?.max?.toFixed(2)} ms, ${((out[name].share ?? 0) * 100).toFixed(3)}% of the main thread; read and diff alone p50 ${out[name].bench.p50.toFixed(2)} ms`);
+      if (mask) t.note(`${label} ${name}: ${mask.n} values masked, each p50 ${mask.p50.toFixed(2)} ms, max ${mask.max.toFixed(2)} ms`);
       if (hold) t.note(`${label} ${name}: while recording, ${hold.n} store counts, each holding its store p50 ${hold.p50.toFixed(1)} ms, p95 ${hold.p95.toFixed(1)} ms, max ${hold.max.toFixed(1)} ms`);
       t.note(`${label} ${name}: the agent's count of the store of ${full.records} records, ${c.n} times, said ${JSON.stringify(c.store?.countOver !== undefined ? { countOver: c.store.countOver } : { count: c.store?.count })} and held it p50 ${c.p50?.toFixed(1)} ms, max ${c.max?.toFixed(1)} ms; Chrome's own count of it p50 ${full.p50.toFixed(1)} ms`);
     }
@@ -477,20 +494,46 @@ await h.scenario('background-stream', async (t) => {
   const secondHar = await h.cliGetHar(second.state.captureId, { url: ref.url, project: PROJECT });
   const preBaseline = (secondHar.log._events ?? []).find((e) => e.tab === preTab && e.kind === 'storage' && e.op === 'baseline' && e.area === 'local');
   const preRemember = (preBaseline?.detail?.items ?? []).find((item) => item.key === 'remember');
+  const secondText = JSON.stringify(secondHar);
   t.check(
-    "a password typed before Start, which the page stored, is masked in the baseline of the tab's storage, and nowhere in the capture",
-    h.canonical(preRemember?.value) === h.canonical({ masked: 'password' }) && !JSON.stringify(secondHar).includes(preTyped),
+    "a password typed before Start, which the page stored, is masked in the baseline of the tab's storage, and nowhere in the capture, nor the one the third heavy page keeps URL-encoded",
+    h.canonical(preRemember?.value) === h.canonical({ masked: 'password' }) && [preTyped, escTyped].every((pw) => !secondText.includes(pw) && !secondText.includes(encodeURIComponent(pw))),
     JSON.stringify(preRemember),
   );
   await writeFile(join(t.dir, 'background-cost.json'), JSON.stringify({ chrome: second.state.policy?.chrome, cpus: os.cpus().length, cpu: os.cpus()[0]?.model, measured, slowed }, null, 2));
   for (const [label, all] of Object.entries({ 'as is': measured, 'slowed 4x': slowed })) {
-    for (const [name, m] of Object.entries(all)) {
+    for (const name of counted) {
+      const m = all[name];
       t.check(
         `${label}, ${name}: the agent reads storage at most once a second, and the reads take a small share of the main thread`,
         m.read && m.read.n >= 2 && m.read.n <= Math.ceil(m.elapsed / 1000) + 2 && m.share < 0.02,
         JSON.stringify(m),
       );
     }
+    // A read that masks a value of 200,000 characters costs what it costs
+    // on the machine. The agent waits after a read as long as it took over
+    // its share (0.4%), at most 10 s, so its reads take that share at most,
+    // and beyond it a read for every 10 s and the first: no machine's speed
+    // changes that, where reading once a second, as when a read costs
+    // nothing, would take several times as much.
+    const escaped = all['escaped values'];
+    const { share: most, maxMs } = escaped.bench.limits;
+    t.check(
+      `${label}, escaped values: the agent reads storage at most once a second, and less often as a read costs more, so that the reads take at most ${most * 100}% of the main thread, a read every ${maxMs / 1000} s and the first apart`,
+      escaped.read?.n >= 1 &&
+        escaped.read.n <= Math.ceil(escaped.elapsed / 1000) + 2 &&
+        escaped.share <= most + ((escaped.elapsed / maxMs + 2) * escaped.read.max) / escaped.elapsed,
+      JSON.stringify(escaped),
+    );
+    // What the agent says of itself: of the three values full of escapes,
+    // all written again at each change, it hands the masker only the one
+    // that holds the password, so at most one a read; and none on a page
+    // where no credential was typed.
+    t.check(
+      `${label}: on the page with a password typed before Start, the agent masks one value a read at most, the one that holds it, of three full of escapes written again at each change, and on the others none`,
+      escaped.mask?.n >= 1 && escaped.mask.n <= escaped.read.n && counted.every((name) => !all[name].mask),
+      JSON.stringify({ read: escaped.read, mask: escaped.mask }),
+    );
     const big = all['1M characters'];
     const fewer = all['2M characters'];
     t.check(
@@ -513,7 +556,7 @@ await h.scenario('background-stream', async (t) => {
   const heavySchemas = (secondHar.log._events ?? []).filter((e) => e.kind === 'idb' && e.op === 'schema' && e.db === 'heavy');
   t.check(
     `the capture records each heavy store as holding more than the agent counts: countOver 10000, for ${RECORDS} records and for ${FEWER}`,
-    Object.values(tabs).every((tab) => heavySchemas.some((e) => e.tab === tab && e.recordsOver === true && e.detail?.stores?.[0]?.countOver === 10_000 && e.detail.stores[0].count === undefined)),
+    counted.every((name) => heavySchemas.some((e) => e.tab === tabs[name] && e.recordsOver === true && e.detail?.stores?.[0]?.countOver === 10_000 && e.detail.stores[0].count === undefined)),
     JSON.stringify(heavySchemas.map((e) => [e.tab, e.records, e.recordsOver, e.detail?.stores])),
   );
 });

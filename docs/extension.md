@@ -1080,6 +1080,14 @@ with the entries to any server.
   storage as in a request. A page that stores a password field at each input
   stores each state of it, its first characters too, which any read can
   catch, and the agent's values outlast a restart of the service worker.
+  This masking runs on the page's main thread, so the agent first looks
+  at a value's escapes, in one pass, and hands the masker only a value
+  that holds a typed value as it is, or an escape that could read as part
+  of one in some reading of the masker's: JSON, markup, forms and URLs
+  full of escapes that cannot are sent as they are, and the agent masks
+  by the values typed alone, leaving the names of credentials and card
+  numbers to the service worker (see
+  [What reading storage costs](#what-reading-storage-costs)).
   Those include a credential already in a field when the capture starts,
   or filled in by a password manager, which the agent reads from the
   page's password, one-time-code and card fields at each read, and hands
@@ -1120,6 +1128,33 @@ a few million characters costs well under 1% of its main thread; the agent
 reads a costlier one less often, so that its share stays at 0.4% or less.
 The test checks that the agent reads at most once a second and takes less
 than 2% of the main thread, which a slow machine still holds to.
+
+Once a credential has been typed, a read also masks what the page stores
+by it (see Masking above), on the same thread. The same test has the
+agent read a third page, its password field filled in before Start,
+whose 100 values of 1,000 characters and three of 200,000 full of
+escapes the page writes again at each change: JSON with JSON strings,
+line breaks and URL-encoded URLs in it, HTML with references, and a form
+of URL-encoded URLs whose last field is the password, URL-encoded. The
+agent's look at the escapes passes over the first two, and hands the
+masker the third alone, at most one value a read, which the test checks
+from what the agent says of itself. On the Mac, over two runs on
+2026-10-29, the ranges of the two:
+
+| | Reads in 12 s | A read: median, largest | The value masked: median, largest | Share of the main thread |
+|---|---|---|---|---|
+| As is | 2 to 3 | 17 to 37 ms, 33 to 37 ms | 9.8 to 22 ms, 19 to 22 ms | 0.53 to 0.59% |
+| Main thread slowed 4x | 2 | 87 to 103 ms, 87 to 103 ms | 56 to 65 ms, 56 to 65 ms | 1.3 to 1.4% |
+
+A value that holds a typed value is masked in one call of the masker,
+which takes the longer the longer the value: a page that writes such a
+value at each action has the agent's read, after it, be one task of its
+main thread of that length. The agent then waits longer before its next
+read, up to 10 seconds, which is why the share here is over 0.4%: the
+test checks that it is no more than 0.4% and a read every 10 seconds,
+which no machine's speed changes. A value with no typed value in it costs
+the look alone, one pass over it, a tenth of what the masker costs or
+less.
 
 A schema read runs off the main thread, in the database's own process,
 but holds each store while it counts its records: the page's writes to the

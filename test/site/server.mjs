@@ -2533,15 +2533,34 @@ const pages = {
    * with `records`, the IndexedDB database `heavy`, whose store `rows`
    * holds that many records, for what reading them costs the agent. Touch
    * writes a key, and creates the database `touch`, or deletes it when it
-   * is there, which changes the list of databases. Ready when its body's
+   * is there, which changes the list of databases. With `escaped`, a
+   * password field (#pw), and three values of about that many characters
+   * full of escapes, as pages store their state, written again at each
+   * touch: `state`, JSON with JSON strings, line breaks and URL-encoded
+   * URLs in it, `markup`, HTML with references, and `held`, a form of
+   * URL-encoded URLs whose last field is what the password field holds,
+   * URL-encoded, written at each input too. Ready when its body's
    * data-ready is yes.
    */
-  storageHeavy: ({ token, keys, size, records }) =>
+  storageHeavy: ({ token, keys, size, records, escaped }) =>
     html(
       `Storage heavy ${token}`,
-      `<main><h1>Storage heavy</h1><button type="button" id="touch">Touch</button></main>`,
-      `document.getElementById('touch').addEventListener('click', async () => {
+      `<main><h1>Storage heavy</h1>${escaped ? '<label>Password <input type="password" id="pw" name="pw" autocomplete="current-password"></label>' : ''}<button type="button" id="touch">Touch</button></main>`,
+      `const escaped = ${escaped};
+       let writes = 0;
+       const writeEscaped = () => {
+         if (!escaped) return;
+         writes += 1;
+         const fill = (make) => { const out = []; for (let i = 0, n = 0; n < escaped; i++) { const part = make(i); out.push(part); n += part.length; } return out; };
+         const url = (i) => 'https://blog.example.com/p/' + i + '?ref=a%20b&next=%2Fhome%3Ftab%3D' + writes;
+         localStorage.setItem('state', JSON.stringify({ writes, rows: fill((i) => JSON.stringify({ id: i, title: 'Post "' + i + '"', body: 'line one\\nline two ' + i, url: url(i), meta: JSON.stringify({ k: 'k' + i, at: '10:42' }) })).map((r) => JSON.parse(r)) }));
+         localStorage.setItem('markup', fill((i) => '<p class="c' + i + '">Post ' + i + ' of ' + writes + ' &amp; more &lt;b&gt; &#39;x&#39;</p>').join(''));
+         localStorage.setItem('held', fill((i) => 'f' + i + '=' + encodeURIComponent(url(i))).join('&') + '&pw=' + encodeURIComponent(document.getElementById('pw').value));
+       };
+       document.getElementById('pw')?.addEventListener('input', writeEscaped);
+       document.getElementById('touch').addEventListener('click', async () => {
          localStorage.setItem('touched', String(Date.now()));
+         writeEscaped();
          if ((await indexedDB.databases()).some((db) => db.name === 'touch')) return void indexedDB.deleteDatabase('touch');
          const req = indexedDB.open('touch', 1);
          req.onupgradeneeded = () => req.result.createObjectStore('t');
@@ -2550,6 +2569,7 @@ const pages = {
        ${finish(`
          localStorage.clear();
          for (let i = 0; i < ${keys}; i++) localStorage.setItem('key-' + i, ('${token}-' + i + '-').padEnd(${size}, 'v'));
+         writeEscaped();
          if (${records} > 0) {
            await new Promise((resolve, reject) => {
              const req = indexedDB.open('heavy', 1);
@@ -2977,6 +2997,7 @@ function routes(site) {
         keys: p.int('keys', 1000, { min: 1, max: 5000 }),
         size: p.int('size', 1000, { min: 1, max: 100_000 }),
         records: p.int('records', 0, { min: 0, max: 2_000_000 }),
+        escaped: p.int('escaped', 0, { min: 0, max: 1_000_000 }),
       }),
     );
   });

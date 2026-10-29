@@ -792,6 +792,10 @@ try {
     const records = await (await fetch(local('/storage/heavy?token=hv&keys=1&size=1&records=5', 'app'))).text();
     assert.ok(records.includes('if (5 > 0) {') && records.includes("indexedDB.open('heavy', 1)") && records.includes("indexedDB.open('touch', 1)"), records);
     assert.equal((await fetch(local('/storage/heavy?records=3000000'))).status, 400);
+    const escaped = await (await fetch(local('/storage/heavy?token=hv&keys=1&size=1&escaped=5000', 'pay'))).text();
+    assert.ok(escaped.includes('const escaped = 5000;') && escaped.includes('<input type="password" id="pw"') && escaped.includes("localStorage.setItem('held',"), escaped);
+    assert.ok(!heavy.includes('id="pw"') && heavy.includes('const escaped = 0;'), heavy);
+    assert.equal((await fetch(local('/storage/heavy?escaped=2000000'))).status, 400);
     assert.equal((await fetch(local('/storage?token=a%20b'))).status, 400);
   });
 
