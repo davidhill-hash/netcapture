@@ -19,7 +19,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { createWriteStream, existsSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -48,10 +48,10 @@ const BLOG = 'https://blog.example.com';
 const dir = await mkdtemp(join(tmpdir(), 'netcapture-bundle-'));
 const sha = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
-async function run(args, { base, secret = SECRET } = {}) {
+async function run(args, { base, secret = SECRET, node = [] } = {}) {
   const env = { PATH: process.env.PATH, XDG_CACHE_HOME: join(dir, 'cache'), ...(base ? { NETCAPTURE_URL: base } : {}), ...(secret ? { NETCAPTURE_SECRET: secret } : {}) };
   try {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], { env, cwd: dir, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [...node, CLI, ...args], { env, cwd: dir, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
     return { code: 0, stdout, stderr };
   } catch (err) {
     return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? String(err) };
@@ -242,18 +242,19 @@ try {
 
   // A HAR whose scripts' and stylesheets' URL paths are both a file and a directory of another, in either order.
   const T = Date.parse('2026-10-27T12:00:00Z');
+  /** The `n`th entry of a local HAR's page: a GET of `url` answered with `text`. */
+  const harEntry = (n, url, type, mimeType, text) => ({
+    pageref: 'page_1', startedDateTime: new Date(T + n * 10).toISOString(), time: 5, _resourceType: type, _tabId: 3, _frameId: 'TOP', _requestId: `R${n + 1}`,
+    request: { method: 'GET', url, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 0 },
+    response: { status: 200, statusText: 'OK', headers: [{ name: 'Content-Type', value: mimeType }], cookies: [], content: { size: text.length, mimeType, text }, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: -1 },
+    cache: {}, timings: { send: 0, wait: 5, receive: 0 },
+  });
+  const harHead = { version: '1.2', creator: { name: 'netcapture', version: '1.0.0' }, pages: [{ id: 'page_1', startedDateTime: new Date(T).toISOString(), title: 'Posts' }] };
   /** A local HAR of a page of blog.example.com and `files`, each { url, type, text }. */
   const harOf = (files) => {
-    let n = 0;
-    const entry = (url, type, mimeType, text) => ({
-      pageref: 'page_1', startedDateTime: new Date(T + n * 10).toISOString(), time: 5, _resourceType: type, _tabId: 3, _frameId: 'TOP', _requestId: `R${++n}`,
-      request: { method: 'GET', url, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 0 },
-      response: { status: 200, statusText: 'OK', headers: [{ name: 'Content-Type', value: mimeType }], cookies: [], content: { size: text.length, mimeType, text }, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: -1 },
-      cache: {}, timings: { send: 0, wait: 5, receive: 0 },
-    });
-    const entries = [entry(`${BLOG}/admin/posts`, 'Document', 'text/html', PAGE)];
-    for (const f of files) entries.push(entry(f.url, f.type, f.mimeType ?? (f.type === 'Stylesheet' ? 'text/css' : 'application/javascript'), f.text));
-    return JSON.stringify({ log: { version: '1.2', creator: { name: 'netcapture', version: '1.0.0' }, pages: [{ id: 'page_1', startedDateTime: new Date(T).toISOString(), title: 'Posts' }], entries } });
+    const entries = [harEntry(0, `${BLOG}/admin/posts`, 'Document', 'text/html', PAGE)];
+    for (const f of files) entries.push(harEntry(entries.length, f.url, f.type, f.mimeType ?? (f.type === 'Stylesheet' ? 'text/css' : 'application/javascript'), f.text));
+    return JSON.stringify({ log: { ...harHead, entries } });
   };
   const nested = [
     // A file, then a directory of the same name: /js, then /js/app.js.
@@ -301,6 +302,29 @@ try {
     assert.deepEqual(Object.keys(JSON.parse(bothFiles.get('openapi-https_api.example.com.json').toString()).paths), ['/v1/posts', '/v1/users']);
     assert.match(both.stdout, / · 2 OpenAPI documents · /);
   });
+
+  // A Save .har of a site of many large scripts, read with a heap smaller than they are together.
+  const SIGNED = `${BLOG}/js/signed.js?token=${SIGNATURE}`;
+  const BODY = `/*${'x'.repeat(3 * 1024 * 1024)}*/`;
+  await new Promise((resolve, reject) => {
+    const w = createWriteStream(join(dir, 'large.har'));
+    w.on('error', reject).on('finish', resolve);
+    const head = JSON.stringify({ log: { ...harHead, entries: [harEntry(0, `${BLOG}/admin/posts`, 'Document', 'text/html', PAGE), harEntry(1, SIGNED, 'Script', 'application/javascript', 'window.signed = 1;')] } });
+    w.write(head.slice(0, -3));
+    for (let i = 0; i < 32; i++) w.write(`,${JSON.stringify(harEntry(2 + i, `${BLOG}/js/chunk-${i}.js`, 'Script', 'application/javascript', BODY))}`);
+    w.end(']}}');
+  });
+  const large = await run(['export', '--format', 'bundle', '--file', join(dir, 'large.har'), '--out', join(dir, 'large')], { secret: null, node: ['--max-old-space-size=48'] });
+  const largeUrls = large.code === 0 ? JSON.parse(await readFile(join(dir, 'large', 'urls.json'), 'utf8')) : {};
+  check('from --file, each script is written as it is read, so 96 MB of scripts go through a 48 MB heap; one at a signed URL, which the digest names masked, is written too', () => {
+    assert.equal(large.code, 0, large.stderr.slice(0, 400));
+    assert.match(large.stdout, /^ {2}files {6}33 scripts, 0 stylesheets, 0 assets \(96\.\dM\) → urls\.json$/m);
+    const signed = Object.entries(largeUrls).find(([, v]) => v.url.startsWith(`${BLOG}/js/signed.js`));
+    assert.ok(signed && signed[1].url === `${BLOG}/js/signed.js?token=[masked:token]`, JSON.stringify(signed));
+    assert.ok(!JSON.stringify(largeUrls).includes(SIGNATURE));
+  });
+  await rm(join(dir, 'large.har'), { force: true });
+  await rm(join(dir, 'large'), { recursive: true, force: true });
 
 } finally {
   if (proxy) await new Promise((resolve) => proxy.close(resolve));

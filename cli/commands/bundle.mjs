@@ -296,15 +296,17 @@ export async function exportBundle(ctx, id) {
     }
   }
 
-  // From --file, each body the HAR holds of those URLs, the last of each: a download's blobs are put back as text.
+  // From --file, each body the HAR holds of those URLs, written as it is
+  // read, a later one of a URL over an earlier, so that only the entry
+  // being read is held: a download's blobs are put back as text. An asset
+  // is found by its URL as recorded, a body kept in its entry by its URL
+  // masked, as the digests key them.
   if (!online) {
-    const fromFile = new Map();
     for await (const it of harItems(createReadStream(file))) {
-      const url = it.kind === 'entry' && typeof it.value?.request?.url === 'string' ? it.value.request.url.split('#')[0] : null;
-      if (url && code.has(url) && typeof it.value.response?.content?.text === 'string') fromFile.set(url, it.value);
-    }
-    for (const item of items) {
-      const bytes = bodyOf(fromFile.get(item.url));
+      if (it.kind !== 'entry' || typeof it.value?.request?.url !== 'string') continue;
+      const url = it.value.request.url.split('#')[0];
+      const item = code.get(url) ?? code.get(maskedUrl(url));
+      const bytes = item ? bodyOf(it.value) : null;
       if (bytes) await writeCode(item, bytes);
     }
   }
