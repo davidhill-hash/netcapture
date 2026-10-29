@@ -793,7 +793,14 @@ With **Screenshots** on, it records what the tab showed too, as an image.
 Both are kept as blobs, so both need a server whose operator lists the
 [`blobs` feature](protocol.md#blobs); on a server without it, or with
 uploading off, the policy pins them off (`off: {"snapshots": "server"}`),
-and the popup says so before Start. `netcapture snapshot` writes a
+and the popup says so before Start. With uploading off this differs from
+the design, whose Full site keeps everything in the browser then (design
+13.5): a snapshot is nothing but references to its blobs, this version
+keeps blobs in the browser only on their way to a server (a capture
+recorded with uploading off keeps its bodies inline in its entries), and
+**Save .har** carries no event's blobs, so a snapshot recorded locally
+could never be read back. Keeping them, and saving them with the HAR, is
+left for when the Full site preset is offered. `netcapture snapshot` writes a
 snapshot as a folder, `netcapture screenshot` a screenshot as its file
 ([docs/cli.md](cli.md)), and the web UI's Snapshots tab lists a capture's
 snapshots, each to download as that folder, zipped, while the server serves
