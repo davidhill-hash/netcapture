@@ -498,6 +498,32 @@ try {
     assert.deepEqual(refused.map((s) => [s.url, s.reason, s.detail]), [['wss://blog.example.com/refused', 'websocket', 'no handshake answered (status 0) · 1 segment, 0 frames']]);
   });
 
+  // A WebSocket of 3 segments of 20 binary frames of 48 KB each, written to a sink that notes the largest write.
+  const frame = (k) => ({ type: k % 2 ? 'receive' : 'send', time: (T0 + 100 + k) / 1000, opcode: 2, data: randomBytes(36_000).toString('base64') });
+  const segment = (i) => entry(10 + i, 'wss://blog.example.com/media', { status: 101, type: 'WebSocket', mime: '', _requestId: 'S1', _tabId: 2, _segment: i, ...(i ? { _webSocketMessages: Array.from({ length: 20 }, (_, k) => frame(i * 20 + k)) } : {}) });
+  const longLog = logOf([segment(0), segment(1), segment(2), segment(3)]);
+  const longPath = join(dir, `export-${++fileSeq}.wacz`);
+  const fileOut = await fileSink(longPath);
+  let largest = 0;
+  const noted = { ...fileOut, write: async (bytes) => ((largest = Math.max(largest, bytes.length)), fileOut.write(bytes)) };
+  const longWriter = await createWaczWriter({ sink: noted, capture: longLog._capture, software: 'netcapture test', created: CREATED });
+  for (const page of longLog.pages) longWriter.page(page);
+  for (const [n, e] of longLog.entries.entries()) await longWriter.entry(e, n);
+  const longSummary = await longWriter.finish();
+  await fileOut.close();
+  const longWacz = readWacz(await readFile(longPath));
+  check("a WebSocket's frames are written as they are read from the spool, a piece at a time: no write holds the channel whole", () => {
+    assert.equal(longSummary.websockets, 1);
+    const line = longWacz.index.map(parseCdx).find((l) => l.json.url === 'wss://blog.example.com/media');
+    const record = recordAt(longWacz.warc, line);
+    assert.ok(digestsHold(record));
+    assert.ok(record.block.length > 2_800_000, `${record.block.length} bytes`);
+    const lines = record.block.toString('utf8').trimEnd().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines.length, 60);
+    assert.deepEqual(lines.map((l) => l.payloadData), longLog.entries.slice(1).flatMap((e) => e._webSocketMessages.map((m) => m.data)));
+    assert.ok(largest < 1_048_576, `the largest write was ${largest} bytes, of a record of ${line.json.length}`);
+  });
+
   check('capture.json: the capture\'s metadata and policy, and what the export did', () => {
     const json = JSON.parse(wacz.files.get('netcapture/capture.json').toString());
     assert.equal(json.capture.id, '20261027-141752-shop-network');

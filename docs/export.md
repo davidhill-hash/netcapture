@@ -872,7 +872,9 @@ not written, and counted.
 The records are written as their entries and events come, but a
 WebSocket's, whose segments come apart, after the last entry: its frames
 wait in a temporary file of their own until then, a segment at a time,
-and thumbnails, which need the pages listed, are written last.
+and its record is written from that file a megabyte at a time, so that a
+socket kept open for an hour is never held whole; thumbnails, which need
+the pages listed, are written last.
 
 ### Headers and bodies
 

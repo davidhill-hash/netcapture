@@ -64,8 +64,10 @@ import { mkdtemp, open, rm } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { gzip as gzipCallback } from 'node:zlib';
+import { createGzip, gzip as gzipCallback } from 'node:zlib';
 
 import { TEXT_MAX, visibleText } from './inventory/html.mjs';
 import { isSegment, joinChannel, normaliseEntry } from './lib/normalise.mjs';
@@ -115,6 +117,8 @@ export const WEBSOCKET_TYPE = 'application/jsonl; format="cdp"';
  * 1.0.0 recorded Chrome's monotonic clock, seconds since the computer started.
  */
 const FRAME_SLACK_MS = 60_000;
+/** How much of the spool of WebSocket frames is read at a time: a channel's record is written a piece at a time. */
+const SPOOL_READ = 1 << 20;
 
 /**
  * Whether `raw` is a WebSocket recorded as one entry, not as a live
@@ -886,13 +890,64 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
    */
   async function writeResource(uri, date, contentType, payload, { id, fields = [] }) {
     const digest = `sha256:${sha256(payload)}`;
-    const where = await writeRecord(
-      [['WARC-Type', 'resource'], ['WARC-Record-ID', id], ['WARC-Date', date], ['WARC-Target-URI', uri], ...fields, ['Content-Type', contentType], ['WARC-Payload-Digest', digest], ['WARC-Block-Digest', digest]],
-      payload,
-      contentType,
-    );
+    const where = await writeRecord(resourceFields(uri, date, contentType, digest, { id, fields }), payload, contentType);
+    indexResource(uri, date, contentType, digest, where);
+  }
+
+  /** A `resource` record's WARC fields, but its length. */
+  const resourceFields = (uri, date, contentType, digest, { id, fields }) => [
+    ['WARC-Type', 'resource'],
+    ['WARC-Record-ID', id],
+    ['WARC-Date', date],
+    ['WARC-Target-URI', uri],
+    ...fields,
+    ['Content-Type', contentType],
+    ['WARC-Payload-Digest', digest],
+    ['WARC-Block-Digest', digest],
+  ];
+
+  /** A `resource` record's index line, as a replay tool looks a resource up: by its URI, with its type and status 200. */
+  function indexResource(uri, date, contentType, digest, where) {
     const line = { url: uri, digest, mime: baseType(contentType), filename: WARC_NAME, offset: String(where.offset), length: String(where.length), status: '200' };
     cdx.push(`${surt(uri)} ${date.replace(/[-:T.Z]/g, '')} ${JSON.stringify(line)}`);
+  }
+
+  /**
+   * A `resource` record of what the spool holds at `places`, in turn, as
+   * writeResource() writes one, but never whole: its digest and length are
+   * read first, a piece at a time, then its head, those pieces again and
+   * its end go through one gzip stream into the WARC. A WebSocket kept
+   * open for an hour can hold gigabytes of frames; memory stays bounded by
+   * a piece (design 11.9: by the largest single body, which a frame is).
+   */
+  async function writeSpooled(uri, date, contentType, places, { id, fields = [] }) {
+    const pieces = async function* () {
+      for (const at of places) {
+        for (let from = 0; from < at.length; from += SPOOL_READ) yield await unspool({ offset: at.offset + from, length: Math.min(SPOOL_READ, at.length - from) });
+      }
+    };
+    const hash = createHash('sha256');
+    let length = 0;
+    for await (const piece of pieces()) {
+      hash.update(piece);
+      length += piece.length;
+    }
+    const digest = `sha256:${hash.digest('hex')}`;
+    const head = warcHead([...resourceFields(uri, date, contentType, digest, { id, fields }), ['Content-Length', String(length)]]);
+    const offset = warc.size;
+    const record = async function* () {
+      yield head;
+      yield* pieces();
+      yield RECORD_END;
+    };
+    const level = COMPRESSED.test(baseType(contentType)) ? 1 : 6;
+    const into = new Writable({
+      write(chunk, _encoding, done) {
+        warc.write(chunk).then(() => done(), done);
+      },
+    });
+    await pipeline(Readable.from(record()), createGzip({ level }), into);
+    indexResource(uri, date, contentType, digest, { offset, length: warc.size - offset });
   }
 
   /** A blob a snapshot or a screenshot refers to, or null when there is no reading it. */
@@ -1178,17 +1233,17 @@ export async function createWaczWriter({ sink, capture, secrets = 'strip', event
       let handshake = { ...joined, request: { ...joined.request, url: url.replace(/^ws/i, 'http') } };
       if (strip) handshake = remasked(handshake);
       const responseId = await writePair(handshake, n, { handshake: true });
-      // Its frames, every segment's in order, each segment once.
+      // Its frames, every segment's in order, each segment once, read from the spool as they are written.
       const seen = new Set();
-      const parts = [];
+      const places = [];
       for (const piece of [...pieces].sort((a, b) => a._segment - b._segment)) {
         if (seen.has(piece._segment)) continue;
         seen.add(piece._segment);
-        if (piece._spool) parts.push(await unspool(piece._spool));
+        if (piece._spool) places.push(piece._spool);
       }
       const target = strip ? MASK.maskUrl(url) : url;
       const date = new Date(Date.parse(joined.startedDateTime)).toISOString();
-      await writeResource(targetOf(target), date, WEBSOCKET_TYPE, Buffer.concat(parts), {
+      await writeSpooled(targetOf(target), date, WEBSOCKET_TYPE, places, {
         id: recordId(captureId, n, 'resource'),
         fields: [
           ['WARC-Concurrent-To', responseId],
