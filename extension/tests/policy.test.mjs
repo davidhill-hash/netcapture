@@ -474,10 +474,14 @@ check('only every body with no limit, the bodies of Full site, uses the blobs a 
   ]) {
     assert.equal(usesBlobs(pinned(record)), false, JSON.stringify(record));
   }
-  // Nor on a server without them, one that did not answer, or with uploads off.
-  for (const server of [{ features: ['policy', 'events'], maxChunkBytes: 4_000_000 }, 'unknown', null]) {
+  // Nor on a server without them, or with uploads off; and on one that did
+  // not answer at Start, they may be: its bodies are held as blobs until a
+  // handshake says (design 4.10).
+  for (const server of [{ features: ['policy', 'events'], maxChunkBytes: 4_000_000 }, null]) {
     assert.equal(usesBlobs(pinned(full, server)), false, JSON.stringify(server));
   }
+  assert.equal(usesBlobs(pinned(full, 'unknown')), true);
+  assert.equal(usesBlobs(pinned(presetRecord('network'), 'unknown')), false);
   assert.equal(usesBlobs(null), false);
 });
 

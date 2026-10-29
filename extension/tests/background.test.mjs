@@ -5360,6 +5360,52 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // A Start whose handshake did not answer: the policy is pinned with the
+    // server unknown, and the large bodies are filed as blobs all the same,
+    // held here until a handshake says whether the server takes them
+    // (design 4.10). One that does gets them as blobs; one that does not,
+    // inline. A body too large for the request limit an uploader assumes
+    // until then stays inline, as the server's own limit is not known.
+    const LARGE = `${'U'.repeat(21_000_000)}`;
+    const limit = server.maxChunkBytes;
+    server.maxChunkBytes = 30_000_000;
+    for (const features of [['policy', 'events', 'blobs'], ['policy', 'events']]) {
+      server.features = features;
+      Object.assign(upload.TIMEOUTS, { get: 50 });
+      server.stalls = (init) => (init.method || 'GET') === 'GET';
+      const starting = send({ type: 'start', label: `blobs-unknown-${features.length}`, project: 'blog' });
+      await within(starting, 2_000);
+      const { captureId, policy } = await starting;
+      // Of this capture only: the project has BIG already.
+      const UNIQUE = JSON.stringify({ unknown: features.length, rows: 'u'.repeat(100_000) });
+      await respond(captureId, { url: 'https://blog.example.com/api/big', body: UNIQUE });
+      await respond(captureId, { url: 'https://blog.example.com/large.txt', body: LARGE, mime: 'text/plain' });
+      const local = await queuedEntries(captureId);
+      server.stalls = false;
+      answer();
+      Object.assign(upload.TIMEOUTS, defaultTimeouts);
+      await send({ type: 'flush' });
+      const sentOps = ops(captureId);
+      const sent = chunks(captureId).flatMap((c) => c.entries);
+      const record = await store.getCapture(captureId);
+      await stopAndDrain();
+      const takes = features.includes('blobs');
+      check(`a Start whose handshake did not answer files its large bodies as blobs, held until a handshake answers${takes ? ', which uploads them to a server that takes them' : ', and inline to a server that does not'}`, () => {
+        assert.equal(policy.server, 'unknown');
+        assert.deepEqual(contentOf(local[0])._blob, { digest: sha256(Buffer.from(UNIQUE)), bytes: Buffer.byteLength(UNIQUE) });
+        assert.deepEqual([contentOf(local[1]).text === LARGE, '_blob' in contentOf(local[1])], [true, false]);
+        const [big, large] = sent.map(contentOf);
+        assert.deepEqual([big._blob?.digest ?? null, big.text === UNIQUE], takes ? [sha256(Buffer.from(UNIQUE)), false] : [null, true]);
+        assert.equal(large.text === LARGE, true);
+        assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob'), takes ? ['have', 'blob'] : []);
+        assert.equal(record.blobsOff, takes ? null : 'handshake');
+      });
+    }
+    server.maxChunkBytes = limit;
+    server.features = ['policy', 'events', 'blobs'];
+  }
+
+  {
     // Network only, and a capping Custom, against a server that offers
     // blobs: neither keeps every body with no limit, the bodies of Full
     // site, the one preset that uses the feature (design 2.2). Their bodies

@@ -274,15 +274,17 @@ export function fullBodies(record) {
 
 /**
  * Whether a capture pinned with `policy` stores its large bodies as blobs:
- * its server offered the blobs feature when it started, and it keeps every
- * body with no limit (see fullBodies()), as Full site does, the one preset
- * that uses the feature. Network only, Light, Standard and a capped Custom
+ * it keeps every body with no limit (see fullBodies()), as Full site does,
+ * the one preset that uses the feature, and its server offered the blobs
+ * feature when it started, or did not answer then (`server: 'unknown'`),
+ * in which case they are held as blobs until a handshake says whether the
+ * server takes them. Network only, Light, Standard and a capped Custom
  * keep their bodies in their entries on every server, as against one of
  * release 1.0: their stored captures, and the operations they cost a
  * server, do not change when its operator lists blobs for someone else.
  */
 export function usesBlobs(policy) {
-  return policy?.server?.blobs === true && fullBodies(policy);
+  return fullBodies(policy) && (policy.server?.blobs === true || policy.server === 'unknown');
 }
 
 /** The largest request body kept under `record`, in bytes. */

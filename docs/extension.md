@@ -331,9 +331,16 @@ the server, do not change when the operator lists the feature.
   capture; so it does when a handshake, as after a service worker restart,
   no longer lists the feature. Until the restarted worker's handshake
   answers, its bodies are filed against the request limit the policy
-  pinned (`server.maxChunkBytes`). A capture whose server did not answer when recording started,
-  or did not offer the feature, keeps its bodies in its entries throughout,
-  as against a server of release 1.0.
+  pinned (`server.maxChunkBytes`).
+- **A server that did not answer when recording started** is pinned as
+  `"unknown"`. The capture files its large bodies as blobs all the same,
+  and holds them in this browser, as it holds everything, until a
+  handshake answers: then it uploads them to a server that takes blobs, and
+  sends them inline to one that does not, filing no more. A body too large
+  for the request limit the extension assumes meanwhile, 20,000,000 bytes,
+  stays in its entry. A capture whose server did not offer the feature
+  keeps its bodies in its entries throughout, as against a server of
+  release 1.0.
 - **In this browser**, a blob waits in the extension's queue, beside the
   entries that refer to it, until the server has it and no entry waiting
   to upload refers to it; the popup counts those waiting (**blobs

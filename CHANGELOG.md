@@ -263,15 +263,17 @@ project uses [Semantic Versioning](https://semver.org/).
   capture's bodies inline from then on, as does a handshake that no longer
   lists the feature. A capture resumed after a service worker restart files
   its bodies against the request limit its policy pinned until its server
-  answers. Every other capture, Network only,
-  Light and Standard among them, keeps its bodies in its entries on such a
-  server, so what it stores and what it costs the server do not change when
-  the server lists the feature. Against a server without the feature, or
-  one that did not answer when recording started, bodies stay in their
-  entries as before. The popup counts the blobs waiting to upload,
-  and **Save .har** puts their bodies back. The extension holds the
-  `unlimitedStorage` permission, which Chrome shows no warning for, so that
-  what waits to upload is neither refused nor evicted for Chrome's quota.
+  answers. Every other capture, Network only, Light and Standard among
+  them, keeps its bodies in its entries on such a server, so what it stores
+  and what it costs the server do not change when the server lists the
+  feature. Against a server without the feature, bodies stay in their
+  entries as before. A capture whose server did not answer when recording
+  started holds its large bodies as blobs until a handshake answers, then
+  uploads them to a server that takes them or sends them inline. The popup
+  counts the blobs waiting to upload, and **Save .har** puts their bodies
+  back. The extension holds the `unlimitedStorage` permission, which Chrome
+  shows no warning for, so that what waits to upload is neither refused nor
+  evicted for Chrome's quota.
 - The extension holds at most 128 MiB of response bodies at once, from when
   it asks Chrome for a body until the entry is stored: a body that does not
   fit beside those being read waits for them, and is kept as unavailable

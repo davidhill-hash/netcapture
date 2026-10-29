@@ -1632,12 +1632,13 @@ async function start({ label, project = null, windowId = null, resume = null, st
 
 /**
  * Whether a capture whose record is `record` files its large bodies as blobs:
- * its policy uses them (see usesBlobs() in policy.js: its server offered the
- * blobs feature at Start, and it keeps every body with no limit), and none
- * of its uploads has found the server not to take them since (blobsOff). A
- * capture whose server did not answer at Start keeps its bodies in its
- * entries, as for a server without the feature: a blob op has to fit one
- * request as an entry does, so only dedupe is lost.
+ * its policy uses them (see usesBlobs() in policy.js: it keeps every body
+ * with no limit, and its server offered the blobs feature at Start, or did
+ * not answer then), and none of its uploads or handshakes has found the
+ * server not to take them since (blobsOff). The blobs of a capture whose
+ * server did not answer at Start are held here until one does (design
+ * 4.10): uploaded to a server that takes them, put back inline otherwise
+ * (see blobsWithdrawn() and inlineBatch()).
  */
 function filesBlobs(record) {
   return Boolean(record?.uploadEnabled && usesBlobs(record.policy) && !record.blobsOff);
@@ -1660,7 +1661,9 @@ function pinnedLimit(record) {
  * answers, what the capture's policy pinned from the handshake at Start: a
  * worker restarted while the server is out of reach has only the uploader's
  * conservative default, 20,000,000 bytes, and a body the server takes would
- * be left out as too large for it, for good.
+ * be left out as too large for it, for good. A capture whose server never
+ * answered has no limit pinned: a body too large for the default stays in
+ * its entry.
  */
 async function fileBlobs(run, entry) {
   const { ctx } = run;
@@ -1670,6 +1673,10 @@ async function fileBlobs(run, entry) {
       captureId: run.captureId,
       project: run.config.project,
       maxOpBytes: limit - BLOB_OP_MARGIN,
+      // Unknown, before any handshake of the server has answered: a body too
+      // large for the default stays inline, for the upload to cut when the
+      // server's limit turns out smaller (see fitBeforeSend()).
+      limitKnown: ctx.handshaken || Boolean(run.serverLimit),
       room: LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
     });
   } catch (err) {
@@ -2009,9 +2016,10 @@ function handshake(ctx) {
 
 /**
  * Stop filing blobs for a capture whose policy uses them, when its server's
- * handshake no longer lists the feature, as after a worker restart once its
- * operator turned it off: its bodies would otherwise still be hashed into
- * this browser's queue, against its 1 GiB, only to go inline at upload (see
+ * handshake does not list the feature: one that did not answer at Start,
+ * or that no longer lists it, as after a worker restart once its operator
+ * turned it off. Its bodies would otherwise still be hashed into this
+ * browser's queue, against its 1 GiB, only to go inline at upload (see
  * inlineBatch()). Best-effort: an upload finds the same, as a have it does
  * not know.
  */
@@ -2020,7 +2028,7 @@ async function blobsWithdrawn(ctx) {
   try {
     const record = await store.getCapture(ctx.captureId);
     if (usesBlobs(record?.policy) && !record.blobsOff) {
-      await blobsRefused(ctx.captureId, ctx, 'handshake', 'the server no longer lists the blobs feature');
+      await blobsRefused(ctx.captureId, ctx, 'handshake', 'the server does not list the blobs feature');
     }
   } catch (err) {
     console.warn('[har] blobs', String(err));
