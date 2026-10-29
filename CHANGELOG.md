@@ -226,11 +226,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - The popup chooses what to **Record**: Network only, Light, which adds
   **Actions** (below), Standard, which adds **Outlines** (below) to Light,
   or Custom, with **Streams** for the body settings, Bodies (Text, All or
-  None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit), Actions and
-  Outlines. Each change is saved at once, and while recording the controls
+  None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit), Actions,
+  Outlines, Page snapshots, Screenshots and Reload open tabs at Start (all
+  below). Each change is saved at once, and while recording the controls
   show what the capture started with. Settings has the same choice. The
   preset that records more of the page, Full site, comes in a later
-  version.
+  version, once the console and storage it records are built.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,
@@ -657,6 +658,73 @@ project uses [Semantic Versioning](https://semver.org/).
   the `events` feature. `events` and `timeline` print an outline by its
   title, its nodes and what it followed. `cli/lib/outline.mjs`, with a
   hand-written `.d.mts`, is what it reads with.
+- **Page snapshots**, a switch under **Streams** in the popup and in
+  Settings, off by default and in no preset offered yet: the extension
+  records the page as it stood, as `snapshot` events (docs/events.md), once
+  the page has settled after it loaded (once shown, its fonts ready or a
+  second passed), after a route change, and after a click, a submit or
+  Enter that changed what it shows (by its outline with Outlines on, by
+  the elements added or shown otherwise), when the popup's **Snapshot
+  now** is clicked, and at Stop; at most one a tab every 2 seconds, 600 a
+  capture. A snapshot is each chosen frame's document serialized in the
+  page agent's isolated world by a new file, `page/snapshot.js`, in one
+  synchronous walk that changes nothing (`snapshot/1`): scripts, handlers,
+  `javascript:` URLs, `<base>`, `<meta http-equiv>` and preloads removed,
+  links and forms moved to `data-nc-href`, `data-nc-action` and
+  `data-nc-formaction`, styles written from the page's rules with every `<`
+  as `\3c `, those over 16 KB and canvases (WebP, after the walk) as parts,
+  shadow roots open and closed as declarative templates, form state with a
+  credential's value as eight bullets, the scroll position, long runs past
+  100 collapsed, elements never described as empty ones of their size, and
+  budgets of 100,000 elements, 8 million characters and 250 ms, past which
+  it closes what is open and says so. The resources it uses are written as
+  `../w/<scheme>/<host><path>`, which the event's resource map gives the
+  stored body of, through redirects. At most 8 frames are taken in, the top
+  frame, its host's, those a person acted in and those shown at 200 by 100
+  pixels or more, asked through `chrome.scripting` and stitched by their
+  index paths in `window.frames`, never through the page. With snapshots
+  on, stylesheet, font, image and media bodies are kept as blobs at any
+  size, and the extension's database (version 5) keeps the map of them a
+  snapshot names its resources from. Documents, parts and the page's
+  stylesheets go to the server as blobs, documents without a `have`; a
+  server that stops taking blobs is sent the events without their
+  references (`_blobSkipped`), with a gap. Snapshots need a server with
+  the `blobs` feature: the policy pins them off, `off: {"snapshots":
+  "server"}`, on one without it or with uploading off, and the popup says
+  so. The popup counts them while recording. The `snapshot-cost` browser
+  test measures the walk on the fixture site's large pages, which
+  docs/extension.md gives: a few milliseconds on pages with structure, 24
+  ms for 20,000 cards, about 3 ms a thousand bare elements.
+- **Screenshots**, a switch beside Page snapshots: after each snapshot of a
+  tab's top frame, or with snapshots off after each of its outlines, a
+  `screenshot` event of what the tab showed, the debugger's
+  `Page.captureScreenshot` as WebP at quality 60, of the visual viewport, at
+  most 1,280 pixels across at one pixel per CSS pixel, only of the active
+  tab of a window shown, at most one a tab every 2 seconds, 600 a capture,
+  one not taken recorded with why. Screenshots are not masked, which the
+  popup says beside the switch. They are blobs, uploaded without a `have`,
+  and need the `blobs` feature as snapshots do.
+- **Reload open tabs at Start**, a switch beside them: each tab open when
+  recording starts, on the page sites, is reloaded once attached, so that
+  its first page is recorded whole; a page a form submitted is loaded again
+  at its URL, never submitted again. The policy pins it as `reloadAtStart`.
+- `netcapture snapshot <id> <ref>` writes a snapshot, named or the next one
+  after an event or a request in its tab, as a folder that opens from disk:
+  `index.html`, the frames' documents in `s/`, every resource, stylesheet
+  part and canvas image in `r/` by digest, `urls.json` and `missing.txt`,
+  every document with a Content-Security-Policy of its own that lets
+  nothing load from the network or run. What the snapshot names that its
+  capture did not store is looked for in the project's other captures
+  through the reports' cache, whose digests now name the assets each chunk
+  stored as blobs (so cached digests are read again once); `--urls
+  original` writes a copy with the real URLs, for reading.
+  `netcapture screenshot <id> <ref>` writes a screenshot's WebP. Both check
+  every blob against its digest, and need the `events` and `blobs`
+  features. `cli/lib/snapshot-folder.mjs`, `cli/lib/css-urls.mjs` and
+  `cli/lib/zip-store.mjs` have hand-written `.d.mts`.
+- The web UI's capture view has a Snapshots tab for a capture that recorded
+  snapshots: it lists them, and **Download folder** saves one as a ZIP of
+  the folder `netcapture snapshot` writes. It renders no snapshot.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

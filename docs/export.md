@@ -119,7 +119,11 @@ written whole and renamed into place.
   digests are built in seq order, since data flows need earlier responses
   and screens earlier navigations. The cache keeps where values came from,
   never the values, so the seqs whose responses ended in the 30 minutes
-  before the first one read are read again for them.
+  before the first one read are read again for them. A digest also names
+  the stylesheets, fonts, images and media its chunk stored as blobs, by
+  URL and digest, at most 2,000, which `netcapture snapshot` looks a
+  snapshot's missing resources up in ([docs/cli.md](cli.md)); the
+  algorithm is 4 since, and digests cached before are read again once.
 - **A finished capture** is collapsed into `capture.json`, with the status,
   entries, chunks and bytes of its listing row. While they are what the
   listing says, and the algorithm, the rules that decide what a digest holds
