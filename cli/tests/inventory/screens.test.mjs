@@ -1113,6 +1113,30 @@ check('coverage --resources: a resource another capture stored is not listed; on
   assert.ok(masked.resources.some((r) => r.url === 'https://cdn.example.com/hero.png?v=2&signature=[masked:token]'), JSON.stringify(masked.resources));
 });
 
+check("screens: a signed URL a snapshot named is masked in the screen's references and in the cached digest, a redirect's target too, and still found stored", () => {
+  const SIGNATURE = '7f3a9c2e1b4d5f6a7b8c9d0e1f2a3b4c';
+  const signed = (log) => {
+    log._events[2].detail.doc.text = log._events[2].detail.doc.text.replace('hero.png%3Fv=2', `hero.png%3Fv=2&signature=${SIGNATURE}`);
+    return log;
+  };
+  const one = captureOf(signed(appWalk()));
+  const orders = report([one]).screens.find((s) => s.path.includes('#/orders'));
+  assert.ok(orders.references.some((r) => r.url === 'https://cdn.example.com/hero.png?v=2&signature=[masked:token]'), JSON.stringify(orders.references));
+  assert.ok(!JSON.stringify(orders).includes(SIGNATURE), 'no signature in the screen');
+  assert.ok(!one.cached.join('\n').includes(SIGNATURE), 'no signature in the cached digest');
+  // Another capture redirected bg.webp to a signed URL it stored, and stored the signed hero itself.
+  const other = signed(appWalk({ id: '20261027-120000-app' }));
+  fetchedFile(other, 'https://cdn.example.com/bg.webp', { status: 302, headers: [{ name: 'Location', value: `/bg-2.webp?X-Amz-Signature=${SIGNATURE}` }] });
+  fetchedFile(other, `https://cdn.example.com/bg-2.webp?X-Amz-Signature=${SIGNATURE}`, { content: { text: 'iVBO', encoding: 'base64', size: 3 } });
+  fetchedFile(other, `https://cdn.example.com/hero.png?v=2&signature=${SIGNATURE}`, { content: { _blob: { digest: `sha256:${'d'.repeat(64)}`, bytes: 10 } } });
+  const twice = captureOf(other);
+  assert.ok(!twice.cached.join('\n').includes(`/bg-2.webp?X-Amz-Signature=${SIGNATURE}`), "no signed redirect target in the cached digest");
+  const both = [captureOf(signed(appWalk())), twice];
+  const r = report(both);
+  const listed = buildResourceCoverage({ screens: r.screens, captures: both, inventory: r.inventory }).resources.find((s) => s.path.includes('#/orders'));
+  assert.deepEqual(listed.resources.map((x) => [x.url, x.reason]), [[`${APP}/lazy.png`, 'lazy']], JSON.stringify(listed.resources));
+});
+
 check('coverage --resources: without a snapshot, not known; with every one stored, said so', () => {
   const none = resourcesOf([adminWalk()]);
   assert.deepEqual(resourcesLines('blog', none).slice(1), ['not known: no capture recorded a DOM snapshot of a screen (Full site records them)']);

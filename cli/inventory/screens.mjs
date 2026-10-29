@@ -37,7 +37,7 @@
 // by its key only once the state is read back from the cache.
 
 import { pageFacts, snapshotRefs } from './html.mjs';
-import { looksLikeToken, maskedValue } from './mask.mjs';
+import { looksLikeToken, maskedUrl, maskedValue } from './mask.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 import { buildTemplates, pathTemplate, screenSkeleton, screenTemplate, segmentShape, skeletonOf, tailOf } from './templates.mjs';
 
@@ -768,7 +768,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
    * their blobs by the reader (reader.mjs snapshotBodies()): what its
    * top document offered, read through its data-nc-* attributes as the
    * page's HTML is (html.mjs pageFacts()), and the resources its documents
-   * and stylesheet parts name that it stored no body for (`refs`), with
+   * and stylesheet parts name that it stored no body for (`refs`, each
+   * URL masked as a report prints it, mask.mjs maskedUrl()), with
    * whether only a lazy image named one and whether its tab's document
    * was open before recording started, for `coverage --resources`. A
    * snapshot whose document was not read, as one over --max-body, adds
@@ -791,8 +792,10 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     for (const frame of Array.isArray(detail.frames) ? detail.frames : []) if (typeof frame?.doc?.text === 'string') texts.push({ text: frame.doc.text });
     for (const part of Array.isArray(detail.parts) ? detail.parts : []) if (typeof part?.text === 'string' && /^text\/css\b/i.test(String(part.mimeType ?? ''))) texts.push({ text: part.text, css: true });
     for (const { text, css } of texts) {
-      for (const [url, ref] of snapshotRefs(text, { css })) {
-        if (stored.has(url)) continue;
+      for (const [raw, ref] of snapshotRefs(text, { css })) {
+        if (stored.has(raw)) continue;
+        // Kept as a report prints it: a signed URL's signature masked, here and in the cached digest.
+        const url = maskedUrl(raw);
         let fact = own(record.refs, url);
         if (!fact) {
           if (Object.keys(record.refs).length >= SCREEN_LIMITS.refs) {
@@ -1514,7 +1517,7 @@ function screenJson(template, routing, p, { inventory, target, routingOf, templa
     resources: loads.sort((a, b) => cmp(a.type, b.type) || cmp(a.origin, b.origin) || cmp(a.path, b.path)),
     latest,
     evidence: evidence.length <= 4 ? evidence : [...evidence.slice(0, 3), evidence[evidence.length - 1]],
-    // What its snapshots named that they stored no body for: the URLs, raw, which coverage --resources masks as it prints them.
+    // What its snapshots named that they stored no body for, each URL masked as a report prints it (maskedUrl()).
     references: Object.entries(p.refs)
       .sort((a, b) => cmp(a[0], b[0]))
       .map(([url, r]) => ({ url, snapshots: r.n, ...(r.lazy === r.n ? { lazy: true } : {}), ...(r.before === r.n ? { before: true } : {}) })),

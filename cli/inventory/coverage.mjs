@@ -339,7 +339,8 @@ export function buildResourceCoverage({ screens, captures, inventory }) {
   const fetched = new Map();
   for (const capture of captures) {
     for (const digest of capture.digests ?? []) {
-      for (const url of Object.keys(digest?.assets ?? {})) fetched.set(url, { s: 'stored' });
+      // The assets by their URLs as recorded, which `netcapture snapshot` looks up; the rest, and the references, masked.
+      for (const url of Object.keys(digest?.assets ?? {})) fetched.set(maskedUrl(url), { s: 'stored' });
       for (const [url, state] of Object.entries(digest?.fetched ?? {})) {
         const was = fetched.get(url);
         if (!was || RANK.indexOf(state?.s) < RANK.indexOf(was.s)) fetched.set(url, state);
@@ -367,7 +368,7 @@ export function buildResourceCoverage({ screens, captures, inventory }) {
     const items = [];
     for (const ref of screen.references ?? []) {
       const reason = why(ref.url, ref);
-      if (reason) items.push({ url: maskedUrl(ref.url), reason, snapshots: ref.snapshots });
+      if (reason) items.push({ url: ref.url, reason, snapshots: ref.snapshots });
     }
     for (const r of screen.resources ?? []) {
       for (const map of r.sourceMaps ?? []) {

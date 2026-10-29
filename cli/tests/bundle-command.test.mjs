@@ -82,6 +82,7 @@ try {
     await ingest(id, { op: 'blob', digest: sha(bytes), bytes: bytes.length, ...(base64 ? { data: bytes.toString('base64') } : { text: bytes.toString('utf8') }) });
     return { digest: sha(bytes), bytes: bytes.length };
   };
+  const SIGNATURE = '7f3a9c2e1b4d5f6a7b8c9d0e1f2a3b4c';
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
   const SHEET = '.admin{color:rebeccapurple;background:url("/img/logo.png")}';
   const VENDOR = 'window.vendor = 3;';
@@ -96,7 +97,7 @@ try {
     const vendor = await blob(id, Buffer.from(VENDOR));
     const logo = await blob(id, PNG, true);
     const snapshot = Buffer.from(
-      `<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1"><html><head><title>Posts</title><link rel="stylesheet" href="../w/https/blog.example.com/assets/app.css"></head><body><h1>Posts ${word}</h1><img src="../w/https/blog.example.com/img/logo.png"></body></html>`,
+      `<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1"><html><head><title>Posts</title><link rel="stylesheet" href="../w/https/blog.example.com/assets/app.css"></head><body><h1>Posts ${word}</h1><img src="../w/https/blog.example.com/img/logo.png"><img loading="lazy" src="../w/https/cdn.example.com/hero.png%3Fv=2&signature=${SIGNATURE}"></body></html>`,
     );
     const doc = await blob(id, snapshot);
     const shot = await blob(id, Buffer.from(`RIFF....WEBPVP8 ${word}`), true);
@@ -156,6 +157,9 @@ try {
     assert.equal(text(`${screenDir}/screenshot.webp`), 'RIFF....WEBPVP8 clear', 'the newest screenshot: screenshots are never masked, whatever the setting');
     assert.match(made.stdout, /note {7}2 outlines or snapshots of captures recorded with Mask credentials off left out \(--secrets keep includes them\)/);
     assert.ok(!made.stdout.includes('typed-in-clear') && ![...files.values()].some((b) => b.includes('typed-in-clear')), 'nothing typed in clear');
+    // A signed URL the snapshot named and no capture stored: masked in the screen and coverage, as the reports print it.
+    assert.ok(screen.references.some((r) => r.url === 'https://cdn.example.com/hero.png?v=2&signature=[masked:token]'), JSON.stringify(screen.references));
+    for (const path of [`${screenDir}/screen.json`, `${screenDir}/endpoints.json`, 'coverage.json', 'urls.json']) assert.ok(!text(path).includes(SIGNATURE), `${path} holds the signature`);
   });
   check('scripts and stylesheets by their URLs\' paths, a query told apart; assets by digest; urls.json naming each with its capture', () => {
     assert.equal(text('styles/blog.example.com/assets/app.css'), SHEET);

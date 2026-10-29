@@ -47,7 +47,7 @@
 
 import { normaliseEntry } from '../lib/normalise.mjs';
 import { htmlFacts } from './html.mjs';
-import { maskedValue } from './mask.mjs';
+import { maskedUrl, maskedValue } from './mask.mjs';
 import { newNode, observe, observeText, parseBody } from './shapes.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 import { createScreenDigest } from './screens.mjs';
@@ -413,7 +413,7 @@ export function fetchState(entry) {
     } catch {
       /* led nowhere it says */
     }
-    return to && /^https?:/i.test(to) && to.length <= 2048 ? { s: 'redirect', to } : { s: 'redirect' };
+    return to && /^https?:/i.test(to) && to.length <= 2048 ? { s: 'redirect', to: maskedUrl(to) } : { s: 'redirect' };
   }
   if (content._bodySkipped !== undefined) {
     const why = String(content._bodySkipped);
@@ -439,12 +439,13 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   /**
    * What became of a static file this chunk fetched whose body is no blob
    * of the project (those are its assets): by its URL, the best of its
-   * fetches (FETCH_RANK), for `coverage --resources` to say why what a
-   * snapshot named was not stored, and for a script's or a stylesheet's
-   * body kept in its entry, its entry's `n` and its type (`t`), which
-   * `export --format bundle` reads: `stored`, `redirect` with where it
-   * led (`to`), `too-large`, `unavailable`, `not-modified`, `skipped` with
-   * why (`why`), `no-body` or `failed`.
+   * fetches (FETCH_RANK), the URL and where a redirect led masked as a
+   * report prints them (mask.mjs maskedUrl()), for `coverage --resources`
+   * to say why what a snapshot named was not stored, and for a script's or
+   * a stylesheet's body kept in its entry, its entry's `n` and its type
+   * (`t`), which `export --format bundle` reads: `stored`, `redirect` with
+   * where it led (`to`), `too-large`, `unavailable`, `not-modified`,
+   * `skipped` with why (`why`), `no-body` or `failed`.
    */
   function noteFetched(entry, n) {
     const url = String(entry.request?.url ?? '').split('#')[0];
@@ -453,11 +454,12 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     // A script's or a stylesheet's body kept in its entry: where it is, for the rebuild bundle.
     const type = String(entry._resourceType ?? '').toLowerCase();
     if (state.s === 'stored' && CODE_TYPES.has(type)) Object.assign(state, { n, t: type });
-    const was = own(digest.fetched, url);
+    const key = maskedUrl(url);
+    const was = own(digest.fetched, key);
     if (was && FETCH_RANK.indexOf(was.s) <= FETCH_RANK.indexOf(state.s)) return;
     if (!was && fetched >= FETCHED_MAX) return;
     if (!was) fetched += 1;
-    setOwn(digest.fetched, url, state);
+    setOwn(digest.fetched, key, state);
   }
   /**
    * A stylesheet, font, image or media body stored as a blob, by its URL:
