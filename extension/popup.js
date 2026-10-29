@@ -188,6 +188,10 @@ function paint(state) {
   const outlines = streams?.outlines === true;
   for (const el of document.querySelectorAll('.events')) el.classList.toggle('hidden', !pageStreamsOn(streams));
   $('#events').textContent = (state.events || 0).toLocaleString();
+  // Large bodies stored once per project, for a capture whose server takes
+  // them: those still waiting to upload, and their bytes.
+  for (const el of document.querySelectorAll('.blobs')) el.classList.toggle('hidden', !state.blobs);
+  $('#blobs').textContent = state.blobs ? `${state.blobs.blobs.toLocaleString()} (${fmtBytes(state.blobs.bytes)})` : '0';
   $('#markRow').classList.toggle('hidden', !(on && (actions || outlines) && !state.stopping));
   $('#markText').classList.toggle('hidden', !actions);
   $('#mark').classList.toggle('hidden', !actions);

@@ -6,7 +6,7 @@
 //   node extension/tests/background.test.mjs
 
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
 import { installFakeIndexedDB } from './fake-indexeddb.mjs';
@@ -50,7 +50,6 @@ const downloads = []; // what Save .har handed to chrome.downloads
 const objectUrls = new Map();
 /** Downloads Chrome has not said are done; unless held, each is done a moment after it starts. */
 const savesHeld = { hold: false, pending: [] };
-
 const scheduled = new Set(); // names of the alarms set
 const keepalive = { open: false, opened: 0, hold: null }; // the offscreen document that keeps the worker alive
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -88,7 +87,6 @@ const fakeUrls = {
   revokeObjectURL: (url) => void objectUrls.delete(url),
 };
 
-
 globalThis.chrome = {
   runtime: {
     lastError: undefined,
@@ -107,7 +105,6 @@ globalThis.chrome = {
       return answerOffscreen(msg, fakeUrls);
     },
   },
-
   storage: {
     local: {
       get: async (defaults) => ({ ...defaults, ...structuredClone(storage) }),
@@ -214,9 +211,11 @@ globalThis.chrome = {
       // may not send it at all.
       const call = { tabId, done };
       waiting.add(call);
+      // A body is a string, or { body, base64Encoded } for one Chrome hands
+      // over as base64.
       const body = bodies[params.requestId];
       if (body !== undefined) {
-        setTimeout(() => waiting.delete(call) && reply(done, { body, base64Encoded: false }), 20);
+        setTimeout(() => waiting.delete(call) && reply(done, typeof body === 'object' ? body : { body, base64Encoded: false }), 20);
       }
     },
     onEvent: event('debuggerEvent'),
@@ -232,7 +231,6 @@ globalThis.chrome = {
     },
     onChanged: event('downloadChanged'),
   },
-
   scripting: {
     registerContentScripts: async (scripts) => {
       for (const script of scripts) {
@@ -358,7 +356,41 @@ const server = {
    * drops.
    */
   breakReply: null,
+  /**
+   * With the blobs feature listed: the blobs each project has, by digest,
+   * as bytes; whether a chunk's reply counts the blobs it refers to (false
+   * is a server rolled back to a version without the feature, whose
+   * handshake the client has read); whether it knows the have and blob ops
+   * (false is one whose operator turned the feature off since); and a test
+   * of a blob op, for one it refuses with `refuseBlob`'s status.
+   */
+  blobs: new Map(),
+  countRefs: true,
+  blobOps: true,
+  refuseBlob: null,
 };
+const sha256 = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+/** The distinct digests a chunk's entries refer to, as the server counts them. */
+const chunkRefs = (entries) =>
+  new Set(
+    (entries ?? [])
+      .flatMap((e) => [e?.response?.content, e?.request?.postData])
+      .filter((h) => h && typeof h === 'object' && !('text' in h) && typeof h._blob?.digest === 'string')
+      .map((h) => h._blob.digest),
+  ).size;
+/** A have or blob op, as a server with the blobs feature answers it; null to answer it as any other op. */
+function blobAnswer(body) {
+  if (body.op !== 'have' && body.op !== 'blob') return null;
+  if (!server.features?.includes('blobs') || !server.blobOps) return Response.json({ error: `unknown op ${body.op}` }, { status: 400 });
+  const kept = server.blobs.get(body.project) ?? new Map();
+  server.blobs.set(body.project, kept);
+  if (body.op === 'have') return Response.json({ ok: true, missing: body.digests.filter((d) => !kept.has(d)) });
+  if (server.refuseBlob?.(body)) return Response.json({ error: 'refused' }, { status: server.refuseBlob(body) === true ? 400 : server.refuseBlob(body) });
+  const bytes = 'data' in body ? Buffer.from(body.data, 'base64') : Buffer.from(body.text, 'utf8');
+  if (bytes.length !== body.bytes || sha256(bytes) !== body.digest) return Response.json({ error: 'digest mismatch' }, { status: 400 });
+  kept.set(body.digest, bytes);
+  return Response.json({ ok: true, digest: body.digest, bytes: body.bytes });
+}
 /**
  * Hold a request until answer(), or `ms` have passed. One its client gives up
  * on meanwhile fails as fetch() does then, with the signal's reason.
@@ -409,6 +441,8 @@ globalThis.fetch = async (_url, init = {}) => {
     return Response.json({ error: 'no such capture' }, { status: 404 });
   }
   server.posts.push(body);
+  const blobReply = blobAnswer(body);
+  if (blobReply) return blobReply;
   if (body.op === 'finish') server.onFinish?.();
   if (server.loseAnswer?.(body)) {
     await stall(init);
@@ -427,7 +461,8 @@ globalThis.fetch = async (_url, init = {}) => {
   }
   const counted = body.op === 'chunk' && server.features?.includes('events') && server.countEvents;
   const stored = Array.isArray(body.events) ? body.events.length : 0;
-  return Response.json({ ok: true, ...(counted ? { events: typeof server.countEvents === 'function' ? server.countEvents(stored) : stored } : {}) });
+  const refs = body.op === 'chunk' && server.features?.includes('blobs') && server.countRefs ? { refs: chunkRefs(body.entries) } : {};
+  return Response.json({ ok: true, ...(counted ? { events: typeof server.countEvents === 'function' ? server.countEvents(stored) : stored } : {}), ...refs });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
 /** The JSON a request carries, as the server reads it, or null for one without a body. */
@@ -4974,6 +5009,309 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     assert.ok(sent.some((e) => e.kind === 'mark' && e.text === 'after the restart'), JSON.stringify(sent.map((e) => e.kind)));
     assert.equal(finishOf(captureId)?.events, sent.length);
   });
+  server.features = null;
+}
+
+// --- blobs ---------------------------------------------------------------------
+{
+  const FULL = { preset: 'custom', bodies: 'all', maxBodyBytes: null, actions: false, outlines: false, snapshots: false, screenshots: false, console: 'off', storage: 'off', reloadAtStart: false };
+  let served = 0;
+  /** A response with this body, as Chrome reports one; resolves once its entry is queued. */
+  const respond = async (captureId, { url, body, mime = 'application/json', base64 = false }) => {
+    const id = `blob-${++served}`;
+    const size = base64 ? Buffer.from(body, 'base64').length : Buffer.byteLength(body);
+    const before = await queuedFor(captureId);
+    bodies[id] = base64 ? { body, base64Encoded: true } : body;
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_761_000_000 + served,
+      timestamp: 1000 + served,
+      type: 'Fetch',
+      request: { url, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: mime, headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.dataReceived', { requestId: id, dataLength: size, encodedDataLength: size });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.5 + served, encodedDataLength: size });
+    for (const deadline = Date.now() + 5000; (await queuedFor(captureId)) === before; ) {
+      if (Date.now() > deadline) throw new Error(`${url} was not queued`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const BIG = JSON.stringify({ rows: 'r'.repeat(100_000) });
+  const RAW = randomBytes(80_000);
+  const BOM = `﻿${'b'.repeat(70_000)}`;
+  const SMALL = '{"ok":true}';
+  const ops = (captureId, from = 0) => server.posts.slice(from).filter((p) => p.captureId === captureId).map((p) => p.op);
+  const contentOf = (e) => e.response.content;
+  const queuedEntries = async (captureId) => (await store.readAll(captureId, ['entries'])).entries;
+  storage.record = FULL;
+  server.features = ['policy', 'events', 'blobs'];
+
+  {
+    // A server that takes blobs: the large bodies go once each, before the
+    // chunk that refers to them.
+    const capture = await send({ type: 'start', label: 'blobs', project: 'blog' });
+    const { captureId } = capture;
+    for (const [path, body, mime, base64] of [
+      ['api/big', BIG],
+      ['api/big?again', BIG],
+      ['font.woff2', RAW.toString('base64'), 'font/woff2', true],
+      ['bom.txt', BOM, 'text/plain'],
+      ['api/small', SMALL],
+    ]) {
+      await respond(captureId, { url: `https://blog.example.com/${path}`, body, mime, base64 });
+    }
+    const local = await queuedEntries(captureId);
+    const digests = [sha256(Buffer.from(BIG)), sha256(RAW), sha256(Buffer.from(BOM))];
+    const rowsBefore = await store.blobRows(captureId, digests);
+    const status = await send({ type: 'status' });
+    const from = server.posts.length;
+    await send({ type: 'flush' });
+    const sentOps = ops(captureId, from);
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    const rowsAfter = await store.blobRows(captureId, digests);
+    const kept = server.blobs.get('blog');
+    const stored = await store.localBlobBytes();
+    const after = await send({ type: 'status' });
+    await stopAndDrain();
+
+    check('a capture against a server that offers blobs pins them, and files its large bodies as references to blobs', () => {
+      assert.equal(capture.policy.server.blobs, true);
+      assert.deepEqual(contentOf(local[0]), { size: Buffer.byteLength(BIG), mimeType: 'application/json', _blob: { digest: digests[0], bytes: Buffer.byteLength(BIG) } });
+      assert.deepEqual(contentOf(local[1])._blob, contentOf(local[0])._blob);
+      assert.deepEqual(contentOf(local[2]), { size: RAW.length, mimeType: 'font/woff2', encoding: 'base64', _blob: { digest: digests[1], bytes: RAW.length } });
+      assert.equal(contentOf(local[3])._blob.digest, digests[2]);
+      assert.equal(contentOf(local[4]).text, SMALL);
+    });
+    check('each blob is stored in this browser once, waiting, and the popup counts it', () => {
+      assert.deepEqual(rowsBefore.map((r) => [r.uses, r.state, r.encoding]), [[2, 'pending', 'text'], [1, 'pending', 'base64'], [1, 'pending', 'text']]);
+      assert.deepEqual(status.blobs, { blobs: 3, bytes: Buffer.byteLength(BIG) + RAW.length + Buffer.byteLength(BOM) });
+    });
+    check('have asks which the project lacks, each lacking blob is uploaded once, and only then the chunk goes', () => {
+      assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob' || op === 'chunk'), ['have', 'blob', 'blob', 'blob', 'chunk']);
+      const have = server.posts.find((p) => p.op === 'have' && p.captureId === captureId);
+      assert.deepEqual(have.digests.sort(), [...digests].sort());
+    });
+    check('the server checks every blob against its digest: base64 is sent as data, and a byte order mark is kept', () => {
+      assert.deepEqual([...kept.keys()].sort(), [...digests].sort());
+      assert.deepEqual(kept.get(digests[1]), RAW);
+      assert.equal(kept.get(digests[2]).toString('utf8'), BOM);
+      const upload = server.posts.find((p) => p.op === 'blob' && p.digest === digests[1]);
+      assert.equal(upload.data, RAW.toString('base64'));
+      assert.equal('text' in upload, false);
+    });
+    check('the chunk refers to the blobs, as stored, and its bodies under 64 KiB go inline', () => {
+      assert.deepEqual(chunk.entries.map((e) => contentOf(e)._blob?.digest ?? contentOf(e).text), [digests[0], digests[0], digests[1], digests[2], SMALL]);
+    });
+    check('once the chunk is acknowledged, this browser keeps no payload of them, only that the server has them', () => {
+      assert.deepEqual(rowsAfter.map((r) => [r.state, r.blob, r.uses]), [['present', null, 0], ['present', null, 0], ['present', null, 0]]);
+      assert.equal(stored, 0);
+      assert.deepEqual(after.blobs, { blobs: 0, bytes: 0 });
+    });
+  }
+
+  {
+    // Twenty bodies of 100 KB, 2 MB in all: filed as blobs, they do not
+    // call for an upload by their size, as 1.5 MB of bodies inline does.
+    const { captureId } = await send({ type: 'start', label: 'blobs-pending', project: 'blog' });
+    const sentBefore = chunks(captureId).filter((c) => c.entries.length).length;
+    for (let i = 0; i < 20; i++) await respond(captureId, { url: `https://blog.example.com/api/page-${i}`, body: JSON.stringify({ page: i, rows: `${i}`.repeat(100_000) }) });
+    // Time for an upload the bytes might have called for to go out.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const sentWhileRecording = chunks(captureId).filter((c) => c.entries.length).length - sentBefore;
+    const queued = await queuedFor(captureId);
+    await stopAndDrain();
+    check('bodies filed as blobs call for no upload by their size: their chunk carries references', () => {
+      assert.equal(sentWhileRecording, 0);
+      assert.equal(queued, 20);
+    });
+  }
+
+  {
+    // Another capture of the project: what the project has is not uploaded again.
+    const { captureId } = await send({ type: 'start', label: 'blobs-again', project: 'blog' });
+    await respond(captureId, { url: 'https://blog.example.com/api/big', body: BIG });
+    const from = server.posts.length;
+    await send({ type: 'flush' });
+    const sentOps = ops(captureId, from);
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    await stopAndDrain();
+    check('a body the project has from another capture is asked about and not uploaded again', () => {
+      assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob'), ['have']);
+      assert.equal(contentOf(chunk.entries[0])._blob.digest, sha256(Buffer.from(BIG)));
+    });
+  }
+
+  {
+    // Another project of the same server: blobs are per project.
+    const { captureId } = await send({ type: 'start', label: 'blobs-other', project: 'acme-shop' });
+    await respond(captureId, { url: 'https://shop.example.com/api/big', body: BIG });
+    await send({ type: 'flush' });
+    const sentOps = ops(captureId);
+    await stopAndDrain();
+    check("a body another project has is uploaded to this one: have answers for the request's project alone", () =>
+      assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob'), ['have', 'blob']));
+  }
+
+  {
+    // The server refuses one blob (400), and another as too large (413).
+    const OTHER = JSON.stringify({ other: 'o'.repeat(90_000) });
+    const capture = await send({ type: 'start', label: 'blobs-refused', project: 'blog' });
+    const { captureId } = capture;
+    const refusedText = JSON.stringify({ refused: 'x'.repeat(90_000) });
+    await respond(captureId, { url: 'https://blog.example.com/refused', body: refusedText });
+    await respond(captureId, { url: 'https://blog.example.com/large', body: OTHER });
+    server.refuseBlob = (b) => (b.digest === sha256(Buffer.from(refusedText)) ? 400 : b.digest === sha256(Buffer.from(OTHER)) ? 413 : false);
+    await send({ type: 'flush' });
+    server.refuseBlob = null;
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    const local = await store.blobRows(captureId, [sha256(Buffer.from(refusedText)), sha256(Buffer.from(OTHER))]);
+    await stopAndDrain();
+    check("a body whose blob the server refuses is left out of its entry, blob-rejected, or too large for the server after a 413, and the chunk goes", () => {
+      assert.deepEqual(chunk.entries.map((e) => contentOf(e)), [
+        { size: Buffer.byteLength(refusedText), mimeType: 'application/json', _bodySkipped: 'blob-rejected' },
+        { size: Buffer.byteLength(OTHER), mimeType: 'application/json', _bodySkipped: 'too-large-for-server' },
+      ]);
+      // Nothing refers to them any more: nothing of them is kept.
+      assert.deepEqual(local, [undefined, undefined]);
+    });
+  }
+
+  {
+    // The storage is too busy for a blob (503): nothing changes, and the
+    // upload goes once it is not.
+    const { captureId } = await send({ type: 'start', label: 'blobs-busy', project: 'blog' });
+    const BUSY = JSON.stringify({ busy: 'z'.repeat(90_000) });
+    await respond(captureId, { url: 'https://blog.example.com/busy', body: BUSY });
+    server.refuseBlob = () => 503;
+    const busy = await send({ type: 'flush' });
+    const chunksWhileBusy = chunks(captureId).filter((c) => c.entries.length).length;
+    const pinned = (await store.getCapture(captureId)).pin;
+    server.refuseBlob = null;
+    await send({ type: 'flush' });
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    await stopAndDrain();
+    check('a blob upload the server is too busy for fails the upload, which sends the same chunk once it is not', () => {
+      assert.match(busy.lastError, /ingest 503/);
+      assert.equal(chunksWhileBusy, 0);
+      assert.equal(contentOf(chunk.entries[0])._blob.digest, sha256(Buffer.from(BUSY)));
+      // The batch pinned before the blob went is the one sent.
+      assert.equal(chunk.seq, pinned?.seq);
+    });
+  }
+
+  {
+    // The server lists blobs in its handshake, and then does not count a
+    // chunk's references, as one rolled back to a version without them.
+    const { captureId } = await send({ type: 'start', label: 'blobs-norefs', project: 'blog' });
+    const NOREFS = JSON.stringify({ norefs: 'n'.repeat(90_000) });
+    await respond(captureId, { url: 'https://blog.example.com/norefs', body: NOREFS });
+    server.countRefs = false;
+    await send({ type: 'flush' });
+    const seqs = chunks(captureId)
+      .filter((c) => c.entries.length)
+      .map((c) => [c.seq, contentOf(c.entries[0])._blob ? 'reference' : contentOf(c.entries[0]).text === NOREFS ? 'inline' : '?']);
+    const firstSeq = seqs[0]?.[0];
+    const record = await store.getCapture(captureId);
+    const from = server.posts.length;
+    await respond(captureId, { url: 'https://blog.example.com/norefs-later', body: NOREFS.replace('n', 'm') });
+    const later = (await queuedEntries(captureId)).at(-1);
+    await send({ type: 'flush' });
+    const laterOps = ops(captureId, from);
+    server.countRefs = true;
+    await stopAndDrain();
+    check('a chunk whose reply does not count its references is sent again under its seq with its bodies inline, once', () => {
+      assert.deepEqual(seqs, [
+        [firstSeq, 'reference'],
+        [firstSeq, 'inline'],
+      ]);
+      assert.equal(record.blobsOff, 'refs');
+    });
+    check('and the capture files no more blobs, nor asks or uploads any', () => {
+      assert.equal(contentOf(later).text, NOREFS.replace('n', 'm'));
+      assert.deepEqual(laterOps.filter((op) => op === 'have' || op === 'blob'), []);
+    });
+  }
+
+  {
+    // The server lists blobs in its handshake, and then no longer knows
+    // have, as one whose operator turned them off since.
+    const { captureId } = await send({ type: 'start', label: 'blobs-gone', project: 'blog' });
+    const GONE = JSON.stringify({ gone: 'g'.repeat(90_000) });
+    await respond(captureId, { url: 'https://blog.example.com/gone', body: GONE });
+    server.blobOps = false;
+    await send({ type: 'flush' });
+    server.blobOps = true;
+    const sent = chunks(captureId);
+    const record = await store.getCapture(captureId);
+    await stopAndDrain();
+    check('a have the server does not know sends the chunk inline, and blobs no more for the capture', () => {
+      assert.deepEqual(sent.filter((c) => c.entries.length).map((c) => contentOf(c.entries[0]).text === GONE), [true]);
+      assert.equal(record.blobsOff, 'have');
+    });
+  }
+
+  {
+    // A blob op that would not fit the server's limit: the body is left out
+    // when its entry is filed.
+    const limit = server.maxChunkBytes;
+    server.maxChunkBytes = 150_000;
+    const { captureId } = await send({ type: 'start', label: 'blobs-limit', project: 'blog' });
+    await respond(captureId, { url: 'https://blog.example.com/api/big', body: BIG });
+    await respond(captureId, { url: 'https://blog.example.com/fits', body: BOM, mime: 'text/plain' });
+    const local = await queuedEntries(captureId);
+    await stopAndDrain();
+    server.maxChunkBytes = limit;
+    check("a body whose blob would not fit the server's limit is left out when it is filed, too large for the server", () => {
+      assert.deepEqual(contentOf(local[0]), { size: Buffer.byteLength(BIG), mimeType: 'application/json', _bodySkipped: 'too-large-for-server' });
+      assert.equal(contentOf(local[1])._blob.digest, sha256(Buffer.from(BOM)));
+    });
+  }
+
+  {
+    // Uploads fail after Stop: Save .har puts the bodies back from the blobs
+    // this browser holds.
+    const { captureId } = await send({ type: 'start', label: 'blobs-saved', project: 'blog' });
+    server.up = false;
+    await respond(captureId, { url: 'https://blog.example.com/api/big', body: BIG });
+    await respond(captureId, { url: 'https://blog.example.com/font.woff2', body: RAW.toString('base64'), mime: 'font/woff2', base64: true });
+    await respond(captureId, { url: 'https://blog.example.com/bom.txt', body: BOM, mime: 'text/plain' });
+    await send({ type: 'stop' });
+    const har = await saveHar(captureId);
+    const text = lastSave.text;
+    server.up = true;
+    await send({ type: 'flush' });
+    await drained(captureId);
+    check('Save .har puts each body back from its blob, its _blob kept beside it, as a server download does', () => {
+      const [big, font, bom] = har.log.entries.map(contentOf);
+      assert.deepEqual(big, { size: Buffer.byteLength(BIG), mimeType: 'application/json', _blob: { digest: sha256(Buffer.from(BIG)), bytes: Buffer.byteLength(BIG) }, text: BIG });
+      assert.deepEqual([font.text, font.encoding], [RAW.toString('base64'), 'base64']);
+      assert.equal(bom.text, BOM);
+      assert.equal(har.log._capture.id, captureId);
+      // Put together from parts, it is the JSON the whole would serialise to.
+      assert.equal(text, JSON.stringify(har));
+    });
+    check('the file is let go once its download is done', () => assert.equal(objectUrls.size, 0));
+  }
+
+  {
+    // A server without the feature: bodies inline, as before, and no op of it.
+    server.features = ['policy', 'events'];
+    const { captureId, policy } = await send({ type: 'start', label: 'no-blobs', project: 'blog' });
+    await respond(captureId, { url: 'https://blog.example.com/api/big', body: BIG });
+    await send({ type: 'flush' });
+    const sentOps = ops(captureId);
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    await stopAndDrain();
+    check('against a server without blobs a large body goes inline, as before, and nothing is asked or uploaded', () => {
+      assert.equal(policy.server.blobs, false);
+      assert.equal(contentOf(chunk.entries[0]).text, BIG);
+      assert.equal('_blob' in contentOf(chunk.entries[0]), false);
+      assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob'), []);
+    });
+  }
+
+  storage.record = null;
   server.features = null;
 }
 

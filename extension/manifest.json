@@ -11,7 +11,8 @@
     "tabs",
     "alarms",
     "offscreen",
-    "downloads"
+    "downloads",
+    "unlimitedStorage"
   ],
   "host_permissions": [
     "<all_urls>"

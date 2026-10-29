@@ -23,6 +23,7 @@
 import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
+import { BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobPlan, inlined, referenceDigest, referencesOf, toReferences, withoutBlobs } from './blobs.js';
 import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
@@ -1310,6 +1311,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     eventTimer: null,
     /** The record's eventsRefused, for sendsEvents(). */
     eventsRefused: Boolean(prior?.eventsRefused),
+    /** The record's blobsOff, for takesBlobs(). */
+    blobsOff: prior?.blobsOff ?? null,
   };
   contexts.set(captureId, ctx);
 
@@ -1361,6 +1364,13 @@ async function start({ label, project = null, windowId = null, resume = null, st
     eventsBefore: resume?.events || 0,
     /** Whether its session event has been recorded. See sendSession(). */
     sessionSent: false,
+    /**
+     * Whether its large bodies are filed as blobs (see fileBlobs()): its
+     * policy says the server offered them at Start. Set once the policy is
+     * pinned; until then, and when the server turns out not to take them
+     * (ctx.blobsOff), bodies stay in their entries.
+     */
+    blobs: filesBlobs(prior),
   };
   run.adopting = new Promise((resolve) => {
     run.adopted = () => {
@@ -1413,10 +1423,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it
       // is more expensive than the write itself.
-      ctx.pendingBytes +=
-        (entry.response?.content?.size || 0) + (entry.request?.postData?.text?.length || 0) + 2048;
+      // An entry whose bodies may be filed as blobs is counted once it is:
+      // such a body goes in no chunk, so it calls for no upload by its size,
+      // its chunk carrying a reference of a few dozen bytes.
+      const filing = run.blobs && !ctx.blobsOff;
+      if (!filing) ctx.pendingBytes += pendingBytesOf(entry);
       run.writes = run.writes.then(async () => {
-        await store.appendEntry(captureId, entry);
+        const filed = filing ? await fileBlobs(run, entry) : { entry, blobs: [] };
+        if (filing) ctx.pendingBytes += pendingBytesOf(filed.entry);
+        await store.appendEntry(captureId, filed.entry, filed.blobs);
         const state = await writeState({
           entries: run.capture.stats.entries,
           bytes: run.capture.stats.bytes,
@@ -1561,7 +1576,10 @@ async function start({ label, project = null, windowId = null, resume = null, st
   ctx.pinning = handshake(ctx)
     .then(() => (pinsPolicy ? pinPolicy(captureId, ctx) : pinnedPolicy(captureId)))
     // Recording starts, or resumes, with the policy pinned (see sendSession()).
-    .then((record) => sendSession(run, record?.policy ?? null, { t: startedAt }))
+    .then((record) => {
+      run.blobs = filesBlobs(record);
+      sendSession(run, record?.policy ?? null, { t: startedAt });
+    })
     .catch((err) => console.warn('[har] policy', String(err)))
     .finally(() => {
       ctx.pinning = null;
@@ -1604,6 +1622,51 @@ async function start({ label, project = null, windowId = null, resume = null, st
   if (uploader.enabled && !resume) await unlessStopped(stopSignal, () => flush(captureId));
 
   return status();
+}
+
+/**
+ * Whether a capture whose record is `record` files its large bodies as blobs:
+ * its policy says its server offered the blobs feature at Start, and none of
+ * its uploads has found the server not to take them since (blobsOff). A
+ * capture whose server did not answer at Start keeps its bodies in its
+ * entries, as for a server without the feature: a blob op has to fit one
+ * request as an entry does, so only dedupe is lost.
+ */
+function filesBlobs(record) {
+  return Boolean(record?.uploadEnabled && record.policy?.server?.blobs === true && !record.blobsOff);
+}
+
+/**
+ * An entry as a capture whose server takes blobs stores it: its large bodies
+ * hashed and made references, with the blobs to store beside it (see
+ * toReferences() in blobs.js), within what one blob op may take of the
+ * server's limit, and what the local queue has room for. A failure keeps the
+ * entry as it is, its bodies inline, as for a server without the feature.
+ */
+async function fileBlobs(run, entry) {
+  const { ctx } = run;
+  try {
+    return await toReferences(entry, {
+      captureId: run.captureId,
+      project: run.config.project,
+      maxOpBytes: ctx.uploader.maxChunkBytes - BLOB_OP_MARGIN,
+      room: LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
+    });
+  } catch (err) {
+    console.warn('[har] blobs', String(err));
+    return { entry, blobs: [] };
+  }
+}
+
+/**
+ * What an entry adds to the bytes waiting for an upload, as onEntry
+ * estimates them: its bodies' sizes plus a fixed allowance for headers. A
+ * response body that is a reference counts nothing: its chunk carries a few
+ * dozen bytes of it.
+ */
+function pendingBytesOf(entry) {
+  const content = entry.response?.content;
+  return (referenceDigest(content) ? 0 : content?.size || 0) + (entry.request?.postData?.text?.length || 0) + 2048;
 }
 
 /**
@@ -1842,6 +1905,16 @@ function sendsEvents(ctx) {
 const eventsOf = (batch) => (batch.eventKeys?.length ? batch.events : undefined);
 
 /**
+ * Whether a capture's uploads send its large bodies as blobs: its server's
+ * handshake lists the blobs feature, and none of its uploads has found the
+ * server not to take them since (see blobsRefused()). Otherwise an entry
+ * that refers to blobs is sent with its bodies inline (see inlineBatch()).
+ */
+function takesBlobs(ctx) {
+  return Boolean(ctx.handshaken && ctx.uploader.features.includes('blobs') && !ctx.blobsOff);
+}
+
+/**
  * What uploading a capture needs: its uploader, and the batch size learnt
  * from the server. The live capture's is made by start(). A stopped one's is
  * made from its record, the first time it is needed by this worker: its own
@@ -1866,6 +1939,7 @@ async function contextFor(record) {
       pendingEvents: 0,
       eventTimer: null,
       eventsRefused: Boolean(record.eventsRefused),
+      blobsOff: record.blobsOff ?? null,
     };
     contexts.set(record.captureId, ctx);
   } else if (ctx.uploader.secret !== config.ingestSecret) {
@@ -2108,9 +2182,24 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         return record.stopped ? await finishCapture(record, ctx) : null;
       }
       if (await fitBeforeSend(captureId, ctx, batch)) continue;
+      // Every blob the batch refers to on the server first, or its bodies
+      // inline, as the server takes them.
+      if (await provideBlobs(captureId, ctx, batch)) continue;
 
       sent = { seq: batch.seq };
-      const reply = await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages, eventsOf(batch));
+      const refs = referencesOf(batch.entries, eventsOf(batch) ?? []).size;
+      const reply = await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages, eventsOf(batch), { refs });
+      // A server with the blobs feature counts the blobs a chunk refers to.
+      // One that does not, as one rolled back to a version without it, or
+      // whose operator turned it off since the handshake, stored the
+      // references as members it does not know: the seq is sent again, with
+      // its bodies inline, the one seq sent again with other content than it
+      // was pinned with, and no blob is used for the capture again.
+      if (refs && reply?.refs !== refs) {
+        await blobsRefused(captureId, ctx, 'refs', `the server did not count the blobs chunk ${batch.seq} refers to (${typeof reply?.refs === 'number' ? `${reply.refs} of ${refs}` : 'no count'})`);
+        await inlineBatch(captureId, ctx, batch);
+        continue;
+      }
       // A server with the events feature counts the events it stored. One
       // that does not, as one rolled back to a version without it, did not
       // keep them: they stay here, and none is sent to it again.
@@ -2255,6 +2344,118 @@ async function fitEventBeforeSend(captureId, ctx, batch) {
   await store.replaceEvent(captureId, batch.eventKeys[0], cut);
   await store.unpin(captureId);
   return true;
+}
+
+/**
+ * Make sure the capture's server has every blob a batch's entries refer to,
+ * before the chunk goes: `have` for those not known to be there, then the
+ * upload of those it lacks, BLOB_UPLOADS at a time (see blobPlan() in
+ * blobs.js). Resolves to true when the batch changed and is to be pinned
+ * again: when the server does not take blobs, its entries go inline (see
+ * inlineBatch()); and a body whose blob the server refused is left out of
+ * its entry, marked 'blob-rejected', or 'too-large-for-server' when it
+ * refused it as too large (413), before the chunk is first sent. A failure
+ * of any other kind, as a server too busy (503) or one that does not answer,
+ * fails the upload, nothing changed, and it is tried again.
+ */
+async function provideBlobs(captureId, ctx, batch) {
+  const digests = [...referencesOf(batch.entries)];
+  if (!digests.length) return false;
+  if (!takesBlobs(ctx)) return inlineBatch(captureId, ctx, batch);
+  const rows = await store.blobRows(captureId, digests);
+  const { ask, upload } = blobPlan(rows);
+  const missing = new Set(upload);
+  for (let i = 0; i < ask.length; i += HAVE_MAX) {
+    const part = ask.slice(i, i + HAVE_MAX);
+    let reply;
+    try {
+      reply = await ctx.uploader.have(captureId, part);
+    } catch (err) {
+      if (err.status !== 400) throw err;
+      reply = null;
+    }
+    // An op the server does not know, as from one whose operator turned
+    // blobs off since the handshake, or an answer that is not one.
+    if (!Array.isArray(reply?.missing)) {
+      await blobsRefused(captureId, ctx, 'have', 'the server did not answer which blobs it lacks');
+      return inlineBatch(captureId, ctx, batch);
+    }
+    const lacks = new Set(reply.missing);
+    for (const digest of part) if (lacks.has(digest)) missing.add(digest);
+    await store.markPresent(captureId, part.filter((digest) => !lacks.has(digest)));
+  }
+  const queue = [...missing];
+  const uploaded = [];
+  const refused = new Map();
+  let failure = null;
+  const uploader = async () => {
+    while (queue.length && !failure) {
+      const digest = queue.shift();
+      const row = rows[digests.indexOf(digest)];
+      const payload = await store.blobText(captureId, digest);
+      if (payload == null) {
+        refused.set(digest, 'blob-rejected');
+        continue;
+      }
+      try {
+        await ctx.uploader.blob(captureId, { digest, bytes: row.bytes, encoding: row.encoding, payload });
+        uploaded.push(digest);
+      } catch (err) {
+        if (err.tooBig) refused.set(digest, 'too-large-for-server');
+        else if (err.status === 400) refused.set(digest, 'blob-rejected');
+        else failure ??= err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BLOB_UPLOADS, queue.length) }, uploader));
+  // What got through is kept, whatever failed beside it.
+  await store.markPresent(captureId, uploaded);
+  if (failure) throw failure;
+  if (!refused.size) return false;
+  for (let i = 0; i < batch.entries.length; i++) {
+    const next = withoutBlobs(batch.entries[i], refused);
+    if (next !== batch.entries[i]) await store.replaceEntry(captureId, batch.keys[i], next);
+  }
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
+ * Put a batch's entries' bodies back inline, from the blobs this browser
+ * holds, for a server that does not take blobs, and let go of its pin:
+ * resolves to true, the batch to be pinned again. An entry that is then too
+ * large for the server is cut down as fitBeforeSend() cuts one, its bodies
+ * marked 'too-large-for-server'.
+ *
+ * The seq may have been stored already, references and all, when this
+ * follows a chunk whose reply did not count them: the next chunk sent under
+ * it replaces that, as a chunk always replaces its seq.
+ */
+async function inlineBatch(captureId, ctx, batch) {
+  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq);
+  for (let i = 0; i < batch.entries.length; i++) {
+    const entry = batch.entries[i];
+    const digests = [...referencesOf([entry])];
+    if (!digests.length) continue;
+    const texts = new Map();
+    for (const digest of digests) texts.set(digest, await store.blobText(captureId, digest));
+    let next = inlined(entry, texts);
+    if (byteSize(next) > room) next = fitEntry(next, room, 'too-large-for-server');
+    await store.replaceEntry(captureId, batch.keys[i], next);
+  }
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
+ * Stop using blobs for a capture, whose server was found not to take them:
+ * kept in its record, so that a restarted worker sends its bodies inline
+ * too, and its recording files no more of them (see filesBlobs()).
+ */
+async function blobsRefused(captureId, ctx, why, detail) {
+  ctx.blobsOff = why;
+  console.warn('[har] blobs off:', detail);
+  await store.updateCapture(captureId, { blobsOff: why });
 }
 
 /** Gap events a server's refusal made, numbered apart from the page recorder's. */
@@ -2526,7 +2727,10 @@ async function status() {
   // its record says, rather than what the state last mirrored.
   const shown = await store.getCapture(state.captureId);
   const draining = Boolean(!state.recording && shown?.stopped && uploadable(shown));
-  return { ...state, draining, eventsHeld: eventsHeld(shown), pending: (await store.counts(state.captureId)).entries, waiting };
+  // The blobs the shown capture has waiting to upload, for one whose server
+  // takes them: how many, and their bytes.
+  const blobs = shown?.policy?.server?.blobs === true ? await store.blobsWaiting(state.captureId) : null;
+  return { ...state, draining, eventsHeld: eventsHeld(shown), blobs, pending: (await store.counts(state.captureId)).entries, waiting };
 }
 
 // ---------------------------------------------------------------------------

@@ -117,7 +117,7 @@ project uses [Semantic Versioning](https://semver.org/).
   upload, a chunk's included, and on `view=blob` and `view=entry`, which
   open their blobs before they answer; the download and a search with
   `blobs=on`, which have sent their 200 by then, are broken off, as when
-  any read fails part way. The extension uploads no blobs yet. Both servers offer
+  any read fails part way. The extension uploads blobs (see below). Both servers offer
   the feature, on any storage, only when `NETCAPTURE_FEATURES` lists it,
   since a deployment that has offered it cannot be rolled back to a release
   without it; on Vercel Blob it is to stay so whatever clients come to do,
@@ -244,6 +244,27 @@ project uses [Semantic Versioning](https://semver.org/).
   bytes. The policy pins both, as `maxPostBytes` and `wsFrameBytes`, and a
   capture resumed after a service worker restart keeps those it started
   with.
+- The extension stores large bodies once per project on a server that
+  offers the `blobs` feature, whatever the capture records: a response or
+  request body of 64 KiB or more, masked first, is kept in the browser as a
+  blob of SHA-256, and its entry refers to it (`_blob: {digest, bytes}` in
+  place of its `text`). Before a chunk goes, `have` asks which of its blobs
+  the project lacks, those are uploaded, at most 2 at a time, and the chunk
+  follows once the server has them all; a body the project has already,
+  from this capture or another, is not uploaded again. A blob the server
+  refuses leaves its body out of the entry (`_bodySkipped: "blob-rejected"`,
+  or `"too-large-for-server"` for a `413`), as does one that would not fit
+  the server's limit and one the 1 GiB of blobs waiting in the browser has
+  no room for (`"queue-full"`). A chunk reply that does not count the
+  chunk's references, or a `have` the server does not know, as from a
+  server whose operator turned the feature off since recording started, has
+  that chunk sent again under its `seq` with its bodies inline, and the
+  capture's bodies inline from then on. Against a server without the
+  feature, or one that did not answer when recording started, bodies stay
+  in their entries as before. The popup counts the blobs waiting to upload,
+  and **Save .har** puts their bodies back. The extension holds the
+  `unlimitedStorage` permission, which Chrome shows no warning for, so that
+  what waits to upload is neither refused nor evicted for Chrome's quota.
 - The extension holds at most 128 MiB of response bodies at once, from when
   it asks Chrome for a body until the entry is stored: a body that does not
   fit beside those being read waits for them, and is kept as unavailable
@@ -849,8 +870,9 @@ project uses [Semantic Versioning](https://semver.org/).
   base64: what a capture holds in this browser is no longer bounded by the
   longest string Chrome holds, about 512 MiB, nor held three times over in
   the service worker's memory while it is saved.
-- The extension's IndexedDB queue is version 3, keyed by capture, with page
-  activity queued beside the entries. What 1.0.0 and 1.0.1 left queued is
+- The extension's IndexedDB queue is version 4, keyed by capture, with page
+  activity queued beside the entries, and the bodies kept as blobs for a
+  server with the `blobs` feature. What 1.0.0 and 1.0.1 left queued is
   kept, and assigned to its capture, when the extension is updated. Going
   back to 1.0.1 afterwards is not supported: it cannot open the new version.
 - A binary request body (one that is not valid UTF-8), such as a file

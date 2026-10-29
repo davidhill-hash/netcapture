@@ -44,9 +44,11 @@ stay in the browser. They can still be exported with **Save .har**.
 To update the extension, download it again, replace the folder and click the
 reload icon in `chrome://extensions`. Settings are kept, and so are entries
 still waiting to upload. A version cannot read the queue of a later one,
-which keeps it in a newer version of its database (this one, the third, adds
-page activity), so going back to an earlier version, for example to the
-extension a server of release 1.0.1 hands out, needs the extension removed
+which keeps it in a newer version of its database (this one, the fourth,
+adds the bodies it keeps as blobs for a server that stores them once, see
+[Bodies stored once](#bodies-stored-once)), so going back to an earlier
+version, for example to the extension a server of release 1.0.1 hands out,
+needs the extension removed
 first, which deletes whatever is still waiting: upload it, or **Save .har**,
 before.
 
@@ -238,9 +240,10 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_eventSourceMessagesDropped` | Number of messages left out of `_eventSourceMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
-| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` (a type that is not text, under Text only) |
+| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it, or, as a blob, refused by the server as too large), `binary` (a type that is not text, under Text only), `blob-rejected` (refused by the server as a blob) or `queue-full` (the blobs waiting in this browser were at their limit); see [Bodies stored once](#bodies-stored-once) |
+| `response.content._blob`, `request.postData._blob` | The body is stored once in the project, as a blob: `{digest, bytes}`, its SHA-256 and its length, in place of its `text`, which reads of the server put back (see [Bodies stored once](#bodies-stored-once)) |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
-| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it; or, kept as a blob, `blob-rejected`, `too-large-for-server` or `queue-full`, as for a response body |
 
 ### Live channels
 
@@ -279,6 +282,56 @@ A channel open for an hour is therefore uploaded as it goes, never as one
 entry too large for the server. Read whole, its entries are joined by
 `_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's shared
 reader joins them (see [Reading entries](cli.md#reading-entries)).
+
+### Bodies stored once
+
+A server whose operator lists the [`blobs`
+feature](protocol.md#blobs) stores large bodies once per project, by
+their SHA-256: a script that every page of a site loads is then stored
+once however many captures of the project load it. A capture whose server
+offered the feature when recording started (its policy's `server.blobs`)
+keeps each response body and request body of 64 KiB or more, in UTF-8 or,
+for a binary body, decoded, as a blob, whatever the record: with Network
+only too, on such a server.
+
+- **In the entry**, such a body is a reference: `content` (or `postData`)
+  keeps its members but `text`, and gains `_blob: {digest, bytes}`. The
+  server's HAR download, `view=entry`, and `netcapture get` and `entry`
+  give the body whole, as its `text` beside the `_blob`, so that a client
+  of release 1.0 reads it as it reads any body (see
+  [Reads](protocol.md#reads)).
+- **What is hashed** is what is kept: credentials are masked first (see
+  [Credential masking](#credential-masking)). A text that is not
+  well-formed Unicode, which has no UTF-8, and base64 that the server would
+  not write back the same, stay inline.
+- **Before a chunk goes,** the extension asks the server with `have` which
+  of the blobs its entries refer to the project lacks, uploads those, at
+  most 2 at a time, each checked by the server against its digest, and only
+  then sends the chunk, whose reply counts the blobs it refers to (`refs`).
+  A blob found on the server, from an earlier capture of the project or
+  from this one, is not uploaded again. Blobs belong to a project: another
+  project of the same server uploads its own.
+- **A body is left out** of its entry, as one too large is, when the server
+  refuses its blob (`_bodySkipped: "blob-rejected"`) or refuses it as too
+  large (`"too-large-for-server"`), when its blob would not fit the
+  server's request limit, less 64 KiB (`"too-large-for-server"`, decided
+  when the entry is filed, since it would not fit inline either), and when
+  the blobs waiting in this browser, every capture's together, would pass
+  1 GiB (`"queue-full"`).
+- **A server that stops taking blobs,** as one whose operator turned the
+  feature off since recording started, or one rolled back to a release
+  without it, answers a `have` as an operation it does not know, or a
+  chunk without counting its references. The extension then sends the
+  capture's bodies inline from that chunk on, that chunk again under its
+  sequence number with its bodies inline, and files no more blobs for the
+  capture. A capture whose server did not answer when recording started,
+  or did not offer the feature, keeps its bodies in its entries throughout,
+  as against a server of release 1.0.
+- **In this browser**, a blob waits in the extension's queue, beside the
+  entries that refer to it, until the server has it and no entry waiting
+  to upload refers to it; the popup counts those waiting (**blobs
+  waiting**), with their size. **Save .har** puts each body back into its
+  entry, as the server's download does, its `_blob` kept beside it.
 
 ## What is never recorded
 
@@ -962,7 +1015,9 @@ masked.
 
 - **Store before send.** Each completed entry, and each event, is written to
   IndexedDB and is deleted only after the server acknowledges the chunk that
-  contains it. A
+  contains it, and a body kept as a blob is written with the first entry
+  that refers to it, and uploaded before the first chunk that does (see
+  [Bodies stored once](#bodies-stored-once)). A
   failed upload is retried with the same sequence number and the same
   entries, which are fixed before the chunk is first sent, also across a
   service worker restart, and the server replaces the chunk, so retries do not
@@ -1029,7 +1084,8 @@ masked.
   service worker runs long: Chrome ends a worker whose event runs for more
   than five minutes, which a long queue against a slow server could take.
 - **Save .har from parts.** The file is put together in the extension's
-  offscreen document, an entry at a time from the queue, as a Blob that
+  offscreen document, an entry at a time from the queue, its bodies kept as
+  blobs put back as they are stored, as a Blob that
   Chrome's downloads read through an object URL, so that what a capture
   holds in this browser is never held as one string: Chrome holds a string
   of at most about 512 MiB, and a capture with bodies of up to 32 MiB can
@@ -1047,6 +1103,7 @@ masked.
 | `alarms` | Periodic upload of pending entries |
 | `offscreen` | Keep the service worker alive while recording, and while uploading after Stop; make the file **Save .har** downloads |
 | `downloads` | **Save .har** |
+| `unlimitedStorage` | Keep what waits to upload, and what a capture recorded with uploading off holds, in the extension's IndexedDB without Chrome's quota refusing it or evicting it when the disk fills: the bodies of a capture kept as blobs, up to 1 GiB, a capture's entries with bodies of up to 32 MiB inline. Chrome shows no warning for it when the extension is installed |
 | Host access to all URLs | Upload to the configured server and record any site |
 
 ## Limitations
@@ -1187,8 +1244,9 @@ masked.
 | `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
-| `store.js` | IndexedDB queue of entries, pages and events awaiting upload, kept per capture |
-| `upload.js` | Protocol client: handshake, compression, upload |
+| `blobs.js` | Bodies stored once: which bodies become blobs, their digests, a blob op measured as the server measures it, references, and what to ask with `have` and what to upload. Pure |
+| `store.js` | IndexedDB queue of entries, pages, events and blobs awaiting upload, kept per capture |
+| `upload.js` | Protocol client: handshake, compression, upload, `have` and `blob` |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
 | `record-controls.js` | The Record, Bodies, Cap, Actions and Outlines controls the popup and Settings share |

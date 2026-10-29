@@ -2349,6 +2349,9 @@ export function fitEntry(entry, maxBytes, reason = 'too-large') {
     post.text = '';
     delete post.params;
     delete post._encoding;
+    // A request body that is a blob, with params beside its reference: the
+    // reference goes with the rest of it.
+    delete post._blob;
     post._bodySkipped = reason;
     if (byteSize(out) <= maxBytes) return out;
   }
