@@ -25,8 +25,10 @@
 // - A <link rel=stylesheet> stays a link to the stylesheet's captured body,
 //   unless its rules changed since the agent first saw it (noteSheets()):
 //   then it is written from its rules, `data-nc-from` naming where it came
-//   from. A sheet whose rules cannot be read, as one of another origin may
-//   be, stays a link.
+//   from, and its own url() and @import resolved against where a redirect
+//   served it from when the service worker says (`moved`), as Chrome tells a
+//   page nothing of a redirect. A sheet whose rules cannot be read, as one
+//   of another origin may be, stays a link.
 // - Sheets are cached per capture (`cacheKey`): a sheet whose number of
 //   rules has not changed is not read again, and a part already stored is
 //   named by its digest (see done()), not sent again. A change made in
@@ -103,7 +105,7 @@
   const D = root.netcaptureDescribe;
   if (!D) return;
 
-  /** What one snapshot of a frame may take: elements, characters, milliseconds, and how often the clock is read; long runs, sheets, data: URLs, canvases, depth. */
+  /** What one snapshot of a frame may take: elements, characters, milliseconds, and how often the clock is read; long runs, sheets, data: URLs, canvases, depth; the stylesheets a redirect moved it is told of. */
   const LIMITS = Object.freeze({
     elements: 100_000,
     chars: 8_000_000,
@@ -114,6 +116,7 @@
     dataUri: 262_144,
     canvasPixels: 16_000_000,
     depth: 512,
+    moved: 100,
   });
   const FORMAT = 'snapshot/1';
   /** What a masked field shows, whatever its length. */
@@ -175,11 +178,12 @@
 
   /**
    * The cache of sheets a capture's snapshots read, by sheet: { key,
-   * length, foreign, text, urls } for one written inline, or { key, length,
-   * foreign, hex, bytes, urls } for one hoisted into a part the service
-   * worker has stored; `key` the capture's, `length` its number of rules
-   * when read, `urls` the resources its url()s name, which a snapshot that
-   * takes it from the cache names too.
+   * length, foreign, from, text, urls } for one written inline, or { key,
+   * length, foreign, from, hex, bytes, urls } for one hoisted into a part
+   * the service worker has stored; `key` the capture's, `length` its number
+   * of rules when read, `from` the URL its own URLs were resolved against,
+   * `urls` the resources its url()s name, which a snapshot that takes it
+   * from the cache names too.
    */
   let sheetCache = new WeakMap();
   /** The number of rules each linked sheet had when the agent first saw it. */
@@ -253,14 +257,16 @@
    * Never describe (ignoreSelectors()); `maskUrl` masks a URL (mask.js), or
    * is null, and `mask` false, with Mask credentials off; `limits` replaces
    * LIMITS for a test; `clock` gives the milliseconds the time budget
-   * counts; `canvasPixels` the pixels its canvases may take.
+   * counts; `canvasPixels` the pixels its canvases may take; `moved` maps
+   * the URL of each stylesheet a redirect served from elsewhere to where,
+   * both masked and without their fragments, as the worker recorded them.
    *
    * `frames` lists the frames written as placeholders, { i, url }; `urls`
    * every resource URL written, masked and absolute, without its fragment;
    * `parts` the sheets hoisted, { part, mimeType, text }; `reused` those
    * named by digest from the cache, { digest, bytes }.
    */
-  function take({ doc = root.document, nonce = 'n', path = [], cacheKey = '', ignore = [], maskUrl = null, mask = true, limits = LIMITS, clock = () => performance.now(), canvasPixels = limits.canvasPixels } = {}) {
+  function take({ doc = root.document, nonce = 'n', path = [], cacheKey = '', ignore = [], maskUrl = null, mask = true, limits = LIMITS, clock = () => performance.now(), canvasPixels = limits.canvasPixels, moved = null } = {}) {
     const started = clock();
     const view = defaultViewOf.call(doc) ?? root;
     const docUrl = documentUrlOf.call(doc);
@@ -289,6 +295,11 @@
       base = docUrl;
     }
     const masked = (url) => (maskUrl ? maskUrl(url) : url);
+    /** Where a redirect served each stylesheet it moved from, by the URL asked for, as the worker says: at most LIMITS.moved, http(s) only. */
+    const served = new Map();
+    if (moved && typeof moved === 'object') {
+      for (const [from, to] of Object.entries(moved).slice(0, limits.moved)) if (typeof to === 'string' && /^https?:\/\//i.test(to)) served.set(from, to);
+    }
     const put = (text) => {
       out.push(text);
       chars += text.length;
@@ -424,7 +435,7 @@
       if (!rules) return null;
       const length = rules.length;
       const cached = sheetCache.get(sheet);
-      if (cached && cached.key === cacheKey && cached.length === length && cached.foreign === foreign) {
+      if (cached && cached.key === cacheKey && cached.length === length && cached.foreign === foreign && cached.from === from) {
         // What it names is named again, though it is not read.
         for (const url of cached.urls ?? []) urls.add(url);
         if (cached.hex) {
@@ -457,10 +468,10 @@
         chars += text.length;
         parts.push({ part, mimeType: 'text/css', text });
         // A sheet cut short is not kept to be named again.
-        if (!cut) sheets.push({ part, sheet, length, foreign, urls: [...named] });
+        if (!cut) sheets.push({ part, sheet, length, foreign, from, urls: [...named] });
         return { part };
       }
-      if (!cut) sheetCache.set(sheet, { key: cacheKey, length, text, foreign, urls: [...named] });
+      if (!cut) sheetCache.set(sheet, { key: cacheKey, length, text, foreign, from, urls: [...named] });
       return { text };
     };
 
@@ -823,9 +834,12 @@
       }
       const seen = sheet ? linkLengths.get(sheet) : undefined;
       if (sheet && rules && seen !== undefined && rules.length !== seen) {
-        // Changed since the agent first saw it: written from its rules.
+        // Changed since the agent first saw it: written from its rules, its
+        // own URLs resolved where a redirect served it from, which the page
+        // cannot know (sheet.href is the URL linked) and the worker says.
         const from = absolute(href) ?? base;
-        const got = sheetOf(sheet, sheet.href ?? from);
+        const linked = sheet.href ?? from;
+        const got = sheetOf(sheet, served.get(masked(linked.split('#')[0])) ?? linked);
         if (got) {
           const media = attr(el, 'media');
           return writeSheet(got, `${media ? ` media="${escAttr(media)}"` : ''} data-nc-from="${escAttr(masked(from))}"`);
@@ -1011,10 +1025,10 @@
     const taken = awaiting.get(nonce);
     awaiting.delete(nonce);
     if (!taken || !digests || typeof digests !== 'object') return;
-    for (const { part, sheet, length, foreign, urls } of taken.sheets) {
+    for (const { part, sheet, length, foreign, from, urls } of taken.sheets) {
       const stored = digests[part];
       if (stored && typeof stored.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(stored.digest) && Number.isSafeInteger(stored.bytes)) {
-        sheetCache.set(sheet, { key: taken.key, length, foreign, hex: stored.digest, bytes: stored.bytes, urls });
+        sheetCache.set(sheet, { key: taken.key, length, foreign, from, hex: stored.digest, bytes: stored.bytes, urls });
       }
     }
   }

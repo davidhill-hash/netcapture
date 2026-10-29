@@ -46,7 +46,7 @@ await h.scenario('snapshot', async (t) => {
         const results = await chrome.scripting.executeScript({
           target: { tabId: id, allFrames: all },
           args: [opts],
-          func: async ({ mask = true, ignore = ['.account'], limits = null, jump = null, nonce = 'N0nce', cacheKey = 'cap-1', canvasPixels = undefined, done = false, forget = false, brief = false } = {}) => {
+          func: async ({ mask = true, ignore = ['.account'], limits = null, jump = null, nonce = 'N0nce', cacheKey = 'cap-1', canvasPixels = undefined, moved = undefined, done = false, forget = false, brief = false } = {}) => {
             const S = globalThis.netcaptureSnapshot;
             const D = globalThis.netcaptureDescribe;
             if (forget) S.forget();
@@ -59,6 +59,7 @@ await h.scenario('snapshot', async (t) => {
                 nonce,
                 cacheKey,
                 canvasPixels,
+                moved,
                 limits: limits ? { ...S.LIMITS, ...limits } : S.LIMITS,
                 clock: jump ? () => (now += jump) : () => 0,
               });
@@ -381,12 +382,16 @@ await h.scenario('snapshot', async (t) => {
     JSON.stringify(movedLink(changed)),
   );
   await page.evaluate(() => window.changeMoved());
-  const movedChanged = await snapIn();
-  const movedFrom = movedChanged.parsed.styles.find((s) => s.attrs['data-nc-from']?.includes('/snapshot/moved.css'));
-  t.limitation(
-    'once a script changed it, it is written from its rules with its relative URLs resolved against the URL the page linked, not where the redirect led, which Chrome does not tell a page (docs/extension.md, Limitations)',
-    Boolean(movedFrom?.text.includes(`url("${w('/snapshot/img/dot.png%3Fv=10')}")`)),
-    JSON.stringify(movedFrom),
+  // Chrome tells a page nothing of where a redirect led (sheet.href is the URL linked): the worker says, from the requests it recorded.
+  const movedFrom = (r) => r.parsed?.styles.find((s) => s.attrs['data-nc-from']?.includes('/snapshot/moved.css'));
+  const movedLinked = movedFrom(await snapIn());
+  const movedServed = movedFrom(await snapIn({ moved: { [`${blog}/snapshot/moved.css?token=${token}`]: `${blog}/snapshot/moved/sheet.css?token=${token}` } }));
+  t.check(
+    'once a script changed it, it is written from its rules with its own url() and @import resolved where the redirect served it from, which the worker tells the agent, and says the URL the page linked; with no such word, as for a redirect the capture did not record, against that URL',
+    movedServed?.attrs['data-nc-from'] === `${blog}/snapshot/moved.css?token=${token}` &&
+      movedServed.text.includes(`url("${w('/snapshot/moved/img/dot.png%3Fv=10')}")`) && movedServed.text.includes(`@import url("${w('/snapshot/moved/more.css')}")`) &&
+      Boolean(movedLinked?.text.includes(`url("${w('/snapshot/img/dot.png%3Fv=10')}")`)),
+    JSON.stringify({ served: movedServed, linked: movedLinked?.text }),
   );
   await snapIn({ done: true, nonce: 'Cache1', forget: true });
   const cached = await snapIn({ nonce: 'Cache2' });

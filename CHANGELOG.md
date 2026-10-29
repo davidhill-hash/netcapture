@@ -673,7 +673,10 @@ project uses [Semantic Versioning](https://semver.org/).
   `javascript:` URLs, `<base>`, `<meta http-equiv>` and preloads removed,
   links and forms moved to `data-nc-href`, `data-nc-action` and
   `data-nc-formaction`, styles written from the page's rules with every `<`
-  as `\3c `, those over 16 KB and canvases (WebP, after the walk) as parts
+  as `\3c ` (a linked sheet a script changed with its own URLs resolved
+  where a redirect served it from, which the worker tells the agent, as
+  Chrome tells a page nothing of a redirect), those over 16 KB and
+  canvases (WebP, after the walk) as parts
   (at most 1,000, so that the event always fits),
   shadow roots open and closed as declarative templates, form state with a
   credential's value as eight bullets (and the worker masks a value typed

@@ -11,8 +11,8 @@
 // before Start, and reloaded by it, so that its first page is recorded
 // whole. Its load is snapshotted once it settles, with a screenshot; a
 // person shows a dialog, which changes what the page shows by removing a
-// class, and is snapshotted after it; Snapshot now takes one; Stop one
-// more. The capture is read back with `netcapture events`, `snapshot` and
+// class, and is snapshotted after it; a script changes the stylesheet a
+// redirect moved, and Snapshot now takes one; Stop one more. The capture is read back with `netcapture events`, `snapshot` and
 // `screenshot`: the folder holds the page stitched from its frames by
 // their index paths, the card frame of pay.example.test with its fields
 // masked, the ad-like frames left as placeholders, its stylesheets, an
@@ -85,6 +85,8 @@ await h.scenario('full-site', async (t) => {
   const action = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'action' && !e.skipped && e.t > click.t - 50, 'the snapshot after the dialog');
   await h.sleep(500);
   const popup = await ext.waitForPopup((p) => p.recording && p.snapshots >= 2 && p.screenshots >= 1, { what: 'the popup counting snapshots and screenshots' });
+  // A script changes the sheet a redirect moved: Snapshot now writes it from its rules.
+  await page.evaluate(() => window.changeMoved());
   await ext.snapshotNow('the dialog');
   const manual = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'manual' && !e.skipped, 'the snapshot of Snapshot now');
   const stopped = await ext.stopCapture();
@@ -184,6 +186,17 @@ await h.scenario('full-site', async (t) => {
       /^r\/[0-9a-f]{64}\.woff2$/.test(fontFile ?? '') && files.has(fontFile) && urls[fontFile]?.url?.endsWith('/snapshot/font.woff2') &&
       !/\/snapshot\/(?:moved\.css\?from=import|moved\/more\.css|moved\/img\/dot\.png\?v=10)$|\/redirect\?to=\/snapshot\/font\.woff2$/m.test(missingText),
     JSON.stringify({ importedFile, said: urls[importedFile], importedText, fontFile, font: urls[fontFile], missing: missingText.split('\n').filter((l) => l.includes('/snapshot/') || l.includes('/redirect')) }),
+  );
+  const manualEvent = (await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=event&n=${ids.get(manual.id)}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json()).event;
+  const manualTop = manualEvent?.detail?.doc?._blob?.digest
+    ? Buffer.from(await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=blob&digest=${manualEvent.detail.doc._blob.digest}`, { headers: { 'x-netcapture-secret': h.SECRET } })).arrayBuffer()).toString('utf8')
+    : '';
+  const movedStyle = new RegExp(`<style data-nc-from="[^"]*/snapshot/moved\\.css\\?token=${token}">([^<]*)</style>`).exec(manualTop)?.[1] ?? '';
+  const blogHost = new URL(site.origin('blog')).host;
+  t.check(
+    "the sheet a redirect moved, once a script changed it, is written from its rules with its own url() and @import resolved where the redirect served it from, which the worker told the agent",
+    movedStyle.includes(`url("../w/http/${blogHost}/snapshot/moved/img/dot.png%3Fv=10")`) && movedStyle.includes(`@import url("../w/http/${blogHost}/snapshot/moved/more.css")`),
+    movedStyle || manualTop.slice(0, 300),
   );
   t.check(
     'every document carries the folder\'s own CSP',

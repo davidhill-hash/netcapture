@@ -594,6 +594,7 @@ const recorder = (deps, opts = {}) => {
     assert.deepEqual(deps.calls.done.map(([path, nonce]) => [path, nonce]), [[[], 'NonceNum1'], [[0], 'NonceNum1']]);
     assert.deepEqual(deps.calls.serialize.map(([path, req]) => [path, req.canvasPixels, req.cacheKey]), [[[], 8_000_000, ''], [[0], 8_000_000, '']]);
   });
+  check('a page none of whose stylesheets a redirect moved tells the agents of none', () => assert.ok(deps.calls.serialize.every(([, req]) => !('moved' in req))));
   check('a screenshot follows the snapshot, of what it followed, its image a reference to a WebP blob uploaded without a `have`', () => {
     assert.deepEqual(
       { ...shot.event, detail: undefined },
@@ -864,6 +865,31 @@ const recorder = (deps, opts = {}) => {
     assert.equal(deps.calls.serialize[0][1].chars, ROOM);
   });
   check("a snapshot cut to fit doubles its document's gap, as one the walk cut short does", () => assert.equal(rec.gap(rec.tabs.get(7)), 2 * SNAPSHOT_LIMITS.gapMs));
+}
+
+{
+  // The page's stylesheets a redirect served from another URL, which the agents resolve a sheet a script changed against.
+  const P = 'page_bootaa_3';
+  const assets = new AssetsMap();
+  assets.note(entry({ url: 'https://blog.example.com/a.css', digest: D(5), page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/old.css?token=[masked]', status: 302, redirect: '/hop.css', page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/hop.css', status: 301, redirect: 'https://blog.example.com/v2/new.css', page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/v2/new.css', digest: D(6), page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/old.png', type: 'Image', status: 302, redirect: '/v2/new.png', page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/v2/new.png', type: 'Image', mime: 'image/png', digest: D(7), page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/gone.css', status: 302, redirect: '/nowhere.css', page: P }));
+  assets.note(entry({ url: 'https://blog.example.com/other.css', status: 302, redirect: '/v2/other.css', page: 'page_bootaa_2' }));
+  assets.note(entry({ url: 'https://blog.example.com/v2/other.css', digest: D(8), page: 'page_bootaa_2' }));
+  const deps = fakeDeps();
+  const rec = new SnapshotRecorder({ page: fakePage(), assets, snapshots: true, deps, nonce: () => 'NonceNumM' });
+  await rec.want(7, { reason: 'load', at: 1 });
+  const moved = { 'https://blog.example.com/old.css?token=[masked]': 'https://blog.example.com/v2/new.css', 'https://blog.example.com/hop.css': 'https://blog.example.com/v2/new.css' };
+  check("every agent is told where a redirect served each of its page's stylesheets from, by the URL asked for, as the assets map keeps it: none of another page's, no image, none whose body was not stored, at most SNAPSHOT_LIMITS.movedSheets", () => {
+    assert.deepEqual(deps.calls.serialize.map(([path, req]) => [path, req.moved]), [[[], moved], [[0], moved]]);
+    assert.equal(SNAPSHOT_LIMITS.movedSheets, 100);
+    assert.deepEqual(assets.movedSheets(P, { max: 1 }), { 'https://blog.example.com/old.css?token=[masked]': 'https://blog.example.com/v2/new.css' });
+    assert.deepEqual(assets.movedSheets('page_bootaa_9'), {});
+  });
 }
 
 console.log(results.join('\n'));

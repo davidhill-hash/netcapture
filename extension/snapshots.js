@@ -37,7 +37,7 @@
 import { jsonStringBytes, jsonStringPrefix } from './blobs.js';
 import { onPageSites, siteOf } from './policy.js';
 
-/** Snapshots: at most `perCapture` a capture, one a tab every `gapMs`, `frames` frames, `parts` parts, `resources` resources of at most `redirects` hops, frames waited for `waitMs`, canvases of `canvasPixels` in all; a frame is shown when at least `frameW` x `frameH`. */
+/** Snapshots: at most `perCapture` a capture, one a tab every `gapMs`, `frames` frames, `parts` parts, `resources` resources of at most `redirects` hops, frames waited for `waitMs`, canvases of `canvasPixels` in all, `movedSheets` stylesheets a redirect moved told to the agents; a frame is shown when at least `frameW` x `frameH`. */
 export const SNAPSHOT_LIMITS = Object.freeze({
   perCapture: 600,
   gapMs: 2000,
@@ -49,6 +49,7 @@ export const SNAPSHOT_LIMITS = Object.freeze({
   frameH: 100,
   resources: 1000,
   redirects: 5,
+  movedSheets: 100,
   waitMs: 1000,
   canvasPixels: 16_000_000,
   skippedMs: 60_000,
@@ -181,6 +182,27 @@ export class AssetsMap {
       at = item.redirect;
     }
     return null;
+  }
+
+  /**
+   * The stylesheets of HAR page `page` a redirect served from another URL:
+   * { [url]: final }, by the URL asked for, at most `max`. The agents
+   * resolve a sheet a script changed, which they write from its rules,
+   * against it, as Chrome resolved its URLs: Chrome tells a page nothing
+   * of where a redirect led.
+   */
+  movedSheets(page, { max = SNAPSHOT_LIMITS.movedSheets, hops = SNAPSHOT_LIMITS.redirects } = {}) {
+    const moved = {};
+    let n = 0;
+    for (const url of this.pages.get(page) ?? []) {
+      if (n >= max) break;
+      if (!this.urls.get(url)?.redirect) continue;
+      const found = this.resolve(url, hops);
+      if (!found || !/^text\/css/i.test(found.mimeType)) continue;
+      moved[url] = found.url;
+      n += 1;
+    }
+    return moved;
   }
 
   /** The URLs of the assets of HAR page `page`, in the order they were stored. */
@@ -791,6 +813,9 @@ export class SnapshotRecorder {
     const nonce = this.nonce();
     // What one upload carries of a document: the walk stops there, as at its own budget.
     const room = Number(this.deps.blobRoom?.());
+    const pageRef = this.page.page(tabId);
+    // Where a redirect served the page's stylesheets from, which the page cannot know.
+    const moved = pageRef ? this.assets.movedSheets(pageRef, { max: this.limits.movedSheets, hops: this.limits.redirects }) : {};
     const request = {
       nonce,
       cacheKey: this.cacheKey,
@@ -798,6 +823,7 @@ export class SnapshotRecorder {
       ignore: this.ignore,
       canvasPixels: Math.floor(this.limits.canvasPixels / chosen.length),
       ...(Number.isSafeInteger(room) && room > 0 ? { chars: room } : {}),
+      ...(Object.keys(moved).length ? { moved } : {}),
     };
     // Each frame serializes itself; the top frame's is waited for, the others' at most waitMs once it is in.
     const replies = chosen.map((frame) => this.deps.serialize(tabId, frame, { ...request, adopt: frame.adopt }).catch(() => null));
@@ -832,7 +858,6 @@ export class SnapshotRecorder {
     const urls = [...new Set(results.flatMap((r) => (Array.isArray(r.urls) ? r.urls.filter((u) => typeof u === 'string') : [])))];
     // What the page loaded and is still being filed is in the assets map before it is read.
     await this.deps.filed?.();
-    const pageRef = this.page.page(tabId);
     const { resources, missing } = resourceMap(urls, this.assets, { pageUrls: pageRef ? this.assets.pageUrls(pageRef) : [], max: this.limits.resources, hops: this.limits.redirects });
     const truncated = ['elements', 'bytes', 'time'].includes(topResult.truncated)
       ? topResult.truncated
