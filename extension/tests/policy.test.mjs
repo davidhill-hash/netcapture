@@ -12,15 +12,20 @@ import {
   BODY_CAPS,
   BUILT,
   CHROME_BODY_CEILING,
+  FRAME_LIMIT,
+  FULL_FRAME_LIMIT,
   LEGACY_BODY_LIMIT,
   OFFERED_PRESETS,
   PAGE_IGNORE_MAX,
   POLICY_MAX_BYTES,
+  POST_LIMIT,
   PRESETS,
   PRESET_LABELS,
   bodyCeiling,
   capLabel,
   clipPolicy,
+  frameCeiling,
+  fullBodies,
   legacyMirror,
   matchPreset,
   normalizePages,
@@ -28,6 +33,7 @@ import {
   onPageSites,
   pageIgnoreList,
   policyLine,
+  postCeiling,
   presetLabel,
   presetRecord,
   recordFromLegacy,
@@ -382,6 +388,8 @@ check('Network only resolves to its switches, the settings and what the server o
     bodies: 'text',
     maxBodyBytes: 2_000_000,
     bodyCeiling: 2_000_000,
+    maxPostBytes: 1_000_000,
+    wsFrameBytes: 65_536,
     actions: false,
     outlines: false,
     snapshots: false,
@@ -421,6 +429,43 @@ check('No limit is pinned as null, with the ceiling it came to', () => {
   assert.equal(policy.preset, 'custom');
   assert.equal(policy.maxBodyBytes, null);
   assert.equal(policy.bodyCeiling, CHROME_BODY_CEILING);
+});
+
+check('every body with no limit keeps request bodies up to 32 MiB and frames up to 1 MiB, as Full site does', () => {
+  const full = withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null });
+  assert.equal(fullBodies(full), true);
+  assert.equal(fullBodies(presetRecord('full')), true);
+  assert.deepEqual([postCeiling(full), frameCeiling(full)], [33_554_432, 1_048_576]);
+  assert.deepEqual([POST_LIMIT, FRAME_LIMIT, FULL_FRAME_LIMIT], [1_000_000, 65_536, 1_048_576]);
+  const policy = resolvePolicy({ record: full, settings: SETTINGS });
+  assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
+  // After the body ceiling, in the order of the design.
+  assert.deepEqual(Object.keys(policy).slice(Object.keys(policy).indexOf('bodyCeiling'), Object.keys(policy).indexOf('actions')), ['bodyCeiling', 'maxPostBytes', 'wsFrameBytes']);
+});
+
+check('any other body choice keeps request bodies up to 1,000,000 bytes and frames up to 65,536, as releases 1.0 did', () => {
+  for (const record of [
+    presetRecord('network'),
+    presetRecord('light'),
+    presetRecord('standard'),
+    withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: 32_000_000 }),
+    withSwitches(presetRecord('network'), { bodies: 'text', maxBodyBytes: null }),
+    withSwitches(presetRecord('network'), { bodies: 'none', maxBodyBytes: null }),
+  ]) {
+    assert.equal(fullBodies(record), false, JSON.stringify(record));
+    assert.deepEqual([postCeiling(record), frameCeiling(record)], [1_000_000, 65_536], JSON.stringify(record));
+  }
+  assert.equal(fullBodies(null), false);
+});
+
+check('the policy pins the request body and frame limits the capture applies, which its settings give', () => {
+  // A capture whose settings were pinned before these limits followed the
+  // record applied those of release 1.0 (see captureConfig()).
+  const full = withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null });
+  const policy = resolvePolicy({ record: full, settings: { ...SETTINGS, maxPostBytes: 1_000_000, wsFrameBytes: 65_536 } });
+  assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [1_000_000, 65_536]);
+  const derived = resolvePolicy({ record: full, settings: { ...SETTINGS, maxPostBytes: 'lots', wsFrameBytes: null } });
+  assert.deepEqual([derived.maxPostBytes, derived.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
 });
 
 check('a server that did not answer is unknown, and uploads off is no server', () => {
@@ -736,7 +781,11 @@ check('the preset of a capture as list prints it', () => {
 
 check('the summary under the Record choice', () => {
   assert.equal(recordSummary(presetRecord('network')), 'Requests and responses, text bodies up to 2 MB');
-  assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null })), 'Requests and responses, all bodies with no size limit');
+  assert.equal(
+    recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null })),
+    'Requests and responses, all bodies with no size limit, WebSocket frames up to 1 MiB',
+  );
+  assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'text', maxBodyBytes: null })), 'Requests and responses, text bodies with no size limit');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: 10_000_000 })), 'Requests and responses, all bodies up to 10 MB');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'none' })), 'Requests and responses, no bodies');
 });

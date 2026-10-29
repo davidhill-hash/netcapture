@@ -123,7 +123,7 @@ codebases or clients apart on a shared server.
 | Upload while recording | on | When off, nothing is sent to the server. |
 | Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the four settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
-| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
+| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. With **Response bodies** set to everything and No limit, as for a capture of a whole site, a request body is kept up to 32 MiB as well, where otherwise it is kept up to 1,000,000 bytes, and a WebSocket frame or an event stream's message up to 1 MiB (1,048,576 bytes), where otherwise up to 65,536 bytes. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
 | Outlines | off | Record what the page shows, as outlines: its landmarks, headings, forms, the controls it shows with what each holds, its dialogs and status messages, and the first rows of its tables and items of its lists, once the page has settled after it loaded, after a click, a submit or Enter, a route change, a change the page made to answer what was typed, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Page activity](#page-activity)). A credential's value is masked with Mask credentials on. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
@@ -173,6 +173,7 @@ has answered (see [Reliability](#reliability)).
   "v": 1,
   "preset": "network",
   "bodies": "text", "maxBodyBytes": 2000000, "bodyCeiling": 2000000,
+  "maxPostBytes": 1000000, "wsFrameBytes": 65536,
   "actions": false, "outlines": false, "snapshots": false, "screenshots": false,
   "console": "off", "storage": "off", "reloadAtStart": false,
   "maskCredentials": true, "maskRules": 1, "redactSecrets": false,
@@ -189,6 +190,8 @@ has answered (see [Reliability](#reliability)).
 | `bodies` | Which response bodies were kept: `text`, `all` or `none` |
 | `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
+| `maxPostBytes` | The largest request body kept: 33,554,432 bytes with every body kept with no limit (`bodies` `all` and `maxBodyBytes` `null`), and otherwise 1,000,000 |
+| `wsFrameBytes` | The most kept of a WebSocket frame or an event stream's message: 1,048,576 bytes with every body kept with no limit, and otherwise 65,536 |
 | `actions` | Whether what happened on the page was recorded (**Actions**; see [Page activity](#page-activity)) |
 | `outlines` | Whether outlines of what the page showed were recorded (**Outlines**; see [Page activity](#page-activity)) |
 | `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
@@ -229,9 +232,9 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
 | `_segment` | The place of an entry among those of a [live channel](#live-channels): `0` for its handshake entry, then `1`, `2`, ... for its segments |
-| `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
+| `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes (1,048,576 with every body kept with no limit, as the policy's `wsFrameBytes` says) is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
-| `_eventSourceMessages` | A segment's messages of an `EventSource` stream since the segment before, as `{time, eventName, eventId, data}`, `time` in seconds since the epoch. A message larger than 65,536 bytes is clipped as a text frame is, and marked `_truncated` and `_bytes` |
+| `_eventSourceMessages` | A segment's messages of an `EventSource` stream since the segment before, as `{time, eventName, eventId, data}`, `time` in seconds since the epoch. A message larger than the policy's `wsFrameBytes` is clipped as a text frame is, and marked `_truncated` and `_bytes` |
 | `_eventSourceMessagesDropped` | Number of messages left out of `_eventSourceMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
@@ -1067,7 +1070,8 @@ masked.
 - Chrome may discard a response body under memory pressure before it can be
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
-- Request POST data larger than 1,000,000 bytes is not kept.
+- Request POST data larger than 1,000,000 bytes is not kept, or larger than
+  32 MiB with every body kept with no limit.
 - The request body of a form submission is recorded without the contents of
   the files it uploads: Chrome reports the body with each file's part empty.
   A file a page uploads with `fetch()` is recorded.
@@ -1083,8 +1087,8 @@ masked.
   (seen in Chrome 155). Should the extension's service worker restart before
   Stop, such a request is not recorded at all. What the frame or the worker
   requests afterwards is recorded as usual.
-- A WebSocket frame larger than 65,536 bytes is clipped to them, and marked
-  `_truncated`.
+- A WebSocket frame larger than 65,536 bytes, or 1 MiB with every body kept
+  with no limit, is clipped to them, and marked `_truncated`.
 - An event stream a page reads with `fetch()` rather than `EventSource` is a
   request as any other, filed when it ends, with its body: Chrome reports
   messages one by one only for an `EventSource`.

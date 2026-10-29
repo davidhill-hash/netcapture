@@ -237,6 +237,13 @@ project uses [Semantic Versioning](https://semver.org/).
   kept in `log._capture.policy` of **Save .har**, and kept by a capture
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
+- With **Response bodies** set to everything and **Largest body to keep**
+  set to No limit, the bodies a capture of a whole site keeps, request bodies
+  are kept up to 32 MiB, where otherwise 1,000,000 bytes, and a WebSocket
+  frame or an event stream's message up to 1 MiB, where otherwise 65,536
+  bytes. The policy pins both, as `maxPostBytes` and `wsFrameBytes`, and a
+  capture resumed after a service worker restart keeps those it started
+  with.
 - **Actions**, a switch under **Streams** in the popup and in Settings, off
   by default: the extension also records page activity, as events, from the
   debugger connection it holds for the network, so that no script runs in

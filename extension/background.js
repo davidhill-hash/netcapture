@@ -20,10 +20,10 @@
 // and the live values of the fields being edited, with which the capture
 // masks credentials wherever a request sends them.
 
-import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
+import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
+import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
-import { Capture, MASK_RULES, fitEntry } from './capture.js';
+import { Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
@@ -304,7 +304,7 @@ async function enableDomains(target) {
   await sendCommand(target, 'Network.enable', {
     maxTotalBufferSize: 200 * 1024 * 1024,
     maxResourceBufferSize: 32 * 1024 * 1024,
-    maxPostDataSize: live?.config.maxPostBytes ?? DEFAULTS.maxPostBytes,
+    maxPostDataSize: live?.config.maxPostBytes ?? POST_LIMIT,
   });
   await sendCommand(target, 'Page.enable').catch(() => {});
   // Flat auto-attach pulls in out-of-process iframes and dedicated/service
@@ -1397,6 +1397,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     links: run.links,
     // A page's title is its document's, as the tab shows it.
     tabInfo: (tabId) => chrome.tabs.get(tabId),
+    // A live channel's frames are clipped to what the capture keeps of one.
+    segments: { ...SEGMENTS, frameBytes: config.wsFrameBytes ?? SEGMENTS.frameBytes },
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it

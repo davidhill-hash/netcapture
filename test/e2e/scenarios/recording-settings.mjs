@@ -130,7 +130,7 @@ await h.scenario('recording-settings', async (t) => {
     'changing Bodies and Cap makes the choice Custom, saved at once, No limit as null',
     noLimit?.preset === 'custom' && noLimit.bodies === 'all' && noLimit.maxBodyBytes === null &&
       noLimitPopup.record.preset === 'custom' &&
-      noLimitPopup.record.summary === 'Requests and responses, all bodies with no size limit',
+      noLimitPopup.record.summary === 'Requests and responses, all bodies with no size limit, WebSocket frames up to 1 MiB',
     JSON.stringify({ noLimit, popup: noLimitPopup.record }),
   );
   t.check(

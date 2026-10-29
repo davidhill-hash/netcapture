@@ -1177,6 +1177,8 @@ const entry = (path) => ({
       bodies: 'text',
       maxBodyBytes: 2_000_000,
       bodyCeiling: 2_000_000,
+      maxPostBytes: 1_000_000,
+      wsFrameBytes: 65_536,
       actions: false,
       outlines: false,
       snapshots: false,
@@ -1225,7 +1227,9 @@ const entry = (path) => ({
   // could use, which is not what this capture records with.
   storage.record = { preset: 'custom', bodies: 'all', maxBodyBytes: null, actions: false, outlines: false, snapshots: false, screenshots: false, console: 'off', storage: 'off', reloadAtStart: false };
   Object.assign(storage, { bodies: 'all', maxBodyBytes: 2_000_000 });
+  const enabledFrom = commands.length;
   const capture = await send({ type: 'start', label: 'no-limit', project: 'acme-shop' });
+  const enabled = commands.slice(enabledFrom).filter((c) => c.method === 'Network.enable');
   bodies.big1 = 'x'.repeat(10);
   listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
     requestId: 'big1',
@@ -1254,6 +1258,23 @@ const entry = (path) => ({
     assert.equal(policy.bodyCeiling, 33_554_432);
   });
   check('and the capture keeps a binary body larger than the 2,000,000 bytes of the legacy keys', () => assert.ok(asked));
+  check('every body with no limit pins request bodies up to 32 MiB and frames up to 1 MiB, and Chrome hands request bodies over up to it', () => {
+    assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [33_554_432, 1_048_576]);
+    assert.ok(enabled.length > 0);
+    assert.deepEqual([...new Set(enabled.map((c) => c.params.maxPostDataSize))], [33_554_432]);
+  });
+}
+
+{
+  // Any other choice tells Chrome what release 1.0 did.
+  const enabledFrom = commands.length;
+  await send({ type: 'start', label: 'post-limit', project: 'acme-shop' });
+  const enabled = commands.slice(enabledFrom).filter((c) => c.method === 'Network.enable');
+  await stopAndDrain();
+  check('Network only has Chrome hand request bodies over up to 1,000,000 bytes, as release 1.0 did', () => {
+    assert.ok(enabled.length > 0);
+    assert.deepEqual([...new Set(enabled.map((c) => c.params.maxPostDataSize))], [1_000_000]);
+  });
 }
 
 {

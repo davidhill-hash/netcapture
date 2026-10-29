@@ -28,6 +28,22 @@ export const CHROME_BODY_CEILING = 33_554_432;
  */
 export const LEGACY_BODY_LIMIT = 2_000_000;
 
+/**
+ * The largest request body a capture keeps, and the most of a WebSocket
+ * frame or an event stream's message, in bytes, as releases 1.0 kept them:
+ * Chrome hands a request body over up to the maxPostDataSize the recorder
+ * enables the Network domain with (see enableDomains() in background.js),
+ * and capture.js clips a frame to the length its segments are given.
+ */
+export const POST_LIMIT = 1_000_000;
+export const FRAME_LIMIT = 65_536;
+/**
+ * What a record that keeps every body with no limit (see fullBodies()), as
+ * Full site does, keeps of a WebSocket frame or an event stream's message.
+ * Its request bodies are kept up to CHROME_BODY_CEILING, as its responses are.
+ */
+export const FULL_FRAME_LIMIT = 1_048_576;
+
 /** The largest policy a server keeps: compact JSON, UTF-8 bytes (docs/protocol.md). */
 export const POLICY_MAX_BYTES = 4096;
 
@@ -245,6 +261,27 @@ export function bodyCeiling(cap) {
   return Math.min(cap ?? Infinity, CHROME_BODY_CEILING);
 }
 
+/**
+ * Whether `record` keeps every body with no limit: Bodies All and Cap No
+ * limit, Full site's bodies, which is how a person asks for every body as
+ * large as Chrome keeps it. Its request bodies and frames are then kept as
+ * large too (see postCeiling() and frameCeiling()): a request body up to
+ * Chrome's ceiling, and frames up to FULL_FRAME_LIMIT.
+ */
+export function fullBodies(record) {
+  return record?.bodies === 'all' && record?.maxBodyBytes === null;
+}
+
+/** The largest request body kept under `record`, in bytes. */
+export function postCeiling(record) {
+  return fullBodies(record) ? CHROME_BODY_CEILING : POST_LIMIT;
+}
+
+/** The most of a WebSocket frame or an event stream's message kept under `record`, in bytes. */
+export function frameCeiling(record) {
+  return fullBodies(record) ? FULL_FRAME_LIMIT : FRAME_LIMIT;
+}
+
 /** A cap as the popup and Settings name it. */
 export function capLabel(cap) {
   if (cap === null) return 'No limit';
@@ -381,7 +418,9 @@ export function pagesLabel(pages) {
  *
  * `record` is the person's choice (see normalizeRecord()); `settings` holds
  * maskCredentials, redactSecrets, scope, includeUrls, excludeUrls and
- * pageIgnore;
+ * pageIgnore, and the maxPostBytes and wsFrameBytes the capture applies,
+ * which are otherwise those the record gives (see postCeiling() and
+ * frameCeiling());
  * `maskRules` is the version of the masking rules (RULES in mask.js), pinned
  * when credentials are masked, so that an entry without `_masked` reads as
  * one in which those rules found nothing; `server` is the handshake's
@@ -422,6 +461,10 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
     bodies: chosen.bodies,
     maxBodyBytes: chosen.maxBodyBytes,
     bodyCeiling: bodyCeiling(chosen.maxBodyBytes),
+    // What the capture applies, which its pinned settings say: a capture
+    // begun before these were pinned applied those of release 1.0.
+    maxPostBytes: Number.isSafeInteger(settings.maxPostBytes) ? settings.maxPostBytes : postCeiling(chosen),
+    wsFrameBytes: Number.isSafeInteger(settings.wsFrameBytes) ? settings.wsFrameBytes : frameCeiling(chosen),
     ...resolved,
     ...(anyPageStream ? { pages: normalizePages(pages) } : {}),
     // How many selectors keep elements from being described: their number,
@@ -600,7 +643,9 @@ export function recordSummary(record) {
   const bodies =
     record.bodies === 'none'
       ? 'no bodies'
-      : `${record.bodies === 'all' ? 'all' : 'text'} bodies ${record.maxBodyBytes === null ? 'with no size limit' : `up to ${capLabel(record.maxBodyBytes)}`}`;
+      : `${record.bodies === 'all' ? 'all' : 'text'} bodies ${record.maxBodyBytes === null ? 'with no size limit' : `up to ${capLabel(record.maxBodyBytes)}`}${
+          fullBodies(record) ? ', WebSocket frames up to 1 MiB' : ''
+        }`;
   const streams = ['actions', 'outlines', 'snapshots', 'screenshots'].filter((name) => record[name] === true);
   if (record.console && record.console !== 'off') streams.push('console');
   if (record.storage && record.storage !== 'off') streams.push('storage');
