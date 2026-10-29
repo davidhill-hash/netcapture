@@ -5406,6 +5406,53 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // A blob uploaded, whose last entry is committed, keeps its record
+    // without its payload, and a later body of the same bytes gives the
+    // payload back: as that body is encoded, which need not be as the first
+    // was. A JSON file fetched as application/json and uploaded, then
+    // downloaded as application/octet-stream, and the other way round. Save
+    // .har, and the bodies sent inline to a server that no longer takes
+    // blobs, give the later body back exactly.
+    const TEXT_THEN = JSON.stringify({ textThenBase64: 't'.repeat(90_000) });
+    const BASE64_THEN = `﻿${JSON.stringify({ base64ThenText: 'b'.repeat(90_000) })}`;
+    const asText = (path, body) => ({ url: `https://blog.example.com/${path}`, body });
+    const asBase64 = (path, body) => ({ url: `https://blog.example.com/${path}`, body: Buffer.from(body).toString('base64'), mime: 'application/octet-stream', base64: true });
+    const orders = [
+      ['text-then-base64', TEXT_THEN, asText('api/refill.json', TEXT_THEN), asBase64('download/refill.json', TEXT_THEN)],
+      ['base64-then-text', BASE64_THEN, asBase64('download/refill-b.json', BASE64_THEN), asText('api/refill-b.json', BASE64_THEN)],
+    ];
+    const seen = [];
+    for (const [label, bytes, first, later] of orders) {
+      const { captureId } = await send({ type: 'start', label: `blobs-refill-${label}`, project: 'blog' });
+      await respond(captureId, first);
+      await send({ type: 'flush' });
+      const [committed] = await store.blobRows(captureId, [sha256(Buffer.from(bytes))]);
+      server.up = false;
+      await respond(captureId, later);
+      await send({ type: 'stop' });
+      const har = await saveHar(captureId).catch((err) => ({ error: String(err) }));
+      // A server rolled back to a release without blobs: the blob is on the
+      // server, so nothing is asked of it, and the chunk, its reply not
+      // counting its references, goes again with its bodies inline.
+      server.up = true;
+      server.countRefs = false;
+      await send({ type: 'flush' });
+      await drained(captureId);
+      server.countRefs = true;
+      const sent = chunks(captureId)
+        .flatMap((c) => c.entries)
+        .findLast((e) => e.request.url === later.url);
+      const asSaved = har.log?.entries.find((e) => e.request.url === later.url);
+      const got = (e) => (e ? [contentOf(e).text === later.body, contentOf(e).text?.length ?? null, contentOf(e).encoding ?? null] : null);
+      seen.push({ label, committed: [committed?.state, Boolean(committed?.blob)], saved: har.error ?? got(asSaved), inline: got(sent) });
+    }
+    const wanted = orders.map(([label, , , later]) => ({ label, committed: ['present', false], saved: [true, later.body.length, later.base64 ? 'base64' : null], inline: [true, later.body.length, later.base64 ? 'base64' : null] }));
+    check('a body of the other encoding that gives a committed blob its payload back is saved and sent inline as it was recorded', () => {
+      assert.deepEqual(seen, wanted);
+    });
+  }
+
+  {
     // The blobs waiting in this browser near their limit, as after a long
     // capture whose server is out of reach: here a record of another
     // capture's takes all of it but room for two copies of one body. A

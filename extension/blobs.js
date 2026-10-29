@@ -165,10 +165,11 @@ export function bytesToBase64(bytes) {
  * `_encoding`). A digest is of the bytes, so a body of text and one in
  * base64 refer to the same blob when their bytes are the same, as a JSON
  * file served as application/json and as a download: the blob keeps the
- * text of the body that made it first, and the other's is made from it, as
- * a server writes a blob back for each body as that body is encoded
- * (docs/protocol.md, Reads). Bytes that a body of text made are UTF-8, a
- * byte order mark kept. Null when nothing is stored.
+ * text of the body that stored it, the first, or one that gave the payload
+ * back after it went (see countUses() in store.js), and the other's is made
+ * from it, as a server writes a blob back for each body as that body is
+ * encoded (docs/protocol.md, Reads). Bytes that a body of text made are
+ * UTF-8, a byte order mark kept. Null when nothing is stored.
  */
 export function payloadFor(stored, base64) {
   if (typeof stored?.text !== 'string') return null;

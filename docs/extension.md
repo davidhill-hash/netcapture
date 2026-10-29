@@ -357,8 +357,9 @@ the server, do not change when the operator lists the feature.
   entry, as the server's download does, its `_blob` kept beside it. A
   digest is of the bytes, so a body of text and one in base64 with the same
   bytes, as a JSON file served as `application/json` and as a download,
-  refer to one blob, kept as the first of them gave it: each is put back as
-  it is encoded, by Save .har and when bodies go inline alike.
+  refer to one blob, kept as the body that stored it gave it, the first of
+  them or one that gave it back after the blob was uploaded: each is put
+  back as it is encoded, by Save .har and when bodies go inline alike.
 - **What this browser keeps**: for a capture that keeps every body with no
   limit, the popup shows how much the extension keeps in this browser
   (**in this browser**, as Chrome counts the extension's storage, every

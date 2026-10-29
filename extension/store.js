@@ -581,7 +581,10 @@ async function countUses(store, captureId, next, before, blobs = []) {
       if (!row && !made) continue; // nothing to keep: a reference this browser did not make
       if (!row) row = { captureId, digest, bytes: made.bytes, encoding: made.encoding, blob: null, size: 0, uses: 0, state: 'pending', have: made.have !== false };
       if (!row.blob && made && row.state !== 'rejected') {
+        // As the body that gives it back is encoded, which need not be as
+        // the body that stored it first was (see payloadFor() in blobs.js).
         row.blob = new Blob([made.payload]);
+        row.encoding = made.encoding;
         row.size = row.blob.size;
         grown += row.size;
       }
