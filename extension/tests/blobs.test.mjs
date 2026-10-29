@@ -212,6 +212,16 @@ check('a body of 64 KiB or more is a blob, an op leaves 64 KiB of the limit, a h
     assert.equal(full.entry.request.postData._bodySkipped, 'queue-full');
     assert.equal(full.blobs.length, 1);
   });
+  const asked = [];
+  const heldFull = await toReferences(entry, { ...ID, maxOpBytes: limit, room: 0, held: async (digest) => asked.push(digest) && digest === digestOf(Buffer.from(big)) });
+  const roomy = [];
+  await toReferences(entry, { ...ID, maxOpBytes: limit, held: async (digest) => roomy.push(digest) && false });
+  check('with no room left, a body whose blob the capture holds already is referred to, and held() is asked only then', () => {
+    assert.equal(referenceDigest(heldFull.entry.response.content), digestOf(Buffer.from(big)));
+    assert.equal(heldFull.entry.request.postData._bodySkipped, 'queue-full');
+    assert.deepEqual(heldFull.blobs.map((b) => b.digest), [digestOf(Buffer.from(big))]);
+    assert.deepEqual([asked, roomy], [[digestOf(Buffer.from(big)), digestOf(raw)], []]);
+  });
   check('the same body sent and answered is one blob, referred to from both', () => {
     assert.equal(twice.blobs.length, 1);
     assert.equal(referenceDigest(twice.entry.request.postData), referenceDigest(twice.entry.response.content));

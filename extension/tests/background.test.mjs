@@ -5406,6 +5406,50 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // The blobs waiting in this browser near their limit, as after a long
+    // capture whose server is out of reach: here a record of another
+    // capture's takes all of it but room for two copies of one body. A
+    // body the capture holds the blob of already, as a script every page
+    // loads again, takes no more room, and is referred to; one it does not
+    // hold is left out, the queue full. The record is written as a store of
+    // another worker would have left it, before the store counts again.
+    const { LOCAL_BLOBS_MAX } = await import('../blobs.js');
+    const REPEATED = JSON.stringify({ repeated: 'r'.repeat(100_000) });
+    const NEW = JSON.stringify({ arrivesLate: 'n'.repeat(100_000) });
+    const filler = ['blobs-filler', 'sha256:' + 'f'.repeat(64)];
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('netcapture');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const write = (op) =>
+      new Promise((resolve, reject) => {
+        const t = db.transaction(['blobs'], 'readwrite');
+        op(t.objectStore('blobs'));
+        t.oncomplete = () => resolve();
+        t.onerror = () => reject(t.error);
+      });
+    const room = Buffer.byteLength(REPEATED) * 1.5;
+    await write((s) => s.put({ captureId: filler[0], digest: filler[1], bytes: 1, encoding: 'text', blob: null, size: LOCAL_BLOBS_MAX - room, uses: 1, state: 'pending', have: true }, filler));
+    const counted = await store.localBlobBytes();
+    server.up = false;
+    const { captureId } = await send({ type: 'start', label: 'blobs-near-full', project: 'blog' });
+    await respond(captureId, { url: 'https://blog.example.com/app.js?page=1', body: REPEATED });
+    await respond(captureId, { url: 'https://blog.example.com/app.js?page=2', body: REPEATED });
+    await respond(captureId, { url: 'https://blog.example.com/api/late', body: NEW });
+    const local = await queuedEntries(captureId);
+    const [row] = await store.blobRows(captureId, [sha256(Buffer.from(REPEATED))]);
+    await write((s) => s.delete(filler));
+    server.up = true;
+    await stopAndDrain();
+    check('near the limit, a body whose blob the capture holds already is referred to again, taking no more room', () => {
+      assert.ok(counted >= LOCAL_BLOBS_MAX - room, `the store counted ${counted} bytes waiting, not the record written behind it`);
+      assert.deepEqual(local.map((e) => contentOf(e)._blob?.digest ?? contentOf(e)._bodySkipped), [sha256(Buffer.from(REPEATED)), sha256(Buffer.from(REPEATED)), 'queue-full']);
+      assert.deepEqual([row.uses, row.size], [2, Buffer.byteLength(REPEATED)]);
+    });
+  }
+
+  {
     // Bounded blob work for a chunk. A batch is sized by its entries, and a
     // reference is a few dozen bytes, so one chunk could need gigabytes of
     // blobs uploaded before it goes. Here the bytes of blobs one batch may

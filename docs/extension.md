@@ -328,7 +328,9 @@ the server, do not change when the operator lists the feature.
   server's request limit, less 64 KiB (`"too-large-for-server"`, decided
   when the entry is filed, since it would not fit inline either), and when
   the blobs waiting in this browser, every capture's together, would pass
-  1 GiB (`"queue-full"`).
+  1 GiB (`"queue-full"`), unless the capture holds that blob already: a
+  body that recurs, as a script every page loads, is referred to again at
+  no cost.
 - **A server that stops taking blobs,** as one whose operator turned the
   feature off since recording started, or one rolled back to a release
   without it, answers a `have` as an operation it does not know, or a

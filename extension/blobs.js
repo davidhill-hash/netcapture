@@ -239,14 +239,16 @@ const withHolder = (entry, { part, member }, next) => ({ ...entry, [part]: { ...
  * marked 'too-large-for-server', since it would not fit inline either; or,
  * with `limitKnown` false, as before the server has said its limit, kept
  * inline, for the upload to decide once it is known. `room` is what the
- * local queue has left (see LOCAL_BLOBS_MAX): a body
- * whose blob would not fit is left out too, marked 'queue-full'. Masking ran
- * before, so what is hashed is what is kept.
+ * local queue has left (see LOCAL_BLOBS_MAX): a body whose blob would not
+ * fit is left out too, marked 'queue-full', unless `held(digest)` resolves
+ * to true, as it does for a blob whose payload the capture holds already,
+ * which one more reference keeps at no cost. It is asked only when the
+ * room is short. Masking ran before, so what is hashed is what is kept.
  *
  * Resolves to { entry, blobs: [{ digest, bytes, encoding, payload }] }; the
  * entry is `entry` itself when no body changed.
  */
-export async function toReferences(entry, { captureId, project, maxOpBytes, limitKnown = true, room = Infinity }) {
+export async function toReferences(entry, { captureId, project, maxOpBytes, limitKnown = true, room = Infinity, held = async () => false }) {
   let out = entry;
   const blobs = [];
   let left = room;
@@ -256,17 +258,20 @@ export async function toReferences(entry, { captureId, project, maxOpBytes, limi
     if (!blob) continue;
     const known = blobs.some((b) => b.digest === blob.digest);
     let next;
+    let free = false;
     if (!known && blobOpBytes({ captureId, project, ...blob }) > maxOpBytes) {
       if (!limitKnown) continue;
       next = skippedBody(place.member, holder, 'too-large-for-server');
-    } else if (!known && blob.payload.length > left) {
+    } else if (!known && blob.payload.length > left && !(free = await held(blob.digest))) {
       next = skippedBody(place.member, holder, 'queue-full');
     } else {
       const { text, ...rest } = holder;
       next = { ...rest, _blob: { digest: blob.digest, bytes: blob.bytes } };
+      // Stored with the entry all the same, should the payload held go
+      // before the entry is queued: it then takes about the room that freed.
       if (!known) {
         blobs.push(blob);
-        left -= blob.payload.length;
+        if (!free) left -= blob.payload.length;
       }
     }
     out = withHolder(out, place, next);
