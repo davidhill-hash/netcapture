@@ -18,6 +18,9 @@
 
 import 'server-only';
 
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+
 import { BlobNotFoundError, BlobServiceRateLimited, del, get, head, list, put } from '@vercel/blob';
 
 import {
@@ -39,6 +42,7 @@ import {
   storedArray,
   storedText,
   summariseProjects,
+  unpacked,
 } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
 
@@ -102,6 +106,18 @@ async function readText(pathname: string): Promise<string | null> {
  */
 function blobFailure(err: unknown): unknown {
   return err instanceof BlobServiceRateLimited ? new StorageBusy(Math.max(1, err.retryAfter || 1), err) : err;
+}
+
+/**
+ * A failed get()'s error, as blobFailure() gives one. get() is a plain fetch
+ * of the object rather than a call of the Blob API, and never throws
+ * BlobServiceRateLimited: the store's 429 reaches it as a BlobError that
+ * names the status ("Failed to fetch blob: 429 Too Many Requests"), with no
+ * Retry-After, so the wait is a second.
+ */
+function readFailure(err: unknown): unknown {
+  if (err instanceof Error && /\bFailed to fetch blob: 429\b/.test(err.message)) return new StorageBusy(1, err);
+  return blobFailure(err);
 }
 
 // addRandomSuffix:false with allowOverwrite:true makes a write idempotent on
@@ -228,6 +244,24 @@ export const blobStore: CaptureStore = {
     } catch (err) {
       throw blobFailure(err);
     }
+  },
+
+  // Read through the cache: what is at a blob's address never changes, and
+  // a read the CDN answers costs no operation (BLOB_CACHE_SECONDS). A blob
+  // deleted since can be served for a short time after; nothing deletes one
+  // yet.
+  async readBlob(project, digest) {
+    const key = blobKey(project, digest);
+    let result;
+    try {
+      result = await get(key, { access: 'private', useCache: true });
+    } catch (err) {
+      if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
+      throw readFailure(err);
+    }
+    if (!result) return null;
+    if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
+    return unpacked(Readable.fromWeb(result.stream as WebReadableStream<Uint8Array>));
   },
 
   async listCaptures(project, limit, before) {

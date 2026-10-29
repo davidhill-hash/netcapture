@@ -2,7 +2,8 @@
 // that read it: projects, list, index, entry, search, get, import, rm and
 // status, the project lookup, the errors, the usage, and flags before or
 // after the command. Exact output, against a reference server holding a few
-// captures uploaded straight through the protocol. events, event and fields
+// captures uploaded straight through the protocol, and one with the blobs
+// feature, whose bodies index, entry, search and get read from its blobs. events, event and fields
 // have tests of their own, and so do the reports (reports-command.test.mjs).
 //
 //   node cli/tests/commands.test.mjs
@@ -292,6 +293,63 @@ try {
       assert.match(result.stderr, /\nEnvironment:\n {2}NETCAPTURE_URL {7}Server address\n {2}NETCAPTURE_SECRET {4}Shared secret\n {2}NETCAPTURE_PROJECT {3}Default project for import\n\n$/);
     }
   });
+
+  // --- a server with the blobs feature ----------------------------------------------
+  // A capture whose response and request bodies were uploaded as blobs, and
+  // are referred to: index marks them, and entry, get and search with
+  // --blobs on read them, which the server puts back.
+  const blobServer = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-commands-blobs-' });
+  try {
+    const { createHash } = await import('node:crypto');
+    const ingest = (body) =>
+      fetch(`${blobServer.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET }, body: JSON.stringify({ project: 'acme-shop', captureId: '20261016-110000-blobs', ...body }) });
+    const reference = async (text) => {
+      const digest = `sha256:${createHash('sha256').update(text).digest('hex')}`;
+      await ingest({ op: 'blob', digest, bytes: Buffer.byteLength(text), text });
+      return { _blob: { digest, bytes: Buffer.byteLength(text) } };
+    };
+    const stored = JSON.parse(JSON.stringify(CHECKOUT));
+    const cart = stored[1];
+    cart.response.content = { size: cart.response.content.size, mimeType: 'application/json', ...(await reference(cart.response.content.text)) };
+    cart.request.postData = { mimeType: 'application/json', ...(await reference(cart.request.postData.text)) };
+    await ingest({ op: 'start', label: 'blobs', startedAt: iso(T), scope: 'all-tabs', bodies: 'text', redacted: false });
+    await ingest({ op: 'chunk', seq: 1, pages: [], entries: stored });
+    const blobEnv = { NETCAPTURE_URL: blobServer.base, NETCAPTURE_SECRET: SECRET };
+    const at = (...args) => run(args, blobEnv);
+    const blobIndex = await at('index', '20261016-110000-blobs');
+    const blobEntry = await at('entry', '20261016-110000-blobs', '1');
+    const blobSearch = await at('search', '20261016-110000-blobs', 'tea-01');
+    const blobSearchOn = await at('search', '20261016-110000-blobs', 'tea-01', '--blobs', 'on');
+    const blobSearchUrl = await at('search', '20261016-110000-blobs', 'tea-01', '--blobs', 'on', '--in', 'url');
+    const blobSearchBad = await at('search', '20261016-110000-blobs', 'tea-01', '--blobs', 'yes');
+    const plainSearchOn = await cli('search', '20261016-100000-checkout', 'tea-01', '--project', 'acme-shop', '--blobs', 'on');
+    const blobOut = join(dir, 'blobs.har');
+    const blobGet = await at('get', '20261016-110000-blobs', '--out', blobOut);
+    const blobHar = JSON.parse(await readFile(blobOut, 'utf8'));
+    check('index marks a request whose bodies a server keeps as blobs (blob), which has a body', () => {
+      assert.equal(blobIndex.code, 0, blobIndex.stderr);
+      assert.equal(lines(blobIndex)[3], '    1  200 POST       64ms    34B  https://shop.example.com/api/cart  (blob)');
+      assert.ok(!lines(blobIndex).some((line, i) => i !== 3 && line.includes('(blob)')), blobIndex.stdout);
+    });
+    check('entry and get give such bodies whole, as the server puts them back', () => {
+      assert.equal(blobEntry.code, 0, blobEntry.stderr);
+      const one = JSON.parse(blobEntry.stdout);
+      assert.equal(one.response.content.text, CHECKOUT[1].response.content.text);
+      assert.equal(one.request.postData.text, CHECKOUT[1].request.postData.text);
+      assert.equal(blobGet.code, 0, blobGet.stderr);
+      assert.deepEqual(blobHar.log.entries.map((e) => e.response.content.text ?? null), CHECKOUT.map((e) => e.response.content.text ?? null));
+    });
+    check('search reads blobs only with --blobs on, and says how many it read', () => {
+      assert.deepEqual(lines(blobSearch), ['0 hits in 4 requests']);
+      assert.deepEqual(lines(blobSearchOn), ['1 hits in 4 requests, 2 blobs searched', '    1  200 POST https://shop.example.com/api/cart']);
+      assert.deepEqual(lines(blobSearchUrl), ['0 hits in 4 requests, 0 blobs searched']);
+    });
+    check('and on a server without the feature, which keeps no blob, searches as without it', () =>
+      assert.deepEqual(lines(plainSearchOn), ['1 hits in 4 requests', '    1  200 POST https://shop.example.com/api/cart']));
+    check('--blobs takes on or off', () => assert.deepEqual([blobSearchBad.code, blobSearchBad.stderr], [1, '--blobs takes on or off\n']));
+  } finally {
+    await blobServer.stop();
+  }
 
   if (existsSync(join(ROOT, '.env.local')) || existsSync(join(ROOT, '.env'))) {
     results.push('  skip without a server or a secret: this clone has a .env file the CLI would read');

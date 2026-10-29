@@ -46,8 +46,9 @@ Commands:
                                             The requests that carry values entered on the page, and where
   outline <id> [<e#>] [--at <e#|r#|hh:mm:ss>] [--tab <n>] [--frames top|all] [--format text|json]
                                             What the page showed: an outline, or the page at a moment
-  search <id> <text> [--in url|body|all] [--limit <n>]
-                                            Search URLs and bodies
+  search <id> <text> [--in url|body|all] [--limit <n>] [--blobs on|off]
+                                            Search URLs and bodies, and with --blobs on
+                                            the text bodies a server keeps as blobs
   get <id> [--out <file>]                   Download the capture as a HAR file
   endpoints [--types api|all] [--format text|json] [report options]
                                             A project's endpoints, across its captures
@@ -85,7 +86,7 @@ Report options:
   --origin <host>      Only this origin
   --rules <file>       Rules for templates, endpoints and screens (docs/export.md)
   --refresh <id>|all   Read these captures again, whatever the cache holds
-  --max-body <size>    The largest blob body read again (default 5M)
+  --max-body <size>    The largest body read from a blob (default 5M)
 
 Environment:
   NETCAPTURE_URL       Server address

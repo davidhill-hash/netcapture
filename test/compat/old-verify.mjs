@@ -6,8 +6,9 @@
 // The release's cli/verify.mjs is exported from its git tag (see
 // test/e2e/lib/release.mjs) and run as it was, the way an operator of an
 // older client checks a newer server. Within protocol version 1 a server may
-// add, but may not break what an earlier client relies on. Needs the
-// application built; no browser.
+// add, but may not break what an earlier client relies on, also with the
+// blobs feature listed, whose reads must give every capture of a client that
+// uploads no blob as before. Needs the application built; no browser.
 
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
@@ -19,9 +20,12 @@ const execFileP = promisify(execFile);
 await h.scenario('compat-old-verify', async (t) => {
   const release = await h.exportRelease(await h.newDir(h.PREVIOUS_RELEASE), h.RELEASE_CLI_PATHS);
   const verify = join(release, 'cli', 'verify.mjs');
+  const withBlobs = { NETCAPTURE_FEATURES: 'policy,events,blobs' };
   const servers = [
     ['reference server', await h.startReferenceServer({ dataDir: await h.newDir('reference') })],
     ['application', await h.startApp({ dataDir: await h.newDir('app') })],
+    ['reference server with blobs', await h.startReferenceServer({ dataDir: await h.newDir('reference-blobs'), env: withBlobs })],
+    ['application with blobs', await h.startApp({ dataDir: await h.newDir('app-blobs'), env: withBlobs })],
   ];
   for (const [name, server] of servers) {
     const run = await execFileP(process.execPath, [verify, server.url], {

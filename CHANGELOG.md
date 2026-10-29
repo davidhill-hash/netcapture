@@ -72,8 +72,8 @@ project uses [Semantic Versioning](https://semver.org/).
   with it. It sends no more events, and warns, when a reply does not count
   the ones it was sent, and says so when the server does not offer the
   feature.
-- The `blobs` feature's uploads, on both servers, for content stored once
-  per project by its SHA-256: `have` asks which of up to 100 digests a
+- The `blobs` feature's uploads and reads, on both servers, for content
+  stored once per project by its SHA-256: `have` asks which of up to 100 digests a
   project lacks, and `blob` uploads one, as text or as base64 data, which
   the server checks for its length and digest before it stores anything,
   and refuses with 400 when it fails, so that no wrong bytes are ever kept
@@ -90,21 +90,53 @@ project uses [Semantic Versioning](https://semver.org/).
   `refs/<seq>/<sha256>.json` in the capture, written before the chunk and
   never overwritten, so that two uploads of a seq that overlap, as a resend
   racing the original, cannot leave its stored chunk referring to a blob
-  its refs do not list. While the application offers blobs, a
-  store that rate-limits it, as Vercel Blob does, is answered with 503 and
-  `Retry-After`, on every upload, a chunk's included. The feature is
-  not complete: neither server puts a blob's content back into downloads
-  yet, nor removes the blobs no capture refers to, and no client uses it.
+  its refs do not list. The reads that predate the feature give
+  bodies whole, so that a client of release 1.0 reads every body: the HAR
+  download and `view=entry` put the content of the blob an entry's
+  `response.content` or `request.postData` refers to back as its `text`,
+  as UTF-8, or as base64 when the body says it is (`encoding`, or a
+  request's `_encoding`), written as the blob is read, never held whole,
+  the download opening the next few blobs of a chunk while it writes one,
+  and keep its `_blob`; a blob the project lacks reads as `_blobMissing:
+  true`. A chunk that names no `_blob` is still spliced into the download
+  as it is stored, and the references under events' `detail` are never put
+  back. `view=entry&blobs=refs` and the chunk views give entries as stored;
+  `view=blob&digest=sha256:<hex>` serves a blob of the capture's project,
+  its bytes as uploaded, with `application/octet-stream`, `attachment`, a
+  `sandbox` policy and `Repr-Digest`, and never cached, as no response of
+  the API is; `view=search&blobs=on` searches the text blobs refer to too,
+  each once, at most 200 of them and 50 MB a request by what their
+  references say, none further than its reference says, and only for
+  entries that can still be rows, as `blobsSearched` and `blobsSkipped`
+  say; and index rows of an entry with a body in a blob say `hasBody` or
+  `posted`, and `blob: true`. The web UI's entry panel reads an entry as
+  stored, with `blobs=refs`, and no more of a body a blob holds than it
+  shows, with `view=blob`, saying how large the body is when it shows its
+  start only. While the application offers blobs, a store that rate-limits
+  it, as Vercel Blob does, is answered with 503 and `Retry-After`, on every
+  upload, a chunk's included, and on `view=blob` and `view=entry`, which
+  open their blobs before they answer; the download and a search with
+  `blobs=on`, which have sent their 200 by then, are broken off, as when
+  any read fails part way. The feature is not complete: neither server
+  removes the blobs no capture refers to yet, and no client uploads any.
   Both servers therefore offer it, on any storage, only when
   `NETCAPTURE_FEATURES` lists it, to test it; on Vercel Blob it is to stay
   so, since one person recording a whole site can otherwise lock a Hobby
   store for 30 days, and docs/self-hosting.md says what it costs there.
-  docs/protocol.md defines the feature, the ops and what a reference is.
-  The conformance suite checks it under `blobs`, or with `--assume blobs`,
-  with uploads a server must refuse, references to blobs no one uploads,
-  and one upload it must keep, of the empty blob, the one blob a run leaves
-  on a server that conforms, in the project `zzzz-verify`, since no request
-  removes a blob yet.
+  docs/protocol.md defines the feature, the ops, what a reference is and the
+  reads. The conformance
+  suite checks it under `blobs`, or with `--assume blobs`, with uploads a
+  server must refuse, references to blobs no one uploads, and two uploads
+  it must keep, which it reads back, the two blobs a run leaves on a server
+  that conforms, in the project `zzzz-verify`, the same on every run since
+  no request removes a blob yet: the empty blob and 70 bytes of text that
+  name the suite; and that the handshake lists `view=blob` with the
+  feature.
+- On a server with the `blobs` feature, `netcapture index` marks a request
+  whose body the server keeps as a blob `(blob)`, `entry` and `get` give
+  such bodies whole, as the server puts them back, and `netcapture search
+  --blobs on` searches them too, its first line saying how many blobs it
+  read (`2 hits in 1204 requests, 37 blobs searched`).
 - Gzip at rest: while it offers the `blobs` feature, the application stores
   chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
   cent of their size, and a capture's listed size is what is stored. Both
@@ -579,9 +611,10 @@ project uses [Semantic Versioning](https://semver.org/).
   out storage and log events
   (`--secrets keep` and `--events all` keep them, and say the file is then a
   credential); the `x-netcapture-secret` header is never written. It reads
-  the capture through the chunk views, else its HAR download a piece at a
-  time, or a local HAR with `--file`, writes as it reads, and gives the same
-  bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
+  the capture through the chunk views, every body a chunk view gives as a
+  blob reference from its blob, whatever its type, else its HAR download a
+  piece at a time, or a local HAR with `--file`, writes as it reads, and
+  gives the same bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
   to standard output. CI checks the files it writes with py-wacz's `wacz
   validate` and `warcio check`, in a job of their own that does not block a
   merge.
@@ -603,12 +636,19 @@ project uses [Semantic Versioning](https://semver.org/).
   values only as a few masked examples, and where a value came from, never
   the value, and the cache keeps the URLs a later seq is compared with, as
   a redirect's `Location`, by their templates and query names only. A body
-  that a chunk view gives as a blob reference is read
-  again with `view=entry`, so the reports lose no body on a server that
-  stores large bodies once. At most 4 requests are in flight, and a `429` or
-  `503` is sent again after its `Retry-After`. `netcapture cache` says what
-  the cache holds and `cache --clear <project>|all` removes it, `rm`
-  removes a capture's, and `status` names it. `npm run test:compat` also
+  that a chunk view gives as a blob reference is read from its blob with
+  `view=blob`, on a server that lists it, and checked against its digest,
+  so the reports lose no body on a server that stores large bodies once; a
+  body polled again is read once, the last 32 MB of bodies read kept, and
+  a chunk's entries are digested as their bodies come, a few at a time; of
+  a script or a stylesheet within `--max-body`, only the last 1 KB of its
+  blob is kept, where it names its source map; a
+  blob the server lacks, or one longer than its reference says, is a body
+  not seen, and a blob whose bytes do not hash to its digest is an error.
+  At most 4 requests are in flight, and a `429` or `503` is sent again
+  after its `Retry-After`. `netcapture cache` says what the cache holds and
+  `cache --clear <project>|all` removes it, `rm` removes a capture's, and
+  `status` names it. `npm run test:compat` also
   runs the reports against release 1.0.0's reference server.
 - The conformance suite checks that a server accepts a `start` and a `chunk`
   with a field it does not recognise, and that the field does not reach the

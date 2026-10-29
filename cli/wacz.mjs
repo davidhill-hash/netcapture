@@ -605,7 +605,9 @@ export function verdictOf(entry) {
     return why === 'too-large' || why === 'too-large-for-server' ? { reason: 'too-large', detail: why } : why === 'binary' ? { reason: 'binary' } : { reason: 'body-skipped', detail: why };
   }
   if (content._bodyUnavailable) return { reason: 'body-unavailable' };
-  if (!Object.hasOwn(content, 'text') && isObject(content._blob)) return { reason: 'body-unread', detail: 'a blob reference not read again' };
+  if (!Object.hasOwn(content, 'text') && isObject(content._blob)) {
+    return { reason: 'body-unread', detail: content._blobMissing === true ? 'its blob is not on the server' : 'a blob reference not read' };
+  }
   const text = content.text;
   const size = Number(content.size);
   if ((typeof text !== 'string' || text === '') && !(size === 0)) return { reason: 'no-body' };

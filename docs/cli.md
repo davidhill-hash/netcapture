@@ -104,7 +104,10 @@ $ netcapture list --limit 3
 
 Prints what the capture recorded, then one line per request: index, status,
 method, duration, size and URL. `--grep` filters by URL (case-insensitive
-regular expression).
+regular expression). A request without a body says `(no body)`, and one
+whose body a server with the [`blobs` feature](protocol.md#blobs) keeps as a
+blob says `(blob)`: `entry` and `get` give it whole, and `search` reads it
+with `--blobs on`.
 
 The first line is the capture's policy, the settings the extension pinned
 when recording started ([docs/extension.md](extension.md#the-policy)): the
@@ -134,7 +137,9 @@ policy: Network only · bodies text ≤2M · credentials masked · cookies kept
 ### `entry <id> <n>`
 
 Prints one HAR entry as JSON, including headers, POST data and the response
-body. `<n>` is the index shown by `index` and `search`.
+body. `<n>` is the index shown by `index` and `search`. A body a server keeps
+as a blob is in it whole, as the server puts it back: its `text`, beside the
+`_blob` it was stored as.
 
 A row of a live channel, a WebSocket's or an `EventSource`'s handshake entry
 or any of its segments, prints the whole channel: its entries joined as
@@ -516,22 +521,44 @@ server must offer the [`events` feature](protocol.md#events), as for
 `events`. Outlines are listed with `events --kind outline`, and are lines
 of `timeline` too.
 
-### `search <id> <text> [--in url|body|all] [--limit <n>]`
+### `search <id> <text> [--in url|body|all] [--limit <n>] [--blobs on|off]`
 
 Case-insensitive substring search across request URLs, POST data and response
 bodies. `--in` restricts the search; the default is `all`. `--limit` defaults
 to 50 and is capped at 500.
 
+A CLI of release 1.0 has no `--blobs`: on a server with the `blobs` feature
+its search does not read the bodies kept as blobs, and finds fewer hits in a
+capture that has some than this CLI finds with `--blobs on`.
+
+A body a server with the [`blobs` feature](protocol.md#blobs) keeps as a
+blob is searched only with `--blobs on`, which reads each blob a request
+refers to, at most 200 and 50 MB of them a search on these servers: the first
+line then says how many it read, and how many it did not, past those bounds
+or not on the server. A server
+without the feature keeps no blob, and searches as it would without
+`--blobs on`.
+
+```
+$ netcapture search 20260909-164200-checkout tea-01 --blobs on
+2 hits in 1204 requests, 37 blobs searched
+  214  500 POST https://shop.example.com/api/checkout
+  377  200 POST https://shop.example.com/api/cart
+```
+
 Bodies are matched as they are stored. A binary body is stored as base64, a
 response body marked `content.encoding: "base64"` and a request body marked
 `postData._encoding: "base64"`, and is matched as that base64 text, not as the
 bytes it decodes to: text inside a binary body, such as a field of a protobuf
-or gRPC-web message, is not found.
+or gRPC-web message, is not found. A binary body a server keeps as a blob is
+not searched at all, `--blobs on` or not.
 
 ### `get <id> [--out <file>]`
 
 Downloads the complete capture as a HAR file. The default file name is
-`<id>.har`.
+`<id>.har`. A server with the [`blobs` feature](protocol.md#blobs) puts back
+the bodies it keeps as blobs, so that the file is a HAR whole in itself;
+the snapshots and screenshots page activity refers to stay references.
 
 ### `import <file.har> [--project <name>] [--label <text>]`
 
@@ -572,7 +599,7 @@ download a piece at a time, and keep what they read in a local cache (see
 | `--origin <host>` | Only this origin: a host, or an origin |
 | `--rules <file>` | Rules for templates, endpoints and screens ([Rules](export.md#rules)) |
 | `--refresh <id>\|all` | Read these captures again, whatever the cache holds |
-| `--max-body <size>` | The largest body read again from a blob reference, `5M` by default |
+| `--max-body <size>` | The largest body read from a blob, `5M` by default |
 | `--format text\|json` | `json` prints the [inventory format](export.md#the-inventory-format) |
 
 #### `endpoints [--types api|all] [report flags]`
@@ -834,7 +861,7 @@ built and does not list its chunk views yet:
 ```
 $ netcapture verify http://localhost:8080 --assume chunks
 ...
-All 121 checks passed. http://localhost:8080 conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed)).
+All 122 checks passed. http://localhost:8080 conforms to netcapture protocol 1 (features: policy; views: chunks, chunk (assumed)).
 ```
 
 ### Project lookup

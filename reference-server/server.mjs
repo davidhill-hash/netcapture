@@ -26,6 +26,7 @@ import { createServer } from 'node:http';
 import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createGunzip, gunzip, gzip } from 'node:zlib';
+import { pipeline as pipe } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
@@ -42,14 +43,15 @@ const MAX_POLICY_BYTES = 4096;
 // names given, and a name it does not implement is reported when it starts.
 // A feature not listed is not used either: the server then behaves as one
 // without it, which ignores a start's policy and a chunk's events, as it
-// ignores any field it does not recognise, does not know the views events
-// and event, and answers the ops have and blob as ops it does not know.
+// ignores any field it does not recognise, does not know the views events,
+// event and blob, puts no blob back into a read, and answers the ops have and
+// blob as ops it does not know.
 //
 // Blobs are listed only when named. A server lists a feature only when it
 // implements the whole of it, and this one stores blobs and the references to
-// them but does not yet put them back into the reads, nor remove the ones no
-// capture refers to (docs/protocol.md, Feature `blobs`). Named, they can be
-// tested before that.
+// them, and puts them back into the reads, but does not yet remove the ones
+// no capture refers to (docs/protocol.md, Feature `blobs`). Named, they can
+// be tested before that.
 
 const IMPLEMENTED_FEATURES = ['policy', 'events', 'blobs'];
 /** Implemented, and listed only when NETCAPTURE_FEATURES names them. */
@@ -472,6 +474,206 @@ async function writeBlob(project, digest, bytes) {
   await writeDurably(tmp, data, path);
 }
 
+// --- reading blobs back (the blobs feature) ----------------------------------
+//
+// The reads that predate the feature give bodies whole: the HAR download and
+// view=entry put the content of the blob an entry's response.content or
+// request.postData refers to back in place, as its `text`, so that a client
+// of release 1.0 reads every body; view=entry&blobs=refs and the chunk views
+// give the entry as stored. view=blob serves a blob's bytes, and
+// view=search&blobs=on searches text blobs too. The references under an
+// event's detail are never put back: a reader of events reads them with
+// view=blob.
+
+/** The most blobs one view=search&blobs=on reads. */
+const MAX_BLOB_SEARCHES = 200;
+/**
+ * The most bytes of blobs one view=search&blobs=on reads, by the `bytes`
+ * their references give: 50 MB, which bounds a search's time. A blob is read
+ * no further than its reference says, so a reference that says less than
+ * its blob holds cannot take a search past it.
+ */
+const MAX_BLOB_SEARCH_BYTES = 50_000_000;
+
+/**
+ * A project's blob as a stream of the bytes uploaded, unpacked from the gzip
+ * it is stored in when its file begins as gzip does (see writeBlob()), or
+ * null when the project has no blob at that digest: no file, or a file of no
+ * bytes where a blob that has some belongs, as hasBlob() reads it. The
+ * caller reads the stream, or destroys it, which closes the file.
+ */
+async function openBlob(project, digest) {
+  const path = blobPath(project, digest);
+  if (!path) return null;
+  let handle;
+  try {
+    handle = await open(path, 'r');
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'EISDIR') return null;
+    throw err;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || (info.size === 0 && digest !== EMPTY_DIGEST)) {
+      await handle.close();
+      return null;
+    }
+    const head = Buffer.alloc(2);
+    const { bytesRead } = await handle.read(head, 0, 2, 0);
+    const source = handle.createReadStream({ start: 0 });
+    if (!isGzip(head.subarray(0, bytesRead))) return source;
+    // A failure of either ends the other, and the reader sees it.
+    const out = createGunzip();
+    pipe(source, out, () => {});
+    return out;
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+/** Whether a body's blob holds bytes its text gives in base64: a response's content says so by `encoding`, a request's postData by `_encoding`. */
+const isBase64 = (holder) => holder.encoding === 'base64' || holder._encoding === 'base64';
+
+/**
+ * The references of an entry that reads put back, request.postData first,
+ * as { at, member, holder, digest, bytes, base64 }: references
+ * (referenceDigest()) in the two places a body is, and nowhere else.
+ */
+function entryReferences(entry) {
+  const found = [];
+  if (!isObject(entry)) return found;
+  for (const [at, member] of [['request', 'postData'], ['response', 'content']]) {
+    const holder = isObject(entry[at]) ? entry[at][member] : undefined;
+    const digest = referenceDigest(holder);
+    if (digest) found.push({ at, member, holder, digest, bytes: holder._blob.bytes, base64: isBase64(holder) });
+  }
+  return found;
+}
+
+/**
+ * A blob's bytes as the inside of a JSON string, piece by piece, as they are
+ * read: their base64, in pieces of whole groups of 3 bytes, or their UTF-8
+ * decoded, a character cut across two pieces kept for the next, each piece
+ * escaped as JSON escapes the whole string. A byte order mark is kept, as
+ * part of the text; bytes that are not UTF-8 read as U+FFFD.
+ */
+async function* blobText(source, base64) {
+  if (base64) {
+    let carry = Buffer.alloc(0);
+    for await (const piece of source) {
+      const bytes = carry.length ? Buffer.concat([carry, piece]) : piece;
+      const whole = bytes.length - (bytes.length % 3);
+      if (whole) yield bytes.subarray(0, whole).toString('base64');
+      carry = Buffer.from(bytes.subarray(whole));
+    }
+    if (carry.length) yield carry.toString('base64');
+    return;
+  }
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  for await (const piece of source) {
+    const text = decoder.decode(piece, { stream: true });
+    if (text) yield JSON.stringify(text).slice(1, -1);
+  }
+  const rest = decoder.decode();
+  if (rest) yield JSON.stringify(rest).slice(1, -1);
+}
+
+/**
+ * An entry as JSON, piece by piece, with the content of each blob it refers
+ * to put back as the reference's `text`, streamed from the blob, so that a
+ * body of any size is never held whole. The reference keeps its `_blob`; one
+ * to a blob the project lacks gains `_blobMissing: true` instead. The entry
+ * is written with a marker in each text's place, which no entry can hold,
+ * and the blob's text is written where the marker is.
+ */
+async function* rehydrated(entry, project) {
+  const refs = entryReferences(entry);
+  if (!refs.length) {
+    yield JSON.stringify(entry);
+    return;
+  }
+  const sources = [];
+  try {
+    for (const ref of refs) sources.push(await openBlob(project, ref.digest));
+    let json;
+    let markers;
+    do {
+      const base = `netcapture-blob-${randomUUID()}`;
+      markers = refs.map((_, i) => (sources[i] ? `"${base}-${i}"` : null));
+      // A copy, member by member, with spread: a member named __proto__ stays one.
+      let copy = entry;
+      refs.forEach(({ at, member, holder }, i) => {
+        const filled = sources[i] ? { ...holder, text: markers[i].slice(1, -1) } : { ...holder, _blobMissing: true };
+        copy = { ...copy, [at]: { ...copy[at], [member]: filled } };
+      });
+      json = JSON.stringify(copy);
+      // Again, in the unlikely event that the entry held a marker already.
+    } while (markers.some((marker) => marker && json.indexOf(marker) !== json.lastIndexOf(marker)));
+    const order = refs.map((_, i) => i).filter((i) => markers[i]).sort((a, b) => json.indexOf(markers[a]) - json.indexOf(markers[b]));
+    let from = 0;
+    for (const i of order) {
+      const at = json.indexOf(markers[i]);
+      yield `${json.slice(from, at)}"`;
+      yield* blobText(sources[i], refs[i].base64);
+      yield '"';
+      from = at + markers[i].length;
+    }
+    yield json.slice(from);
+  } finally {
+    for (const source of sources) source?.destroy();
+  }
+}
+
+/**
+ * Whether a blob's text holds `needle`, already in lower case, whatever the
+ * case of the text: read piece by piece, the end of each piece, as long as
+ * the needle less one character, kept to be searched with the next, so that
+ * a needle cut across two pieces is found. Null for a blob the project
+ * lacks, and for one that holds more than `most` bytes, which is read no
+ * further once it has.
+ */
+async function blobHas(project, digest, needle, most = Infinity) {
+  const source = await openBlob(project, digest);
+  if (!source) return null;
+  let length = 0;
+  try {
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const keep = needle.length - 1;
+    let carry = '';
+    const has = (text) => {
+      if (text.toLowerCase().includes(needle)) return true;
+      carry = keep ? text.slice(-keep) : '';
+      // Not half a character either.
+      if (/^[\udc00-\udfff]/.test(carry)) carry = text.slice(-keep - 1);
+      return false;
+    };
+    for await (const piece of source) {
+      length += piece.length;
+      if (length > most) return null;
+      if (has(carry + decoder.decode(piece, { stream: true }))) return true;
+    }
+    return has(carry + decoder.decode());
+  } finally {
+    source.destroy();
+  }
+}
+
+/**
+ * The headers of view=blob: bytes of no type, which a browser saves rather
+ * than shows, and runs nothing of in a sandbox with nothing allowed; and the
+ * digest, as Repr-Digest gives one, so that a client can check what it was
+ * sent. Never cached, as no response of the API is (API_HEADERS): the
+ * secret is a header, and a browser's cache keys a response on its URL, so
+ * a blob it kept would be given to a request without the secret.
+ */
+const blobHeaders = (hex) => ({
+  'content-type': 'application/octet-stream',
+  'content-disposition': `attachment; filename="${hex}"`,
+  'content-security-policy': "sandbox; default-src 'none'",
+  'repr-digest': `sha-256=:${Buffer.from(hex, 'hex').toString('base64')}:`,
+});
+
 // --- the four routes --------------------------------------------------------
 
 /**
@@ -533,7 +735,7 @@ async function ingest(req, res, url) {
       storage: `filesystem (${ROOT})`,
       maxChunkBytes: MAX_CHUNK_BYTES,
       encodings: ['gzip', 'identity'],
-      views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk', ...(EVENTS ? ['events', 'event'] : [])],
+      views: ['index', 'entry', 'search', 'projects', 'chunks', 'chunk', ...(EVENTS ? ['events', 'event'] : []), ...(BLOBS ? ['blob'] : [])],
       features: FEATURES,
       ui: '/captures',
     });
@@ -800,33 +1002,40 @@ async function stream(res, parts, extra = {}) {
 /** The `type` of an entry's _initiator or _target, when it is an object that has one. */
 const typeOf = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value.type : undefined);
 
-const summarise = (entry, n) => ({
-  n,
-  at: entry.startedDateTime,
-  ms: Math.round(entry.time ?? 0),
-  method: entry.request?.method,
-  url: entry.request?.url,
-  status: entry.response?.status,
-  type: entry._resourceType,
-  mime: entry.response?.content?.mimeType,
-  size: entry.response?.content?.size ?? entry.response?.bodySize,
-  hasBody: Boolean(entry.response?.content?.text),
-  posted: Boolean(entry.request?.postData?.text),
-  tab: entry._tabId,
-  error: entry._error,
-  // The events feature: what joins an entry to the events, each when the
-  // entry has it. Events name a page, a frame and a request by these.
-  ...(EVENTS
-    ? {
-        page: entry.pageref,
-        frame: entry._frameId,
-        req: entry._requestId,
-        initiator: typeOf(entry._initiator),
-        op: entry._operation,
-        target: typeOf(entry._target),
-      }
-    : {}),
-});
+const summarise = (entry, n) => {
+  // The blobs feature: a body a blob holds is a body, which the reads put
+  // back, and `blob` says the row has one.
+  const inBlob = (holder) => BLOBS && referenceDigest(holder) !== null;
+  const blob = inBlob(entry.response?.content) || inBlob(entry.request?.postData);
+  return {
+    n,
+    at: entry.startedDateTime,
+    ms: Math.round(entry.time ?? 0),
+    method: entry.request?.method,
+    url: entry.request?.url,
+    status: entry.response?.status,
+    type: entry._resourceType,
+    mime: entry.response?.content?.mimeType,
+    size: entry.response?.content?.size ?? entry.response?.bodySize,
+    hasBody: Boolean(entry.response?.content?.text) || inBlob(entry.response?.content),
+    posted: Boolean(entry.request?.postData?.text) || inBlob(entry.request?.postData),
+    tab: entry._tabId,
+    error: entry._error,
+    // The events feature: what joins an entry to the events, each when the
+    // entry has it. Events name a page, a frame and a request by these.
+    ...(EVENTS
+      ? {
+          page: entry.pageref,
+          frame: entry._frameId,
+          req: entry._requestId,
+          initiator: typeOf(entry._initiator),
+          op: entry._operation,
+          target: typeOf(entry._target),
+        }
+      : {}),
+    ...(blob ? { blob: true } : {}),
+  };
+};
 
 async function captureRoute(req, res, url, rawId) {
   if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
@@ -944,6 +1153,17 @@ async function captureRoute(req, res, url, rawId) {
     return json(res, 404, { error: 'out of range', count: i });
   }
 
+  // The blobs feature: a blob of the capture's project, by its digest,
+  // whether or not this capture refers to it. It needs a capture that
+  // exists, as every view does, which keeps the route's checks the same.
+  if (view === 'blob' && BLOBS) {
+    const hex = DIGEST.exec(url.searchParams.get('digest') ?? '')?.[1];
+    if (!hex) return json(res, 400, { error: 'digest must be sha256: and 64 lowercase hex digits' });
+    const source = await openBlob(project, `sha256:${hex}`);
+    if (!source) return json(res, 404, { error: 'no such blob' });
+    return stream(res, source, blobHeaders(hex));
+  }
+
   if (view === 'entry') {
     // Number(null) is 0, so a missing n would otherwise mean entry 0. A chunk
     // that cannot be read is a 500, never skipped, which would answer with
@@ -953,7 +1173,19 @@ async function captureRoute(req, res, url, rawId) {
     if (!raw || !Number.isInteger(n) || n < 0) return json(res, 400, { error: 'n required' });
     let i = 0;
     for await (const entries of chunkEntriesOf(capture)) {
-      if (n < i + entries.length) return json(res, 200, { capture: id, n, entry: entries[n - i] });
+      if (n < i + entries.length) {
+        const entry = entries[n - i];
+        // The blobs feature: the bodies blobs hold put back, streamed from
+        // the blobs; with blobs=refs, the entry as stored.
+        if (BLOBS && url.searchParams.get('blobs') !== 'refs' && entryReferences(entry).length) {
+          return stream(res, (async function* () {
+            yield `{"capture":${JSON.stringify(id)},"n":${n},"entry":`;
+            yield* rehydrated(entry, project);
+            yield '}';
+          })());
+        }
+        return json(res, 200, { capture: id, n, entry });
+      }
       i += entries.length;
     }
     return json(res, 404, { error: 'out of range', count: i });
@@ -965,23 +1197,65 @@ async function captureRoute(req, res, url, rawId) {
     const where = url.searchParams.get('in') ?? 'all';
     const limit = Math.min(500, Number(url.searchParams.get('limit')) || 50);
     const needle = q.toLowerCase();
+    // The blobs feature: with blobs=on, the text bodies blobs hold are
+    // searched too, unless only URLs are: each blob once, at most
+    // MAX_BLOB_SEARCHES and MAX_BLOB_SEARCH_BYTES a request, the others
+    // counted as skipped, as is a blob the project lacks or one that holds
+    // more than its reference says. A blob is read only for an entry that can
+    // still be a row: one whose URL and inline bodies do not match, while
+    // the hits before it are below the limit. A blob a body refers to in
+    // base64 is not searched; an inline body is searched as its text,
+    // base64 included, as in release 1.0.
+    const blobSearch = BLOBS && url.searchParams.get('blobs') === 'on';
+    const found = new Map();
+    const skipped = new Set();
+    let tried = 0;
+    let asked = 0;
+    const textRefs = (entry) => (blobSearch && where !== 'url' ? entryReferences(entry).filter((ref) => !ref.base64) : []);
     return stream(res, (async function* () {
       yield `{"capture":${JSON.stringify(id)},"q":${JSON.stringify(q)},"in":${JSON.stringify(where)},"entries":[`;
       let n = 0;
       let hits = 0;
+      const matches = (entry) => {
+        const url_ = entry.request?.url ?? '';
+        const post = entry.request?.postData?.text ?? '';
+        const body = entry.response?.content?.text ?? '';
+        const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
+        return hay.toLowerCase().includes(needle);
+      };
+      /**
+       * Whether one of the text blobs of `entry` holds the needle, each read
+       * once a request: all of an entry's are read, as the application reads
+       * them, so that both count the same blobs searched.
+       */
+      const inBlobs = async (entry) => {
+        let any = false;
+        for (const { digest, bytes } of textRefs(entry)) {
+          if (!found.has(digest) && !skipped.has(digest)) {
+            if (tried >= MAX_BLOB_SEARCHES || asked + bytes > MAX_BLOB_SEARCH_BYTES) {
+              skipped.add(digest);
+              continue;
+            }
+            tried += 1;
+            asked += bytes;
+            const has = await blobHas(project, digest, needle, bytes);
+            if (has === null) skipped.add(digest);
+            else found.set(digest, has);
+          }
+          if (found.get(digest) === true) any = true;
+        }
+        return any;
+      };
       for await (const entries of chunkEntriesOf(capture)) {
         let rows = '';
         for (const entry of entries) {
-          const url_ = entry.request?.url ?? '';
-          const post = entry.request?.postData?.text ?? '';
-          const body = entry.response?.content?.text ?? '';
-          const hay = where === 'url' ? url_ : where === 'body' ? `${post}\n${body}` : `${url_}\n${post}\n${body}`;
-          if (hits < limit && hay.toLowerCase().includes(needle)) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
+          if (hits < limit && (matches(entry) || (blobSearch && (await inBlobs(entry))))) rows += (hits++ ? ',' : '') + JSON.stringify(summarise(entry, n));
           n += 1;
         }
         if (rows) yield rows;
       }
-      yield `],"scanned":${n},"hits":${hits}}`;
+      const blobs = blobSearch ? `,"blobsSearched":${found.size},"blobsSkipped":${skipped.size}` : '';
+      yield `],"scanned":${n},"hits":${hits}${blobs}}`;
     })());
   }
 
@@ -1013,7 +1287,22 @@ async function captureRoute(req, res, url, rawId) {
       for (const path of paths) {
         const text = await readText(path);
         if (text === null) continue;
-        const inner = arrayText(text, 'chunk').slice(1, -1).trim();
+        const stored = arrayText(text, 'chunk');
+        // The blobs feature: a chunk that refers to blobs is read, and its
+        // entries written with the bodies the blobs hold put back. Only a
+        // chunk whose text names a `_blob` can, so no other is parsed.
+        if (BLOBS && stored.includes('"_blob"')) {
+          const entries = JSON.parse(stored);
+          if (entries.some((entry) => entryReferences(entry).length)) {
+            for (const entry of entries) {
+              if (!first) yield ',';
+              first = false;
+              yield* rehydrated(entry, project);
+            }
+            continue;
+          }
+        }
+        const inner = stored.slice(1, -1).trim();
         if (!inner) continue;
         yield first ? inner : `,${inner}`;
         first = false;

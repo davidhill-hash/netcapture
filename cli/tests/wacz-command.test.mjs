@@ -5,7 +5,8 @@
 // a local --file, the same archive, index, pages and lists each way, its
 // _capture read after the entries as Save .har gives it too; through
 // a server that gives bodies as blob references in its chunk views, each
-// read again with view=entry and taken only when it is the chunk's request;
+// read from its blob with view=blob, and one the server lacks left out as
+// not read;
 // to standard output, with the summary on standard error; the same bytes
 // with SOURCE_DATE_EPOCH; what it prints; --secrets keep and --events all
 // said to make a credential; netcapture's secret nowhere; clear refusals,
@@ -34,7 +35,7 @@ import { promisify } from 'node:util';
 
 import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
 import { CliError, createClient } from '../lib/client.mjs';
-import { CONCURRENCY, createReader, isBlobReference } from '../inventory/reader.mjs';
+import { CONCURRENCY, blobBodies, createReader } from '../inventory/reader.mjs';
 import { parseRules } from '../inventory/rules.mjs';
 import { parseCdx, plainOf, readWacz } from './wacz-read.mjs';
 
@@ -110,8 +111,9 @@ async function upload(base, id, { log }, { size = 9 } = {}) {
 /**
  * A proxy in front of `target` that can say the server has no chunk views,
  * as a server of release 1.0 has none; give the bodies of its chunk views
- * as blob references, as one with the blobs feature does; with
- * `swapEntries` answer view=entry with another entry; and with `answer`,
+ * as blob references, as one with the blobs feature does, and serve their
+ * blobs with view=blob, which it lists, but those `lacks(digest)` is true
+ * for; and with `answer`,
  * answer a request itself when answer(url) gives { status, body }, never
  * answer it for { stall: true }, and stop after the first `cutAt` bytes of
  * the upstream's answer for { cutAt }, the request then held open; with
@@ -119,8 +121,9 @@ async function upload(base, id, { log }, { size = 9 } = {}) {
  * is every request it was sent; `held` counts those held open, and those of
  * them the client closed.
  */
-async function startProxy(target, { noChunkViews = false, blobs = false, swapEntries = false, answer = null, rewrite = null } = {}) {
+async function startProxy(target, { noChunkViews = false, blobs = false, lacks = () => false, answer = null, rewrite = null } = {}) {
   const log = [];
+  const stored = new Map();
   const held = { open: 0, closed: 0 };
   const hold = (req) => {
     held.open += 1;
@@ -135,12 +138,18 @@ async function startProxy(target, { noChunkViews = false, blobs = false, swapEnt
       res.writeHead(own.status, { 'content-type': 'text/html' });
       return res.end(own.body);
     }
-    if (swapEntries && url.searchParams.get('view') === 'entry') url.searchParams.set('n', String(Number(url.searchParams.get('n')) ^ 1));
+    if (blobs && url.searchParams.get('view') === 'blob') {
+      const digest = url.searchParams.get('digest');
+      const bytes = lacks(digest) ? undefined : stored.get(digest);
+      res.writeHead(bytes ? 200 : 404, { 'content-type': bytes ? 'application/octet-stream' : 'application/json' });
+      return res.end(bytes ?? JSON.stringify({ error: 'no such blob' }));
+    }
     const upstream = await fetch(`${target}${url.pathname}${url.search}`, { headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     let body = Buffer.from(await upstream.arrayBuffer());
-    if (url.pathname === '/api/ingest' && noChunkViews) {
+    if (url.pathname === '/api/ingest' && (noChunkViews || blobs)) {
       const caps = JSON.parse(body);
-      caps.views = caps.views.filter((v) => v !== 'chunks' && v !== 'chunk');
+      caps.views = caps.views.filter((v) => !(noChunkViews && (v === 'chunks' || v === 'chunk')));
+      if (blobs) caps.views.push('blob');
       body = Buffer.from(JSON.stringify(caps));
     }
     if (blobs && url.searchParams.get('view') === 'chunk' && upstream.ok) {
@@ -148,8 +157,10 @@ async function startProxy(target, { noChunkViews = false, blobs = false, swapEnt
       for (const entry of chunk.entries) {
         for (const holder of [entry.response?.content, entry.request?.postData]) {
           if (!holder || typeof holder.text !== 'string' || !holder.text) continue;
-          const bytes = Buffer.from(holder.text, holder.encoding === 'base64' ? 'base64' : 'utf8');
-          holder._blob = { digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, bytes: bytes.length };
+          const bytes = Buffer.from(holder.text, holder.encoding === 'base64' || holder._encoding === 'base64' ? 'base64' : 'utf8');
+          const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+          stored.set(digest, bytes);
+          holder._blob = { digest, bytes: bytes.length };
           delete holder.text;
         }
       }
@@ -273,21 +284,26 @@ try {
   const blobs = await startProxy(base, { blobs: true });
   proxies.push(blobs);
   const viaBlobs = await run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, 'via-blobs.wacz')], { base: blobs.base });
-  const withBodies = NETWORK.log.entries.map((e, n) => [e, n]).filter(([e]) => e.response.content.text || e.request.postData?.text);
-  check('a body a chunk view gives as a blob reference is read again with view=entry, whatever its type, and the WACZ is the same', () => {
+  const digestOf = (holder) => `sha256:${createHash('sha256').update(Buffer.from(holder.text, holder.encoding === 'base64' || holder._encoding === 'base64' ? 'base64' : 'utf8')).digest('hex')}`;
+  const withBodies = NETWORK.log.entries.flatMap((e) => [e.request.postData, e.response.content]).filter((h) => h?.text).map(digestOf);
+  check('a body a chunk view gives as a blob reference is read from its blob with view=blob, whatever its type, and the WACZ is the same', () => {
     assert.equal(viaBlobs.code, 0, viaBlobs.stderr);
     sameTraffic(netWacz, readWacz(readFileSync(join(dir, 'via-blobs.wacz'))));
-    const asked = blobs.log.filter((u) => /view=entry/.test(u)).map((u) => Number(new URL(u, 'http://x').searchParams.get('n')));
-    assert.deepEqual(asked.sort((a, b) => a - b), withBodies.map(([, n]) => n));
+    const asked = blobs.log.filter((u) => /view=blob/.test(u)).map((u) => new URL(u, 'http://x').searchParams.get('digest'));
+    // Each once: a body the same as another's is read once.
+    assert.deepEqual(asked.sort(), [...new Set(withBodies)].sort());
+    assert.ok(!blobs.log.some((u) => /view=entry/.test(u)), 'no entry is read again');
   });
-  const swapped = await startProxy(base, { blobs: true, swapEntries: true });
-  proxies.push(swapped);
-  const viaSwapped = await run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, 'via-swapped.wacz')], { base: swapped.base });
-  check('an entry view=entry gives that is another request is not taken: its body is left out as not read', () => {
-    assert.equal(viaSwapped.code, 0, viaSwapped.stderr);
-    const w = readWacz(readFileSync(join(dir, 'via-swapped.wacz')));
+  // The first JSON response's blob, which the server lacks.
+  const lost = digestOf(NETWORK.log.entries.find((e) => /json/.test(e.response.content.mimeType ?? '') && e.response.content.text).response.content);
+  const lacking = await startProxy(base, { blobs: true, lacks: (digest) => digest === lost });
+  proxies.push(lacking);
+  const viaLacking = await run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, 'via-lacking.wacz')], { base: lacking.base });
+  check("a body whose blob the server lacks is left out as not read, and says so", () => {
+    assert.equal(viaLacking.code, 0, viaLacking.stderr);
+    const w = readWacz(readFileSync(join(dir, 'via-lacking.wacz')));
     const skipped = w.files.get('netcapture/skipped.jsonl').toString().trim().split('\n').map((l) => JSON.parse(l));
-    assert.ok(skipped.some((s) => s.reason === 'body-unread'), JSON.stringify(skipped.map((s) => s.reason)));
+    assert.ok(skipped.some((s) => s.reason === 'body-unread' && s.detail === 'its blob is not on the server'), JSON.stringify(skipped.map((s) => [s.reason, s.detail])));
     assert.ok(w.index.length < netWacz.index.length);
   });
 
@@ -297,7 +313,7 @@ try {
   const row = { id: NET_ID, entries: NETWORK.log.entries.length };
   const drain = async (reader) => {
     let entries = 0;
-    for await (const item of reader.items(row, PROJECT, { want: () => false })) if (item.kind === 'entry') entries += 1;
+    for await (const item of reader.items(row, PROJECT, { bodies: () => [] })) if (item.kind === 'entry') entries += 1;
     return entries;
   };
   const outcome = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
@@ -324,7 +340,7 @@ try {
   const early = await outcome(
     within(
       (async () => {
-        for await (const item of readerOf(stallLater.base).items(row, PROJECT, { want: () => false })) if (item.kind === 'entry') break;
+        for await (const item of readerOf(stallLater.base).items(row, PROJECT, { bodies: () => [] })) if (item.kind === 'entry') break;
       })(),
       20_000,
     ),
@@ -347,15 +363,14 @@ try {
   proxies.push(asBlobs);
   const heldBlobs = await startProxy(base, { blobs: true, rewrite: (url, json) => (url.searchParams.get('view') === 'chunks' ? { ...json, chunks: json.chunks.map((c) => ({ ...c, bytes: 40_000_000 })) } : json) });
   proxies.push(heldBlobs);
-  const holdsBlobRef = (entry) => isBlobReference(entry?.response?.content) || isBlobReference(entry?.request?.postData);
-  /** At the first entry: how many view=entry and view=chunk requests the proxy had been sent; and how many entries came, with their bodies. */
+  /** At the first entry: how many view=blob and view=chunk requests the proxy had been sent; and how many entries came, with their bodies. */
   const firstSeen = async (proxy) => {
     let first = null;
     let bodies = 0;
     let entries = 0;
-    for await (const item of readerOf(proxy.base).items({ id: MANY_ID, entries: 60 }, PROJECT, { want: holdsBlobRef })) {
+    for await (const item of readerOf(proxy.base).items({ id: MANY_ID, entries: 60 }, PROJECT, { bodies: blobBodies })) {
       if (item.kind !== 'entry') continue;
-      first ??= { entry: proxy.log.filter((u) => /view=entry/.test(u)).length, chunk: proxy.log.filter((u) => /view=chunk&/.test(u)).length };
+      first ??= { entry: proxy.log.filter((u) => /view=blob/.test(u)).length, chunk: proxy.log.filter((u) => /view=chunk&/.test(u)).length };
       entries += 1;
       if (typeof item.value.response.content.text === 'string') bodies += 1;
     }
@@ -363,7 +378,7 @@ try {
   };
   const windowed = await firstSeen(asBlobs);
   const byBytes = await firstSeen(heldBlobs);
-  check('the export holds a few bodies read again at a time, not a chunk\'s: each is read as its entry comes, at most 4 ahead', () => {
+  check("the export holds a few bodies read from blobs at a time, not a chunk's: each is read as its entry comes, at most 4 ahead", () => {
     assert.deepEqual([windowed.entries, windowed.bodies], [60, 60]);
     assert.ok(windowed.entry <= 1 + CONCURRENCY, `${windowed.entry} bodies read before the first entry was taken`);
   });
@@ -440,9 +455,9 @@ try {
   const ESCAPES = '\u001b]0;pwned\u0007\u001b[2J\u001b]8;;https://example.test/\u0007here\u001b]8;;\u0007';
   const hostile = [];
   const listing = (url) => url.pathname === '/api/captures' && url.searchParams.has('before');
-  for (const [view, status] of [['chunk', 200], ['chunks', 500], ['entry', 200], ['listing', 200], ['listing', 502]]) {
+  for (const [view, status] of [['chunk', 200], ['chunks', 500], ['blob', 200], ['blob', 502], ['listing', 200], ['listing', 502]]) {
     const asked = (url) => (view === 'listing' ? listing(url) : url.searchParams.get('view') === view);
-    const proxy = await startProxy(base, { blobs: view === 'entry', answer: (url) => (asked(url) ? { status, body: `${ESCAPES} not JSON <html>` } : null) });
+    const proxy = await startProxy(base, { blobs: view === 'blob', answer: (url) => (asked(url) ? { status, body: `${ESCAPES} not JSON <html>` } : null) });
     proxies.push(proxy);
     hostile.push([view, status, await run(['export', NET_ID, '--format', 'wacz', '--out', join(dir, `hostile-${view}-${status}.wacz`)], { base: proxy.base })]);
   }
@@ -450,7 +465,7 @@ try {
     for (const [view, status, r] of hostile) {
       assert.equal(r.code, 1, `view=${view}: ${r.stderr}`);
       assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(r.stderr), `view=${view}: ${JSON.stringify(r.stderr)}`);
-      assert.match(r.stderr, status === 200 ? /not JSON/ : /^50[02] [A-Za-z ]+: \\u001b\]0;pwned/, `view=${view}`);
+      assert.match(r.stderr, status !== 200 ? /^50[02] [A-Za-z ]+: \\u001b\]0;pwned/ : view === 'blob' ? /does not hash to its digest/ : /not JSON/, `view=${view}`);
     }
   });
   check('--out naming a directory is refused before the capture is read, and a failure to write is said as --out\'s, not the HAR\'s', () => {

@@ -13,14 +13,26 @@
 // flows, since the cache keeps where values came from and never the values.
 //
 // Chunk views return entries as stored. A body stored as a blob reference
-// (`_blob`, with no `text`; docs/protocol.md) is read again whole with
-// view=entry, which puts it back, when it is a body the digests read and no
-// larger than --max-body: an API call's request body, and its response
-// whatever its type says but an image, audio, video or a font, as JSON is
-// sniffed whatever the type (digest.mjs), and a document's HTML; never a
-// static file's. So a report loses no body on a server with blobs, at one
-// more request per such entry. Entries are numbered across the chunks in
-// seq order, as view=index numbers them.
+// (`_blob`, with no `text`; docs/protocol.md) is read from its blob with
+// view=blob, which a server with the blobs feature lists, and put back as
+// the reference's `text`, as the server's download puts it back, when it is
+// a body the digests read and no larger than --max-body: an API call's
+// request body, and its response whatever its type says but an image,
+// audio, video or a font, as JSON is sniffed whatever the type
+// (digest.mjs), and a document's HTML; never a static file's, but for the
+// last 1 KB of a script or a stylesheet, where it names its source map,
+// which is read from the rest of its blob as it comes and nothing else of
+// it kept (BODY_TAIL). So a report loses no body on a server with blobs, at
+// one more request per such body.
+// A body polled again, which blobs exist to store once, is read once while
+// the reader holds it, and every entry that has it is given the same text:
+// the bodies read lately are kept, up to BODY_CACHE_BYTES. A blob's bytes
+// are checked against its digest before they are taken: a server that
+// gives other bytes is an error, and one that gives more than the
+// reference says is a body not seen. A blob the server lacks is a body not
+// seen, marked `_blobMissing` as the server's download marks it, and on a
+// server that lists no view=blob every reference is one, as its download
+// gives it.
 //
 // At most 4 requests are in flight at once, and one the server answers
 // 429 or 503 is sent again after its Retry-After, or a backoff, as is one
@@ -29,22 +41,24 @@
 // is an error. Chunks are
 // read 4 seqs ahead of the one being digested, and no more than 64 MB of
 // them past the first by the sizes the chunk list gives, and held only
-// until it is, so that a capture of any size is never held whole; a
-// chunk's bodies are read again before the chunks after it.
+// until it is, so that a capture of any size is never held whole. A
+// chunk's bodies are read from their blobs before the chunks after it,
+// each entry's as it comes, at most 4 entries ahead of the one digested,
+// which is let go of once it is, so that the reader holds a few bodies at
+// a time besides those it keeps, never a chunk's.
 //
 // items() reads one capture the same way and gives its pages, entries and
 // events as they are, for the WACZ export (cli/commands/wacz.mjs), which
-// reads every body stored as a blob reference again: each as its entry
-// comes, at most 4 ahead, so that it holds a few bodies at a time, never a
-// chunk's.
+// reads every body stored as a blob reference.
 
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
 
 import { CliError, IDLE_MS, StalledError, fail, fetchIdle, jsonOf, refused, withProject } from '../lib/client.mjs';
 import { plain, printable } from '../lib/events.mjs';
 import { isName } from './cache.mjs';
-import { ALGORITHM, FLOW_WINDOW_MS, classify, createDigester, createSources, primeSources } from './digest.mjs';
+import { ALGORITHM, BODY_TAIL, FLOW_WINDOW_MS, classify, createDigester, createSources } from './digest.mjs';
 import { harItems } from './har-split.mjs';
 
 /** How many requests are in flight at once, and how often one is sent again. */
@@ -54,8 +68,10 @@ const READ_AHEAD = CONCURRENCY;
 /** The most the chunks read ahead take, by the sizes the chunk list gives, besides the one being read. */
 export const READ_AHEAD_BYTES = 64_000_000;
 const ATTEMPTS = 5;
-/** The largest blob body read again by default: 5 MB. */
+/** The largest body read from a blob by default: 5 MB. */
 export const MAX_BODY = 5_000_000;
+/** The most bytes of the bodies read from blobs lately that the reader keeps, by the sizes of their blobs, so that one read again is read once. */
+export const BODY_CACHE_BYTES = 32_000_000;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 /** The types of an API call's response that hold no JSON. */
 const MEDIA_TYPES = /^\s*(?:image|audio|video|font)\/|woff|ttf|otf/i;
@@ -121,6 +137,9 @@ function readingAhead(list, fetchChunk) {
   };
 }
 
+/** Whether a body's blob holds bytes its text gives in base64: a response's content says so by `encoding`, a request's postData by `_encoding`. */
+const isBase64 = (holder) => holder.encoding === 'base64' || holder._encoding === 'base64';
+
 /** Whether `holder` (a response's content or a request's postData) is a blob reference, as docs/protocol.md defines one. */
 export function isBlobReference(holder) {
   if (!holder || typeof holder !== 'object' || Array.isArray(holder) || Object.hasOwn(holder, 'text')) return false;
@@ -128,22 +147,82 @@ export function isBlobReference(holder) {
   return !!blob && typeof blob === 'object' && typeof blob.digest === 'string' && DIGEST.test(blob.digest) && Number.isSafeInteger(blob.bytes) && blob.bytes >= 0;
 }
 
-/** Whether `other`, an entry view=entry gave, is the request `entry` is. */
-function sameRequest(entry, other) {
-  if (!other || typeof other !== 'object' || !other.request || typeof other.request !== 'object') return false;
-  return other.startedDateTime === entry.startedDateTime && other.request.method === entry.request.method && other.request.url === entry.request.url && other._requestId === entry._requestId;
-}
-
-/** Whether `entry` has a body stored as a blob reference, within `maxBody`, that the digests read (see the header). */
-function wanted(entry, maxBody) {
-  if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request !== 'object' || typeof entry.request.url !== 'string') return false;
+/**
+ * The bodies of `entry` (its request's postData, its response's content)
+ * stored as blob references that the digests read, within `maxBody` (see
+ * the header).
+ */
+export function wantedBodies(entry, maxBody) {
+  if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request !== 'object' || typeof entry.request.url !== 'string') return [];
   const kind = classify(entry);
-  if (kind !== 'api' && kind !== 'document') return false;
+  if (kind !== 'api' && kind !== 'document') return [];
   const fits = (holder) => isBlobReference(holder) && holder._blob.bytes <= maxBody;
   const content = entry.response?.content;
   const type = String(content?.mimeType ?? '');
-  if (fits(content) && (kind === 'api' ? !MEDIA_TYPES.test(type) : /html/i.test(type))) return true;
-  return fits(entry.request.postData);
+  const wanted = fits(entry.request.postData) ? [entry.request.postData] : [];
+  if (fits(content) && (kind === 'api' ? !MEDIA_TYPES.test(type) : /html/i.test(type))) wanted.push(content);
+  return wanted;
+}
+
+/** How much of the end of a script's or a stylesheet's text the reports keep: where it names its source map (digest.mjs). */
+const TAIL_BYTES = 1024;
+
+/**
+ * The response of `entry` that is a script or a stylesheet stored as a blob
+ * reference within `maxBody`, of which the reports read the end (see the
+ * header), as a list of none or one.
+ */
+export function wantedTails(entry, maxBody) {
+  if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request !== 'object' || typeof entry.request.url !== 'string') return [];
+  if (classify(entry) !== 'static') return [];
+  const content = entry.response?.content;
+  if (!isBlobReference(content) || content._blob.bytes > maxBody || isBase64(content)) return [];
+  const type = String(entry._resourceType ?? '').toLowerCase();
+  const mime = String(content.mimeType ?? '');
+  return type === 'script' || type === 'stylesheet' || /javascript|ecmascript|\btext\/css\b/i.test(mime) ? [content] : [];
+}
+
+/** Every body of `entry` stored as a blob reference, whatever its type and size: those the WACZ export reads. */
+export function blobBodies(entry) {
+  return [entry?.request?.postData, entry?.response?.content].filter(isBlobReference);
+}
+
+
+
+/**
+ * The body of `res` as one Buffer, or null once it has sent more than
+ * `most` bytes, when the rest is not read: leaving the loop cancels the
+ * body. A piece at a time, so that a server that sends more than it should
+ * is never held.
+ */
+async function bounded(res, most) {
+  const pieces = [];
+  let length = 0;
+  for await (const piece of res.body ?? []) {
+    length += piece.byteLength;
+    if (length > most) return null;
+    pieces.push(piece);
+  }
+  return Buffer.concat(pieces);
+}
+
+/**
+ * The last TAIL_BYTES of the body of `res`, its whole length hashed as it
+ * comes and nothing more of it held: { tail, digest }, or null once it has
+ * sent more than `most` bytes, when the rest is not read.
+ */
+async function tailOf(res, most) {
+  const hash = createHash('sha256');
+  let tail = Buffer.alloc(0);
+  let length = 0;
+  for await (const piece of res.body ?? []) {
+    length += piece.byteLength;
+    if (length > most) return null;
+    hash.update(piece);
+    const joined = Buffer.concat([tail, piece]);
+    tail = Buffer.from(joined.subarray(Math.max(0, joined.length - TAIL_BYTES)));
+  }
+  return { tail, digest: `sha256:${hash.digest('hex')}`, length };
 }
 
 /**
@@ -152,16 +231,17 @@ function wanted(entry, maxBody) {
  */
 export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs = IDLE_MS }) {
   const run = limiter(CONCURRENCY);
-  const read = { cached: 0, read: 0, chunks: 0, bytes: 0, rehydrated: 0 };
+  const read = { cached: 0, read: 0, chunks: 0, bytes: 0, blobs: 0, blobBytes: 0 };
   let views = null;
 
   /**
    * GET `path`, sent again after a 429 or 503, a failure to connect, or
    * `idleMs` with nothing from the server (see fetchIdle()); the Response,
    * or what read(res) gives, a stall while it reads the body sent again
-   * too. `signal` stops it, and it is not sent again.
+   * too, or `notFound` for a 404 when it is given. `signal` stops it, and
+   * it is not sent again.
    */
-  async function get(path, { signal, read = null } = {}) {
+  async function get(path, { signal, read = null, notFound = undefined } = {}) {
     for (let attempt = 1; ; attempt++) {
       try {
         const res = await fetchIdle(`${client.base}${path}`, { headers: client.auth, signal }, { idleMs, what: path });
@@ -170,6 +250,10 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
           await res.body?.cancel();
           await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 500 * 2 ** attempt);
           continue;
+        }
+        if (res.status === 404 && notFound !== undefined) {
+          await res.body?.cancel();
+          return notFound;
         }
         if (!res.ok) await refused(res);
         return read ? await read(res) : res;
@@ -186,14 +270,17 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
   }
   const getJson = (path, { signal, ...options } = {}) => run(() => get(path, { signal, read: (res) => jsonOf(res, path) }), options);
 
-  /** Whether the server offers the chunk views (its handshake's views). */
-  async function chunkViews() {
+  /** The views the server offers, of those the reader uses: { chunks, blob }, from its handshake. */
+  async function offered() {
     if (views === null) {
       const caps = await client.capabilities();
-      views = Array.isArray(caps?.views) && caps.views.includes('chunks') && caps.views.includes('chunk');
+      const listed = Array.isArray(caps?.views) ? caps.views : [];
+      views = { chunks: listed.includes('chunks') && listed.includes('chunk'), blob: listed.includes('blob') };
     }
     return views;
   }
+  /** Whether the server offers the chunk views. */
+  const chunkViews = async () => (await offered()).chunks;
 
   /** Every capture of `project`, from the listing, newest first. */
   async function listing(project) {
@@ -209,30 +296,138 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
   }
 
   /**
-   * A chunk's entries with every body the digests read put back from its
-   * blob, by view=entry: { entries, stale }. An entry that view=entry gives
-   * is taken only when it is the chunk's (its start, method, URL and request
-   * id): a capture still recording may send an earlier seq again with other
-   * entries, and `n` then names another request. Such a body stays a blob
-   * reference, not seen, and `stale` says the seq is not to be cached.
+   * The content of the blob `digest` of capture `id` of `project`, as a
+   * body's text, as the server's download puts it back: UTF-8, a byte order
+   * mark kept, or base64; false for a blob the server lacks, and null for
+   * one longer than `length`, the size its reference says, a body not seen.
+   * The bytes are checked against the digest before they are taken, and
+   * other bytes are an error: a server never stores a blob it did not
+   * check. Read before the reads ahead, through view=blob, which a server
+   * that caches blobs answers from its cache.
    */
-  async function rehydrate(id, project, entries, offset, want = (entry) => wanted(entry, maxBody), signal = undefined) {
-    const jobs = [];
-    let stale = false;
-    entries.forEach((entry, i) => {
-      if (want(entry)) {
-        jobs.push(
-          getJson(withProject(id, project, `&view=entry&n=${offset + i}`), { first: true, signal }).then((body) => {
-            if (sameRequest(entry, body?.entry)) {
-              entries[i] = body.entry;
-              read.rehydrated += 1;
-            } else stale = true;
-          }),
-        );
+  async function blobText(id, project, digest, length, base64, signal) {
+    const path = withProject(id, project, `&view=blob&digest=${digest}`);
+    const bytes = await run(() => get(path, { signal, notFound: false, read: (res) => bounded(res, length) }), { first: true });
+    if (bytes === false || bytes === null) return bytes;
+    if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== digest) corrupt(id, digest);
+    read.blobs += 1;
+    read.blobBytes += bytes.length;
+    return base64 ? bytes.toString('base64') : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  }
+
+  /** As blobText(), but the end of the text only, TAIL_BYTES of it, the rest read as it comes and let go of (tailOf()). */
+  async function blobTail(id, project, digest, length, signal) {
+    const path = withProject(id, project, `&view=blob&digest=${digest}`);
+    const read_ = await run(() => get(path, { signal, notFound: false, read: (res) => tailOf(res, length) }), { first: true });
+    if (read_ === false || read_ === null) return read_;
+    if (read_.digest !== digest) corrupt(id, digest);
+    read.blobs += 1;
+    read.blobBytes += read_.length;
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(read_.tail);
+  }
+
+  /** The error of a server whose blob is not the bytes of its digest. */
+  function corrupt(id, digest) {
+    fail(`the server's blob ${digest} of ${plain(id, 120)} does not hash to its digest: the server is storing other bytes at that digest`);
+  }
+
+  // The bodies read from blobs lately, by project (a blob is a project's,
+  // whichever of its captures refers to it), digest, the size their
+  // reference says and their encoding, oldest first: each a promise of what
+  // blobText() gives, its blob's size counted once it is in, while they come
+  // to no more than BODY_CACHE_BYTES. One being read is shared too, so that
+  // the entries of a chunk that poll one body ask for it once.
+  const bodyCache = new Map();
+  let bodyBytes = 0;
+  /** What `read()` gives, kept as `key`, `size` bytes of it once it is in. */
+  function keep(key, size, read) {
+    const kept = bodyCache.get(key);
+    if (kept) {
+      bodyCache.delete(key);
+      bodyCache.set(key, kept);
+      return kept.text;
+    }
+    const slot = { text: read(), bytes: 0 };
+    bodyCache.set(key, slot);
+    slot.text.then(
+      (text) => {
+        if (bodyCache.get(key) !== slot) return;
+        // A blob the server lacks, or one longer than its reference, is kept as one byte.
+        slot.bytes = typeof text === 'string' ? size : 1;
+        bodyBytes += slot.bytes;
+        for (const [k, s] of bodyCache) {
+          if (bodyBytes <= BODY_CACHE_BYTES) break;
+          if (!s.bytes) continue;
+          bodyCache.delete(k);
+          bodyBytes -= s.bytes;
+        }
+      },
+      // Not kept: the next to ask reads it again, and the failure is its caller's.
+      () => {
+        if (bodyCache.get(key) === slot) bodyCache.delete(key);
+      },
+    );
+    return slot.text;
+  }
+  const bodyOf = (id, project, holder, signal) => {
+    const { digest, bytes: length } = holder._blob;
+    const base64 = isBase64(holder);
+    return keep(JSON.stringify([project, digest, length, base64]), length, () => blobText(id, project, digest, length, base64, signal));
+  };
+  const tailOfBlob = (id, project, holder, signal) => {
+    const { digest, bytes: length } = holder._blob;
+    return keep(JSON.stringify([project, digest, length, 'tail']), TAIL_BYTES, () => blobTail(id, project, digest, length, signal));
+  };
+
+  /**
+   * `holder`, a body stored as a blob reference of capture `id` of
+   * `project`, with its blob's content put back as its `text` (bodyOf()). A
+   * blob the server lacks marks it `_blobMissing`, as the download does; one
+   * longer than the reference says leaves it as it is, a body not seen.
+   */
+  async function putBack(id, project, holder, signal) {
+    const text = await bodyOf(id, project, holder, signal);
+    if (text === false) holder._blobMissing = true;
+    else if (text !== null) holder.text = text;
+  }
+
+  /** The end of the text of `holder`'s blob put on it as its BODY_TAIL, which no JSON shows (tailOfBlob()). */
+  async function putTail(id, project, holder, signal) {
+    const tail = await tailOfBlob(id, project, holder, signal);
+    if (typeof tail === 'string') holder[BODY_TAIL] = tail;
+  }
+
+  /**
+   * `entries`, a chunk's, one at a time, in order, each with the bodies
+   * `bodies(entry)` gives of it, blob references, put back from their
+   * blobs (see putBack()), and the end of those `tails(entry)` gives
+   * (putTail()), on a server that offers view=blob, and on another left as
+   * they are, bodies not seen: those of the next CONCURRENCY entries read
+   * while one is taken, and each entry let go of by the list once it is
+   * given, so that a chunk's bodies are never held at once.
+   */
+  async function* withBodies(id, project, entries, { bodies = (entry) => wantedBodies(entry, maxBody), tails = (entry) => wantedTails(entry, maxBody), signal = undefined } = {}) {
+    const blobs = (await offered()).blob;
+    const pending = new Map();
+    let next = 0;
+    for (let i = 0; i < entries.length; i++) {
+      while (blobs && next < entries.length && pending.size < CONCURRENCY) {
+        const j = next++;
+        const wanted = bodies(entries[j]);
+        const ends = tails(entries[j]);
+        if (!wanted.length && !ends.length) continue;
+        const reading = Promise.all([...wanted.map((holder) => putBack(id, project, holder, signal)), ...ends.map((holder) => putTail(id, project, holder, signal))]);
+        reading.catch(() => {});
+        pending.set(j, reading);
       }
-    });
-    await Promise.all(jobs);
-    return { entries, stale };
+      const entry = entries[i];
+      entries[i] = null;
+      if (pending.has(i)) {
+        await pending.get(i);
+        pending.delete(i);
+      }
+      yield entry;
+    }
   }
 
   /** The key a capture's cached digests are good for. */
@@ -240,10 +435,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
   const sameKey = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const chunkKey = (c) => ({ seq: c.seq, bytes: c.bytes, pages: c.pages ?? 0, events: c.events ?? 0, algorithm: ALGORITHM, rules: rules.digestKey, maxBody });
 
-  /**
-   * The digests of one capture, through the chunk views: { records, stale },
-   * `stale` when a seq read is not to be cached (see rehydrate()).
-   */
+  /** The digests of one capture, through the chunk views: { records }. */
   async function byChunks(row, project, previous, refresh) {
     const { chunks } = await getJson(withProject(row.id, project, '&view=chunks'));
     const list = (Array.isArray(chunks) ? chunks : []).filter((c) => Number.isSafeInteger(c?.seq)).sort((a, b) => a.seq - b.seq);
@@ -261,7 +453,6 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
     let offset = records.reduce((n, r) => n + r.digest.entries, 0);
     let state = records.at(-1)?.state ?? null;
     const sources = createSources();
-    let staleSeen = false;
     const fetchChunk = (seq) => getJson(withProject(row.id, project, `&view=chunk&seq=${seq}`));
     // Flows need the responses of the 30 minutes before the first seq read:
     // those of the seqs that ended in them, from the last that has any (a
@@ -274,9 +465,10 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
         const chunk = await fetchChunk(r.seq);
         read.chunks += 1;
         read.bytes += (r.key.bytes ?? 0) + (r.key.events ?? 0);
-        const offsetOf = records.slice(0, records.indexOf(r)).reduce((n, x) => n + x.digest.entries, 0);
-        const primed = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offsetOf);
-        primeSources(sources, primed.entries, rules);
+        const primer = createDigester({ rules, sources });
+        // A static file holds no value a flow follows: its end is not read.
+        for await (const entry of withBodies(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], { tails: () => [] })) primer.prime(entry);
+        primer.finish();
       }
     }
     // The rest, digested in order, read ahead (see readingAhead()).
@@ -288,23 +480,20 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
       ahead.done(k);
       read.chunks += 1;
       read.bytes += (c.bytes ?? 0) + (c.pages ?? 0) + (c.events ?? 0);
-      const { entries, stale } = await rehydrate(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [], offset);
       const digester = createDigester({ rules, state, offset, sources });
       for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) digester.addPage(page);
       for (const event of Array.isArray(chunk.events) ? chunk.events : []) digester.addEvent(event);
-      for (const entry of entries) digester.addEntry(entry);
+      for await (const entry of withBodies(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [])) digester.addEntry(entry);
       const done = digester.finish();
       const record = { seq: c.seq, key: chunkKey(c), digest: JSON.parse(JSON.stringify(done.digest)), state: done.state };
       records.push(record);
       offset += record.digest.entries;
       state = record.state;
-      // A seq with an entry read again that was another request is read again next time.
-      if (stale) staleSeen = true;
-      else if (row.status !== 'finished') await cache?.writeChunk(project, row.id, record);
+      if (row.status !== 'finished') await cache?.writeChunk(project, row.id, record);
     }
     // Seqs the capture no longer has.
     for (const old of previous) if (!list.some((c) => c.seq === old.seq)) await cache?.removeChunk(project, row.id, old.seq);
-    return { records, stale: staleSeen };
+    return { records };
   }
 
   /** The digests of one capture, through its HAR download, read as one chunk. */
@@ -328,7 +517,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
     }
     read.chunks += 1;
     read.bytes += counted.bytes;
-    return { records: [{ seq: 0, key: { har: true }, digest: record.digest, state: record.state }], stale: false };
+    return { records: [{ seq: 0, key: { har: true }, digest: record.digest, state: record.state }] };
   }
 
   /**
@@ -355,7 +544,7 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
         done = await byHar(row, project);
       }
       const { records } = done;
-      if (!done.stale && (row.status === 'finished' || !(await chunkViews()))) await cache?.writeCapture(project, row.id, { key: keyOf(row), chunks: records });
+      if (row.status === 'finished' || !(await chunkViews())) await cache?.writeCapture(project, row.id, { key: keyOf(row), chunks: records });
       out.push({ ...meta(row), digests: records.map((r) => r.digest) });
     }
     return out;
@@ -366,13 +555,13 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
    * as harItems() gives a HAR's (har-split.mjs): { kind, value, n }, an
    * entry's `n` its place in the capture, as view=index numbers it. Through
    * the chunk views when the server offers them, read READ_AHEAD seqs ahead,
-   * each chunk's pages, then its entries, then its events, an entry for
-   * which `want(entry)` is true read again with view=entry when it is the
-   * chunk's request (see rehydrate()); else through the HAR download, read a
-   * piece at a time. onStart({ via, chunks }) is told which, before the
-   * first item. The export of a capture reads it so.
+   * each chunk's pages, then its entries, then its events, the bodies
+   * `bodies(entry)` gives of an entry, blob references, put back from their
+   * blobs (see putBack()); else through the HAR download, read a piece at a
+   * time. onStart({ via, chunks }) is told which, before the first item. The
+   * export of a capture reads it so.
    */
-  async function* items(row, project, { want = (entry) => wanted(entry, maxBody), onStart = () => {} } = {}) {
+  async function* items(row, project, { bodies = (entry) => wantedBodies(entry, maxBody), onStart = () => {} } = {}) {
     // What is read ahead is given up once the reader of the items stops, as when writing failed.
     const stop = new AbortController();
     const { signal } = stop;
@@ -406,30 +595,8 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
         read.bytes += (list[k].bytes ?? 0) + (list[k].pages ?? 0) + (list[k].events ?? 0);
         for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) yield { kind: 'page', value: page };
         const entries = Array.isArray(chunk.entries) ? chunk.entries : [];
-        // Each body read again as its entry comes, at most CONCURRENCY ahead,
-        // and let go of once it is taken: never a chunk's bodies at once.
-        const pending = new Map();
-        let next = 0;
-        for (let i = 0; i < entries.length; i++) {
-          while (next < entries.length && pending.size < CONCURRENCY) {
-            const j = next++;
-            if (!want(entries[j])) continue;
-            const again = getJson(withProject(row.id, project, `&view=entry&n=${offset + j}`), { first: true, signal });
-            again.catch(() => {});
-            pending.set(j, again);
-          }
-          let entry = entries[i];
-          entries[i] = null;
-          if (pending.has(i)) {
-            const body = await pending.get(i);
-            pending.delete(i);
-            if (sameRequest(entry, body?.entry)) {
-              entry = body.entry;
-              read.rehydrated += 1;
-            }
-          }
-          yield { kind: 'entry', value: entry, n: offset + i };
-        }
+        let i = 0;
+        for await (const entry of withBodies(row.id, project, entries, { bodies, tails: () => [], signal })) yield { kind: 'entry', value: entry, n: offset + i++ };
         for (const event of Array.isArray(chunk.events) ? chunk.events : []) yield { kind: 'event', value: event };
         offset += entries.length;
         ahead.done(k);

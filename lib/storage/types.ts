@@ -12,6 +12,8 @@
 //   - A blob is never visible at its address until all of it is stored there:
 //     missingBlobs must not find one half written.
 
+import type { Readable } from 'node:stream';
+
 export interface CaptureMeta {
   id: string;
   project: string;
@@ -148,6 +150,14 @@ export interface CaptureStore {
    * Throws StorageBusy as writeBlob does.
    */
   writeRefs(project: string, id: string, seq: number, digests: string[]): Promise<void>;
+  /**
+   * A project's blob, as a stream of the bytes that were uploaded, unpacked
+   * from the gzip it is stored in when it is; null when the project has no
+   * blob at that digest, as missingBlobs() would report it. The caller reads
+   * the stream to its end, or destroys it. Throws StorageBusy as
+   * missingBlobs does, and any other failure as it is.
+   */
+  readBlob(project: string, digest: string): Promise<Readable | null>;
 
   // --- reads ----------------------------------------------------------------
   /**

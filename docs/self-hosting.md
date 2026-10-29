@@ -53,9 +53,9 @@ Notes:
 The [`blobs` feature](protocol.md#blobs) stores large content once per
 project, under the digest of its bytes. It is for recording whole sites,
 every body of every type and snapshots and screenshots of the pages. It is
-not complete yet: the server stores blobs and the references to them, but
-does not yet put their content back into downloads, nor remove the blobs no
-capture refers to, and no client uses them. The server, on any storage,
+not complete yet: the server stores blobs and the references to them, and
+puts their content back into downloads, but does not yet remove the blobs
+no capture refers to, and no client uploads them. The server, on any storage,
 offers blobs only when you list them in `NETCAPTURE_FEATURES`, with the
 features it offers by default, to test them:
 
@@ -187,7 +187,7 @@ All configuration is through environment variables.
 | `BLOB_READ_WRITE_TOKEN` | One of these two | none | Vercel Blob credentials. Set automatically when a Blob store is connected to the Vercel project. |
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
-| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
+| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Bodies already stored as blobs are kept, but until the feature is listed again the download and `view=entry` give them as references, without their content, a search does not read them, and there is no `view=blob`: a client of release 1.0 then gets no such body from `get` or `entry`. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -233,9 +233,10 @@ server advertises a limit it can honour.
 The conformance suite exercises every endpoint the way the extension and CLI
 do. It creates captures whose names start with `zzzz-verify` and deletes them
 at the end of the run, including when checks fail. On a server with the
-`blobs` feature it stores one blob, the empty one, in the project
-`zzzz-verify`, at the same address on every run, since no request removes a
-blob yet; every other blob it sends is one the server must refuse. It exits
+`blobs` feature it stores two blobs in the project `zzzz-verify`, the empty
+one and 70 bytes of text that name the suite, at the same addresses on every
+run, since no request removes a blob yet; every other blob it sends is one
+the server must refuse. It exits
 with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.
@@ -250,7 +251,7 @@ checked, which are those the server offers: a feature turned off with
 `NETCAPTURE_FEATURES` is reported as skipped.
 
 ```
-All 151 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk; ui).
+All 152 checks passed. https://netcapture.example.com conforms to netcapture protocol 1 (features: policy, events; views: chunks, chunk; ui).
 ```
 
 ## Upgrades

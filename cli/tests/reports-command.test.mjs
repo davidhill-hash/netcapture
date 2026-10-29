@@ -7,8 +7,10 @@
 // without any server, whose _capture is taken only for what is valid;
 // through a server that gives bodies as blob references in its chunk views,
 // as one with the blobs feature does, they read each body the digests read
-// again with view=entry, by its n, and no other, a few seqs ahead at most,
-// and take it only when it is the chunk's request; the cache keeps what was
+// from its blob with view=blob, and no other, a few seqs ahead at most,
+// check it against its digest, and take a blob the server lacks, or one
+// longer than its reference says, for a body not seen, as they take every
+// reference of a server that lists no view=blob; the cache keeps what was
 // read, a run again reads only the listing, a seq added to a capture still
 // recording is read with the seqs its flows need, a seq of events only
 // included, a finished capture is collapsed, a capture may be called
@@ -96,12 +98,30 @@ const lines = (out) => out.stdout.trimEnd().split('\n');
  * Upload a HAR's log as capture `id` in seqs of `size` entries, each with the
  * pages first seen in it and the events up to its last entry, as the
  * extension sends them. `finish` false leaves it recording; `seqs` limits
- * the seqs sent.
+ * the seqs sent. With `asBlobs`, to a server with the blobs feature, every
+ * body is uploaded as a blob first, and sent as a reference to it.
  */
-async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infinity, from = 1 } = {}) {
+async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infinity, from = 1, asBlobs = false } = {}) {
   const post = async (body) => {
     const res = await fetch(`${base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' }, body: JSON.stringify({ project: PROJECT, captureId: id, ...body }) });
     assert.equal(res.status, 200, `${body.op}: ${await res.text()}`);
+  };
+  /** `slice` with its bodies uploaded as blobs and referred to, when `asBlobs` says so. */
+  const referring = async (slice) => {
+    if (!asBlobs) return slice;
+    const out = JSON.parse(JSON.stringify(slice));
+    for (const entry of out) {
+      for (const holder of [entry.request?.postData, entry.response?.content]) {
+        if (!holder || typeof holder.text !== 'string' || !holder.text || !holder.text.isWellFormed()) continue;
+        const base64 = holder.encoding === 'base64' || holder._encoding === 'base64';
+        const bytes = Buffer.from(holder.text, base64 ? 'base64' : 'utf8');
+        const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+        await post({ op: 'blob', digest, bytes: bytes.length, ...(base64 ? { data: bytes.toString('base64') } : { text: holder.text }) });
+        holder._blob = { digest, bytes: bytes.length };
+        delete holder.text;
+      }
+    }
+    return out;
   };
   const c = log._capture;
   if (from === 1) await post({ op: 'start', label: c.label, startedAt: c.startedAt, scope: 'all-tabs', bodies: 'text', redacted: false, policy: c.policy });
@@ -119,7 +139,7 @@ async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infin
     const pages = log.pages.filter((p) => slice.some((e) => e.pageref === p.id) && !entries.slice(0, i).some((e) => e.pageref === p.id));
     if (seq < from) continue;
     if (seq >= from + seqs) break;
-    await post({ op: 'chunk', seq, pages, entries: slice, ...(own.length ? { events: own } : {}) });
+    await post({ op: 'chunk', seq, pages, entries: await referring(slice), ...(own.length ? { events: own } : {}) });
   }
   if (finish) await post({ op: 'finish', endedAt: c.endedAt ?? new Date().toISOString(), entries: entries.length, chunks: seq, events: events.length });
   return seq;
@@ -129,24 +149,39 @@ async function upload(base, id, { log }, { size = 9, finish = true, seqs = Infin
  * A proxy in front of `target` that can say the server has no chunk views,
  * or no view of the projects, and answer that view with the listing, as a
  * server that does not have it does; give the bodies of its chunk views as
- * blob references, as a server with the blobs feature does; give `har`
- * as every HAR download; and with `swapEntries`, answer view=entry with
- * another entry than the one asked for. `log` is every request it was sent.
+ * blob references, as a server with the blobs feature does, and serve their
+ * blobs with view=blob, which it lists, but with `blobView: false`; give
+ * `har` as every HAR download; and with `blobAnswer(digest, bytes)`, serve
+ * what it gives for a blob instead: { status } or { bytes }. `log` is every
+ * request it was sent, and `blobSeqs` the seqs of the chunks it gave each
+ * blob reference in, by digest.
  */
-async function startProxy(target, { noChunkViews = false, noProjectsView = false, blobs = false, har = null, swapEntries = false } = {}) {
+async function startProxy(target, { noChunkViews = false, noProjectsView = false, blobs = false, blobView = blobs, har = null, blobAnswer = null } = {}) {
   const log = [];
+  const stored = new Map();
+  const blobSeqs = new Map();
   const server = createServer(async (req, res) => {
     log.push(req.url);
     const url = new URL(req.url, 'http://x');
     if (noProjectsView && url.searchParams.get('view') === 'projects') url.searchParams.delete('view');
-    // As if earlier seqs had been sent again with other entries: view=entry gives its neighbour.
-    if (swapEntries && url.searchParams.get('view') === 'entry') url.searchParams.set('n', String(Number(url.searchParams.get('n')) ^ 1));
+    if (blobs && url.searchParams.get('view') === 'blob') {
+      const digest = url.searchParams.get('digest');
+      const bytes = stored.get(digest);
+      const answer = blobAnswer?.(digest, bytes) ?? (bytes ? { bytes } : { status: 404 });
+      if (answer.status) {
+        res.writeHead(answer.status, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'no such blob' }));
+      }
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      return res.end(answer.bytes);
+    }
     const upstream = await fetch(`${target}${url.pathname}${url.search}`, { method: req.method, headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
     let body = Buffer.from(await upstream.arrayBuffer());
     if (har !== null && /^\/api\/captures\/[^/]+$/.test(url.pathname) && !url.searchParams.has('view') && upstream.ok) body = Buffer.from(har);
-    if (url.pathname === '/api/ingest' && (noChunkViews || noProjectsView)) {
+    if (url.pathname === '/api/ingest' && (noChunkViews || noProjectsView || blobView)) {
       const caps = JSON.parse(body);
       caps.views = caps.views.filter((v) => !(noChunkViews && (v === 'chunks' || v === 'chunk')) && !(noProjectsView && v === 'projects'));
+      if (blobView) caps.views.push('blob');
       body = Buffer.from(JSON.stringify(caps));
     }
     if (blobs && url.searchParams.get('view') === 'chunk' && upstream.ok) {
@@ -154,8 +189,12 @@ async function startProxy(target, { noChunkViews = false, noProjectsView = false
       for (const entry of chunk.entries) {
         for (const holder of [entry.response?.content, entry.request?.postData]) {
           if (!holder || typeof holder.text !== 'string' || !holder.text) continue;
-          const bytes = Buffer.from(holder.text, holder.encoding === 'base64' ? 'base64' : 'utf8');
-          holder._blob = { digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, bytes: bytes.length };
+          const bytes = Buffer.from(holder.text, holder.encoding === 'base64' || holder._encoding === 'base64' ? 'base64' : 'utf8');
+          const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+          stored.set(digest, bytes);
+          if (!blobSeqs.has(digest)) blobSeqs.set(digest, []);
+          blobSeqs.get(digest).push(Number(url.searchParams.get('seq')));
+          holder._blob = { digest, bytes: bytes.length };
           delete holder.text;
         }
       }
@@ -165,10 +204,12 @@ async function startProxy(target, { noChunkViews = false, noProjectsView = false
     res.end(body);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { base: `http://127.0.0.1:${server.address().port}`, log, stop: () => new Promise((resolve) => server.close(resolve)) };
+  return { base: `http://127.0.0.1:${server.address().port}`, log, blobSeqs, stop: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 const reference = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-' });
+// A server that offers blobs, as its operator lists them, to which the walks are uploaded with every body in a blob.
+const withBlobs = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-reports-blobs-' });
 const other = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-other-' });
 // Captures written to make a point about how they are read, on a server of their own.
 const extra = await startReferenceServer({ secret: SECRET, name: 'netcapture-reports-extra-' });
@@ -275,21 +316,51 @@ try {
   const blobby = await startProxy(base, { blobs: true });
   proxies.push(blobby);
   const viaBlobs = await run(['endpoints', '--format', 'json'], { base: blobby.base, cache: freshCache() });
-  check('bodies a chunk view gives as blob references are read again with view=entry, each by its n, and the report is the same', () => {
+  /** The digests of the blobs the proxy was asked for through capture `id`, sorted, each as often as it was asked. */
+  const askedBlobs = (proxy, id) =>
+    proxy.log.filter((u) => u.startsWith(`/api/captures/${id}?`) && u.includes('view=blob')).map((u) => new URL(u, 'http://x').searchParams.get('digest')).sort();
+  /**
+   * The digests of the bodies of the HARs the reports read, as the proxy
+   * gives them: bodies of JSON, HTML, XML, forms and text, and the ends of
+   * scripts and stylesheets, each once, as a body the same as another,
+   * polled or in another capture of the project, is read once in a run.
+   */
+  const wantedOf = (...hars) =>
+    [
+      ...new Set(
+        hars
+          .flatMap(({ log }) => log.entries)
+          .flatMap((e) => [e.request?.postData, e.response?.content])
+          .filter((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain|javascript|^text\/css/.test(h.mimeType ?? ''))
+          .map((h) => `sha256:${createHash('sha256').update(Buffer.from(h.text, h.encoding === 'base64' || h._encoding === 'base64' ? 'base64' : 'utf8')).digest('hex')}`),
+      ),
+    ].sort();
+  check('bodies a chunk view gives as blob references are read from their blobs with view=blob, and the report is the same', () => {
     assert.equal(viaBlobs.code, 0, viaBlobs.stderr);
     assert.deepEqual(JSON.parse(viaBlobs.stdout), inventory);
-    const asked = (id) => blobby.log.filter((u) => u.startsWith(`/api/captures/${id}?`) && u.includes('view=entry')).map((u) => Number(new URL(u, 'http://x').searchParams.get('n'))).sort((a, b) => a - b);
-    const wanted = ({ log }) =>
-      log.entries
-        .map((e, n) => [e, n])
-        .filter(([e]) => [e.response?.content, e.request?.postData].some((h) => h?.text && /json|html|xml|x-www-form-urlencoded|^text\/plain/.test(h.mimeType ?? '')))
-        .map(([, n]) => n);
-    assert.deepEqual(asked(NET_ID), wanted(NETWORK));
-    assert.deepEqual(asked(LIGHT_ID), wanted(LIGHT));
-    assert.ok(!asked(NET_ID).includes(NETWORK.log.entries.findIndex((e) => /shop\.css/.test(e.request.url))), 'a stylesheet is not read again');
+    assert.deepEqual([...askedBlobs(blobby, NET_ID), ...askedBlobs(blobby, LIGHT_ID)].sort(), wantedOf(NETWORK, LIGHT));
+    const css = NETWORK.log.entries.find((e) => /shop\.css/.test(e.request.url))?.response.content;
+    assert.ok(css?.text, 'the walk has a stylesheet with a body');
+    assert.ok([...askedBlobs(blobby, NET_ID), ...askedBlobs(blobby, LIGHT_ID)].includes(`sha256:${createHash('sha256').update(css.text).digest('hex')}`), 'a stylesheet is read, for its end');
+    assert.ok(!blobby.log.some((u) => u.includes('view=entry')), 'no entry is read again');
+  });
+  await upload(withBlobs.base, NET_ID, NETWORK);
+  await upload(withBlobs.base, LIGHT_ID, LIGHT, { size: 7, asBlobs: true });
+  const blobsListed = await startProxy(withBlobs.base);
+  const blobsByHar = await startProxy(withBlobs.base, { noChunkViews: true });
+  proxies.push(blobsListed, blobsByHar);
+  const onBlobServer = await run(['endpoints', '--format', 'json'], { base: blobsListed.base, cache: freshCache() });
+  const onBlobServerByHar = await run(['endpoints', '--format', 'json'], { base: blobsByHar.base, cache: freshCache() });
+  check('on a server with the blobs feature, a capture uploaded with its bodies in blobs reports as one uploaded inline, through the chunk views and through the HAR download', () => {
+    assert.equal(onBlobServer.code, 0, onBlobServer.stderr);
+    assert.deepEqual(JSON.parse(onBlobServer.stdout), inventory);
+    assert.deepEqual(JSON.parse(onBlobServerByHar.stdout), inventory);
+    assert.deepEqual(askedBlobs(blobsListed, LIGHT_ID), wantedOf(LIGHT));
+    assert.deepEqual(askedBlobs(blobsListed, NET_ID), []);
+    assert.ok(!blobsByHar.log.some((u) => /view=(blob|chunk)/.test(u)), 'the download puts the bodies back');
   });
   const smallBodies = await run(['endpoints', '--format', 'json', '--max-body', '20'], { base: blobby.base, cache: freshCache() });
-  check('--max-body bounds the blob bodies read again', () => {
+  check('--max-body bounds the bodies read from blobs', () => {
     assert.equal(smallBodies.code, 0, smallBodies.stderr);
     const order = JSON.parse(smallBodies.stdout).endpoints.find((e) => e.path === '/shop/api/orders/{orderId}');
     assert.ok(order.responses.every((r) => r.schema === null && r.bodiesNotSeen === r.count), JSON.stringify(order.responses.map((r) => [r.status, r.bodiesNotSeen])));
@@ -312,41 +383,106 @@ try {
   proxies.push(extraBlobs);
   const typedDirect = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', TYPED], { base: extra.base, cache: freshCache() });
   const typedBlobs = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', TYPED], { base: extraBlobs.base, cache: freshCache() });
-  check('a blob body is read again when the digests read it: an API call\'s whatever its type, a document\'s HTML, never a static file\'s', () => {
+  check("a blob body is read when the digests read it: an API call's whatever its type, a document's HTML, never a static file's", () => {
     assert.equal(typedBlobs.code, 0, typedBlobs.stderr);
-    const asked = extraBlobs.log.filter((u) => u.includes('view=entry')).map((u) => Number(new URL(u, 'http://x').searchParams.get('n')));
-    assert.deepEqual(asked.sort((a, b) => a - b), [0, 1, 2, 5]);
-    // An API call's image is not read again, and is a body not seen.
+    const digestOf = (e) => `sha256:${createHash('sha256').update(Buffer.from(e.response.content.text, e.response.content.encoding === 'base64' ? 'base64' : 'utf8')).digest('hex')}`;
+    assert.deepEqual(askedBlobs(extraBlobs, TYPED), [0, 1, 2, 5].map((n) => digestOf(typed[n])).sort());
+    // An API call's image is not read, and is a body not seen.
     const without = (out) => JSON.parse(out.stdout).endpoints.filter((e) => e.path !== '/api/avatar');
     assert.deepEqual(without(typedBlobs), without(typedDirect));
     assert.ok(without(typedDirect).find((e) => e.path === '/api/octet').responses[0].schema.properties.kind, 'the JSON was read');
   });
 
-  // An entry read again that is not the one the chunk held is not taken.
-  const SWAP_REC = '20261027-100000-swapped-recording';
-  const SWAP_FIN = '20261027-100001-swapped';
-  await upload(extra.base, SWAP_REC, NETWORK, { size: 13, finish: false });
-  await upload(extra.base, SWAP_FIN, NETWORK, { size: 13 });
-  const swapper = await startProxy(extra.base, { blobs: true, swapEntries: true });
-  proxies.push(swapper);
-  const swapCache = freshCache();
-  const both = `${SWAP_REC},${SWAP_FIN}`;
-  const swapped = await run(['endpoints', '--format', 'json', '--capture', both], { base: swapper.base, cache: swapCache });
-  const unread = await run(['endpoints', '--format', 'json', '--capture', both, '--max-body', '0'], { base: extraBlobs.base, cache: freshCache() });
-  const swapCached = join(swapCache, 'netcapture', serverKey(swapper.base), PROJECT, 'captures');
-  const cachedAfterSwap = { chunks: existsSync(join(swapCached, SWAP_REC, 'chunks')) ? readdirSync(join(swapCached, SWAP_REC, 'chunks')) : [], collapsed: existsSync(join(swapCached, SWAP_FIN, 'capture.json')) };
-  const truth = await run(['endpoints', '--format', 'json', '--capture', both], { base: extra.base, cache: freshCache() });
-  const readOnce = await run(['endpoints', '--capture', both], { base: swapper.base, cache: swapCache });
-  check('an entry read again that is another request is not taken: its body is not seen, and its seq is not cached', () => {
-    assert.equal(swapped.code, 0, swapped.stderr);
-    const strip = (out) => JSON.parse(out.stdout).endpoints;
-    assert.deepEqual(strip(swapped), strip(unread), 'as if no body had been read again: nothing counted twice');
-    assert.deepEqual(cachedAfterSwap, { chunks: [], collapsed: false });
-    assert.match(lines(readOnce)[1], /^cache: 0 captures cached, 2 read /);
-    assert.notDeepEqual(strip(truth), strip(unread));
+  // A script and a stylesheet that name their source maps in their last
+  // lines, as a bundler writes them: the reports read the end of each from
+  // its blob, as they read it from an inline body, and no more of it.
+  const MAPPED = '20261027-094000-source-maps';
+  const mappedScript = `${'var a = 1;\n'.repeat(3000)}//# sourceMappingURL=app.bundle.js.map\n`;
+  const mappedSheet = `${'.cart { color: red }\n'.repeat(500)}/*# sourceMappingURL=shop.css.map */`;
+  const bigScript = `${'var b = 2;\n'.repeat(4000)}//# sourceMappingURL=big.js.map`;
+  await upload(
+    extra.base,
+    MAPPED,
+    harOf([
+      entryAt(0, 'GET', `${SHOP}/assets/app.bundle.js`, { type: 'Script', mime: 'application/javascript', text: mappedScript }),
+      entryAt(10, 'GET', `${SHOP}/assets/shop.css`, { type: 'Stylesheet', mime: 'text/css', text: mappedSheet }),
+      entryAt(20, 'GET', `${SHOP}/assets/big.js`, { type: 'Script', mime: 'text/javascript', text: bigScript }),
+    ]),
+    { size: 3 },
+  );
+  const mapping = await startProxy(extra.base, { blobs: true });
+  proxies.push(mapping);
+  const mapsOf = (out) => Object.fromEntries(JSON.parse(out.stdout).endpoints.map((e) => [e.path, e.sourceMaps ?? null]));
+  const mappedDirect = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', MAPPED, '--max-body', '40000'], { base: extra.base, cache: freshCache() });
+  const mappedBlobs = await run(['endpoints', '--types', 'all', '--format', 'json', '--capture', MAPPED, '--max-body', '40000'], { base: mapping.base, cache: freshCache() });
+  check("a script's and a stylesheet's source maps are found at the end of their blobs, as in their inline text", () => {
+    assert.equal(mappedBlobs.code, 0, mappedBlobs.stderr);
+    assert.deepEqual(mapsOf(mappedDirect), { '/assets/app.bundle.js': ['https://shop.example.test/assets/app.bundle.js.map'], '/assets/shop.css': ['https://shop.example.test/assets/shop.css.map'], '/assets/big.js': ['https://shop.example.test/assets/big.js.map'] });
+    assert.deepEqual(JSON.parse(mappedBlobs.stdout).endpoints, JSON.parse(mappedDirect.stdout).endpoints.map((e) => (e.path === '/assets/big.js' ? { ...e, sourceMaps: undefined } : e)).map((e) => JSON.parse(JSON.stringify(e))));
+  });
+  check('within --max-body only, as a body is read: a script larger than it is not read, its source map not found', () => {
+    assert.equal(mapsOf(mappedBlobs)['/assets/big.js'], null);
+    assert.equal(askedBlobs(mapping, MAPPED).length, 2);
   });
 
-  // A capture of many seqs is read a few seqs ahead, its bodies read again before the seqs after them.
+  // A body polled every two seconds, the same each time, which a blob stores
+  // once: one chunk of 200 entries that refer to it, read from it once and
+  // held once, every entry given the same text.
+  const POLL = '20261027-095000-poll';
+  const polled = JSON.stringify({ items: Array.from({ length: 2000 }, (_, i) => ({ id: i, state: 'queued' })) });
+  await upload(extra.base, POLL, harOf(Array.from({ length: 200 }, (_, i) => entryAt(i * 2000, 'GET', `${SHOP}/api/queue`, { text: polled }))), { size: 200 });
+  const polling = await startProxy(extra.base, { blobs: true });
+  proxies.push(polling);
+  const pollDirect = await run(['endpoints', '--format', 'json', '--capture', POLL], { base: extra.base, cache: freshCache() });
+  const pollBlobs = await run(['endpoints', '--format', 'json', '--capture', POLL], { base: polling.base, cache: freshCache() });
+  check('a body polled again and again, a blob referred to by every entry of a chunk, is read from its blob once', () => {
+    assert.equal(pollBlobs.code, 0, pollBlobs.stderr);
+    assert.deepEqual(JSON.parse(pollBlobs.stdout).endpoints, JSON.parse(pollDirect.stdout).endpoints);
+    assert.equal(JSON.parse(pollBlobs.stdout).endpoints[0].calls, 200);
+    assert.equal(askedBlobs(polling, POLL).length, 1, `${askedBlobs(polling, POLL).length} reads of one blob`);
+  });
+
+  // Blobs a server lacks, gives other bytes for, or gives more of than their references say; and a server that serves none.
+  const BLOB_REC = '20261027-100000-blobs-recording';
+  const BLOB_FIN = '20261027-100001-blobs';
+  await upload(extra.base, BLOB_REC, NETWORK, { size: 13, finish: false });
+  await upload(extra.base, BLOB_FIN, NETWORK, { size: 13 });
+  const both = `${BLOB_REC},${BLOB_FIN}`;
+  const endpointsOf = (out) => JSON.parse(out.stdout).endpoints;
+  const truth = await run(['endpoints', '--format', 'json', '--capture', both], { base: extra.base, cache: freshCache() });
+  const unread = await run(['endpoints', '--format', 'json', '--capture', both, '--max-body', '0'], { base: extraBlobs.base, cache: freshCache() });
+  const lacking = await startProxy(extra.base, { blobs: true, blobAnswer: () => ({ status: 404 }) });
+  const longer = await startProxy(extra.base, { blobs: true, blobAnswer: (_, bytes) => ({ bytes: Buffer.concat([bytes ?? Buffer.alloc(0), Buffer.from(' ')]) }) });
+  const serving = await startProxy(extra.base, { blobs: true, blobView: false });
+  const corrupt = await startProxy(extra.base, { blobs: true, blobAnswer: (_, bytes) => ({ bytes: Buffer.from(String(bytes).replace(/\d/, 'x')) }) });
+  proxies.push(lacking, longer, serving, corrupt);
+  const lackingCache = freshCache();
+  const viaLacking = await run(['endpoints', '--format', 'json', '--capture', both], { base: lacking.base, cache: lackingCache });
+  const lackingAgain = await run(['endpoints', '--capture', both], { base: lacking.base, cache: lackingCache });
+  const viaLonger = await run(['endpoints', '--format', 'json', '--capture', both], { base: longer.base, cache: freshCache() });
+  const viaServing = await run(['endpoints', '--format', 'json', '--capture', both], { base: serving.base, cache: freshCache() });
+  const viaCorrupt = await run(['endpoints', '--format', 'json', '--capture', BLOB_FIN], { base: corrupt.base, cache: freshCache() });
+  check('a blob the server lacks is a body not seen, and the seqs that refer to it are cached as read', () => {
+    assert.equal(viaLacking.code, 0, viaLacking.stderr);
+    assert.deepEqual(endpointsOf(viaLacking), endpointsOf(unread));
+    assert.notDeepEqual(endpointsOf(truth), endpointsOf(unread));
+    assert.match(lines(lackingAgain)[1], /^cache: 1 capture cached, 1 read /);
+  });
+  check('so is one longer than its reference says, of which no more is read', () => {
+    assert.equal(viaLonger.code, 0, viaLonger.stderr);
+    assert.deepEqual(endpointsOf(viaLonger), endpointsOf(unread));
+  });
+  check('a server that lists no view=blob is asked for none, and its references are bodies not seen', () => {
+    assert.equal(viaServing.code, 0, viaServing.stderr);
+    assert.deepEqual(endpointsOf(viaServing), endpointsOf(unread));
+    assert.ok(!serving.log.some((u) => u.includes('view=blob') || u.includes('view=entry')), serving.log.filter((u) => /view=(blob|entry)/.test(u)).join(' '));
+  });
+  check('a blob whose bytes do not hash to its digest is an error, said without the bytes', () => {
+    assert.equal(viaCorrupt.code, 1, viaCorrupt.stdout);
+    assert.match(viaCorrupt.stderr, /^the server's blob sha256:[0-9a-f]{64} of 20261027-100001-blobs does not hash to its digest/);
+  });
+
+  // A capture of many seqs is read a few seqs ahead, its bodies read from their blobs before the seqs after them.
   const MANY = '20261027-110000-many-seqs';
   await upload(extra.base, MANY, NETWORK, { size: 1 });
   const ahead = await startProxy(extra.base, { blobs: true });
@@ -356,13 +492,16 @@ try {
   check('chunks are read a few seqs ahead of the one digested, and its bodies before the chunks after it', () => {
     assert.equal(manyBlobs.code, 0, manyBlobs.stderr);
     assert.deepEqual(JSON.parse(manyBlobs.stdout).endpoints, JSON.parse(manyDirect.stdout).endpoints);
-    // One entry a seq: entry n is in seq n + 1. How many chunks were asked for before each body, past its own seq.
+    // One entry a seq. How many chunks were asked for before each body, past
+    // the seq whose body it is: the seqs a digest is in, in their order, as
+    // the seqs are digested, a body the same as another's included.
+    const seqsOf = new Map([...ahead.blobSeqs].map(([digest, seqs]) => [digest, [...seqs].sort((a, b) => a - b)]));
     let chunks = 0;
     const leads = [];
     for (const u of ahead.log) {
       const q = new URL(u, 'http://x').searchParams;
       if (q.get('view') === 'chunk') chunks += 1;
-      if (q.get('view') === 'entry') leads.push(chunks - (Number(q.get('n')) + 1));
+      if (q.get('view') === 'blob') leads.push(chunks - seqsOf.get(q.get('digest')).shift());
     }
     assert.ok(leads.length > 20, `${leads.length} bodies`);
     assert.ok(Math.max(...leads) <= 8, `chunks read ahead of a body: ${leads.join(' ')}`);
@@ -712,6 +851,7 @@ try {
 } finally {
   for (const proxy of proxies) await proxy.stop();
   await reference.stop();
+  await withBlobs.stop();
   await other.stop();
   await extra.stop();
   await rm(dir, { recursive: true, force: true });

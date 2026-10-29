@@ -54,6 +54,62 @@ export async function apiJson<T>(secret: string, path: string, init?: RequestIni
   }
 }
 
+/**
+ * The first `most` bytes of what a call answers, and whether they are all of
+ * it, or null for a 404; the rest is never read: the body is cancelled once
+ * more than `most` have come, so that the start of a large blob costs little
+ * more than that. A refusal is an ApiError, as apiJson() makes one.
+ */
+export async function apiStart(
+  secret: string,
+  path: string,
+  most: number,
+  init?: RequestInit,
+): Promise<{ bytes: Uint8Array; whole: boolean } | null> {
+  let res: Response;
+  try {
+    res = await apiFetch(secret, path, init);
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    throw new ApiError(0, 'Could not reach the server.');
+  }
+  if (res.status === 404) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    const said =
+      body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
+        ? (body as { error: string }).error
+        : `failed (${res.status})`;
+    throw new ApiError(res.status, said);
+  }
+  const out = new Uint8Array(most);
+  let length = 0;
+  let whole = true;
+  const reader = res.body?.getReader();
+  try {
+    for (;;) {
+      const step = await reader?.read();
+      if (!step || step.done) break;
+      const take = Math.min(step.value.byteLength, most - length);
+      out.set(step.value.subarray(0, take), length);
+      length += take;
+      if (take < step.value.byteLength) {
+        whole = false;
+        break;
+      }
+    }
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    throw new ApiError(res.status, "The server's answer could not be read: it was cut off.");
+  } finally {
+    if (!whole) await reader?.cancel().catch(() => {});
+  }
+  return { bytes: out.subarray(0, length), whole };
+}
+
 /** Whether `err` is an aborted fetch's. */
 export function aborted(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';

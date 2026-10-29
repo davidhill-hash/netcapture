@@ -37,6 +37,7 @@ import {
   storedArray,
   storedText,
   summariseProjects,
+  unpacked,
 } from './shared';
 import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
 
@@ -321,6 +322,33 @@ export function createFsStore(rootDir: string): CaptureStore {
       await mkdir(dirname(path), { recursive: true });
       await mkdir(dirname(tmp), { recursive: true });
       await writeDurably(tmp, data, path);
+    },
+
+    async readBlob(project, digest) {
+      const path = blobPath(project, digest);
+      let handle;
+      try {
+        handle = await open(path, 'r');
+      } catch (err) {
+        // Not there, or a shard directory not made yet. Anything else is not an answer.
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return null;
+        throw err;
+      }
+      let info;
+      try {
+        info = await handle.stat();
+      } catch (err) {
+        await handle.close();
+        throw err;
+      }
+      // A file of no bytes is a blob only at the empty blob's address, as missingBlobs reads it.
+      if (!info.isFile() || (info.size === 0 && digest !== EMPTY_DIGEST)) {
+        await handle.close();
+        return null;
+      }
+      // The stream closes the file once it has been read, or destroyed.
+      return unpacked(handle.createReadStream());
     },
 
     async listCaptures(project, limit, before) {

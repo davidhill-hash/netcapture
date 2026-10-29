@@ -55,26 +55,37 @@ secret.
 
 Chunk views return entries as stored. A body stored as a blob reference
 (an entry's `response.content` or `request.postData` with a `_blob` and no
-`text`), as a server that stores large bodies once may hold it, is read
-again whole with `view=entry&n=<n>`, which puts it back, when it is a body
-the reports read, of at most `--max-body` bytes, 5 MB by default: an API
+`text`), as a server with the [`blobs`](protocol.md#blobs) feature holds
+one, is read from its blob with `view=blob`, and put back as the body's
+text, as the server's HAR download puts it back, when it is a body the
+reports read, of at most `--max-body` bytes, 5 MB by default: an API
 call's request body, and its response whatever its type says but an
 image, audio, video or a font, since JSON is read whatever the type says
 ([Shapes](#shapes)); a document's HTML; never a static file's, as a
-stylesheet or an SVG image. `n` counts entries across the chunks in seq
-order, as `view=index` does. Other bodies, and larger ones, count as not
-seen. So the reports lose no body they read, at one more request per such
-entry. The entry `view=entry` gives is taken only when it is the chunk's,
-by its start, method, URL and request id: an earlier seq that a capture
-still recording sends again with other entries moves the `n` of those
-after it. Its body then counts as not seen, and its seq is not cached, so
-that the next run reads it again.
+stylesheet or an SVG image, but for the end of a script or a stylesheet,
+whose last 1 KB names its source map: its blob is read and hashed as it
+comes, and only its last 1,024 bytes kept. Other bodies, and larger ones,
+count as not seen. So the reports lose no body they read, at one more request per such
+body, which a server that caches blobs, as one on Vercel Blob does,
+answers from its cache. A body the same as one read lately, as a polled
+response is, which a blob stores once for the project, is read once: the
+reader keeps the bodies it read last, up to 32 MB of them, and gives every
+entry that has one the same text. A blob's bytes are checked against its digest
+before they are taken: a server that gives other bytes is an error, since
+a server never stores a blob it has not checked, and one that gives more
+bytes than the reference says is read no further, and its body counts as
+not seen. So does a body whose blob the server lacks, which is marked
+`_blobMissing`, as the server's download marks it, and every reference of
+a server that does not list `view=blob`, as its download gives it.
 
 At most 4 requests are in flight at once. Chunks are read 4 seqs ahead of
 the one being digested, and no more than 64 MB of them past the first by
 the sizes the chunk list gives, and each is held only until it is, so that
-a capture is never held whole through the chunk views either; the bodies a
-chunk needs read again come before the chunks after it. A request the
+a capture is never held whole through the chunk views either. The bodies
+a chunk needs read from their blobs come before the chunks after it, each
+entry's as it comes, at most 4 entries ahead of the one being digested,
+which is let go of once it is, so that a chunk's bodies are never held at
+once. A request the
 server answers with `429` or `503`, or that does not connect, is sent
 again after the server's `Retry-After`, or after a backoff, up to 5 times,
 and so is one for which the server sent nothing for 60 seconds, its head
@@ -484,7 +495,7 @@ bytes for the same captures and rules whatever order they are read in.
 ```json
 {
   "format": "netcapture-inventory/1",
-  "generator": { "algorithm": 2, "name": "netcapture", "version": "1.2.0" },
+  "generator": { "algorithm": 3, "name": "netcapture", "version": "1.2.0" },
   "project": "acme-shop",
   "captures": [{ "endedAt": "...", "entries": 1204, "id": "20260909-164200-checkout", "startedAt": "...", "status": "finished" }],
   "requests": 18412,
@@ -528,7 +539,9 @@ A channel has `kind` (`websocket` or `eventsource`), `origin`, `path`,
 `leaves` and `samples`. `endpoint --format json` prints `{ format, project,
 endpoint }`, and `channels --format json` `{ format, project, channels }`.
 A static file's endpoint has `sourceMaps`, the templates of the source
-maps it names, or `data:` for one inlined, when it names any.
+maps it names, or `data:` for one inlined, when it names any: by its
+`SourceMap` header, or by the `sourceMappingURL` in the last 1 KB of its
+text, or of its blob, read within `--max-body`.
 
 `screens --format json` prints `{ format, project, captures, screens }`,
 `screen --format json` `{ format, project, screen }`. A screen:
@@ -654,10 +667,11 @@ reads it for the reports ([Reading](#reading)), or from a local HAR with
 `--file`, with no server or secret. The file is written as it is read, so
 that memory holds the body being written, the chunks read ahead
 ([Reading](#reading)), and the index's lines. A body a chunk view gives as
-a blob reference is read again with `view=entry`, whatever its type, as
-its entry comes, at most 4 ahead of the one being written, and let go of
-once it is: never all of a chunk's bodies at once. It is taken only when
-it is the chunk's request; one that is not is left out as not read. A capture's id, which record ids
+a blob reference is read from its blob with `view=blob`, whatever its type
+and size, as its entry comes, at most 4 entries ahead of the one being
+written, and let go of once it is: never all of a chunk's bodies at once.
+One the server lacks is left out as not read, and `skipped.jsonl` says
+its blob is not on the server. A capture's id, which record ids
 derive from, is its listing's, or the `_capture.id` of a HAR, wherever
 `_capture` is in its `log` (a server's download gives it before the
 entries, the extension's **Save .har** after them), when it is a name as
@@ -807,7 +821,7 @@ when they started, is not always its place on the server.
 | `binary` | A body of a type that is not text, under Text only |
 | `body-skipped` | A body not kept for another reason, which `detail` gives |
 | `body-unavailable` | A body Chrome had discarded |
-| `body-unread` | A body stored as a blob reference that was not read again |
+| `body-unread` | A body stored as a blob reference that was not read: its blob is not on the server, or the server does not serve blobs; `detail` says which |
 | `no-body` | A response with no body recorded, although it had one |
 | `not-modified` | A `304` without the body it revalidated |
 | `partial` | A `206` that is part of a body |
