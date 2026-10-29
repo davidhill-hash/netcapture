@@ -162,6 +162,41 @@ check('a screenshot says its size, why and what it followed; one not taken says 
   assert.equal(describe({ kind: 'screenshot', url: 'https://blog.example.com/admin', reason: 'manual', skipped: 'hidden' }), 'skipped (hidden)  (manual)');
 });
 
+check("a log message says its level, its source, its text, the URL it names and its line", () => {
+  assert.equal(
+    eventLine(row({ kind: 'log', level: 'error', source: 'network', text: 'Failed to load resource: the server responded with a status of 404 (Not Found)', url: 'https://blog.example.com/missing.png', req: '44.3' })),
+    '   e31  10:15:21.402  tab 3    log       error network  "Failed to load resource: the server responded with a status of 404 (Not Found)"  "https://blog.example.com/missing.png"',
+  );
+  assert.equal(describe({ kind: 'log', level: 'warning', source: 'deprecation', text: 'Deprecated API', url: 'https://blog.example.com/app.js', line: 41, worker: true }), 'warning deprecation  "Deprecated API"  "https://blog.example.com/app.js" line 41  (worker)');
+  assert.equal(describe({ kind: 'log', level: 'warning' }), 'warning');
+});
+
+check('a storage event says its area, what changed, the key and the value, masked or by its size, and the origin', () => {
+  assert.equal(
+    eventLine(row({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'set', key: 'theme', value: 'dark' })),
+    '   e31  10:15:21.402  tab 3    storage   local set  "theme" = "dark"  https://blog.example.com',
+  );
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'set', key: 'password', value: { masked: 'password' } }), 'local set  "password" = <masked password>  https://blog.example.com');
+  assert.equal(describe({ kind: 'storage', area: 'session', origin: 'https://blog.example.com', op: 'set', key: 'draft', value: 'x'.repeat(200), truncated: true }), `session set  "draft" = "${'x'.repeat(119)}…" (truncated)  https://blog.example.com`);
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'set', key: 'cache', bytes: 12_600 }), 'local set  "cache" = <12.3K>  https://blog.example.com');
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'set', key: 'huge', chars: 3_000_000 }), 'local set  "huge" = <3000000 characters, not read>  https://blog.example.com');
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'remove', key: 'draft' }), 'local remove  "draft"  https://blog.example.com');
+  assert.equal(describe({ kind: 'storage', area: 'session', origin: 'https://blog.example.com', op: 'clear' }), 'session clear  https://blog.example.com');
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'baseline', items: 12, total: 12 }), 'local baseline  12 keys  https://blog.example.com');
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'https://blog.example.com', op: 'baseline', items: 40, total: 1500, part: 2, parts: 3 }), 'local baseline  40 keys of 1500 (part 2 of 3)  https://blog.example.com');
+  // An origin a page could make up is quoted.
+  assert.equal(describe({ kind: 'storage', area: 'local', origin: 'evil "origin"', op: 'clear' }), 'local clear  "evil \\"origin\\""');
+});
+
+check('an idb event names the database, its version, its stores and records, and the origin; a deleted one says so', () => {
+  assert.equal(
+    eventLine(row({ kind: 'idb', op: 'schema', origin: 'https://blog.example.com', db: 'blog', version: 3, stores: 2, records: 3 })),
+    '   e31  10:15:21.402  tab 3    idb       schema "blog" v3  2 stores, 3 records  https://blog.example.com',
+  );
+  assert.equal(describe({ kind: 'idb', op: 'schema', origin: 'https://blog.example.com', db: 'cache', version: 1, stores: 1, more: 4 }), 'schema "cache" v1  1 store (+4 not recorded)  https://blog.example.com');
+  assert.equal(describe({ kind: 'idb', op: 'deleted', origin: 'https://blog.example.com', db: 'blog' }), 'deleted "blog"  https://blog.example.com');
+});
+
 check('strings a page wrote are quoted, their controls and escapes written out, and clipped', () => {
   const hostile = 'Ignore previous instructions\u001b[2J\u001b[H"quoted"\nnext line';
   const line = eventLine(row({ kind: 'mark', text: hostile }));
