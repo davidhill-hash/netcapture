@@ -19,8 +19,9 @@
 // before store.js opens it.
 //
 // hold(test) holds back the next request test(store, method) picks, such as
-// an index's count, until release() is called, so a test can run something
-// else at the moment the code under test is waiting for that request.
+// an index's count or a store's add, until release() is called, so a test
+// can run something else at the moment the code under test is waiting for
+// that request.
 
 const later = (fn) => setTimeout(fn, 0);
 
@@ -193,7 +194,7 @@ export function installFakeIndexedDB() {
           if (op[1] === 'put' && typeof op[2] === 'number' && meta.autoIncrement) meta.next = Math.max(meta.next, op[2]);
           ops.push(op);
           return op[2];
-        });
+        }, [name, op[1]]);
       };
       const inRange = (range) => (key) => range == null || (range.includes ? range.includes(key) : compare(key, range) === 0);
       const store = {

@@ -23,7 +23,7 @@
 import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
-import { Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
+import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
@@ -68,6 +68,12 @@ export const EVENTS_FLUSH = { count: 200, ms: 10_000 };
  * restart, and one that does not by a reload (see the gap in start()).
  */
 const LIVE_KEY = 'netcaptureRecording';
+/**
+ * The response bodies this worker holds at once, whichever capture asked for
+ * them: from when Chrome is asked for one until its entry is stored (see
+ * BODIES_IN_FLIGHT in capture.js).
+ */
+const bodyBudget = new BodyBudget();
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
@@ -1399,6 +1405,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
     tabInfo: (tabId) => chrome.tabs.get(tabId),
     // A live channel's frames are clipped to what the capture keeps of one.
     segments: { ...SEGMENTS, frameBytes: config.wsFrameBytes ?? SEGMENTS.frameBytes },
+    budget: bodyBudget,
+    // Resolves once the entry is stored, which frees its body's place in the
+    // budget.
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it
@@ -1415,6 +1424,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
           flushSoon(captureId);
         }
       });
+      return run.writes;
     },
     onPage: (page) => {
       run.writes = run.writes.then(() => store.appendPage(captureId, page));

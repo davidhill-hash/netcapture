@@ -244,6 +244,12 @@ project uses [Semantic Versioning](https://semver.org/).
   bytes. The policy pins both, as `maxPostBytes` and `wsFrameBytes`, and a
   capture resumed after a service worker restart keeps those it started
   with.
+- The extension holds at most 128 MiB of response bodies at once, from when
+  it asks Chrome for a body until the entry is stored: a body that does not
+  fit beside those being read waits for them, and is kept as unavailable
+  when Chrome has discarded it meanwhile. A page that loads many bodies of
+  up to 32 MiB at once, as under No limit, could otherwise hold them all in
+  the service worker's memory together.
 - **Actions**, a switch under **Streams** in the popup and in Settings, off
   by default: the extension also records page activity, as events, from the
   debugger connection it holds for the network, so that no script runs in

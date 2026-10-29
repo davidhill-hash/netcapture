@@ -1266,6 +1266,43 @@ const entry = (path) => ({
 }
 
 {
+  // Five responses that Chrome says are 30 MiB each: the worker holds at
+  // most 128 MiB of bodies at once, so the fifth is asked for only once the
+  // first one's entry is stored.
+  storage.record = { preset: 'custom', bodies: 'all', maxBodyBytes: null, actions: false, outlines: false, snapshots: false, screenshots: false, console: 'off', storage: 'off', reloadAtStart: false };
+  const capture = await send({ type: 'start', label: 'in-flight', project: 'acme-shop' });
+  const hold = idb.hold((name, method) => name === 'entries' && method === 'add');
+  const huge = (id) => {
+    bodies[id] = 'x'.repeat(16);
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Media',
+      request: { url: `https://cdn.example.com/${id}.mp4`, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Media', response: { status: 200, mimeType: 'video/mp4', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.dataReceived', { requestId: id, dataLength: 30 * 1024 * 1024, encodedDataLength: 1000 });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 1000 });
+  };
+  const asked = (id) => commands.some((c) => c.method === 'Network.getResponseBody' && c.params.requestId === id);
+  for (const id of ['huge1', 'huge2', 'huge3', 'huge4']) huge(id);
+  await hold.reached;
+  await until(() => ['huge2', 'huge3', 'huge4'].every(asked), 'the bodies that fit read');
+  huge('huge5');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const secondWhileFirstUnstored = asked('huge5');
+  hold.release();
+  await until(() => asked('huge5'), 'the fifth body read');
+  await stopAndDrain();
+  storage.record = null;
+  check('the worker reads a body that does not fit beside those in flight once the first of them is stored', () => {
+    assert.equal(secondWhileFirstUnstored, false);
+    assert.ok(capture.captureId);
+  });
+}
+
+{
   // Any other choice tells Chrome what release 1.0 did.
   const enabledFrom = commands.length;
   await send({ type: 'start', label: 'post-limit', project: 'acme-shop' });

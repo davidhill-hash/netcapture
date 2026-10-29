@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 
-import { Capture, fitEntry } from '../capture.js';
+import { BODIES_IN_FLIGHT, BodyBudget, Capture, fitEntry } from '../capture.js';
 import { documentTitle, maskTitle } from '../title.js';
 import { DEFAULTS } from '../config.js';
 import { ValueLinker } from '../links.js';
@@ -3305,6 +3305,133 @@ const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
 
   const small = { request: { url: 'https://example.com/' }, response: { status: 200, content: { size: 2, text: 'ok' } } };
   check('an entry that fits is returned as it is', () => assert.equal(fitEntry(small, 64_000), small));
+}
+
+// --- the response bodies in flight -------------------------------------------
+{
+  const budget = new BodyBudget(100);
+  const order = [];
+  const a = await budget.acquire(60);
+  const b = await budget.acquire(40);
+  const c = budget.acquire(10).then((p) => (order.push('c'), p));
+  const d = budget.acquire(1).then((p) => (order.push('d'), p));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const waitedWhileFull = [...order];
+  a.release();
+  a.release(); // a second release frees nothing more
+  const [pc, pd] = await Promise.all([c, d]);
+  const usedAfter = budget.used;
+  b.release();
+  pc.release();
+  pd.release();
+  const huge = await budget.acquire(1_000);
+  const behindHuge = budget.acquire(1).then(() => 'granted');
+  const raced = await Promise.race([behindHuge, new Promise((resolve) => setTimeout(() => resolve('waiting'), 20))]);
+  huge.resize(50);
+  const afterResize = await Promise.race([behindHuge, new Promise((resolve) => setTimeout(() => resolve('waiting'), 20))]);
+  check('the bodies in flight: 128 MiB in all', () => assert.equal(BODIES_IN_FLIGHT, 134_217_728));
+  check('a permit is granted at once while it fits, and waits while it does not', () => {
+    assert.deepEqual(waitedWhileFull, []);
+    assert.deepEqual(order, ['c', 'd']);
+    assert.equal(usedAfter, 51);
+  });
+  check('a body larger than the whole budget goes alone, and resize() counts it again without waiting', () => {
+    assert.equal(raced, 'waiting');
+    assert.equal(afterResize, 'granted');
+  });
+}
+
+{
+  // Two bodies of 80 bytes against a budget of 100: the second is asked of
+  // Chrome only once the first one's entry is stored.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  let storeFirst;
+  const stored = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => {
+      stored.push(entry.request.url);
+      if (stored.length === 1) return new Promise((resolve) => (storeFirst = resolve));
+      return undefined;
+    },
+    send: async (_target, method, params) => {
+      if (method === 'Network.getResponseBody') {
+        asked.push(params.requestId);
+        return { body: 'x'.repeat(80), base64Encoded: false };
+      }
+      return {};
+    },
+  });
+  const get = async (id) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Fetch',
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id, dataLength: 80, encodedDataLength: 80 });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 80 });
+  };
+  await get('b1');
+  const second = get('b2');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const askedBefore = [...asked];
+  storeFirst();
+  await second;
+  check('a body that does not fit beside one in flight is asked for once that one is stored', () => {
+    assert.deepEqual(askedBefore, ['b1']);
+    assert.deepEqual(asked, ['b1', 'b2']);
+    assert.deepEqual(stored, ['https://example.com/b1', 'https://example.com/b2']);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('every permit is released once its entry is stored', () => assert.equal(budget.used, 0));
+}
+
+{
+  // Stop's drain files a request still waiting for room in the budget
+  // without its body: what it was waiting for is not kept once it gets it.
+  const budget = new BodyBudget(100);
+  const held = await budget.acquire(100);
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => entries.push(entry),
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'late', base64Encoded: false } : {}),
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'w1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: 'https://example.com/w1', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'w1', type: 'Fetch', response: { status: 200, mimeType: 'text/plain', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: 'w1', dataLength: 10, encodedDataLength: 10 });
+  const finishing = capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'w1', timestamp: 1000.1, encodedDataLength: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await capture.drain();
+  held.release();
+  await finishing;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('a request filed by Stop while its body waited is filed once, without it, and frees what it was given', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.content.text, undefined);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
 }
 
 console.log(results.join('\n'));

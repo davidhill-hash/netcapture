@@ -53,6 +53,83 @@ const PINNED_MAX = 100;
  */
 export const SEGMENTS = Object.freeze({ ms: 10_000, bytes: 262_144, frames: 500, frameBytes: 65_536 });
 
+/**
+ * The most response body bytes the worker holds at once: from when a body is
+ * asked of Chrome, through masking, until its entry is stored, which with
+ * the blobs feature includes hashing the body (see fileBlobs() in
+ * background.js). A body that would take more waits for those ahead of it,
+ * and one Chrome discards meanwhile is kept as unavailable. Under No limit a
+ * page can load many bodies of up to 32 MiB at once, which the worker would
+ * otherwise hold together. See BodyBudget.
+ */
+export const BODIES_IN_FLIGHT = 128 * 1024 * 1024;
+
+/**
+ * A semaphore counted in bytes: acquire(n) resolves to a permit once n bytes
+ * fit beside those of the permits not yet released, or no other permit is
+ * held, so that a body larger than the whole budget still goes, alone.
+ * Waiters are served in turn, so a large body is not passed over for ever by
+ * small ones. A permit's resize() counts it again, as the size a body turns
+ * out to have once read, without waiting; release() frees it, once.
+ */
+export class BodyBudget {
+  constructor(limit = BODIES_IN_FLIGHT) {
+    this.limit = limit;
+    this.used = 0;
+    this.held = 0;
+    this.queue = [];
+    /** The most bytes held at once, and the most permits waiting at once, for the tests. */
+    this.peak = 0;
+    this.peakWaiting = 0;
+  }
+
+  acquire(bytes) {
+    const want = Math.max(0, Number(bytes) || 0);
+    return new Promise((resolve) => {
+      this.queue.push({ want, resolve });
+      this.peakWaiting = Math.max(this.peakWaiting, this.queue.length - 1);
+      this.pump();
+    });
+  }
+
+  pump() {
+    while (this.queue.length) {
+      const { want, resolve } = this.queue[0];
+      if (this.held && this.used + want > this.limit) return;
+      this.queue.shift();
+      this.grant(want, resolve);
+    }
+  }
+
+  grant(want, resolve) {
+    let size = want;
+    let released = false;
+    this.used += size;
+    this.held += 1;
+    this.peak = Math.max(this.peak, this.used);
+    resolve({
+      get size() {
+        return size;
+      },
+      resize: (bytes) => {
+        if (released) return;
+        const next = Math.max(0, Number(bytes) || 0);
+        this.used += next - size;
+        size = next;
+        this.peak = Math.max(this.peak, this.used);
+        this.pump();
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        this.used -= size;
+        this.held -= 1;
+        this.pump();
+      },
+    });
+  }
+}
+
 /** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
 const PAGE_TITLE_MAX_CHARS = 300;
 /**
@@ -620,8 +697,12 @@ export class Capture {
    *        chrome.tabs.get, which gives a page its document's title
    * @param {number} [opts.tabReadMs]  see TAB_READ_MS
    * @param {{ms: number, bytes: number, frames: number, frameBytes: number}} [opts.segments]  see SEGMENTS
+   * @param {BodyBudget|null} [opts.budget]  the response bodies the worker
+   *        holds at once (see BODIES_IN_FLIGHT); a body's permit is released
+   *        once what onEntry() returned for its entry has settled. None
+   *        counts nothing.
    */
-  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS }) {
+  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS, budget = null }) {
     this.config = config;
     this.matches = matches;
     this.excluded = excluded;
@@ -634,6 +715,7 @@ export class Capture {
     this.tabInfo = tabInfo;
     this.tabReadMs = tabReadMs;
     this.segments = segments;
+    this.budget = budget;
     /**
      * The URL each page was opened at, as the tab reported it, unmasked: a
      * title is taken only while the tab still shows it. Kept apart from the
@@ -1375,12 +1457,21 @@ export class Capture {
    * before it ended, which it may carry (see agentsSynced()).
    */
   async finish(req, hop, { skipBody = false } = {}) {
-    await this.fetchPostData(hop);
-    if (!skipBody) hop.body = await this.readBody(hop);
-    const synced = this.agentsSynced();
-    if (synced) await synced;
-    hop.ready = true;
-    this.release(req, hop);
+    try {
+      await this.fetchPostData(hop);
+      if (!skipBody) hop.body = await this.readBody(hop);
+      const synced = this.agentsSynced();
+      if (synced) await synced;
+      hop.ready = true;
+      this.release(req, hop);
+    } finally {
+      // A hop emitted meanwhile, as Stop's drain emits one still waiting for
+      // its body, went without it: the body's permit is not passed on.
+      if (hop.permit && (hop.emitted || !hop.ready)) {
+        hop.permit.release();
+        hop.permit = null;
+      }
+    }
   }
 
   /**
@@ -2011,10 +2102,21 @@ export class Capture {
     }
   }
 
-  /** The response body as emit() files it: its text, or why there is none. */
+  /**
+   * The response body as emit() files it: its text, or why there is none.
+   * Read once the body fits the budget of bodies in flight, whose permit the
+   * hop keeps until its entry is stored (see emit()).
+   */
   async readBody(record) {
     if (this.shouldFetchBody(record)) {
+      if (this.budget) record.permit = await this.budget.acquire(record.decodedLength || record.encodedLength || 0);
       const body = await this.fetchBody(record);
+      // Counted as what it holds, when that is more than Chrome said: a cache
+      // hit reports no length beforehand.
+      if (record.permit && body?.text != null) {
+        const held = body.base64 ? base64Bytes(body.text) : body.text.length;
+        if (held > record.permit.size) record.permit.resize(held);
+      }
       // Chrome hands over as base64 a body of no type, whatever it holds, and
       // one of some types of text, such as application/x-ndjson: it is kept
       // as text when its bytes are text, UTF-8 with no NUL in it. One of no
@@ -2143,7 +2245,13 @@ export class Capture {
 
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;
-    this.onEntry(entry);
+    // The body's bytes are free once its entry is stored, or failed to be.
+    const stored = this.onEntry(entry);
+    const { permit } = record;
+    if (permit) {
+      record.permit = null;
+      Promise.resolve(stored).then(permit.release, permit.release);
+    }
     const { live } = record;
     if (live) {
       // Its URL as it was masked, which its segments repeat (see
