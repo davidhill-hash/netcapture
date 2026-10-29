@@ -1153,8 +1153,10 @@ masked.
   loads many large bodies together, as under No limit, cannot exhaust the
   service worker's memory. A body that does not fit beside those being read
   waits for them, and is marked `_bodyUnavailable` when Chrome has
-  discarded it by then. A body larger than 128 MiB is not kept anyway:
-  Chrome keeps at most 32 MiB of one.
+  discarded it by then. A body whose length Chrome did not report before it
+  is read, as one served from the cache, is counted as large as the largest
+  body kept until it is read. A body larger than 128 MiB is not kept
+  anyway: Chrome keeps at most 32 MiB of one.
 - Request POST data larger than 1,000,000 bytes is not kept, or larger than
   32 MiB with every body kept with no limit.
 - The request body of a form submission is recorded without the contents of

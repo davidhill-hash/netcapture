@@ -3398,6 +3398,69 @@ const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
 }
 
 {
+  // Bodies whose length Chrome did not report before they are read, as a
+  // response served from the cache: each is counted as large as a body the
+  // capture keeps can be until it is read, then as what it holds. Asked for
+  // as 0 bytes, any number of them were read at once, whatever was held.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  let storeFirst;
+  const stored = [];
+  let usedWhileFirstHeld = null;
+  const capture = new Capture({
+    config: { ...DEFAULTS, maxBodyBytes: 100 },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => {
+      stored.push(entry.request.url);
+      if (stored.length === 1) {
+        usedWhileFirstHeld = budget.used;
+        return new Promise((resolve) => (storeFirst = resolve));
+      }
+      return undefined;
+    },
+    send: async (_target, method, params) => {
+      if (method === 'Network.getResponseBody') {
+        asked.push(params.requestId);
+        return { body: 'x'.repeat(80), base64Encoded: false };
+      }
+      return {};
+    },
+  });
+  const get = async (id) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Fetch',
+      response: { status: 200, mimeType: 'application/json', headers: {}, fromDiskCache: true },
+    });
+    // No dataReceived, and nothing transferred: no length before the body is read.
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
+  };
+  const first = get('u1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = get('u2');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const askedBefore = [...asked];
+  storeFirst();
+  await Promise.all([first, second]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('a body of no length reported is counted as large as one kept until it is read, then as what it holds', () => {
+    assert.deepEqual(askedBefore, ['u1']);
+    assert.equal(usedWhileFirstHeld, 80);
+    assert.deepEqual(asked, ['u1', 'u2']);
+    assert.equal(budget.used, 0);
+  });
+}
+
+{
   // Stop's drain files a request still waiting for room in the budget
   // without its body: what it was waiting for is not kept once it gets it.
   const budget = new BodyBudget(100);

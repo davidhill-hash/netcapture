@@ -2109,13 +2109,19 @@ export class Capture {
    */
   async readBody(record) {
     if (this.shouldFetchBody(record)) {
-      if (this.budget) record.permit = await this.budget.acquire(record.decodedLength || record.encodedLength || 0);
+      // A body whose length Chrome did not report beforehand, as one served
+      // from the cache, is counted as large as a body the capture keeps can
+      // be until it is read: asked for as 0 bytes, any number of them were
+      // read at once, whatever the budget held.
+      const reported = record.decodedLength || record.encodedLength || 0;
+      const ceiling = Number.isFinite(this.config.maxBodyBytes) ? this.config.maxBodyBytes : BODIES_IN_FLIGHT;
+      if (this.budget) record.permit = await this.budget.acquire(reported || ceiling);
       const body = await this.fetchBody(record);
-      // Counted as what it holds, when that is more than Chrome said: a cache
-      // hit reports no length beforehand.
-      if (record.permit && body?.text != null) {
-        const held = body.base64 ? base64Bytes(body.text) : body.text.length;
-        if (held > record.permit.size) record.permit.resize(held);
+      // Then counted as what it holds: when that is more than Chrome said,
+      // and whatever it is when Chrome said nothing.
+      if (record.permit) {
+        const held = body?.text == null ? 0 : body.base64 ? base64Bytes(body.text) : body.text.length;
+        if (held > record.permit.size || !reported) record.permit.resize(held);
       }
       // Chrome hands over as base64 a body of no type, whatever it holds, and
       // one of some types of text, such as application/x-ndjson: it is kept
