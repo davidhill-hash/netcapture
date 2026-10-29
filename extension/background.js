@@ -1885,6 +1885,8 @@ function shotDeps(run) {
     },
     room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
     maskText: (text) => run.page.maskText(text),
+    // A frame of the netcapture server, or one the exclude filter leaves out, is not named in its parent's snapshot.
+    frameUrl: (url) => run.page.frameMayArm({ frameUrl: url }),
     // The requests under way when a snapshot is stitched, filed, at most
     // FILED_MS: an entry waits for the agents to sync before it is, and the
     // resources of a page just loaded would be missing from its snapshot.

@@ -494,7 +494,9 @@ every rule):
   its query after `%3F`, which `detail.resources` maps to its body, and a part
   as `../b/<hex>.<ext>`; a frame as `../s/<hex>`, its document's digest, or
   as `about:blank` with `data-nc-missing` for one not taken in, its masked
-  URL in `data-nc-frame-url`;
+  URL in `data-nc-frame-url`, but for a frame or an object of the
+  netcapture server or one the exclude filter leaves out, which names no
+  URL and has `data-nc-excluded`;
 - styles are written from the page's rules, so that rules a script added
   are kept, every `<` written as `\3c `; adopted stylesheets are `<style
   data-nc-adopted>`, and shadow roots, open and closed, declarative

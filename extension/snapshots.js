@@ -309,6 +309,20 @@ function base64ToBytes(text) {
 
 const NONCE = /^[A-Za-z0-9]{8,64}$/;
 
+/** Text of an attribute value as page/snapshot.js escapes it, read back. */
+const unescapeAttr = (text) => text.replace(/&(?:amp|quot|lt|gt);/g, (m) => ({ '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>' })[m]);
+
+/**
+ * A document with the URL of each frame and object it names that the
+ * capture leaves out (`frameUrl(url)` false) taken away, its placeholder
+ * data-nc-excluded instead: the snapshot's own attributes, which the
+ * serializer writes and never the page.
+ */
+function withoutExcluded(html, frameUrl) {
+  if (!html.includes(' data-nc-frame-url="') && !html.includes(' data-nc-url="')) return html;
+  return html.replace(/ data-nc-(?:frame-url|url)="([^"]*)"/g, (m, value) => (frameUrl(unescapeAttr(value)) ? m : ' data-nc-excluded=""'));
+}
+
 /**
  * Stitch the documents of a snapshot's frames into one: `frames` are the
  * results of page/snapshot.js, each with its `path`, `html` and `parts`,
@@ -316,7 +330,12 @@ const NONCE = /^[A-Za-z0-9]{8,64}$/;
  * placeholders carry; `hash(bytes)` gives a digest (sha256() in blobs.js);
  * `fits(blob)` says whether a blob of { digest, bytes, encoding, payload }
  * fits what one upload may take; `maskText(html)` masks what a document's
- * text holds of the values typed into credential fields.
+ * text holds of the values typed into credential fields; `frameUrl(url)`
+ * says whether a frame or an object at `url` is one the capture records
+ * anything of, which the exclude filter and the server's origin are not.
+ *
+ * A frame (data-nc-frame-url) or an object (data-nc-url) the capture leaves
+ * out keeps its placeholder, data-nc-excluded, without its URL.
  *
  * Each part is hashed and its placeholder replaced with its digest; each
  * document, from the deepest frame up, has its frames' placeholders
@@ -334,7 +353,7 @@ const NONCE = /^[A-Za-z0-9]{8,64}$/;
  * bytes }, for the agents' sheet cache — or null when the top document did
  * not fit.
  */
-export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text }) {
+export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text, frameUrl = () => true }) {
   if (!NONCE.test(String(nonce))) throw new Error('a snapshot needs a nonce of 8 to 64 letters and digits');
   // Only frames the frame they are in wrote a placeholder for, from the top
   // down: one inside an element never described has none, and nothing of it
@@ -374,7 +393,7 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
         parts.set(reused.digest, { mimeType: 'text/css', _blob: { digest: reused.digest, bytes: reused.bytes } });
       }
     }
-    htmls.set(keyOf(frame.path), html);
+    htmls.set(keyOf(frame.path), withoutExcluded(html, frameUrl));
   }
   const placeholder = new RegExp(`"nc-frame:${nonce}:(\\d+)"`, 'g');
   const docs = new Map();
@@ -473,6 +492,7 @@ export function newNonce() {
  *   fits(blob)                             whether a blob fits one upload
  *   room()                                 the bytes the local queue has left
  *   maskText(text)                         a document's text with the values of credential fields masked
+ *   frameUrl(url)                          whether a frame at `url` may be named: not excluded, nor the server's
  *   filed()                                settles once the requests under way are filed, or soon after
  */
 export class SnapshotRecorder {
@@ -605,7 +625,7 @@ export class SnapshotRecorder {
     }
     const topResult = results.find((r) => r.path.length === 0);
     if (!topResult) return this.skipped(tabId, want, 'timeout');
-    const stitched = await stitch(results, { nonce, hash: this.deps.hash, fits: this.deps.fits, maskText: this.deps.maskText });
+    const stitched = await stitch(results, { nonce, hash: this.deps.hash, fits: this.deps.fits, maskText: this.deps.maskText, frameUrl: this.deps.frameUrl });
     if (!stitched) return this.skipped(tabId, want, 'too-large');
     const urls = [...new Set(results.flatMap((r) => (Array.isArray(r.urls) ? r.urls.filter((u) => typeof u === 'string') : [])))];
     // What the page loaded and is still being filed is in the assets map before it is read.

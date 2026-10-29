@@ -58,7 +58,8 @@
 //   element inside the page has data-nc-scroll="x,y".
 // - A frame's src is a placeholder the service worker replaces with the
 //   frame's own snapshot (`nc-frame:<nonce>:<i>`, `i` its index in
-//   window.frames), and data-nc-frame-url its masked URL.
+//   window.frames), and data-nc-frame-url its masked URL, which the
+//   service worker takes away from a frame the capture leaves out.
 // - Past LIMITS.run consecutive siblings of a long run (rows, items,
 //   options), the rest are written as a comment that counts them, and the
 //   parent has data-nc-collapsed.

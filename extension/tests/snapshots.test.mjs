@@ -286,6 +286,24 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
     assert.deepEqual(tight.frames, []);
     assert.equal(none, null);
   });
+  const placeholders = [
+    `<iframe src="nc-frame:${N}:0" data-nc-frame-url="https://blog.example.com/frame"></iframe>`,
+    '<iframe src="about:blank" data-nc-frame-url="https://ads.example.net/embed?session=s3cr3t&amp;x=1"></iframe>',
+    '<iframe src="about:blank" data-nc-frame-url="https://netcapture.example.test/captures?project=blog"></iframe>',
+    '<div data-nc-object="object" data-nc-url="https://ads.example.net/movie.swf" style="width:1px;height:1px"></div>',
+  ].join('');
+  const leftOut = await stitch([frameResult([], placeholders), frameResult([0], '<p>frame</p>')], {
+    nonce: N,
+    hash,
+    frameUrl: (url) => !url.startsWith('https://ads.example.net/') && !url.startsWith('https://netcapture.example.test/'),
+  });
+  check('a frame or an object the capture leaves out, as the exclude filter or the server does, is a placeholder that names no URL, data-nc-excluded', () => {
+    const topText = leftOut.blobs.find((b) => b.digest === leftOut.doc._blob.digest).payload;
+    assert.ok(!/ads\.example\.net|s3cr3t|netcapture\.example\.test/.test(topText), topText);
+    assert.equal((topText.match(/ data-nc-excluded=""/g) ?? []).length, 3, topText);
+    assert.ok(topText.includes('data-nc-frame-url="https://blog.example.com/frame"'), topText);
+    assert.deepEqual(leftOut.frames.map((f) => f.path), [[0]]);
+  });
   const orphans = await stitch([frameResult([], '<div data-nc-ignored></div>'), frameResult([0], '<p>Account 4412</p><iframe src="nc-frame:Nonce1234:0"></iframe>'), frameResult([0, 0], '<p>deeper</p>')], { nonce: N, hash });
   check('a frame the frame it is in wrote no placeholder for, as one inside an element never described, is left out, with every frame under it', () => {
     assert.deepEqual(orphans.frames, []);
