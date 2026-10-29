@@ -465,7 +465,9 @@ export function resourcesLines(project, report) {
     out.push('every resource the snapshots named was stored, and every source map named was fetched');
     return out;
   }
-  const width = Math.min(72, Math.max(...report.resources.flatMap((s) => s.resources.map((r) => plain(r.url, 120).length))));
+  // The longest URL, up to 72, by a loop: a project's resources are too many to spread as Math.max()'s arguments.
+  let width = 0;
+  for (const s of report.resources) for (const r of s.resources) width = Math.max(width, Math.min(72, plain(r.url, 120).length));
   for (const s of report.resources) {
     out.push(`${token(s.method, 10)} ${plain(`${s.path}${s.routing ? `?${s.routing}` : ''}`, 160)}${s.origin ? `  ${plain(s.origin, 80)}` : ''}`);
     for (const r of s.resources) {

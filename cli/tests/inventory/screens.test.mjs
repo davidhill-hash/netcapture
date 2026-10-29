@@ -1137,6 +1137,13 @@ check("screens: a signed URL a snapshot named is masked in the screen's referenc
   assert.deepEqual(listed.resources.map((x) => [x.url, x.reason]), [[`${APP}/lazy.png`, 'lazy']], JSON.stringify(listed.resources));
 });
 
+check('coverage --resources: a project of 400 screens of 330 resources each is printed, its URLs padded to the longest up to 72', () => {
+  const screens = Array.from({ length: 400 }, (_, i) => ({ method: 'GET', origin: APP, path: `/s${i}`, routing: null, resources: Array.from({ length: 330 }, (_, k) => ({ url: `https://cdn.example.com/${i}/${k}.png`, reason: 'never-requested', snapshots: 1 })) }));
+  const lines = resourcesLines('blog', { screens: 400, snapshotted: 400, captures: 1, missing: 132_000, byReason: { 'never-requested': 132_000 }, resources: screens });
+  assert.equal(lines.length, 1 + 400 * 331 + 1);
+  assert.equal(lines[2], `  ${'https://cdn.example.com/0/0.png'.padEnd('https://cdn.example.com/399/329.png'.length)}  never requested`);
+});
+
 check('coverage --resources: without a snapshot, not known; with every one stored, said so', () => {
   const none = resourcesOf([adminWalk()]);
   assert.deepEqual(resourcesLines('blog', none).slice(1), ['not known: no capture recorded a DOM snapshot of a screen (Full site records them)']);
