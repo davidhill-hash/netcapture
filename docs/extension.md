@@ -1048,12 +1048,12 @@ holding 1,000 values of 1,000 characters and 200 of 10,000 for 12 seconds,
 with a change every 3 seconds, as is and with the page's main thread
 slowed four times, as the agent measures each read itself, and times a
 read and its comparison alone, 20 times. On an Apple A18 Pro with Chrome
-156 on macOS, on 2026-10-29:
+156 on macOS, over two runs on 2026-10-29, the ranges of the two:
 
 | Page | Reads in 12 s | Median, 95th percentile, largest | Share of the main thread | A read and its comparison alone, median | Slowed 4x: median, largest |
 |---|---|---|---|---|---|
-| 1,000 values of 1,000 characters | 12 | 1.5 ms, 3.1 ms, 3.1 ms | 0.16% | 0.4 ms | 0.7 ms, 1.0 ms |
-| 200 values of 10,000 characters | 12 | 0.6 ms, 1.2 ms, 1.2 ms | 0.07% | 0.1 ms | 0.1 ms, 0.9 ms |
+| 1,000 values of 1,000 characters | 12 | 1.5 ms, 3.1 to 3.2 ms, 3.1 to 3.2 ms | 0.15 to 0.16% | 0.4 ms | 0.7 to 1.0 ms, 1.0 to 1.7 ms |
+| 200 values of 10,000 characters | 12 | 0.5 to 0.6 ms, 0.8 to 1.2 ms, 0.8 to 1.2 ms | 0.04 to 0.07% | 0.1 ms or less | 0.1 ms, 0.5 to 0.9 ms |
 
 The largest read is the first, the baseline, which also sends every value.
 Slowing the main thread did not make reads slower here: they are mostly
