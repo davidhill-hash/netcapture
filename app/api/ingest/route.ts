@@ -19,6 +19,7 @@ import {
 import { blobUpload, chunkReferences, haveDigests } from '../../../lib/blobs';
 import { acceptEventCount, acceptPolicy, advertisedFeatures, blobsAdvertised, eventsAdvertised } from '../../../lib/features';
 import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
+import { configuredViewOrigin } from '../../../lib/view';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -38,6 +39,7 @@ const MAX_CHUNK_BYTES =
  * client tell a wrong secret apart from a server that is not netcapture.
  */
 export async function GET(): Promise<Response> {
+  const viewOrigin = configuredViewOrigin();
   const body: Capabilities = {
     protocol: PROTOCOL_VERSION,
     server: 'netcapture',
@@ -56,6 +58,9 @@ export async function GET(): Promise<Response> {
     ],
     features: advertisedFeatures(),
     ui: '/captures',
+    // Where the snapshot viewer is served from when it is not this origin,
+    // which the extension records nothing on either (lib/view.ts).
+    ...(viewOrigin ? { viewOrigin } : {}),
   };
   return Response.json(body, { headers: RESPONSE_HEADERS });
 }

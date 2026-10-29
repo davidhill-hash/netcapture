@@ -1,0 +1,358 @@
+// The safe snapshot viewer (design 10.3): what GET /view-token gives the web
+// UI for one snapshot event, and what the routes under /view/<token>/ serve
+// of that event and of nothing else. The application's only: the reference
+// server has no viewer, and neither is part of the protocol.
+//
+//   GET /view-token?project=&id=&seq=&event=   with the secret: a token for
+//        one snapshot event, `seq` the seq of its events file and `event` its
+//        id, as view=events gives them; the frames to show, and the base of
+//        its URLs
+//   GET /view/<token>/s/<hex>                 a document of the event: its
+//        top frame's, or one of its frames'
+//   GET /view/<token>/b/<hex>.<ext>           one of its parts: a stylesheet
+//        or a canvas image the serializer hoisted out of a document
+//   GET /view/<token>/w/<scheme>/<host><path> one of its resources: a
+//        stylesheet, an image, a font or a media file its resource map names
+//        (a `?query` on the request read as the %3F the layout writes)
+//
+// The first request for a token reads its event's one events file
+// (readSeqEvents) and keeps what the event names in this instance's memory
+// for as long as a token for it is good; every route then finds what it
+// serves there and nowhere else, without searching the capture. A digest
+// or a URL the event does not name is 404, and so is a resource of a type
+// that is not a stylesheet's, an image's, a font's or a media file's, such
+// as a document, a script, JSON or text: what a token reads is what the
+// page drew, never its API bodies. Each response is one blob read.
+//
+// Every response carries viewCsp() (lib/security-headers.mjs), a sandbox
+// that lets the snapshot load only the token's own paths, nosniff, no
+// Referer and no DNS prefetch, and with a body Cache-Control: private,
+// max-age=900, immutable, as everything is addressed by its digest. A
+// document is served without a <meta http-equiv> or a live link
+// (inertDocument()), a stylesheet of the resource map with the URLs it names
+// in the resource layout (layoutSheet()), and the rest as stored. Fonts load
+// as CORS requests from the sandbox's opaque origin, so every response
+// allows any origin to read it: what it holds is the token's to give anyway.
+
+import 'server-only';
+
+import type { Readable } from 'node:stream';
+
+import { inertDocument, layoutKey, layoutSheet, resourcePath, snapshotParts } from '../cli/lib/snapshot-folder.mjs';
+import { RESPONSE_HEADERS } from './protocol';
+import { viewCsp, viewOriginOf } from './security-headers.mjs';
+import { DEFAULT_PROJECT, safeName, StorageBusy } from './storage/shared';
+import type { CaptureStore } from './storage/types';
+import { isEventId, makeViewToken, readViewToken, type ViewClaims } from './view-token';
+
+/** The Cache-Control of every response of the viewer with a body: one token's, addressed by digest. */
+export const VIEW_CACHE_CONTROL = 'private, max-age=900, immutable';
+
+/** The types of what a snapshot draws: a stylesheet's, a font's, an image's or a media file's (extension/snapshots.js, ASSET_MIME). */
+const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/|application\/(?:font-|x-font-|vnd\.ms-fontobject))/;
+/** A MIME type's essence, as one is written: what the viewer may send as a Content-Type. */
+const ESSENCE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
+/** A type a stylesheet, font or image is sent with by servers that say nothing of what it is. */
+const UNTYPED = new Set(['', 'application/octet-stream', 'binary/octet-stream']);
+const HEX = /^[0-9a-f]{64}$/;
+
+/** What one of the event's documents, parts and resources is served as. */
+interface Served {
+  digest: string;
+  type: string;
+  /** For a stylesheet of the resource map: the URL its own URLs resolve against. */
+  sheet?: string;
+}
+
+/** What a token may read: the event's documents, parts and resources, each by what a request names it by. */
+export interface Viewable {
+  docs: Map<string, Served>;
+  parts: Map<string, Served>;
+  resources: Map<string, Served>;
+  /** The documents, top frame's first, with their frame paths and URLs, for the web UI. */
+  frames: { path: number[]; url: string; hex: string }[];
+  viewport: { w: number; h: number } | null;
+}
+
+/** A MIME type's essence, lower-cased. */
+const essenceOf = (mimeType: string) => mimeType.split(';')[0]!.trim().toLowerCase();
+
+/**
+ * The Content-Type a resource of the map is sent with: its own for a
+ * stylesheet, a font, an image or a media file, application/octet-stream for
+ * one that came without a type, as fonts often do, and null for any other,
+ * which is not served.
+ */
+export function resourceType(mimeType: string): string | null {
+  const essence = essenceOf(mimeType);
+  if (UNTYPED.has(essence)) return 'application/octet-stream';
+  if (!ESSENCE.test(essence) || !ASSET_MIME.test(essence)) return null;
+  return essence === 'text/css' ? 'text/css; charset=utf-8' : essence;
+}
+
+/** The Content-Type a part is sent with: a stylesheet's or an image's, or null. */
+function partType(mimeType: string): string | null {
+  const essence = essenceOf(mimeType);
+  if (essence === 'text/css') return 'text/css; charset=utf-8';
+  return ESSENCE.test(essence) && essence.startsWith('image/') ? essence : null;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * What a snapshot event names, as the viewer serves it, or null for an
+ * event that is not a snapshot or names no top document. What is
+ * malformed is left out (snapshotParts()), and so is a part or a resource
+ * of a type the viewer does not serve.
+ */
+export function viewableOf(event: unknown): Viewable | null {
+  if (!isObject(event) || event.kind !== 'snapshot') return null;
+  const { docs, parts, resources } = snapshotParts(event);
+  if (!docs.length || docs[0]!.path.length) return null;
+  const out: Viewable = { docs: new Map(), parts: new Map(), resources: new Map(), frames: [], viewport: null };
+  for (const doc of docs) {
+    const hex = doc.digest.slice(7);
+    if (!out.docs.has(hex)) out.frames.push({ path: doc.path, url: doc.url, hex });
+    out.docs.set(hex, { digest: doc.digest, type: 'text/html; charset=utf-8' });
+  }
+  for (const part of parts) {
+    const type = partType(part.mimeType);
+    if (type) out.parts.set(part.digest.slice(7), { digest: part.digest, type });
+  }
+  for (const [url, resource] of resources) {
+    const type = resourceType(resource.mimeType);
+    const path = resourcePath(url);
+    const key = path ? layoutKey(path.slice('../w/'.length)) : null;
+    if (!type || !key || out.resources.has(key)) continue;
+    out.resources.set(key, { digest: resource.digest, type, ...(type.startsWith('text/css') ? { sheet: resource.final ?? url } : {}) });
+  }
+  const viewport = isObject(event.detail) && isObject(event.detail.viewport) ? event.detail.viewport : null;
+  const w = Number(viewport?.w);
+  const h = Number(viewport?.h);
+  if (Number.isFinite(w) && Number.isFinite(h) && w >= 1 && h >= 1 && w <= 100_000 && h <= 100_000) out.viewport = { w: Math.round(w), h: Math.round(h) };
+  return out;
+}
+
+/**
+ * What `rest`, the path of a request after /view/<token>/, names of the
+ * event, and `search` its query: a document (`s/<hex>`), a part
+ * (`b/<hex>.<ext>`) or a resource (`w/...`, its query, should it have a real
+ * one, read as the %3F the layout writes). Null for what the event does not
+ * name.
+ */
+export function viewTarget(viewable: Viewable, rest: string, search = ''): Served | null {
+  const doc = /^s\/([0-9a-f]{64})$/.exec(rest);
+  if (doc) return viewable.docs.get(doc[1]!) ?? null;
+  const part = /^b\/([0-9a-f]{64})\.[a-z0-9]{1,8}$/.exec(rest);
+  if (part) return viewable.parts.get(part[1]!) ?? null;
+  if (!rest.startsWith('w/')) return null;
+  const key = layoutKey(rest.slice(2), search);
+  return key === null ? null : (viewable.resources.get(key) ?? null);
+}
+
+// --- the event, kept for its tokens ---------------------------------------------------
+
+/** The most events kept in an instance's memory. */
+const KEPT = 100;
+/** What this instance has read, by project, capture, seq and event id: what they name, and until when a token for them is good. */
+const kept = new Map<string, { viewable: Viewable; until: number }>();
+
+/** The snapshot event of `list` a token names: the first of kind snapshot with that id. */
+const eventIn = (list: unknown[] | null, event: string) => list?.find((e) => isObject(e) && e.kind === 'snapshot' && e.id === event) ?? null;
+
+/**
+ * What the event a token names makes viewable, read from its events file
+ * the first time, then from this instance's memory until its last token
+ * expires; null when its capture has no such snapshot. Not kept: an event
+ * not found, which an upload may still bring.
+ */
+async function viewableFor(store: CaptureStore, claims: ViewClaims, now: number): Promise<Viewable | null> {
+  for (const [key, entry] of kept) if (entry.until <= now) kept.delete(key);
+  const key = [claims.project, claims.id, claims.seq, claims.event].join('\n');
+  const known = kept.get(key);
+  if (known) {
+    known.until = Math.max(known.until, claims.exp * 1000);
+    return known.viewable;
+  }
+  const viewable = viewableOf(eventIn(await store.readSeqEvents(claims.project, claims.id, claims.seq), claims.event));
+  if (!viewable) return null;
+  kept.set(key, { viewable, until: claims.exp * 1000 });
+  while (kept.size > KEPT) kept.delete(kept.keys().next().value!);
+  return viewable;
+}
+
+/** Forget every event kept, as a new instance would: for tests. */
+export function forgetViewables(): void {
+  kept.clear();
+}
+
+// --- the responses ------------------------------------------------------------------
+
+/**
+ * The origin a request reached the server at, as its browser sees it: by
+ * X-Forwarded-Host and X-Forwarded-Proto behind a proxy, as the extension's
+ * download is configured (docs/self-hosting.md, Reverse proxies), or by its
+ * Host and URL; null for one that is not an http(s) origin.
+ */
+export function requestOrigin(req: Request): string | null {
+  const url = new URL(req.url);
+  const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || url.host;
+  const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || url.protocol.slice(0, -1);
+  return viewOriginOf(`${proto}://${host}`);
+}
+
+/** The headers of a response of the viewer: `policy` its CSP, with `cache` its Cache-Control. */
+function viewHeaders(policy: string, type: string, cache: string): Record<string, string> {
+  return {
+    'Content-Type': type,
+    'Content-Security-Policy': policy,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Access-Control-Allow-Origin': '*',
+    'X-DNS-Prefetch-Control': 'off',
+    'Cache-Control': cache,
+  };
+}
+
+/** The policy of a refusal of a token that is no token: viewCsp() with nothing to load. */
+const REFUSED_CSP = "sandbox; default-src 'none'; form-action 'none'; base-uri 'none'";
+
+/** A refusal or a failure of the viewer: text, never kept, with the policy it has. */
+const refusal = (status: number, text: string, policy = REFUSED_CSP, extra: Record<string, string> = {}) =>
+  new Response(`${text}\n`, { status, headers: { ...viewHeaders(policy, 'text/plain; charset=utf-8', 'no-store'), ...extra } });
+
+/** A stream's bytes, whole. */
+async function bytesOf(source: Readable): Promise<Buffer> {
+  const pieces: Buffer[] = [];
+  try {
+    for await (const piece of source) pieces.push(Buffer.isBuffer(piece) ? piece : Buffer.from(piece as Uint8Array));
+  } finally {
+    source.destroy();
+  }
+  return Buffer.concat(pieces);
+}
+
+/** What a route of the viewer needs: the store, the secret, whether the server serves snapshots now, and the time. */
+export interface ViewDeps {
+  store: CaptureStore;
+  secret: string | undefined;
+  /** Whether the server offers the events and blobs features, without which it serves no snapshot. */
+  serves: boolean;
+  now?: number;
+}
+
+/** GET /view/<token>/...: one of the token's event's documents, parts or resources, or why not. */
+export async function viewResponse(req: Request, { store, secret, serves, now = Date.now() }: ViewDeps): Promise<Response> {
+  const url = new URL(req.url);
+  const m = /^\/view\/([^/]+)\/(.+)$/.exec(url.pathname);
+  const claims = m ? readViewToken(m[1], secret, now) : null;
+  if (!m || !claims) return refusal(403, 'this view token is not one this server made, or it has expired');
+  const token = m[1]!;
+  const origin = requestOrigin(req);
+  if (!origin) return refusal(400, 'the request names no origin this server can be reached at');
+  const policy = viewCsp({ origin, token });
+  if (!serves) return refusal(404, 'this server does not serve snapshots now', policy);
+  try {
+    const viewable = await viewableFor(store, claims, now);
+    const target = viewable ? viewTarget(viewable, m[2]!, url.search) : null;
+    if (!target) return refusal(404, 'not part of this snapshot', policy);
+    const source = await store.readBlob(claims.project, target.digest);
+    if (!source) return refusal(404, 'the server lacks this part of the snapshot', policy);
+    const headers = viewHeaders(policy, target.type, VIEW_CACHE_CONTROL);
+    if (target.type.startsWith('text/html')) {
+      return new Response(inertDocument((await bytesOf(source)).toString('utf8')), { headers });
+    }
+    if (target.sheet) {
+      return new Response(layoutSheet((await bytesOf(source)).toString('utf8'), target.sheet, `/view/${token}/w/`), { headers });
+    }
+    const pieces = source[Symbol.asyncIterator]();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { value, done } = await pieces.next();
+          if (done) controller.close();
+          else controller.enqueue(value as Uint8Array);
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+      cancel() {
+        source.destroy();
+      },
+    });
+    return new Response(body, { headers });
+  } catch (err) {
+    if (err instanceof StorageBusy) {
+      const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
+      return refusal(503, 'storage is busy', policy, { 'Retry-After': String(retryAfter) });
+    }
+    console.error('[view] read', claims.project, claims.id, err);
+    return refusal(502, 'read failed', policy);
+  }
+}
+
+/** The seq a request names: an integer of 1 or more, written as one, or null. */
+const seqParam = (raw: string | null) => (raw && /^[1-9][0-9]{0,15}$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null);
+
+/** What GET /view-token needs: ViewDeps, whether the request carries the secret, and the view origin when one is set. */
+export interface TokenDeps extends ViewDeps {
+  authorized: boolean;
+  viewOrigin: string | null;
+}
+
+/**
+ * GET /view-token: with the secret, a token for one snapshot event of a
+ * capture, and what the web UI shows it with: { token, expires, base,
+ * frames: [{ path, url, src }], viewport }, `base` where the token's URLs
+ * begin, on the view origin when NETCAPTURE_VIEW_ORIGIN sets one, and each
+ * frame's `src` the URL of its document, to open at its scroll position.
+ */
+export async function viewTokenResponse(req: Request, { store, secret, serves, authorized, viewOrigin, now = Date.now() }: TokenDeps): Promise<Response> {
+  const json = (body: unknown, status = 200) => Response.json(body, { status, headers: RESPONSE_HEADERS });
+  if (!authorized || !secret) return json({ error: 'unauthorized' }, 401);
+  if (!serves) return json({ error: 'this server does not serve snapshots now (it lists no events or blobs feature)' }, 404);
+  const query = new URL(req.url).searchParams;
+  const project = safeName(query.get('project'), DEFAULT_PROJECT);
+  const id = safeName(query.get('id'));
+  const seq = seqParam(query.get('seq'));
+  const event = query.get('event');
+  if (!project || !id) return json({ error: 'bad id' }, 400);
+  if (seq === null) return json({ error: 'seq must be an integer of 1 or more' }, 400);
+  if (!isEventId(event)) return json({ error: 'event must be the id of a snapshot event' }, 400);
+  try {
+    const viewable = viewableOf(eventIn(await store.readSeqEvents(project, id, seq), event));
+    if (!viewable) return json({ error: 'no such snapshot' }, 404);
+    const { token, expires } = makeViewToken({ project, id, seq, event }, secret, now);
+    const base = `${viewOrigin ?? ''}/view/${token}/`;
+    return json({
+      token,
+      expires: expires.toISOString(),
+      base,
+      frames: viewable.frames.map(({ path, url, hex }) => ({ path, url, src: `${base}s/${hex}` })),
+      viewport: viewable.viewport,
+    });
+  } catch (err) {
+    if (err instanceof StorageBusy) {
+      const retryAfter = Math.max(1, Math.ceil(err.retryAfter));
+      return Response.json({ error: 'storage is busy', retryAfter }, { status: 503, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(retryAfter) } });
+    }
+    console.error('[view-token] read', project, id, err);
+    return json({ error: 'read failed' }, 502);
+  }
+}
+
+let warned = false;
+
+/**
+ * The view origin NETCAPTURE_VIEW_ORIGIN sets, or null, with a warning in
+ * the log, once, when it is set to something that is not an origin.
+ */
+export function configuredViewOrigin(): string | null {
+  const raw = process.env.NETCAPTURE_VIEW_ORIGIN;
+  const origin = viewOriginOf(raw);
+  if (raw?.trim() && !origin && !warned) {
+    warned = true;
+    console.warn(`[netcapture] NETCAPTURE_VIEW_ORIGIN is not an http(s) origin (${JSON.stringify(raw)}); the snapshot viewer is served from this server's own origin`);
+  }
+  return origin;
+}

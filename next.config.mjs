@@ -2,10 +2,13 @@ import { BLOB_CSP, SECURITY_HEADERS, STATIC_CSP } from './lib/security-headers.m
 
 /**
  * The paths that are not pages, as proxy.ts's matcher leaves them out: the
- * API, Next.js's scripts, stylesheets and images, and a path that names a
- * file, as the extension's download does.
+ * API, the snapshot viewer's token, Next.js's scripts, stylesheets and
+ * images, and a path that names a file, as the extension's download does.
+ * Not the snapshot viewer's routes (/view and below), which the proxy leaves out
+ * too, and which set a policy of their own on every response (lib/view.ts):
+ * one from here would replace it.
  */
-const NOT_A_PAGE = '/:path(api(?:/.*)?|_next/static/.*|_next/image(?:/.*)?|.*\\.[^/]*)';
+const NOT_A_PAGE = '/:path((?!view(?:/|$))(?:api(?:/.*)?|view-token|_next/static/.*|_next/image(?:/.*)?|.*\\.[^/]*))';
 
 /** A query that asks the API for a blob's bytes: `view=blob`, its last `view` as Next.js reads one. */
 const VIEW_BLOB = { type: 'query', key: 'view', value: 'blob' };
@@ -25,7 +28,8 @@ export default {
     '/': ['./extension/**/*'],
   },
 
-  // Every route: nosniff and no Referer. A response that is not a page also
+  // Every route: nosniff and no Referer, which the snapshot viewer's set
+  // too, with the rest of their headers. A response that is not a page also
   // the policy that lets nothing run, load or frame it (lib/security-headers.mjs),
   // and in a sandbox too when it is a blob's bytes (view=blob); a page has
   // its own from proxy.ts, with the page's nonce. NOT_A_PAGE is what the
