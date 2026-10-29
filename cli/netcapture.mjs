@@ -2,8 +2,9 @@
 // netcapture command-line client. Lists, inspects, searches, downloads,
 // imports and deletes captures on a netcapture server, reads the page
 // activity they recorded, reports a project's endpoints, live channels,
-// screens and coverage across its captures, and exports a capture as a
-// WACZ file. No dependencies.
+// screens and coverage across its captures, exports a capture as a WACZ
+// file, and removes the blobs no capture refers to any more. No
+// dependencies.
 //
 // This file reads the command line, checks that a server and a secret are
 // configured, and runs the command. The commands are in cli/commands/, and
@@ -13,11 +14,12 @@
 // the modules of cli/inventory/. Usage and configuration are in USAGE below
 // and in docs/cli.md.
 
-import { parseArgs } from './lib/args.mjs';
+import { misplacedSwitch, parseArgs } from './lib/args.mjs';
 import { CliError, createClient } from './lib/client.mjs';
 import { ROOT, secretFromEnvironment, serverFromEnvironment } from './lib/config.mjs';
 import { event, events, fields, outline, timeline } from './commands/activity.mjs';
 import { entry, get, index, list, projects, remove, search } from './commands/captures.mjs';
+import { gc } from './commands/gc.mjs';
 import { importFile } from './commands/import.mjs';
 import { cache, channels, coverage, endpoint, endpoints, exportReport, screen, screens } from './commands/reports.mjs';
 import { status, verify } from './commands/status.mjs';
@@ -72,6 +74,11 @@ Commands:
   import <file.har> [--project <name>] [--label <text>]
                                             Upload an existing HAR file
   rm <id>                                   Delete a capture
+  gc --project <name> [--grace <time>] [--dry-run]
+                                            Remove the project's blobs no capture refers to,
+                                            uploaded more than a day ago (--grace 0: any),
+                                            or with --dry-run say what would be removed
+  gc --list                                 Every project that has blobs, and their size
   status                                    Show configuration, connectivity and what the server offers
   verify [<url>] [--assume <section>[,...]] Run the protocol conformance suite
 
@@ -94,8 +101,17 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|status|verify|endpoints|endpoint|channels|screens|screen|coverage|export|cache)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|gc|status|verify|endpoints|endpoint|channels|screens|screen|coverage|export|cache)$/.test(command)) {
   console.error(USAGE);
+  process.exit(1);
+}
+
+// A switch of another command, refused before anything is sent: `rm
+// --dry-run <id>` and `import --dry-run <file>` would otherwise do what
+// they do, with no dry run.
+const misplaced = misplacedSwitch(args);
+if (misplaced) {
+  console.error(`${command} does not take --${misplaced}`);
   process.exit(1);
 }
 
@@ -145,6 +161,7 @@ const run = {
   cache: () => cache(ctx),
   import: () => importFile(ctx, a),
   rm: () => remove(ctx, a),
+  gc: () => gc(ctx),
   status: () => status(ctx),
   verify: () => verify(ctx, a),
 }[command];

@@ -52,22 +52,41 @@ Notes:
 
 The [`blobs` feature](protocol.md#blobs) stores large content once per
 project, under the digest of its bytes. It is for recording whole sites,
-every body of every type and snapshots and screenshots of the pages. It is
-not complete yet: the server stores blobs and the references to them, and
-puts their content back into downloads, but does not yet remove the blobs
-no capture refers to, and no client uploads them. The server, on any storage,
-offers blobs only when you list them in `NETCAPTURE_FEATURES`, with the
-features it offers by default, to test them:
+every body of every type and snapshots and screenshots of the pages. The
+server stores blobs and the references to them, puts their content back
+into downloads, and removes the blobs no capture refers to any more when
+it is asked to sweep a project ([Backups and retention](#backups-and-retention)),
+but of the clients only `netcapture import` uploads blobs yet. The server, on any storage, offers blobs
+only when you list them in `NETCAPTURE_FEATURES`, with the features it
+offers by default, since a deployment that has offered them cannot be
+rolled back to a release without them ([Upgrades](#upgrades)):
 
 ```
 NETCAPTURE_FEATURES=policy,events,blobs
 ```
 
-On Vercel Blob storage they are to stay off unless listed once they are
-complete. They multiply the storage operations a recording costs about
+On Vercel Blob storage they are to stay off unless listed, whatever clients
+come to do. They multiply the storage operations a recording costs about
 tenfold, and on a Vercel Hobby plan, a store that goes over its monthly
 allowance is locked, for every capture in it, for 30 days, so one person
-recording a whole site could lock everyone out.
+recording a whole site could lock everyone out. Reports and sweeps cost
+operations too. A listing of a project costs an advanced operation for
+every 1,000 of its objects, its blobs and its captures' chunks, events,
+references and metadata: `gc --dry-run` lists the project once, and a
+sweep twice, one sweep for every 1,000 blobs `gc` removes. Each also reads
+every reference object the project's captures keep, one for each seq that
+refers to a blob, a simple operation unless the CDN still has it from an
+earlier read: they never change, and are cached for a year. A project of
+30,000 objects with 1,500 reference objects costs about 30 advanced
+operations a report and 60 a sweep, and up to 1,500 simple operations
+when its references were not read before: on Hobby, a sweep a day spends
+most of the month's advanced operations, so do not sweep on a schedule
+there. A report or a sweep reads the references in one request, eight at a
+time, and the application gives it 300 seconds: a project whose captures
+keep more than about 15,000 reference objects that were not read before
+(an estimate, at about 50 reads a second) cannot be reported or swept in
+that time, and `gc` gets the `504` Vercel answers. The references it read
+are cached, so running it again gets further.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
@@ -187,7 +206,7 @@ All configuration is through environment variables.
 | `BLOB_READ_WRITE_TOKEN` | One of these two | none | Vercel Blob credentials. Set automatically when a Blob store is connected to the Vercel project. |
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
-| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Bodies already stored as blobs are kept, but until the feature is listed again the download and `view=entry` give them as references, without their content, a search does not read them, and there is no `view=blob`: a client of release 1.0 then gets no such body from `get` or `entry`. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel). A name the server does not implement is ignored, with a warning in its log. |
+| `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Bodies already stored as blobs are kept, but until the feature is listed again the download and `view=entry` give them as references, without their content, a search does not read them, and there is no `view=blob`: a client of release 1.0 then gets no such body from `get` or `entry`. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel); a sweep removes those no capture refers to ([Backups and retention](#backups-and-retention)). A name the server does not implement is ignored, with a warning in its log. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -235,8 +254,10 @@ do. It creates captures whose names start with `zzzz-verify` and deletes them
 at the end of the run, including when checks fail. On a server with the
 `blobs` feature it stores two blobs in the project `zzzz-verify`, the empty
 one and 70 bytes of text that name the suite, at the same addresses on every
-run, since no request removes a blob yet; every other blob it sends is one
-the server must refuse. It exits
+run; every other blob it sends there is one the server must refuse. It
+sweeps only a project of the run's own, `zzzz-verify-sweep-<random>`, which
+it leaves with no blob, and on filesystem storage with no directory, as a
+sweep removes the directories it leaves empty. It exits
 with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.
@@ -292,10 +313,25 @@ version 1.
 netcapture does not delete captures automatically. Remove them with
 `netcapture rm <id>`, from the web UI, or by deleting capture directories.
 Deleting a capture leaves the blobs it refers to, which other captures of the
-project may refer to as well, and no request removes a blob yet: remove a
-project's blobs by hand, under `blobs/<project>/`, once none of its captures
-is needed. Because captures, and the bodies kept as blobs, contain session
-credentials, delete them when they are no longer needed.
+project may refer to as well. `netcapture gc --project <name>` sweeps the
+project: it removes the blobs that none of its captures refers to and that
+were uploaded more than a day ago (`--grace` for another time). A sweep of
+a project that is being recorded usually removes nothing, as the project
+is written while it runs, and `gc` then says to try again later; one that
+runs between two of the recording's uploads removes the blobs older than
+the grace no capture refers to, and none of those uploaded within it.
+Nothing sweeps on its own: run it when you want the space back, by hand,
+or on filesystem storage from a scheduled job; on Vercel Blob every report
+and sweep costs operations ([Blobs on Vercel](#blobs-on-vercel)), so do not
+schedule them on Hobby. `--dry-run` says what it would remove, and
+`netcapture gc --list` which projects have blobs, those whose captures are
+all deleted included. It asks the server for
+`DELETE /api/captures?view=blobs&project=<name>`
+([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)). A sweep
+removes the files of blobs, and on filesystem storage the directories it
+leaves empty, the project's own once it has no blob. Because captures, and
+the bodies kept as blobs, contain session credentials, delete them when they
+are no longer needed.
 
 ## Reference server
 

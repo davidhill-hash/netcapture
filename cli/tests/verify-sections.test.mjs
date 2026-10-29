@@ -553,7 +553,7 @@ try {
       check('blobs advertised and not implemented: the section fails', () => assert.ok(failing(section).length >= 10, section.join('\n')));
       check("blobs advertised and not implemented: nothing outside the section fails but the handshake's check of the feature's view", () => {
         const outside = failing(result.lines).filter((line) => !failing(section).includes(line));
-        assert.deepEqual(outside.map((line) => line.replace(/:.*$/, '')), ['  FAIL views includes blob when features includes blobs']);
+        assert.deepEqual(outside.map((line) => line.replace(/:.*$/, '')), ['  FAIL views includes blob and blobs when features includes blobs']);
       });
     } finally {
       await p.close();
@@ -621,7 +621,12 @@ try {
     [
       'a server whose have answers for one project whatever the request names',
       { upload: (payload) => (payload.op === 'have' && payload.project !== '..' ? { ...payload, project: 'zzzz-verify' } : null) },
-      ['  FAIL a blob uploaded to one project is missing in another'],
+      // The sweep's checks ask `have` what a sweep of the run's own project removed.
+      [
+        '  FAIL a blob uploaded to one project is missing in another',
+        '  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
+        '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
+      ],
     ],
     [
       'a server whose chunk reply has no refs count',
@@ -648,6 +653,62 @@ try {
         },
       },
       [],
+    ],
+    [
+      // As a server of 1.0 answers a view it does not know: with the listing.
+      'a server whose view=blobs is the listing of captures',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'GET' || url.pathname !== '/api/captures' || url.searchParams.get('view') !== 'blobs') return null;
+          const query = new URLSearchParams(url.search);
+          query.delete('view');
+          const res = await fetch(`${reference.base}/api/captures?${query}`, { headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' } });
+          return [res.status, await res.json()];
+        },
+      },
+      // Its report does not show the run's project, so the run sends it no sweep.
+      [
+        '  FAIL view=blobs reports blob counts',
+        '  FAIL view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
+        '  FAIL view=blobs without a project lists every project that has blobs',
+      ],
+    ],
+    [
+      'a server whose sweep answers as one and removes nothing',
+      {
+        answer: async (method, url) =>
+          method === 'DELETE' && url.searchParams.get('view') === 'blobs' ? [200, { ok: true, removed: 0, bytes: 0, kept: 2, keptBytes: 200 }] : null,
+      },
+      // What it says it kept is not what the report counted, so the run sends it no sweep with grace=0.
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted'],
+    ],
+    [
+      'a server whose sweep takes no grace for a grace of 0',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || url.searchParams.has('grace')) return null;
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}&grace=0`, { method: 'DELETE', headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' } });
+          return [res.status, await res.json()];
+        },
+      },
+      // It removed a blob with the default grace, so the run sends it no sweep with grace=0.
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted'],
+    ],
+    [
+      // As one that counted no reference, or read a refs file as listing none.
+      'a server whose sweep removes the blobs captures refer to too',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs') return null;
+          const secret = { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' };
+          const project = url.searchParams.get('project');
+          const { captures: rows } = await (await fetch(`${reference.base}/api/captures?project=${project}`, { headers: secret })).json();
+          for (const row of rows ?? []) await fetch(`${reference.base}/api/captures?id=${row.id}&project=${project}`, { method: 'DELETE', headers: secret });
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { method: 'DELETE', headers: secret });
+          return [res.status, await res.json()];
+        },
+      },
+      ['  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones'],
     ],
     [
       'a server that counts every digest a chunk carries as a reference',
@@ -698,7 +759,11 @@ try {
       await fresh.stop();
     }
   }
-  /** What a run leaves in a server's data directory: two blobs in the suite's project, the empty one among them, and nothing else. */
+  /**
+   * What a run leaves in a server's data directory: two blobs in the suite's
+   * project, the empty one among them, and nothing else, the blobs of the
+   * project of its own that it sweeps included.
+   */
   const LEFT = KEPT_BLOBS.map((digest) => join('blobs', 'zzzz-verify', 'sha256', digest.slice(7, 9), digest.slice(7))).sort();
   check('a run leaves the empty blob, and one more', () => assert.ok(KEPT_BLOBS.length === 2 && KEPT_BLOBS.includes(EMPTY)));
   {
@@ -729,16 +794,23 @@ try {
   }
   {
     // A run against a server that conforms leaves two blobs, the same on
-    // every run, in the suite's project, and nothing else: nothing removes
-    // a blob yet.
+    // every run, in the suite's project, and nothing else: it sweeps only a
+    // project of its own, and leaves that one with no blob.
     const fresh = await startReferenceServer({
       secret: SECRET,
       env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
       name: 'netcapture-verify-sections-',
     });
     try {
+      const directories = async () =>
+        (await readdir(fresh.dir, { recursive: true, withFileTypes: true }))
+          .filter((item) => item.isDirectory())
+          .map((item) => relative(fresh.dir, join(item.parentPath, item.name)))
+          .sort();
       const result = await run(fresh.base);
+      const afterOne = await directories();
       const again = await run(fresh.base);
+      const afterTwo = await directories();
       const left = (await readdir(fresh.dir, { recursive: true, withFileTypes: true })).filter((item) => item.isFile()).map((item) => relative(fresh.dir, join(item.parentPath, item.name)));
       check('a run against a server with every feature passes, and leaves no file in its data directory but those two blobs, after two runs as after one', () => {
         assert.deepEqual(failing(result.lines), []);
@@ -746,8 +818,62 @@ try {
         assert.ok(sectionOf(result.lines, 'blobs'), 'the blobs section ran');
         assert.deepEqual(left.sort(), LEFT);
       });
+      check('... and no directory of the project of its own that it sweeps, so that a second run leaves the directories the first did', () => {
+        assert.deepEqual(afterOne.filter((path) => path.includes('zzzz-verify-sweep')), []);
+        assert.deepEqual(afterTwo, afterOne);
+      });
     } finally {
       await fresh.stop();
+    }
+  }
+
+  {
+    // A server whose sweep, or whose report and sweep, ignore the query's
+    // project, as one that reads it from elsewhere or defaults it, works on
+    // another project than the run's. The run must never send it a sweep
+    // with grace=0, which would remove the blobs a recording to that
+    // project has uploaded and not yet referred to: such a blob, uploaded
+    // just now to acme-shop, is still there after the run.
+    for (const [what, ignored] of [
+      ['whose sweep ignores the project', ['DELETE']],
+      ['whose report and sweep ignore the project', ['GET', 'DELETE']],
+    ]) {
+      const fresh = await startReferenceServer({
+        secret: SECRET,
+        env: { NETCAPTURE_MAX_CHUNK_BYTES: '1000000', NETCAPTURE_FEATURES: 'policy,events,blobs' },
+        name: 'netcapture-verify-sections-',
+      });
+      const recorded = `recorded just now ${what}`;
+      const digest = `sha256:${createHash('sha256').update(recorded).digest('hex')}`;
+      const ingest = (payload) =>
+        fetch(`${fresh.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET }, body: JSON.stringify({ captureId: 'live', project: 'acme-shop', ...payload }) }).then((res) => res.json());
+      await ingest({ op: 'blob', digest, bytes: Buffer.byteLength(recorded), text: recorded });
+      const sweeps = [];
+      const p = await proxy(fresh.base, {
+        answer: async (method, url) => {
+          if (url.pathname !== '/api/captures' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('project') || !ignored.includes(method)) return null;
+          if (method === 'DELETE') sweeps.push(url.searchParams.get('grace'));
+          url.searchParams.set('project', 'acme-shop');
+          const res = await fetch(`${fresh.base}${url.pathname}${url.search}`, { method, headers: { 'x-netcapture-secret': SECRET } });
+          return [res.status, await res.json()];
+        },
+      });
+      try {
+        const result = await run(p.base);
+        const { missing } = await ingest({ op: 'have', digests: [digest] });
+        check(`a server ${what}: the run sends it no sweep with grace=0, so that a recording's blob in another project is kept`, () => {
+          assert.ok(!sweeps.includes('0'), JSON.stringify(sweeps));
+          assert.deepEqual(missing, []);
+        });
+        check(`a server ${what}: fails under "blobs", and says why it sends no such sweep`, () => {
+          const section = sectionOf(result.lines, 'blobs') ?? [];
+          assert.ok(failing(section).length > 0, section.join('\n'));
+          assert.ok(section.some((line) => /^ {2}skip {2}the sweeps/.test(line)), section.join('\n'));
+        });
+      } finally {
+        await p.close();
+        await fresh.stop();
+      }
     }
   }
 

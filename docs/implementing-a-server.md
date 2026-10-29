@@ -26,7 +26,13 @@ NETCAPTURE_SECRET=... node cli/verify.mjs http://localhost:8080
 `cli/verify.mjs` has no dependencies and requires only Node.js 22 or later. It
 removes everything it creates but two blobs, on a server with the `blobs`
 feature: the empty one and one of 70 bytes of text that names the suite, in
-its project `zzzz-verify`, the same on every run.
+its project `zzzz-verify`, the same on every run. It sweeps only a project of
+the run's own, `zzzz-verify-sweep-<random>`, which it leaves with no blob.
+On a filesystem, remove the directories a sweep leaves empty, as both
+servers here do, or every run leaves a few more, under a name of its own;
+an upload to the project can be making them at that moment, and its
+`mkdir`, open or rename then fails with `ENOENT` (or `ENOTDIR`), so make
+them and write again when it does.
 
 The sections for optional views and features run only when your server lists
 them in its handshake. To check one before you list it, name it with
@@ -51,14 +57,23 @@ last line names what the run exercised.
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
-| 14 | Feature `blobs` (optional, and not complete: [do not list it yet](protocol.md#blobs)): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows | `handshake`, `blobs` (`--assume blobs`) |
+| 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows; `view=blobs`, and the sweep, which removes nothing while its project is written | `handshake`, `blobs` (`--assume blobs`) |
 
-No request removes a blob yet, so the `blobs` section uploads only two blobs
-a server must keep, which every run stores at the same addresses: the empty
-one, as text and as data, and a short text it reads back in the download,
+The `blobs` section uploads two blobs a server must keep to the suite's
+project, which every run stores at the same addresses: the empty one, as
+text and as data, and a short text it reads back in the download,
 `view=entry`, a search and `view=blob`. Otherwise it checks what a server
 must refuse, the references a chunk counts, and references to blobs no one
-uploads. Check that blobs of every size and kind you accept are stored, at
+uploads, and, in a project of the run's own, `view=blobs` and sweeps: one
+without a grace, which keeps a blob just uploaded, one with `grace=0`,
+which removes the blob no capture refers to and keeps the one a capture
+does, and one after that capture is deleted, which removes that blob too.
+It sends the sweeps with `grace=0` only when the report and the sweep
+without a grace have answered for the run's project alone, its two blobs
+and their size, and otherwise says it skips them: a sweep that reached
+another project with `grace=0` would remove what a recording there has
+uploaded and not yet referred to. It checks what a sweep removed with `have`. It cannot make a write land
+while a sweep runs, so test the `409` yourself. Check that blobs of every size and kind you accept are stored, at
 their address and whole, and read back, with tests of your own, as
 `reference-server/tests/blobs.test.mjs` and
 `reference-server/tests/blob-reads.test.mjs` do for the servers in this
@@ -185,6 +200,37 @@ once, only for an entry that can still be a row, and within bounds of your
 own, in blobs and in bytes (both servers here read at most 200 blobs and 50
 MB a request, and no blob further than its reference says). Index rows of an entry with a body in a
 blob say `hasBody` or `posted`, and `blob: true`.
+
+**Sweep only when asked, and never a project that is being written.** A
+sweep removes the project's blobs that no reference it keeps lists and that
+were stored more than its grace ago. Nothing else removes a blob: not
+deleting a capture, and not a timer. On a filesystem or an object store,
+list the project's objects, its blobs' and then its captures', read every
+refs object the listing names, choose, and immediately before you remove
+anything list the project again, in the same order: a refs object written
+while you list the blobs is then in your listing of the captures. Remove
+a bounded number of the blobs you chose a request, the oldest first, and
+answer `more: true` when you left some (both servers here remove at most
+1,000), so that the time from your check to your last removal, in which a
+write goes unseen, does not grow with what the project has to remove.
+Choose only blobs stored before the sweep
+began, with `grace=0` too. When an object was stored at or after the
+moment the sweep began, by its time, as one the first listing found
+already can have been, was added or written again between the two
+listings, or the second finds a write still in progress, where your
+storage lists one, remove nothing and answer `409` with `Retry-After`. Compare a version that
+every write changes, the same bytes written again included: the size, the
+modification time in nanoseconds and the inode on a filesystem, where a
+rename into place gives a name a new inode, and the upload time and ETag on
+an object store; on a filesystem, list the temporary files of writes in
+progress too (an object store such as Vercel Blob lists an object only once
+its write is complete). Fail
+the sweep, and remove nothing, when a listing or a refs object cannot be
+read: one read as listing nothing would free the blobs its chunk refers to.
+The report, `view=blobs`, is the same census without the removal. Test the
+races by holding a sweep between its two listings, as
+`reference-server/tests/blob-sweep.test.mjs` does with a FIFO in place of a
+refs file, and writing to the project meanwhile.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -320,7 +366,51 @@ CREATE TABLE refs (
 ```
 
 `have` is a lookup in `blobs` by `(project, digest)`. Inserting a blob that
-is already there is not an error: the digest names the same bytes.
+is already there is not an error: the digest names the same bytes. Set
+`uploaded_at` again when it is uploaded again, so that a sweep's grace
+counts from its last upload.
+
+A sweep removes nothing when the project was written while it ran, as on
+any storage ([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)):
+count the project's writes, and take a lock that every write of the
+project takes too, such as `pg_advisory_xact_lock(hashtext(project))`, so
+that a write being made when the sweep checks is committed before it, its
+references with it, or made after. Every `start`, `chunk`, `finish` and
+`blob` of the project, in its transaction:
+
+```sql
+SELECT pg_advisory_xact_lock(hashtext($1));
+INSERT INTO project_writes (project, writes) VALUES ($1, 1)
+  ON CONFLICT (project) DO UPDATE SET writes = project_writes.writes + 1;
+```
+
+with `project_writes (project text PRIMARY KEY, writes bigint NOT NULL)`,
+a count that nothing lists projects from. A sweep reads the project's
+`writes` when it begins, 0 when it has no row, and then, in one
+transaction, takes the lock and reads it again: when it differs, a write
+was committed since the sweep began, so roll back and answer `409` with
+`Retry-After`. Otherwise remove, in the same transaction, the oldest blobs
+no reference lists that were uploaded more than the grace before the
+sweep began (`$3`), at most 1,000, and answer `more: true` when it removed
+that many, as there may be more:
+
+```sql
+WITH chosen AS (
+  SELECT b.digest FROM blobs b
+   WHERE b.project = $1
+     AND b.uploaded_at < $3 - make_interval(secs => $2)
+     AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.project = b.project AND r.digest = b.digest)
+   ORDER BY b.uploaded_at, b.digest
+   LIMIT 1000)
+DELETE FROM blobs b USING chosen c
+ WHERE b.project = $1 AND b.digest = c.digest
+RETURNING b.digest, octet_length(b.data);
+```
+
+A write that arrives while the sweep holds the lock waits for it, and is
+the write after the last check that no sweep sees, as on the other
+storages: a chunk then refers to a blob the project lacks, which reads
+mark `_blobMissing`.
 
 ## Web UI
 

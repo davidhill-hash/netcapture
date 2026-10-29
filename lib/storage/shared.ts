@@ -106,6 +106,60 @@ export function blobKey(project: string, digest: string): string {
 }
 
 /**
+ * The prefix of a project's blobs, `blobs/<project>/`, for listing them. It
+ * throws, as blobKey() does, for a name that is not one.
+ */
+export function blobsPrefix(project: string): string {
+  if (!isName(project)) throw new Error(`invalid project name: ${JSON.stringify(project)}`);
+  return `${BLOB_ROOT}/${project}/`;
+}
+
+/** A blob's key as blobKey() builds it: its project, its shard and its hex digits. */
+const BLOB_KEY = /^blobs\/([^/]+)\/sha256\/([0-9a-f]{2})\/([0-9a-f]{64})$/;
+
+/**
+ * The project and digest of a blob, from its key, or null for a key that is
+ * not one blobKey() could have built: a write in progress under tmp/, or a
+ * file at no blob's address.
+ */
+export function blobOfKey(key: string): { project: string; digest: string } | null {
+  const match = BLOB_KEY.exec(key);
+  if (!match || !isName(match[1]!) || match[3]!.slice(0, 2) !== match[2]) return null;
+  return { project: match[1]!, digest: `sha256:${match[3]}` };
+}
+
+/** A refs object's key as refsObject() builds it. */
+const REFS_KEY = /^captures\/[^/]+\/[^/]+\/refs\/\d{6,}\/[0-9a-f]{64}\.json$/;
+
+/**
+ * Whether `key` is the key of a refs object (refsObject()) of a capture:
+ * `captures/<project>/<id>/refs/<seq>/<hex>.json`, both names valid. With
+ * `project`, of that project's captures only.
+ */
+export function isRefsKey(key: string, project?: string): boolean {
+  if (!REFS_KEY.test(key) || !isStorageKey(key)) return false;
+  return project === undefined || key.split('/')[1] === project;
+}
+
+/**
+ * The digests a stored refs object lists, from its text. Anything but a JSON
+ * list of digests throws, naming `key`: a refs object read as listing
+ * nothing would let a sweep free the blobs its chunk refers to.
+ */
+export function refsList(text: string, key: string): string[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${key} is not JSON`);
+  }
+  if (!Array.isArray(value) || !value.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) {
+    throw new Error(`${key} does not hold a list of digests`);
+  }
+  return value as string[];
+}
+
+/**
  * Where one set of the digests a seq's chunk references is stored (the blobs
  * feature), and the list stored there: `captures/<project>/<id>/refs/<seq>/<hex>.json`,
  * the digests sorted and each once, as JSON, and <hex> the SHA-256 of that

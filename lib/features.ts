@@ -11,21 +11,21 @@
 //   NETCAPTURE_FEATURES=none             none
 //   NETCAPTURE_FEATURES=policy           those named, if this server implements them
 //
-// Blobs are listed only when the operator names them, on every storage. A
-// server lists a feature only when it implements the whole of it, and this
-// one stores blobs and the references to them, and puts them back into the
-// reads, but does not yet remove the ones no capture refers to: nothing
-// would free the space a client's blobs took (docs/protocol.md, Feature
-// `blobs`). Named, they can be tested before that. On Vercel Blob
-// they are to stay off unless named even then: they multiply the storage
-// operations a recording costs, and a Hobby store that goes over its monthly
-// allowance is locked for 30 days (docs/self-hosting.md, Blobs on Vercel).
+// Blobs are listed only when the operator names them, on every storage.
+// Listed, they change what the server stores: chunks and events compressed,
+// and bodies kept as blobs, which a release without the feature cannot read,
+// so that a deployment that has listed them cannot be rolled back to one
+// (docs/self-hosting.md, Upgrades). That is for its operator to choose, not
+// for an upgrade. On Vercel Blob they are to stay off unless named whatever
+// the filesystem comes to do: they multiply the storage operations a
+// recording costs, and a Hobby store that goes over its monthly allowance is
+// locked for 30 days (docs/self-hosting.md, Blobs on Vercel).
 //
 // A feature that is not advertised is not used either: the server behaves as
 // one without it, which ignores a start's policy and a chunk's events, as it
 // ignores any field it does not recognise, does not know the views events,
-// event and blob, puts no blob back into a read, and answers the ops have and
-// blob as ops it does not know.
+// event, blob and blobs, puts no blob back into a read, and answers the ops
+// have and blob as ops it does not know.
 
 import { MAX_POLICY_BYTES } from './protocol';
 

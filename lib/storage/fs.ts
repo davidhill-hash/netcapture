@@ -15,23 +15,26 @@
 
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import {
   BLOB_ROOT,
   EMPTY_DIGEST,
   blobAtRest,
   blobKey,
+  blobOfKey,
   captureKey,
   chunkRows,
   dedupePages,
   eventRows,
   isName,
+  isRefsKey,
   isStorageKey,
   jsonAtRest,
   pad,
   pageOf,
   projectKey,
+  refsList,
   refsObject,
   ROOT,
   storedArray,
@@ -39,7 +42,7 @@ import {
   summariseProjects,
   unpacked,
 } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
+import type { BlobTotals, CaptureMeta, CaptureStore, HarEntry, ProjectSummary, StoredObject } from './types';
 
 /**
  * Flushes a directory's entries to disk, a rename into it among them. A
@@ -250,6 +253,82 @@ export function createFsStore(rootDir: string): CaptureStore {
    */
   const keyPath = (key: string) => (isStorageKey(key) ? pathOf(key) : null);
 
+  /**
+   * Every file under `dir`, a project's captures or its blobs, as the
+   * report and the sweep list them (projectObjects): with the temporary
+   * files of writes in progress, which listUnder() leaves out, `pending`
+   * while they are younger than LEFTOVER_MS, and a version that any write
+   * of a file changes, a rename into place, which gives the name a new
+   * inode, among them. A directory that is not there lists as empty; any
+   * other failure throws, where listUnder() passes over it: a refs file
+   * left out of a sweep's listing would free what it lists.
+   */
+  async function objectsUnder(dir: string): Promise<StoredObject[]> {
+    const found: StoredObject[] = [];
+    const missing = (err: unknown) => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+    const walk = async (path: string) => {
+      let items;
+      try {
+        items = await readdir(path, { withFileTypes: true });
+      } catch (err) {
+        if (missing(err)) return;
+        throw err;
+      }
+      for (const item of items) {
+        const child = join(path, item.name);
+        if (item.isDirectory()) {
+          await walk(child);
+          continue;
+        }
+        // Gone since the directory was read: a write that renamed it, or
+        // a capture being deleted, which the next listing shows.
+        const info = await stat(child, { bigint: true }).catch((err) => {
+          if (missing(err)) return null;
+          throw err;
+        });
+        if (!info) continue;
+        found.push({
+          key: relative(base, child).split(sep).join('/'),
+          size: Number(info.size),
+          written: Number(info.mtimeMs),
+          version: `${info.size}:${info.mtimeNs}:${info.ino}`,
+          pending: item.name.endsWith('.tmp') && Number(info.mtimeMs) > Date.now() - LEFTOVER_MS,
+        });
+      }
+    };
+    await walk(dir);
+    return found;
+  }
+
+  /** The directory of a project's blobs, held to blobs/ as blobPathOf() holds what is in it. */
+  const blobsDir = (project: string) => {
+    const own = join(blobRoot, project);
+    if (!isName(project) || dirname(own) !== blobRoot) throw new Error(`blob directory outside ${BLOB_ROOT}/: ${JSON.stringify(project)}`);
+    return own;
+  };
+
+  /**
+   * Removes the directories of a project's blobs that removing `digests`
+   * left empty: their shards, then sha256/, tmp/ and the project's own, each
+   * only when it is empty, so that a project swept of every blob, as a
+   * conformance run's project of its own is, leaves no directory behind. An
+   * upload that finds a directory gone while it makes it or writes in it
+   * makes it again (writeBlob()). One that cannot be removed for another
+   * reason is left, with a warning: its blobs are removed by then.
+   */
+  async function removeEmptied(project: string, digests: string[]) {
+    const own = blobsDir(project);
+    const shards = [...new Set(digests.map((digest) => dirname(blobPath(project, digest))))];
+    for (const dir of [...shards, join(own, 'sha256'), join(own, 'tmp'), own]) {
+      try {
+        await rmdir(dir);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? '';
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code)) console.warn('[store] could not remove an empty blob directory:', dir, String(err));
+      }
+    }
+  }
+
   return {
     name: `filesystem (${base})`,
 
@@ -319,9 +398,20 @@ export function createFsStore(rootDir: string): CaptureStore {
       // bytes. Named .tmp, as every temporary file is, which every walk of
       // the tree skips.
       const tmp = blobPathOf(project, 'tmp', `${randomUUID()}.tmp`);
-      await mkdir(dirname(path), { recursive: true });
-      await mkdir(dirname(tmp), { recursive: true });
-      await writeDurably(tmp, data, path);
+      // A sweep removes the directories it leaves empty (removeBlobs()),
+      // which can be while this makes them or writes in them: mkdir() itself
+      // then fails, with ENOENT, or on macOS ENOTDIR, as the open or the
+      // rename does, and the directories are made and the write made again.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await mkdir(dirname(path), { recursive: true });
+          await mkdir(dirname(tmp), { recursive: true });
+          await writeDurably(tmp, data, path);
+          return;
+        } catch (err) {
+          if (!['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '') || attempt === 3) throw err;
+        }
+      }
     },
 
     async readBlob(project, digest) {
@@ -349,6 +439,57 @@ export function createFsStore(rootDir: string): CaptureStore {
       }
       // The stream closes the file once it has been read, or destroyed.
       return unpacked(handle.createReadStream());
+    },
+
+    // The blobs first and the captures last: a refs file written while the
+    // blobs are walked is then in the listing (lib/sweep.ts).
+    async projectObjects(project) {
+      return [...(await objectsUnder(blobsDir(project))), ...(await objectsUnder(pathOf(projectKey(project))))];
+    },
+
+    async readRefs(key) {
+      if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
+      const text = await readText(pathOf(key));
+      return text === null ? null : refsList(text, key);
+    },
+
+    async blobTotals(): Promise<BlobTotals[]> {
+      let projects;
+      try {
+        projects = await readdir(blobRoot, { withFileTypes: true });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw err;
+      }
+      const rows: BlobTotals[] = [];
+      for (const item of projects) {
+        if (!item.isDirectory() || !isName(item.name)) continue;
+        let blobs = 0;
+        let bytes = 0;
+        for (const object of await objectsUnder(join(blobsDir(item.name), 'sha256'))) {
+          if (blobOfKey(object.key)?.project !== item.name) continue;
+          blobs += 1;
+          bytes += object.size;
+        }
+        if (blobs) rows.push({ project: item.name, blobs, bytes });
+      }
+      return rows.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+    },
+
+    async removeBlobs(project, digests) {
+      const removed: string[] = [];
+      const remove = async (digest: string) => {
+        try {
+          await rm(blobPath(project, digest));
+          removed.push(digest);
+        } catch (err) {
+          // Removed already, by another sweep.
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      };
+      for (let i = 0; i < digests.length; i += 16) await Promise.all(digests.slice(i, i + 16).map(remove));
+      await removeEmptied(project, digests);
+      return removed;
     },
 
     async listCaptures(project, limit, before) {

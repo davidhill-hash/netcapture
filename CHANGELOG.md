@@ -117,26 +117,102 @@ project uses [Semantic Versioning](https://semver.org/).
   upload, a chunk's included, and on `view=blob` and `view=entry`, which
   open their blobs before they answer; the download and a search with
   `blobs=on`, which have sent their 200 by then, are broken off, as when
-  any read fails part way. The feature is not complete: neither server
-  removes the blobs no capture refers to yet, and no client uploads any.
-  Both servers therefore offer it, on any storage, only when
-  `NETCAPTURE_FEATURES` lists it, to test it; on Vercel Blob it is to stay
-  so, since one person recording a whole site can otherwise lock a Hobby
-  store for 30 days, and docs/self-hosting.md says what it costs there.
+  any read fails part way. The extension uploads no blobs yet. Both servers offer
+  the feature, on any storage, only when `NETCAPTURE_FEATURES` lists it,
+  since a deployment that has offered it cannot be rolled back to a release
+  without it; on Vercel Blob it is to stay so whatever clients come to do,
+  since one person recording a whole site can otherwise lock a Hobby store
+  for 30 days, and docs/self-hosting.md says what it costs there.
   docs/protocol.md defines the feature, the ops, what a reference is and the
   reads. The conformance
   suite checks it under `blobs`, or with `--assume blobs`, with uploads a
   server must refuse, references to blobs no one uploads, and two uploads
   it must keep, which it reads back, the two blobs a run leaves on a server
-  that conforms, in the project `zzzz-verify`, the same on every run since
-  no request removes a blob yet: the empty blob and 70 bytes of text that
-  name the suite; and that the handshake lists `view=blob` with the
-  feature.
+  that conforms, in the project `zzzz-verify`, the same on every run: the
+  empty blob and 70 bytes of text that name the suite; and that the
+  handshake lists `view=blob` and `view=blobs` with the feature.
+- The `blobs` feature's report and sweep, on both servers.
+  `GET /api/captures?view=blobs&project=<p>` reports a project's blobs: how
+  many, their stored size, how many its captures refer to, by the refs kept
+  for each seq, and how many a sweep would remove now (`removable`, for the
+  request's `grace`); without a project, every project that has blobs,
+  those whose captures are all deleted included, which no other listing
+  shows. `DELETE /api/captures?view=blobs&project=<p>` sweeps the project:
+  it removes the blobs none of its captures refers to that were uploaded
+  more than `grace` seconds before it began (a day unless it says;
+  `grace=0` removes every one uploaded before it began), and says how many
+  it removed and kept, and their size. A
+  sweep runs only when it is asked for: deleting a capture leaves its blobs,
+  which other captures may refer to. It lists the project, its blobs and
+  then its captures, reads every refs file, and lists the project so again
+  just before it removes anything; when a
+  capture was started, sent a chunk or finished, or a blob was uploaded,
+  from the moment it began, by the storage's time or between the two
+  listings, or on the filesystem a write is still in progress, it removes nothing and
+  answers `409` with `Retry-After`, so that a blob a chunk stored before
+  that last listing refers to is never removed, and a project being
+  recorded is not swept but between its uploads, of blobs older than the
+  grace. A sweep removes at most 1,000 blobs, the oldest it chose, and
+  says `more: true` when it left some, for the next sweep, which checks
+  again: the time in which a write goes unseen is that of one such batch,
+  however much a project has to remove. A refs
+  file that cannot be read fails the sweep before anything is removed. The
+  one race left, a chunk stored after that last listing that refers to a
+  blob the sweep then removes, as one sent just after a `have` found it,
+  reads as `_blobMissing`, never as other bytes. On Vercel Blob a refs
+  object, whose key names its bytes, is written to be cached and read
+  through the cache, so that a report or a sweep spends no simple operation
+  on one an earlier read brought into it; docs/self-hosting.md says what a
+  report and a sweep cost there, and not to sweep on a schedule on Hobby.
+  The handshake lists `view=blobs` with the feature; a server without it
+  answers the report as the listing and the sweep as a delete without an
+  id, `400`. docs/protocol.md defines both, and the `409` in its errors
+  table; docs/implementing-a-server.md says how to build a sweep that never
+  removes a blob a capture refers to, on files, objects or a database. The
+  conformance suite checks the report and sweeps under `blobs`, in a project
+  of the run's own, which it leaves with no blob (and on the filesystem
+  with no directory, as a sweep there removes the directories it leaves
+  empty): a sweep without a grace keeps a blob just uploaded, one with `grace=0` removes the blob no capture
+  refers to and keeps the one a capture does, and once that capture is
+  deleted removes that one too, each checked with `have`.
 - On a server with the `blobs` feature, `netcapture index` marks a request
   whose body the server keeps as a blob `(blob)`, `entry` and `get` give
   such bodies whole, as the server puts them back, and `netcapture search
   --blobs on` searches them too, its first line saying how many blobs it
   read (`2 hits in 1204 requests, 37 blobs searched`).
+- `netcapture import` to a server with the `blobs` feature stores each body
+  of 64 KB or more, a response's or a request's, as a blob of the project,
+  as a client stores it there: it asks `have` which of a chunk's blobs the
+  project lacks, uploads those two at a time, then sends the chunk with
+  references, and says how many bodies went as blobs (`214 bodies as blobs
+  (96.1M; 61 already stored)`), so that bodies a project has already, from
+  an earlier import or another capture, are not uploaded again. A body as a
+  download gives it, its text beside a `_blob`, is a reference again, by the
+  digest of its text, and a reference the file holds keeps going as one,
+  without the `_blobMissing` a read wrote. Text that is not well-formed
+  Unicode, base64 the server would not write back the same, a blob the
+  server refuses and one whose upload would not fit its limit go inline. A
+  chunk reply that does not count the chunk's references has the chunk sent
+  again inline, with a warning, and the rest of the import inline too; a
+  `have` the server does not know turns blobs off for the import, which it
+  says. Every upload the storage is too busy for (`503`) is sent again,
+  after the wait it asks for, up to three times.
+- `netcapture gc --project <name>` sweeps a project on a server with the
+  `blobs` feature: it removes the blobs none of its captures refers to,
+  uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or
+  `--grace 0` ago, and says what it removed and kept (`swept blobs/blog:
+  removed 88 (41.0M) · kept 1,124 (260.4M)`), sweeping again while the
+  server says it left blobs for the next sweep, and waits 330 seconds for
+  a server to send something of a report or a sweep, which it sends only
+  once it has read every refs file, as the application may take 300
+  seconds to. `--dry-run` says what it would remove, and removes nothing; `gc --list` lists every project that
+  has blobs, marking those with no capture left. A sweep the server did not
+  make, because the project was written while it ran or the storage was
+  busy, is said with when to retry, and what the sweeps before it removed,
+  and exits 1; so does `gc` on a server
+  without the feature. `--dry-run` and `--list` are the CLI's first flags
+  that take no value, and only `gc` takes them: `rm --dry-run <id>` and
+  `import --dry-run <file>` are refused, and do nothing.
 - Gzip at rest: while it offers the `blobs` feature, the application stores
   chunks, events and blobs uploaded as text gzip-compressed, at 15 to 30 per
   cent of their size, and a capture's listed size is what is stored. Both

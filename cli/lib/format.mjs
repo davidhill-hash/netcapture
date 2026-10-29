@@ -8,3 +8,6 @@ export const fmtBytes = (n) => {
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)}${units[i]}`;
 };
+
+/** A count as the tables print it, with thousands separated: 7, 1,212. */
+export const fmtCount = (n) => Number(n ?? 0).toLocaleString('en-US');

@@ -94,6 +94,41 @@ export interface ProjectSummary {
   newest: string | null;
 }
 
+/**
+ * One object stored for a project, as the blobs feature's report and sweep
+ * list them (lib/sweep.ts): a file or an object under captures/<project>/ or
+ * blobs/<project>/.
+ */
+export interface StoredObject {
+  /** Its key, slash-separated from the storage's root: `captures/<project>/...` or `blobs/<project>/...`. */
+  key: string;
+  /** Its stored size, in bytes. */
+  size: number;
+  /** When it was last written, in milliseconds since the epoch, by the storage's clock. */
+  written: number;
+  /**
+   * What changes whenever the object is written again, the same bytes
+   * included: two listings that give a key the same version saw the same
+   * write of it.
+   */
+  version: string;
+  /**
+   * Whether it is the temporary file of a write in progress, which the
+   * backend renames into place once it is written, where a backend has
+   * such files: one younger than a write that never finished would be.
+   */
+  pending?: boolean;
+}
+
+/** A project that has blobs, as view=blobs without a project lists it. */
+export interface BlobTotals {
+  project: string;
+  /** How many blobs it has. */
+  blobs: number;
+  /** Their stored size, in bytes. */
+  bytes: number;
+}
+
 export interface CaptureStore {
   /** Reported in the capabilities response, so a client can name the backend. */
   readonly name: string;
@@ -158,6 +193,35 @@ export interface CaptureStore {
    * missingBlobs does, and any other failure as it is.
    */
   readBlob(project: string, digest: string): Promise<Readable | null>;
+
+  // --- the blobs feature's report and sweep (lib/sweep.ts) -------------------
+  /**
+   * Every object stored for the project, from one listing of its blobs and
+   * then one of its captures, in that order, so that a refs object written
+   * while the blobs are listed is in it, with their sizes and versions:
+   * nothing is read.
+   * A write in progress is listed too, where the backend can see one (a
+   * file under its temporary name, `pending`), so that two listings tell
+   * whether anything was written between them. A listing that fails throws: one
+   * that left a refs object out would let a sweep free what it lists.
+   * Throws StorageBusy as missingBlobs does.
+   */
+  projectObjects(project: string): Promise<StoredObject[]>;
+  /**
+   * The digests a refs object lists, by the key projectObjects() gave it
+   * (refsObject()), or null when nothing is stored there any more, as when
+   * its capture was deleted since it was listed. Throws when it cannot be
+   * read, or holds anything but a list of digests, and for a key that is
+   * not a refs object's. Throws StorageBusy as missingBlobs does.
+   */
+  readRefs(key: string): Promise<string[] | null>;
+  /** Every project that has blobs, with how many and their stored size, by project. */
+  blobTotals(): Promise<BlobTotals[]>;
+  /**
+   * Removes these blobs of the project, and resolves to the digests of those
+   * it removed. Throws StorageBusy as writeBlob does.
+   */
+  removeBlobs(project: string, digests: string[]): Promise<string[]>;
 
   // --- reads ----------------------------------------------------------------
   /**

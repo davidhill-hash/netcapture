@@ -20,7 +20,12 @@
 // `zzzz-verify…` and are removed before it returns, and on a server with
 // the blobs feature it stores two blobs, the empty one and a short text
 // that names it (KEPT_BLOBS), in the project zzzz-verify, the same on every
-// run, since no request removes a blob yet.
+// run. It sweeps only a project of the run's own, which it leaves with no
+// blob: a sweep of zzzz-verify could remove another run's blob between its
+// upload and the chunk that refers to it. It sends a sweep that removes
+// blobs however new (grace=0) only once a report and a sweep with the
+// default grace have answered for that project alone, so that a server
+// whose sweep reaches another project never removes a recording's blobs.
 // It is safe to run against production. It exits non-zero if any check
 // fails.
 //
@@ -61,10 +66,13 @@ const EVENTS_ID = 'zzzz-verify-events-delete-me';
 const DETAIL_MARKER = 'zzzz-verify-event-detail';
 /** Sent chunks that refer to blobs no one uploads, for the blobs feature; its blob ops name it too, and need no capture. */
 const BLOBS_ID = 'zzzz-verify-blobs-delete-me';
+/** A capture whose chunk refers to a blob, in the project of its own the blobs section sweeps. */
+const SWEPT_ID = 'zzzz-verify-sweep-delete-me';
 /**
  * The digest of no bytes: one of the two blobs the blobs section uploads, to
- * PROJECT, where a server with the feature keeps them. Nothing removes a
- * blob yet; this one holds no data, and every run stores it at one address.
+ * PROJECT, where a server with the feature keeps them. The suite does not
+ * sweep PROJECT; this blob holds no data, and every run stores it at one
+ * address.
  */
 const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 /**
@@ -223,6 +231,14 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   };
 
   const CAP = `/api/captures/${ID}?project=${PROJECT}`;
+  /**
+   * The project the blobs section sweeps, unique to the run, so that no
+   * client and no other run writes to it: a sweep removes only what this
+   * run uploaded, and leaves it no blob.
+   */
+  const SWEPT = `zzzz-verify-sweep-${randomUUID().slice(0, 8)}`;
+  /** Whether the blobs section found that the server sweeps the project it is given, and no other: only then is it sent a sweep with grace=0. */
+  let sweepsScoped = false;
 
   // The entries of the main capture's first two chunks, as sent, for the
   // sections that read them back as stored.
@@ -315,7 +331,11 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       !features().includes('events') || (views().includes('events') && views().includes('event')),
       JSON.stringify(caps?.views),
     );
-    ok('views includes blob when features includes blobs', !features().includes('blobs') || views().includes('blob'), JSON.stringify(caps?.views));
+    ok(
+      'views includes blob and blobs when features includes blobs',
+      !features().includes('blobs') || (views().includes('blob') && views().includes('blobs')),
+      JSON.stringify(caps?.views),
+    );
     if (caps) {
       log(`       ${caps.server ?? '?'} · storage: ${caps.storage ?? '?'} · features: ${features().length ? features().join(', ') : 'none'}`);
     }
@@ -957,15 +977,18 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   // and every chunk reply of a server with the feature counts the distinct
   // blobs that chunk references, as `refs`.
   //
-  // Nothing removes a blob but a sweep of its project, which is still to be
-  // defined, so this section stores two blobs on a server that conforms, in
-  // its own project, which every run stores at the same addresses: the
-  // empty one, which holds no data, and READ_BLOB, a text that names the
-  // suite, which the reads read back. Every other blob it sends is one the server must
+  // Nothing removes a blob but a sweep of its project, and a sweep of the
+  // suite's project could remove another run's blobs, so this section
+  // stores two blobs there on a server that conforms, which every run
+  // stores at the same addresses: the empty one, which holds no data, and
+  // READ_BLOB, a text that names the suite, which the reads read back.
+  // Every other blob it sends to that project is one the server must
   // refuse, each for one reason, and its references name blobs no one
   // uploads, which a server accepts all the same. The content and the
   // digests of those are unique to the run, so that even a server that
-  // stores a blob it should have refused stores one no capture shares.
+  // stores a blob it should have refused stores one no capture shares. The
+  // report and the sweep it checks in a project of the run's own (SWEPT),
+  // which it leaves with no blob.
   await guarded(async () => {
     if (!runs('blobs', features().includes('blobs'), 'blobs', { features: ['blobs'] })) return;
     const RUN = randomUUID();
@@ -1031,7 +1054,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('text and data together is 400', both === 400, both);
     const [neither] = await blob({ digest: DIGEST, bytes: BYTES });
     ok('a blob with neither text nor data is 400', neither === 400, neither);
-    // Uploads a server must keep. Nothing removes a blob yet, so the blob
+    // Uploads a server must keep. No run sweeps this project, so the blob
     // uploaded here is the empty one, in this suite's project: it holds no
     // data, and every run stores it at the same address, as it does
     // READ_BLOB below, so that runs leave those two behind, and nothing
@@ -1242,6 +1265,107 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('view=blob does not resolve a blob in another project', inOtherProject.status === 404, inOtherProject.status);
     const [noCapture] = await api(blobPath(READ_DIGEST, GHOST_ID));
     ok('view=blob needs a capture that exists', noCapture.status === 404, noCapture.status);
+
+    // --- the report and the sweep ---------------------------------------------
+    // In a project of the run's own, SWEPT, which no client and no other run
+    // writes to: a sweep with grace=0 of PROJECT could remove another run's
+    // READ_BLOB between its upload and the chunk that refers to it, and a
+    // sweep of any other project could remove what is not the suite's. Two
+    // blobs, KEEP, which a capture refers to, and DROP, which none does; the
+    // run leaves SWEPT with no blob. What a sweep removed is checked with
+    // `have`, which no cache answers, never with a read, which a storage
+    // that caches reads can still answer for a short time.
+    made.add(`${SWEPT}/${SWEPT_ID}`);
+    const KEEP = `zzzz-verify ${RUN} kept by the sweep`;
+    const DROP = `zzzz-verify ${RUN} removed by the sweep`;
+    const [KEEP_DIGEST, DROP_DIGEST] = [sha(KEEP), sha(DROP)];
+    const swept = (fields) => post({ captureId: SWEPT_ID, project: SWEPT, ...fields });
+    for (const text of [KEEP, DROP]) await swept({ op: 'blob', digest: sha(text), bytes: Buffer.byteLength(text), text });
+    await swept({ op: 'start', label: 'verify' });
+    await swept({ op: 'chunk', seq: 1, pages: [], entries: [referring(11, ref(KEEP_DIGEST, { size: Buffer.byteLength(KEEP), mimeType: 'text/plain' }))] });
+    const missingIn = async (digests) => (await swept({ op: 'have', digests }))[1]?.missing;
+    const report = (query) => api(`/api/captures?view=blobs${query}`);
+    /** A sweep of SWEPT. A 409 says the project was written while it ran, which only this run writes to: asked again a few times, a second apart. */
+    const sweep = async (query = '') => {
+      let res;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt) await new Promise((done) => setTimeout(done, 1000));
+        res = await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}${query}`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } });
+        if (res.status !== 409) break;
+        await res.body?.cancel();
+      }
+      return [res, res.status === 409 ? { error: 'answered 409 three times' } : await res.json().catch(() => ({}))];
+    };
+    const size = (n) => Number.isSafeInteger(n) && n >= 0;
+
+    const [r1, r1Body] = await report(`&project=${SWEPT}`);
+    ok(
+      'view=blobs reports blob counts',
+      r1.status === 200 && isJson(r1) && hasProtocolHeader(r1) && r1Body.project === SWEPT &&
+        r1Body.blobs === 2 && r1Body.referenced === 1 && r1Body.unreferenced === 1 && r1Body.grace === 86400 && r1Body.removable === 0 &&
+        size(r1Body.bytes) && size(r1Body.unreferencedBytes) && r1Body.unreferencedBytes <= r1Body.bytes && r1Body.removableBytes === 0,
+      `${r1.status} ${JSON.stringify(r1Body).slice(0, 300)}`,
+    );
+    const [, r0Body] = await report(`&project=${SWEPT}&grace=0`);
+    ok(
+      'view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
+      r0Body?.grace === 0 && r0Body.removable === 1 && size(r0Body.removableBytes) && r0Body.removableBytes === r0Body.unreferencedBytes,
+      JSON.stringify(r0Body).slice(0, 300),
+    );
+    const [totals, totalsBody] = await report('');
+    const row = Array.isArray(totalsBody?.projects) ? totalsBody.projects.find((p) => p?.project === SWEPT) : undefined;
+    ok(
+      'view=blobs without a project lists every project that has blobs',
+      totals.status === 200 && row?.blobs === 2 && row.bytes === r1Body?.bytes,
+      `${totals.status} ${JSON.stringify(row ?? totalsBody).slice(0, 300)}`,
+    );
+
+    // A sweep with grace=0 removes every blob no capture refers to, those a
+    // recording has uploaded and not yet referred to among them. It is sent
+    // only once the report and a sweep with the default grace, which keeps
+    // such blobs, have shown the state of SWEPT and nothing else, so that a
+    // server whose sweep reaches another project than the one it is given
+    // is never sent one.
+    const reportsSwept = r1.status === 200 && r1Body?.project === SWEPT && r1Body.blobs === 2 && r1Body.referenced === 1;
+    if (!reportsSwept) {
+      log("  skip  the sweeps: the report of the run's own project did not show its two blobs, so a sweep could reach another project");
+      return;
+    }
+    const [s1, s1Body] = await sweep();
+    const afterDefault = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
+    const sweptOwn = s1.status === 200 && s1Body.ok === true && s1Body.removed === 0 && s1Body.kept === 2 && s1Body.keptBytes === r1Body.bytes;
+    ok(
+      'a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
+      sweptOwn && sameJson(afterDefault, []),
+      `${s1.status} ${JSON.stringify(s1Body).slice(0, 200)}; have ${JSON.stringify(afterDefault)}`,
+    );
+    if (!sweptOwn) {
+      log("  skip  the sweeps with grace=0: the sweep with the default grace did not answer for the run's own project alone");
+      return;
+    }
+    sweepsScoped = true;
+    const [s0, s0Body] = await sweep('&grace=0');
+    const afterZero = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
+    ok(
+      'a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
+      s0.status === 200 && hasProtocolHeader(s0) && s0Body.ok === true && s0Body.removed === 1 && s0Body.kept === 1 &&
+        size(s0Body.bytes) && size(s0Body.keptBytes) && sameJson(afterZero, [DROP_DIGEST]),
+      `${s0.status} ${JSON.stringify(s0Body).slice(0, 200)}; have ${JSON.stringify(afterZero)}`,
+    );
+    await fetch(`${BASE}/api/captures?id=${SWEPT_ID}&project=${SWEPT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } });
+    const [last, lastBody] = await sweep('&grace=0');
+    const afterDelete = await missingIn([KEEP_DIGEST]);
+    ok(
+      "a capture's references are deleted with it, so that a sweep then removes the blobs only it referred to",
+      last.status === 200 && sameJson(afterDelete, [KEEP_DIGEST]),
+      `${last.status} ${JSON.stringify(lastBody).slice(0, 200)}; have ${JSON.stringify(afterDelete)}`,
+    );
+    const [, emptied] = await report('');
+    ok(
+      'a project whose blobs a sweep removed is no longer in view=blobs',
+      Array.isArray(emptied?.projects) && !emptied.projects.some((p) => p?.project === SWEPT),
+      JSON.stringify(emptied).slice(0, 300),
+    );
   });
 
   // --- unrecognised fields --------------------------------------------------
@@ -1372,6 +1496,17 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       const body = await res.json().catch(() => ({}));
       ok(`delete removes ${id}${optional && project !== PROJECT ? ` in ${project}` : ''}`, body.ok && body.removed >= expect, JSON.stringify(body));
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
+    }
+    // The blobs section deletes its capture in SWEPT, and sweeps SWEPT
+    // empty; again here, unchecked, in case the section stopped before. The
+    // sweep with grace=0 is sent only to a server that the section found
+    // sweeps the project it is given (sweepsScoped); a run against any
+    // other leaves SWEPT's two blobs.
+    if (made.has(`${SWEPT}/${SWEPT_ID}`)) {
+      await del(SWEPT, SWEPT_ID);
+      if (sweepsScoped) {
+        await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}&grace=0`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } }).then((res) => res.body?.cancel());
+      }
     }
     // Started again after its delete, a capture has none of its events.
     if (made.has(EVENTS_ID)) {

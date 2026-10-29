@@ -23,12 +23,14 @@ const PRELOAD = new URL('../../test/e2e/lib/listen-preload.mjs', import.meta.url
 
 /**
  * Starts this checkout's reference server. `env` adds variables, such as
- * NETCAPTURE_FEATURES. Resolves to { base, dir, stop }; stop() ends the
- * process and removes the directory.
+ * NETCAPTURE_FEATURES, and `imports` modules to preload, by URL, after the
+ * one above. Resolves to { base, dir, stop }; stop() ends the process and
+ * removes the directory.
  */
-export async function startReferenceServer({ secret, env = {}, name = 'netcapture-test-' } = {}) {
+export async function startReferenceServer({ secret, env = {}, imports = [], name = 'netcapture-test-' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), name));
-  const child = spawn(process.execPath, ['--import', PRELOAD, SERVER, dir, '--port', '0'], {
+  const preloads = [PRELOAD, ...imports].flatMap((url) => ['--import', url]);
+  const child = spawn(process.execPath, [...preloads, SERVER, dir, '--port', '0'], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_SECRET: secret, ...env },
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
@@ -70,10 +72,11 @@ export const applicationBuilt = () => existsSync(join(REPO, '.next', 'BUILD_ID')
  * Starts the built application (`next start`) on a free port of 127.0.0.1,
  * with filesystem storage in a new temporary directory. `env` adds variables,
  * such as NETCAPTURE_FEATURES, and overrides any that Next.js would load from
- * an .env file in the checkout. Resolves to { base, dir, stop, log }; log()
- * is what it has printed, stop() ends it and removes the directory.
+ * an .env file in the checkout; `imports` are modules to preload, by URL.
+ * Resolves to { base, dir, stop, log }; log() is what it has printed, stop()
+ * ends it and removes the directory.
  */
-export async function startApplication({ secret, env = {}, name = 'netcapture-test-app-' } = {}) {
+export async function startApplication({ secret, env = {}, imports = [], name = 'netcapture-test-app-' } = {}) {
   if (!applicationBuilt()) throw new Error('the application is not built; run `npm run build` first');
   const dir = await mkdtemp(join(tmpdir(), name));
   // next start cannot report the port it picked, so it is given one.
@@ -86,7 +89,8 @@ export async function startApplication({ secret, env = {}, name = 'netcapture-te
     });
   });
   const next = join(REPO, 'node_modules', 'next', 'dist', 'bin', 'next');
-  const child = spawn(process.execPath, [next, 'start', '--hostname', '127.0.0.1', '--port', String(port)], {
+  const preloads = imports.flatMap((url) => ['--import', url]);
+  const child = spawn(process.execPath, [...preloads, next, 'start', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: REPO,
     env: {
       PATH: process.env.PATH,

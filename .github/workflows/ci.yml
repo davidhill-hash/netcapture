@@ -25,9 +25,9 @@ jobs:
       - run: npm run build
       - run: npm test
 
-      # Both servers list blobs only when named, until they remove the blobs
-      # no capture refers to; named here, so that the blobs section and tests
-      # run. The Docker job below checks a server as it starts.
+      # Both servers list blobs only when named; named here, so that the
+      # blobs section and tests run. The Docker job below checks a server as
+      # it starts.
       - name: Conformance, reference server
         env:
           NETCAPTURE_FEATURES: policy,events,blobs
@@ -55,6 +55,7 @@ jobs:
           node reference-server/tests/at-rest.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/blobs.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
           node reference-server/tests/blob-reads.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
+          node reference-server/tests/blob-sweep.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
 
   browser:
     # The browser tests in three shards side by side, each a job of its own,

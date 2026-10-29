@@ -160,9 +160,15 @@ setting says:
   the `blobs` feature, which is off unless its operator lists it, a body
   stored as a blob is kept once for the whole project, under `blobs/` beside
   the captures, and outlives the deletion of every capture that refers to
-  it: no request removes a blob yet. Remove a project's blobs by hand, from
-  `blobs/<project>/` on disk or in the Blob store, once its captures are
-  deleted. Captures and `blobs/` both hold credentials.
+  it, until a sweep removes it: run `netcapture gc --project <name>` once
+  captures are deleted, since nothing sweeps on its own. The grace counts
+  from a blob's upload, so a blob uploaded more than a day ago is removed
+  as soon as no capture refers to it, one that a recording to the project
+  is about to refer to again included. `--grace 0`
+  removes what no capture refers to at once, however new, a blob a
+  recording to the project has just uploaded and not yet referred to
+  included, which that recording then lacks: use it when nothing is
+  recording to the project. Captures and `blobs/` both hold credentials.
 - Leave **Mask credentials** on. Turn it off only to record a login that has
   to be replayed, with test credentials.
 - Enable **Redact cookies and auth headers** in the extension when recorded

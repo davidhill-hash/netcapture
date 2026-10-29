@@ -2,8 +2,9 @@
 
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
 on a netcapture server, reads the page activity they recorded, reports
-a project's endpoints and live channels across its captures, and exports a
-capture as a WACZ file. It is a directory of Node.js modules with no
+a project's endpoints and live channels across its captures, exports a
+capture as a WACZ file, and removes the blobs no capture refers to any
+more. It is a directory of Node.js modules with no
 dependencies, run from a clone of the repository, or through `npm link` as
 below. It is not a single file to copy: `cli/netcapture.mjs` runs the
 commands in `cli/commands/`, which share the modules in `cli/lib/`, the
@@ -576,9 +577,89 @@ events it is sent, as when its operator has just turned the feature off,
 `import` sends no more of them and warns. `get` and then `import` copy a
 capture, events included, to another project or another server.
 
+To a server with the [`blobs` feature](protocol.md#blobs), a body of 64 KB
+or more, a response's or a request's, is stored as a blob of the project:
+`import` asks the server which of a chunk's blobs the project lacks,
+uploads those, two at a time, and refers to each from its entry, so that a
+body the project has already, from an earlier import or another capture, is
+not uploaded again. A line before the last says how many bodies went as
+blobs:
+
+```
+$ netcapture import walkthrough.har --project blog
+  31 chunks uploaded
+  214 bodies as blobs (96.1M; 61 already stored)
+20261014-091200-imported-walkthrough  [blog]  4212 requests  1903 events
+```
+
+A body that goes inline instead, as to a server without the feature, is
+one whose text is not well-formed Unicode, whose base64 is not as the
+server would write it back, or whose upload would not fit the server's
+limit; one the server refuses as a blob goes inline too. If the server does
+not count the blobs a chunk refers to, as when its operator has just turned
+the feature off, `import` warns, sends that chunk again with its bodies
+inline, and stores no more blobs. The references a file holds already, as
+the snapshots and screenshots in its events, go as they are. `get` puts
+every body back, so `get` and then `import` keep a capture's bodies whole
+either way.
+
 ### `rm <id>`
 
-Deletes a capture permanently.
+Deletes a capture permanently. On a server with the
+[`blobs` feature](protocol.md#blobs), the bodies it kept as blobs stay, for
+the other captures of its project that may refer to them, until `gc`
+removes those no capture refers to.
+
+### `gc --project <name> [--grace <time>] [--dry-run]`, `gc --list`
+
+On a server with the [`blobs` feature](protocol.md#blobs), which keeps
+large bodies once per project as blobs, removes the project's blobs that
+none of its captures refers to any more and that were uploaded more than a
+day ago: a [sweep](protocol.md#delete-apicapturesviewblobs-sweep-blobs).
+The day counts from a blob's upload, not from when the last capture that
+referred to it was deleted: a blob uploaded long ago goes as soon as no
+capture refers to it.
+Nothing else removes them, deleting a capture included. `--grace` sets
+that time, in seconds or with a unit, as in `--grace 90m` or `--grace 7d`;
+`--grace 0` removes every blob no capture refers to, however new, which a
+client recording to the project can be about to refer to. `--dry-run` says
+what a sweep would remove, and removes nothing. `--project` is required:
+there is no default project to sweep. A server removes a bounded number of
+blobs a sweep, and says when it left some; `gc` then sweeps again, until it
+has removed them all, and says what all its sweeps removed. A server sends
+nothing of a report or a sweep until it has read every reference the
+project keeps, so `gc` waits 330 seconds for it to send something, where
+other commands wait a minute.
+
+```
+$ netcapture gc --project blog --dry-run
+blobs/blog: 1,212 blobs (301.4M) · 88 unreferenced and uploaded more than 24h ago (41.0M) would be removed
+$ netcapture gc --project blog
+swept blobs/blog: removed 88 (41.0M) · kept 1,124 (260.4M)
+```
+
+A project that is written while the sweep runs, as one that is being
+recorded is, is not swept: the server removes nothing, and `gc` says when to
+ask again and exits 1, as it does when the server is too busy to sweep. When
+earlier sweeps of the same `gc` removed blobs, it says how many.
+
+```
+$ netcapture gc --project blog
+not swept: blog was written during the sweep (it may be recording); retry in 10 min
+```
+
+`gc --list` lists every project that has blobs, with how many and their
+size, a project whose captures are all deleted included, which `projects`
+does not list:
+
+```
+$ netcapture gc --list
+blog                  1,124 blobs  260.4M
+old-project              40 blobs   12.0M  (no captures)
+```
+
+On a server without the feature, `gc` says so and exits 1. Sizes are of what
+the server stores, which can be compressed.
 
 ### Reports
 

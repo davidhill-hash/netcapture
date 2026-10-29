@@ -31,7 +31,7 @@ export interface Client {
   base: string;
   secret: string | null;
   auth: { 'x-netcapture-secret': string };
-  api(path: string, init?: RequestInit): Promise<Response>;
+  api(path: string, init?: RequestInit, options?: { idleMs?: number }): Promise<Response>;
   captures(project: string | null, options?: { limit?: string | number | null; before?: string | null }): Promise<CaptureRow[]>;
   projectOf(id: string): Promise<string>;
   /** Entry `n` of a capture, as stored. */

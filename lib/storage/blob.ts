@@ -24,18 +24,23 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { BlobNotFoundError, BlobServiceRateLimited, del, get, head, list, put } from '@vercel/blob';
 
 import {
+  BLOB_ROOT,
   blobAtRest,
   blobKey,
+  blobOfKey,
+  blobsPrefix,
   captureKey,
   chunkRows,
   dedupePages,
   eventRows,
+  isRefsKey,
   isStorageKey,
   jsonAtRest,
   pad,
   pageOf,
   projectKey,
   readInOrder,
+  refsList,
   refsObject,
   ROOT,
   StorageBusy,
@@ -44,7 +49,7 @@ import {
   summariseProjects,
   unpacked,
 } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ProjectSummary } from './types';
+import type { BlobTotals, CaptureMeta, CaptureStore, HarEntry, ProjectSummary, StoredObject } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -124,7 +129,9 @@ function readFailure(err: unknown): unknown {
 // its pathname, so a retried chunk replaces itself instead of adding a copy.
 // With `compress`, the object is the gzip of the JSON, and says so in its
 // type; a read tells the two forms apart by their bytes, not by the type.
-async function writeJson(pathname: string, value: unknown, compress = false): Promise<void> {
+// `cacheSeconds` is how long a read through the cache may be answered from
+// it: 0 but for an object whose pathname names its bytes (BLOB_CACHE_SECONDS).
+async function writeJson(pathname: string, value: unknown, compress = false, cacheSeconds = 0): Promise<void> {
   const data = await jsonAtRest(value, compress);
   try {
     await put(pathname, data, {
@@ -132,7 +139,7 @@ async function writeJson(pathname: string, value: unknown, compress = false): Pr
       contentType: compress ? 'application/gzip' : 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      cacheControlMaxAge: 0,
+      cacheControlMaxAge: cacheSeconds,
     });
   } catch (err) {
     throw blobFailure(err);
@@ -149,10 +156,11 @@ async function remove(pathname: string): Promise<void> {
 }
 
 /**
- * How long a blob may be cached, in seconds. A blob's address is the digest
- * of its bytes, so what is stored there never changes, and a read the CDN
- * answers costs no operation. Chunks, events and metadata, which do change,
- * are written with 0 and read past the cache.
+ * How long a blob, or a refs object, may be cached, in seconds. A blob's
+ * address is the digest of its bytes, and a refs object's names the digest
+ * of the list it holds, so what is stored at either never changes, and a
+ * read the CDN answers costs no operation. Chunks, events and metadata,
+ * which do change, are written with 0 and read past the cache.
  */
 const BLOB_CACHE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -171,6 +179,35 @@ async function listUnder(prefix: string) {
   } while (cursor);
   return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
 }
+
+/**
+ * Every object under `prefix`, with what the report and the sweep compare
+ * two listings by (lib/sweep.ts): a put changes an object's upload time and,
+ * for other bytes, its ETag. Paged through to the end, one list() call a
+ * thousand objects, an advanced operation each; a page that fails throws, as
+ * blobFailure() gives it.
+ */
+async function objectsUnder(prefix: string): Promise<StoredObject[]> {
+  const found: StoredObject[] = [];
+  let cursor: string | undefined;
+  do {
+    let page;
+    try {
+      page = await list({ prefix, cursor, limit: 1000 });
+    } catch (err) {
+      throw blobFailure(err);
+    }
+    for (const blob of page.blobs) {
+      const written = new Date(blob.uploadedAt).getTime();
+      found.push({ key: blob.pathname, size: blob.size, written, version: `${blob.size}:${written}:${blob.etag ?? ''}` });
+    }
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
+  return found;
+}
+
+/** How many blobs one del() removes: as deleteCapture() removes a capture's objects. */
+const DELETE_BATCH = 500;
 
 export const blobStore: CaptureStore = {
   name: 'vercel-blob',
@@ -196,11 +233,12 @@ export const blobStore: CaptureStore = {
   },
 
   // One put, of an object no other list is ever written to: no read before
-  // it, and no delete when a seq is sent again without references.
+  // it, and no delete when a seq is sent again without references. Its key
+  // names its bytes, so it may be cached as a blob is (readRefs()).
   async writeRefs(project, id, seq, digests) {
     if (!digests.length) return;
     const refs = refsObject(project, id, seq, digests);
-    await writeJson(refs.key, refs.digests);
+    await writeJson(refs.key, refs.digests, false, BLOB_CACHE_SECONDS);
   },
 
   async finishCapture(project, id, patch) {
@@ -248,8 +286,7 @@ export const blobStore: CaptureStore = {
 
   // Read through the cache: what is at a blob's address never changes, and
   // a read the CDN answers costs no operation (BLOB_CACHE_SECONDS). A blob
-  // deleted since can be served for a short time after; nothing deletes one
-  // yet.
+  // a sweep removed can be served for a short time after.
   async readBlob(project, digest) {
     const key = blobKey(project, digest);
     let result;
@@ -262,6 +299,62 @@ export const blobStore: CaptureStore = {
     if (!result) return null;
     if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
     return unpacked(Readable.fromWeb(result.stream as WebReadableStream<Uint8Array>));
+  },
+
+  // Two listings, the project's blobs and then its captures, one after the
+  // other: a refs object written while the blobs are listed is then in the
+  // listing of the captures (lib/sweep.ts).
+  async projectObjects(project) {
+    const blobs = await objectsUnder(blobsPrefix(project));
+    return [...blobs, ...(await objectsUnder(`${projectKey(project)}/`))];
+  },
+
+  // Read through the cache, as a blob is: the bytes at a refs object's key
+  // never change, so a cached copy is the same list, and a sweep's reads cost
+  // no operation once the CDN has them. The listing says which refs objects
+  // there are; a cached copy of one deleted since is never asked for, and a
+  // read that finds none of one listed counts as a write (lib/sweep.ts).
+  async readRefs(key) {
+    if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
+    let result;
+    try {
+      result = await get(key, { access: 'private', useCache: true });
+    } catch (err) {
+      if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
+      throw readFailure(err);
+    }
+    if (!result) return null;
+    if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
+    return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
+  },
+
+  async blobTotals(): Promise<BlobTotals[]> {
+    const byProject = new Map<string, BlobTotals>();
+    for (const object of await objectsUnder(`${BLOB_ROOT}/`)) {
+      const blob = blobOfKey(object.key);
+      if (!blob) continue;
+      let row = byProject.get(blob.project);
+      if (!row) byProject.set(blob.project, (row = { project: blob.project, blobs: 0, bytes: 0 }));
+      row.blobs += 1;
+      row.bytes += object.size;
+    }
+    return [...byProject.values()].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+  },
+
+  // del() of an object that is not stored succeeds, so the blobs removed
+  // are those asked for. A delete is not billed. A cached read of a blob
+  // removed can still be served for a short time (docs/protocol.md,
+  // view=blob).
+  async removeBlobs(project, digests) {
+    const keys = digests.map((digest) => blobKey(project, digest));
+    for (let i = 0; i < keys.length; i += DELETE_BATCH) {
+      try {
+        await del(keys.slice(i, i + DELETE_BATCH));
+      } catch (err) {
+        throw blobFailure(err);
+      }
+    }
+    return [...digests];
   },
 
   async listCaptures(project, limit, before) {
