@@ -819,9 +819,10 @@ snapshot's HTML: neither the extension nor the web UI renders it.
 - **Which frames.** The service worker surveys the tab's frames, each
   agent saying where it is, its index in `window.frames` of each frame
   above it from the top, and the size and visibility of its own frames, and
-  takes in at most 8: the top frame, then the frames of its host, those a
-  person acted in, and the others shown at least 200 by 100 CSS pixels, a
-  frame only when the frame it is in is taken. A frame with no agent of its
+  takes in at most 8: the top frame, then the frames on its site (its host
+  without `www.`, and every name under that, as the page sites match),
+  those a person acted in, and the others shown at least 200 by 100 CSS
+  pixels, a frame only when the frame it is in is taken. A frame with no agent of its
   own, as some `about:blank` and sandboxed ones, is serialized by the frame
   it is in when that can read it. The others, small frames of other sites
   as advertisements are, stay placeholders with their URL.

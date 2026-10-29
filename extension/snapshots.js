@@ -13,7 +13,7 @@
 //      whether a person acted in it, and the size and visibility of each of
 //      its own frames, and whether it can read that frame's document.
 //   2. At most SNAPSHOT_LIMITS.frames are chosen (selectFrames()): the top
-//      frame, then the frames of its host, those a person acted in, and
+//      frame, then the frames of its site, those a person acted in, and
 //      other frames shown at least 200 x 100 CSS pixels, a frame only once
 //      the frame it is in is. A frame with no agent of its own, as some
 //      about:blank and sandboxed ones, is taken by the frame it is in, when
@@ -32,6 +32,8 @@
 // The event carries its documents, parts and resources as blob references
 // (`_blob`), and the blobs go with it into the local queue, uploaded before
 // the chunk that carries the event (docs/protocol.md, the blobs feature).
+
+import { onPageSites, siteOf } from './policy.js';
 
 /** Snapshots: at most `perCapture` a capture, one a tab every `gapMs`, `frames` frames, `resources` resources of at most `redirects` hops, frames waited for `waitMs`, canvases of `canvasPixels` in all; a frame is shown when at least `frameW` x `frameH`. */
 export const SNAPSHOT_LIMITS = Object.freeze({
@@ -230,7 +232,8 @@ function hostOf(url, parentHost) {
  * The frames a snapshot takes in, from a survey of the tab's frames: each
  * frame's agent's report, { frameId, documentId, path, url, top, touched,
  * children: [{ i, w, h, shown, url, readable }] }. At most `max`, in this
- * order: the top frame; frames of the top frame's host; frames a person
+ * order: the top frame; frames on the top frame's site, its host without
+ * www. and every name under it, as the page sites match; frames a person
  * acted in; frames shown at least `minW` x `minH` CSS pixels, by what the
  * frame they are in says of them. A frame is taken only once the frame it
  * is in is, as its document is reached only through the placeholder that
@@ -247,6 +250,8 @@ export function selectFrames(survey, { max = SNAPSHOT_LIMITS.frames, minW = SNAP
   if (!top) return [];
   const byPath = new Map(frames.map((f) => [keyOf(f.path), f]));
   const topHost = hostOf(top.url, null);
+  // The top frame's site, as the page sites name it: its host without www.
+  const topSite = siteOf(top.url) ?? topHost;
   // Every frame some frame reported, with what it reported of it.
   const known = [];
   const hosts = new Map([['', topHost]]);
@@ -266,7 +271,7 @@ export function selectFrames(survey, { max = SNAPSHOT_LIMITS.frames, minW = SNAP
   known.sort((a, b) => a.path.length - b.path.length || a.path.at(-1) - b.path.at(-1));
   const chosen = new Map([['', { path: [], frameId: top.frameId, documentId: top.documentId, url: top.url, adopt: [] }]]);
   const tiers = [
-    (c) => c.host !== null && c.host === topHost,
+    (c) => c.host !== null && topSite !== null && onPageSites(`https://${c.host}/`, [topSite]),
     (c) => c.own?.touched === true,
     (c) => c.child.shown === true && Number(c.child.w) >= minW && Number(c.child.h) >= minH,
   ];

@@ -506,9 +506,10 @@ every rule):
   `data-nc-ignored`; past 100 rows, items or options in a row, the rest are
   counted in a comment and `data-nc-collapsed`.
 
-**Which frames.** The top frame, then the frames of its host, those a person
-acted in, and the others shown at least 200 by 100 CSS pixels, a frame only
-when the frame it is in is taken: at most 8. Small frames, as advertisements
+**Which frames.** The top frame, then the frames on its site (its host
+without `www.`, and every name under that, as the page sites match), those a
+person acted in, and the others shown at least 200 by 100 CSS pixels, a
+frame only when the frame it is in is taken: at most 8. Small frames, as advertisements
 often are, stay placeholders.
 
 **When.** After an action, a snapshot is taken only when the page shows

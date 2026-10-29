@@ -680,8 +680,8 @@ project uses [Semantic Versioning](https://semver.org/).
   it closes what is open and says so. The resources it uses are written as
   `../w/<scheme>/<host><path>`, which the event's resource map gives the
   stored body of, through redirects. At most 8 frames are taken in, the top
-  frame, its host's, those a person acted in and those shown at 200 by 100
-  pixels or more, asked through `chrome.scripting` and stitched by their
+  frame, those on its site, those a person acted in and those shown at 200
+  by 100 pixels or more, asked through `chrome.scripting` and stitched by their
   index paths in `window.frames`, never through the page. With snapshots
   on, stylesheet, font, image and media bodies are kept as blobs at any
   size, and the extension's database (version 5) keeps the map of them a

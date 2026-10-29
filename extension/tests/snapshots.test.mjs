@@ -174,6 +174,26 @@ check('a snapshot takes the top frame, then frames of its host, frames a person 
     [[], [2], [3], [1]],
   );
 });
+check("frames on the top frame's site, the site the page sites name it by, come first, whatever their size: another name of it, not another site", () => {
+  const survey = [
+    report([], 'https://www.example.com/', {
+      children: [
+        child(0, 'https://accounts.example.com/frame', { w: 150, h: 80 }),
+        child(1, 'https://example.com/badge', { w: 10, h: 10 }),
+        child(2, 'https://example.com.evil.example.net/x', { w: 150, h: 80 }),
+        child(3, 'https://notexample.com/x', { w: 150, h: 80 }),
+      ],
+    }),
+    report([0], 'https://accounts.example.com/frame'),
+    report([1], 'https://example.com/badge'),
+    report([2], 'https://example.com.evil.example.net/x'),
+    report([3], 'https://notexample.com/x'),
+  ];
+  assert.deepEqual(selectFrames(survey).map((f) => f.path), [[], [0], [1]]);
+  // A top frame on a subdomain is its own site: its parent domain's other names are not.
+  const sub = [report([], 'https://blog.example.com/', { children: [child(0, 'https://shop.example.com/x', { w: 150, h: 80 })] }), report([0], 'https://shop.example.com/x')];
+  assert.deepEqual(selectFrames(sub).map((f) => f.path), [[]]);
+});
 check('at most 8 frames, and a frame only once the frame it is in is taken', () => {
   const kids = Array.from({ length: 12 }, (_, i) => child(i, `https://blog.example.com/f${i}`));
   const survey = [report([], 'https://blog.example.com/', { children: kids }), ...kids.map((k) => report([k.i], k.url))];
