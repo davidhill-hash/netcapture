@@ -1443,7 +1443,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
       // its chunk carrying a reference of a few dozen bytes.
       const filing = run.blobs && !ctx.blobsOff;
       if (!filing) ctx.pendingBytes += pendingBytesOf(entry);
-      run.writes = run.writes.then(async () => {
+      return queueWrite(run, async () => {
         const filed = filing ? await fileBlobs(run, entry) : { entry, blobs: [] };
         if (filing) ctx.pendingBytes += pendingBytesOf(filed.entry);
         await store.appendEntry(captureId, filed.entry, filed.blobs);
@@ -1456,10 +1456,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
           flushSoon(captureId);
         }
       });
-      return run.writes;
     },
     onPage: (page) => {
-      run.writes = run.writes.then(() => store.appendPage(captureId, page));
+      queueWrite(run, () => store.appendPage(captureId, page));
     },
   });
 
@@ -1729,7 +1728,7 @@ function sendSession(run, policy, { t } = {}) {
  */
 function queueEvent(run, event) {
   const { captureId, ctx } = run;
-  run.writes = run.writes.then(async () => {
+  queueWrite(run, async () => {
     await store.appendEvent(captureId, event);
     await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0, outlines: run.page.outlineCount }, { captureId });
     if (!sendsEvents(ctx)) return;
@@ -1744,6 +1743,18 @@ function queueEvent(run, event) {
       }, EVENTS_FLUSH.ms);
     }
   });
+}
+
+/**
+ * Run `work`, a write of what a capture recorded, after the writes before
+ * it, which must stay in order, and resolve once it has, whether it failed
+ * or not: one that fails, as when the disk is full, loses what it was for
+ * and is logged, and the writes after it go on. Chained as they were, one
+ * failure failed every write after it, unseen, for the rest of the capture.
+ */
+function queueWrite(run, work) {
+  run.writes = run.writes.then(work).catch((err) => console.warn('[har] write', String(err)));
+  return run.writes;
 }
 
 /**

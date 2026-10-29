@@ -5587,6 +5587,36 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   server.features = null;
 }
 
+// --- a write that fails ------------------------------------------------------
+{
+  // An IndexedDB write that fails, as when the disk is full: the entry it
+  // was for is lost, and those after it are stored all the same. The writes
+  // go one after another on a chain, and one that failed used to fail every
+  // write after it, unseen, for the rest of the capture.
+  const { captureId } = await send({ type: 'start', label: 'write-fails', project: 'acme-shop' });
+  const get = (id) => {
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_762_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 204, mimeType: 'text/plain', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
+  };
+  idb.fail((name, method) => name === 'entries' && method === 'add');
+  get('write-fails-1');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  get('write-fails-2');
+  get('write-fails-3');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await stopAndDrain();
+  const sent = chunks(captureId).flatMap((c) => c.entries.map((e) => e.request.url));
+  check('an IndexedDB write that fails loses its entry only: the entries after it are stored, and uploaded', () =>
+    assert.deepEqual(sent, ['https://example.com/write-fails-2', 'https://example.com/write-fails-3']));
+}
+
 // --- page titles ------------------------------------------------------------
 {
   // Network only: a page is titled with its document's title, which the

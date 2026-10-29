@@ -997,6 +997,11 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A write of a recorded entry, page or event to the extension's IndexedDB
+  that failed, as when the disk was full, made every write after it fail
+  too, unseen, for the rest of the capture: the writes go one after another,
+  and each waited for the one before to succeed. Now a failed write loses
+  only what it was for, and is logged, and recording goes on.
 - Both servers, with filesystem storage, flush a file to disk before they
   rename it into place, and its directory after. A capture's files were
   renamed into place unflushed, so a crash or a power cut shortly after an

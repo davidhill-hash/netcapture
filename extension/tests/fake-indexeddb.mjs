@@ -22,6 +22,10 @@
 // an index's count or a store's add, until release() is called, so a test
 // can run something else at the moment the code under test is waiting for
 // that request.
+//
+// fail(test, error) fails the next request test(store, method) picks with
+// `error`, and its transaction with it, as a write fails when the disk is
+// full.
 
 const later = (fn) => setTimeout(fn, 0);
 
@@ -84,6 +88,13 @@ export function installFakeIndexedDB() {
   let writer = Promise.resolve();
   /** Requests to hold back, see hold(). */
   const holds = [];
+  /** Requests to fail, see fail(). */
+  const fails = [];
+  /** The failure that picks a request for `name`'s `method`, taken off the list: the error to fail it with, or null. */
+  const failFor = (name, method) => {
+    const i = fails.findIndex((f) => f.test(name, method));
+    return i === -1 ? null : fails.splice(i, 1)[0].error;
+  };
   /** The hold that picks a request for `name`'s `method`, taken off the list: what to wait for, or null. */
   const heldFor = (name, method) => {
     const i = holds.findIndex((h) => h.test(name, method));
@@ -139,9 +150,11 @@ export function installFakeIndexedDB() {
     const settle = (req, run, what) => {
       outstanding++;
       const held = what ? heldFor(...what) : null;
+      const failure = what ? failFor(...what) : null;
       (held ? Promise.all([ready, held]) : ready).then(() =>
         later(() => {
           try {
+            if (failure) throw failure;
             req.result = run();
             req.onsuccess?.({ target: req });
           } catch (err) {
@@ -313,5 +326,10 @@ export function installFakeIndexedDB() {
     return { reached, release };
   }
 
-  return { commits, replay, data, seed, hold };
+  /** Fail the next request that test(store, method) picks with `error`. */
+  function fail(test, error = new Error('QuotaExceededError: the disk is full')) {
+    fails.push({ test, error });
+  }
+
+  return { commits, replay, data, seed, hold, fail };
 }
