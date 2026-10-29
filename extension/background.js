@@ -1689,8 +1689,12 @@ async function fileBlobs(run, entry) {
       limitKnown: ctx.handshaken || Boolean(run.serverLimit),
       room: LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
       // A body whose blob the capture holds already, as a script every page
-      // loads, is referred to again at no cost, however full the queue is.
-      held: async (digest) => Boolean((await store.blobRows(run.captureId, [digest]))[0]?.blob),
+      // loads, is referred to again at no cost, however full the queue is,
+      // and one whose blob the server has however large its own op would be.
+      kept: async (digest) => {
+        const [row] = await store.blobRows(run.captureId, [digest]);
+        return row?.blob ? 'payload' : row?.state === 'present' ? 'server' : null;
+      },
     });
   } catch (err) {
     console.warn('[har] blobs', String(err));

@@ -241,15 +241,21 @@ const withHolder = (entry, { part, member }, next) => ({ ...entry, [part]: { ...
  * with `limitKnown` false, as before the server has said its limit, kept
  * inline, for the upload to decide once it is known. `room` is what the
  * local queue has left (see LOCAL_BLOBS_MAX): a body whose blob would not
- * fit is left out too, marked 'queue-full', unless `held(digest)` resolves
- * to true, as it does for a blob whose payload the capture holds already,
- * which one more reference keeps at no cost. It is asked only when the
- * room is short. Masking ran before, so what is hashed is what is kept.
+ * fit is left out too, marked 'queue-full'.
+ *
+ * Neither is left out when the capture has its blob already, which
+ * `kept(digest)` says, asked only then: 'payload' for one whose payload it
+ * holds, as of a script every page loads, which one more reference keeps
+ * at no cost, and whose op is that payload's, which may be another
+ * encoding's than this body's; 'server' for one its server has and whose
+ * payload went, which needs no op at all, but whose payload this body
+ * gives back, taking its room in the queue (see countUses() in store.js);
+ * null otherwise. Masking ran before, so what is hashed is what is kept.
  *
  * Resolves to { entry, blobs: [{ digest, bytes, encoding, payload }] }; the
  * entry is `entry` itself when no body changed.
  */
-export async function toReferences(entry, { captureId, project, maxOpBytes, limitKnown = true, room = Infinity, held = async () => false }) {
+export async function toReferences(entry, { captureId, project, maxOpBytes, limitKnown = true, room = Infinity, kept = async () => null }) {
   let out = entry;
   const blobs = [];
   let left = room;
@@ -258,12 +264,15 @@ export async function toReferences(entry, { captureId, project, maxOpBytes, limi
     const blob = await bodyBlob(holder, place.base64(holder));
     if (!blob) continue;
     const known = blobs.some((b) => b.digest === blob.digest);
+    const tooLarge = !known && blobOpBytes({ captureId, project, ...blob }) > maxOpBytes;
+    if (tooLarge && !limitKnown) continue;
+    const short = !known && blob.payload.length > left;
+    const has = tooLarge || short ? await kept(blob.digest) : null;
+    const free = has === 'payload';
     let next;
-    let free = false;
-    if (!known && blobOpBytes({ captureId, project, ...blob }) > maxOpBytes) {
-      if (!limitKnown) continue;
+    if (tooLarge && !has) {
       next = skippedBody(place.member, holder, 'too-large-for-server');
-    } else if (!known && blob.payload.length > left && !(free = await held(blob.digest))) {
+    } else if (short && !free) {
       next = skippedBody(place.member, holder, 'queue-full');
     } else {
       const { text, ...rest } = holder;

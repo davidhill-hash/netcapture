@@ -263,15 +263,16 @@ project uses [Semantic Versioning](https://semver.org/).
   without asking or uploading it again (`_bodySkipped: "blob-rejected"`, or
   `"too-large-for-server"` for a `413`), as does one that would not fit the
   server's limit and one the 1 GiB of blobs waiting in the browser has no
-  room for (`"queue-full"`), unless the capture holds its blob already,
-  which one more body refers to at no cost. A chunk reply that does not
+  room for (`"queue-full"`), unless the capture has its blob already, which
+  one more body refers to at no cost, however large that body's own upload,
+  as in base64 for the same bytes, would be. A chunk reply that does not
   count the chunk's references, or a `have` the server does not know, as
   from a server whose operator turned the feature off since recording
-  started, has that chunk sent again under its `seq` with its bodies
-  inline, and the capture's bodies inline from then on, as does a
-  handshake that no longer lists the feature. A capture resumed after a
-  service worker restart files its bodies against the request limit its
-  policy pinned until its server answers.
+  started, has that chunk sent again under its `seq` with its bodies inline,
+  and the capture's bodies inline from then on, as does a handshake that no
+  longer lists the feature. A capture resumed after a service worker restart
+  files its bodies against the request limit its policy pinned until its
+  server answers.
   Every other capture, Network only, Light and Standard among them, keeps
   its bodies in its entries on such a server, so what it stores and what it
   costs the server do not change when the server lists the feature. Against

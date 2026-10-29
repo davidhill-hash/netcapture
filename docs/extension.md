@@ -328,9 +328,15 @@ the server, do not change when the operator lists the feature.
   server's request limit, less 64 KiB (`"too-large-for-server"`, decided
   when the entry is filed, since it would not fit inline either), and when
   the blobs waiting in this browser, every capture's together, would pass
-  1 GiB (`"queue-full"`), unless the capture holds that blob already: a
-  body that recurs, as a script every page loads, is referred to again at
-  no cost.
+  1 GiB (`"queue-full"`). Neither is left out when the capture has its
+  blob already: a body that recurs, as a script every page loads, is
+  referred to again at no cost, and so is one of the same bytes in another
+  encoding whose own upload would be too large, as a JSON file of 3 MB
+  downloaded as `application/octet-stream` after it was fetched as
+  `application/json`, which in base64 passes the 4,000,000 bytes a server
+  on Vercel takes, while the capture holds the blob or its server has it.
+  A blob only the server has still takes its room here, its payload kept
+  again for Save .har.
 - **A server that stops taking blobs,** as one whose operator turned the
   feature off since recording started, or one rolled back to a release
   without it, answers a `have` as an operation it does not know, or a

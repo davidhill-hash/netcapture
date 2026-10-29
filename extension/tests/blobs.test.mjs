@@ -213,15 +213,55 @@ check('a body of 64 KiB or more is a blob, an op leaves 64 KiB of the limit, a h
     assert.equal(full.blobs.length, 1);
   });
   const asked = [];
-  const heldFull = await toReferences(entry, { ...ID, maxOpBytes: limit, room: 0, held: async (digest) => asked.push(digest) && digest === digestOf(Buffer.from(big)) });
+  const heldFull = await toReferences(entry, { ...ID, maxOpBytes: limit, room: 0, kept: async (digest) => (asked.push(digest), digest === digestOf(Buffer.from(big)) ? 'payload' : null) });
   const roomy = [];
-  await toReferences(entry, { ...ID, maxOpBytes: limit, held: async (digest) => roomy.push(digest) && false });
-  check('with no room left, a body whose blob the capture holds already is referred to, and held() is asked only then', () => {
+  await toReferences(entry, { ...ID, maxOpBytes: limit, kept: async (digest) => (roomy.push(digest), null) });
+  const onServer = await toReferences(entry, { ...ID, maxOpBytes: limit, room: 0, kept: async () => 'server' });
+  check('with no room left, a body whose blob the capture holds already is referred to, and kept() is asked only then', () => {
     assert.equal(referenceDigest(heldFull.entry.response.content), digestOf(Buffer.from(big)));
     assert.equal(heldFull.entry.request.postData._bodySkipped, 'queue-full');
     assert.deepEqual(heldFull.blobs.map((b) => b.digest), [digestOf(Buffer.from(big))]);
     assert.deepEqual([asked, roomy], [[digestOf(Buffer.from(big)), digestOf(raw)], []]);
   });
+  check('but one whose blob only the server has is left out: its payload would come back into the queue', () => {
+    assert.deepEqual([onServer.entry.response.content._bodySkipped, onServer.entry.request.postData._bodySkipped], ['queue-full', 'queue-full']);
+  });
+
+  {
+    // A server on Vercel takes 4,000,000 bytes a request. A JSON body of
+    // 3,000,000 bytes fetched as application/json is a blob of text, whose
+    // op fits; the same file downloaded as application/octet-stream is the
+    // same blob, whose op in base64 would not. That body is left out, too
+    // large for the server, unless the capture holds the blob or its server
+    // has it, when a reference costs no upload: the blob's own payload, or
+    // none, goes. One the server has takes its room in the queue, its
+    // payload coming back (see countUses() in store.js).
+    const vercel = 4_000_000 - BLOB_OP_MARGIN;
+    const text = JSON.stringify({ data: 'q'.repeat(3_000_000 - 11) });
+    const digest = digestOf(Buffer.from(text));
+    const base64 = Buffer.from(text).toString('base64');
+    const response = (content) => ({ request: { method: 'GET', url: 'https://blog.example.com/a.json', headers: [] }, response: { status: 200, content: { size: text.length, ...content } } });
+    const asText = await toReferences(response({ mimeType: 'application/json', text }), { ...ID, maxOpBytes: vercel });
+    const download = response({ mimeType: 'application/octet-stream', encoding: 'base64', text: base64 });
+    const outcomes = [];
+    for (const [kept, room] of [['payload', Infinity], ['server', Infinity], [null, Infinity], ['payload', 0], ['server', 0]]) {
+      const askedOf = [];
+      const made = await toReferences(download, { ...ID, maxOpBytes: vercel, room, kept: async (d) => (askedOf.push(d), d === digest ? kept : null) });
+      const content = made.entry.response.content;
+      outcomes.push([kept, room, referenceDigest(content) === digest ? 'reference' : content._bodySkipped, made.blobs.map((b) => b.encoding), askedOf.length]);
+    }
+    check('a body whose op would not fit the server is referred to when the capture holds its blob, or its server has it, as the same bytes in text', () => {
+      assert.ok(blobOpBytes({ ...ID, ...asText.blobs[0] }) <= vercel && blobOpBytes({ ...ID, digest, bytes: text.length, encoding: 'base64', payload: base64 }) > vercel);
+      assert.equal(referenceDigest(asText.entry.response.content), digest);
+      assert.deepEqual(outcomes, [
+        ['payload', Infinity, 'reference', ['base64'], 1],
+        ['server', Infinity, 'reference', ['base64'], 1],
+        [null, Infinity, 'too-large-for-server', [], 1],
+        ['payload', 0, 'reference', ['base64'], 1],
+        ['server', 0, 'queue-full', [], 1],
+      ]);
+    });
+  }
   check('the same body sent and answered is one blob, referred to from both', () => {
     assert.equal(twice.blobs.length, 1);
     assert.equal(referenceDigest(twice.entry.request.postData), referenceDigest(twice.entry.response.content));

@@ -5453,6 +5453,35 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // A server on Vercel takes 4,000,000 bytes a request. A JSON file of
+    // 3,000,000 bytes fetched as application/json is uploaded as a blob of
+    // text, and its entry committed. The same file downloaded later as
+    // application/octet-stream would need an op of 4 MB in base64, but the
+    // server has its blob: the body refers to it, and goes in its chunk,
+    // with nothing asked or uploaded.
+    server.maxChunkBytes = 4_000_000;
+    const REPORT = JSON.stringify({ report: 'v'.repeat(3_000_000 - 14) });
+    const digest = sha256(Buffer.from(REPORT));
+    const { captureId } = await send({ type: 'start', label: 'blobs-vercel-download', project: 'blog' });
+    await respond(captureId, { url: 'https://blog.example.com/api/report.json', body: REPORT });
+    await send({ type: 'flush' });
+    const [committed] = await store.blobRows(captureId, [digest]);
+    const from = server.posts.length;
+    await respond(captureId, { url: 'https://blog.example.com/download/report.json', body: Buffer.from(REPORT).toString('base64'), mime: 'application/octet-stream', base64: true });
+    const [queued] = await queuedEntries(captureId);
+    await stopAndDrain();
+    server.maxChunkBytes = 20_000_000;
+    const sent = server.posts.slice(from).filter((p) => p.captureId === captureId);
+    const carried = sent.flatMap((p) => p.entries ?? []).find((e) => e.request.url.endsWith('/download/report.json'));
+    check('on a server of 4,000,000 bytes, a download of a file uploaded as text refers to its blob, whose op in base64 would not fit', () => {
+      assert.deepEqual([committed?.state, Boolean(committed?.blob)], ['present', false]);
+      assert.deepEqual(contentOf(queued), { size: Buffer.byteLength(REPORT), mimeType: 'application/octet-stream', encoding: 'base64', _blob: { digest, bytes: Buffer.byteLength(REPORT) } });
+      assert.deepEqual(contentOf(carried)?._blob, { digest, bytes: Buffer.byteLength(REPORT) });
+      assert.deepEqual(sent.map((p) => p.op), ['chunk', 'finish']);
+    });
+  }
+
+  {
     // The blobs waiting in this browser near their limit, as after a long
     // capture whose server is out of reach: here a record of another
     // capture's takes all of it but room for two copies of one body. A
