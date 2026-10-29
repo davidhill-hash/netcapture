@@ -944,7 +944,8 @@ project uses [Semantic Versioning](https://semver.org/).
   and the source maps its scripts and stylesheets name that none fetched,
   each with why: loaded before Start, the body unavailable, too large, a
   redirect without a target, a lazy image that never loaded, a source map
-  never fetched, or what else became of its fetch, its URL masked.
+  never fetched, or what else became of its fetch, its URL masked, here
+  and in each screen's `references`, which `screen --format json` gives.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
   form and multipart bodies, responses by status with a redirect's

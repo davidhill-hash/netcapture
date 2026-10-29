@@ -541,7 +541,7 @@ bytes for the same captures and rules whatever order they are read in.
 ```json
 {
   "format": "netcapture-inventory/1",
-  "generator": { "algorithm": 4, "name": "netcapture", "version": "1.2.0" },
+  "generator": { "algorithm": 5, "name": "netcapture", "version": "1.2.0" },
   "project": "acme-shop",
   "captures": [{ "endedAt": "...", "entries": 1204, "id": "20260909-164200-checkout", "startedAt": "...", "status": "finished" }],
   "requests": 18412,
@@ -597,7 +597,7 @@ text, or of its blob, read within `--max-body`.
 | `method`, `origin`, `path`, `routing` | The method its documents were loaded with most, the origin, the path template with its hash route, and the query that routes it (`page=edit`), or null |
 | `visits`, `loads`, `navigations`, `captures`, `visitsWithActions` | Its visits, its documents and its navigations, in how many captures, and the visits of captures that recorded page activity there: on one of their page sites, or with an event recorded on it |
 | `title`, `titles`, `headings` | Its titles' template, its titles and first headings with their counts |
-| `from` | How many documents' HTML (`html`) and outlines (`outlines`) its facts were read from |
+| `from` | How many documents' HTML (`html`), outlines (`outlines`) and DOM snapshots of its top frame (`snapshots`) its facts were read from |
 | `queries` | The query names its visits had, each a sorted list |
 | `forms` | `name`, `method`, `override` (a `_method`'s), `action` (`{ origin, path, query }`), `enctype`, `count`, `inert`, `from`, `fields` (`name`, `type`, `seen`, `required`, `multiple`, `accept`, `options`), `submitters` (`name`, `text`, and a `method` and `action` of their own) and `tokens` |
 | `links` | `method`, `origin`, `path`, `query` (names), `routing` (the query that routes the screen it leads to, `page=settings`, `*` for one of more values than a digest kept, or null), or `scheme` for a `mailto:` or a `tel:`, whose `texts` are always empty; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
@@ -608,6 +608,7 @@ text, or of its blob, read within `--max-body`.
 | `latest` | The latest outline, snapshot and screenshot of each capture: `{ capture, kind, ref }` |
 | `more` | What a digest did not keep, past its caps, by kind |
 | `evidence` | `{ capture, ref }`, `r<n>` a document that `entry` reads, `e<n>` a navigation that `event` reads |
+| `references` | What its snapshots named, in their documents, their frames' and their stylesheet parts, that their resource map gave no body for: `url`, masked as a report prints it (a path segment that is a token, and a query value sent under a name that says so), `snapshots` (how many named it), `lazy` (true when only images that load lazily did) and `before` (true when every one was of a tab open when recording started), at most 300, more counted in `more.refs`; `coverage --resources` says which no capture stored, and why |
 
 `coverage --format json` prints `{ format, project, coverage }`:
 `captures`, `screens` and `clicksRecorded` (the captures that recorded page
@@ -624,6 +625,18 @@ document's and its routes', `{ origin, path, routing }`); `neverClicked`, each w
 a document's and its routes', `{ origin, path, routing, count }`);
 `controlsNotKnown`; and `skipped`: `external`, `schemes` and `logout`
 counts.
+
+`coverage --resources --format json` prints `{ format, project,
+resources }`: `screens` (how many the project has), `snapshotted` (how
+many of them a snapshot was read for), `captures`, `missing` (how many
+lines in all), `byReason` (those lines by reason) and `resources`, a
+screen with any, each with `method`, `origin`, `path`, `routing`, `more`
+(the references its digest did not keep, when any) and `resources`: `url`,
+masked, `reason` (`before-start`, `body-unavailable`, `too-large`,
+`redirect-without-target`, `lazy`, `source-map`, `not-modified`,
+`not-kept`, `no-body`, `failed` or `never-requested`, in the order of the
+table in [Coverage](#coverage)), and `snapshots` (how many named it), or
+for a source map `of`, the script or the stylesheet that names it.
 
 New members may be added to this format; a reader ignores those it does
 not know. A change to what a member means is a new format name.
