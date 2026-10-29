@@ -182,6 +182,24 @@ export function wantedTails(entry, maxBody) {
   return type === 'script' || type === 'stylesheet' || /javascript|ecmascript|\btext\/css\b/i.test(mime) ? [content] : [];
 }
 
+/**
+ * The documents and stylesheet parts of a DOM snapshot of a top frame
+ * (`event`), stored as blob references within `maxBody`, which the screens
+ * read what it offered and named from (screens.mjs): its top document,
+ * its frames' and its parts of CSS. A screenshot, a canvas part and a
+ * linked stylesheet are not read: the snapshot's resource map names what
+ * it loaded.
+ */
+export function snapshotBodies(event, maxBody) {
+  if (!event || typeof event !== 'object' || event.kind !== 'snapshot' || event.top === false || typeof event.skipped === 'string') return [];
+  const detail = event.detail;
+  if (!detail || typeof detail !== 'object' || !isBlobReference(detail.doc) || detail.doc._blob.bytes > maxBody) return [];
+  const fits = (holder) => isBlobReference(holder) && holder._blob.bytes <= maxBody && !isBase64(holder);
+  const frames = (Array.isArray(detail.frames) ? detail.frames : []).map((f) => f?.doc).filter(fits);
+  const sheets = (Array.isArray(detail.parts) ? detail.parts : []).filter((p) => fits(p) && /^text\/css\b/i.test(String(p.mimeType ?? '')));
+  return [detail.doc, ...frames, ...sheets];
+}
+
 /** Every body of `entry` stored as a blob reference, whatever its type and size: those the WACZ export reads. */
 export function blobBodies(entry) {
   return [entry?.request?.postData, entry?.response?.content].filter(isBlobReference);
@@ -503,7 +521,8 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
       read.bytes += (c.bytes ?? 0) + (c.pages ?? 0) + (c.events ?? 0);
       const digester = createDigester({ rules, state, offset, sources });
       for (const page of Array.isArray(chunk.pages) ? chunk.pages : []) digester.addPage(page);
-      for (const event of Array.isArray(chunk.events) ? chunk.events : []) digester.addEvent(event);
+      // A snapshot's documents, from their blobs, a few at a time, before the entries that follow its events.
+      for await (const event of withBodies(row.id, project, Array.isArray(chunk.events) ? chunk.events : [], { bodies: (e) => snapshotBodies(e, maxBody), tails: () => [] })) digester.addEvent(event);
       for await (const entry of withBodies(row.id, project, Array.isArray(chunk.entries) ? chunk.entries : [])) digester.addEntry(entry);
       const done = digester.finish();
       const record = { seq: c.seq, key: chunkKey(c), digest: JSON.parse(JSON.stringify(done.digest)), state: done.state };
@@ -530,8 +549,10 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
       })(),
     );
     let record;
+    // A snapshot's documents are blobs, which a download never puts back: read them, on a server that serves them.
+    const onEvent = (await offered()).blob ? (event) => Promise.all(snapshotBodies(event, maxBody).map((holder) => putBack(row.id, project, holder))) : null;
     try {
-      record = await digestHar(stream, rules);
+      record = await digestHar(stream, rules, { onEvent });
     } catch (err) {
       if (err instanceof CliError) throw err;
       fail(`the HAR download of ${plain(row.id, 120)}: ${printable(err.message, 300)}`);
@@ -632,14 +653,22 @@ export function createReader({ client, cache, rules, maxBody = MAX_BODY, idleMs 
 
 const meta = (row) => ({ id: row.id, startedAt: row.startedAt ?? null, endedAt: row.endedAt ?? null, status: row.status ?? null, entries: row.entries ?? null, policy: row.policy ?? null });
 
-/** A HAR, from a stream of its bytes, as one chunk's digest: { digest, state, capture }, `capture` its log._capture. */
-export async function digestHar(stream, rules) {
+/**
+ * A HAR, from a stream of its bytes, as one chunk's digest: { digest,
+ * state, capture }, `capture` its log._capture. `onEvent(event)`, when
+ * given, is awaited before each event is digested, as the reader puts a
+ * snapshot's documents back.
+ */
+export async function digestHar(stream, rules, { onEvent = null } = {}) {
   const digester = createDigester({ rules });
   let capture = null;
   for await (const item of harItems(stream)) {
     if (item.kind === 'entry') digester.addEntry(item.value);
     else if (item.kind === 'page') digester.addPage(item.value);
-    else if (item.kind === 'event') digester.addEvent(item.value);
+    else if (item.kind === 'event') {
+      if (onEvent) await onEvent(item.value);
+      digester.addEvent(item.value);
+    }
     else if (item.kind === 'member' && item.name === '_capture' && item.value && typeof item.value === 'object') capture = item.value;
   }
   const done = digester.finish();

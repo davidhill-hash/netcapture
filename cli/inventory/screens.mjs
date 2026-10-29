@@ -36,7 +36,7 @@
 // whole while the reader holds the state, from seq to seq of one run, and
 // by its key only once the state is read back from the cache.
 
-import { pageFacts } from './html.mjs';
+import { pageFacts, snapshotRefs } from './html.mjs';
 import { looksLikeToken, maskedValue } from './mask.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 import { buildTemplates, pathTemplate, screenSkeleton, screenTemplate, segmentShape, skeletonOf, tailOf } from './templates.mjs';
@@ -52,7 +52,7 @@ const clip = (text, max = 80) => (text.length > max ? `${text.slice(0, max - 1)}
 const sameTime = (a, b) => typeof a === 'string' && typeof b === 'string' && (a === b || (Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b)));
 
 /** How many of each one screen's facts a digest keeps, and how many distinct texts of each. */
-export const SCREEN_LIMITS = Object.freeze({ forms: 50, fields: 100, links: 500, controls: 300, attrs: 100, clicks: 500, submits: 100, texts: 5, titles: 20, routes: 12, combinations: 48, queries: 20, evidence: 3 });
+export const SCREEN_LIMITS = Object.freeze({ forms: 50, fields: 100, links: 500, controls: 300, attrs: 100, clicks: 500, submits: 100, texts: 5, titles: 20, routes: 12, combinations: 48, queries: 20, evidence: 3, refs: 300 });
 /** The roles a person presses: a click on one is a click of a button or a clickable anchor, whichever role the page gave it. */
 export const PRESS_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'none', 'generic', 'presentation', '']);
 /** How many pages' screens the state carried from seq to seq remembers, for the clicks on them, and how many pages whose first document was read. */
@@ -245,6 +245,8 @@ function blankScreen(screen, query) {
     here: dict(),
     submits: dict(),
     outlines: 0,
+    snaps: 0,
+    refs: dict(),
     more: dict(),
     latest: dict(),
     evidence: { r: [], e: [] },
@@ -279,6 +281,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   const tops = new Map(Object.entries(isObject(state?.tops) ? state.tops : {}).filter(([, id]) => id === null || str(id)));
   // The screen each tab showed last, by its navigations, by the key of its record.
   const shown = new Map(Object.entries(isObject(state?.shown) ? state.shown : {}).filter(([, key]) => str(key)));
+  // The tabs whose document was open before recording started, and not loaded since: what it loaded then was not recorded.
+  const before = new Set((Array.isArray(state?.before) ? state.before : []).filter(str));
   // The URLs of the state whole, when the seq before finished with it in this run (WHOLE).
   const whole = isObject(state) ? WHOLE.get(state) : undefined;
   // The pages whose top-level document so far was a redirect without a request id, with the key of the URL its Location names (urlKey()): the next hop; and that URL whole, while the reader holds the state.
@@ -455,7 +459,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
         fact = setOwn(f.fields, name, { n: 0, at: Infinity, types: dict(), required: 0 })[name];
       }
       // Where it is in its form: the page's HTML says so before an outline.
-      fact.at = Math.min(fact.at, from === 'html' ? i : 1000 + i);
+      fact.at = Math.min(fact.at, from === 'html' || from === 'snapshot' ? i : 1000 + i);
       fact.n += 1;
       bump(fact.types, clip(String(field.type ?? 'text'), 20));
       if (field.required) fact.required += 1;
@@ -759,6 +763,51 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
     return facts;
   }
 
+  /**
+   * A DOM snapshot of a screen's top frame, its documents put back from
+   * their blobs by the reader (reader.mjs snapshotBodies()): what its
+   * top document offered, read through its data-nc-* attributes as the
+   * page's HTML is (html.mjs pageFacts()), and the resources its documents
+   * and stylesheet parts name that it stored no body for (`refs`), with
+   * whether only a lazy image named one and whether its tab's document
+   * was open before recording started, for `coverage --resources`. A
+   * snapshot whose document was not read, as one over --max-body, adds
+   * nothing.
+   */
+  function snapshotFacts(record, e) {
+    const detail = isObject(e.detail) ? e.detail : {};
+    const top = isObject(detail.doc) && typeof detail.doc.text === 'string' && detail.doc.text ? detail.doc.text : null;
+    if (!top) return;
+    record.snaps += 1;
+    const facts = pageFacts(top, { url: e.url, conventions });
+    if (facts.h1) addText(record.h1, facts.h1, 80);
+    addFacts(record, facts, e.url, 'snapshot');
+    if (folded.has(record)) return;
+    const stored = new Set();
+    for (const r of Array.isArray(detail.resources) ? detail.resources : []) if (isObject(r) && str(r.url)) stored.add(r.url.split('#')[0]);
+    const tab = tabKey(e.tab);
+    const opened = tab !== null && before.has(tab);
+    const texts = [{ text: top }];
+    for (const frame of Array.isArray(detail.frames) ? detail.frames : []) if (typeof frame?.doc?.text === 'string') texts.push({ text: frame.doc.text });
+    for (const part of Array.isArray(detail.parts) ? detail.parts : []) if (typeof part?.text === 'string' && /^text\/css\b/i.test(String(part.mimeType ?? ''))) texts.push({ text: part.text, css: true });
+    for (const { text, css } of texts) {
+      for (const [url, ref] of snapshotRefs(text, { css })) {
+        if (stored.has(url)) continue;
+        let fact = own(record.refs, url);
+        if (!fact) {
+          if (Object.keys(record.refs).length >= SCREEN_LIMITS.refs) {
+            bump(record.more, 'refs');
+            continue;
+          }
+          fact = setOwn(record.refs, url, { n: 0, lazy: 0, before: 0 })[url];
+        }
+        fact.n += 1;
+        if (ref.lazy) fact.lazy += 1;
+        if (opened) fact.before += 1;
+      }
+    }
+  }
+
   /** An event of the capture, in order: visits, clicks and submits of its screens, and its outlines' facts. */
   function event(e) {
     const n = events;
@@ -780,6 +829,8 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       // An anchor in the page, or a route of the screen the tab showed: no visit.
       if (e.how === 'same-document' && tab !== null && shown.get(tab) === key) return;
       if (tab !== null) shown.set(tab, key);
+      if (tab !== null && e.how === 'existing') before.add(tab);
+      else if (tab !== null && e.how !== 'same-document') before.delete(tab);
       if (e.how !== 'same-document') pageShows(e.page, record);
       record.navs += 1;
       if (str(e.title)) addText(record.ntitles, e.title, 80);
@@ -822,6 +873,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
       const t = typeof e.t === 'number' && Number.isFinite(e.t) ? e.t : null;
       const was = own(record.latest, e.kind);
       if (!was || (t !== null && (was.t === null || t >= was.t))) setOwn(record.latest, e.kind, { n, t });
+      if (e.kind === 'snapshot') return snapshotFacts(record, e);
       if (e.kind !== 'outline') return;
       activity.outlines += 1;
       record.outlines += 1;
@@ -839,7 +891,7 @@ export function createScreenDigest({ rules = null, state = null } = {}) {
   }
 
   function finish() {
-    const state = { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), hops: Object.fromEntries(hops), titled: [...new Set([...titledKeys, ...titledUrls.values()])], families: familiesKept() };
+    const state = { frames: Object.fromEntries(frames), events, pages: Object.fromEntries(pageScreens), tops: Object.fromEntries(tops), shown: Object.fromEntries(shown), before: [...before], hops: Object.fromEntries(hops), titled: [...new Set([...titledKeys, ...titledUrls.values()])], families: familiesKept() };
     WHOLE.set(state, { titled: new Map(titledUrls), keys: new Set(titledKeys), hops: new Map(hopUrls) });
     return { screens, activity, state };
   }
@@ -908,6 +960,7 @@ function blankPart() {
     navs: 0,
     docs: 0,
     outlines: 0,
+    snaps: 0,
     withActions: 0,
     methods: dict(),
     titles: dict(),
@@ -921,6 +974,7 @@ function blankPart() {
     clicks: dict(),
     here: dict(),
     submits: dict(),
+    refs: dict(),
     more: dict(),
     latest: new Map(),
     captures: new Set(),
@@ -1001,6 +1055,16 @@ function mergeFacts(into, from) {
   addCounts(into.more, from.more);
   into.docs += from.docs;
   into.outlines += from.outlines;
+  into.snaps += from.snaps ?? 0;
+  for (const [url, r] of Object.entries(from.refs ?? {})) {
+    const have = own(into.refs, url);
+    if (have) {
+      have.n += r.n;
+      have.lazy += r.lazy;
+      have.before += r.before;
+    } else if (Object.keys(into.refs).length < SCREEN_LIMITS.refs) setOwn(into.refs, url, { n: r.n, lazy: r.lazy, before: r.before });
+    else bump(into.more, 'refs');
+  }
   for (const [key, f] of Object.entries(from.forms)) {
     const have = own(into.forms, key);
     if (!have) setOwn(into.forms, key, { ...f, n: 0, names: dict(), override: dict(), enctype: dict(), from: dict(), fields: dict(), submitters: dict(), tokens: [], inert: 0 });
@@ -1436,7 +1500,7 @@ function screenJson(template, routing, p, { inventory, target, routingOf, templa
     title: titleTemplate(titles.map((t) => t.text)),
     titles,
     headings: textsOf(p.h1),
-    from: { html: p.docs, outlines: p.outlines },
+    from: { html: p.docs, outlines: p.outlines, snapshots: p.snaps },
     queries: Object.keys(p.queries).sort().map((names) => (names ? names.split('&') : [])),
     forms,
     links,
@@ -1450,6 +1514,10 @@ function screenJson(template, routing, p, { inventory, target, routingOf, templa
     resources: loads.sort((a, b) => cmp(a.type, b.type) || cmp(a.origin, b.origin) || cmp(a.path, b.path)),
     latest,
     evidence: evidence.length <= 4 ? evidence : [...evidence.slice(0, 3), evidence[evidence.length - 1]],
+    // What its snapshots named that they stored no body for: the URLs, raw, which coverage --resources masks as it prints them.
+    references: Object.entries(p.refs)
+      .sort((a, b) => cmp(a[0], b[0]))
+      .map(([url, r]) => ({ url, snapshots: r.n, ...(r.lazy === r.n ? { lazy: true } : {}), ...(r.before === r.n ? { before: true } : {}) })),
   };
 }
 

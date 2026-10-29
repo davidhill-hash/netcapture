@@ -34,6 +34,7 @@
 // destroys or removes, is listed as destructive; so is a button or a
 // clickable anchor by its name and what it opens (Log out, Delete).
 
+import { maskedUrl } from './mask.mjs';
 import { splitScreen } from './screens.mjs';
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -294,4 +295,95 @@ export function buildCoverage({ screens, inventory, captures }) {
     downloads: listed(downloads),
     skipped: { external: skipped.external.size, schemes: Object.fromEntries([...skipped.schemes].sort((a, b) => cmp(a[0], b[0]))), logout: skipped.logout.size },
   };
+}
+
+// --- resources never stored (coverage --resources) ---------------------------------
+
+/** What `coverage --resources` says of why a resource a snapshot named was not stored, by its reason. */
+export const RESOURCE_REASONS = Object.freeze({
+  'before-start': 'loaded before Start',
+  'body-unavailable': 'body unavailable',
+  'too-large': 'too large',
+  'redirect-without-target': 'a redirect without a target',
+  lazy: 'a lazy image that never loaded',
+  'source-map': 'a source map never fetched',
+  'not-modified': 'revalidated, without its body',
+  'not-kept': 'body not kept',
+  'no-body': 'no body recorded',
+  failed: 'failed',
+  'never-requested': 'never requested',
+});
+/** What a fetch's state (digest.mjs fetchState()) says of a body not stored. */
+const STATE_REASON = { 'too-large': 'too-large', unavailable: 'body-unavailable', 'not-modified': 'not-modified', skipped: 'not-kept', 'no-body': 'no-body', failed: 'failed' };
+/** The most hops of redirects followed to what a URL led to, as the extension's resource map follows them. */
+const HOPS = 5;
+/** The order of what was fetched of a URL, the best first: of the project's captures, what one stored counts. */
+const RANK = ['stored', 'redirect', 'too-large', 'unavailable', 'not-modified', 'skipped', 'no-body', 'failed'];
+
+/**
+ * What the screens' snapshots named, in their documents and stylesheet
+ * parts, that no capture of the project stored a body for (screens.mjs
+ * `references`), and the source maps their scripts and stylesheets name
+ * that no capture fetched, by screen, each with why (RESOURCE_REASONS): a
+ * URL fetched whose body was not kept says what became of it, through its
+ * redirects; one never fetched was loaded before recording started when
+ * every snapshot that named it was of a tab open then, is a lazy image
+ * that never loaded when only such images named it, and else was never
+ * requested. URLs are masked as a report prints them (mask.mjs
+ * maskedUrl()). `inventory` is the project's of every type, whose
+ * endpoints say which source maps were fetched; `captures` their digests.
+ */
+export function buildResourceCoverage({ screens, captures, inventory }) {
+  // What the project's captures did with each URL: stored it, as a blob
+  // (assets) or in its entry, or why not.
+  const fetched = new Map();
+  for (const capture of captures) {
+    for (const digest of capture.digests ?? []) {
+      for (const url of Object.keys(digest?.assets ?? {})) fetched.set(url, { s: 'stored' });
+      for (const [url, state] of Object.entries(digest?.fetched ?? {})) {
+        const was = fetched.get(url);
+        if (!was || RANK.indexOf(state?.s) < RANK.indexOf(was.s)) fetched.set(url, state);
+      }
+    }
+  }
+  /** Why `url` was not stored, through its redirects, or null when it was. */
+  const why = (url, ref) => {
+    let at = url;
+    for (let hop = 0; hop <= HOPS; hop++) {
+      const state = fetched.get(at);
+      if (!state) return hop ? 'redirect-without-target' : ref.before ? 'before-start' : ref.lazy ? 'lazy' : 'never-requested';
+      if (state.s === 'stored') return null;
+      if (state.s !== 'redirect') return STATE_REASON[state.s] ?? 'no-body';
+      if (!state.to) return 'redirect-without-target';
+      at = state.to;
+    }
+    return 'redirect-without-target';
+  };
+  const requested = new Set(inventory.endpoints.map((e) => `${e.origin}${e.path}`));
+  const out = [];
+  let snapshotted = 0;
+  for (const screen of screens) {
+    if (screen.from?.snapshots > 0) snapshotted += 1;
+    const items = [];
+    for (const ref of screen.references ?? []) {
+      const reason = why(ref.url, ref);
+      if (reason) items.push({ url: maskedUrl(ref.url), reason, snapshots: ref.snapshots });
+    }
+    for (const r of screen.resources ?? []) {
+      for (const map of r.sourceMaps ?? []) {
+        if (map === 'data:' || requested.has(map)) continue;
+        items.push({ url: maskedUrl(map), reason: 'source-map', of: `${r.origin}${r.path}` });
+      }
+    }
+    if (!items.length) continue;
+    // One line a URL: of two the same once masked, the first.
+    const seen = new Set();
+    const unique = items.filter((item) => !seen.has(`${item.url} ${item.reason}`) && seen.add(`${item.url} ${item.reason}`));
+    unique.sort((a, b) => cmp(a.reason, b.reason) || cmp(a.url, b.url));
+    out.push({ method: screen.method, origin: screen.origin, path: screen.path, routing: screen.routing ?? null, resources: unique, ...(screen.more?.refs ? { more: screen.more.refs } : {}) });
+  }
+  out.sort((a, b) => cmp(a.origin, b.origin) || cmp(a.path, b.path) || cmp(a.routing ?? '', b.routing ?? '') || cmp(a.method, b.method));
+  const byReason = {};
+  for (const s of out) for (const r of s.resources) byReason[r.reason] = (byReason[r.reason] ?? 0) + 1;
+  return { screens: screens.length, snapshotted, captures: captures.length, missing: out.reduce((n, s) => n + s.resources.length, 0), byReason: Object.fromEntries(Object.entries(byReason).sort((a, b) => cmp(a[0], b[0]))), resources: out };
 }

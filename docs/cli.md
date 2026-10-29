@@ -839,12 +839,13 @@ The project's screens, the pages a person saw, under their origins
 route, and the query that routes it), title (a template of its titles,
 and how many there were), visits, its first form, and how many links and
 buttons it offers. The first line says where the screens were read from:
-page HTML, or page activity alone, as a single-page app's routes are; and
+page HTML, DOM snapshots alone, as a single-page app's routes are with
+Full site, or page activity alone, as those routes are without it; and
 how many targets its links have that no visit showed (see `coverage`).
 
 ```
 $ netcapture screens --project blog
-blog · 9 captures (Sep 1 – Sep 12) · 17 screens (14 from page HTML, 3 from page activity) · 5 more linked but never visited
+blog · 9 captures (Sep 1 – Sep 12) · 17 screens (14 from page HTML, 3 from snapshots) · 5 more linked but never visited
 https://blog.example.com
   GET  /admin/posts                   "Posts – Blog admin"       31 visits  form "Search" (q, status)  42 links  3 buttons
   GET  /admin/posts/new               "New post – Blog admin"     4 visits  form → POST /admin/posts (post[title], post[body], post[cover]:file)  1 link
@@ -891,7 +892,7 @@ outlines  20260912-101500-blog-admin e212  (the latest of each capture)
 evidence 20260909-164200-posts r31 r58 e40 · 20260912-101500-blog-admin r22
 ```
 
-#### `coverage [report flags]`
+#### `coverage [--resources] [report flags]`
 
 What the project's screens offered and its captures never did
 ([Coverage](export.md#coverage)): links never followed, by the template
@@ -915,6 +916,24 @@ never clicked    button "Export CSV" on /admin/posts (outline; no click recorded
                  link "#" "Bulk edit" on /admin/posts (clickable anchor; no click recorded)
                  button "Delete" on /admin/posts (page HTML; no click recorded)  ⚠ destructive
 skipped 3 external, 2 mailto:, 1 logout
+```
+
+`--resources` lists instead what the screens' DOM snapshots named that no
+capture stored, and the source maps their scripts and stylesheets name
+that no capture fetched, by screen, each with why
+([Coverage](export.md#coverage)); it needs a capture that recorded
+snapshots (Full site), and says so without one.
+
+```
+$ netcapture coverage --resources --project blog
+blog · resources never stored, of 17 screens in 9 captures · 6 screens snapshotted
+GET /posts/{slug}  https://blog.example.com
+  https://blog.example.com/fonts/inter.woff2        loaded before Start
+  https://cdn.example.com/img/hero.jpg              a lazy image that never loaded
+  https://blog.example.com/assets/app.js.map        a source map never fetched of https://blog.example.com/assets/app.js
+GET /admin/posts  https://blog.example.com
+  https://blog.example.com/media/intro.mp4          too large
+4 resources: loaded before Start 1 · a lazy image that never loaded 1 · a source map never fetched 1 · too large 1
 ```
 
 #### `export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report flags]`

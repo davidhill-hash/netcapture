@@ -17,8 +17,9 @@
 // project.json, and `rm` and `cache --clear` remove what is cached.
 // --capture, --origin, --types, --rules, --refresh, --format json,
 // OpenAPI's rules, a server without view=projects, a HAR that is not one,
-// a screen named by its template or a URL, and clear refusals. And that the
-// fixtures are in git.
+// a screen named by its template or a URL, and clear refusals; a
+// single-page app's route read from its snapshot's document, a blob, and
+// `coverage --resources`. And that the fixtures are in git.
 //
 //   node cli/tests/reports-command.test.mjs
 //
@@ -359,6 +360,60 @@ try {
     assert.deepEqual(askedBlobs(blobsListed, NET_ID), []);
     assert.ok(!blobsByHar.log.some((u) => /view=(blob|chunk)/.test(u)), 'the download puts the bodies back');
   });
+  // A single-page app on the server with blobs: its route drawn by script, read from its snapshot's document, a blob.
+  {
+    const SPA = 'spa';
+    const SPA_ID = '20261027-130000-spa';
+    const APP = 'https://app.example.com';
+    const post = async (body) => {
+      const res = await fetch(`${withBlobs.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' }, body: JSON.stringify({ project: SPA, captureId: SPA_ID, ...body }) });
+      assert.equal(res.status, 200, `${body.op}: ${await res.text()}`);
+    };
+    const doc = `<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1"><html><body><h1>Orders</h1><form method="post" data-nc-action="${APP}/api/orders" aria-label="New order"><input name="note"><button>Place</button></form><img loading="lazy" src="../w/https/app.example.com/lazy.png"></body></html>`;
+    const digest = `sha256:${createHash('sha256').update(doc).digest('hex')}`;
+    const t0 = Date.parse('2026-10-27T13:00:00.000Z');
+    const at = (ms) => new Date(t0 + ms).toISOString();
+    await post({ op: 'start', label: 'spa', startedAt: at(0), scope: 'all-tabs', bodies: 'all', redacted: false, policy: { v: 1, preset: 'full', maskCredentials: true } });
+    await post({ op: 'blob', digest, bytes: Buffer.byteLength(doc), text: doc });
+    const entry = {
+      pageref: 'page_1', startedDateTime: at(0), time: 5, _resourceType: 'Document', _tabId: 3, _frameId: 'TOP', _requestId: 'R1', _loaderId: 'L1',
+      request: { method: 'GET', url: `${APP}/app`, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 0 },
+      response: { status: 200, statusText: 'OK', headers: [{ name: 'Content-Type', value: 'text/html' }], cookies: [], content: { size: 30, mimeType: 'text/html', text: '<title>App</title><div id="root"></div>' }, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: -1 },
+      cache: {}, timings: { send: 0, wait: 5, receive: 0 },
+    };
+    const events = [
+      { id: 's.1', kind: 'navigate', t: t0 + 10, tab: 3, frame: 'TOP', top: true, url: `${APP}/app`, page: 'page_1', how: 'load', title: 'App' },
+      { id: 's.2', kind: 'navigate', t: t0 + 20, tab: 3, frame: 'TOP', top: true, url: `${APP}/app#/orders`, page: 'page_1', how: 'same-document', title: 'Orders' },
+      { id: 's.3', kind: 'snapshot', t: t0 + 30, tab: 3, frame: 'TOP', top: true, url: `${APP}/app#/orders`, page: 'page_1', reason: 'route', detail: { format: 'snapshot/1', doc: { mimeType: 'text/html', _blob: { digest, bytes: Buffer.byteLength(doc) } }, resources: [] } },
+    ];
+    await post({ op: 'chunk', seq: 1, pages: [{ id: 'page_1', startedDateTime: at(0), title: 'App' }], entries: [entry], events });
+    await post({ op: 'finish', endedAt: at(100), entries: 1, chunks: 1, events: events.length });
+    const viaChunks = await run(['screens', '--project', SPA], { base: blobsListed.base, cache: freshCache() });
+    const viaHar = await run(['screens', '--project', SPA, '--format', 'json'], { base: blobsByHar.base, cache: freshCache() });
+    const resources = await run(['coverage', '--resources', '--project', SPA], { base: blobsListed.base, cache: freshCache() });
+    const fromFile = await run(['coverage', '--resources', '--file', join(FIXTURES, 'acme-shop-light.har')], { secret: null, cache: freshCache() });
+    check("screens reads a route a script drew from its snapshot's document, a blob read with view=blob, through the chunk views and the HAR download", () => {
+      assert.equal(viaChunks.code, 0, viaChunks.stderr);
+      assert.match(lines(viaChunks)[0], /2 screens \(1 from page HTML, 1 from snapshots\)/, viaChunks.stdout);
+      assert.ok(lines(viaChunks).some((l) => /\/app#\/orders\s.*form "New order" → POST \/api\/orders \(note\)/.test(l)), viaChunks.stdout);
+      assert.ok(blobsListed.log.some((u) => u.startsWith(`/api/captures/${SPA_ID}?`) && u.includes(`view=blob&digest=${digest}`)), 'the snapshot read from its blob');
+      assert.equal(viaHar.code, 0, viaHar.stderr);
+      const orders = JSON.parse(viaHar.stdout).screens.find((x) => x.path.includes('#/orders'));
+      assert.deepEqual([orders?.from?.snapshots, orders?.forms?.length], [1, 1], viaHar.stdout.slice(0, 400));
+    });
+    check('coverage --resources lists what the snapshots named that no capture stored, and says it is not known of captures without snapshots', () => {
+      assert.equal(resources.code, 0, resources.stderr);
+      assert.ok(lines(resources).some((l) => /^ {2}https:\/\/app\.example\.com\/lazy\.png\s+a lazy image that never loaded$/.test(l)), resources.stdout);
+      assert.equal(fromFile.code, 0, fromFile.stderr);
+      assert.equal(lines(fromFile)[1], 'not known: no capture recorded a DOM snapshot of a screen (Full site records them)');
+    });
+  }
+  const resourcesElsewhere = await run(['screens', '--resources'], { base: blobsListed.base, cache: freshCache() });
+  check('--resources is coverage\'s alone: another command refuses it before it sends anything', () => {
+    assert.equal(resourcesElsewhere.code, 1);
+    assert.equal(resourcesElsewhere.stderr.trim(), 'screens does not take --resources');
+  });
+
   const smallBodies = await run(['endpoints', '--format', 'json', '--max-body', '20'], { base: blobby.base, cache: freshCache() });
   check('--max-body bounds the bodies read from blobs', () => {
     assert.equal(smallBodies.code, 0, smallBodies.stderr);

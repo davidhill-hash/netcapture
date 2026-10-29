@@ -61,3 +61,51 @@ export function maskedValue(name, parent, value) {
     (namesToken(name, parent) || (typeof value === 'string' && looksLikeToken(text)) ? 'token' : null);
   return reason ? { value: `[masked:${reason}]`, masked: reason } : { value, masked: null };
 }
+
+/**
+ * A resource's URL as a report prints it: its origin and path, a segment
+ * that is a token masked, and each value of its query masked as a value
+ * sent under its name is (maskedValue()), as a signed URL carries one;
+ * without its fragment. What is not a URL is given back as it is.
+ */
+export function maskedUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return String(url);
+  }
+  const path = parsed.pathname
+    .split('/')
+    .map((segment) => {
+      let text = segment;
+      try {
+        text = decodeURIComponent(segment);
+      } catch {
+        /* as written */
+      }
+      return segment && looksLikeToken(text) ? '[masked:token]' : segment;
+    })
+    .join('/');
+  const query = parsed.search
+    ? `?${parsed.search
+        .slice(1)
+        .split('&')
+        .map((pair) => {
+          const eq = pair.indexOf('=');
+          if (eq === -1) return pair;
+          let name = pair.slice(0, eq);
+          let value = pair.slice(eq + 1);
+          try {
+            name = decodeURIComponent(name.replace(/\+/g, ' '));
+            value = decodeURIComponent(value.replace(/\+/g, ' '));
+          } catch {
+            /* as written */
+          }
+          const masked = maskedValue(name, '', value);
+          return masked.masked ? `${pair.slice(0, eq)}=${masked.value}` : pair;
+        })
+        .join('&')}`
+    : '';
+  return `${parsed.origin}${path}${query}`;
+}

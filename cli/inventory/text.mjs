@@ -9,6 +9,7 @@
 // wrote).
 
 import { fmtBytes } from '../lib/format.mjs';
+import { RESOURCE_REASONS } from './coverage.mjs';
 import { plain, printable, quote, token } from '../lib/events.mjs';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -277,7 +278,9 @@ const linkCount = (s) => s.links.filter((l) => !l.scheme).reduce((n, l) => n + (
  */
 export function screensLines(project, captures, screens, coverage = null) {
   const html = screens.filter((s) => s.from.html > 0).length;
-  const sources = [html && `${html} from page HTML`, screens.length - html && `${screens.length - html} from page activity`].filter(Boolean).join(', ');
+  const snapshots = screens.filter((s) => !(s.from.html > 0) && s.from.snapshots > 0).length;
+  const rest = screens.length - html - snapshots;
+  const sources = [html && `${html} from page HTML`, snapshots && `${snapshots} from snapshots`, rest && `${rest} from page activity`].filter(Boolean).join(', ');
   const unvisited = coverage ? ` · ${coverage.neverVisited.length.toLocaleString('en-US')} more linked but never visited` : '';
   const out = [`${plain(project, 80)} · ${plural(captures.length, 'capture')}${spanOf(captures)} · ${plural(screens.length, 'screen')}${sources ? ` (${sources})` : ''}${unvisited}`];
   const widest = Math.max(1, ...screens.map((s) => s.visits.toLocaleString('en-US').length));
@@ -304,6 +307,8 @@ function controlVia(c) {
   if (c.via === 'anchor') return 'clickable anchor';
   if (c.via === 'outline' || (from.length === 1 && from[0] === 'outline')) return 'outline';
   if (c.via === 'role') return 'role=button';
+  // A snapshot is the page's HTML as it stood: said so when nothing else showed the control.
+  if (from.length && from.every((f) => f === 'snapshot')) return 'snapshot';
   if (c.via === 'button') return from.includes('outline') ? 'page HTML and outline' : 'page HTML';
   return token(c.via ?? 'page HTML', 40);
 }
@@ -322,7 +327,9 @@ export function screenLines(s) {
   if (s.title !== null) head.push(quote(s.title, 80));
   head.push(`${plural(s.visits, 'visit')} in ${plural(s.captures, 'capture')}${s.visitsWithActions && s.visitsWithActions < s.visits ? ` (${s.visitsWithActions} with page activity)` : ''}`);
   out.push(head.join(' · '));
-  out.push(`read from ${[s.from.html && `the HTML of ${plural(s.from.html, 'document')}`, s.from.outlines && plural(s.from.outlines, 'outline'), s.navigations && plural(s.navigations, 'navigation')].filter(Boolean).join(', ') || 'nothing but its requests'}`);
+  out.push(
+    `read from ${[s.from.html && `the HTML of ${plural(s.from.html, 'document')}`, s.from.snapshots && plural(s.from.snapshots, 'snapshot'), s.from.outlines && plural(s.from.outlines, 'outline'), s.navigations && plural(s.navigations, 'navigation')].filter(Boolean).join(', ') || 'nothing but its requests'}`,
+  );
   if (s.titles.length > 1) out.push(`titles    ${s.titles.map((t) => `${quote(t.text, 60)} (${t.count})`).join(' · ')}`);
   if (s.headings.length) out.push(`heading   ${s.headings.map((h) => quote(h.text, 60)).join(' · ')}`);
   if (s.forms.length) {
@@ -444,5 +451,31 @@ export function coverageLines(project, coverage, { origin = null } = {}) {
   ].filter(Boolean);
   if (out.length === 1) out.push('every link was followed, every form submitted and every button clicked');
   if (skipped.length) out.push(`skipped ${skipped.join(', ')}`);
+  return out;
+}
+
+/** `netcapture coverage --resources`: what the screens' snapshots named that no capture stored, and the source maps never fetched, by screen. */
+export function resourcesLines(project, report) {
+  const out = [`${plain(project, 80)} · resources never stored, of ${plural(report.screens, 'screen')} in ${plural(report.captures, 'capture')} · ${plural(report.snapshotted, 'screen')} snapshotted`];
+  if (!report.snapshotted && !report.resources.length) {
+    out.push('not known: no capture recorded a DOM snapshot of a screen (Full site records them)');
+    return out;
+  }
+  if (!report.resources.length) {
+    out.push('every resource the snapshots named was stored, and every source map named was fetched');
+    return out;
+  }
+  const width = Math.min(72, Math.max(...report.resources.flatMap((s) => s.resources.map((r) => plain(r.url, 120).length))));
+  for (const s of report.resources) {
+    out.push(`${token(s.method, 10)} ${plain(`${s.path}${s.routing ? `?${s.routing}` : ''}`, 160)}${s.origin ? `  ${plain(s.origin, 80)}` : ''}`);
+    for (const r of s.resources) {
+      const said = RESOURCE_REASONS[r.reason] ?? token(r.reason, 40);
+      const extra = r.reason === 'source-map' && r.of ? ` of ${plain(r.of, 120)}` : '';
+      out.push(`  ${plain(r.url, 120).padEnd(width)}  ${said}${extra}`);
+    }
+    if (s.more) out.push(`  ${plural(s.more, 'more')} not kept`);
+  }
+  const counts = Object.entries(report.byReason).map(([reason, n]) => `${RESOURCE_REASONS[reason] ?? token(reason, 40)} ${n.toLocaleString('en-US')}`);
+  out.push(`${plural(report.missing, 'resource')}: ${counts.join(' · ')}`);
   return out;
 }

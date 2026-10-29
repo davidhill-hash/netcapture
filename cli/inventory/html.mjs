@@ -15,6 +15,8 @@
 
 import { readFileSync } from 'node:fs';
 
+import { originalUrl } from '../lib/snapshot-folder.mjs';
+
 export const LIMITS = Object.freeze({ chars: 5_000_000, tags: 20_000, valueChars: 4096 });
 
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'noscript', 'template', 'plaintext']);
@@ -261,6 +263,52 @@ export function visibleText(input, { max = TEXT_MAX } = {}) {
   });
   const text = pieces.join('').replace(/\s+/g, ' ').trim();
   return text.length > max ? text.slice(0, max).replace(/[\ud800-\udbff]$/, '') : text;
+}
+
+// --- what a DOM snapshot names ------------------------------------------------
+
+/** Attributes that name no resource a page loaded: links, actions, a frame not taken in, and a srcset's candidates the browser did not choose. */
+const NOT_LOADED = new Set(['data-nc-href', 'data-nc-action', 'data-nc-formaction', 'data-nc-frame-url', 'data-nc-url', 'data-nc-from', 'data-nc-srcset', 'data-nc-sizes']);
+
+/** Each path of the resource layout in `text`, as the URL it stands for, without its fragment. */
+function layoutUrls(text, add) {
+  for (let at = text.indexOf('../w/'); at !== -1; at = text.indexOf('../w/', at + 5)) {
+    let end = at + 5;
+    while (end < text.length && !/["'()<>\s\\,]/.test(text[end])) end += 1;
+    const url = originalUrl(text.slice(at, end).replace(/&amp;/g, '&'));
+    if (url) add(url[0]);
+  }
+}
+
+/**
+ * The resources a DOM snapshot's document, or one of its stylesheets,
+ * names in the resource layout (`../w/<scheme>/<host><path>`, docs/events.md):
+ * a Map of each URL, without its fragment, to { lazy }, true when only an
+ * image that loads lazily names it. A link's, a form's, a frame's and a
+ * srcset's URLs are not resources it loaded, and are left out. Read by the
+ * tokenizer, as far as it reads (LIMITS); a stylesheet's text (`css`) is
+ * read whole.
+ */
+export function snapshotRefs(input, { css = false } = {}) {
+  const refs = new Map();
+  if (typeof input !== 'string' || !input.includes('../w/')) return refs;
+  const add = (lazy) => (url) => {
+    const was = refs.get(url);
+    if (!was) refs.set(url, { lazy });
+    else if (!lazy) was.lazy = false;
+  };
+  if (css) {
+    layoutUrls(input, add(false));
+    return refs;
+  }
+  tokenize(input, {
+    onStart(name, attrs, inner) {
+      const lazy = add((name === 'img' || name === 'iframe') && String(attrs.loading ?? '').toLowerCase() === 'lazy');
+      for (const [attr, value] of Object.entries(attrs)) if (!NOT_LOADED.has(attr) && value.includes('../w/')) layoutUrls(value, lazy);
+      if (name === 'style' && inner) layoutUrls(inner, add(false));
+    },
+  });
+  return refs;
 }
 
 // --- what a page offers: forms, links and controls -------------------------

@@ -122,8 +122,11 @@ written whole and renamed into place.
   before the first one read are read again for them. A digest also names
   the stylesheets, fonts, images and media its chunk stored as blobs, by
   URL and digest, at most 2,000, which `netcapture snapshot` looks a
-  snapshot's missing resources up in ([docs/cli.md](cli.md)); the
-  algorithm is 4 since, and digests cached before are read again once.
+  snapshot's missing resources up in ([docs/cli.md](cli.md)), and what
+  became of each other static file it fetched: its body kept in its entry,
+  or why not, a redirect with where it led, at most 2,000, which `coverage
+  --resources` reads (below); the algorithm is 5 since, and digests cached
+  before are read again once.
 - **A finished capture** is collapsed into `capture.json`, with the status,
   entries, chunks and bytes of its listing row. While they are what the
   listing says, and the algorithm, the rules that decide what a digest holds
@@ -371,7 +374,15 @@ there:
   A DOM snapshot, a document with `<meta name="nc-snapshot">`, is read
   through the `data-nc-href`, `data-nc-action` and `data-nc-formaction` its
   serializer moved its links to ([docs/events.md](events.md)), so that its
-  facts are those of the page's HTML.
+  facts are those of the page's HTML: an HTML body that is one, and the
+  [`snapshot` events](events.md#snapshot) of a capture, the document of
+  each snapshot of a top frame read from its blob with `view=blob`, on a
+  server that serves it, within `--max-body`, as a document's HTML is
+  ([Reading](#reading)). A single-page app's views, which its page's HTML
+  does not hold, are read so: a route's snapshot gives the forms, links and
+  buttons its script drew, on the screen of the route the snapshot was
+  taken on. `screens` says how many screens were read from page HTML, how
+  many from snapshots alone and how many from page activity alone.
 - **What was done there**, with page activity: its clicks, by the role and
   the name of what was clicked, on the screen of the route the click was on and of the
   document the route is in; and its submits, by method and template.
@@ -421,6 +432,35 @@ never did:
 | partly | A form that was submitted, but some of whose fields no request of it sent, as its query names for a GET, its form or multipart fields for a POST; listed once for a document and its routes |
 | never clicked | A button or a clickable anchor of a screen on which no click of its role and its name was recorded, its numbers and its case set aside: a link's role (a clickable anchor to `#` or `javascript:`) or one pressed (a button, a menu item, a tab, an element a script answers), so that a link and a button named alike are two; an outline's implicit button, which may be either, is the one the page's HTML names alike, else clicked by a click of either. One never clicked on a document's screen and on its routes', whose outlines show the same document, is listed once with each screen it is on; a click counts on the screen it was made on, and on the document's, and one made on the document's own screen counts on its routes too. This needs page activity: without a capture that recorded it, the section says it is not known, and a control seen only on screens visited without it, by captures that recorded none or on a site that was none of their page sites ([docs/events.md](events.md)), is counted as not known |
 | downloads | A link with `download` never fetched |
+
+`coverage --resources` lists instead, by screen, what the snapshots of
+the screen named, in their documents, their frames' and their stylesheet
+parts, by the resource layout (`../w/...`), that their resource map gave
+no body for and no capture of the project stored; and the source map a
+script or a stylesheet the screen loaded names, by its `SourceMap` header
+or its last `sourceMappingURL`, that no capture fetched. Each with why:
+
+| Reason | |
+|---|---|
+| loaded before Start | Never fetched, and every snapshot that named it was of a tab whose document was open when recording started: what it loaded then is not recorded (Reload open tabs at Start reloads it) |
+| body unavailable | Fetched, and Chrome had discarded its body (`_bodyUnavailable`) |
+| too large | Fetched, and its body larger than the capture kept |
+| a redirect without a target | Fetched as a redirect, and where it led was never fetched, or it named nowhere |
+| a lazy image that never loaded | Never fetched, and only images that load lazily (`loading=lazy`) named it |
+| a source map never fetched | A source map no capture fetched: a page loads none of its own, only a person's DevTools does |
+| revalidated, without its body | Fetched as a `304` that carried no body |
+| body not kept | Fetched, and its body left out for another reason, as an image under Text only |
+| no body recorded | Fetched, with no body recorded although it had one |
+| failed | Fetched, and the request failed |
+| never requested | Never fetched, for no reason the capture shows: a stylesheet's rule for a state never shown, or a resource Chrome served from its memory cache without asking the network |
+
+A linked stylesheet's own `url()` and `@import` are not read: its body is
+a static file's, which the reports never read but for its end
+([Reading](#reading)), and what of it the page loaded is in the snapshot's
+resource map. URLs are printed masked: a path segment that is a token,
+and a query value sent under a name that says so, as a signed URL carries
+one. Without a capture that recorded snapshots (Full site does), the list
+is not known, and `coverage --resources` says so.
 
 Links to another origin than the project's pages, unless a request of the
 project reached them, `mailto:` and `tel:` links, and logouts (a path that

@@ -915,10 +915,16 @@ project uses [Semantic Versioning](https://semver.org/).
   pages' top-level documents, never a frame's or a redirect's, in a capture
   of release 1.0.0 and a HAR of another tool too, with a
   hand-written tokenizer that is linear in the size of the body, through
-  the `data-nc-*` attributes of a DOM snapshot, from outlines, and with
-  page activity from navigations, a single-page app's routes included,
-  clicks and submits. What a page wrote is masked and printed quoted and
-  escaped. `endpoints --format json` names a static file's `sourceMaps`.
+  the `data-nc-*` attributes of a DOM snapshot, an HTML body that is one
+  and the document of each snapshot event of a top frame, read from its
+  blob with `view=blob` within `--max-body`, so that a single-page app's
+  route shows the forms, links and buttons its script drew, from
+  outlines, and with page activity from navigations, a single-page app's
+  routes included, clicks and submits; `screens` says how many were read
+  from page HTML, from snapshots alone and from page activity alone. What
+  a page wrote is masked and printed quoted and escaped. `endpoints
+  --format json` names a static file's `sourceMaps`. The reports' digests
+  are of algorithm 5, and those cached before are read again once.
 - `netcapture coverage` says what a project's screens offered and its
   captures never did ([docs/export.md](docs/export.md#coverage)): links
   never followed, by the template of their target and the names of its
@@ -931,8 +937,14 @@ project uses [Semantic Versioning](https://semver.org/).
   downloads never fetched. Logouts, links to other sites, `mailto:` and
   `tel:` are counted as skipped, and a target or a button that deletes is
   marked `⚠ destructive`, never suggested. What was clicked is known only from
-  captures that recorded page activity (Light and Standard), on their page
-  sites, and `coverage` says so when none did.
+  captures that recorded page activity (Light, Standard and Full site), on
+  their page sites, and `coverage` says so when none did. `coverage
+  --resources` lists instead, by screen, what its snapshots named, in their
+  documents and stylesheet parts, that no capture of the project stored,
+  and the source maps its scripts and stylesheets name that none fetched,
+  each with why: loaded before Start, the body unavailable, too large, a
+  redirect without a target, a lazy image that never loaded, a source map
+  never fetched, or what else became of its fetch, its URL masked.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
   form and multipart bodies, responses by status with a redirect's

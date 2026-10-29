@@ -16,8 +16,10 @@
 // external links, mailto:, logouts and destructive targets; a query
 // parameter that routes a screen, one that does not, and a route rule; the
 // state carried from seq to seq, and events read after entries, as a HAR
-// has them; what a page wrote masked, and printed escaped; and the same
-// report whatever order captures come in.
+// has them; what a page wrote masked, and printed escaped; the same
+// report whatever order captures come in; and a single-page app's route
+// read from its DOM snapshot, with what the snapshot named and stored no
+// body for.
 //
 //   node cli/tests/inventory/screens.test.mjs
 
@@ -26,12 +28,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { findScreens } from '../../commands/reports.mjs';
-import { buildCoverage } from '../../inventory/coverage.mjs';
+import { buildCoverage, buildResourceCoverage } from '../../inventory/coverage.mjs';
 import { createDigester } from '../../inventory/digest.mjs';
 import { buildInventory, canonicalJson } from '../../inventory/merge.mjs';
 import { parseRules } from '../../inventory/rules.mjs';
 import { buildScreens, nameKey, titleTemplate } from '../../inventory/screens.mjs';
-import { coverageLines, screenLines, screensLines } from '../../inventory/text.mjs';
+import { coverageLines, resourcesLines, screenLines, screensLines } from '../../inventory/text.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -222,7 +224,7 @@ check('screens: top-level documents and routes, not a frame\'s document nor a wo
   const posts = byPath(screens, '/admin/posts');
   assert.equal(posts.title, 'Posts – Blog admin');
   assert.deepEqual(posts.headings, [{ text: 'Posts', count: 2 }]);
-  assert.deepEqual(posts.from, { html: 2, outlines: 2 });
+  assert.deepEqual(posts.from, { html: 2, outlines: 2, snapshots: 0 });
   assert.deepEqual(posts.queries, [['saved', 'token'], ['token']]);
 });
 
@@ -979,6 +981,145 @@ check('the shop walks: the same screens read from the pages\' HTML alone and wit
   assert.deepEqual(shop.endpoints.slice(0, 2).map((e) => [e.method, e.path, e.calls]), [['GET', '/shop/api/orders/{orderId}', 12], ['POST', '/graphql', 6]]);
   assert.deepEqual(shop.channels.map((c) => [c.kind, c.path, c.opened]), [['eventsource', '/sse', 6], ['websocket', '/ws', 6]]);
   assert.deepEqual(shop.resources.map((r) => [r.type, r.path]), [['script', '/shop/shop.js'], ['stylesheet', '/shop/shop.css']]);
+});
+
+// --- screens read from DOM snapshots ------------------------------------------------
+const APP = 'https://app.example.com';
+const SNAP_HEAD = '<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1">';
+const ROUTE_SNAPSHOT = `${SNAP_HEAD}<html><head><title>Orders</title><link rel="stylesheet" href="../w/https/app.example.com/app.css"></head><body><main><h1>Orders</h1>
+<form method="post" data-nc-action="${APP}/api/orders" aria-label="New order"><input name="note"><select name="size"><option>s</option></select><button>Place</button></form>
+<a data-nc-href="${APP}/app#/settings">Settings</a> <button type="button">Refresh</button>
+<img src="../w/https/cdn.example.com/hero.png%3Fv=2"><img loading="lazy" src="../w/https/app.example.com/lazy.png" data-nc-srcset="../w/https/app.example.com/lazy-2x.png 2x"></main></body></html>`;
+function appWalk({ id = '20261027-110000-app', read = true, existing = false } = {}) {
+  const b = logOf(id);
+  const p1 = b.page(`${APP}/app`);
+  // The page's own HTML offers nothing: the app draws its views with script.
+  b.doc(p1, `${APP}/app`, '<!doctype html><html><head><title>App</title></head><body><div id="root"></div></body></html>', { begin: true });
+  b.event('navigate', { url: `${APP}/app`, page: p1, how: existing ? 'existing' : 'load', title: 'App' });
+  b.event('navigate', { url: `${APP}/app#/orders`, page: p1, how: 'same-document', title: 'Orders' });
+  b.event('snapshot', {
+    url: `${APP}/app#/orders`,
+    page: p1,
+    reason: 'route',
+    detail: {
+      format: 'snapshot/1',
+      doc: { mimeType: 'text/html', _blob: { digest: `sha256:${'a'.repeat(64)}`, bytes: ROUTE_SNAPSHOT.length }, ...(read ? { text: ROUTE_SNAPSHOT } : {}) },
+      parts: [{ mimeType: 'text/css', _blob: { digest: `sha256:${'b'.repeat(64)}`, bytes: 60 }, ...(read ? { text: '.hero{background:url("../w/https/cdn.example.com/bg.webp")}' } : {}) }],
+      resources: [{ url: `${APP}/app.css`, mimeType: 'text/css', _blob: { digest: `sha256:${'c'.repeat(64)}`, bytes: 10 } }],
+    },
+  });
+  return b.log;
+}
+
+check('screens: a route a script drew is read from its snapshot, through data-nc-*, as page HTML would be: its form, links and buttons', () => {
+  const r = report([captureOf(appWalk())]);
+  const orders = r.screens.find((s) => s.path.includes('#/orders'));
+  assert.ok(orders, JSON.stringify(r.screens.map((s) => s.path)));
+  assert.deepEqual(orders.from, { html: 0, outlines: 0, snapshots: 1 });
+  assert.deepEqual(orders.forms.map((f) => [f.method, f.action?.path ?? f.action, f.fields.map((x) => x.name)]), [['POST', '/api/orders', ['note', 'size']]]);
+  assert.deepEqual(orders.headings.map((h) => h.text), ['Orders']);
+  assert.ok(orders.controls.some((c) => c.name === 'Refresh'), JSON.stringify(orders.controls));
+  const lines = screensLines('blog', r.inventory.captures, r.screens, r.coverage);
+  assert.match(lines[0], /2 screens \(1 from page HTML, 1 from snapshots\)/, lines[0]);
+  assert.ok(screenLines(orders).includes('read from 1 snapshot, 1 navigation'), screenLines(orders).join('\n'));
+  const app = r.screens.find((s) => s.path === '/app');
+  assert.deepEqual(app.forms, [], 'the page\'s own HTML offered no form');
+});
+
+check("screens: what a snapshot names that it stored no body for is the screen's references, a lazy image's said, a srcset's candidate and a stored sheet not", () => {
+  const r = report([captureOf(appWalk())]);
+  const orders = r.screens.find((s) => s.path.includes('#/orders'));
+  assert.deepEqual(orders.references, [
+    { url: `${APP}/lazy.png`, snapshots: 1, lazy: true },
+    { url: 'https://cdn.example.com/bg.webp', snapshots: 1 },
+    { url: 'https://cdn.example.com/hero.png?v=2', snapshots: 1 },
+  ]);
+  // A tab open before recording started: what it loaded then was not recorded.
+  const before = report([captureOf(appWalk({ existing: true }))]).screens.find((s) => s.path.includes('#/orders'));
+  assert.ok(before.references.every((ref) => ref.before === true), JSON.stringify(before.references));
+});
+
+check('screens: a snapshot whose document was not read, as one over --max-body, adds nothing, and the screen is from page activity', () => {
+  const r = report([captureOf(appWalk({ read: false }))]);
+  const orders = r.screens.find((s) => s.path.includes('#/orders'));
+  assert.deepEqual([orders.from.snapshots, orders.forms.length, orders.references.length], [0, 0, 0]);
+  assert.match(screensLines('blog', r.inventory.captures, r.screens, r.coverage)[0], /\(1 from page HTML, 1 from page activity\)/);
+});
+
+check('screens: the same screens from a snapshot across seqs, and its facts in the cached digest, with no document text kept', () => {
+  const one = report([captureOf(appWalk(), { cut: 2 })]);
+  const two = report([captureOf(appWalk())]);
+  assert.equal(canonicalJson(one.screens), canonicalJson(two.screens));
+  const cached = captureOf(appWalk()).cached.join('\n');
+  assert.ok(!cached.includes('nc-snapshot') && !cached.includes('<form'), 'no document in the cache');
+});
+
+// --- coverage --resources ----------------------------------------------------------
+/** A static file fetched by the app's page, with `content` and `extra` as recorded. */
+function fetchedFile(log, url, { type = 'Image', status = 200, content = {}, headers = [] } = {}) {
+  const last = log.entries.at(-1);
+  log.entries.push({
+    ...last,
+    startedDateTime: new Date(Date.parse(last.startedDateTime) + 5).toISOString(),
+    _resourceType: type,
+    _requestId: `F${log.entries.length}`,
+    request: { ...last.request, url },
+    response: { ...last.response, status, headers, content: { size: 0, mimeType: type === 'Stylesheet' ? 'text/css' : 'image/png', ...content } },
+  });
+}
+const resourcesOf = (logs) => {
+  const captures = logs.map((log) => captureOf(log));
+  const r = report(captures);
+  return buildResourceCoverage({ screens: r.screens, captures, inventory: r.inventory });
+};
+
+check('coverage --resources: what a snapshot named that no capture stored, by screen, with why: a lazy image, a body unavailable, a redirect that led nowhere recorded', () => {
+  const other = appWalk({ id: '20261027-120000-app' });
+  fetchedFile(other, 'https://cdn.example.com/hero.png?v=2', { content: { _bodyUnavailable: true } });
+  fetchedFile(other, 'https://cdn.example.com/bg.webp', { status: 302, headers: [{ name: 'Location', value: '/bg-2.webp' }] });
+  fetchedFile(other, `${APP}/app.css`, { type: 'Stylesheet', content: { text: '.a{}' }, headers: [{ name: 'SourceMap', value: '/app.css.map' }] });
+  const report = resourcesOf([appWalk(), other]);
+  const orders = report.resources.find((s) => s.path.includes('#/orders'));
+  // The stylesheet is loaded on the route, after it: its source map is the route's.
+  assert.deepEqual(orders.resources, [
+    { url: 'https://cdn.example.com/hero.png?v=2', reason: 'body-unavailable', snapshots: 2 },
+    { url: `${APP}/lazy.png`, reason: 'lazy', snapshots: 2 },
+    { url: 'https://cdn.example.com/bg.webp', reason: 'redirect-without-target', snapshots: 2 },
+    { url: `${APP}/app.css.map`, reason: 'source-map', of: `${APP}/app.css` },
+  ]);
+  const lines = resourcesLines('blog', report);
+  assert.match(lines[0], /^blog · resources never stored, of 2 screens in 2 captures · 1 screen snapshotted$/, lines[0]);
+  assert.ok(lines.some((l) => /^ {2}https:\/\/cdn\.example\.com\/bg\.webp\s+a redirect without a target$/.test(l)), lines.join('\n'));
+  assert.ok(lines.some((l) => /a source map never fetched of https:\/\/app\.example\.com\/app\.css$/.test(l)), lines.join('\n'));
+  assert.equal(lines.at(-1), '4 resources: body unavailable 1 · a lazy image that never loaded 1 · a redirect without a target 1 · a source map never fetched 1');
+});
+
+check('coverage --resources: a resource another capture stored is not listed; one of a tab open before Start was loaded before it; URLs are masked', () => {
+  const other = appWalk({ id: '20261027-120000-app' });
+  fetchedFile(other, 'https://cdn.example.com/hero.png?v=2', { content: { _blob: { digest: `sha256:${'d'.repeat(64)}`, bytes: 10 } } });
+  fetchedFile(other, 'https://cdn.example.com/bg.webp', { content: { text: 'iVBO', encoding: 'base64', size: 3 } });
+  const before = appWalk({ existing: true });
+  before.entries[0].pageref = 'page_1';
+  const report = resourcesOf([before, other]);
+  const orders = report.resources.find((s) => s.path.includes('#/orders'));
+  assert.deepEqual(orders.resources.map((r) => [r.url, r.reason]), [[`${APP}/lazy.png`, 'lazy']], 'the lazy image of the other capture, never loaded');
+  // Every snapshot that named it of a tab open before Start: loaded before it.
+  const only = resourcesOf([appWalk({ existing: true })]).resources.find((s) => s.path.includes('#/orders'));
+  assert.ok(only.resources.every((r) => r.reason === 'before-start'), JSON.stringify(only.resources));
+  // A signed URL's signature is masked as it is printed.
+  const signed = appWalk();
+  signed._events[2].detail.doc.text = signed._events[2].detail.doc.text.replace('hero.png%3Fv=2', 'hero.png%3Fv=2&signature=7f3a9c2e1b4d5f6a7b8c9d0e1f2a3b4c');
+  const masked = resourcesOf([signed]).resources.find((s) => s.path.includes('#/orders'));
+  assert.ok(masked.resources.some((r) => r.url === 'https://cdn.example.com/hero.png?v=2&signature=[masked:token]'), JSON.stringify(masked.resources));
+});
+
+check('coverage --resources: without a snapshot, not known; with every one stored, said so', () => {
+  const none = resourcesOf([adminWalk()]);
+  assert.deepEqual(resourcesLines('blog', none).slice(1), ['not known: no capture recorded a DOM snapshot of a screen (Full site records them)']);
+  const all = appWalk();
+  all._events[2].detail.doc.text = `${SNAP_HEAD}<html><body><h1>Orders</h1></body></html>`;
+  all._events[2].detail.parts = [];
+  assert.deepEqual(resourcesLines('blog', resourcesOf([all])).slice(1), ['every resource the snapshots named was stored, and every source map named was fetched']);
 });
 
 console.log('screens');

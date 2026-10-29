@@ -14,13 +14,13 @@ import { fail } from '../lib/client.mjs';
 import { plain } from '../lib/events.mjs';
 import { fmtBytes } from '../lib/format.mjs';
 import { cacheRoot, openCache } from '../inventory/cache.mjs';
-import { buildCoverage } from '../inventory/coverage.mjs';
+import { buildCoverage, buildResourceCoverage } from '../inventory/coverage.mjs';
 import { FORMAT, buildInventory, canonicalJson, matchesOrigin, templateNotes } from '../inventory/merge.mjs';
 import { openApiDocument } from '../inventory/openapi.mjs';
 import { MAX_BODY, createReader, readHarFile } from '../inventory/reader.mjs';
 import { parseRules } from '../inventory/rules.mjs';
 import { buildScreens } from '../inventory/screens.mjs';
-import { channelsLines, coverageLines, endpointLines, endpointsLines, screenLines, screensLines } from '../inventory/text.mjs';
+import { channelsLines, coverageLines, endpointLines, endpointsLines, resourcesLines, screenLines, screensLines } from '../inventory/text.mjs';
 import { exportWacz } from './wacz.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -204,7 +204,7 @@ async function screensOf(ctx) {
   const origin = ctx.flag('origin');
   const screens = origin ? built.screens.filter((s) => matchesOrigin(s.origin, origin)) : built.screens;
   const coverage = buildCoverage({ screens, inventory, captures: built.captures });
-  return { inventory, screens, coverage, read };
+  return { inventory, screens, coverage, captures, read };
 }
 
 /** `netcapture screens`: a project's screens, one line each under its origin. */
@@ -268,10 +268,19 @@ export async function screen(ctx, ...words) {
   console.log(screenLines(found[0]).join('\n'));
 }
 
-/** `netcapture coverage`: what the screens offered and the captures never did. */
+/**
+ * `netcapture coverage`: what the screens offered and the captures never
+ * did; with `--resources`, what their snapshots named that no capture
+ * stored, and the source maps never fetched.
+ */
 export async function coverage(ctx) {
   const format = formatOf(ctx.flag);
-  const { inventory, coverage: report } = await screensOf(ctx);
+  const { inventory, screens: list, coverage: report, captures } = await screensOf(ctx);
+  if (ctx.has?.('resources')) {
+    const resources = buildResourceCoverage({ screens: list, captures, inventory });
+    if (format === 'json') return console.log(canonicalJson({ format: FORMAT, project: inventory.project, resources }));
+    return console.log(resourcesLines(inventory.project, resources).join('\n'));
+  }
   if (format === 'json') return console.log(canonicalJson({ format: FORMAT, project: inventory.project, coverage: report }));
   console.log(coverageLines(inventory.project, report).join('\n'));
 }

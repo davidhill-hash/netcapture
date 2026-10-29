@@ -68,9 +68,10 @@ Commands:
                                             A project's screens: titles, visits, forms, links, buttons
   screen "<METHOD> <path>" [--format text|json] [report options]
                                             One screen: what it offered, calls and loads, evidence
-  coverage [--format text|json] [report options]
+  coverage [--resources] [--format text|json] [report options]
                                             What the screens offered that no capture did: links never
-                                            followed, forms never sent, buttons never clicked
+                                            followed, forms never sent, buttons never clicked; with
+                                            --resources, what snapshots named that no capture stored
   export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report options]
                                             A project's API on one origin as an OpenAPI 3.1 document
   export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]
