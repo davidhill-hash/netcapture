@@ -1933,13 +1933,15 @@ const SHOTS_FINAL_MS = 3000;
 /**
  * Stop's snapshots: of each tab recorded whose page is on the page sites, as
  * it is now, and its screenshot, at most SHOTS_FINAL_MS, while the tabs are
- * attached; then nothing more is taken.
+ * attached; then nothing more is taken, and one not done is recorded as
+ * not taken (SnapshotRecorder.final()).
  */
 async function finalShots(run) {
   if (!run.shots) return;
-  const tabs = [...run.attached].filter((tabId) => run.shots.records(tabId));
-  await waitAtMost(SHOTS_FINAL_MS, Promise.all(tabs.map((tabId) => run.shots.want(tabId, { reason: 'stop' }))));
-  run.shots.close();
+  await run.shots.final(
+    [...run.attached].filter((tabId) => run.shots.records(tabId)),
+    SHOTS_FINAL_MS,
+  );
 }
 
 /**

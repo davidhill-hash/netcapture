@@ -665,7 +665,8 @@ project uses [Semantic Versioning](https://semver.org/).
   second passed), after a route change, and after a click, a submit or
   Enter that changed what it shows (by its outline with Outlines on, by
   the elements added or shown otherwise), when the popup's **Snapshot
-  now** is clicked, and at Stop; at most one a tab every 2 seconds, 600 a
+  now** is clicked, and at Stop, which waits 3 seconds for them and records
+  one not done by then as skipped; at most one a tab every 2 seconds, 600 a
   capture. A snapshot is each chosen frame's document serialized in the
   page agent's isolated world by a new file, `page/snapshot.js`, in one
   synchronous walk that changes nothing (`snapshot/1`): scripts, handlers,

@@ -466,7 +466,7 @@ recorded ([docs/extension.md](extension.md#snapshots-and-screenshots)).
 | `ms` | How long the top frame's walk took on the page's main thread, in milliseconds |
 | `missing` | How many resources its documents name that the capture stored no body for, as a stylesheet loaded before recording started, or that were left out of `detail.resources` to fit a server's request limit |
 | `truncated` | `elements`, `bytes` or `time`, when a frame's walk reached that budget and stopped there: 100,000 elements, 8 million characters, 250 ms. What is open is closed, and the document's `<html>` says so (`data-nc-truncated`) |
-| `skipped` | No detail: `rate`, a snapshot whose place a later one took, as one wanted less than 2 seconds after its tab's last; `cap`, past the capture's 600th, one of a tab a minute at most; `timeout`, the top frame did not answer; `too-large`, its document would not fit the server's request limit; `queue-full`, the blobs waiting in the browser were at their limit |
+| `skipped` | No detail: `rate`, a snapshot whose place a later one took, as one wanted less than 2 seconds after its tab's last; `cap`, past the capture's 600th, one of a tab a minute at most; `timeout`, the top frame did not answer, or Stop's snapshot was not done within the 3 seconds Stop waits; `too-large`, its document would not fit the server's request limit; `queue-full`, the blobs waiting in the browser were at their limit |
 | `detail.format` | `snapshot/1`, the rules its documents are written by |
 | `detail.viewport` | The top frame's viewport, as for an outline |
 | `detail.doc` | The top frame's document, a blob of HTML |
@@ -542,7 +542,7 @@ after each outline of it, or with neither when a snapshot would be taken.
 |---|---|
 | `reason`, `of` | As for the snapshot or outline it follows |
 | `w`, `h` | The image's size in pixels: the tab's visual viewport, at most 1,280 pixels across, one pixel per CSS pixel |
-| `skipped` | No detail: `hidden`, the tab was not the active one of a window shown; `rate`, less than 2 seconds after its tab's last; `cap`, past the capture's 600th; `timeout`, Chrome did not answer within 3 seconds; `too-large`, `queue-full`, as for a snapshot |
+| `skipped` | No detail: `hidden`, the tab was not the active one of a window shown; `rate`, less than 2 seconds after its tab's last; `cap`, past the capture's 600th; `timeout`, Chrome did not answer within 3 seconds, or Stop's was not done within the 3 seconds Stop waits; `too-large`, `queue-full`, as for a snapshot |
 | `detail.image` | A WebP image, which Chrome encodes, a blob |
 
 **Screenshots are not masked.** What the tab showed, a credential included,

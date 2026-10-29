@@ -598,6 +598,45 @@ const recorder = (deps, opts = {}) => {
     assert.deepEqual(timedOut.page.events.map(({ event }) => event.skipped), ['timeout']);
   });
 }
+{
+  // Stop waits a bounded time for its snapshots: one not done by then is
+  // recorded as not taken, for the time, and never recorded after.
+  const slowDeps = fakeDeps();
+  const serialize = slowDeps.serialize;
+  slowDeps.serialize = async (...args) => {
+    await sleep(150);
+    return serialize(...args);
+  };
+  const slow = recorder(slowDeps);
+  await slow.rec.final([7], 30);
+  const atStop = slow.page.events.map(({ event }) => [event.kind, event.reason, event.skipped ?? null]);
+  await sleep(250);
+  const shotDeps = fakeDeps();
+  shotDeps.screenshot = async () => {
+    await sleep(150);
+    return { data: Buffer.from('RIFF....WEBPVP8 ').toString('base64'), w: 1280, h: 800 };
+  };
+  const shooting = recorder(shotDeps);
+  await shooting.rec.final([7], 60);
+  const shotAtStop = shooting.page.events.map(({ event }) => [event.kind, event.reason, event.skipped ?? null]);
+  const quick = recorder(fakeDeps());
+  await quick.rec.final([7], 1000);
+  await sleep(250);
+  check("Stop's snapshot not done in time is recorded as skipped for the time, and nothing of it after; one done whose screenshot is not has the screenshot skipped", () => {
+    assert.deepEqual(atStop, [['snapshot', 'stop', 'timeout']]);
+    assert.deepEqual(slow.page.events.map(({ event }) => [event.kind, event.reason, event.skipped ?? null]), atStop);
+    assert.deepEqual(shotAtStop, [
+      ['snapshot', 'stop', null],
+      ['screenshot', 'stop', 'timeout'],
+    ]);
+    assert.deepEqual(shooting.page.events.length, 2);
+    assert.deepEqual(quick.page.events.map(({ event }) => [event.kind, event.reason, event.skipped ?? null]), [
+      ['snapshot', 'stop', null],
+      ['screenshot', 'stop', null],
+    ]);
+    assert.equal(quick.rec.closed, true);
+  });
+}
 
 console.log(results.join('\n'));
 console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

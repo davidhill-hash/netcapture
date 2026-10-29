@@ -810,7 +810,9 @@ snapshot's HTML: neither the extension nor the web UI renders it.
   more changed, as a page that shows a modal by removing a class does. The
   popup's **Snapshot now** takes one at once, of the tab it was opened
   over, and **Stop recording** one of each tab recorded, waiting at most 3
-  seconds for them. A tab is snapshotted at most once every 2 seconds, but
+  seconds for them: one not done by then, or whose screenshot is not, is
+  recorded as skipped for the time (`timeout`), and nothing of it after. A
+  tab is snapshotted at most once every 2 seconds, but
   for those two: one asked for sooner waits for its time, and one asked for
   meanwhile takes its place, the one it replaced recorded as skipped for
   the rate. A capture takes at most 600; a snapshot cut short by a budget

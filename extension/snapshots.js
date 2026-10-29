@@ -506,6 +506,8 @@ export class SnapshotRecorder {
     this.tabs = new Map();
     this.work = new Set();
     this.closed = false;
+    /** The tabs whose Stop snapshot was recorded (see final()). */
+    this.stopped = new Set();
   }
 
   tab(tabId) {
@@ -590,9 +592,13 @@ export class SnapshotRecorder {
     });
   }
 
-  /** A snapshot not taken: recorded with why, as an event of no detail. Past the cap, not even that. */
+  /** A snapshot not taken: recorded with why, as an event of no detail. Past the cap, not even that, nor once recording stopped. */
   skipped(tabId, want, why) {
-    if (this.counts.snapshots >= this.limits.perCapture && why !== 'cap') return null;
+    if (this.closed || (this.counts.snapshots >= this.limits.perCapture && why !== 'cap')) return null;
+    return this.notTaken(tabId, want, why);
+  }
+
+  notTaken(tabId, want, why) {
     return this.page.emit({ kind: 'snapshot', t: want.at, tab: tabId, top: true, url: this.page.url(this.page.tabs.get(tabId)?.url), page: this.page.page(tabId), reason: want.reason, of: want.of, skipped: why });
   }
 
@@ -624,7 +630,7 @@ export class SnapshotRecorder {
     });
     const others = await Promise.all(replies.slice(1).map((reply) => Promise.race([reply, late])));
     clearTimeout(timer);
-    if (this.closed && want.reason !== 'stop') return null;
+    if (this.closed) return null;
     const results = [];
     for (const [i, reply] of [topReply, ...others].entries()) {
       for (const result of Array.isArray(reply?.results) ? reply.results : []) {
@@ -674,10 +680,12 @@ export class SnapshotRecorder {
       },
     };
     fitSnapshot(fields, this.page.boot, this.page.counter);
-    if (!this.stillAt(tabId, document)) return null;
+    // Stop gave up on it meanwhile (see final()), and said so.
+    if (this.closed || !this.stillAt(tabId, document)) return null;
     if (this.counts.snapshots >= this.limits.perCapture) return this.capped(tabId, tab, want);
     const event = this.page.emit(fields, stitched.blobs);
     if (!event) return null;
+    if (want.reason === 'stop') this.stopped.add(tabId);
     this.counts.snapshots += 1;
     if (truncated) tab.cut += 1;
     // The agents' sheet caches name the parts stored by their digests from now on.
@@ -708,8 +716,9 @@ export class SnapshotRecorder {
     if ((await this.deps.room()) <= 0) return this.page.emit({ ...base, skipped: 'queue-full' });
     tab.shotAt = now;
     const got = await this.deps.screenshot(tabId);
-    // What a tab that loaded another page meanwhile showed is not kept.
-    if (!this.stillAt(tabId, document)) return null;
+    // What a tab that loaded another page meanwhile showed is not kept, nor
+    // one Stop gave up on (see final()).
+    if (this.closed || !this.stillAt(tabId, document)) return null;
     if (!got || got.skipped || typeof got.data !== 'string' || !got.data) return this.page.emit({ ...base, skipped: got?.skipped === 'hidden' ? 'hidden' : 'timeout' });
     const bytes = base64ToBytes(got.data);
     const digest = await this.deps.hash(bytes);
@@ -723,12 +732,43 @@ export class SnapshotRecorder {
     return event;
   }
 
+  /**
+   * Stop's snapshots: one of each tab of `tabIds` as it is now (with
+   * screenshots and no snapshots, a screenshot), waited for at most `ms`;
+   * then recording stops (close()). One not done by then is recorded as not
+   * taken, `skipped: 'timeout'`, a snapshot or, after its snapshot, its
+   * screenshot, and nothing of it is recorded later: the page recorder
+   * stops taking events soon after, and a snapshot lost then would say
+   * nothing at all.
+   */
+  async final(tabIds, ms) {
+    const at = this.now();
+    const pending = new Set(tabIds);
+    const runs = tabIds.map((tabId) =>
+      this.want(tabId, { reason: 'stop', at })
+        .catch(() => null)
+        .finally(() => pending.delete(tabId)),
+    );
+    let timer;
+    await Promise.race([Promise.all(runs), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+    this.close();
+    const want = { reason: 'stop', at };
+    for (const tabId of pending) {
+      if (this.snapshots && !this.stopped.has(tabId)) {
+        if (this.counts.snapshots < this.limits.perCapture) this.notTaken(tabId, want, 'timeout');
+      } else if (this.screenshots && this.counts.screenshots < this.shots.perCapture) {
+        this.page.emit({ kind: 'screenshot', t: at, tab: tabId, top: true, url: this.page.url(this.page.tabs.get(tabId)?.url), page: this.page.page(tabId), reason: 'stop', skipped: 'timeout' });
+      }
+    }
+  }
+
   /** Resolves once every snapshot and screenshot under way is done. */
   async settled() {
     while (this.work.size) await Promise.allSettled([...this.work]);
   }
 
-  /** Recording stops: what is waiting for its time is dropped, and nothing is wanted after. */
+  /** Recording stops: what is waiting for its time is dropped, nothing is wanted after, and what is under way records nothing. */
   close() {
     this.closed = true;
     for (const tab of this.tabs.values()) {
