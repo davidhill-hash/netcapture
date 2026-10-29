@@ -379,11 +379,13 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
       const bytes = base64 ? base64ToBytes(payload) : utf8.encode(payload);
       const digest = await hash(bytes);
       const blob = { digest, bytes: bytes.length, encoding: base64 ? 'base64' : 'text', payload, have: true };
+      // Its placeholder whole, as ../b/<placeholder>.<ext> writes it: part 1's is the start of part 10's.
+      const at = `../b/${part.part}.`;
       if (!fits(blob)) {
-        html = html.split(part.part).join(`missing-${part.part.split(':').pop()}`);
+        html = html.split(at).join(`../b/missing-${part.part.split(':').pop()}.`);
         continue;
       }
-      html = html.split(part.part).join(digest.slice(7));
+      html = html.split(at).join(`../b/${digest.slice(7)}.`);
       digests[part.part] = { digest, bytes: bytes.length };
       blobs.set(digest, blob);
       parts.set(digest, { mimeType: String(part.mimeType ?? 'application/octet-stream'), ...(base64 ? { encoding: 'base64' } : {}), _blob: { digest, bytes: bytes.length } });

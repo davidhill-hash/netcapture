@@ -304,6 +304,15 @@ const frameResult = (path, html, extra = {}) => ({ path, html, url: `https://blo
     assert.ok(topText.includes('data-nc-frame-url="https://blog.example.com/frame"'), topText);
     assert.deepEqual(leftOut.frames.map((f) => f.path), [[0]]);
   });
+  const dozen = await stitch(
+    [frameResult([], Array.from({ length: 12 }, (_, i) => `<link rel="stylesheet" href="../b/nc-part:${N}:${i}.css">`).join(''), { parts: Array.from({ length: 12 }, (_, i) => ({ part: `nc-part:${N}:${i}`, mimeType: 'text/css', text: `.p${i} { color: red }` })) })],
+    { nonce: N, hash },
+  );
+  check('each of a dozen parts is named by its own digest: part 1 is not the start of part 10', () => {
+    const text = dozen.blobs.find((b) => b.digest === dozen.doc._blob.digest).payload;
+    const expected = Array.from({ length: 12 }, (_, i) => `<link rel="stylesheet" href="../b/${digestOf(`.p${i} { color: red }`).slice(7)}.css">`).join('');
+    assert.equal(text, expected);
+  });
   const orphans = await stitch([frameResult([], '<div data-nc-ignored></div>'), frameResult([0], '<p>Account 4412</p><iframe src="nc-frame:Nonce1234:0"></iframe>'), frameResult([0, 0], '<p>deeper</p>')], { nonce: N, hash });
   check('a frame the frame it is in wrote no placeholder for, as one inside an element never described, is left out, with every frame under it', () => {
     assert.deepEqual(orphans.frames, []);
