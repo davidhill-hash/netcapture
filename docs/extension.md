@@ -986,8 +986,10 @@ with the entries to any server.
   the extension never enables. Of each tab, only warnings and errors are
   kept, at most 10 a second and 2,000 a capture, a `gap` saying what was
   over; not those Chrome kept from before the tab was attached, which it
-  repeats once the domain is enabled, nor a failed request's when the
-  request is an entry, which says as much.
+  repeats once the domain is enabled (a frame or a worker attached later
+  is heard from its start), nor those of a page Chrome prerenders until it
+  is shown, nor a failed request's when the request is an entry, which
+  says as much.
 - **Web Storage.** Chrome does not let an extension's debugger use its
   DOMStorage and IndexedDB domains, so the [page agent](#the-page-agent)
   reads storage from inside the page, in its isolated world, which shares

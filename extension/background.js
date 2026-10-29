@@ -332,9 +332,9 @@ async function enableDomains(target) {
   });
   await sendCommand(target, 'Page.enable').catch(() => {});
   // With Console on, the browser's own messages: what Log.enable replays,
-  // logged before now, is left out (see ActivityRecorder.onLog()). Not on a
-  // tab of another site, whose messages are dropped, as it may come onto
-  // the page sites.
+  // logged before the tab was attached, is left out (see
+  // ActivityRecorder.onLog()). Not on a tab of another site, whose messages
+  // are dropped, as it may come onto the page sites.
   if (live?.activity?.console) {
     live.activity.logEnabled(target);
     await sendCommand(target, 'Log.enable').catch(() => {});
@@ -547,7 +547,6 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   // The browser's log, and the Storage domain's word that a page's databases changed.
   if (live.activity && ACTIVITY_EVENTS.has(method)) live.activity.handleEvent(source, method, params).catch((err) => console.warn('[har] activity event failed', method, String(err)));
-  if (live.activity && method === 'Target.detachedFromTarget' && params?.sessionId) live.activity.forgetSession({ tabId: source.tabId, sessionId: params.sessionId });
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -1643,6 +1642,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
       room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
       send: sendCommandWithin,
       askSchema: (tabId, origin) => askSchema(run, tabId, origin),
+      // What a session is of: a frame's or a worker's, a prerendered page's.
+      target: (source) => run.capture.sessionTarget(source),
+      prerendering: (target) => run.capture.prerendering(target),
     });
     // And from the log and storage events, for their caps.
     if (resume) run.activity.counts = { logs: resume.logs, storage: resume.storageEvents };

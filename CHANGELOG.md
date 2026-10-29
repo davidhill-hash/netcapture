@@ -740,7 +740,8 @@ project uses [Semantic Versioning](https://semver.org/).
   workers' included; never its Runtime domain, which pages can detect,
   so nothing a page's scripts log or throw is recorded. Not recorded
   either: what Chrome kept from before the tab was attached, which the
-  domain repeats, and the message of a failed request that is an entry.
+  domain repeats, what a page Chrome prerenders logs before it is shown,
+  and the message of a failed request that is an entry.
   At most 10 a second a tab and 2,000 a capture, a `gap` saying what was
   over. With Mask credentials on, a message's text is masked as free text
   (the URLs in it as URLs, credentials written as `name=value` or

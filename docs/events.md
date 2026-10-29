@@ -577,8 +577,10 @@ violation, mixed content. Never what the page's scripts log with
 `console`, nor an error a script throws: those reach the debugger only
 through a domain a page can tell is enabled, which the extension never
 enables. Messages the browser kept from before the tab was attached are
-not recorded, nor a failed request's message when the request is an entry,
-which says as much.
+not recorded, nor what a page Chrome prerenders logs before it is shown,
+nor a failed request's message when the request is an entry, which says
+as much. A frame or a worker attached later is heard from its start,
+before the debugger has enabled its Log, which repeats what it logged.
 
 ```json
 {"id": "q7m2xa.41", "kind": "log", "t": 1789208123017.2, "tab": 3,

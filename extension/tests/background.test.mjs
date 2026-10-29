@@ -6182,6 +6182,16 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   listeners.debuggerEvent({ tabId: 7 }, 'Log.entryAdded', { entry: { level: 'warning', source: 'deprecation', text: 'Deprecated thing', url: 'https://example.com/app.js?otp=482913', lineNumber: 3, timestamp: Date.now() + 5 } });
   listeners.debuggerEvent({ tabId: 7, sessionId: 'LOGS1' }, 'Log.entryAdded', { entry: { level: 'error', source: 'worker', text: 'from the worker', timestamp: Date.now() + 5 } });
   await eventSeen(captureId, (e) => e.kind === 'log' && e.text === 'from the worker', "the worker's message");
+  // The extension's worker restarts. Chrome keeps the page worker's
+  // session, its Log enabled by the old worker, and does not report it
+  // attached again: what it logs after is recorded by the new worker.
+  const handshakes = server.handshakes;
+  const resumedAt = commands.length;
+  await import('../background.js?console-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await until(() => commands.slice(resumedAt).some((c) => c.method === 'Log.enable' && c.target.tabId === 7 && !c.target.sessionId), 'Log enabled on the tab again');
+  listeners.debuggerEvent({ tabId: 7, sessionId: 'LOGS1' }, 'Log.entryAdded', { entry: { level: 'error', source: 'worker', text: 'from the worker, after the restart', timestamp: Date.now() + 5 } });
+  await eventSeen(captureId, (e) => e.kind === 'log' && e.text === 'from the worker, after the restart', "the worker's message after the restart");
   await stopAndDrain();
   const logs = sentEvents(captureId).filter((e) => e.kind === 'log');
   check('Console alone enables Log on the tab and on what is attached in it, registers no agent, and pins the console on', () => {
@@ -6196,8 +6206,12 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       [
         ['Deprecated thing', 'warning', 'https://example.com/app.js?otp=%5Bmasked%3Aone-time-code%5D', undefined],
         ['from the worker', 'error', undefined, undefined],
+        ['from the worker, after the restart', 'error', undefined, undefined],
       ],
     );
+  });
+  check("after a restart of the extension's worker, a page worker attached before it is still heard, its Log not enabled again", () => {
+    assert.ok(!commands.slice(resumedAt).some((c) => c.method === 'Log.enable' && c.target.sessionId === 'LOGS1'));
   });
   sessions.delete('7:LOGS1');
   storage.record = null;

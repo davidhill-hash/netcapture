@@ -193,6 +193,8 @@ export class ActivityRecorder {
    * @param {(bytes: Uint8Array) => Promise<string>} [opts.digest]  `sha256:<hex>` of bytes
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]  a DevTools command, with a time limit
    * @param {(tabId: number, origin: string) => void} [opts.askSchema]  asks an agent of `origin` in the tab for its schemas
+   * @param {(source: object) => object|null} [opts.target]  the auto-attached target a session is of (Capture.sessionTarget()), null for a tab's own page
+   * @param {(target: object) => boolean|null} [opts.prerendering]  whether a target is of a page Chrome prerenders (Capture.prerendering())
    * @param {object} [opts.limits]  see ACTIVITY_LIMITS
    * @param {() => number} [opts.now]
    */
@@ -211,10 +213,12 @@ export class ActivityRecorder {
     digest = sha256,
     send = async () => null,
     askSchema = () => {},
+    target = () => null,
+    prerendering = () => false,
     limits = ACTIVITY_LIMITS,
     now = () => Date.now(),
   }) {
-    Object.assign(this, { page, mask, live, typed, synced, entryFor, asBlob, room, fits, digest, send, askSchema, now });
+    Object.assign(this, { page, mask, live, typed, synced, entryFor, asBlob, room, fits, digest, send, askSchema, target, prerendering, now });
     /** When each key's large value was last stored as a blob, by `[area, origin, key]`. */
     this.blobbed = new Map();
     /** The live values storage is masked by, made again only when what typed() gives changes. */
@@ -224,7 +228,7 @@ export class ActivityRecorder {
     this.limits = limits;
     this.limiters = { log: new Limiter('log', limits.log, now), storage: new Limiter('storage', limits.storage, now) };
     this.gapTimer = null;
-    /** When Log was enabled on each session, by `${tabId}:${sessionId}`: what is older was replayed. */
+    /** When Log was enabled on each tab's own page, by tab: what any of its sessions logged before was replayed. */
     this.logSince = new Map();
     /** What each storage area holds, as the agents last reported it: area key -> Map(key -> fingerprint() of its value). */
     this.areas = new Map();
@@ -380,19 +384,18 @@ export class ActivityRecorder {
 
   // --- the browser's log ------------------------------------------------------------------
 
-  /** The key of a session, as the Log domain's replay is told apart by. */
-  static sessionKey(target) {
-    return `${target?.tabId}:${target?.sessionId ?? ''}`;
-  }
-
-  /** Log is being enabled on `target` at `at`: what it replays, logged before, is not recorded. */
+  /**
+   * Log is being enabled on `target` at `at`. On a tab's own page, that is
+   * when the tab is attached, or adopted again after a restart: what any
+   * session of the tab replays, logged before, is not recorded, and what it
+   * logged since is, as a frame or a worker attached later logs while it
+   * loads, before its own Log is enabled, and one attached before a restart
+   * logs on, its Log enabled by the old worker. A frame's or a worker's own
+   * enabling changes nothing.
+   */
   logEnabled(target, at = this.now()) {
-    this.logSince.set(ActivityRecorder.sessionKey(target), at);
-  }
-
-  /** A session went (Target.detachedFromTarget): what it was enabled at is forgotten. */
-  forgetSession(target) {
-    this.logSince.delete(ActivityRecorder.sessionKey(target));
+    if (target?.sessionId || target?.tabId == null) return;
+    this.logSince.set(target.tabId, at);
   }
 
   async handleEvent(source, method, params = {}) {
@@ -404,18 +407,23 @@ export class ActivityRecorder {
 
   /**
    * A message the browser logged: recorded when it is a warning or an error,
-   * in a recorded tab on the page sites, logged after its session's Log was
-   * enabled (Log.enable replays up to 1,000 kept from before), about no URL
-   * of the netcapture server or one the exclude filter leaves out, and not
+   * in a recorded tab on the page sites, logged after the tab's Log was
+   * enabled (Log.enable replays up to 1,000 kept from before), not by a
+   * page Chrome prerenders until it is shown (design 4.7), about no URL of
+   * the netcapture server or one the exclude filter leaves out, and not
    * about a failed request that is an entry already, which says as much.
    */
-  onLog(source, params) {
+  async onLog(source, params) {
     if (!this.console) return null;
     const entry = params?.entry;
     if (!isObject(entry) || !LOG_LEVELS.has(entry.level) || !this.tabRecorded(source.tabId)) return null;
     const t = typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp) ? entry.timestamp : this.now();
-    const since = this.logSince.get(ActivityRecorder.sessionKey(source));
+    const since = this.logSince.get(source.tabId);
     if (since === undefined || t < since) return null;
+    // A session the worker did not see attach, as after a restart, is looked up first.
+    const target = source.sessionId ? this.target(source) : null;
+    if (target?.pending) await target.pending;
+    if (target && this.prerendering(target) !== false) return null;
     const url = str(entry.url) && entry.url ? entry.url : null;
     if (url && (this.page.onServer(url) || this.page.excluded(url))) return null;
     const req = str(entry.networkRequestId) && entry.networkRequestId ? clip(entry.networkRequestId, 64) : undefined;

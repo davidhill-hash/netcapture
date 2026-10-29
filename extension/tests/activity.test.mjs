@@ -46,7 +46,7 @@ const sha = (text) => createHash('sha256').update(text).digest('hex');
  * `live` the values typed into credential fields, `recorded` the URLs whose
  * requests are entries, and `sent` the commands sent.
  */
-function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlob = false, room, fits, limits, pages = ['blog.example.com'], synced = () => null } = {}) {
+function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlob = false, room, fits, target, prerendering, limits, pages = ['blog.example.com'], synced = () => null } = {}) {
   const events = [];
   const blobs = [];
   const sent = [];
@@ -83,6 +83,8 @@ function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlo
     asBlob: () => asBlob,
     ...(room ? { room } : {}),
     ...(fits ? { fits } : {}),
+    ...(target ? { target } : {}),
+    ...(prerendering ? { prerendering } : {}),
     send: async (target, method, params) => {
       sent.push({ target, method, params });
       if (method === 'Storage.getStorageKey') return { storageKey: env.storageKey };
@@ -113,10 +115,16 @@ const strings = (value) => JSON.stringify(value);
   await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ level: 'verbose', source: 'violation', text: '[Violation] handler took 150ms' }));
   // Replayed by Log.enable: Chrome keeps what was logged before the attach.
   await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ text: 'before the attach', timestamp: 1_789_208_120_400 }));
-  // A frame's own session, enabled later, replays its own.
+  // A frame's own session, attached and enabled later, replays its own: what
+  // it logged before the tab was attached, and while it loaded, before its
+  // Log was enabled, which happened while recording.
   activity.logEnabled({ tabId: 7, sessionId: 'S1' }, 1_789_208_125_000);
-  await activity.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Log.entryAdded', logEntry({ text: 'a frame, before its attach', timestamp: 1_789_208_124_000 }));
+  await activity.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Log.entryAdded', logEntry({ text: 'a frame, before the tab was attached', timestamp: 1_789_208_120_300 }));
+  await activity.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Log.entryAdded', logEntry({ text: 'a frame, while it loaded', timestamp: 1_789_208_124_000 }));
   await activity.handleEvent({ tabId: 7, sessionId: 'S1' }, 'Log.entryAdded', logEntry({ text: 'a frame, after', timestamp: 1_789_208_125_100 }));
+  // A worker attached before a restart of the extension's worker, whose Log
+  // the old worker enabled: the new one heard of no attach.
+  await activity.handleEvent({ tabId: 7, sessionId: 'INHERITED' }, 'Log.entryAdded', logEntry({ text: 'an inherited worker', timestamp: 1_789_208_125_200 }));
   // A failed request that is an entry already, and one that is not.
   await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ source: 'network', text: 'Failed to load resource: 404', url: 'https://blog.example.com/missing.png', networkRequestId: '44.2' }));
   await activity.handleEvent({ tabId: 7 }, 'Log.entryAdded', logEntry({ source: 'network', text: 'Failed to load resource: 404', url: 'https://blog.example.com/not-recorded/x.png', networkRequestId: '44.3' }));
@@ -140,10 +148,10 @@ const strings = (value) => JSON.stringify(value);
     });
     assert.ok(!events.some((e) => e.text === 'an info' || /Violation/.test(e.text ?? '')));
   });
-  check('what Log.enable replays from before the session was enabled is not recorded, per session', () => {
+  check("what Log.enable replays from before the tab was attached is not recorded; a frame's or a worker's, logged while recording, is, its session enabled or not since", () => {
     assert.deepEqual(
       events.map((e) => e.text),
-      ['Deprecated API', 'a frame, after', 'Failed to load resource: 404'],
+      ['Deprecated API', 'a frame, while it loaded', 'a frame, after', 'an inherited worker', 'Failed to load resource: 404'],
     );
   });
   check("a failed request's message is not recorded when its request is an entry, and is, with its request id, when it is not", () => {
@@ -526,11 +534,17 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
-  const { activity, events } = makeRecorder();
-  activity.logEnabled({ tabId: 7, sessionId: 'W1' }, 0);
-  activity.forgetSession({ tabId: 7, sessionId: 'W1' });
-  await activity.handleEvent({ tabId: 7, sessionId: 'W1' }, 'Log.entryAdded', logEntry({}));
-  check('a session that went is forgotten, and a message said on it then is not recorded', () => assert.deepEqual(events, []));
+  // A tab whose Log is not enabled, as one attached by no capture of this
+  // worker, and a page Chrome prerenders in a recorded tab: its messages
+  // are not the page's until it is shown.
+  const targets = { P1: { type: 'page', subtype: 'prerender', url: 'https://blog.example.com/next' } };
+  const { activity, events } = makeRecorder({ target: (source) => targets[source.sessionId] ?? null, prerendering: (t) => t?.subtype === 'prerender' });
+  await activity.handleEvent({ tabId: 7, sessionId: 'W1' }, 'Log.entryAdded', logEntry({ text: 'a tab not enabled' }));
+  activity.logEnabled({ tabId: 7 }, 0);
+  await activity.handleEvent({ tabId: 7, sessionId: 'P1' }, 'Log.entryAdded', logEntry({ text: 'while prerendered' }));
+  targets.P1 = { ...targets.P1, subtype: undefined };
+  await activity.handleEvent({ tabId: 7, sessionId: 'P1' }, 'Log.entryAdded', logEntry({ text: 'once shown' }));
+  check("nothing is recorded of a tab whose Log was not enabled, nor of a page Chrome prerenders until it is shown", () => assert.deepEqual(events.map((e) => e.text), ['once shown']));
 }
 
 // --- IndexedDB schemas ---------------------------------------------------------------
