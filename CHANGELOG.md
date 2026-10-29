@@ -391,7 +391,10 @@ project uses [Semantic Versioning](https://semver.org/).
   where it is. A binary body holding one, as UTF-8, ISO-8859-1,
   windows-1252 or UTF-16 bytes, keeps no text, and says
   `postData._masked: "whole"`, as does a multipart form whose file part,
-  not of a type of text, holds one. Each
+  not of a type of text, holds one. A value with a lone surrogate, as a
+  field cut inside an emoji holds, is looked for with U+FFFD in its place
+  too, as a form, `fetch`, `XMLHttpRequest`, `TextEncoder` and a URL send
+  it. Each
   field's latest value is used for 60 seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that
   masked a document's URL, as a GET form's does, stays masked for the rest
