@@ -783,6 +783,9 @@ try {
     const heavy = await (await fetch(local('/storage/heavy?token=hv&keys=10&size=50', 'app'))).text();
     assert.ok(heavy.includes("for (let i = 0; i < 10; i++) localStorage.setItem('key-' + i, ('hv-' + i + '-').padEnd(50, 'v'));"), heavy);
     assert.equal((await fetch(local('/storage/heavy?keys=9000'))).status, 400);
+    const records = await (await fetch(local('/storage/heavy?token=hv&keys=1&size=1&records=5', 'app'))).text();
+    assert.ok(records.includes('if (5 > 0) {') && records.includes("indexedDB.open('heavy', 1)") && records.includes("indexedDB.open('touch', 1)"), records);
+    assert.equal((await fetch(local('/storage/heavy?records=3000000'))).status, 400);
     assert.equal((await fetch(local('/storage?token=a%20b'))).status, 400);
   });
 

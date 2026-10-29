@@ -30,6 +30,8 @@ import { storageCookie, storageSecrets } from '../../site/server.mjs';
 const PROJECT = 'blog';
 /** How long the agent reads a heavy page's storage for, in milliseconds. */
 const COST_MS = Number(process.env.BACKGROUND_COST_MS) || 12_000;
+/** The records of the first heavy page's database, which a count of Chrome's walks one by one. */
+const RECORDS = 500_000;
 
 await h.scenario('background-stream', async (t) => {
   const dataDir = await h.newDir('server');
@@ -217,7 +219,7 @@ await h.scenario('background-stream', async (t) => {
   // --- what reading storage costs ------------------------------------------------------
   t.section('cost');
   const heavy = {
-    '1M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-a&keys=1000&size=1000`, 'app')),
+    '1M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-a&keys=1000&size=1000&records=${RECORDS}`, 'app')),
     '2M characters': await h.openPage(browser, site.url(`/storage/heavy?token=${token}-b&keys=200&size=10000`, 'cdn')),
   };
   for (const p of Object.values(heavy)) await p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 30_000 });
@@ -266,6 +268,39 @@ await h.scenario('background-stream', async (t) => {
       id,
       n,
     );
+  /** How long Chrome's own count of the heavy store holds it, `n` times, in the agent's world: the median and the slowest, in ms. */
+  const fullCount = (id, n) =>
+    ext.evaluate(
+      async (tab, times) => {
+        const [top] = await chrome.scripting.executeScript({
+          target: { tabId: tab },
+          args: [times],
+          func: async (count) => {
+            const db = await new Promise((resolve, reject) => {
+              const req = indexedDB.open('heavy');
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            const ms = [];
+            let records = 0;
+            for (let i = 0; i < count; i++) {
+              const started = performance.now();
+              records = await new Promise((resolve) => {
+                const req = db.transaction('rows').objectStore('rows').count();
+                req.onsuccess = () => resolve(req.result);
+              });
+              ms.push(performance.now() - started);
+            }
+            db.close();
+            ms.sort((a, b) => a - b);
+            return { records, p50: ms[Math.floor(ms.length / 2)], max: ms.at(-1) };
+          },
+        });
+        return top.result;
+      },
+      id,
+      n,
+    );
   const measure = async (label) => {
     const out = {};
     for (const [name, id] of Object.entries(tabs)) {
@@ -273,15 +308,20 @@ await h.scenario('background-stream', async (t) => {
       await h.waitFor(async () => (await agentOf(id))?.state?.storage, { what: `the agent reading storage on the ${name} page`, timeout: 20_000 });
       await agentOf(id, true);
       const from = Date.now();
-      // A person's change now and then, which the next read sends.
+      // A person's change now and then, which the next read sends, and a
+      // database created or deleted, which has the agent read the schemas.
       for (let at = 0; at < COST_MS; at += 3000) {
         await heavy[name].click('#touch');
         await h.sleep(3000);
       }
       const elapsed = Date.now() - from;
-      const read = (await agentOf(id)).stats?.storage ?? null;
-      out[name] = { elapsed, read, bench: await bench(id, 20), share: read ? (read.mean * read.n) / elapsed : null };
+      const stats = (await agentOf(id)).stats ?? {};
+      const read = stats.storage ?? null;
+      const hold = stats['schema-hold'] ?? null;
+      out[name] = { elapsed, read, hold, bench: await bench(id, 20), share: read ? (read.mean * read.n) / elapsed : null };
+      if (name === '1M characters') out[name].fullCount = await fullCount(id, 3);
       t.note(`${label} ${name}: ${read?.n ?? 0} reads in ${elapsed} ms, p50 ${read?.p50?.toFixed(2)} ms, p95 ${read?.p95?.toFixed(2)} ms, max ${read?.max?.toFixed(2)} ms, ${((out[name].share ?? 0) * 100).toFixed(3)}% of the main thread; read and diff alone p50 ${out[name].bench.p50.toFixed(2)} ms`);
+      if (hold) t.note(`${label} ${name}: ${hold.n} store counts, each holding its store p50 ${hold.p50.toFixed(1)} ms, p95 ${hold.p95.toFixed(1)} ms, max ${hold.max.toFixed(1)} ms${out[name].fullCount ? `; Chrome's own count of ${out[name].fullCount.records} records p50 ${out[name].fullCount.p50.toFixed(1)} ms` : ''}`);
     }
     return out;
   };
@@ -299,6 +339,12 @@ await h.scenario('background-stream', async (t) => {
         JSON.stringify(m),
       );
     }
+    const big = all['1M characters'];
+    t.check(
+      `${label}: the agent reads the schemas again as the list of databases changes, and its count of a store of ${RECORDS} records holds it a fraction of the time Chrome's own count does`,
+      big.hold && big.hold.n >= 2 && big.fullCount?.records === RECORDS && big.hold.p50 < big.fullCount.p50 / 4,
+      JSON.stringify({ hold: big.hold, fullCount: big.fullCount }),
+    );
   }
 });
 

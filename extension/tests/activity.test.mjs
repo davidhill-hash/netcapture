@@ -474,6 +474,16 @@ const DRAFTS = { name: 'drafts', keyPath: null, autoIncrement: false, count: 0, 
 }
 
 {
+  // A store of more records than the agent counts.
+  const { activity, events } = makeRecorder();
+  await activity.agentSchema(agent(), { at: 1, total: 1, databases: [{ name: 'mail', version: 2, stores: [{ ...POSTS, count: undefined, countOver: 10_000 }, DRAFTS, { ...DRAFTS, name: 'outbox', count: 3 }] }] });
+  check("a store holding more records than the agent counts says so, and the database's records are said to be over their sum", () => {
+    assert.deepEqual(events[0].detail.stores.map((st) => [st.name, st.count, st.countOver]), [['posts', undefined, 10_000], ['drafts', 0, undefined], ['outbox', 3, undefined]]);
+    assert.deepEqual([events[0].records, events[0].recordsOver], [10_003, true]);
+  });
+}
+
+{
   const { activity, events } = makeRecorder();
   const stores = Array.from({ length: 100 }, (_, i) => ({ name: `store-${i}-${'n'.repeat(150)}`, keyPath: 'k'.repeat(500), autoIncrement: false, count: i, indexes: Array.from({ length: 5 }, (_, j) => ({ name: `index ${j}`, keyPath: 'p'.repeat(100), unique: false, multiEntry: false })) }));
   await activity.agentSchema(agent(), { at: 1, total: 1, databases: [{ name: 'x'.repeat(500), version: 1, stores }] });

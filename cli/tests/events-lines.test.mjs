@@ -195,6 +195,8 @@ check('an idb event names the database, its version, its stores and records, and
   );
   assert.equal(describe({ kind: 'idb', op: 'schema', origin: 'https://blog.example.com', db: 'cache', version: 1, stores: 1, more: 4 }), 'schema "cache" v1  1 store (+4 not recorded)  https://blog.example.com');
   assert.equal(describe({ kind: 'idb', op: 'deleted', origin: 'https://blog.example.com', db: 'blog' }), 'deleted "blog"  https://blog.example.com');
+  // A store holding more records than the agent counts.
+  assert.equal(describe({ kind: 'idb', op: 'schema', db: 'mail', version: 2, stores: 3, records: 10_003, recordsOver: true }), 'schema "mail" v2  3 stores, over 10003 records');
 });
 
 check('strings a page wrote are quoted, their controls and escapes written out, and clipped', () => {

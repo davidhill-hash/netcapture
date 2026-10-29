@@ -16,13 +16,17 @@
 //   - schema() lists the origin's databases (indexedDB.databases()), and
 //     opens each without a version, which never upgrades it, for its object
 //     stores, their key paths and indexes, and how many records each holds,
-//     in one read-only transaction; never a record. The connection closes
-//     once read, at once should the page ask for a newer version, and as
-//     soon as it opens when the read gave up on it first (an open waits
-//     behind a page's upgrade), so that it never holds the page up. A
-//     database gone between the listing
-//     and the open would be created by the open: that upgrade is aborted,
-//     which leaves it gone.
+//     never a record: the stores from a transaction that makes no request,
+//     then each store counted in a read-only transaction of its own, up to
+//     10,000 records, walking at most twice as many, since Chrome counts by
+//     walking them all and the page's writes to the store wait meanwhile; a
+//     store holding more is said to hold more. The connection closes once
+//     read, at once should the page ask for a newer version, the count
+//     under way given up, and as soon as it opens when the read gave up on
+//     it first (an open waits behind a page's upgrade), so that it never
+//     holds the page up. A database gone between the listing and the open
+//     would be created by the open: that upgrade is aborted, which leaves
+//     it gone.
 
 (function (root) {
   'use strict';
@@ -35,11 +39,16 @@
     pollMs: 1000,
     maxMs: 10_000,
     share: 0.004,
-    /** The most databases, stores and indexes a schema names, and how long a database's read is waited for. */
+    /** The most databases, stores and indexes a schema names, and how long a database's open is waited for. */
     databases: 50,
     stores: 100,
     indexes: 50,
     openMs: 1500,
+    /** The most records a store's count walks (more are said as more), and how long a database's stores are counted for in all. */
+    countKeys: 10_000,
+    countMs: 1000,
+    /** How long after its document has loaded a frame first reads its schemas: the page opens and upgrades its own databases then. */
+    schemaDelayMs: 1000,
   });
 
   const AREAS = Object.freeze(['local', 'session']);
@@ -115,14 +124,85 @@
     }
   }
 
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+  /**
+   * How many records a store holds, in a read-only transaction of its own,
+   * walking at most twice LIMITS.countKeys of them: { count, ms }, or { over, ms }
+   * for a store that holds more than `over` records, `ms` how long the
+   * transaction held the store. Chrome counts by walking every record, and
+   * the page's writes to the store, and its upgrades, wait for the
+   * transaction to end: a million records take half a second. A cursor
+   * that skips LIMITS.countKeys records says whether there are more, and
+   * only a store with no more than that is counted. Null when it cannot be
+   * read. `onTx` is told of the transaction while it runs, so that it can be
+   * aborted.
+   */
+  function countOf(db, storeName, onTx) {
+    return new Promise((resolve) => {
+      let tx;
+      try {
+        tx = db.transaction(storeName, 'readonly');
+      } catch {
+        return resolve(null);
+      }
+      const started = now();
+      let got = null;
+      let skipped = false;
+      onTx(tx);
+      try {
+        const store = tx.objectStore(storeName);
+        const walk = store.openKeyCursor();
+        walk.onsuccess = () => {
+          const cursor = walk.result;
+          if (cursor && !skipped) {
+            skipped = true;
+            return cursor.advance(LIMITS.countKeys);
+          }
+          if (cursor) {
+            got = { over: LIMITS.countKeys };
+            return;
+          }
+          if (!skipped) {
+            got = { count: 0 };
+            return;
+          }
+          const count = store.count();
+          count.onsuccess = () => {
+            got = { count: count.result };
+          };
+        };
+      } catch {
+        try {
+          tx.abort();
+        } catch {
+          // Over already.
+        }
+      }
+      const end = () => {
+        onTx(null);
+        resolve(got && { ...got, ms: now() - started });
+      };
+      tx.oncomplete = end;
+      tx.onabort = end;
+      tx.onerror = (event) => event.preventDefault?.();
+    });
+  }
+
   /**
    * One database's schema: { name, version, stores }, or { name, error }
-   * when it could not be read in time, or null when it is gone.
+   * when it could not be read in time, or null when it is gone. Its stores'
+   * key paths and indexes come from a transaction that makes no request,
+   * and so ends at once; then each store is counted on its own (countOf()),
+   * for at most LIMITS.countMs in all, a count still waiting then given up
+   * and the stores not reached left uncounted. `held(ms)` is told how long
+   * each count held its store.
    */
-  function describeDb(idb, name) {
+  function describeDb(idb, name, held) {
     return new Promise((resolve) => {
       let settled = false;
       let db = null;
+      let tx = null;
       const close = (connection) => {
         try {
           connection?.close();
@@ -130,10 +210,18 @@
           // Closed already.
         }
       };
+      const abort = () => {
+        try {
+          tx?.abort();
+        } catch {
+          // Over already.
+        }
+      };
       const finish = (value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        abort();
         close(db);
         resolve(value);
       };
@@ -165,42 +253,66 @@
         // page's next upgrade or delete for as long as the frame lives.
         if (settled) return close(connection);
         db = connection;
-        // The page asks for a newer version: let it have the database at once.
+        // Open in time: what is counted next has a budget of its own.
+        clearTimeout(timer);
+        // The page asks for a newer version: the count under way is given
+        // up, and the database let go at once.
         db.onversionchange = () => {
+          abort();
           close(connection);
           finish({ name, error: 'versionchange' });
         };
         const names = Array.from(db.objectStoreNames).slice(0, LIMITS.stores);
         const out = { name, version: db.version, stores: [] };
         if (!names.length) return finish(out);
-        let tx;
         try {
-          tx = db.transaction(names, 'readonly');
+          const meta = db.transaction(names, 'readonly');
+          for (const storeName of names) {
+            const store = meta.objectStore(storeName);
+            out.stores.push({
+              name: storeName,
+              keyPath: keyPathOf(store.keyPath),
+              autoIncrement: store.autoIncrement,
+              indexes: Array.from(store.indexNames)
+                .slice(0, LIMITS.indexes)
+                .map((indexName) => {
+                  const index = store.index(indexName);
+                  return { name: indexName, keyPath: keyPathOf(index.keyPath), unique: index.unique, multiEntry: index.multiEntry };
+                }),
+            });
+          }
         } catch {
           return finish({ name, error: 'transaction' });
         }
-        for (const storeName of names) {
-          const store = tx.objectStore(storeName);
-          const item = {
-            name: storeName,
-            keyPath: keyPathOf(store.keyPath),
-            autoIncrement: store.autoIncrement,
-            indexes: Array.from(store.indexNames)
-              .slice(0, LIMITS.indexes)
-              .map((indexName) => {
-                const index = store.index(indexName);
-                return { name: indexName, keyPath: keyPathOf(index.keyPath), unique: index.unique, multiEntry: index.multiEntry };
+        (async () => {
+          const began = now();
+          for (const item of out.stores) {
+            const left = LIMITS.countMs - (now() - began);
+            if (settled || left <= 0) break;
+            // A count waits behind the page's own readwrite transaction on
+            // the store: given up, as the stores after it, once out of time.
+            let late;
+            const got = await Promise.race([
+              countOf(connection, item.name, (t) => {
+                tx = t;
               }),
-          };
-          const count = store.count();
-          count.onsuccess = () => {
-            item.count = count.result;
-          };
-          out.stores.push(item);
-        }
-        tx.oncomplete = () => finish(out);
-        tx.onabort = () => finish(out);
-        tx.onerror = (event) => event.preventDefault?.();
+              new Promise((resolve) => {
+                late = setTimeout(resolve, left, 'late');
+              }),
+            ]);
+            clearTimeout(late);
+            if (settled) return;
+            if (got === 'late') {
+              abort();
+              break;
+            }
+            if (!got) continue;
+            if (got.over !== undefined) item.countOver = got.over;
+            else item.count = got.count;
+            held?.(got.ms);
+          }
+          finish(out);
+        })();
       };
     });
   }
@@ -208,9 +320,10 @@
   /**
    * The schemas of this origin's databases: { databases, total }, `total`
    * the number listed, of which at most LIMITS.databases are read. Null
-   * when IndexedDB cannot be reached from this frame.
+   * when IndexedDB cannot be reached from this frame. `held(ms)` is told
+   * how long each store's count held it (see countOf()).
    */
-  async function schema() {
+  async function schema({ held = null } = {}) {
     const idb = idbOf();
     if (!idb || typeof idb.databases !== 'function') return null;
     let list;
@@ -222,7 +335,7 @@
     const databases = [];
     for (const info of list.slice(0, LIMITS.databases)) {
       if (typeof info?.name !== 'string') continue;
-      const db = await describeDb(idb, info.name);
+      const db = await describeDb(idb, info.name, held);
       if (db) databases.push(db);
     }
     return { databases, total: list.length };

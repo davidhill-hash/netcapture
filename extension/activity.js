@@ -580,9 +580,11 @@ export class ActivityRecorder {
   // when asked (the list of databases changed, as the debugger's Storage
   // domain says), and at Stop: { at, databases: [{ name, version, stores }],
   // total }, each store { name, keyPath, autoIncrement, count, indexes }, or
-  // a database it could not read as { name, error }. A schema is recorded
-  // when it differs from the one recorded before for that database, and a
-  // database no longer listed as deleted.
+  // `countOver` in place of `count` for a store holding more records than
+  // the agent counts, or a database it could not read as { name, error }.
+  // Only the lowest armed frame of an origin in a tab reads them. A schema
+  // is recorded when it differs from the one recorded before for that
+  // database, and a database no longer listed as deleted.
 
   /** A key path as recorded: a name, a list of them, or null. */
   static keyPath(raw) {
@@ -598,8 +600,11 @@ export class ActivityRecorder {
       .slice(0, STORAGE_LIMITS.indexes)
       .map((i) => ({ name: clip(i.name, STORAGE_LIMITS.nameChars), keyPath: ActivityRecorder.keyPath(i.keyPath), unique: i.unique === true, multiEntry: i.multiEntry === true }));
     const store = { name: clip(raw.name, STORAGE_LIMITS.nameChars), keyPath: ActivityRecorder.keyPath(raw.keyPath), autoIncrement: raw.autoIncrement === true, indexes };
+    // How many records it holds, or that it holds more than so many, which is as far as the agent counts.
     const count = whole(raw.count);
+    const over = whole(raw.countOver);
     if (count !== undefined) store.count = count;
+    else if (over !== undefined) store.countOver = over;
     return store;
   }
 
@@ -632,7 +637,8 @@ export class ActivityRecorder {
         if (size > SCHEMA_DETAIL_BYTES) break;
         stores.push(store);
       }
-      const records = all.reduce((n, s) => (s.count === undefined ? n : n + s.count), 0);
+      const records = all.reduce((n, s) => n + (s.count ?? s.countOver ?? 0), 0);
+      const over = all.some((s) => s.countOver !== undefined);
       this.record(this.limiters.storage, {
         kind: 'idb',
         ...base,
@@ -640,7 +646,8 @@ export class ActivityRecorder {
         db: clip(raw.name, STORAGE_LIMITS.nameChars),
         version,
         stores: all.length,
-        records: all.some((s) => s.count !== undefined) ? records : undefined,
+        records: all.some((s) => s.count !== undefined || s.countOver !== undefined) ? records : undefined,
+        recordsOver: over || undefined,
         more: all.length > stores.length ? all.length - stores.length : undefined,
         detail: { stores },
       });

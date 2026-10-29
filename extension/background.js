@@ -1014,8 +1014,11 @@ function agentPort(port) {
         /** The syncs asked of it and not answered yet, by number: what settles each. See syncAgents(). */
         syncs: new Map(),
       };
+      // The schemas of an origin's databases are read by the lowest armed
+      // frame of it in the tab alone: the others would read the same.
+      const below = run.storage && [...run.ports].some((b) => b.tabId === binding.tabId && b.origin === binding.origin && b.frameId < binding.frameId);
       run.ports.add(binding);
-      port.postMessage({ t: 'arm', ...answer });
+      port.postMessage({ t: 'arm', ...answer, ...(below ? { schemas: false } : {}) });
       // A sync asked from now on reaches it after the arm, on which it sends what it held.
       arrival?.settle();
       // A top frame's page, whose databases the debugger then says the changes of.

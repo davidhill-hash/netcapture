@@ -6217,6 +6217,9 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   const { captureId } = capture;
   const top = await helloFrom(contentScript());
   const port = await agentPortFrom(contentScript());
+  // A frame of the same origin, and one of another, armed after the top frame.
+  const same = await agentPortFrom(contentScript({ frameId: 4, url: 'https://example.com/embed' }));
+  const other = await agentPortFrom(contentScript({ frameId: 5, url: 'https://app.example.org/widget', tabUrl: 'https://example.com/' }));
   await until(() => commands.slice(sent).some((c) => c.method === 'Storage.trackIndexedDBForStorageKey'), 'the databases tracked');
   port.post({ t: 'storage', item: { at: Date.now(), area: 'local', op: 'baseline', total: 2, items: [['theme', 'dark'], ['password', 'never-recorded']] } });
   port.post({ t: 'storage', item: { at: Date.now(), area: 'local', ops: [{ op: 'set', key: 'theme', value: 'light' }] } });
@@ -6254,6 +6257,10 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     assert.deepEqual(changes.map((e) => [e.op, e.key ?? null]), [['baseline', null], ['set', 'theme'], ['remove', 'theme']]);
     assert.deepEqual(changes[0].detail.items, [{ key: 'theme', value: 'dark' }, { key: 'password', value: { masked: 'password' } }]);
     assert.ok(!JSON.stringify(events).includes('never-recorded'));
+  });
+  check('the schemas of an origin are read by its lowest armed frame in the tab alone: a frame of the same origin as one below it is armed without them', () => {
+    assert.deepEqual([port.sent[0]?.t, port.sent[0]?.schemas, other.sent[0]?.t, other.sent[0]?.schemas], ['arm', undefined, 'arm', undefined]);
+    assert.deepEqual([same.sent[0]?.t, same.sent[0]?.schemas], ['arm', false]);
   });
   check("a top frame's databases are tracked through the Storage domain, and their schemas recorded", () => {
     assert.ok(commands.slice(sent).some((c) => c.method === 'Storage.getStorageKey' && c.target.tabId === 7));

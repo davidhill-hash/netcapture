@@ -322,7 +322,8 @@ export function describe(row, ids = null) {
       parts.push(`${str(row.op) ? token(row.op) : 'idb'}${str(row.db) ? ` ${quote(row.db)}` : ''}${num(row.version) ? ` v${token(row.version, 12)}` : ''}`);
       if (num(row.stores)) {
         const counts = [`${token(row.stores, 12)} store${row.stores === 1 ? '' : 's'}`];
-        if (num(row.records)) counts.push(`${token(row.records, 12)} record${row.records === 1 ? '' : 's'}`);
+        // A store the agent stopped counting holds more records than it says.
+        if (num(row.records)) counts.push(`${row.recordsOver ? 'over ' : ''}${token(row.records, 12)} record${row.records === 1 && !row.recordsOver ? '' : 's'}`);
         parts.push(`${counts.join(', ')}${num(row.more) && row.more > 0 ? ` (+${token(row.more, 12)} not recorded)` : ''}`);
       }
       if (str(row.origin)) parts.push(plain(row.origin));

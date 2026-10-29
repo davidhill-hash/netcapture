@@ -759,9 +759,14 @@ project uses [Semantic Versioning](https://semver.org/).
   over 1,000,000 characters by its length) once armed and then about once
   a second, less often where a read costs more, so that reading takes at
   most 0.4% of the page's main thread, once more as the page is hidden or
-  goes, and at Stop; it opens each database without a version, for one
-  read-only transaction, once armed, at Stop, and when the debugger's
-  Storage domain says the page's list of databases changed. The worker,
+  goes, and at Stop; it opens each database without a version, for its
+  stores, then counts each store in a read-only transaction of its own,
+  counting at most 10,000 records, since Chrome counts by walking them and
+  holds the page's writes to the store meanwhile (a store holding more is
+  said to), a second after the document has loaded, at Stop, and when the
+  debugger's Storage domain says the page's list of databases changed,
+  in the lowest armed frame of each origin of a tab alone; it lets a
+  database go at once when the page upgrades or deletes it. The worker,
   in a new file, `activity.js`, records local storage once per origin
   whichever tabs see a change, splits a baseline larger than one event,
   records a value over 8 KB by its length and digest, or as a blob for a

@@ -633,10 +633,13 @@ once a person has acted in it.
 ### `idb`
 
 The schema of one of the page's IndexedDB databases, as the page agent
-reads it: once its agent is armed, whenever Chrome's debugger says the
-page's list of databases changed (a database created, upgraded or
-deleted), and at Stop. Recorded when it differs from the schema recorded
-before for that database. **Never its records**: their number only.
+reads it: a second after its document has loaded, whenever Chrome's
+debugger says the page's list of databases changed (a database created,
+upgraded or deleted), and at Stop, in the lowest armed frame of its origin
+in the tab. Recorded when it differs from the schema recorded before for
+that database. **Never its records**: their number only, counted up to
+10,000 a store, since Chrome counts by walking the records and holds the
+page's writes to the store meanwhile; a store holding more is said to.
 
 ```json
 {"id": "q7m2xa.45", "kind": "idb", "t": 1789208124310.6, "tab": 3, "top": true,
@@ -653,8 +656,9 @@ before for that database. **Never its records**: their number only.
 | `op` | `schema`, or `deleted` for a database no longer listed |
 | `origin`, `db`, `version` | Whose database it is, its name (at most 200 characters) and its version |
 | `stores`, `records` | How many object stores it has, and records in all |
+| `recordsOver` | `true` when a store holds more records than the agent counts: `records` then counts such a store as 10,000, and the database holds more |
 | `more` | How many of its stores `detail.stores` leaves out, to keep the event within 16 KB |
-| `detail.stores` | Each store's `name`, `keyPath` (a name, a list of names or `null`), `autoIncrement`, `count` of records, and `indexes`, each its `name`, `keyPath`, `unique` and `multiEntry`. At most 100 stores, 50 indexes each |
+| `detail.stores` | Each store's `name`, `keyPath` (a name, a list of names or `null`), `autoIncrement`, `count` of records, or `countOver: 10000` for a store holding more than 10,000, and `indexes`, each its `name`, `keyPath`, `unique` and `multiEntry`. At most 100 stores, 50 indexes each |
 
 ## Value links
 

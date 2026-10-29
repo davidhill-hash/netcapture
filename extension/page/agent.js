@@ -89,8 +89,10 @@
 // the schemas of its origin's databases (page/storage.js), which Chrome's
 // debugger cannot reach: a baseline once its port is armed, then what
 // changed, about once a second, as the page is hidden or goes, and at
-// Stop; the schemas again when the worker says the list of databases
-// changed. It hooks nothing, so the page cannot tell. The worker masks and
+// Stop; the schemas a second after its document has loaded, when the
+// worker says the list of databases changed, and at Stop, in the lowest
+// armed frame of its origin in the tab alone. It hooks nothing, so the
+// page cannot tell. The worker masks and
 // records them (activity.js). With Storage alone, it records no action:
 // only those, and the live values of credential fields, which mask them.
 
@@ -411,8 +413,10 @@
       outlines: answer.policy?.outlines === true && outliner !== null,
       // Asked for by the top frame alone: a snapshot takes the frames in.
       snapshots: answer.policy?.snapshots === true && snapshotter !== null && isTop,
-      // Web Storage and IndexedDB schemas, read here (page/storage.js).
+      // Web Storage and IndexedDB schemas, read here (page/storage.js);
+      // the schemas only in the lowest armed frame of its origin in the tab.
       storage: answer.policy?.storage === true && storageReader !== null,
+      schemas: answer.schemas !== false,
       ignore: describe.ignoreSelectors(answer.ignore),
       // The worker found this frame inside an element never described, in a frame above it.
       frameIgnored: answer.frameIgnored === true,
@@ -1804,12 +1808,13 @@
         // Storage as it is at Stop, and the schemas, which take a moment to read.
         if (!watching) return flushed();
         readStorage();
+        if (!config.schemas) return flushed();
         finalSchemas().then(flushed, flushed);
         return;
       }
       case 'idb':
         // The debugger said this origin's list of databases changed.
-        if (watching) readSchemas();
+        if (watching && config.schemas) readSchemas();
         return;
       case 'sync': {
         // What a page sent waits for this in the worker: a credential's live
@@ -2295,21 +2300,40 @@
   // and then about once a second, sending only what changed since the last
   // read the worker was sent; again as the page is hidden or goes, and at
   // Stop. A read while the port is down is put off, so that nothing read is
-  // lost. It reads the schemas of its origin's databases once armed, when
-  // the worker says the list of databases changed, and at Stop.
+  // lost. It reads the schemas of its origin's databases a second after its
+  // document has loaded, when the page opens and upgrades its own, when the
+  // worker says the list of databases changed, and at Stop: only the lowest
+  // armed frame of its origin in the tab, as the worker says when it arms.
 
-  /** Start, or start afresh: a baseline of each area, its schemas, and a read every so often. */
+  /** Start, or start afresh: a baseline of each area, its schemas once the page has loaded, and a read every so often. */
   function watchStorage() {
     if (!storageReader) return;
-    clearTimeout(watching?.timer);
-    watching = { last: {}, timer: null, wait: storageReader.LIMITS.pollMs, schemas: null, again: false };
+    const was = watching;
+    clearTimeout(was?.timer);
+    clearTimeout(was?.schemaTimer);
+    if (was?.onLoad) root.removeEventListener('load', was.onLoad);
+    watching = { last: {}, timer: null, wait: storageReader.LIMITS.pollMs, schemas: null, again: false, schemaTimer: null, onLoad: null };
     readStorage();
-    readSchemas();
+    if (config.schemas) schemasAfterLoad();
+  }
+
+  /** The schemas, read LIMITS.schemaDelayMs after the document has loaded. */
+  function schemasAfterLoad() {
+    const w = watching;
+    const later = () => {
+      w.onLoad = null;
+      if (watching === w) w.schemaTimer = setTimeout(readSchemas, storageReader.LIMITS.schemaDelayMs);
+    };
+    if (root.document.readyState === 'complete') return later();
+    w.onLoad = later;
+    root.addEventListener('load', later, { once: true });
   }
 
   function unwatchStorage() {
     if (!watching) return;
     clearTimeout(watching.timer);
+    clearTimeout(watching.schemaTimer);
+    if (watching.onLoad) root.removeEventListener('load', watching.onLoad);
     watching = null;
   }
 
@@ -2355,8 +2379,10 @@
       return watching.schemas;
     }
     const w = watching;
+    clearTimeout(w.schemaTimer);
+    w.schemaTimer = null;
     w.schemas = storageReader
-      .schema()
+      .schema({ held: (ms) => sample('schema-hold', ms) })
       .then((report) => {
         if (report && watching === w && port && portReady) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
       })

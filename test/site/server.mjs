@@ -2498,17 +2498,39 @@ const pages = {
     ),
 
   /**
-   * A page whose localStorage holds `keys` values of `size` characters, for
-   * what reading it costs the agent. Ready when its body's data-ready is yes.
+   * A page whose localStorage holds `keys` values of `size` characters, and
+   * with `records`, the IndexedDB database `heavy`, whose store `rows`
+   * holds that many records, for what reading them costs the agent. Touch
+   * writes a key, and creates the database `touch` or deletes it, which
+   * changes the list of databases. Ready when its body's data-ready is yes.
    */
-  storageHeavy: ({ token, keys, size }) =>
+  storageHeavy: ({ token, keys, size, records }) =>
     html(
       `Storage heavy ${token}`,
       `<main><h1>Storage heavy</h1><button type="button" id="touch">Touch</button></main>`,
-      `document.getElementById('touch').addEventListener('click', () => localStorage.setItem('touched', String(Date.now())));
+      `let touched = false;
+       document.getElementById('touch').addEventListener('click', () => {
+         localStorage.setItem('touched', String(Date.now()));
+         touched = !touched;
+         if (!touched) return void indexedDB.deleteDatabase('touch');
+         const req = indexedDB.open('touch', 1);
+         req.onupgradeneeded = () => req.result.createObjectStore('t');
+         req.onsuccess = () => req.result.close();
+       });
        ${finish(`
          localStorage.clear();
          for (let i = 0; i < ${keys}; i++) localStorage.setItem('key-' + i, ('${token}-' + i + '-').padEnd(${size}, 'v'));
+         if (${records} > 0) {
+           await new Promise((resolve, reject) => {
+             const req = indexedDB.open('heavy', 1);
+             req.onupgradeneeded = () => {
+               const store = req.result.createObjectStore('rows', { autoIncrement: true });
+               for (let i = 0; i < ${records}; i++) store.add({ i });
+             };
+             req.onsuccess = () => { req.result.close(); resolve(); };
+             req.onerror = () => reject(req.error);
+           });
+         }
          document.body.dataset.ready = 'yes';`)}`,
     ),
 };
@@ -2917,7 +2939,15 @@ function routes(site) {
   r.set('/storage', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.storagePage({ token: storageToken(url), cdn: site.origin('cdn') }), { 'content-security-policy': "img-src 'self'" }));
   r.set('/storage/heavy', (req, res, url) => {
     const p = params(url);
-    sendHtml(res, pages.storageHeavy({ token: p.text('token', 'heavy'), keys: p.int('keys', 1000, { min: 1, max: 5000 }), size: p.int('size', 1000, { min: 1, max: 100_000 }) }));
+    sendHtml(
+      res,
+      pages.storageHeavy({
+        token: p.text('token', 'heavy'),
+        keys: p.int('keys', 1000, { min: 1, max: 5000 }),
+        size: p.int('size', 1000, { min: 1, max: 100_000 }),
+        records: p.int('records', 0, { min: 0, max: 2_000_000 }),
+      }),
+    );
   });
   // A session cookie, a cookie Chrome refuses (SameSite=None without Secure), and one for another path.
   r.set('/storage/cookie', (req, res, url) => {

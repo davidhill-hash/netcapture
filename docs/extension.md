@@ -1008,15 +1008,25 @@ with the entries to any server.
   with them.
 - **IndexedDB schemas.** The agent lists its origin's databases and opens
   each without a version, which never upgrades it, for its stores, their
-  key paths and indexes, and how many records each holds, in one read-only
-  transaction, never a record. It closes the database once read, at once
-  should the page ask for a newer version, and as soon as it opens when
+  key paths and indexes, and how many records each holds, never a record:
+  the stores from a transaction that makes no request, then each store
+  counted in a read-only transaction of its own. Chrome counts a store by
+  walking every record, and holds the page's writes to it and its
+  upgrades until the count ends, so the agent counts at most 10,000
+  records of a store, walking at most twice as many, and says of one
+  holding more that it does (see
+  [What reading storage costs](#what-reading-storage-costs)). It closes
+  the database once read, at once should the page ask for a newer
+  version, giving up the count under way, and as soon as it opens when
   the agent gave up waiting for it first (an open waits behind a page's
-  upgrade, at most 1.5 seconds here), so that the page is never held up. It reads them once armed, at Stop, and whenever the debugger's
+  upgrade, at most 1.5 seconds here), so that the page is never held up.
+  It reads them a second after its document has loaded, when the page has
+  opened and upgraded its own, at Stop, and whenever the debugger's
   Storage domain, which the extension may use, says the list of the
-  page's databases changed. A schema is recorded when it differs from the
-  last recorded for that database, and a database no longer listed as
-  deleted.
+  page's databases changed; only the lowest armed frame of an origin in a
+  tab reads them, since the others would read the same. A schema is
+  recorded when it differs from the last recorded for that database, and
+  a database no longer listed as deleted.
 - **Cookies.** Chrome reports with each request the cookies it considered,
   and with each response those it refused to store. With Storage on, the
   entries' cookies gain what it says (see
@@ -1065,6 +1075,28 @@ a few million characters costs well under 1% of its main thread; the agent
 reads a costlier one less often, so that its share stays at 0.4% or less.
 The test checks that the agent reads at most once a second and takes less
 than 2% of the main thread, which a slow machine still holds to.
+
+A schema read runs off the main thread, in the database's own process,
+but holds each store while it counts its records: the page's writes to the
+store, and its upgrades, wait for it. Chrome counts a store by walking
+every record, which on the same machine took 130 to 180 ms for 300,000
+records and 580 ms for 1,000,000, so the agent walks at most 20,000 records
+of a store (see [Browser messages and storage](#browser-messages-and-storage)).
+The same test gives the page of 1,000 values a database whose store holds
+500,000 records, and has the agent read its schemas again each time the
+page creates or deletes a small database, every 3 seconds; it times how
+long each of the agent's counts held its store, as the agent measures it,
+and Chrome's own count of the large store, 3 times. Over three runs on
+2026-10-29, the ranges of the three:
+
+| | A count of the agent's, median | 95th percentile, largest | Chrome's own count of 500,000 records, median |
+|---|---|---|---|
+| As is | 4.9 to 7.4 ms | 7.9 to 10.7 ms | 109 to 124 ms |
+| Main thread slowed 4x | 4.5 to 4.8 ms | 5.1 to 6.2 ms | 230 to 249 ms |
+
+The test checks that the agent's median count holds the store less than a
+quarter of the time Chrome's own count does, which compares the two on
+the machine that runs them.
 
 ### Value links
 
