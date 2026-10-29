@@ -145,6 +145,9 @@ export class ActivityRecorder {
    * @param {boolean} [opts.storage]  Storage is `changes`: Web Storage and IndexedDB schemas are recorded
    * @param {object|null} [opts.mask]  the credential masker (mask.js), or null with Mask credentials off
    * @param {() => object|null} [opts.live]  the values typed into credential fields now, as mask.liveValues() makes them
+   * @param {() => Array<{value: string, reason: string}>|null} [opts.typed]  every value a credential field held in the
+   *        last minute (PageRecorder.typedSecrets()), which storage values are masked by: a read of storage can catch
+   *        a value a page stored between two inputs; null for those `live` gives
    * @param {() => Promise<void>|null} [opts.synced]  settled once the page agents have handed over what they sent before
    * @param {(url: string) => boolean} [opts.entryFor]  whether a request to `url` is recorded as an entry
    * @param {() => boolean} [opts.asBlob]  whether a large value is stored as a blob, on a server that takes them
@@ -160,6 +163,7 @@ export class ActivityRecorder {
     storage = false,
     mask = null,
     live = () => null,
+    typed = () => null,
     synced = () => null,
     entryFor = () => true,
     asBlob = () => false,
@@ -169,7 +173,9 @@ export class ActivityRecorder {
     limits = ACTIVITY_LIMITS,
     now = () => Date.now(),
   }) {
-    Object.assign(this, { page, mask, live, synced, entryFor, asBlob, digest, send, askSchema, now });
+    Object.assign(this, { page, mask, live, typed, synced, entryFor, asBlob, digest, send, askSchema, now });
+    /** The live values storage is masked by, made again only when what typed() gives changes. */
+    this.typedLive = null;
     this.console = Boolean(console);
     this.storage = Boolean(storage);
     this.limits = limits;
@@ -276,6 +282,14 @@ export class ActivityRecorder {
     return r.changed ? r.text : urls;
   }
 
+  /** The values storage is masked by: every state of a credential field in the last minute, or those `live` gives. */
+  storageLive() {
+    const list = this.typed();
+    if (!Array.isArray(list)) return this.live();
+    if (this.typedLive?.from !== list) this.typedLive = { from: list, live: this.mask.liveValues(list) };
+    return this.typedLive.live;
+  }
+
   /**
    * A storage value as recorded: `{masked}` when it is a credential whole,
    * by its key, as a card number or as a value typed into a credential
@@ -285,7 +299,7 @@ export class ActivityRecorder {
   maskValue(key, value) {
     const { mask } = this;
     if (!mask) return value;
-    const live = this.live();
+    const live = this.storageLive();
     const trimmed = value.trim();
     const reason = mask.keyReason(key, '', value);
     if (reason) return { masked: reason };

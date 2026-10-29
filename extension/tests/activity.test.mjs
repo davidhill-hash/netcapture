@@ -77,6 +77,7 @@ function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlo
     storage,
     mask,
     live,
+    typed: () => env.typed ?? null,
     synced,
     entryFor: (url) => env.recorded(url),
     asBlob: () => asBlob,
@@ -297,6 +298,19 @@ const strings = (value) => JSON.stringify(value);
   check('a card number in a key is masked in it', () => assert.ok(events[0].detail.items.some((i) => i.key === 'cache:[masked:card]')));
   check('no credential is anywhere in the storage events', () => {
     for (const secret of ['plain-secret', '7391', PASSWORD, CARD, 'json-secret', '4242424242424242', '482913']) assert.ok(!all.includes(secret), `${secret} in ${all}`);
+  });
+}
+
+{
+  // A page that stores a password field's value at each input: a read of
+  // its storage can catch a state the field has left by the time it is
+  // masked, which its live values no longer hold.
+  const { activity, events, env } = makeRecorder();
+  env.live = [{ value: PASSWORD, reason: 'password' }];
+  env.typed = [{ value: PASSWORD, reason: 'password' }, { value: PASSWORD.slice(0, 9), reason: 'password' }];
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', ops: [{ op: 'set', key: 'remember', value: PASSWORD.slice(0, 9) }, { op: 'set', key: 'draft', value: `{"note":"${PASSWORD.slice(0, 9)}"}` }] });
+  check('a value a credential field held a moment before, as typed, is masked in storage too, whole and as a leaf', () => {
+    assert.deepEqual(events.map((e) => e.value), [{ masked: 'password' }, '{"note":"[masked:password]"}']);
   });
 }
 

@@ -1623,6 +1623,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
       storage,
       mask: run.capture.mask,
       live: () => run.capture.liveValues(),
+      // Storage by every state of a credential field in the last minute, as a page may store each.
+      typed: () => run.page.typedSecrets(),
       // Masked once the agents have handed over the values typed before, as a request is.
       synced: () => syncAgents(run),
       // A failed request's message says nothing its entry does not, when it has one.
