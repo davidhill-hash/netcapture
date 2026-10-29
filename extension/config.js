@@ -4,7 +4,7 @@
 // opt-in.
 
 import { BAKED_SERVER_BASE } from './baked.js';
-import { FRAME_LIMIT, POST_LIMIT, bodyCeiling, frameCeiling, legacyMirror, normalizePages, normalizeRecord, postCeiling, recordFromLegacy } from './policy.js';
+import { FRAME_LIMIT, POST_LIMIT, bodyCeiling, frameCeiling, legacyMirror, normalizePages, normalizeRecord, recordFromLegacy } from './policy.js';
 
 export const DEFAULTS = {
   /**
@@ -129,9 +129,10 @@ export async function loadRecord() {
  * The settings, with the body settings a capture applies derived from the
  * record: `bodies`; `maxBodyBytes` as the largest body kept, a number also
  * under No limit (see bodyCeiling() in policy.js); `maxPostBytes`, the
- * largest request body kept, which Chrome is told to hand over; and
- * `wsFrameBytes`, the most of a WebSocket frame or an event stream's
- * message kept (see postCeiling() and frameCeiling()).
+ * largest request body Chrome is told to hand over with its request, a
+ * larger one being asked for once the request is done (see POST_LIMIT);
+ * and `wsFrameBytes`, the most of a WebSocket frame or an event stream's
+ * message kept (see frameCeiling()).
  */
 export async function loadConfig() {
   const stored = await chrome.storage.local.get(DEFAULTS);
@@ -141,7 +142,7 @@ export async function loadConfig() {
     record,
     bodies: record.bodies,
     maxBodyBytes: bodyCeiling(record.maxBodyBytes),
-    maxPostBytes: postCeiling(record),
+    maxPostBytes: POST_LIMIT,
     wsFrameBytes: frameCeiling(record),
     serverBase: String(stored.serverBase || '').trim().replace(/\/+$/, ''),
     ingestSecret: String(stored.ingestSecret || '').trim(),

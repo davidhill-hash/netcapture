@@ -3524,6 +3524,63 @@ const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
 }
 
 {
+  // Request bodies Chrome did not hand over with their requests, asked for
+  // once each is done: read under the same budget as response bodies, and
+  // held in it until their entries are stored. An upload page sending many
+  // files of megabytes at once could otherwise have them all in the worker.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  let storeFirst;
+  const stored = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => {
+      stored.push([entry.request.url, entry.request.postData?.text.length ?? null]);
+      if (stored.length === 1) return new Promise((resolve) => (storeFirst = resolve));
+      return undefined;
+    },
+    send: async (_target, method, params) => {
+      if (method === 'Network.getRequestPostData') {
+        asked.push(params.requestId);
+        return { postData: 'p'.repeat(80), base64Encoded: false };
+      }
+      return {};
+    },
+  });
+  const post = async (id, headers) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      // Larger than Chrome hands over with the request: no postData here.
+      request: { url: `https://example.com/${id}`, method: 'POST', headers, hasPostData: true },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 204, mimeType: 'text/plain', headers: {} } });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
+  };
+  const first = post('p1', { 'Content-Type': 'text/plain' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = post('p2', { 'Content-Type': 'text/plain', 'Content-Length': '80' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const askedBefore = [...asked];
+  const usedBefore = budget.used;
+  storeFirst();
+  await Promise.all([first, second]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('a request body asked for once its request is done is read under the budget, and held in it until its entry is stored', () => {
+    assert.deepEqual(askedBefore, ['p1']);
+    assert.equal(usedBefore, 80);
+    assert.deepEqual(stored, [['https://example.com/p1', 80], ['https://example.com/p2', 80]]);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
+}
+
+{
   // Stop's drain files a request still waiting for room in the budget
   // without its body: what it was waiting for is not kept once it gets it.
   const budget = new BodyBudget(100);

@@ -45,7 +45,7 @@ import { createHash } from 'node:crypto';
 import { cp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { DEFAULTS, PINNED_SETTINGS, recordOf } from '../../../extension/config.js';
-import { frameCeiling, legacyMirror, postCeiling, presetRecord } from '../../../extension/policy.js';
+import { POST_LIMIT, frameCeiling, legacyMirror, presetRecord } from '../../../extension/policy.js';
 import * as h from '../lib/index.mjs';
 
 const P = 'acme-shop';
@@ -521,8 +521,8 @@ async function caseB(t, site) {
   const expected = {
     ...Object.fromEntries(PINNED_SETTINGS.map((k) => [k, settingsAtClose[k] ?? DEFAULTS[k]])),
     record: recordOf(settingsAtClose),
-    // What the record keeps of request bodies and frames, as loadConfig() derives them.
-    maxPostBytes: postCeiling(recordOf(settingsAtClose)),
+    // What Chrome hands over of request bodies, and the record keeps of frames, as loadConfig() derives them.
+    maxPostBytes: POST_LIMIT,
     wsFrameBytes: frameCeiling(recordOf(settingsAtClose)),
     // Begun before page sites could be chosen: every site, as it recorded.
     pages: 'all',

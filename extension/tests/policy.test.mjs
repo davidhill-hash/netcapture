@@ -33,7 +33,6 @@ import {
   onPageSites,
   pageIgnoreList,
   policyLine,
-  postCeiling,
   presetLabel,
   presetRecord,
   recordFromLegacy,
@@ -432,19 +431,19 @@ check('No limit is pinned as null, with the ceiling it came to', () => {
   assert.equal(policy.bodyCeiling, CHROME_BODY_CEILING);
 });
 
-check('every body with no limit keeps request bodies up to 32 MiB and frames up to 1 MiB, as Full site does', () => {
+check('every body with no limit keeps frames up to 1 MiB, as Full site does, and has request bodies handed over as any record does', () => {
   const full = withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null });
   assert.equal(fullBodies(full), true);
   assert.equal(fullBodies(presetRecord('full')), true);
-  assert.deepEqual([postCeiling(full), frameCeiling(full)], [33_554_432, 1_048_576]);
+  assert.equal(frameCeiling(full), 1_048_576);
   assert.deepEqual([POST_LIMIT, FRAME_LIMIT, FULL_FRAME_LIMIT], [1_000_000, 65_536, 1_048_576]);
   const policy = resolvePolicy({ record: full, settings: SETTINGS });
-  assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
+  assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [POST_LIMIT, 1_048_576]);
   // After the body ceiling, in the order of the design.
   assert.deepEqual(Object.keys(policy).slice(Object.keys(policy).indexOf('bodyCeiling'), Object.keys(policy).indexOf('actions')), ['bodyCeiling', 'maxPostBytes', 'wsFrameBytes']);
 });
 
-check('any other body choice keeps request bodies up to 1,000,000 bytes and frames up to 65,536, as releases 1.0 did', () => {
+check('any other body choice keeps frames up to 65,536 bytes, as releases 1.0 did', () => {
   for (const record of [
     presetRecord('network'),
     presetRecord('light'),
@@ -454,7 +453,8 @@ check('any other body choice keeps request bodies up to 1,000,000 bytes and fram
     withSwitches(presetRecord('network'), { bodies: 'none', maxBodyBytes: null }),
   ]) {
     assert.equal(fullBodies(record), false, JSON.stringify(record));
-    assert.deepEqual([postCeiling(record), frameCeiling(record)], [1_000_000, 65_536], JSON.stringify(record));
+    assert.equal(frameCeiling(record), 65_536, JSON.stringify(record));
+    assert.equal(resolvePolicy({ record, settings: SETTINGS }).maxPostBytes, POST_LIMIT, JSON.stringify(record));
   }
   assert.equal(fullBodies(null), false);
 });
@@ -492,7 +492,7 @@ check('the policy pins the request body and frame limits the capture applies, wh
   const policy = resolvePolicy({ record: full, settings: { ...SETTINGS, maxPostBytes: 1_000_000, wsFrameBytes: 65_536 } });
   assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [1_000_000, 65_536]);
   const derived = resolvePolicy({ record: full, settings: { ...SETTINGS, maxPostBytes: 'lots', wsFrameBytes: null } });
-  assert.deepEqual([derived.maxPostBytes, derived.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
+  assert.deepEqual([derived.maxPostBytes, derived.wsFrameBytes], [POST_LIMIT, 1_048_576]);
 });
 
 check('a server that did not answer is unknown, and uploads off is no server', () => {

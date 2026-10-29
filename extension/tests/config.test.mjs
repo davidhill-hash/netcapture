@@ -256,8 +256,8 @@ check('recordOf takes the stored record, or builds one from the legacy keys', ()
     assert.deepEqual([legacy.bodies, legacy.maxBodyBytes], ['none', 750_000]);
     assert.equal(legacy.record.preset, 'custom');
   });
-  check('every body with no limit keeps request bodies up to 32 MiB and frames up to 1 MiB; anything else what 1.0 kept', () => {
-    assert.deepEqual([noLimit.maxPostBytes, noLimit.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
+  check('every body with no limit keeps frames up to 1 MiB, anything else what 1.0 kept; request bodies are handed over as 1.0 had them', () => {
+    assert.deepEqual([noLimit.maxPostBytes, noLimit.wsFrameBytes], [1_000_000, 1_048_576]);
     assert.deepEqual([tenMb.maxPostBytes, tenMb.wsFrameBytes], [1_000_000, 65_536]);
     assert.deepEqual([legacy.maxPostBytes, legacy.wsFrameBytes], [1_000_000, 65_536]);
     // No setting of its own: the record decides, so a stored value of an

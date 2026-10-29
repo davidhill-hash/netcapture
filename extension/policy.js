@@ -29,18 +29,25 @@ export const CHROME_BODY_CEILING = 33_554_432;
 export const LEGACY_BODY_LIMIT = 2_000_000;
 
 /**
- * The largest request body a capture keeps, and the most of a WebSocket
- * frame or an event stream's message, in bytes, as releases 1.0 kept them:
- * Chrome hands a request body over up to the maxPostDataSize the recorder
- * enables the Network domain with (see enableDomains() in background.js),
- * and capture.js clips a frame to the length its segments are given.
+ * The largest request body Chrome hands over with its request, the
+ * maxPostDataSize the recorder enables the Network domain with (see
+ * enableDomains() in background.js), under every record, as releases 1.0
+ * told it. It is no limit on what is kept: a larger body is asked for once
+ * its request is done (see fetchPostData() in capture.js), which Chrome 156
+ * answers up to just under 32 MiB whatever maxPostDataSize says, and a
+ * form submission's body comes with its request whatever its size. A
+ * higher maxPostDataSize keeps no more, and has every body up to it held
+ * in the worker for as long as its request runs.
+ *
+ * And the most of a WebSocket frame or an event stream's message, in bytes,
+ * as releases 1.0 kept it: capture.js clips a frame to the length its
+ * segments are given.
  */
 export const POST_LIMIT = 1_000_000;
 export const FRAME_LIMIT = 65_536;
 /**
  * What a record that keeps every body with no limit (see fullBodies()), as
  * Full site does, keeps of a WebSocket frame or an event stream's message.
- * Its request bodies are kept up to CHROME_BODY_CEILING, as its responses are.
  */
 export const FULL_FRAME_LIMIT = 1_048_576;
 
@@ -264,9 +271,8 @@ export function bodyCeiling(cap) {
 /**
  * Whether `record` keeps every body with no limit: Bodies All and Cap No
  * limit, Full site's bodies, which is how a person asks for every body as
- * large as Chrome keeps it. Its request bodies and frames are then kept as
- * large too (see postCeiling() and frameCeiling()): a request body up to
- * Chrome's ceiling, and frames up to FULL_FRAME_LIMIT.
+ * large as Chrome keeps it. Its frames are then kept as large too, up to
+ * FULL_FRAME_LIMIT (see frameCeiling()).
  */
 export function fullBodies(record) {
   return record?.bodies === 'all' && record?.maxBodyBytes === null;
@@ -285,11 +291,6 @@ export function fullBodies(record) {
  */
 export function usesBlobs(policy) {
   return fullBodies(policy) && (policy.server?.blobs === true || policy.server === 'unknown');
-}
-
-/** The largest request body kept under `record`, in bytes. */
-export function postCeiling(record) {
-  return fullBodies(record) ? CHROME_BODY_CEILING : POST_LIMIT;
 }
 
 /** The most of a WebSocket frame or an event stream's message kept under `record`, in bytes. */
@@ -434,7 +435,7 @@ export function pagesLabel(pages) {
  * `record` is the person's choice (see normalizeRecord()); `settings` holds
  * maskCredentials, redactSecrets, scope, includeUrls, excludeUrls and
  * pageIgnore, and the maxPostBytes and wsFrameBytes the capture applies,
- * which are otherwise those the record gives (see postCeiling() and
+ * which are otherwise POST_LIMIT and what the record gives (see
  * frameCeiling());
  * `maskRules` is the version of the masking rules (RULES in mask.js), pinned
  * when credentials are masked, so that an entry without `_masked` reads as
@@ -478,7 +479,7 @@ export function resolvePolicy({ record, settings = {}, maskRules = null, server 
     bodyCeiling: bodyCeiling(chosen.maxBodyBytes),
     // What the capture applies, which its pinned settings say: a capture
     // begun before these were pinned applied those of release 1.0.
-    maxPostBytes: Number.isSafeInteger(settings.maxPostBytes) ? settings.maxPostBytes : postCeiling(chosen),
+    maxPostBytes: Number.isSafeInteger(settings.maxPostBytes) ? settings.maxPostBytes : POST_LIMIT,
     wsFrameBytes: Number.isSafeInteger(settings.wsFrameBytes) ? settings.wsFrameBytes : frameCeiling(chosen),
     ...resolved,
     ...(anyPageStream ? { pages: normalizePages(pages) } : {}),

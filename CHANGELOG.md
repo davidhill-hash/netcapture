@@ -238,12 +238,14 @@ project uses [Semantic Versioning](https://semver.org/).
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
 - With **Response bodies** set to everything and **Largest body to keep**
-  set to No limit, the bodies a capture of a whole site keeps, request bodies
-  are kept up to 32 MiB, where otherwise 1,000,000 bytes, and a WebSocket
-  frame or an event stream's message up to 1 MiB, where otherwise 65,536
-  bytes. The policy pins both, as `maxPostBytes` and `wsFrameBytes`, and a
-  capture resumed after a service worker restart keeps those it started
-  with.
+  set to No limit, the bodies a capture of a whole site keeps, a WebSocket
+  frame or an event stream's message is kept up to 1 MiB, where otherwise
+  65,536 bytes. The policy pins it as `wsFrameBytes`, and as `maxPostBytes`
+  the size up to which Chrome hands a request body over with its request,
+  1,000,000 bytes under every setting, as in release 1.0: Chrome hands a
+  larger one over once its request is done, up to just under 32 MiB. A
+  capture resumed after a service worker restart keeps the limits it
+  started with.
 - The extension stores large bodies once per project on a server that
   offers the `blobs` feature, for a capture that keeps every body with no
   limit (**Response bodies** set to everything and **Largest body to keep**
@@ -279,7 +281,9 @@ project uses [Semantic Versioning](https://semver.org/).
   fit beside those being read waits for them, and is kept as unavailable
   when Chrome has discarded it meanwhile; one whose length Chrome did not
   report beforehand, as from the cache, counts as large as the largest body
-  kept until it is read. Body reads Chrome has not answered for 5 seconds,
+  kept until it is read. A request body Chrome hands over once its request
+  is done, as it does one of more than 1,000,000 bytes, is read under the
+  same budget, counted as large as its Content-Length says, or 32 MiB. Body reads Chrome has not answered for 5 seconds,
   as of a tab showing a dialog, give their room back, and their tab reads
   no more until they answer, so that one stuck tab does not hold up every
   other tab's bodies. A page that loads many bodies of up to 32 MiB at

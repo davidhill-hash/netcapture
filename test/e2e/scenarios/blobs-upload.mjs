@@ -164,8 +164,8 @@ await h.scenario('blobs-upload', async (t) => {
   const leftAfter = (await ext.queueCounts()).byCapture[first.captureId] ?? null;
 
   t.check(
-    'the policy pins the blobs the server offered, and request bodies up to 32 MiB and frames up to 1 MiB',
-    first.policy?.server?.blobs === true && first.policy.maxPostBytes === 33_554_432 && first.policy.wsFrameBytes === 1_048_576 && first.policy.maxBodyBytes === null,
+    'the policy pins the blobs the server offered, and frames up to 1 MiB, request bodies handed over with their requests up to 1,000,000 bytes',
+    first.policy?.server?.blobs === true && first.policy.maxPostBytes === 1_000_000 && first.policy.wsFrameBytes === 1_048_576 && first.policy.maxBodyBytes === null,
     json(first.policy),
   );
   t.check('the popup counts the blobs waiting while it records', typeof first.popup.blobs === 'string' && /^\d+ \(/.test(first.popup.blobs), json(first.popup.blobs));

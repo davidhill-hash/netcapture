@@ -1352,10 +1352,10 @@ const entry = (path) => ({
     assert.equal(policy.bodyCeiling, 33_554_432);
   });
   check('and the capture keeps a binary body larger than the 2,000,000 bytes of the legacy keys', () => assert.ok(asked));
-  check('every body with no limit pins request bodies up to 32 MiB and frames up to 1 MiB, and Chrome hands request bodies over up to it', () => {
-    assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [33_554_432, 1_048_576]);
+  check('every body with no limit pins frames up to 1 MiB, and has Chrome hand request bodies over with their requests up to 1,000,000 bytes, as any record does', () => {
+    assert.deepEqual([policy.maxPostBytes, policy.wsFrameBytes], [1_000_000, 1_048_576]);
     assert.ok(enabled.length > 0);
-    assert.deepEqual([...new Set(enabled.map((c) => c.params.maxPostDataSize))], [33_554_432]);
+    assert.deepEqual([...new Set(enabled.map((c) => c.params.maxPostDataSize))], [1_000_000]);
   });
 }
 

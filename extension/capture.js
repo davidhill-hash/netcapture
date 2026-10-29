@@ -143,6 +143,24 @@ export class BodyBudget {
  */
 export const BODY_LEND_MS = 5_000;
 
+/**
+ * The most a request body asked of Chrome once its request is done can hold
+ * (see fetchPostData()), in bytes, which one of unknown length is counted as
+ * until it is read: Chrome 156 hands over none of 32 MiB or more, at any
+ * maxPostDataSize (measured in headless Chrome, design 2.5).
+ */
+const POST_READ_MAX = 33_554_432;
+
+/** A request's Content-Length, as its headers on the wire or as the page set them say, or 0. */
+function postLength(record) {
+  for (const headers of [record.extraRequestHeaders, record.requestHeaders]) {
+    const value = headers?.find((h) => h.name.toLowerCase() === 'content-length')?.value;
+    const n = Number(value);
+    if (value != null && Number.isSafeInteger(n) && n > 0) return Math.min(n, POST_READ_MAX);
+  }
+  return 0;
+}
+
 /** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
 const PAGE_TITLE_MAX_CHARS = 300;
 /**
@@ -1479,6 +1497,7 @@ export class Capture {
    */
   async finish(req, hop, { skipBody = false } = {}) {
     try {
+      await this.makeRoom(hop, { body: !skipBody && this.shouldFetchBody(hop) });
       await this.fetchPostData(hop);
       if (!skipBody) hop.body = await this.readBody(hop);
       const synced = this.agentsSynced();
@@ -2130,19 +2149,14 @@ export class Capture {
    */
   async readBody(record) {
     if (this.shouldFetchBody(record)) {
-      // A body whose length Chrome did not report beforehand, as one served
-      // from the cache, is counted as large as a body the capture keeps can
-      // be until it is read: asked for as 0 bytes, any number of them were
-      // read at once, whatever the budget held.
-      const reported = record.decodedLength || record.encodedLength || 0;
-      const ceiling = Number.isFinite(this.config.maxBodyBytes) ? this.config.maxBodyBytes : BODIES_IN_FLIGHT;
-      if (this.budget) record.permit = await this.roomToRead(record.tabId, reported || ceiling);
-      const body = await this.readLending(record);
+      const body = await this.lending(record.tabId, record.permit, () => this.fetchBody(record));
       // Then counted as what it holds: when that is more than Chrome said,
-      // and whatever it is when Chrome said nothing.
+      // and whatever it is when Chrome said nothing (see makeRoom()).
       if (record.permit) {
         const held = body?.text == null ? 0 : body.base64 ? base64Bytes(body.text) : body.text.length;
-        if (held > record.permit.size || !reported) record.permit.resize(held);
+        const reported = record.decodedLength || record.encodedLength || 0;
+        record.room.body = held > reported || !reported ? held : reported;
+        record.permit.resize(record.room.post + record.room.body);
       }
       // Chrome hands over as base64 a body of no type, whatever it holds, and
       // one of some types of text, such as application/x-ndjson: it is kept
@@ -2161,6 +2175,30 @@ export class Capture {
   }
 
   /**
+   * Take the room in the budget of bodies in flight that a hop's reads need,
+   * at once, as one permit, which the hop holds until its entry is stored:
+   * for its request body, when Chrome did not hand it over with the request
+   * (see fetchPostData()), and for its response body, when `body` is to be
+   * read. Each counts as large as it is said to be, its Content-Length or
+   * the length Chrome reported, or else as large as such a body can be: a
+   * request body POST_READ_MAX, a response body the largest kept (asked
+   * for as 0 bytes, any number of bodies of no reported length, as those
+   * served from the cache, were read at once, whatever the budget held).
+   * Each read counts its body again as what it holds. Asked for as two
+   * permits, hops holding the first could each wait for the second, for
+   * ever.
+   */
+  async makeRoom(hop, { body }) {
+    if (!this.budget) return;
+    const post = hop.postData == null && hop.hasPostData ? postLength(hop) || POST_READ_MAX : 0;
+    const ceiling = Number.isFinite(this.config.maxBodyBytes) ? this.config.maxBodyBytes : BODIES_IN_FLIGHT;
+    const response = body ? hop.decodedLength || hop.encodedLength || ceiling : 0;
+    if (!post && !response) return;
+    hop.room = { post, body: response };
+    hop.permit = await this.roomToRead(hop.tabId, post + response);
+  }
+
+  /**
    * A permit of the budget for a body of `bytes` of tab `tabId`, once none
    * of that tab's reads is stalled (see BODY_LEND_MS): a permit granted
    * while one was is given back, and asked for again once they answer.
@@ -2175,13 +2213,13 @@ export class Capture {
   }
 
   /**
-   * fetchBody(), its permit's room lent back to the budget when Chrome has
-   * not answered within lendAfterMs, and the tab marked stalled until it
-   * does (see BODY_LEND_MS). readBody() counts the body again once read.
+   * `read()`, a read of a body of tab `tabId` from Chrome, with `permit`'s
+   * room lent back to the budget when Chrome has not answered within
+   * lendAfterMs, and the tab marked stalled until it does (see
+   * BODY_LEND_MS). The caller counts the body again once read.
    */
-  async readLending(record) {
-    const { permit, tabId } = record;
-    if (!permit) return this.fetchBody(record);
+  async lending(tabId, permit, read) {
+    if (!permit) return read();
     let stall = null;
     const timer = setTimeout(() => {
       stall = this.stalled.get(tabId);
@@ -2194,7 +2232,7 @@ export class Capture {
       permit.resize(0);
     }, this.lendAfterMs);
     try {
-      return await this.fetchBody(record);
+      return await read();
     } finally {
       clearTimeout(timer);
       if (stall && --stall.count === 0) {
@@ -2204,18 +2242,31 @@ export class Capture {
     }
   }
 
+  /**
+   * A request body Chrome did not hand over with its request, asked for now
+   * that the request is done: one larger than the maxPostDataSize Chrome was
+   * told (POST_LIMIT in policy.js), or sent as a Blob. Chrome 156 hands over
+   * one of up to just under 32 MiB so, at any maxPostDataSize; a larger one,
+   * or one the request no longer has, is not kept. Read under the budget of
+   * bodies in flight, as a response body is (see makeRoom()), and counted
+   * as what it holds until its entry is stored.
+   */
   async fetchPostData(record) {
     if (record.postData != null || !record.hasPostData) return;
     try {
-      const result = await this.send(record.target, 'Network.getRequestPostData', {
-        requestId: record.requestId,
-      });
+      const result = await this.lending(record.tabId, record.permit, () =>
+        this.send(record.target, 'Network.getRequestPostData', { requestId: record.requestId }),
+      );
       if (result?.postData != null) {
         record.postData = result.postData;
         record.postBase64 = result.base64Encoded === true;
       }
     } catch {
       /* the request is gone; emit the entry without post data */
+    }
+    if (record.permit) {
+      record.room.post = record.postData == null ? 0 : record.postBase64 ? base64Bytes(record.postData) : record.postData.length;
+      record.permit.resize(record.room.post + record.room.body);
     }
   }
 
