@@ -1111,7 +1111,10 @@ masked.
   holds in this browser is never held as one string: Chrome holds a string
   of at most about 512 MiB, and a capture with bodies of up to 32 MiB can
   hold more. Release 1.0.1 made the file one string, and handed it over as a
-  data URL in base64. The document stays open until the download is done.
+  data URL in base64. The document stays open until the download is done,
+  also across a restart of the service worker while the Save As dialog is
+  open: the downloads under way are kept in the extension's session
+  storage, and the next worker holds each that Chrome is still reading.
 
 ## Permissions
 

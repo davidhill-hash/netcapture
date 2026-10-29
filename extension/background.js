@@ -271,6 +271,8 @@ let keepaliveChain = Promise.resolve();
 function syncKeepalive() {
   keepaliveChain = keepaliveChain.then(async () => {
     try {
+      // A Save .har an earlier worker left downloading is counted first.
+      await savesRestored;
       const open = await chrome.offscreen.hasDocument?.();
       if (keepaliveWanted()) {
         if (open) return;
@@ -2820,6 +2822,59 @@ let savesUnderWay = 0;
 const saveUrls = new Map();
 /** How long a Save .har's file is held at most, should Chrome never say its download ended. */
 const SAVE_HELD_MS = 60 * 60_000;
+/**
+ * The chrome.storage.session key of the Save .har downloads under way, by
+ * id, with the object URL each reads: what a worker restarted meanwhile
+ * needs to keep the offscreen document, which holds the file, open until
+ * Chrome is done reading it, as while the person keeps the Save As dialog
+ * open. Chrome clears session storage, and closes the document, when the
+ * extension is reloaded.
+ */
+const SAVES_KEY = 'netcaptureSaves';
+
+/**
+ * Hold a Save .har's file for download `id` until it is done (see
+ * letGoOfSave()), or SAVE_HELD_MS at most, and keep the offscreen document
+ * open meanwhile.
+ */
+function holdSave(id, url) {
+  if (saveUrls.has(id)) return;
+  savesUnderWay += 1;
+  const timer = setTimeout(() => letGoOfSave(id), SAVE_HELD_MS);
+  saveUrls.set(id, { url, timer });
+}
+
+/** Write the downloads under way to session storage, for a restarted worker. Best-effort. */
+function noteSaves() {
+  const saves = Object.fromEntries([...saveUrls].map(([id, { url }]) => [id, url]));
+  return chrome.storage.session.set({ [SAVES_KEY]: saves }).catch(() => {});
+}
+
+/**
+ * Take over the Save .har downloads an earlier worker left under way: each
+ * Chrome still reads is held as this worker's own, and the file of each it
+ * is done with let go. Before this worker first opens or closes the
+ * offscreen document (see syncKeepalive()), which would otherwise close it
+ * under a download whose Save As dialog is still open, and take the file
+ * with it, and with nothing to say so.
+ */
+async function restoreSaves() {
+  try {
+    const { [SAVES_KEY]: saves = {} } = await chrome.storage.session.get(SAVES_KEY);
+    const ids = Object.keys(saves ?? {});
+    if (!ids.length) return;
+    for (const key of ids) {
+      const id = Number(key);
+      const [item] = (await chrome.downloads.search({ id }).catch(() => [])) ?? [];
+      if (item?.state === 'in_progress') holdSave(id, saves[key]);
+      else revokeSave(saves[key]);
+    }
+    await noteSaves();
+  } catch (err) {
+    console.warn('[har] saves', String(err));
+  }
+}
+const savesRestored = restoreSaves();
 
 /**
  * Save what a capture holds in this browser as a HAR file. The offscreen
@@ -2852,9 +2907,11 @@ async function downloadLocal(captureId) {
     if (!made?.url) throw new Error(`Save .har: ${made?.error ?? 'the file could not be made'}`);
     url = made.url;
     const id = await chrome.downloads.download({ url, filename: `${captureId || 'capture'}.har`, saveAs: true });
-    const timer = setTimeout(() => letGoOfSave(id), SAVE_HELD_MS);
-    saveUrls.set(id, { url, timer });
     downloading = true;
+    // Counted as the download's from now on, rather than the making's.
+    savesUnderWay -= 1;
+    holdSave(id, url);
+    await noteSaves();
     return { entries: made.entries };
   } finally {
     // Not downloaded: nothing reads it.
@@ -2874,6 +2931,7 @@ function letGoOfSave(id) {
   clearTimeout(held.timer);
   savesUnderWay = Math.max(0, savesUnderWay - 1);
   revokeSave(held.url);
+  noteSaves();
   syncKeepalive();
 }
 

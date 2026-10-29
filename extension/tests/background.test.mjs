@@ -46,6 +46,7 @@ const commands = []; // every command sent to a session: { target, method, param
 const sessions = new Map(); // `${tabId}:${sessionId}` -> TargetInfo of a frame or worker Chrome auto-attached
 const bodies = {}; // requestId -> body; a body not listed is never sent
 const downloads = []; // what Save .har handed to chrome.downloads
+downloads.inProgress = new Set(); // the ids of those Chrome is still reading
 /** The object URLs the offscreen document made, to the Blob each names, until revoked. */
 const objectUrls = new Map();
 /** Downloads Chrome has not said are done; unless held, each is done a moment after it starts. */
@@ -224,11 +225,16 @@ globalThis.chrome = {
   downloads: {
     download: async (options) => {
       const id = downloads.push(options);
-      const done = () => listeners.downloadChanged?.({ id, state: { previous: 'in_progress', current: 'complete' } });
+      downloads.inProgress.add(id);
+      const done = () => {
+        downloads.inProgress.delete(id);
+        listeners.downloadChanged?.({ id, state: { previous: 'in_progress', current: 'complete' } });
+      };
       if (savesHeld.hold) savesHeld.pending.push(done);
       else setTimeout(done, 0);
       return id;
     },
+    search: async ({ id }) => (id >= 1 && id <= downloads.length ? [{ id, state: downloads.inProgress.has(id) ? 'in_progress' : 'complete' }] : []),
     onChanged: event('downloadChanged'),
   },
   scripting: {
@@ -5530,6 +5536,34 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       });
     }
     storage.record = FULL;
+  }
+
+  {
+    // A worker restarted while Chrome still reads a Save .har's file, as
+    // while the person keeps the Save As dialog open: the file is the
+    // offscreen document's, which the new worker keeps open until the
+    // download is done, when it lets the file go. Closed as soon as nothing
+    // recorded or uploaded, the document took the file with it.
+    savesHeld.hold = true;
+    await send({ type: 'download', captureId: null });
+    const { url } = downloads.at(-1);
+    const id = downloads.length;
+    const stoppedWorker = listeners.downloadChanged;
+    await import('../background.js?save-restart');
+    // Time for the new worker's start, and the drain it runs after.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const afterRestart = { open: keepalive.open, held: objectUrls.has(url) };
+    savesHeld.hold = false;
+    for (const done of savesHeld.pending.splice(0)) done();
+    await until(() => !keepalive.open, 'the offscreen document closed after the download');
+    // The stopped worker's own timer for the file, which a stopped worker
+    // does not have, let go so that Node exits.
+    stoppedWorker({ id, state: { previous: 'in_progress', current: 'complete' } });
+    check("a worker restarted while a Save .har is downloading keeps the offscreen document, and its file, until the download is done", () => {
+      assert.deepEqual(afterRestart, { open: true, held: true });
+      assert.equal(objectUrls.has(url), false);
+      assert.deepEqual(sessionStorage.netcaptureSaves ?? {}, {});
+    });
   }
 
   {

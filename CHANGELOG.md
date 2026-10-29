@@ -892,7 +892,9 @@ project uses [Semantic Versioning](https://semver.org/).
   of it, where it made the whole HAR one string, and a data URL of that in
   base64: what a capture holds in this browser is no longer bounded by the
   longest string Chrome holds, about 512 MiB, nor held three times over in
-  the service worker's memory while it is saved.
+  the service worker's memory while it is saved. The document, and the
+  file, stay until Chrome is done reading it, also when the service worker
+  restarts while the Save As dialog is open.
 - The extension's IndexedDB queue is version 4, keyed by capture, with page
   activity queued beside the entries, and the bodies kept as blobs for a
   server with the `blobs` feature. What 1.0.0 and 1.0.1 left queued is
