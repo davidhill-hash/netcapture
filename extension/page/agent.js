@@ -2316,12 +2316,14 @@
   // field at each input stores each of its states, which a read can catch
   // at any one, its first characters too, and nothing of them is in the
   // worker after a restart, nor of what was typed before Start. A stored
-  // value that is one, as it is, URI-encoded or JSON-escaped, is sent as
-  // { masked: reason }; one that holds one of at least mask.LIVE_MIN
-  // characters, in any form the masker reads a request body's values in (a
-  // JSON leaf, escapes and all, a form's or a query's field, XML, text), has
-  // it masked there by the masker itself, the rest of its bytes as they
-  // were, and is sent as { text }. Either carries the fingerprint of what
+  // value that is one, however short, as it is, URI-encoded, JSON-escaped or
+  // as JSON.stringify() writes it, quotes and all, is sent as { masked:
+  // reason } (mask.storedReason()); one that holds one of at least
+  // mask.LIVE_MIN characters, in any form the masker reads a request body's
+  // values in (a JSON leaf, escapes and all, a form's or a query's field,
+  // XML, text), a JSON string read as JSON, has it masked there by the
+  // masker itself (mask.maskStored()), the rest of its bytes as they were,
+  // and is sent as { text }. Either carries the fingerprint of what
   // was stored (page/storage.js), so that the worker tells one state
   // written over another. The worker masks the rest as before, by the
   // values typed in other frames too.
@@ -2367,17 +2369,17 @@
     const masked = (reason) => ({ masked: reason, fingerprint: storageReader.fingerprint(value) });
     const reason = typedStates.get(value) ?? typedStates.get(value.trim());
     if (reason) return masked(reason);
-    if (typeof mask?.maskText !== 'function' || typeof mask.liveValues !== 'function') return value;
+    if (typeof mask?.storedReason !== 'function') return value;
     typedLive ??= mask.liveValues([...typedStates].map(([v, r]) => ({ value: v, reason: r })));
-    // One, URI-encoded, with + for its spaces, or JSON-escaped.
-    const hit = typedLive.exact?.get(value) ?? typedLive.exact?.get(value.trim());
-    if (hit) return masked(hit.reason);
+    // One however short, URI-encoded, as a JSON string or JSON-escaped.
+    const whole = mask.storedReason(value, typedLive, typedStates);
+    if (whole) return masked(whole);
     // What the masker would find a typed value in, it masks, however it is
     // written: the masker says which values those may be, rather than a look
     // for the values as they were typed, which misses one written encoded.
-    if (typeof mask.mayHoldLive === 'function' && !mask.mayHoldLive(value, typedLive)) return value;
-    const r = mask.maskText(value, '', typedLive);
-    return r.changed ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
+    if (!mask.mayHoldLive(value, typedLive)) return value;
+    const r = mask.maskStored(value, typedLive);
+    return r ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
   }
 
   /** Start, or start afresh: a baseline of each area, its schemas once the page has loaded, and a read every so often. */

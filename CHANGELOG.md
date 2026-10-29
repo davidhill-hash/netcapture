@@ -788,11 +788,13 @@ project uses [Semantic Versioning](https://semver.org/).
   field at each input leaves: the page agent keeps every value a
   credential field of its document held, and one already in a field at
   Start or filled in by a password manager, for the document's life, and
-  masks by them before it sends what it read, in every form the masker
-  finds them in a request body (URI-encoded, in a form's or a query's
-  field, in JSON with its escapes, in XML), so that a restart of the
-  service worker loses none; otherwise leaf by leaf as a request body is;
-  keys as free text. Values stored under other names,
+  masks by them before it sends what it read, a value that is one whole
+  as it is, URI-encoded, JSON-escaped or as `JSON.stringify()` writes it,
+  quotes and all, and one inside in every form the masker finds them in a
+  request body (URI-encoded, in a form's or a query's field, in JSON with
+  its escapes, in XML), so that a restart of the service worker loses
+  none; otherwise leaf by leaf as a request body is, a JSON string by what
+  it holds; keys as free text. Values stored under other names,
   sign-in tokens among them, are kept, which the popup says beside the
   switch. Storage alone registers the agent, which records no action
   then. The `background-stream` browser test measures what reading costs,

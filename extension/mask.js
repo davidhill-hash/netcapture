@@ -1902,6 +1902,88 @@
     return plain.some((s) => text.includes(s));
   }
 
+  // --- what a page stores -------------------------------------------------
+  //
+  // A page that keeps what a credential field holds in its storage at each
+  // input stores each state of it, written as the page writes a value: as
+  // it is, URI-encoded, or as JSON.stringify() writes it, quotes and all,
+  // as a useLocalStorage-style hook does. The page agent masks what a page
+  // stores by every state a credential field of its document held
+  // (page/agent.js), and the worker by those of the last minute
+  // (activity.js), both through storedReason() and maskStored().
+
+  /**
+   * The longest stored value, trimmed, read whole in the ways a page writes
+   * one (see wholeReadings()): a typed value of LIVE.valueChars (8,192)
+   * characters, each URI-encoded as up to 9 (%XX for each of its UTF-8
+   * bytes), in quotes. Longer, it cannot be one.
+   */
+  const WHOLE_CHARS = 9 * 8192 + 2;
+
+  /**
+   * A stored value read whole, in each way a page writes a value whole: as
+   * it is, trimmed, and when it is written so, as the string a JSON string
+   * holds (JSON.stringify(), quotes and all), as JSON-escaped text without
+   * its quotes, and URI-encoded, with %20 or + for its spaces; each of those
+   * trimmed too.
+   */
+  function wholeReadings(value) {
+    const s = value.trim();
+    const readings = new Set([value, s]);
+    if (s.length > WHOLE_CHARS) return readings;
+    const read = (decode) => {
+      try {
+        const r = decode();
+        if (typeof r === 'string') readings.add(r).add(r.trim());
+      } catch {
+        // Not written so.
+      }
+    };
+    if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) read(() => JSON.parse(s));
+    if (s.includes('\\')) read(() => JSON.parse(`"${s}"`));
+    if (s.includes('%')) read(() => decodeURIComponent(s));
+    if (s.includes('+')) read(() => decodeURIComponent(s.replace(/\+/g, ' ')));
+    return readings;
+  }
+
+  /**
+   * The reason a value a page stored is masked for whole, or null: when it
+   * is, read whole in a way a page writes a value (see wholeReadings()), a
+   * live value (`live`, from liveValues()), or, with `states`, a Map from
+   * values to their reasons, one of those however short, as the page agent
+   * keeps every state a credential field of its document held.
+   */
+  function storedReason(value, live, states = null) {
+    if (typeof value !== 'string' || !value) return null;
+    const ready = liveOf(live);
+    if (!ready && !states?.size) return null;
+    for (const reading of wholeReadings(value)) {
+      const reason = states?.get(reading) ?? ready?.exact.get(reading)?.reason;
+      if (reason) return reason;
+    }
+    return null;
+  }
+
+  /**
+   * A value a page stored, masked in parts as a request body of no type is
+   * (see maskText()), by `live` (liveValues()) too; a JSON string, as
+   * JSON.stringify() writes a value, by what it holds read so, JSON, a
+   * form or text, where that is written in it. Returns { text }, what was
+   * found masked and the rest of its bytes as they were, or null when
+   * nothing was.
+   */
+  function maskStored(value, live) {
+    if (typeof value !== 'string') return null;
+    const ready = liveOf(live);
+    const leaves = value.length <= PARSE_LIMIT && /^\s*"/.test(value) ? jsonLeaves(value) : null;
+    const edits =
+      leaves?.length === 1
+        ? textEdits(leaves[0].value, '', ready, false).map((e) => ({ ...e, ...viewEdit(leaves[0].view, e.start, e.end, e.text) }))
+        : textEdits(value, '', ready, false);
+    const out = splice(value, edits);
+    return out.changed ? { text: out.text } : null;
+  }
+
   /** Types of text: text/*, and JSON, XML, urlencoded forms and GraphQL, also as a suffix (application/soap+xml). */
   const TEXT_TYPE = /^\s*(?:text\/|[\w.+-]+\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql)\s*(?:;|$))/i;
 
@@ -2130,6 +2212,8 @@
     cardIn,
     liveValues,
     mayHoldLive,
+    storedReason,
+    maskStored,
     leavesOf,
     nestedLeaves,
     maskUrl,

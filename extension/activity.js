@@ -390,8 +390,10 @@ export class ActivityRecorder {
   /**
    * A storage value as recorded: `{masked}` when it is a credential whole,
    * by its key, as a card number or as a value typed into a credential
-   * field; a URL masked as one; otherwise masked leaf by leaf (a JSON value,
-   * urlencoded fields) or as text, the rest of its bytes as they were.
+   * field, as it is or written whole as a page writes one (URI-encoded, as
+   * a JSON string; mask.storedReason()); a URL masked as one; otherwise
+   * masked leaf by leaf (a JSON value, a JSON string's, urlencoded fields)
+   * or as text, the rest of its bytes as they were (mask.maskStored()).
    */
   maskValue(key, value) {
     const { mask } = this;
@@ -401,11 +403,10 @@ export class ActivityRecorder {
     const reason = mask.keyReason(key, '', value);
     if (reason) return { masked: reason };
     if (mask.cardsAllowed(key, '') && mask.isCardNumber(trimmed)) return { masked: 'card' };
-    const hit = live?.exact?.get(value) ?? live?.exact?.get(trimmed);
-    if (hit) return { masked: hit.reason };
+    const typed = mask.storedReason(value, live);
+    if (typed) return { masked: typed };
     if (ABSOLUTE.test(value) && !/\s/.test(trimmed)) return mask.maskUrl(value, live);
-    const r = mask.maskText(value, '', live);
-    return r.changed ? r.text : value;
+    return mask.maskStored(value, live)?.text ?? value;
   }
 
   // --- the browser's log ------------------------------------------------------------------

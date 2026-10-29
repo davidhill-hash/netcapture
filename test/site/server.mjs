@@ -2407,8 +2407,10 @@ const pages = {
    * Content-Security-Policy (img-src 'self') refuses, which the browser
    * logs. What is typed into its password field is stored under `remember`,
    * and again under `resume`, URL-encoded in the query of a path to come
-   * back to, and under `form`, in JSON whose characters outside ASCII are
-   * escapes (`\u00e9`), as some encoders write it, at each input.
+   * back to, under `form`, in JSON whose characters outside ASCII are
+   * escapes (`\u00e9`), as some encoders write it, and under `quoted` as
+   * JSON.stringify() writes it, quotes and all, as a hook that keeps a
+   * field's value in localStorage does, at each input.
    * Change sets `theme` to light, removes `draft` and clears sessionStorage
    * (data-changed); New database creates `cache` (data-db); Drop database
    * deletes it (data-dropped). Slow upgrade creates `slow`, upgrades it in
@@ -2448,6 +2450,7 @@ const pages = {
          localStorage.setItem('remember', v);
          localStorage.setItem('resume', '/storage?step=2&v=' + encodeURIComponent(v));
          localStorage.setItem('form', JSON.stringify({ step: 2, v }).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+         localStorage.setItem('quoted', JSON.stringify(v));
        });
        document.getElementById('change').addEventListener('click', () => {
          localStorage.setItem('theme', 'light');

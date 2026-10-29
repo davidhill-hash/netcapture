@@ -1407,5 +1407,51 @@ check('the masker is a classic script that defines netcaptureMask and nothing el
   });
 }
 
+{
+  // What a page stores, as the page agent and the worker mask it
+  // (page/agent.js, activity.js): a page that keeps a password field in
+  // localStorage at each input stores each state of it, as the page writes
+  // a value: as it is, URI-encoded, or as JSON.stringify() writes it,
+  // quotes and all, as a useLocalStorage-style hook does.
+  const typed = 'C@rr3ct-Horse é+x';
+  const states = new Map([...typed].map((_, i) => [typed.slice(0, i + 1), 'password']));
+  const live = M.liveValues([...states].map(([value, reason]) => ({ value, reason })));
+  const ascii = (json) => json.replace(/[\u0080-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const whole = {
+    'as it is': (v) => v,
+    'padded': (v) => ` ${v}\n`,
+    'URI-encoded': (v) => encodeURIComponent(v),
+    'URI-encoded, + for spaces': (v) => encodeURIComponent(v).replace(/%20/g, '+'),
+    'as JSON.stringify() writes it': (v) => JSON.stringify(v),
+    'as JSON.stringify() writes it, escapes for what is not ASCII': (v) => ascii(JSON.stringify(v)),
+    'JSON-escaped, without quotes': (v) => JSON.stringify(v).slice(1, -1),
+  };
+  const missed = [];
+  for (const state of states.keys()) {
+    for (const [how, write] of Object.entries(whole)) if (M.storedReason(write(state), live, states) !== 'password') missed.push(`${how}: ${JSON.stringify(write(state))}`);
+  }
+  check('a stored value is masked whole when it is a state a credential field held, however short, in each way a page writes a value whole', () => assert.deepEqual(missed, []));
+  check('by the live values alone, as the worker masks, from 4 characters on', () => {
+    for (const [how, write] of Object.entries(whole)) {
+      assert.equal(M.storedReason(write('C@rr'), live), 'password', how);
+      assert.equal(M.storedReason(write('C@r'), live), null, how);
+    }
+  });
+  check('and not when it is other text, or holds a state only in part', () => {
+    for (const other of ['"C@rx"', 'C%40rx', '"dark"', '"C@rr', '{"v":"C@rr"}', 'x=C%40rr', '', '%E0%A4%A']) assert.equal(M.storedReason(other, live, states), null, other);
+    assert.equal(M.storedReason('"C@rr"', null, null), null);
+  });
+  check('a JSON string is read as what it holds: JSON or a form in it holding a typed value of 4 or 5 characters has it masked there, the rest as it was', () => {
+    same(M.maskStored(JSON.stringify(JSON.stringify({ v: 'C@rr', n: 1 })), live), { text: JSON.stringify(JSON.stringify({ v: PW, n: 1 })) });
+    same(M.maskStored(JSON.stringify(`a=1&v=${encodeURIComponent('C@rr3')}`), live), { text: JSON.stringify(`a=1&v=${PW_URL}`) });
+  });
+  check('and text in it, a typed value of 6 characters or more, and as a body is, by the names of credentials, its closing quote kept', () => {
+    same(M.maskStored(JSON.stringify('note C@rr3ct ok'), live), { text: JSON.stringify(`note ${PW} ok`) });
+    same(M.maskStored(JSON.stringify('password=hunter2'), null), { text: JSON.stringify(`password=${PW_URL}`) });
+    assert.equal(M.maskStored('"dark"', live), null);
+    assert.equal(M.maskStored('{"theme":"dark"}', live), null);
+  });
+}
+
 console.log(results.join('\n'));
 console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

@@ -768,6 +768,7 @@ try {
       "localStorage.setItem('remember', v);",
       "localStorage.setItem('resume', '/storage?step=2&v=' + encodeURIComponent(v));",
       "localStorage.setItem('form', JSON.stringify({ step: 2, v }).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));",
+      "localStorage.setItem('quoted', JSON.stringify(v));",
       "localStorage.setItem('password', S.password);",
       "indexedDB.open(name, version)",
       "createIndex('by_title', 'title', { unique: false })",

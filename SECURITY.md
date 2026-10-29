@@ -120,9 +120,11 @@ usually act as the recorded user until those sessions expire.
   memory only, the agent masks by every value a credential field of its
   document held, as typed, for as long as the document lives, one already
   in a field at Start or filled in by a password manager among them: a
-  stored value that is one, however short, whole, and one of 4 characters
-  or more wherever the masker finds it in a request body, URI-encoded, in
-  a form's or a query's field, in JSON with its escapes, or in XML. The worker masks the rest before
+  stored value that is one, however short, whole, as it is, URI-encoded,
+  JSON-escaped or as `JSON.stringify()` writes it, quotes and all, and one
+  of 4 characters or more wherever the masker finds it in a request body,
+  URI-encoded, in a form's or a query's field, in JSON with its escapes, or
+  in XML, and in what a stored JSON string holds. The worker masks the rest before
   anything is stored, once the agents have handed over the values typed
   before, a log message's text and URL, and a storage key, as
   free text, and a storage value whole by its key, as a card number or as

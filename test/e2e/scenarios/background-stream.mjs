@@ -10,8 +10,8 @@
 // database of three records, its cookies, two console messages, and an
 // image of another origin its CSP refuses, whose URL carries a password; a
 // person types a password, which the page stores as it is typed, as it is,
-// URL-encoded in a path and in JSON that escapes what is not ASCII, its
-// first three characters read on their own, the worker restarts and the
+// URL-encoded in a path, in JSON that escapes what is not ASCII and as
+// JSON.stringify() writes it, its first three characters read on their own, the worker restarts and the
 // agent reads storage again, the person changes what is stored, and creates and
 // deletes a second database. The capture is
 // read back with the HAR download, `events` and `timeline`: what was
@@ -176,6 +176,24 @@ await h.scenario('background-stream', async (t) => {
     'what was typed into the password field, which the page stored at each input, is masked in every state the capture read, its first three characters included',
     ever('remember').length > 0 && ever('remember').every((v) => h.canonical(v) === h.canonical({ masked: 'password' })),
     JSON.stringify(ever('remember')),
+  );
+  t.check(
+    'and so where the page stored it as JSON.stringify() writes it, quotes and all, as a hook that keeps a field in localStorage does',
+    ever('quoted').length > 0 && ever('quoted').every((v) => h.canonical(v) === h.canonical({ masked: 'password' })),
+    JSON.stringify(ever('quoted')),
+  );
+  // A leaf, of a query or of JSON, is masked by what was typed from 4 characters on (SECURITY.md).
+  const leafOf = { resume: (v) => new URLSearchParams(v.split('?')[1]).get('v'), form: (v) => JSON.parse(v).v };
+  const unmasked = Object.entries(leafOf).flatMap(([key, leaf]) =>
+    ever(key).filter((v) => {
+      const got = typeof v === 'string' ? leaf(v) : null;
+      return got !== '[masked:password]' && !(typeof got === 'string' && got.length < 4 && typed.startsWith(got));
+    }),
+  );
+  t.check(
+    'and in every state stored URL-encoded in a query or JSON-escaped in JSON, masked there from 4 characters on',
+    ever('resume').length > 0 && ever('form').length > 0 && unmasked.length === 0,
+    JSON.stringify(unmasked.length ? unmasked : { resume: ever('resume'), form: ever('form') }),
   );
   const restated = (key) => (rebaseline.detail?.items ?? []).find((item) => item.key === key);
   t.check(

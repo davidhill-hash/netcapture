@@ -372,6 +372,26 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
+  // A page that keeps a field in localStorage as JSON.stringify() writes
+  // it, quotes and all, stores each state of it as a JSON string.
+  const { activity, events, env } = makeRecorder();
+  env.typed = [{ value: PASSWORD.slice(0, 5), reason: 'password' }, { value: PASSWORD.slice(0, 4), reason: 'password' }];
+  const ops = [
+    ['remember', JSON.stringify(PASSWORD.slice(0, 5))],
+    ['back', encodeURIComponent(PASSWORD.slice(0, 4))],
+    ['draft', JSON.stringify(JSON.stringify({ pw: PASSWORD.slice(0, 4), n: 1 }))],
+    ['note', JSON.stringify('password=x1y2')],
+  ].map(([key, value]) => ({ op: 'set', key, value }));
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', ops });
+  check('a state a credential field held, of 4 characters or more, stored as a JSON string or URI-encoded is masked whole, and a JSON string by what it holds, its quotes kept', () => {
+    assert.deepEqual(
+      events.map((e) => e.value),
+      [{ masked: 'password' }, { masked: 'password' }, JSON.stringify(JSON.stringify({ pw: '[masked:password]', n: 1 })), JSON.stringify('password=%5Bmasked%3Apassword%5D')],
+    );
+  });
+}
+
+{
   // What the agent masked already, by a value a credential field of its document held.
   const { activity, events } = makeRecorder();
   const fp = (text) => globalThis.netcaptureStorage.fingerprint(text);
