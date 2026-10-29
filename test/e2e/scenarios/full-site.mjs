@@ -1,0 +1,231 @@
+// A Full-site walkthrough in real Chrome, with snapshots and screenshots:
+// what design 16.2 step 22 records, chosen as Custom in the popup, since the
+// Full site preset stays hidden until its other streams are built (design
+// 16.2, step 24): every body with no limit, Actions, Outlines, Page
+// snapshots, Screenshots and Reload open tabs at Start, against the
+// reference server with the blobs feature.
+//
+//   node test/e2e/scenarios/full-site.mjs
+//
+// The snapshot cases page of the fixture site (/snapshot/cases) is open
+// before Start, and reloaded by it, so that its first page is recorded
+// whole. Its load is snapshotted once it settles, with a screenshot; a
+// person shows a dialog, which changes what the page shows by removing a
+// class, and is snapshotted after it; Snapshot now takes one; Stop one
+// more. The capture is read back with `netcapture events`, `snapshot` and
+// `screenshot`: the folder holds the page stitched from its frames by
+// their index paths, the card frame of pay.example.test with its fields
+// masked, the ad-like frames left as placeholders, its stylesheets, an
+// image behind a redirect resolved through it, and a CSP in every
+// document; opened from disk, it shows the page styled, the card frame's
+// text inside it, and loads nothing from the network. No credential the
+// page holds, and not the netcapture secret, is anywhere the capture is
+// stored.
+
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as h from '../lib/index.mjs';
+
+const PROJECT = 'blog';
+
+await h.scenario('full-site', async (t) => {
+  const dataDir = await h.newDir('server');
+  const ref = await h.startReferenceServer({ dataDir, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' } });
+  const site = await h.startFixtureSite();
+  const { browser, ext } = await h.launchChrome();
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT });
+  const token = h.token('fs');
+  const ready = (p) => p.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
+  const page = await h.openPage(browser, site.url(`/snapshot/cases?token=${token}`));
+  await ready(page);
+  const tabId = await ext.tabIdOf(page);
+
+  t.section('Custom, with snapshots');
+  await ext.chooseRecording({ bodies: 'all', cap: null, actions: true, outlines: true, snapshots: true, screenshots: true, reloadAtStart: true });
+  const chosen = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === true, { what: 'Snapshots chosen' });
+  t.check(
+    'the popup offers Page snapshots, Screenshots and Reload open tabs at Start under Custom, says screenshots are not masked, and still offers no Full site',
+    chosen.record.preset === 'custom' && chosen.record.screenshots === true && chosen.record.screenshotNote === true &&
+      !chosen.record.presets.includes('full') && chosen.record.summary.includes('snapshots, screenshots, open tabs reloaded at Start'),
+    JSON.stringify(chosen.record),
+  );
+  const navigations = [];
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) navigations.push(frame.url());
+  });
+  const started = await ext.startCapture({ label: 'full site', project: PROJECT });
+  const { captureId, policy } = started.state;
+  await ext.waitForAttached([tabId]);
+  t.check(
+    'the capture pins snapshots, screenshots and the reload on the site of the tab, nothing turned off',
+    policy?.snapshots === true && policy.screenshots === true && policy.reloadAtStart === true && policy.server?.blobs === true && !policy.off && h.canonical(policy.pages) === h.canonical(['blog.example.test']),
+    JSON.stringify(policy),
+  );
+
+  t.section('walk');
+  const eventOf = (match, what, timeout = 30_000) => ext.waitForEvent((e) => e.tab === tabId && match(e), { server: ref, project: PROJECT, what, timeout });
+  // Reloaded by Start: its first page recorded whole, its stylesheet with it.
+  await h.waitFor(() => navigations.length > 0, { what: 'the tab open at Start reloaded', timeout: 20_000 });
+  await ready(page);
+  const load = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'load' && !e.skipped, 'the snapshot of the load');
+  const loadShot = await eventOf((e) => e.kind === 'screenshot' && e.reason === 'load', 'the screenshot after it');
+  // A person's pause after the page answered: a tab is snapshotted at most once in two seconds.
+  await h.sleep(2200);
+  await page.click('#show');
+  await page.waitForFunction(() => document.body.dataset.shown === '1', { polling: 50, timeout: 10_000 });
+  const click = await eventOf((e) => e.kind === 'click' && e.name === 'Show details', 'the click on Show details');
+  const action = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'action' && !e.skipped && e.t > click.t - 50, 'the snapshot after the dialog');
+  await h.sleep(500);
+  const popup = await ext.waitForPopup((p) => p.recording && p.snapshots >= 2 && p.screenshots >= 1, { what: 'the popup counting snapshots and screenshots' });
+  await ext.snapshotNow('the dialog');
+  const manual = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'manual' && !e.skipped, 'the snapshot of Snapshot now');
+  const stopped = await ext.stopCapture();
+  const events = await ext.capturedEvents({ server: ref, project: PROJECT, captureId });
+  const stop = events.find((e) => e.kind === 'snapshot' && e.reason === 'stop' && e.tab === tabId);
+
+  t.check(
+    "Reload open tabs at Start reloaded the page, and its stylesheet and image were recorded",
+    navigations.length >= 1 && load.url.includes(`/snapshot/cases?token=${token}`),
+    JSON.stringify(navigations),
+  );
+  t.check(
+    'the load is snapshotted once the page settled, with a screenshot of the visible tab after it, of the same trigger',
+    load.top === true && load.nodes > 100 && typeof load.ms === 'number' && loadShot.of === load.of && loadShot.w > 0 && loadShot.h > 0 && !loadShot.skipped,
+    JSON.stringify({ load, loadShot }),
+  );
+  t.check(
+    'showing the dialog by removing a class, which adds no element, is an action whose snapshot names the click',
+    action.of === click.id,
+    JSON.stringify({ action, click: click.id }),
+  );
+  t.check(
+    'Snapshot now and Stop each take one; the popup counted them while recording',
+    Boolean(manual) && Boolean(stop) && popup.snapshots >= 2 && popup.screenshots >= 1,
+    JSON.stringify({ manual: manual?.reason, stop: stop?.reason, popup: [popup.snapshots, popup.screenshots] }),
+  );
+  t.check(
+    'no tab is snapshotted twice within two seconds but by Snapshot now and Stop',
+    events
+      .filter((e) => e.kind === 'snapshot' && !e.skipped && e.reason !== 'manual' && e.reason !== 'stop')
+      .sort((a, b) => a.t - b.t)
+      .every((e, i, all) => i === 0 || e.t - all[i - 1].t >= 1990),
+    JSON.stringify(events.filter((e) => e.kind === 'snapshot').map((e) => [e.reason, e.t, e.skipped ?? null])),
+  );
+
+  t.section('read back');
+  const ids = new Map(events.map((e) => [e.id, e.n]));
+  const listed = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'snapshot,screenshot'], { url: ref.url });
+  t.note(listed.trim().split('\n').slice(0, 8).join(' | '));
+  const out = join(await h.newDir('folder'), 'snap');
+  const wrote = await h.cli(['snapshot', captureId, `e${ids.get(load.id)}`, '--project', PROJECT, '--out', out], { url: ref.url });
+  t.note(wrote.trim().split('\n')[0]);
+  const files = new Map();
+  for (const sub of ['s', 'r']) for (const name of await readdir(join(out, sub)).catch(() => [])) files.set(`${sub}/${name}`, await readFile(join(out, sub, name)));
+  const docs = [...files].filter(([path]) => path.endsWith('.html')).map(([path, bytes]) => [path, bytes.toString('utf8')]);
+  const topDoc = docs.find(([path]) => path === /wrote \S+ · (s\/[0-9a-f]{64}\.html)/.exec(wrote)?.[1])?.[1] ?? '';
+  const urls = JSON.parse(await readFile(join(out, 'urls.json'), 'utf8'));
+  const all = docs.map(([, text]) => text).join('\n');
+  t.check(
+    "the folder's top document is the page stitched from its frames: the frames of its host, srcdoc, about:blank and sandboxed ones, and the card frame of another site shown large, by their documents; the small ad-like frames are placeholders",
+    docs.length >= 6 && Object.values(urls).some((u) => /pay\.example\.test:\d+\/snapshot\/card/.test(String(u.url))) &&
+      (topDoc.match(/<iframe [^>]*src="[0-9a-f]{64}\.html"/g) ?? []).length >= 5 &&
+      (topDoc.match(/src="about:blank" data-nc-missing=""[^>]*data-nc-frame-url="http:\/\/cdn\.example\.test/g) ?? []).length === 2,
+    JSON.stringify({ docs: docs.length, frames: Object.values(urls).filter((u) => u.frame).map((u) => [u.frame, u.url]) }),
+  );
+  const card = docs.find(([, text]) => text.includes('Pay with card'))?.[1] ?? '';
+  t.check(
+    'inside the card frame, the card number and its security code are masked; no credential of the page is in any document',
+    /id="number"[^>]*data-nc-masked="card"|data-nc-masked="card"[^>]*id="number"/.test(card) && !all.includes('4111') && !all.includes('737"') && !all.includes('Tr0ub4dor') && !all.includes(`csrf-${token}`),
+    /<input[^>]*id="number"[^>]*>/.exec(card)?.[0] ?? 'no card frame',
+  );
+  const resourceUrls = Object.values(urls).flatMap((u) => u.urls ?? []);
+  t.check(
+    'its stylesheets and images are files of the folder: a linked sheet with a query, one with no extension, an image behind a redirect through its hop',
+    resourceUrls.some((u) => u?.includes(`/snapshot/plain.css?v=3&token=${token}`)) && resourceUrls.some((u) => u?.includes(`/snapshot/style?token=${token}`)) && resourceUrls.some((u) => u?.endsWith('/redirect?to=/image.png')) &&
+      /<img id="redirected"[^>]*src="\.\.\/r\/[0-9a-f]{64}\.png"/.test(topDoc),
+    JSON.stringify(resourceUrls),
+  );
+  t.check(
+    'every document carries the folder\'s own CSP',
+    docs.every(([, text]) => text.includes('<meta http-equiv="Content-Security-Policy" content="default-src \'none\';')),
+    docs.filter(([, text]) => !text.includes('Content-Security-Policy')).map(([path]) => path).join(', ') || 'all',
+  );
+
+  // Opened from disk: styled, the card frame inside it, nothing from the network.
+  const seen = [];
+  const viewer = await browser.newPage();
+  viewer.on('request', (req) => seen.push(req.url()));
+  const before = site.requests.length;
+  await viewer.goto(pathToFileURL(join(out, 'index.html')).href);
+  await viewer.waitForFunction(() => location.pathname.includes('/s/'), { polling: 50, timeout: 10_000 });
+  await h.sleep(1000);
+  const shown = await viewer.evaluate(() => ({
+    color: getComputedStyle(document.getElementById('plain')).color,
+    extensionless: getComputedStyle(document.querySelector('.extensionless')).color,
+    scripts: document.scripts.length,
+    scrolled: Boolean(document.getElementById('nc-scroll')),
+  }));
+  const cardText = await Promise.all(viewer.frames().map((frame) => frame.evaluate(() => document.body?.innerText ?? '').catch(() => '')));
+  await viewer.close();
+  t.check(
+    'opened from disk, the snapshot shows the page styled by its sheets, the card frame inside it, runs no script, and requests nothing but files of the folder',
+    shown.color === 'rgb(128, 128, 128)' && shown.extensionless === 'rgb(0, 0, 0)' && shown.scripts === 0 && cardText.some((text) => text.includes('Pay with card')) &&
+      seen.every((url) => url.startsWith('file:') || url.startsWith('data:')) && site.requests.length === before,
+    JSON.stringify({ shown, requests: seen.filter((u) => !u.startsWith('file:')), site: site.requests.length - before }),
+  );
+
+  const shotFile = join(await h.newDir('shot'), 'load.webp');
+  const shotSaid = await h.cli(['screenshot', captureId, `e${ids.get(loadShot.id)}`, '--project', PROJECT, '--out', shotFile], { url: ref.url });
+  const image = await readFile(shotFile);
+  t.check(
+    "`netcapture screenshot` writes the screenshot, a WebP Chrome encoded, of what the viewport showed",
+    image.subarray(0, 4).toString('latin1') === 'RIFF' && image.subarray(8, 12).toString('latin1') === 'WEBP' && shotSaid.includes(`(${loadShot.w}x${loadShot.h}`),
+    shotSaid.trim(),
+  );
+
+  t.section('what is stored');
+  const har = await h.cliGetHar(captureId, { url: ref.url, project: PROJECT });
+  // What every snapshot of the capture stored, its documents and parts, as the server keeps them.
+  const shotBlobs = [];
+  for (const e of events.filter((ev) => ev.kind === 'snapshot' && !ev.skipped)) {
+    const whole = (await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=event&n=${e.n}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json()).event;
+    for (const holder of [whole.detail.doc, ...(whole.detail.frames ?? []).map((f) => f.doc), ...(whole.detail.parts ?? [])]) {
+      const res = await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=blob&digest=${holder._blob.digest}`, { headers: { 'x-netcapture-secret': h.SECRET } });
+      shotBlobs.push(Buffer.from(await res.arrayBuffer()).toString('utf8'));
+    }
+  }
+  // The page's credentials are in its own source, which a body keeps as it was (docs/extension.md, What is not masked): they are looked for in the snapshots and events.
+  const credentials = ['Tr0ub4dor', '4111111111111111', '4111 1111 1111 1111', `csrf-${token}`, `meta-${token}`];
+  t.check(
+    'no credential the page held is in any document or part of its snapshots, nor in an event',
+    shotBlobs.length >= 8 && credentials.every((c) => !shotBlobs.some((b) => b.includes(c)) && !JSON.stringify(events).includes(c)),
+    credentials.filter((c) => shotBlobs.some((b) => b.includes(c))).join(', ') || `${shotBlobs.length} blobs read`,
+  );
+  // The reference server stores what it is sent as it is: chunks, events and blobs.
+  const serverText = await readBlobs(dataDir);
+  t.check('the netcapture secret is nowhere in the HAR or on the server', !JSON.stringify(har).includes(h.SECRET) && !serverText.includes(h.SECRET), 'checked');
+  const sheet = har.log.entries.find((e) => e.request.url.includes(`/snapshot/plain.css?v=3&token=${token}`));
+  t.check(
+    "with snapshots on, a stylesheet's body is a blob however small, put back by the HAR download",
+    sheet?.response?.content?._blob?.digest?.startsWith('sha256:') && sheet.response.content.text?.includes('.plain'),
+    JSON.stringify(sheet?.response?.content ?? null).slice(0, 300),
+  );
+  const ms = events.filter((e) => e.kind === 'snapshot' && typeof e.ms === 'number').map((e) => e.ms);
+  t.note(`snapshots ${ms.length}, serializer ms ${ms.join(', ')}; ${stopped.state.uploaded} requests uploaded`);
+  t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');
+});
+
+/** Every file under `dir`, as one text, to look for what must not be there. */
+async function readBlobs(dir) {
+  const out = [];
+  const walk = async (at) => {
+    for (const entry of await readdir(at, { withFileTypes: true }).catch(() => [])) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else out.push((await readFile(path)).toString('latin1'));
+    }
+  };
+  await walk(dir);
+  return out.join('\n');
+}
