@@ -254,9 +254,14 @@ project uses [Semantic Versioning](https://semver.org/).
   place of its `text`). Before a chunk goes, `have` asks which of its blobs
   the project lacks, those are uploaded, at most 2 at a time, and the chunk
   follows once the server has them all; a body the project has already,
-  from this capture or another, is not uploaded again. A blob the server
-  refuses leaves its body out of the entry (`_bodySkipped: "blob-rejected"`,
-  or `"too-large-for-server"` for a `413`), as does one that would not fit
+  from this capture or another, is not uploaded again. A chunk refers to at
+  most 64 MiB of blobs the server may lack, and blobs waiting call for an
+  upload once they come to as much; each is kept as uploaded as it goes,
+  and a run of the upload after Stop starts none once its time is up. A
+  blob the server refuses leaves its body out of the entry, and every
+  later one of the capture with the same digest, without asking or
+  uploading it again (`_bodySkipped: "blob-rejected"`, or
+  `"too-large-for-server"` for a `413`), as does one that would not fit
   the server's limit and one the 1 GiB of blobs waiting in the browser has
   no room for (`"queue-full"`). A chunk reply that does not count the
   chunk's references, or a `have` the server does not know, as from a

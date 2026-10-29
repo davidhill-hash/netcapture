@@ -321,7 +321,7 @@ export async function appendEvent(captureId, event) {
  * queued. A pinned batch that carried events carries them on every attempt,
  * `events` or not: that seq's chunk may be stored with them.
  */
-export async function pinBatch(captureId, { maxEntries, maxBytes, events = false, maxEvents = MAX_BATCH_EVENTS }) {
+export async function pinBatch(captureId, { maxEntries, maxBytes, events = false, maxEvents = MAX_BATCH_EVENTS, maxBlobBytes = Infinity }) {
   const record = await getCapture(captureId);
   if (!record) return null;
   const db = await openDb();
@@ -343,7 +343,7 @@ export async function pinBatch(captureId, { maxEntries, maxBytes, events = false
     maxEntries,
     maxEvents,
   });
-  const chosen = entries.slice(0, pick.entries);
+  const chosen = await withinBlobBudget(db, captureId, entries.slice(0, pick.entries), maxBlobBytes);
   const chosenPages = pages.slice(0, pick.pages);
   const chosenEvents = queuedEvents.slice(0, pick.events);
   const batch = {
@@ -354,12 +354,37 @@ export async function pinBatch(captureId, { maxEntries, maxBytes, events = false
     keys: chosen.map((row) => row.key),
     pageKeys: chosenPages.map((row) => row.key),
     eventKeys: chosenEvents.map((row) => row.key),
-    bytes: pick.bytes,
+    bytes: pick.bytes - entries.slice(chosen.length, pick.entries).reduce((sum, row) => sum + row.bytes, 0),
   };
   if (batch.keys.length || batch.pageKeys.length || batch.eventKeys.length) {
     await updateCapture(captureId, { pin: { seq, entryKeys: batch.keys, pageKeys: batch.pageKeys, eventKeys: batch.eventKeys } });
   }
   return batch;
+}
+
+/**
+ * The first of `rows` (queued entries, in order) whose blobs the server may
+ * lack, those still 'pending' here, come to no more than `maxBlobBytes` of
+ * payload, each counted once, and the first row whatever its blobs: what a
+ * batch uploads before its chunk is bounded as its chunk is (see
+ * BATCH_BLOB_BYTES in blobs.js).
+ */
+async function withinBlobBudget(db, captureId, rows, maxBlobBytes) {
+  if (!Number.isFinite(maxBlobBytes) || rows.length < 2) return rows;
+  const { t } = tx(db, ['blobs'], 'readonly');
+  const store = t.objectStore('blobs');
+  const counted = new Set();
+  let bytes = 0;
+  for (let i = 0; i < rows.length; i++) {
+    for (const digest of referencesOf([rows[i].value])) {
+      if (counted.has(digest)) continue;
+      counted.add(digest);
+      const blob = await wrap(store.get([captureId, digest]));
+      if (blob?.state === 'pending') bytes += blob.size;
+    }
+    if (i > 0 && bytes > maxBlobBytes) return rows.slice(0, i);
+  }
+  return rows;
 }
 
 /** A pinned batch read back, or null if any of its records is gone. */
@@ -520,14 +545,16 @@ export async function commitBatch(captureId, batch, { keepEvents = false } = {})
 // have } under [captureId, digest]: its digest, its length, 'text' or
 // 'base64', its payload as a Blob of the text a blob op sends (the body's
 // UTF-8, or its base64), that payload's size, how many queued entries refer
-// to it, 'pending' until the server is known to have it and 'present' after,
-// and whether `have` is asked about it (see blobPlan() in blobs.js).
+// to it, 'pending' until the server is known to have it, 'present' after,
+// or 'rejected' once it refused it, with `reason`, and whether `have` is
+// asked about it (see blobPlan() in blobs.js).
 //
 // The payload is let go once no queued entry refers to the blob: nothing
-// is left to upload it for, or to put it back into. A blob the server has
-// keeps its record, without the payload, so that the capture's later
-// entries that refer to it again need ask nothing; a pending one goes
-// whole. All of a capture's go with it (discardCapture()).
+// is left to upload it for, or to put it back into. A blob the server has,
+// or refused, keeps its record, without the payload, so that the capture's
+// later entries that refer to it again need ask nothing, and upload
+// nothing again; a pending one goes whole. All of a capture's go with it
+// (discardCapture()).
 
 /** The bytes of payload kept for every capture together, or null until counted. See localBlobBytes(). */
 let blobBytesKnown = null;
@@ -553,7 +580,7 @@ async function countUses(store, captureId, next, before, blobs = []) {
     if (change > 0) {
       if (!row && !made) continue; // nothing to keep: a reference this browser did not make
       if (!row) row = { captureId, digest, bytes: made.bytes, encoding: made.encoding, blob: null, size: 0, uses: 0, state: 'pending', have: made.have !== false };
-      if (!row.blob && made) {
+      if (!row.blob && made && row.state !== 'rejected') {
         row.blob = new Blob([made.payload]);
         row.size = row.blob.size;
         grown += row.size;
@@ -564,7 +591,7 @@ async function countUses(store, captureId, next, before, blobs = []) {
       row.uses = Math.max(0, row.uses - 1);
       if (row.uses === 0) {
         grown -= row.size;
-        if (row.state === 'present') store.put({ ...row, blob: null, size: 0 }, key);
+        if (row.state === 'present' || row.state === 'rejected') store.put({ ...row, blob: null, size: 0 }, key);
         else store.delete(key);
       } else {
         store.put(row, key);
@@ -604,6 +631,29 @@ export async function markPresent(captureId, digests) {
 }
 
 /**
+ * Note that the capture's server refused these blobs, a Map of digest to
+ * why: none is asked about or uploaded again for it, their payloads go, and
+ * an entry that refers to one is left out for that reason (see
+ * provideBlobs() in background.js).
+ */
+export async function markRejected(captureId, reasons) {
+  if (!reasons.size) return;
+  const db = await openDb();
+  const { t, done } = tx(db, ['blobs'], 'readwrite');
+  const store = t.objectStore('blobs');
+  let grown = 0;
+  for (const [digest, reason] of reasons) {
+    const key = [captureId, digest];
+    const row = await wrap(store.get(key));
+    if (!row || row.state === 'present') continue;
+    grown -= row.size;
+    store.put({ ...row, state: 'rejected', reason, blob: null, size: 0 }, key);
+  }
+  await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
+}
+
+/**
  * The text a capture's blob holds, as a blob op sends it, or null when this
  * browser does not hold it: its UTF-8 decoded with a byte order mark kept,
  * which Blob.text() would drop, giving other bytes than were hashed.
@@ -625,7 +675,7 @@ export async function blobsWaiting(captureId) {
   const db = await openDb();
   const { t } = tx(db, ['blobs'], 'readonly');
   const rows = await wrap(t.objectStore('blobs').index('captureId').getAll(IDBKeyRange.only(captureId)));
-  const waiting = rows.filter((row) => row.state !== 'present' && row.uses > 0);
+  const waiting = rows.filter((row) => row.state === 'pending' && row.uses > 0);
   return { blobs: waiting.length, bytes: waiting.reduce((sum, row) => sum + row.bytes, 0) };
 }
 

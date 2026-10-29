@@ -30,6 +30,16 @@ export const BLOB_MIN_BYTES = 65_536;
  * server (design 2.5).
  */
 export const BLOB_OP_MARGIN = 65_536;
+/**
+ * The most bytes of blobs one batch may refer to that the server may lack,
+ * with at least one entry in it whatever its blobs, and how many bytes of
+ * blobs waiting call for an upload while recording. A reference is a few
+ * dozen bytes, so a batch sized by its entries could otherwise need
+ * gigabytes uploaded before its chunk goes, far past the 4 minutes a run of
+ * the drain takes and the 5 Chrome lets one event of the worker run, and
+ * blobs waiting would call for no upload until the local queue was full.
+ */
+export const BATCH_BLOB_BYTES = 64 * 1024 * 1024;
 /** The most digests one `have` asks about (docs/protocol.md). */
 export const HAVE_MAX = 100;
 /** How many blobs are uploaded at once. */
@@ -315,10 +325,12 @@ export function inlined(entry, texts) {
 
 /**
  * What to do about the blobs a chunk refers to, from this browser's records
- * of them ({ digest, state, have }): `ask`, the digests to ask the server
- * about with `have`, and `upload`, those to upload without asking. A blob
- * already found on the server, or uploaded, for this capture (`state`
- * 'present') needs neither. Content that rarely recurs, as a screenshot or a
+ * of them ({ digest, state, have, reason }): `ask`, the digests to ask the
+ * server about with `have`, `upload`, those to upload without asking, and
+ * `refused`, a Map of the digests the server refused for this capture to
+ * why ('blob-rejected' or 'too-large-for-server'), which are asked about or
+ * uploaded no more. A blob already found on the server, or uploaded, for
+ * this capture (`state` 'present') needs neither. Content that rarely recurs, as a screenshot or a
  * page's snapshot does, is marked `have: false` and uploaded without
  * asking, which saves a request for each (design 7.6); a body may recur, in
  * this capture or another of the project, and is asked about. A digest with
@@ -327,9 +339,11 @@ export function inlined(entry, texts) {
 export function blobPlan(rows) {
   const ask = [];
   const upload = [];
+  const refused = new Map();
   for (const row of rows) {
     if (!row || row.state === 'present') continue;
-    (row.have === false ? upload : ask).push(row.digest);
+    if (row.state === 'rejected') refused.set(row.digest, row.reason ?? 'blob-rejected');
+    else (row.have === false ? upload : ask).push(row.digest);
   }
-  return { ask, upload };
+  return { ask, upload, refused };
 }

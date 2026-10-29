@@ -5172,8 +5172,13 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
         { size: Buffer.byteLength(refusedText), mimeType: 'application/json', _bodySkipped: 'blob-rejected' },
         { size: Buffer.byteLength(OTHER), mimeType: 'application/json', _bodySkipped: 'too-large-for-server' },
       ]);
-      // Nothing refers to them any more: nothing of them is kept.
-      assert.deepEqual(local, [undefined, undefined]);
+      // Nothing refers to them any more: their payloads are let go, and
+      // what the server said of them is kept, for the capture's later
+      // entries that refer to them again.
+      assert.deepEqual(local.map((r) => [r?.state, r?.reason, r?.blob, r?.uses]), [
+        ['rejected', 'blob-rejected', null, 0],
+        ['rejected', 'too-large-for-server', null, 0],
+      ]);
     });
   }
 
@@ -5292,6 +5297,98 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       assert.equal(text, JSON.stringify(har));
     });
     check('the file is let go once its download is done', () => assert.equal(objectUrls.size, 0));
+  }
+
+  {
+    // Bounded blob work for a chunk. A batch is sized by its entries, and a
+    // reference is a few dozen bytes, so one chunk could need gigabytes of
+    // blobs uploaded before it goes. Here the bytes of blobs one batch may
+    // refer to that the server may lack, which also call for an upload as
+    // they wait, are 250,000 (BLOB_BATCH), and five bodies of 100 KB are
+    // recorded: they go in batches of two, an upload called for by their
+    // bytes while the capture records.
+    const live = await import('../background.js?blob-batch');
+    const limit = live.BLOB_BATCH.bytes;
+    live.BLOB_BATCH.bytes = 250_000;
+    const { captureId } = await send({ type: 'start', label: 'blobs-batched', project: 'blog' });
+    const sentBefore = server.posts.length;
+    for (let i = 0; i < 5; i++) await respond(captureId, { url: `https://blog.example.com/api/batched-${i}`, body: JSON.stringify({ batched: i, rows: `${i}`.repeat(100_000) }) });
+    await until(() => chunks(captureId).some((c) => c.entries.length), 'an upload called for by the bytes of blobs waiting', 5_000).catch(() => {});
+    const whileRecording = server.posts.slice(sentBefore).filter((p) => p.captureId === captureId && p.op === 'chunk' && p.entries.length).length;
+    await stopAndDrain();
+    const sent = chunks(captureId).filter((c) => c.entries.length);
+    // Uploaded before each chunk: the blobs since the one before.
+    const perChunk = [];
+    let since = 0;
+    for (const p of server.posts.filter((q) => q.captureId === captureId)) {
+      if (p.op === 'blob') since += 1;
+      if (p.op === 'chunk' && p.entries.length) {
+        perChunk.push(since);
+        since = 0;
+      }
+    }
+    live.BLOB_BATCH.bytes = limit;
+    check('a batch refers to no more blobs the server may lack than BLOB_BATCH allows, one at least', () => {
+      assert.deepEqual(sent.map((c) => c.entries.length), [2, 2, 1]);
+      assert.deepEqual(perChunk, [2, 2, 1]);
+    });
+    check('and blobs waiting call for an upload by their bytes while recording', () => assert.ok(whileRecording >= 1, `${whileRecording} chunks`));
+  }
+
+  {
+    // A blob the server refuses is remembered: an entry recorded later
+    // that refers to it again is left out as refused, and the blob is not
+    // asked about or uploaded again.
+    const { captureId } = await send({ type: 'start', label: 'blobs-refused-again', project: 'blog' });
+    const REFUSED = JSON.stringify({ refusedAgain: 'r'.repeat(100_000) });
+    const digest = sha256(Buffer.from(REFUSED));
+    server.refuseBlob = (b) => (b.digest === digest ? 400 : false);
+    await respond(captureId, { url: 'https://blog.example.com/api/refused-1', body: REFUSED });
+    await send({ type: 'flush' });
+    await respond(captureId, { url: 'https://blog.example.com/api/refused-2', body: REFUSED });
+    await send({ type: 'flush' });
+    server.refuseBlob = null;
+    const attempts = server.posts.filter((p) => p.captureId === captureId && p.op === 'blob' && p.digest === digest).length;
+    const asked = server.posts.filter((p) => p.captureId === captureId && p.op === 'have' && p.digests.includes(digest)).length;
+    const waiting = (await send({ type: 'status' })).blobs;
+    await stopAndDrain();
+    const sent = chunks(captureId).flatMap((c) => c.entries).map((e) => contentOf(e)._bodySkipped ?? null);
+    check('a blob the server refused is not asked about or uploaded again for the capture, and a later entry that refers to it is left out as refused', () => {
+      assert.deepEqual([attempts, asked], [1, 1]);
+      assert.deepEqual(sent, ['blob-rejected', 'blob-rejected']);
+      assert.deepEqual(waiting, { blobs: 0, bytes: 0 });
+    });
+  }
+
+  {
+    // A run of the drain checks its time between blob uploads, not only
+    // between chunks, and keeps each blob uploaded as it goes: the next run
+    // uploads only the rest.
+    const live = await import('../background.js?blob-deadline');
+    const runMs = live.DRAIN.runMs;
+    const { captureId } = await send({ type: 'start', label: 'blobs-deadline', project: 'blog' });
+    const DEADLINE = [0, 1, 2, 3].map((i) => JSON.stringify({ deadline: i, rows: `${i}`.repeat(100_000) }));
+    server.up = false;
+    for (const [i, body] of DEADLINE.entries()) await respond(captureId, { url: `https://blog.example.com/api/deadline-${i}`, body });
+    live.DRAIN.runMs = 150;
+    server.up = true;
+    server.delay = 100;
+    await send({ type: 'stop' });
+    await until(() => server.posts.some((p) => p.captureId === captureId && p.op === 'blob'), 'the first blob uploaded');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const firstRun = server.posts.filter((p) => p.captureId === captureId && p.op === 'blob').length;
+    const present = (await store.blobRows(captureId, DEADLINE.map((b) => sha256(Buffer.from(b))))).filter((r) => r?.state === 'present').length;
+    live.DRAIN.runMs = runMs;
+    server.delay = 0;
+    alarmFires();
+    await drained(captureId);
+    const uploads = server.posts.filter((p) => p.captureId === captureId && p.op === 'blob').map((p) => p.digest);
+    check('a run of the drain stops uploading blobs once its time is up, keeping those uploaded, and the next uploads the rest', () => {
+      assert.ok(firstRun >= 1 && firstRun < 4, `${firstRun} uploaded in the first run`);
+      assert.equal(present, firstRun);
+      assert.equal(uploads.length, 4);
+      assert.equal(new Set(uploads).size, 4);
+    });
   }
 
   {

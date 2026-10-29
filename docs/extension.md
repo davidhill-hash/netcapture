@@ -314,10 +314,17 @@ the server, do not change when the operator lists the feature.
   then sends the chunk, whose reply counts the blobs it refers to (`refs`).
   A blob found on the server, from an earlier capture of the project or
   from this one, is not uploaded again. Blobs belong to a project: another
-  project of the same server uploads its own.
+  project of the same server uploads its own. A chunk refers to at most
+  64 MiB of blobs the server may lack (at least one entry's, whatever its
+  size), so that what goes before it is bounded as the chunk is, and blobs
+  waiting call for an upload once they come to as much. Each blob is kept
+  as uploaded as soon as it is, and a run of the upload after Stop starts
+  no blob upload once its time is up, leaving the rest to the next.
 - **A body is left out** of its entry, as one too large is, when the server
   refuses its blob (`_bodySkipped: "blob-rejected"`) or refuses it as too
-  large (`"too-large-for-server"`), when its blob would not fit the
+  large (`"too-large-for-server"`), and so is every later body of the
+  capture with the same digest, which is neither asked about nor uploaded
+  again, when its blob would not fit the
   server's request limit, less 64 KiB (`"too-large-for-server"`, decided
   when the entry is filed, since it would not fit inline either), and when
   the blobs waiting in this browser, every capture's together, would pass

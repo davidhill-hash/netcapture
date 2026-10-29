@@ -23,7 +23,7 @@
 import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
 import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf, usesBlobs } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
-import { BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobPlan, inlined, referenceDigest, referencesOf, toReferences, withoutBlobs } from './blobs.js';
+import { BATCH_BLOB_BYTES, BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobPlan, inlined, referenceDigest, referencesOf, toReferences, withoutBlobs } from './blobs.js';
 import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
@@ -61,6 +61,12 @@ const BOOT = newBoot();
  * them waits at most, in milliseconds. Exported for the tests.
  */
 export const EVENTS_FLUSH = { count: 200, ms: 10_000 };
+/**
+ * The bytes of blobs one batch may refer to that the server may lack, and
+ * that call for an upload while waiting (see BATCH_BLOB_BYTES in blobs.js).
+ * Exported for the tests.
+ */
+export const BLOB_BATCH = { bytes: BATCH_BLOB_BYTES };
 /**
  * The chrome.storage.session key naming the capture being recorded. Session
  * storage outlives a restart of the service worker, and Chrome clears it
@@ -1306,6 +1312,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     maxBatchBytes: config.flushBytes,
     /** Estimated bytes queued since the last upload, which call for the next one. */
     pendingBytes: 0,
+    /** Bytes of blobs filed and not yet known to be on the server, which call for an upload too (see BLOB_BATCH). */
+    pendingBlobBytes: 0,
     /** Events queued since the last upload, and the timer that uploads them. See queueEvent(). */
     pendingEvents: 0,
     eventTimer: null,
@@ -1437,11 +1445,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
         const filed = filing ? await fileBlobs(run, entry) : { entry, blobs: [] };
         if (filing) ctx.pendingBytes += pendingBytesOf(filed.entry);
         await store.appendEntry(captureId, filed.entry, filed.blobs);
+        for (const blob of filed.blobs) ctx.pendingBlobBytes += blob.payload.length;
         const state = await writeState({
           entries: run.capture.stats.entries,
           bytes: run.capture.stats.bytes,
         });
-        if (state.entries % config.flushEntries === 0 || ctx.pendingBytes >= config.flushBytes) {
+        if (state.entries % config.flushEntries === 0 || ctx.pendingBytes >= config.flushBytes || ctx.pendingBlobBytes >= BLOB_BATCH.bytes) {
           flushSoon(captureId);
         }
       });
@@ -2224,6 +2233,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         maxEntries: ctx.config.flushEntries,
         maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, record.seq + 1, [], withEvents ? [] : undefined),
         events: withEvents,
+        maxBlobBytes: BLOB_BATCH.bytes,
       });
       // Discarded meanwhile.
       if (!batch) return null;
@@ -2232,8 +2242,11 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       }
       if (await fitBeforeSend(captureId, ctx, batch)) continue;
       // Every blob the batch refers to on the server first, or its bodies
-      // inline, as the server takes them.
-      if (await provideBlobs(captureId, ctx, batch)) continue;
+      // inline, as the server takes them; or, with its time up, the rest of
+      // its blobs left to the next run.
+      const provided = await provideBlobs(captureId, ctx, batch, deadline);
+      if (provided === 'later') return null;
+      if (provided) continue;
 
       sent = { seq: batch.seq };
       const refs = referencesOf(batch.entries, eventsOf(batch) ?? []).size;
@@ -2258,6 +2271,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       record = await store.commitBatch(captureId, batch, { keepEvents: refused });
       ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
       ctx.pendingEvents = Math.max(0, ctx.pendingEvents - batch.events.length);
+      if (refs) ctx.pendingBlobBytes = (await store.blobsWaiting(captureId)).bytes;
       // Discarded meanwhile.
       if (!record) return null;
       ctx.eventsRefused = Boolean(record.eventsRefused);
@@ -2399,20 +2413,24 @@ async function fitEventBeforeSend(captureId, ctx, batch) {
  * Make sure the capture's server has every blob a batch's entries refer to,
  * before the chunk goes: `have` for those not known to be there, then the
  * upload of those it lacks, BLOB_UPLOADS at a time (see blobPlan() in
- * blobs.js). Resolves to true when the batch changed and is to be pinned
- * again: when the server does not take blobs, its entries go inline (see
- * inlineBatch()); and a body whose blob the server refused is left out of
- * its entry, marked 'blob-rejected', or 'too-large-for-server' when it
- * refused it as too large (413), before the chunk is first sent. A failure
- * of any other kind, as a server too busy (503) or one that does not answer,
- * fails the upload, nothing changed, and it is tried again.
+ * blobs.js), each kept as present as soon as it is uploaded. Resolves to
+ * true when the batch changed and is to be pinned again: when the server
+ * does not take blobs, its entries go inline (see inlineBatch()); and a body
+ * whose blob the server refused, now or for an earlier batch of the
+ * capture, is left out of its entry, marked 'blob-rejected', or
+ * 'too-large-for-server' when it refused it as too large (413), before the
+ * chunk is first sent, and the blob is asked about and uploaded no more. A
+ * failure of any other kind, as a server too busy (503) or one that does not
+ * answer, fails the upload, nothing changed, and it is tried again. Resolves
+ * to 'later' when `deadline` passed before every blob was uploaded: no
+ * upload starts after it, and the next run uploads the rest.
  */
-async function provideBlobs(captureId, ctx, batch) {
+async function provideBlobs(captureId, ctx, batch, deadline = Infinity) {
   const digests = [...referencesOf(batch.entries)];
   if (!digests.length) return false;
   if (!takesBlobs(ctx)) return inlineBatch(captureId, ctx, batch);
   const rows = await store.blobRows(captureId, digests);
-  const { ask, upload } = blobPlan(rows);
+  const { ask, upload, refused: before } = blobPlan(rows);
   const missing = new Set(upload);
   for (let i = 0; i < ask.length; i += HAVE_MAX) {
     const part = ask.slice(i, i + HAVE_MAX);
@@ -2434,11 +2452,16 @@ async function provideBlobs(captureId, ctx, batch) {
     await store.markPresent(captureId, part.filter((digest) => !lacks.has(digest)));
   }
   const queue = [...missing];
-  const uploaded = [];
-  const refused = new Map();
+  const refused = new Map(before);
+  const fresh = new Map();
   let failure = null;
+  let late = false;
   const uploader = async () => {
     while (queue.length && !failure) {
+      if (Date.now() > deadline) {
+        late = true;
+        return;
+      }
       const digest = queue.shift();
       const row = rows[digests.indexOf(digest)];
       const payload = await store.blobText(captureId, digest);
@@ -2448,19 +2471,22 @@ async function provideBlobs(captureId, ctx, batch) {
       }
       try {
         await ctx.uploader.blob(captureId, { digest, bytes: row.bytes, encoding: row.encoding, payload });
-        uploaded.push(digest);
+        // Kept as it goes, whatever fails beside it or after: a worker
+        // stopped meanwhile does not ask about or upload it again.
+        await store.markPresent(captureId, [digest]);
       } catch (err) {
-        if (err.tooBig) refused.set(digest, 'too-large-for-server');
-        else if (err.status === 400) refused.set(digest, 'blob-rejected');
+        if (err.tooBig) fresh.set(digest, 'too-large-for-server');
+        else if (err.status === 400) fresh.set(digest, 'blob-rejected');
         else failure ??= err;
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(BLOB_UPLOADS, queue.length) }, uploader));
-  // What got through is kept, whatever failed beside it.
-  await store.markPresent(captureId, uploaded);
+  // Refused for the capture, for the entries of later batches too.
+  await store.markRejected(captureId, fresh);
+  for (const [digest, reason] of fresh) refused.set(digest, reason);
   if (failure) throw failure;
-  if (!refused.size) return false;
+  if (!refused.size) return late ? 'later' : false;
   for (let i = 0; i < batch.entries.length; i++) {
     const next = withoutBlobs(batch.entries[i], refused);
     if (next !== batch.entries[i]) await store.replaceEntry(captureId, batch.keys[i], next);
@@ -2486,9 +2512,11 @@ async function inlineBatch(captureId, ctx, batch) {
     const entry = batch.entries[i];
     const digests = [...referencesOf([entry])];
     if (!digests.length) continue;
+    // A body whose blob the server refused stays left out, for that reason.
+    const { refused } = blobPlan(await store.blobRows(captureId, digests));
     const texts = new Map();
-    for (const digest of digests) texts.set(digest, await store.blobText(captureId, digest));
-    let next = inlined(entry, texts);
+    for (const digest of digests) if (!refused.has(digest)) texts.set(digest, await store.blobText(captureId, digest));
+    let next = inlined(withoutBlobs(entry, refused), texts);
     if (byteSize(next) > room) next = fitEntry(next, room, 'too-large-for-server');
     await store.replaceEntry(captureId, batch.keys[i], next);
   }

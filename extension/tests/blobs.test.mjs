@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 
 import {
+  BATCH_BLOB_BYTES,
   BLOB_MIN_BYTES,
   BLOB_OP_MARGIN,
   HAVE_MAX,
@@ -273,8 +274,20 @@ check("a body is asked about with have; a screenshot's or a document's blob, whi
     { digest: 'd', state: 'present', have: false },
     { digest: 'e', state: 'pending' },
     undefined,
+    { digest: 'f', state: 'rejected', reason: 'too-large-for-server', have: true },
+    { digest: 'g', state: 'rejected', have: false },
   ]);
-  assert.deepEqual(plan, { ask: ['a', 'e'], upload: ['c'] });
+  assert.deepEqual(plan, {
+    ask: ['a', 'e'],
+    upload: ['c'],
+    refused: new Map([
+      ['f', 'too-large-for-server'],
+      ['g', 'blob-rejected'],
+    ]),
+  });
+});
+check('a batch refers to at most 64 MiB of blobs the server may lack', () => {
+  assert.equal(BATCH_BLOB_BYTES, 64 * 1024 * 1024);
 });
 
 console.log(results.join('\n'));
