@@ -140,8 +140,26 @@ export class BodyBudget {
  * they answer; a body that comes late counts again once it is read. So a
  * stuck tab holds back at most what it was granted before, which can come
  * in beside what other tabs hold, at most twice the budget at once.
+ *
+ * A read lent back also asks whether the tab answers at all (see
+ * PROBE_REQUEST_ID). One that does, while the read has not answered, lost
+ * that answer: rather than holding the tab's bodies up until Stop, the tab
+ * reads on, and the body is asked for once more.
  */
 export const BODY_LEND_MS = 5_000;
+
+/**
+ * The request id of the question a lent read asks of its tab: a body read of
+ * a request no page has, which Chrome answers at once, with an error, on a
+ * page that is free, and not while the page shows a dialog or runs a
+ * script, as it does a body read. Measured in Chrome 156: no answer within 3
+ * s while alert() was open or a script ran for 4 s, the error at once
+ * otherwise, and a body read asked before it answered first once the dialog
+ * closed or the script ended. So an answer to it that comes first means the
+ * tab is free and the read's answer was lost; a read that was only slow is
+ * asked once more for nothing, the first of its two answers kept.
+ */
+export const PROBE_REQUEST_ID = 'netcapture.probe';
 
 /**
  * The most a request body asked of Chrome once its request is done can hold
@@ -756,6 +774,11 @@ export class Capture {
      */
     this.stalled = new Map();
     /**
+     * The hops that ended and whose entries are not stored yet, each with
+     * what it waits for (`phase`, since `phaseAt`), for unfiled().
+     */
+    this.filing = new Set();
+    /**
      * The URL each page was opened at, as the tab reported it, unmasked: a
      * title is taken only while the tab still shows it. Kept apart from the
      * page, which is stored and uploaded as it is.
@@ -1366,6 +1389,8 @@ export class Capture {
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
+        // When this worker saw it start, for unfiled().
+        seenAt: Date.now(),
       });
     }
     // After the new hop is in place, so that the events after this one find it.
@@ -1496,13 +1521,23 @@ export class Capture {
    * before it ended, which it may carry (see agentsSynced()).
    */
   async finish(req, hop, { skipBody = false } = {}) {
+    this.filing.add(hop);
     try {
+      this.at(hop, 'room');
       await this.makeRoom(hop, { body: !skipBody && this.shouldFetchBody(hop) });
+      this.at(hop, 'post');
       await this.fetchPostData(hop);
-      if (!skipBody) hop.body = await this.readBody(hop);
+      if (!skipBody) {
+        this.at(hop, 'body');
+        hop.body = await this.readBody(hop);
+      }
       const synced = this.agentsSynced();
-      if (synced) await synced;
+      if (synced) {
+        this.at(hop, 'agents');
+        await synced;
+      }
       hop.ready = true;
+      this.at(hop, 'extra-info');
       this.release(req, hop);
     } finally {
       // A hop emitted meanwhile, as Stop's drain emits one still waiting for
@@ -1511,7 +1546,45 @@ export class Capture {
         hop.permit.release();
         hop.permit = null;
       }
+      // One that failed, which the worker logs, is waited for no more.
+      if (hop.phase !== 'storing' && (hop.emitted || !hop.ready)) this.filing.delete(hop);
     }
+  }
+
+  /** Note what a hop waits for now, until its entry is being stored. */
+  at(hop, phase) {
+    if (hop.phase === 'storing') return;
+    hop.phase = phase;
+    hop.phaseAt = Date.now();
+  }
+
+  /**
+   * The requests whose entries are not stored yet, for finding why one is
+   * missing (the worker's `unfiled` message): each hop that ended and is
+   * on its way, with what it waits for, `phase`, and for how long, `ms`,
+   * and each still in flight ('in-flight', since this worker saw it
+   * start). A hop waits for its room in the budget of bodies in flight
+   * ('room'), its request body ('post'), its response body ('body'), the
+   * page agents ('agents'), its ExtraInfo ('extra-info'), and its entry to
+   * be stored ('storing'). `lent` marks a body read whose room was lent
+   * back (see BODY_LEND_MS), `askedAgain` one asked for again since its tab
+   * answered, and `tabStalled` a hop of a tab that reads no bodies now. Its
+   * URL is masked as its entry's is.
+   */
+  unfiled(now = Date.now()) {
+    const row = (hop, phase, since) => ({
+      requestId: hop.requestId,
+      tabId: hop.tabId,
+      url: this.maskUrl(hop.url),
+      phase,
+      ms: now - since,
+      ...(hop.lent && { lent: true }),
+      ...(hop.askedAgain && { askedAgain: true }),
+      ...(this.stalled.has(hop.tabId) && { tabStalled: true }),
+    });
+    const rows = [...this.filing].map((hop) => row(hop, hop.phase, hop.phaseAt));
+    for (const req of this.requests.values()) for (const hop of req.hops) if (!hop.skipped && !hop.ended) rows.push(row(hop, 'in-flight', hop.seenAt));
+    return rows;
   }
 
   /**
@@ -2149,7 +2222,7 @@ export class Capture {
    */
   async readBody(record) {
     if (this.shouldFetchBody(record)) {
-      const body = await this.lending(record.tabId, record.permit, () => this.fetchBody(record));
+      const body = await this.lending(record, () => this.fetchBody(record));
       // Then counted as what it holds: when that is more than Chrome said,
       // and whatever it is when Chrome said nothing (see makeRoom()).
       if (record.permit) {
@@ -2213,14 +2286,32 @@ export class Capture {
   }
 
   /**
-   * `read()`, a read of a body of tab `tabId` from Chrome, with `permit`'s
-   * room lent back to the budget when Chrome has not answered within
-   * lendAfterMs, and the tab marked stalled until it does (see
-   * BODY_LEND_MS). The caller counts the body again once read.
+   * `read()`, a read of a body of hop `hop`'s tab from Chrome, with the
+   * room of the hop's permit lent back to the budget when Chrome has not
+   * answered within lendAfterMs, and the tab marked stalled until it does
+   * (see BODY_LEND_MS). The caller counts the body again once read.
+   *
+   * Lent back, the read asks the tab whether it answers at all (see
+   * PROBE_REQUEST_ID). An answer to that, whatever it says, while the read
+   * has none, is a read whose answer was lost: the tab is stalled by it no
+   * more, and `read()` is asked once more, the first answer of the two
+   * taken. A page showing a dialog answers neither until it is closed, and
+   * then the read first.
    */
-  async lending(tabId, permit, read) {
+  async lending(hop, read) {
+    const { tabId, permit } = hop;
     if (!permit) return read();
     let stall = null;
+    let settled = false;
+    let askAgain;
+    const again = new Promise((resolve, reject) => (askAgain = () => Promise.resolve().then(read).then(resolve, reject)));
+    const unstall = () => {
+      if (stall && --stall.count === 0) {
+        if (this.stalled.get(tabId) === stall) this.stalled.delete(tabId);
+        stall.resolve();
+      }
+      stall = null;
+    };
     const timer = setTimeout(() => {
       stall = this.stalled.get(tabId);
       if (!stall) {
@@ -2230,15 +2321,23 @@ export class Capture {
       }
       stall.count += 1;
       permit.resize(0);
+      hop.lent = true;
+      const tabAnswered = () => {
+        if (settled) return;
+        unstall();
+        hop.askedAgain = true;
+        askAgain();
+      };
+      Promise.resolve()
+        .then(() => this.send(hop.target, 'Network.getResponseBody', { requestId: PROBE_REQUEST_ID }))
+        .then(tabAnswered, tabAnswered);
     }, this.lendAfterMs);
     try {
-      return await read();
+      return await Promise.race([read(), again]);
     } finally {
+      settled = true;
       clearTimeout(timer);
-      if (stall && --stall.count === 0) {
-        if (this.stalled.get(tabId) === stall) this.stalled.delete(tabId);
-        stall.resolve();
-      }
+      unstall();
     }
   }
 
@@ -2254,9 +2353,7 @@ export class Capture {
   async fetchPostData(record) {
     if (record.postData != null || !record.hasPostData) return;
     try {
-      const result = await this.lending(record.tabId, record.permit, () =>
-        this.send(record.target, 'Network.getRequestPostData', { requestId: record.requestId }),
-      );
+      const result = await this.lending(record, () => this.send(record.target, 'Network.getRequestPostData', { requestId: record.requestId }));
       if (result?.postData != null) {
         record.postData = result.postData;
         record.postBase64 = result.base64Encoded === true;
@@ -2367,13 +2464,18 @@ export class Capture {
 
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;
-    // The body's bytes are free once its entry is stored, or failed to be.
+    // The body's bytes are free once its entry is stored, or failed to be,
+    // and the hop is filed.
+    this.at(record, 'storing');
+    this.filing.add(record);
     const stored = this.onEntry(entry);
     const { permit } = record;
-    if (permit) {
-      record.permit = null;
-      Promise.resolve(stored).then(permit.release, permit.release);
-    }
+    record.permit = null;
+    const filed = () => {
+      this.filing.delete(record);
+      permit?.release();
+    };
+    Promise.resolve(stored).then(filed, filed);
     const { live } = record;
     if (live) {
       // Its URL as it was masked, which its segments repeat (see

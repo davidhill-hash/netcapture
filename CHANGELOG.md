@@ -298,9 +298,11 @@ project uses [Semantic Versioning](https://semver.org/).
   same budget, counted as large as its Content-Length says, or 32 MiB. Body
   reads Chrome has not answered for 5 seconds, as of a tab showing a dialog,
   give their room back, and their tab reads no more until they answer, so
-  that one stuck tab does not hold up every other tab's bodies. A page that
-  loads many bodies of up to 32 MiB at once, as under No limit, could
-  otherwise hold them all in the service worker's memory together.
+  that one stuck tab does not hold up every other tab's bodies; a tab that
+  answers other commands meanwhile, whose read's answer Chrome lost, reads
+  on, and that body is asked for again. A page that loads many bodies of up
+  to 32 MiB at once, as under No limit, could otherwise hold them all in the
+  service worker's memory together.
 - **Actions**, a switch under **Streams** in the popup and in Settings, off
   by default: the extension also records page activity, as events, from the
   debugger connection it holds for the network, so that no script runs in

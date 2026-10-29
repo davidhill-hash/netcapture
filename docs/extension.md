@@ -1190,8 +1190,12 @@ masked.
   while its page shows a dialog or is stuck in a script: after 5 seconds
   their room is given back, so that other tabs' bodies are read meanwhile,
   and that tab reads no more until they answer; its late bodies are still
-  kept, and counted once they come. A body larger than 128 MiB is not kept
-  anyway: Chrome keeps at most 32 MiB of one.
+  kept, and counted once they come. Such a read also asks the tab a
+  question no page has an answer for, which Chrome answers at once unless
+  the page is stuck: a tab that answers it while the read does not has had
+  that read's answer lost, and reads on, the body asked for once more. A
+  body larger than 128 MiB is not kept anyway: Chrome keeps at most 32 MiB
+  of one.
 - A request body of 32 MiB or more is not kept, whatever the settings. Chrome
   hands a request body over with its request up to 1,000,000 bytes (the
   policy's `maxPostBytes`, as in release 1.0), and a larger one once the

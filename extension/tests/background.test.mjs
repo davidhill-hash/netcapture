@@ -5482,6 +5482,33 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // What the worker says of the recording capture's requests whose
+    // entries are not stored yet, for finding why one is missing: here one
+    // still in flight, its URL masked as its entry's would be, and nothing
+    // once the capture has stopped.
+    const { captureId } = await send({ type: 'start', label: 'unfiled', project: 'blog' });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: 'unfiled-1',
+      wallTime: 1_761_000_500,
+      timestamp: 1500,
+      type: 'Fetch',
+      request: { url: 'https://blog.example.com/api/slow?password=hunter2', method: 'GET', headers: {} },
+    });
+    const during = await send({ type: 'unfiled' });
+    await stopAndDrain();
+    const after = await send({ type: 'unfiled' });
+    check('the worker says which requests of the recording capture are not filed yet, and what each waits for, their URLs masked', () => {
+      assert.ok(captureId);
+      assert.deepEqual(
+        during.unfiled.map(({ ms, ...rest }) => rest),
+        [{ requestId: 'unfiled-1', tabId: 7, url: 'https://blog.example.com/api/slow?password=%5Bmasked%3Apassword%5D', phase: 'in-flight' }],
+      );
+      assert.ok(Number.isFinite(during.unfiled[0].ms) && during.unfiled[0].ms >= 0);
+      assert.deepEqual(after, { unfiled: [] });
+    });
+  }
+
+  {
     // The blobs waiting in this browser near their limit, as after a long
     // capture whose server is out of reach: here a record of another
     // capture's takes all of it but room for two copies of one body. A

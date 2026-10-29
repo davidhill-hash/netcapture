@@ -149,7 +149,8 @@ free ports. `serverIndex()` reads a capture's index from the API.
 keepProfile, args })` starts headless Chrome on a new profile, with
 `--host-resolver-rules` mapping `*.example.test` to 127.0.0.1, and installs the
 extension. `CHROME_PATH` chooses the binary. Chrome's output goes to
-`chrome-<n>.log` in the run directory. `openPage()` opens a page in a window
+`chrome-<n>.log` in the run directory, and the extension's service worker
+console to `worker-<n>.log`. `openPage()` opens a page in a window
 of its own; `pageDone(page)` waits for a fixture page's script to finish.
 
 **The extension** (`extension.mjs`). `ext` drives the extension as a person

@@ -23,6 +23,9 @@ import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
 const GONE =
   /Target closed|Session closed|detached|No target|Execution context was destroyed|context.*destroyed|Inspected target navigated or closed/i;
 
+/** A line of the worker's console as logTo() writes it. */
+const logLine = ({ at, worker, type, text }) => `${new Date(at).toISOString()} worker ${worker} ${type}: ${text}\n`;
+
 export class Extension {
   /** The extension `id` in `browser`, once its worker is up and the messenger open. */
   static async attach(browser, id) {
@@ -39,6 +42,8 @@ export class Extension {
     this.id = id;
     /** Console output of every worker instance: { at, worker, type, text }. background.js reports failures as console.warn('[har] ...'). */
     this.logs = [];
+    /** Where each line of it is written as it comes, once logTo() is called: a file of the run directory, kept with a failed run. */
+    this.logFile = null;
     this.worker = null; // { target, handle, generation }
     this.generation = 0;
     this.popup = null;
@@ -74,7 +79,12 @@ export class Extension {
     const handle = await target.worker();
     if (!handle) throw new Error('service worker target has no worker handle');
     const generation = ++this.generation;
-    handle.on('console', (msg) => this.logs.push({ at: Date.now(), worker: generation, type: msg.type(), text: msg.text() }));
+    handle.on('console', (msg) => {
+      const line = { at: Date.now(), worker: generation, type: msg.type(), text: msg.text() };
+      this.logs.push(line);
+      // Not after the browser closed it (see launchChrome()).
+      if (this.logFile && !this.logFile.writableEnded) this.logFile.write(logLine(line));
+    });
     this.worker = { target, handle, generation };
     return this.worker;
   }
@@ -116,6 +126,17 @@ export class Extension {
 
   async manifestVersion() {
     return this.evaluate(() => chrome.runtime.getManifest().version);
+  }
+
+  /**
+   * Write the worker's console to `stream` as well, what it said so far
+   * first: a failed run keeps it, where a failed write or event handler is
+   * logged ('[har] ...'). A file that cannot be written fails nothing.
+   */
+  logTo(stream) {
+    stream.on('error', () => {});
+    this.logFile = stream;
+    for (const line of this.logs) stream.write(logLine(line));
   }
 
   /** The worker's console warnings from background.js ('[har] ...'). */
@@ -289,6 +310,15 @@ export class Extension {
   /** The popup's own status call: the recorder state plus the live count of queued entries (`pending`). */
   async status() {
     return this.sendMessage({ type: 'status' });
+  }
+
+  /**
+   * What the worker says of the recording capture's requests whose entries
+   * are not stored yet (see Capture.unfiled() in capture.js): each with what
+   * it waits for and for how long. None from a release without it.
+   */
+  async unfiled() {
+    return (await this.sendMessage({ type: 'unfiled' }))?.unfiled ?? [];
   }
 
   /** Poll status() until `predicate` accepts it; resolves to that state. */
@@ -1138,12 +1168,20 @@ export class Extension {
    * on `server`, and the counters agree with the queue; resolves to the
    * state. For a page whose request count is not fixed, such as one in a tab
    * opened while recording: requests that finished before those are filed
-   * by then too. A timeout says which parts are still missing, and the
+   * by then too. A timeout says which parts are still missing, what the
+   * extension says each request it has not filed waits for (a body Chrome
+   * has not handed over, its room in the budget of bodies in flight, its
+   * entry being stored, or the request still in flight), or, for one it
+   * no longer lists, what it said last and how long before, and the
    * worker's last warnings (a write or an event handler that failed is
-   * logged there, a body Chrome has not handed over is not).
+   * logged there). The worker's whole console is in the run directory.
    */
   async waitForAllRecorded(urlParts, { server = null, project = null, timeout = 15_000 } = {}) {
     let missing = urlParts;
+    let unfiled = [];
+    // What the extension said last of each part's request, and when: one
+    // that left its report without being recorded failed on its way.
+    const lastSaid = new Map();
     try {
       await waitFor(
         async () => {
@@ -1152,12 +1190,32 @@ export class Extension {
           if (server && state.captureId)
             urls.push(...(await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project })).map((r) => r.url));
           missing = urlParts.filter((part) => !urls.some((u) => u?.includes(part)));
+          if (missing.length) {
+            unfiled = await this.unfiled();
+            for (const part of missing) {
+              const rows = unfiled.filter((r) => r.url?.includes(part));
+              if (rows.length) lastSaid.set(part, { at: Date.now(), rows });
+            }
+          }
           return missing.length === 0;
         },
         { timeout, what: `requests matching ${urlParts.join(', ')} recorded` },
       );
     } catch (err) {
-      err.message += `; missing: ${JSON.stringify(missing)}; the worker's last warnings: ${JSON.stringify(this.warnings().slice(-10).map((w) => w.slice(0, 300)))}`;
+      // For each part missing, what the extension says its request waits
+      // for, or that it knows of none: Chrome never reported it, or it
+      // failed on its way, which the warnings say, and what it said last.
+      const now = Date.now();
+      const strip = (rows) => rows.map(({ url, ...rest }) => rest);
+      const said = Object.fromEntries(
+        missing.map((part) => {
+          const rows = unfiled.filter((r) => r.url?.includes(part));
+          if (rows.length) return [part, strip(rows)];
+          const last = lastSaid.get(part);
+          return [part, last ? { now: 'no request of it waiting', before: strip(last.rows), msAgo: now - last.at } : 'no request of it waiting, nor ever listed'];
+        }),
+      );
+      err.message += `; missing, and what the extension says each waits for: ${JSON.stringify(said)}; the worker's last warnings: ${JSON.stringify(this.warnings().slice(-10).map((w) => w.slice(0, 300)))}`;
       throw err;
     }
     return this.waitForState((s) => s.pending === s.entries - s.uploaded, { timeout, what: 'the counters to agree with the queue' });

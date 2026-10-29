@@ -2993,6 +2993,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     switch (msg?.type) {
       case 'status':
         return status();
+      case 'unfiled':
+        // The recording capture's requests whose entries are not stored
+        // yet, with what each waits for, for finding why one is missing:
+        // the browser tests ask when a request they expected did not come.
+        return { unfiled: live && !live.stopping ? live.capture.unfiled() : [] };
       case 'start': {
         const stopSignal = stopAsked.signal;
         return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, pages: msg.pages, stopSignal }));
