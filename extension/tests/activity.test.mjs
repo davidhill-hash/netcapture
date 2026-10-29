@@ -87,7 +87,9 @@ function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlo
     ...(prerendering ? { prerendering } : {}),
     send: async (target, method, params) => {
       sent.push({ target, method, params });
-      if (method === 'Storage.getStorageKey') return { storageKey: env.storageKey };
+      // As Chrome answers a command it does not have, or one that fails.
+      if (env.refused?.has(method)) throw new Error(`{"code":-32601,"message":"'${method}' wasn't found"}`);
+      if (method === 'Storage.getStorageKey' || method === 'Storage.getStorageKeyForFrame') return { storageKey: env.storageKey };
       return {};
     },
     askSchema: (tabId, origin) => asked.push([tabId, origin]),
@@ -687,6 +689,57 @@ const DRAFTS = { name: 'drafts', keyPath: null, autoIncrement: false, count: 0, 
   check('a change to the list of databases asks the agents of that origin in the tab for its schema once it settles, and a change to records does not', () => {
     assert.equal(early, 0);
     assert.deepEqual(asked, [[7, 'https://blog.example.com']]);
+  });
+}
+
+{
+  // Chrome 125 to 141, which the manifest allows: Storage.getStorageKey is
+  // Chrome 142's, and an older Chrome has Storage.getStorageKeyForFrame,
+  // which it deprecates.
+  const { activity, events, sent, env } = makeRecorder();
+  env.refused = new Set(['Storage.getStorageKey']);
+  await activity.watchIdb(7);
+  await activity.drain();
+  check("a Chrome without Storage.getStorageKey has the top frame's storage key from Storage.getStorageKeyForFrame, and tracks it", () => {
+    assert.deepEqual(
+      sent.map((s) => [s.method, s.params]),
+      [
+        ['Storage.getStorageKey', { frameId: 'MAIN' }],
+        ['Storage.getStorageKeyForFrame', { frameId: 'MAIN' }],
+        ['Storage.trackIndexedDBForStorageKey', { storageKey: 'https://blog.example.com/' }],
+      ],
+    );
+    assert.deepEqual(events, []);
+  });
+}
+
+{
+  // The debugger cannot say when the databases change, whatever the reason:
+  // no storage key, or a tracking it refuses. The schemas are then read
+  // only at load and at Stop, and a database created and deleted between
+  // is never seen.
+  const { activity, events, sent, env } = makeRecorder();
+  env.refused = new Set(['Storage.getStorageKey', 'Storage.getStorageKeyForFrame']);
+  await activity.watchIdb(7);
+  await activity.watchIdb(7);
+  env.refused = new Set();
+  await activity.watchIdb(7);
+  env.storageKey = 'https://app.example.com/';
+  env.refused = new Set(['Storage.trackIndexedDBForStorageKey']);
+  await activity.watchIdb(7);
+  await activity.watchIdb(7);
+  await activity.drain();
+  check('a tab whose databases the debugger cannot track is an untracked gap of idb events, said once until they are tracked again, never nothing at all', () => {
+    assert.deepEqual(
+      events.map((e) => [e.kind, e.reason, e.kinds, e.tab]),
+      [
+        ['gap', 'untracked', ['idb'], 7],
+        ['gap', 'untracked', ['idb'], 7],
+      ],
+    );
+  });
+  check('a storage key whose tracking failed is asked to be tracked again next time', () => {
+    assert.equal(sent.filter((s) => s.method === 'Storage.trackIndexedDBForStorageKey' && s.params.storageKey === 'https://app.example.com/').length, 2);
   });
 }
 

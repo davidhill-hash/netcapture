@@ -1037,7 +1037,12 @@ with the entries to any server.
   It reads them a second after its document has loaded, when the page has
   opened and upgraded its own, at Stop, and whenever the debugger's
   Storage domain, which the extension may use, says the list of the
-  page's databases changed; only the lowest armed frame of an origin in a
+  page's databases changed, which it says of the storage key of the
+  tab's top frame (Chrome 142 and later give it as `Storage.getStorageKey`,
+  older ones as `Storage.getStorageKeyForFrame`). Should the debugger not
+  say, for any reason, a `gap` of `idb` events, reason `untracked`, says
+  that a database the page creates and deletes between two reads is not
+  recorded. Only the lowest armed frame of an origin in a
   tab reads them, since the others would read the same. A schema is
   recorded when it differs from the last recorded for that database, and
   a database no longer listed as deleted.

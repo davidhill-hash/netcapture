@@ -238,6 +238,8 @@ export class ActivityRecorder {
     this.unread = new Set();
     /** The storage keys whose databases are tracked, by tab; the schema reads waiting for the list to settle. */
     this.tracked = new Map();
+    /** The tabs whose databases the debugger could not track, said as a gap (see untracked()). */
+    this.untrackedTabs = new Set();
     this.listTimers = new Map();
     /** Storage reports are masked and recorded in the order they came. */
     this.chain = Promise.resolve();
@@ -809,19 +811,47 @@ export class ActivityRecorder {
    * Have the debugger say when the databases of a tab's page change: the
    * storage key of its top frame, tracked once (Storage.trackIndexedDBForStorageKey).
    * Asked whenever a top frame's agent is armed, as its page may be of
-   * another origin than the last.
+   * another origin than the last. Storage.getStorageKey is Chrome 142's;
+   * an older one, as the manifest allows from 125, has the frame's key from
+   * Storage.getStorageKeyForFrame, which 142 deprecates. Should the
+   * debugger not say, for any reason, the schemas are read only as the page
+   * loads and at Stop, and a database created and deleted in between is
+   * never seen: a gap says so (see untracked()).
    */
   async watchIdb(tabId) {
     if (this.closed || !this.storage) return;
-    const frameId = this.page.tabs.get(tabId)?.mainFrame;
-    const got = await this.send({ tabId }, 'Storage.getStorageKey', frameId ? { frameId } : {}).catch(() => null);
-    const storageKey = got?.storageKey;
-    if (this.closed || !str(storageKey) || !storageKey) return;
+    const frameId = (await Promise.resolve(this.page.mainFrameOf?.(tabId)).catch(() => null)) ?? this.page.tabs.get(tabId)?.mainFrame ?? null;
+    const keyOf = async (method, params) => {
+      const got = await this.send({ tabId }, method, params).catch(() => null);
+      return str(got?.storageKey) && got.storageKey ? got.storageKey : null;
+    };
+    const storageKey = (await keyOf('Storage.getStorageKey', frameId ? { frameId } : {})) ?? (frameId ? await keyOf('Storage.getStorageKeyForFrame', { frameId }) : null);
+    if (this.closed) return;
+    if (!storageKey) return this.untracked(tabId);
     const tracked = this.tracked.get(tabId) ?? new Set();
     if (tracked.has(storageKey)) return;
     tracked.add(storageKey);
     this.tracked.set(tabId, tracked);
-    await this.send({ tabId }, 'Storage.trackIndexedDBForStorageKey', { storageKey }).catch(() => {});
+    const ok = await this.send({ tabId }, 'Storage.trackIndexedDBForStorageKey', { storageKey }).then(
+      () => true,
+      () => false,
+    );
+    if (ok) return void this.untrackedTabs.delete(tabId);
+    // Asked again the next time the tab's top frame arms.
+    tracked.delete(storageKey);
+    this.untracked(tabId);
+  }
+
+  /**
+   * The debugger cannot say when the databases of tab `tabId`'s page
+   * change: an `untracked` gap of idb events, so that a database created
+   * and deleted between two schema reads never reads as none having been.
+   * Said once, until the tab's databases are tracked again.
+   */
+  untracked(tabId) {
+    if (this.closed || this.untrackedTabs.has(tabId)) return;
+    this.untrackedTabs.add(tabId);
+    this.page.gap({ reason: 'untracked', kinds: ['idb'], tab: tabId });
   }
 
   /** The list of databases of an origin changed: its schemas are asked for once the list settles. */
@@ -841,6 +871,7 @@ export class ActivityRecorder {
   /** A tab went: what was tracked of it, and its session storage, are forgotten. */
   forgetTab(tabId) {
     this.tracked.delete(tabId);
+    this.untrackedTabs.delete(tabId);
     for (const key of [...this.areas.keys()]) if (key.startsWith(`session ${tabId} `)) this.areas.delete(key);
   }
 

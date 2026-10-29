@@ -768,8 +768,11 @@ project uses [Semantic Versioning](https://semver.org/).
   counting at most 10,000 records, since Chrome counts by walking them and
   holds the page's writes to the store meanwhile (a store holding more is
   said to), a second after the document has loaded, at Stop, and when the
-  debugger's Storage domain says the page's list of databases changed,
-  in the lowest armed frame of each origin of a tab alone; it lets a
+  debugger's Storage domain says the page's list of databases changed
+  (the top frame's storage key from `Storage.getStorageKey`, Chrome 142's,
+  or `Storage.getStorageKeyForFrame` before it; a tab whose databases the
+  debugger cannot track, for any reason, is an `untracked` gap of `idb`
+  events), in the lowest armed frame of each origin of a tab alone; it lets a
   database go at once when the page upgrades or deletes it. The worker,
   in a new file, `activity.js`, records local storage once per origin
   whichever tabs see a change, splits a baseline larger than one event,
