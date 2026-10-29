@@ -3,8 +3,8 @@
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
 on a netcapture server, reads the page activity they recorded, reports
 a project's endpoints and live channels across its captures, exports a
-capture as a WACZ file, and removes the blobs no capture refers to any
-more. It is a directory of Node.js modules with no
+capture as a WACZ file and a project as a rebuild bundle, and removes the
+blobs no capture refers to any more. It is a directory of Node.js modules with no
 dependencies, run from a clone of the repository, or through `npm link` as
 below. It is not a single file to copy: `cli/netcapture.mjs` runs the
 commands in `cli/commands/`, which share the modules in `cli/lib/`, the
@@ -947,6 +947,24 @@ recorded values, are left out unless `--examples masked` asks for them.
 ```
 $ netcapture export --project acme-shop --format openapi --origin shop.example.com --out acme-shop.openapi.json
 wrote acme-shop.openapi.json (OpenAPI 3.1.0 · 31 paths · 38 operations · examples: none)
+```
+
+#### `export [<id>] --format bundle --out <dir> [--secrets strip|keep] [--examples none|masked] [report flags]`
+
+A project's rebuild bundle ([Bundle](export.md#bundle)), in a new
+directory: a folder for each screen, with what it showed (its latest
+snapshot as a folder to open, its latest screenshot and outline) and what
+it called and loaded; each origin's OpenAPI document; the channels;
+coverage with the resources never stored; and the scripts and
+stylesheets by their URLs' paths and the other assets by digest, with
+`urls.json`. `--secrets strip`, the default, leaves out the outlines and
+snapshots of captures recorded with Mask credentials off.
+
+```
+$ netcapture export --project blog --format bundle --out blog-bundle
+wrote blog-bundle/ · 17 screens · 2 OpenAPI documents · 3 channels · 412 assets (38.2M) · coverage.json
+  screens    17 folders: 12 snapshots, 12 screenshots, 15 outlines
+  files      41 scripts, 9 stylesheets, 412 assets (52.7M) → urls.json
 ```
 
 #### `export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]`

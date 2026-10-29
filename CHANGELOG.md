@@ -1003,6 +1003,21 @@ project uses [Semantic Versioning](https://semver.org/).
   fetched from the npm registry and checked against its integrity, never
   a dependency (`npm run test:replay`), in jobs of their own that do not
   block a merge.
+- `netcapture export --format bundle --out <dir>` writes a project's
+  rebuild bundle ([docs/export.md](docs/export.md#bundle)): a folder for
+  each screen with the screen whole, the endpoints and channels it called
+  and the files it loaded, its latest outline as `outline` prints it, its
+  latest snapshot as `snapshot` writes it and its latest screenshot; each
+  origin's OpenAPI document; the channels; coverage with the resources
+  never stored; the scripts and stylesheets the captures stored, by their
+  URLs' paths, a query told apart by a hash, the other assets stored as
+  blobs by digest, and `urls.json` naming each file's URLs and capture.
+  It reads blobs with `view=blob`, every one checked against its digest,
+  and bodies kept in entries with `view=entry`; with `--secrets strip`,
+  the default, it leaves out the outlines and snapshots of captures
+  recorded with Mask credentials off. From `--file`, the reports and the
+  scripts and stylesheets the HAR holds. The reports' digests name where
+  each script's and stylesheet's body is.
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin

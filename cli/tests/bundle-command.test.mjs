@@ -1,0 +1,213 @@
+// `netcapture export --format bundle`, run as the CLI runs it, against a
+// reference server with the blobs feature: a project of two captures of a
+// blog's admin, one recorded with Mask credentials on and one with it off,
+// each with a document, a stylesheet and a script stored as blobs, a
+// script kept in its entry, an image, an API call, and a navigation, an
+// outline, a DOM snapshot and a screenshot of the page. The bundle has a
+// folder for the screen with its endpoints, its latest outline as
+// `outline` prints it, its latest snapshot as `snapshot` writes it and its
+// latest screenshot; the OpenAPI document of the origin, the channels and
+// coverage; the scripts and stylesheets by their URLs' paths, a query told
+// apart, the assets by digest, and urls.json naming each. With --secrets
+// strip, the default, the capture recorded with masking off gives no
+// snapshot or outline, and keep takes them; a directory that is not empty
+// is refused; and from a local --file, the reports and the scripts the HAR
+// holds, and a note that the rest is the server's.
+//
+//   node cli/tests/bundle-command.test.mjs
+
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { startReferenceServer } from '../../reference-server/tests/helpers.mjs';
+
+const results = [];
+const check = (name, fn) => {
+  try {
+    const out = fn();
+    if (typeof out?.then === 'function') throw new Error('check bodies must be synchronous; await the CLI before check()');
+    results.push(`  ok   ${name}`);
+  } catch (err) {
+    results.push(`  FAIL ${name}\n       ${err.message}`);
+    process.exitCode = 1;
+  }
+};
+
+const SECRET = 'bundle-test-secret-4d1c';
+const CLI = fileURLToPath(new URL('../netcapture.mjs', import.meta.url));
+const PROJECT = 'blog';
+const BLOG = 'https://blog.example.com';
+const dir = await mkdtemp(join(tmpdir(), 'netcapture-bundle-'));
+const sha = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+
+async function run(args, { base, secret = SECRET } = {}) {
+  const env = { PATH: process.env.PATH, XDG_CACHE_HOME: join(dir, 'cache'), ...(base ? { NETCAPTURE_URL: base } : {}), ...(secret ? { NETCAPTURE_SECRET: secret } : {}) };
+  try {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], { env, cwd: dir, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? String(err) };
+  }
+}
+
+/** Every file under `root`, by its path relative to it. */
+async function filesOf(root) {
+  const out = new Map();
+  const walk = async (at) => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else out.set(relative(root, path).split('\\').join('/'), await readFile(path));
+    }
+  };
+  await walk(root);
+  return out;
+}
+
+const reference = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-bundle-ref-' });
+try {
+  const base = reference.base;
+  const ingest = async (id, body) => {
+    const res = await fetch(`${base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' }, body: JSON.stringify({ project: PROJECT, captureId: id, ...body }) });
+    assert.equal(res.status, 200, `${body.op}: ${await res.text()}`);
+  };
+  const blob = async (id, bytes, base64 = false) => {
+    await ingest(id, { op: 'blob', digest: sha(bytes), bytes: bytes.length, ...(base64 ? { data: bytes.toString('base64') } : { text: bytes.toString('utf8') }) });
+    return { digest: sha(bytes), bytes: bytes.length };
+  };
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const SHEET = '.admin{color:rebeccapurple;background:url("/img/logo.png")}';
+  const VENDOR = 'window.vendor = 3;';
+  const APP_JS = 'console.log("admin");\n//# sourceMappingURL=app.js.map\n';
+  const PAGE = `<!doctype html><html><head><title>Posts – Blog admin</title><link rel="stylesheet" href="/assets/app.css"></head><body><h1>Posts</h1><form method="get" action="/admin/posts" aria-label="Search"><input name="q"><button>Search</button></form><img src="/img/logo.png"></body></html>`;
+
+  /** A capture of the posts page, `masked` saying whether it was recorded with Mask credentials on. */
+  async function capture(id, { masked, t0, word }) {
+    const at = (ms) => new Date(t0 + ms).toISOString();
+    await ingest(id, { op: 'start', label: id, startedAt: at(0), scope: 'all-tabs', bodies: 'all', redacted: false, policy: { v: 1, preset: 'full', maskCredentials: masked } });
+    const sheet = await blob(id, Buffer.from(SHEET));
+    const vendor = await blob(id, Buffer.from(VENDOR));
+    const logo = await blob(id, PNG, true);
+    const snapshot = Buffer.from(
+      `<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1"><html><head><title>Posts</title><link rel="stylesheet" href="../w/https/blog.example.com/assets/app.css"></head><body><h1>Posts ${word}</h1><img src="../w/https/blog.example.com/img/logo.png"></body></html>`,
+    );
+    const doc = await blob(id, snapshot);
+    const shot = await blob(id, Buffer.from(`RIFF....WEBPVP8 ${word}`), true);
+    let n = 0;
+    const entry = (ms, url, type, content, headers = []) => ({
+      pageref: 'page_1', startedDateTime: at(ms), time: 5, _resourceType: type, _tabId: 3, _frameId: 'TOP', _requestId: `R${++n}`, _loaderId: 'L1',
+      request: { method: 'GET', url, headers: [], queryString: [], cookies: [], httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: 0 },
+      response: { status: 200, statusText: 'OK', headers, cookies: [], content, redirectURL: '', httpVersion: 'HTTP/1.1', headersSize: -1, bodySize: -1 },
+      cache: {}, timings: { send: 0, wait: 5, receive: 0 },
+    });
+    const entries = [
+      entry(0, `${BLOG}/admin/posts`, 'Document', { size: PAGE.length, mimeType: 'text/html', text: PAGE }, [{ name: 'Content-Type', value: 'text/html' }]),
+      entry(10, `${BLOG}/assets/app.css`, 'Stylesheet', { size: SHEET.length, mimeType: 'text/css', _blob: sheet }),
+      entry(20, `${BLOG}/assets/app.js`, 'Script', { size: APP_JS.length, mimeType: 'application/javascript', text: APP_JS }),
+      entry(30, `${BLOG}/assets/vendor.js?v=3`, 'Script', { size: VENDOR.length, mimeType: 'application/javascript', _blob: vendor }),
+      entry(40, `${BLOG}/img/logo.png`, 'Image', { size: PNG.length, mimeType: 'image/png', encoding: 'base64', _blob: logo }),
+      entry(50, `${BLOG}/api/posts?page=1`, 'Fetch', { size: 11, mimeType: 'application/json', text: '{"posts":[]}' }, [{ name: 'Content-Type', value: 'application/json' }]),
+    ];
+    const ev = (ms, kind, fields) => ({ id: `${id}.${ms}`, kind, t: t0 + ms, tab: 3, frame: 'TOP', top: true, url: `${BLOG}/admin/posts`, page: 'page_1', ...fields });
+    const events = [
+      ev(60, 'navigate', { how: 'load', title: 'Posts – Blog admin' }),
+      ev(70, 'outline', { reason: 'load', title: 'Posts', detail: { format: 'outline/1', viewport: { w: 1280, h: 800 }, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'heading', name: `Posts ${word}`, level: 1 }, { d: 1, role: 'textbox', name: 'Search', field: 'q', value: masked ? '' : 'typed-in-clear' }] } }),
+      ev(80, 'snapshot', { reason: 'load', title: 'Posts', nodes: 9, bytes: snapshot.length, detail: { format: 'snapshot/1', doc: { mimeType: 'text/html', _blob: doc }, resources: [{ url: `${BLOG}/assets/app.css`, mimeType: 'text/css', _blob: sheet }, { url: `${BLOG}/img/logo.png`, mimeType: 'image/png', _blob: logo }] } }),
+      ev(90, 'screenshot', { reason: 'load', w: 10, h: 10, detail: { image: { mimeType: 'image/webp', encoding: 'base64', _blob: shot } } }),
+    ];
+    await ingest(id, { op: 'chunk', seq: 1, pages: [{ id: 'page_1', startedDateTime: at(0), title: 'Posts – Blog admin' }], entries, events });
+    await ingest(id, { op: 'finish', endedAt: at(100), entries: entries.length, chunks: 1, events: events.length });
+  }
+  const MASKED = '20261027-100000-masked';
+  const CLEAR = '20261027-110000-clear';
+  await capture(MASKED, { masked: true, t0: Date.parse('2026-10-27T10:00:00Z'), word: 'masked' });
+  await capture(CLEAR, { masked: false, t0: Date.parse('2026-10-27T11:00:00Z'), word: 'clear' });
+
+  const out = join(dir, 'bundle');
+  const made = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', out], { base });
+  const files = made.code === 0 ? await filesOf(out) : new Map();
+  const screenDir = 'screens/GET_blog.example.com_admin_posts';
+  const text = (path) => files.get(path)?.toString('utf8') ?? '';
+  check('export --format bundle writes a folder a screen, the OpenAPI document of its origin, the channels, coverage, the scripts, stylesheets and assets, and says so', () => {
+    assert.equal(made.code, 0, made.stderr);
+    const said = made.stdout.trimEnd().split('\n');
+    assert.match(said[0], new RegExp(`^wrote ${out.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/ · 1 screen · 1 OpenAPI document · 0 channels · 2 assets \\([\\d.]+[BKM]\\) · coverage\\.json$`), said[0]);
+    assert.equal(said[1], '  screens    1 folder: 1 snapshot, 1 screenshot, 1 outline');
+    assert.match(said[2], /^ {2}files {6}2 scripts, 1 stylesheet, 2 assets \([\d.]+[BKM]\) → urls\.json$/);
+    for (const path of [`${screenDir}/screen.json`, `${screenDir}/endpoints.json`, `${screenDir}/outline.txt`, `${screenDir}/snapshot/index.html`, `${screenDir}/screenshot.webp`, 'openapi-blog.example.com.json', 'channels.json', 'coverage.json', 'urls.json']) assert.ok(files.has(path), `${path}: ${[...files.keys()].join(', ')}`);
+  });
+  check("a screen's folder: the screen whole, what it called and loaded, and its latest outline, snapshot and screenshot of a capture masked as it was recorded", () => {
+    const screen = JSON.parse(text(`${screenDir}/screen.json`)).screen;
+    assert.equal(screen.path, '/admin/posts');
+    const endpoints = JSON.parse(text(`${screenDir}/endpoints.json`));
+    assert.deepEqual(endpoints.endpoints.map((e) => [e.method, e.path]), [['GET', '/api/posts']]);
+    assert.ok(endpoints.resources.some((r) => r.type === 'stylesheet' && r.path === '/assets/app.css'));
+    assert.match(text(`${screenDir}/outline.txt`), /heading "Posts masked"/);
+    const snapshot = [...files.keys()].find((p) => p.startsWith(`${screenDir}/snapshot/s/`));
+    assert.ok(text(snapshot).includes('Posts masked') && text(snapshot).includes('Content-Security-Policy'), text(snapshot).slice(0, 300));
+    assert.ok([...files.keys()].some((p) => p.startsWith(`${screenDir}/snapshot/r/`) && p.endsWith('.png')), 'its image a file of its folder');
+    assert.equal(text(`${screenDir}/screenshot.webp`), 'RIFF....WEBPVP8 clear', 'the newest screenshot: screenshots are never masked, whatever the setting');
+    assert.match(made.stdout, /note {7}2 outlines or snapshots of captures recorded with Mask credentials off left out \(--secrets keep includes them\)/);
+    assert.ok(!made.stdout.includes('typed-in-clear') && ![...files.values()].some((b) => b.includes('typed-in-clear')), 'nothing typed in clear');
+  });
+  check('scripts and stylesheets by their URLs\' paths, a query told apart; assets by digest; urls.json naming each with its capture', () => {
+    assert.equal(text('styles/blog.example.com/assets/app.css'), SHEET);
+    assert.equal(text('scripts/blog.example.com/assets/app.js'), APP_JS);
+    const vendor = [...files.keys()].find((p) => /^scripts\/blog\.example\.com\/assets\/vendor\.js\.q[0-9a-f]{8}$/.test(p));
+    assert.ok(vendor && text(vendor) === VENDOR, [...files.keys()].join(', '));
+    const urls = JSON.parse(text('urls.json'));
+    assert.deepEqual(urls['styles/blog.example.com/assets/app.css'], { url: `${BLOG}/assets/app.css`, capture: CLEAR });
+    assert.equal(urls[vendor].url, `${BLOG}/assets/vendor.js?v=3`);
+    const png = `assets/${sha(PNG).slice(7)}.png`;
+    assert.ok(files.get(png)?.equals(PNG), png);
+    assert.deepEqual(urls[png].urls, [`${BLOG}/img/logo.png`]);
+    assert.ok(files.has(`assets/${sha(Buffer.from(SHEET)).slice(7)}.css`));
+  });
+  check('the OpenAPI document, the channels and coverage, as their reports write them, and the resources never stored', () => {
+    const openapi = JSON.parse(text('openapi-blog.example.com.json'));
+    assert.equal(openapi.openapi, '3.1.0');
+    assert.deepEqual(Object.keys(openapi.paths), ['/api/posts']);
+    assert.deepEqual(JSON.parse(text('channels.json')).channels, []);
+    const coverage = JSON.parse(text('coverage.json'));
+    assert.deepEqual(Object.keys(coverage), ['coverage', 'format', 'project', 'resources']);
+    assert.ok(coverage.resources.resources.some((s) => s.resources.some((r) => r.reason === 'source-map' && r.url === `${BLOG}/assets/app.js.map`)), JSON.stringify(coverage.resources));
+  });
+
+  const keep = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', join(dir, 'kept'), '--secrets', 'keep'], { base });
+  const kept = keep.code === 0 ? await filesOf(join(dir, 'kept')) : new Map();
+  const again = await run(['export', '--format', 'bundle', '--project', PROJECT, '--out', out], { base });
+  check('--secrets keep takes the newest capture\'s outline and snapshot, recorded with masking off; a directory that is not empty is refused', () => {
+    assert.equal(keep.code, 0, keep.stderr);
+    assert.match(kept.get(`${screenDir}/outline.txt`)?.toString() ?? '', /heading "Posts clear"/);
+    assert.ok(!keep.stdout.includes('left out'));
+    assert.equal(again.code, 1);
+    assert.equal(again.stderr.trim(), `${out} is not empty; --out names a new directory`);
+  });
+
+  // The download, as `get` writes it, read as a local HAR.
+  const har = await (await fetch(`${base}/api/captures/${MASKED}?project=${PROJECT}`, { headers: { 'x-netcapture-secret': SECRET } })).text();
+  await writeFile(join(dir, 'masked.har'), har);
+  const offline = await run(['export', '--format', 'bundle', '--file', join(dir, 'masked.har'), '--out', join(dir, 'offline')], { secret: null });
+  const offlineFiles = offline.code === 0 ? await filesOf(join(dir, 'offline')) : new Map();
+  check('from a local --file: the reports and the scripts and stylesheets the HAR holds, no snapshot, screenshot or asset, and a note saying why', () => {
+    assert.equal(offline.code, 0, offline.stderr);
+    assert.equal(offlineFiles.get('scripts/blog.example.com/assets/app.js')?.toString(), APP_JS);
+    assert.equal(offlineFiles.get('styles/blog.example.com/assets/app.css')?.toString(), SHEET, 'a body the download put back from its blob');
+    assert.ok(![...offlineFiles.keys()].some((p) => p.includes('/snapshot/') || p.endsWith('.webp') || p.startsWith('assets/')), [...offlineFiles.keys()].join(', '));
+    assert.match(offline.stdout, /note {7}from a local HAR: no snapshot, screenshot, outline or blob, which a server serves/);
+    assert.ok(existsSync(join(dir, 'offline', 'coverage.json')));
+  });
+} finally {
+  await reference.stop();
+  await rm(dir, { recursive: true, force: true });
+}
+
+console.log('bundle-command');
+console.log(results.join('\n'));

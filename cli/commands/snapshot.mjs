@@ -74,7 +74,7 @@ async function pick(client, id, ref, kind) {
 }
 
 /** A blob of the capture's project, its bytes checked against its digest; null when the server lacks it. */
-function blobReader(client, id, project) {
+export function blobReader(client, id, project) {
   return async (digest) => {
     const path = withProject(id, project, `&view=blob&digest=${encodeURIComponent(digest)}`);
     const res = await fetchIdle(`${client.base}${path}`, { headers: client.auth }, { what: path });
@@ -90,7 +90,7 @@ function blobReader(client, id, project) {
 }
 
 /** The whole event a row is, as view=event gives it. */
-async function eventOf(client, id, project, row) {
+export async function eventOf(client, id, project, row) {
   const path = withProject(id, project, `&view=event&n=${row.n}`);
   return (await jsonOf(await client.api(path), path)).event;
 }

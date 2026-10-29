@@ -63,9 +63,11 @@ export const ALGORITHM = 5;
 /** The most assets one chunk's digest names, and static files whose body is not a blob. */
 const ASSETS_MAX = 2000;
 const FETCHED_MAX = 2000;
-/** What a snapshot's page uses: Chrome's types, or the MIME type of one it gave none. */
-const ASSET_TYPES = new Set(['Stylesheet', 'Font', 'Image', 'Media']);
-const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/)/i;
+/** What a snapshot's page uses, and the scripts a rebuild bundle writes: Chrome's types, or the MIME type of one it gave none. */
+const ASSET_TYPES = new Set(['Stylesheet', 'Font', 'Image', 'Media', 'Script']);
+const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/|(?:text|application)\/(?:x-)?javascript)/i;
+/** The kinds of static file a rebuild bundle writes by their URL's path (export --format bundle). */
+const CODE_TYPES = new Set(['script', 'stylesheet']);
 /**
  * On a response's content that holds no text, the end of the text it
  * stands for, as a string: the reader (reader.mjs) puts the end of a
@@ -438,14 +440,19 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
    * What became of a static file this chunk fetched whose body is no blob
    * of the project (those are its assets): by its URL, the best of its
    * fetches (FETCH_RANK), for `coverage --resources` to say why what a
-   * snapshot named was not stored: `stored`, `redirect` with where it
+   * snapshot named was not stored, and for a script's or a stylesheet's
+   * body kept in its entry, its entry's `n` and its type (`t`), which
+   * `export --format bundle` reads: `stored`, `redirect` with where it
    * led (`to`), `too-large`, `unavailable`, `not-modified`, `skipped` with
    * why (`why`), `no-body` or `failed`.
    */
-  function noteFetched(entry) {
+  function noteFetched(entry, n) {
     const url = String(entry.request?.url ?? '').split('#')[0];
     if (!/^https?:\/\//i.test(url) || url.length > 2048 || own(digest.assets, url)) return;
     const state = fetchState(entry);
+    // A script's or a stylesheet's body kept in its entry: where it is, for the rebuild bundle.
+    const type = String(entry._resourceType ?? '').toLowerCase();
+    if (state.s === 'stored' && CODE_TYPES.has(type)) Object.assign(state, { n, t: type });
     const was = own(digest.fetched, url);
     if (was && FETCH_RANK.indexOf(was.s) <= FETCH_RANK.indexOf(state.s)) return;
     if (!was && fetched >= FETCHED_MAX) return;
@@ -468,7 +475,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!/^https?:\/\//i.test(url) || url.length > 2048) return;
     if (!own(digest.assets, url) && assets >= ASSETS_MAX) return;
     if (!own(digest.assets, url)) assets += 1;
-    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100) });
+    const type = String(raw._resourceType ?? '').toLowerCase();
+    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100), ...(CODE_TYPES.has(type) ? { type } : {}) });
   }
   // Where a tab's requests are filed: its routes, from events, and its pages' documents.
   const routes = new Map(Object.entries(state?.routes ?? {}).map(([tab, route]) => [tab, [route]]));
@@ -589,7 +597,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!r) return;
     const { entry, start, end, kind } = r;
     span(start, end);
-    if (kind === 'static') noteFetched(entry);
+    if (kind === 'static') noteFetched(entry, n);
     if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined, kind);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);

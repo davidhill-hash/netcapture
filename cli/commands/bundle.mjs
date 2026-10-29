@@ -1,0 +1,297 @@
+// `netcapture export --format bundle --out <dir>`: a project's rebuild
+// bundle, everything the reports know of it in one folder (design 12.5,
+// docs/export.md, Bundle):
+//
+//   screens/<screen>/screen.json      the screen whole, as `screen --format json` prints it
+//   screens/<screen>/endpoints.json   what it called and opened, and what it loaded
+//   screens/<screen>/outline.txt      its latest outline, as `netcapture outline` prints it
+//   screens/<screen>/snapshot/        its latest snapshot, as `netcapture snapshot` writes it
+//   screens/<screen>/screenshot.webp  its latest screenshot
+//   openapi-<origin>.json             each origin's API, as `export --format openapi` writes it
+//   channels.json                     the live channels, as `channels --format json` prints them
+//   coverage.json                     coverage, and the resources never stored (--resources)
+//   scripts/<host>/<path>             each script the captures stored, by its URL's path
+//   styles/<host>/<path>              each stylesheet, the same way
+//   assets/<hex>.<ext>                each stylesheet, font, image and media file stored as a blob
+//   urls.json                         each file of scripts/, styles/ and assets/, and its URLs
+//
+// The reports are read as every report reads them, with the cache; then
+// what the folders hold is read from the server: events with view=events
+// and view=event, blobs with view=blob and bodies kept in their entries
+// with view=entry, every blob checked against its digest. A screen's
+// latest outline, snapshot and screenshot are those of its newest capture
+// that recorded one. With `--secrets strip`, the default, the snapshots and
+// outlines of a capture not masked as it was recorded, which hold what was
+// typed as it was typed, are left out, as a WACZ leaves them out;
+// screenshots, which are never masked, are written either way. From a local
+// --file, which holds no blob, the bundle has the reports and the scripts
+// and stylesheets the HAR holds, and no outline, snapshot or screenshot.
+
+import { createHash } from 'node:crypto';
+import { createReadStream, readFileSync } from 'node:fs';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+
+import { fail, jsonOf, withProject } from '../lib/client.mjs';
+import { idsOf, plain } from '../lib/events.mjs';
+import { fmtBytes } from '../lib/format.mjs';
+import { outlineLines } from '../lib/outline.mjs';
+import { buildSnapshotFolder, extensionOf } from '../lib/snapshot-folder.mjs';
+import { buildResourceCoverage } from '../inventory/coverage.mjs';
+import { harItems } from '../inventory/har-split.mjs';
+import { FORMAT, buildInventory, canonicalJson } from '../inventory/merge.mjs';
+import { openApiDocument } from '../inventory/openapi.mjs';
+import { screensOf } from './reports.mjs';
+import { blobReader, eventOf } from './snapshot.mjs';
+
+const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const counted = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+const hash8 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 8);
+
+/** A name as a file or a directory of the bundle: letters, digits, `.`, `_`, `-`, `{` and `}`, never `.` or `..`, at most `max` characters. */
+function slug(text, max = 100) {
+  let out = String(text)
+    .replace(/[^A-Za-z0-9._{}-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, max);
+  if (!out || /^\.+$/.test(out)) out = '_';
+  return out;
+}
+
+/** The folder of a screen: its method, host, path and routing, made a name. */
+const screenSlug = (s) => slug(`${s.method} ${s.origin.replace(/^[a-z]+:\/\//i, '')}${s.path}${s.routing ? `?${s.routing}` : ''}`, 120);
+
+/**
+ * Where a script or a stylesheet at `url` is written: under its host
+ * (a port's colon as `_`), each segment of its path made a name, `index`
+ * for a path that ends with `/`, and a query or a name made a name of
+ * another URL's told apart by a hash of the URL.
+ */
+function codePath(url) {
+  const parsed = new URL(url);
+  const segments = parsed.pathname.split('/').slice(1).map((s) => {
+    try {
+      return slug(decodeURIComponent(s), 80);
+    } catch {
+      return slug(s, 80);
+    }
+  });
+  if (!segments.length || segments.at(-1) === '_' || parsed.pathname.endsWith('/')) segments[segments.length ? segments.length - 1 : 0] = 'index';
+  let name = segments.join('/');
+  if (parsed.search) name += `.q${hash8(parsed.search)}`;
+  return `${slug(parsed.host, 80)}/${name}`;
+}
+
+/** Whether `dir` is a directory with something in it. */
+async function holdsFiles(dir) {
+  try {
+    return (await readdir(dir)).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** `netcapture export [<id>] --format bundle --out <dir>`: see the header. */
+export async function exportBundle(ctx, id) {
+  const { client, flag } = ctx;
+  const out = flag('out');
+  if (!out || out === '-') fail('export --format bundle takes --out <dir>, a new directory');
+  const root = resolve(out);
+  if (await holdsFiles(root)) fail(`${plain(out, 1000)} is not empty; --out names a new directory`);
+  const secrets = flag('secrets', 'strip');
+  if (!['strip', 'keep'].includes(secrets)) fail('--secrets takes strip or keep');
+  const examples = flag('examples', 'none');
+  if (!['none', 'masked'].includes(examples)) fail('--examples takes none or masked');
+  const file = flag('file');
+  const scoped = id ? { ...ctx, flag: (name, fallback = null) => (name === 'capture' ? id : flag(name, fallback)) } : ctx;
+  const { inventory, screens, coverage, captures, rules } = await screensOf(scoped);
+  if (!screens.length && !inventory.endpoints.length) fail(`${plain(inventory.project, 80)} has no screens and no endpoints to bundle`);
+  const project = inventory.project;
+  const resources = buildResourceCoverage({ screens, captures, inventory });
+  const wrote = { files: 0, bytes: 0 };
+  const put = async (path, bytes) => {
+    const at = join(root, ...path.split('/'));
+    await mkdir(dirname(at), { recursive: true });
+    await writeFile(at, bytes);
+    wrote.files += 1;
+    wrote.bytes += bytes.length;
+  };
+  const json = (value) => Buffer.from(`${canonicalJson(value)}\n`, 'utf8');
+  await mkdir(root, { recursive: true });
+
+  // --- the reports -------------------------------------------------------------------
+  const api = buildInventory({ project, captures, rules, types: 'api', origin: flag('origin') || null, version: VERSION });
+  const origins = [...new Set(api.inventory.endpoints.map((e) => e.origin))].sort();
+  for (const origin of origins) {
+    const document = openApiDocument(api.inventory, origin, { examples: examples === 'masked' });
+    await put(`openapi-${slug(new URL(origin).host, 120)}.json`, Buffer.from(`${JSON.stringify(document, null, 2)}\n`, 'utf8'));
+  }
+  await put('channels.json', json({ format: FORMAT, project, channels: inventory.channels }));
+  await put('coverage.json', json({ format: FORMAT, project, coverage, resources }));
+
+  // --- what the server holds of each capture -------------------------------------------
+  const online = file == null;
+  const caps = online ? await client.capabilities() : null;
+  const views = Array.isArray(caps?.views) ? caps.views : [];
+  const features = Array.isArray(caps?.features) ? caps.features : [];
+  const hasEvents = online && features.includes('events') && views.includes('events') && views.includes('event');
+  const hasBlobs = online && features.includes('blobs') && views.includes('blob');
+  const byId = new Map(captures.map((c) => [c.id, c]));
+  // Whether a capture's events and snapshots go in: with --secrets strip, only one masked as it was recorded.
+  const shown = (capture) => secrets === 'keep' || byId.get(capture)?.policy?.maskCredentials === true;
+  const rowsOf = new Map();
+  const eventRows = async (capture) => {
+    if (!rowsOf.has(capture)) {
+      const path = withProject(capture, project, '&view=events');
+      const rows = (await jsonOf(await client.api(path), path)).events;
+      const list = Array.isArray(rows) ? rows : [];
+      rowsOf.set(capture, { list, ids: idsOf(list), byN: new Map(list.filter((r) => Number.isSafeInteger(r?.n)).map((r) => [r.n, r])) });
+    }
+    return rowsOf.get(capture);
+  };
+  // What another capture of the project stored for a URL a snapshot names, newest first.
+  const stored = new Map();
+  for (const capture of [...captures].sort((a, b) => (a.id < b.id ? 1 : -1))) {
+    for (const digest of capture.digests ?? []) {
+      for (const [url, hit] of Object.entries(digest?.assets ?? {})) if (!stored.has(url) && DIGEST.test(String(hit?.digest))) stored.set(url, { ...hit, capture: capture.id });
+    }
+  }
+  const fallback = async (urls) => new Map(urls.filter((url) => stored.has(url)).map((url) => [url, stored.get(url)]));
+
+  // --- a folder a screen --------------------------------------------------------------
+  const done = { screens: 0, snapshots: 0, screenshots: 0, outlines: 0, left: 0 };
+  const taken = new Set();
+  const latestOf = (s, kind) =>
+    (s.latest ?? [])
+      .filter((l) => l.kind === kind && /^e\d+$/.test(l.ref))
+      .sort((a, b) => (a.capture < b.capture ? 1 : a.capture > b.capture ? -1 : 0));
+  for (const s of screens) {
+    let name = screenSlug(s);
+    while (taken.has(name.toLowerCase())) name = `${screenSlug(s).slice(0, 110)}-${hash8(`${name}${taken.size}`)}`;
+    taken.add(name.toLowerCase());
+    const dir = `screens/${name}`;
+    await put(`${dir}/screen.json`, json({ format: FORMAT, project, screen: s }));
+    await put(`${dir}/endpoints.json`, json({ format: FORMAT, project, screen: { method: s.method, origin: s.origin, path: s.path, routing: s.routing }, endpoints: s.endpoints, channels: s.channels, resources: s.resources }));
+    done.screens += 1;
+    if (!hasEvents) continue;
+    // The newest capture's outline, snapshot and screenshot that may go in.
+    for (const kind of ['outline', 'snapshot', 'screenshot']) {
+      const all = latestOf(s, kind);
+      const latest = all.find((l) => kind === 'screenshot' || shown(l.capture));
+      // A newer one of a capture not masked as it was recorded, left out.
+      if (all.length && all[0] !== latest) done.left += 1;
+      if (!latest) continue;
+      const n = Number(latest.ref.slice(1));
+      const { ids, byN } = await eventRows(latest.capture);
+      const row = byN.get(n);
+      if (!row) continue;
+      const event = await eventOf(client, latest.capture, project, row);
+      if (kind === 'outline') {
+        const same = typeof event?.detail?.same === 'string' ? (ids.get(event.detail.same) ?? null) : null;
+        const shownEvent = same !== null ? await eventOf(client, latest.capture, project, byN.get(same) ?? { n: same }) : event;
+        const of = typeof row.of === 'string' ? (byN.get(ids.get(row.of)) ?? null) : null;
+        await put(`${dir}/outline.txt`, Buffer.from(`${outlineLines(row, { event: shownEvent, same, ofRow: of, ids }).join('\n')}\n`, 'utf8'));
+        done.outlines += 1;
+      } else if (kind === 'snapshot' && hasBlobs) {
+        try {
+          const folder = await buildSnapshotFolder(event, { blob: blobReader(client, latest.capture, project), fallback, urls: 'folder', capture: latest.capture });
+          for (const f of folder.files) await put(`${dir}/snapshot/${f.path}`, Buffer.from(f.bytes));
+          done.snapshots += 1;
+        } catch (err) {
+          if (!/lacks the snapshot's document|names no document|not a snapshot/.test(String(err?.message))) throw err;
+        }
+      } else if (kind === 'screenshot' && hasBlobs) {
+        const digest = event?.detail?.image?._blob?.digest;
+        if (typeof digest !== 'string' || !DIGEST.test(digest)) continue;
+        const bytes = await blobReader(client, latest.capture, project)(digest);
+        if (!bytes) continue;
+        await put(`${dir}/screenshot.webp`, Buffer.from(bytes));
+        done.screenshots += 1;
+      }
+    }
+  }
+
+  // --- scripts, styles and assets ---------------------------------------------------------
+  // Each URL once, from its newest capture: a blob, or a body kept in its entry.
+  const code = new Map();
+  const assets = new Map();
+  for (const capture of [...captures].sort((a, b) => (a.id < b.id ? 1 : -1))) {
+    for (const digest of capture.digests ?? []) {
+      for (const [url, hit] of Object.entries(digest?.assets ?? {})) {
+        if (!DIGEST.test(String(hit?.digest))) continue;
+        if (hit.type === 'script' || hit.type === 'stylesheet' || /css|javascript/i.test(String(hit.mimeType))) {
+          if (!code.has(url)) code.set(url, { url, type: hit.type ?? (/css/i.test(String(hit.mimeType)) ? 'stylesheet' : 'script'), blob: hit.digest, bytes: hit.bytes, capture: capture.id });
+        }
+        if (hit.type !== 'script' && !/javascript/i.test(String(hit.mimeType))) {
+          const at = `assets/${hit.digest.slice(7)}.${extensionOf(hit.mimeType)}`;
+          const was = assets.get(at);
+          if (was) was.urls.add(url);
+          else assets.set(at, { digest: hit.digest, bytes: hit.bytes, mimeType: hit.mimeType, urls: new Set([url]), capture: capture.id });
+        }
+      }
+      for (const [url, state] of Object.entries(digest?.fetched ?? {})) {
+        if (state?.s === 'stored' && (state.t === 'script' || state.t === 'stylesheet') && Number.isSafeInteger(state.n) && !code.has(url)) code.set(url, { url, type: state.t, n: state.n, capture: capture.id });
+      }
+    }
+  }
+  const urls = {};
+  const files = { scripts: 0, styles: 0, assets: 0, bytes: 0 };
+  const paths = new Set();
+  const codeFile = (item) => {
+    let path = `${item.type === 'stylesheet' ? 'styles' : 'scripts'}/${codePath(item.url)}`;
+    if (paths.has(path.toLowerCase())) path = `${path}.${hash8(item.url)}`;
+    paths.add(path.toLowerCase());
+    return path;
+  };
+  // From --file, each body the HAR holds of those URLs, the last of each: a download's blobs are put back as text.
+  const fromFile = new Map();
+  if (!online) {
+    for await (const item of harItems(createReadStream(file))) {
+      const url = item.kind === 'entry' && typeof item.value?.request?.url === 'string' ? item.value.request.url.split('#')[0] : null;
+      if (url && code.has(url) && typeof item.value.response?.content?.text === 'string') fromFile.set(url, item.value);
+    }
+  }
+  const bodyOf = (entry) => {
+    const content = entry?.response?.content;
+    if (!isObject(content) || typeof content.text !== 'string') return null;
+    return content.encoding === 'base64' ? Buffer.from(content.text, 'base64') : Buffer.from(content.text, 'utf8');
+  };
+  for (const item of [...code.values()].sort((a, b) => (a.url < b.url ? -1 : 1))) {
+    let bytes = null;
+    if (!online) bytes = bodyOf(fromFile.get(item.url));
+    else if (item.blob) bytes = hasBlobs ? await blobReader(client, item.capture, project)(item.blob) : null;
+    else bytes = bodyOf(await client.entry(item.capture, project, item.n));
+    if (!bytes) continue;
+    const path = codeFile(item);
+    await put(path, Buffer.from(bytes));
+    urls[path] = { url: item.url, capture: item.capture };
+    files[item.type === 'stylesheet' ? 'styles' : 'scripts'] += 1;
+    files.bytes += bytes.length;
+  }
+  if (hasBlobs) {
+    for (const [path, asset] of [...assets].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      const bytes = await blobReader(client, asset.capture, project)(asset.digest);
+      if (!bytes) continue;
+      await put(path, Buffer.from(bytes));
+      urls[path] = { urls: [...asset.urls].sort(), mimeType: asset.mimeType, capture: asset.capture };
+      files.assets += 1;
+      files.bytes += bytes.length;
+    }
+  }
+  await put('urls.json', json(urls));
+
+  const assetBytes = Object.entries(urls).filter(([p]) => p.startsWith('assets/')).reduce((n, [p]) => n + (assets.get(p)?.bytes ?? 0), 0);
+  const top = [counted(done.screens, 'screen'), counted(origins.length, 'OpenAPI document'), counted(inventory.channels.length, 'channel'), `${counted(files.assets, 'asset')} (${fmtBytes(assetBytes)})`, 'coverage.json'];
+  console.log(`wrote ${plain(out, 1000)}/ · ${top.join(' · ')}`);
+  const shots = [counted(done.snapshots, 'snapshot'), counted(done.screenshots, 'screenshot'), counted(done.outlines, 'outline')];
+  console.log(`  screens    ${counted(done.screens, 'folder')}: ${shots.join(', ')}`);
+  console.log(`  files      ${counted(files.scripts, 'script')}, ${counted(files.styles, 'stylesheet')}, ${counted(files.assets, 'asset')} (${fmtBytes(files.bytes)}) → urls.json`);
+  const notes = [];
+  if (!online) notes.push('from a local HAR: no snapshot, screenshot, outline or blob, which a server serves');
+  else if (!hasEvents) notes.push('the server keeps no page activity (no "events" feature): no outline, snapshot or screenshot');
+  else if (!hasBlobs) notes.push('the server serves no blobs (no "blobs" feature): no snapshot, screenshot or asset');
+  if (done.left) notes.push(`${counted(done.left, 'outline or snapshot', 'outlines or snapshots')} of captures recorded with Mask credentials off left out (--secrets keep includes them)`);
+  for (const note of notes) console.log(`  note       ${note}`);
+}

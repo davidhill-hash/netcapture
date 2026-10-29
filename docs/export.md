@@ -5,8 +5,9 @@ shows: the endpoints the pages called, with their parameters, the shapes
 of their bodies and where the values they were sent came from, the live
 channels they opened, the screens a person saw, with what each offered,
 and what of that no capture ever did. `export --format openapi` writes one
-origin of them as an OpenAPI 3.1 document, and `export --format wacz` one
-capture as a WACZ file, which replay tools open offline. This document
+origin of them as an OpenAPI 3.1 document, `export --format wacz` one
+capture as a WACZ file, which replay tools open offline, and `export
+--format bundle` all of them, with each screen's snapshot, in one folder. This document
 describes how they are computed, what they keep, and the formats they
 write. [docs/cli.md](cli.md) has the commands.
 
@@ -26,6 +27,7 @@ write. [docs/cli.md](cli.md) has the commands.
 - [Conventions](#conventions)
 - [The inventory format](#the-inventory-format)
 - [OpenAPI](#openapi)
+- [Bundle](#bundle)
 - [WACZ](#wacz)
 
 ## Where reports are computed
@@ -665,6 +667,55 @@ than one. What it describes is what was recorded, not what the API allows:
 directory the CLI runs in by default, with any character of either that is
 not a letter, a digit, `.`, `_` or `-` written `_`; `--out -` writes it to
 standard output.
+
+## Bundle
+
+`export --format bundle --out <dir>` writes a project's rebuild bundle:
+what the reports know of it, and what its captures stored of what it
+showed and loaded, in one new folder (design 12.5). `<id>` or `--capture`
+limits it to captures, `--origin` to the screens and the API of an origin,
+and the other report flags read as they read for a report.
+
+```
+screens/<screen>/screen.json      the screen whole, as `screen --format json` prints it
+screens/<screen>/endpoints.json   the endpoints it called, the channels it opened, the files it loaded
+screens/<screen>/outline.txt      its latest outline, as `netcapture outline` prints it
+screens/<screen>/snapshot/        its latest snapshot, the folder `netcapture snapshot` writes
+screens/<screen>/screenshot.webp  its latest screenshot
+openapi-<host>.json               each origin's API, as `export --format openapi` writes it
+channels.json                     the live channels, as `channels --format json` prints them
+coverage.json                     coverage, and the resources never stored (`coverage --resources`)
+scripts/<host>/<path>             each script a capture stored, by its URL's path
+styles/<host>/<path>              each stylesheet, the same way
+assets/<hex>.<ext>                each stylesheet, font, image and media file stored as a blob, by digest
+urls.json                         each file of scripts/, styles/ and assets/: its URL, or URLs, and capture
+```
+
+A screen's folder is named by its method, host, path and routing query,
+what is not a letter, a digit, `.`, `_`, `-`, `{` or `}` written `_`
+(`screens/GET_blog.example.com_admin_posts_{postId}_edit`). A file of
+`scripts/` and `styles/` is named by its URL's path, each segment so, a
+path that ends with `/` as `index`, and a query as `.q` and 8 hex digits of
+its hash, so that two URLs are never one file; one URL is written once,
+from the newest capture that stored it. Its latest outline, snapshot and
+screenshot are those of the newest capture that recorded one, read with
+`view=events`, `view=event` and `view=blob`; the snapshot's resources
+missing from its capture are looked up in the project's others, as
+`netcapture snapshot` looks them up. A script's or a stylesheet's body is
+read from its blob, or with `view=entry` when its entry kept it, every blob
+checked against its digest. With `--secrets strip`, the default, the
+outlines and snapshots of a capture not masked as it was recorded, which
+hold what was typed as it was typed, are left out, and the summary counts
+them; `--secrets keep` takes them. Screenshots, which are never masked,
+are taken either way. `--examples masked` writes the OpenAPI documents'
+masked examples, as `export --format openapi` does.
+
+A server without the `events` feature gives no outline, snapshot or
+screenshot, and one without `blobs` no snapshot, screenshot or asset;
+`--file <path.har>` gives the reports and the scripts and stylesheets the
+HAR holds, a download's bodies put back from their blobs among them, and
+none of the rest, which a server serves. A directory that is not empty is
+refused.
 
 ## WACZ
 

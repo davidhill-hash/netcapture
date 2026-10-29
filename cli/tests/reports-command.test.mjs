@@ -742,11 +742,11 @@ try {
     const text = JSON.stringify(withExamples);
     assert.ok(!text.includes('walk-password-1') && !text.includes('csrf-walk-7f3a9c2e'));
   });
-  check('export names the origins to choose from, and what it does not write', () => {
+  check('export names the origins to choose from, and that a bundle needs a directory', () => {
     assert.equal(twoOrigins.code, 1);
     assert.equal(twoOrigins.stderr, `an OpenAPI document describes one origin; pass --origin with one of: ${BLOG}, http://cdn.example.test:8792\n`);
     assert.equal(bundle.code, 1);
-    assert.equal(bundle.stderr, 'export --format bundle is not in this version of netcapture; --format openapi and --format wacz are\n');
+    assert.equal(bundle.stderr, 'export --format bundle takes --out <dir>, a new directory\n');
   });
 
   // --- options -----------------------------------------------------------------
