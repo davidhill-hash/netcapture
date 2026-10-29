@@ -17,15 +17,17 @@
 // their index paths, the card frame of pay.example.test with its fields
 // masked, the ad-like frames left as placeholders, its stylesheets, an
 // image behind a redirect resolved through it, and a CSP in every
-// document; opened from disk, it shows the page styled, the card frame's
-// text inside it, and loads nothing from the network. No credential the
+// document; opened from disk, and served by a local HTTP server, it shows
+// the page styled, the card frame's text inside it, and loads nothing from
+// the network. No credential the
 // page holds, and not the netcapture secret, is anywhere the capture is
 // stored.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { extname, join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as h from '../lib/index.mjs';
 
@@ -154,28 +156,37 @@ await h.scenario('full-site', async (t) => {
     docs.filter(([, text]) => !text.includes('Content-Security-Policy')).map(([path]) => path).join(', ') || 'all',
   );
 
-  // Opened from disk: styled, the card frame inside it, nothing from the network.
-  const seen = [];
-  const viewer = await browser.newPage();
-  viewer.on('request', (req) => seen.push(req.url()));
-  const before = site.requests.length;
-  await viewer.goto(pathToFileURL(join(out, 'index.html')).href);
-  await viewer.waitForFunction(() => location.pathname.includes('/s/'), { polling: 50, timeout: 10_000 });
-  await h.sleep(1000);
-  const shown = await viewer.evaluate(() => ({
-    color: getComputedStyle(document.getElementById('plain')).color,
-    extensionless: getComputedStyle(document.querySelector('.extensionless')).color,
-    scripts: document.scripts.length,
-    scrolled: Boolean(document.getElementById('nc-scroll')),
-  }));
-  const cardText = await Promise.all(viewer.frames().map((frame) => frame.evaluate(() => document.body?.innerText ?? '').catch(() => '')));
-  await viewer.close();
-  t.check(
-    'opened from disk, the snapshot shows the page styled by its sheets, the card frame inside it, runs no script, and requests nothing but files of the folder',
-    shown.color === 'rgb(128, 128, 128)' && shown.extensionless === 'rgb(0, 0, 0)' && shown.scripts === 0 && cardText.some((text) => text.includes('Pay with card')) &&
-      seen.every((url) => url.startsWith('file:') || url.startsWith('data:')) && site.requests.length === before,
-    JSON.stringify({ shown, requests: seen.filter((u) => !u.startsWith('file:')), site: site.requests.length - before }),
-  );
+  // Opened from disk, then from a local HTTP server: styled, the card frame inside it, nothing from the network.
+  const open = async (url, own) => {
+    const seen = [];
+    const viewer = await browser.newPage();
+    viewer.on('request', (req) => seen.push(req.url()));
+    const before = site.requests.length;
+    await viewer.goto(url);
+    await viewer.waitForFunction(() => location.pathname.includes('/s/'), { polling: 50, timeout: 10_000 });
+    await h.sleep(1000);
+    const shown = await viewer.evaluate(() => ({
+      color: getComputedStyle(document.getElementById('plain')).color,
+      extensionless: getComputedStyle(document.querySelector('.extensionless')).color,
+      scripts: document.scripts.length,
+    }));
+    const cardText = await Promise.all(viewer.frames().map((frame) => frame.evaluate(() => document.body?.innerText ?? '').catch(() => '')));
+    await viewer.close();
+    const away = seen.filter((u) => !own(u) && !u.startsWith('data:'));
+    return {
+      ok: shown.color === 'rgb(128, 128, 128)' && shown.extensionless === 'rgb(0, 0, 0)' && shown.scripts === 0 && cardText.some((text) => text.includes('Pay with card')) && !away.length && site.requests.length === before,
+      said: JSON.stringify({ shown, requests: seen.length, away, site: site.requests.length - before }),
+    };
+  };
+  const fromDisk = await open(pathToFileURL(join(out, 'index.html')).href, (u) => u.startsWith('file:'));
+  t.check('opened from disk, the snapshot shows the page styled by its sheets, the card frame inside it, runs no script, and requests nothing but files of the folder', fromDisk.ok, fromDisk.said);
+  const folderServer = await serveFolder(out);
+  try {
+    const fromServer = await open(`${folderServer.url}/index.html`, (u) => u.startsWith(`${folderServer.url}/`));
+    t.check('served by a local HTTP server, the folder shows the same, and requests nothing but files of the folder from it', fromServer.ok && folderServer.missed.length === 0, `${fromServer.said} not found: ${folderServer.missed.join(', ') || 'none'}`);
+  } finally {
+    await folderServer.close();
+  }
 
   const shotFile = join(await h.newDir('shot'), 'load.webp');
   const shotSaid = await h.cli(['screenshot', captureId, `e${ids.get(loadShot.id)}`, '--project', PROJECT, '--out', shotFile], { url: ref.url });
@@ -272,4 +283,29 @@ async function readBlobs(dir) {
   };
   await walk(dir);
   return out.join('\n');
+}
+
+/**
+ * A folder served as static files on 127.0.0.1, as a person would serve a
+ * snapshot to open it over HTTP: its url, the paths it could not find, and
+ * close().
+ */
+async function serveFolder(dir) {
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain' };
+  const missed = [];
+  const server = createServer(async (req, res) => {
+    const path = normalize(decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname)).replace(/^[/\\]+/, '');
+    const file = join(dir, path);
+    try {
+      if (!file.startsWith(dir + sep)) throw new Error('outside');
+      const bytes = await readFile(file);
+      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(bytes);
+    } catch {
+      // A browser asks a server for its icon unprompted; it is not something the folder names.
+      if (path !== 'favicon.ico') missed.push(path);
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, missed, close: () => new Promise((resolve) => server.close(resolve)) };
 }
