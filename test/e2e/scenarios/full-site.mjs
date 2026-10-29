@@ -12,7 +12,9 @@
 // whole. Its load is snapshotted once it settles, with a screenshot; a
 // person shows a dialog, which changes what the page shows by removing a
 // class, and is snapshotted after it; a script changes the stylesheet a
-// redirect moved, and Snapshot now takes one; Stop one more. The capture is read back with `netcapture events`, `snapshot` and
+// redirect moved, and Snapshot now takes one, its frames' answers held
+// past the second the worker waits for them, as a loaded machine's can be;
+// Stop one more. The capture is read back with `netcapture events`, `snapshot` and
 // `screenshot`: the folder holds the page stitched from its frames by
 // their index paths, the card frame of pay.example.test with its fields
 // masked, the ad-like frames left as placeholders, its stylesheets, an
@@ -87,8 +89,24 @@ await h.scenario('full-site', async (t) => {
   const popup = await ext.waitForPopup((p) => p.recording && p.snapshots >= 2 && p.screenshots >= 1, { what: 'the popup counting snapshots and screenshots' });
   // A script changes the sheet a redirect moved: Snapshot now writes it from its rules.
   await page.evaluate(() => window.changeMoved());
+  // A loaded machine can keep a frame's agent from answering within the
+  // second the worker waits once the top frame has: Snapshot now's frames
+  // are held past it, so that one snapshot is taken without them.
+  await ext.evaluate(() => {
+    const run = chrome.scripting.executeScript.bind(chrome.scripting);
+    chrome.scripting.executeScript = async (injection, ...rest) => {
+      const results = await run(injection, ...rest);
+      const first = results?.[0]?.result?.results?.[0];
+      if (globalThis.__e2eLateFrames && injection?.func?.name === 'serializeFrame' && first?.path?.length > 0) await new Promise((resolve) => setTimeout(resolve, 2500));
+      return results;
+    };
+    globalThis.__e2eLateFrames = true;
+  });
   await ext.snapshotNow('the dialog');
   const manual = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'manual' && !e.skipped, 'the snapshot of Snapshot now');
+  await ext.evaluate(() => {
+    globalThis.__e2eLateFrames = false;
+  });
   const stopped = await ext.stopCapture();
   const events = await ext.capturedEvents({ server: ref, project: PROJECT, captureId });
   const stop = events.find((e) => e.kind === 'snapshot' && e.reason === 'stop' && e.tab === tabId);
@@ -259,20 +277,37 @@ await h.scenario('full-site', async (t) => {
   const hoisted = [];
   const sheetOf = async (doc, id) => {
     const hex = new RegExp(`<link rel="stylesheet" id="${id}" href="\\.\\./b/([0-9a-f]{64})\\.css">`).exec(doc)?.[1];
-    return hex ? blobText(`sha256:${hex}`) : '';
+    return { hex, text: hex ? await blobText(`sha256:${hex}`) : '' };
   };
   for (const e of events.filter((ev) => ev.kind === 'snapshot' && !ev.skipped)) {
     const whole = (await (await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=event&n=${e.n}`, { headers: { 'x-netcapture-secret': h.SECRET } })).json()).event;
     for (const holder of [whole.detail.doc, ...(whole.detail.frames ?? []).map((f) => f.doc), ...(whole.detail.parts ?? [])]) shotBlobs.push(await blobText(holder._blob.digest));
     const frameDoc = whole.detail.frames?.find((f) => h.canonical(f.path) === h.canonical([0]))?.doc;
-    const topSheet = await sheetOf(await blobText(whole.detail.doc._blob.digest), 'big');
-    const frameSheet = frameDoc ? await sheetOf(await blobText(frameDoc._blob.digest), 'frame-big') : '';
-    hoisted.push({ reason: e.reason, top: topSheet.includes('.big-599 {') && !topSheet.includes('.frame-big-'), frame: frameSheet.includes('.frame-big-399 {') && !frameSheet.includes('.big-599') });
+    const top = await sheetOf(await blobText(whole.detail.doc._blob.digest), 'big');
+    const frame = frameDoc ? await sheetOf(await blobText(frameDoc._blob.digest), 'frame-big') : null;
+    hoisted.push({
+      id: e.id,
+      reason: e.reason,
+      top: top.hex,
+      topOwn: top.text.includes('.big-599 {') && !top.text.includes('.frame-big-'),
+      frame: frame?.hex ?? (frameDoc ? null : 'not in it'),
+      frameOwn: frame ? frame.text.includes('.frame-big-399 {') && !frame.text.includes('.big-599') : undefined,
+    });
   }
+  // A frame that answered too late is not in its snapshot: only those it is in are judged by it, and the load's must be one.
+  const judged = hoisted.filter((s) => s.frameOwn !== undefined);
+  const first = hoisted.find((s) => s.reason === 'load');
   t.check(
-    "the top document and the same-origin frame each hoist a sheet first; in every snapshot, the load's and those after it whose agents named their sheets from the cache, each document's sheet is its own",
-    hoisted.length >= 3 && hoisted.every((s) => s.top && s.frame),
-    JSON.stringify(hoisted),
+    "the top document and the same-origin frame each hoist a sheet first; in every snapshot, the load's and those after it whose agents named their sheets from the cache, each document's sheet is its own, judged in the snapshots the frame is in",
+    first?.frameOwn !== undefined && hoisted.every((s) => s.topOwn) && judged.every((s) => s.frameOwn) &&
+      judged.some((s) => s !== first && s.top === first.top && s.frame === first.frame),
+    JSON.stringify({ judged: judged.map((s) => [s.reason, s.top?.slice(0, 8), s.frame?.slice(0, 8), s.topOwn, s.frameOwn]), withoutFrame: hoisted.filter((s) => s.frameOwn === undefined).map((s) => s.reason) }),
+  );
+  const late = hoisted.find((s) => s.id === manual.id);
+  t.check(
+    "a snapshot whose frames answer more than a second after its top frame, as a loaded machine's can, is recorded without them, its top document's sheet still its own",
+    late?.frame === 'not in it' && late.topOwn,
+    JSON.stringify(late),
   );
   // The page's credentials are in its own source, which a body keeps as it was (docs/extension.md, What is not masked): they are looked for in the snapshots and events.
   const credentials = ['Tr0ub4dor', '4111111111111111', '4111 1111 1111 1111', `csrf-${token}`, `meta-${token}`];
