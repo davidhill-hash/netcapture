@@ -1,6 +1,6 @@
 import { BAKED_SERVER_BASE } from './baked.js';
 import { loadRecord, saveRecord } from './config.js';
-import { normalizePages, pagesLabel, siteOf } from './policy.js';
+import { fullBodies, normalizePages, pagesLabel, siteOf } from './policy.js';
 import { recordAfter, showRecord, switchesOf } from './record-controls.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -13,6 +13,40 @@ function fmtBytes(n) {
 }
 
 const send = (msg) => chrome.runtime.sendMessage(msg);
+
+/**
+ * Past this much kept in this browser, Save .har may fail, the file being
+ * too large to put together, and the popup says so (design 4.12, 13.5).
+ */
+const LOCAL_WARN_BYTES = 2 * 1024 ** 3;
+
+/** What the extension keeps in this browser, its IndexedDB queue above all, in bytes as Chrome counts it, or null. */
+async function localUsage() {
+  try {
+    const { usage } = await navigator.storage.estimate();
+    return Number.isFinite(usage) ? usage : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The size of what the extension keeps in this browser, for a capture that
+ * keeps every body with no limit, whose bodies of up to 32 MiB each, and
+ * with uploading off everything it records, stay here (the unlimitedStorage
+ * permission lets Chrome's quota refuse none of it); and past
+ * LOCAL_WARN_BYTES whatever is recorded, with a warning that Save .har may
+ * fail and that uploading does not. Counted for the extension, every
+ * capture's together: what one capture holds would take reading it all,
+ * every time the popup opens.
+ */
+function paintLocal(state, record, usage) {
+  const over = usage !== null && usage > LOCAL_WARN_BYTES;
+  const full = fullBodies(state.policy) || (!state.recording && fullBodies(record));
+  for (const el of document.querySelectorAll('.local')) el.classList.toggle('hidden', usage === null || !(full || over));
+  $('#local').textContent = fmtBytes(usage ?? 0);
+  $('#localWarn').classList.toggle('hidden', !over);
+}
 
 // What the <select> currently offers, so the 1 Hz refresh only touches the DOM
 // when the list changed. Rebuilding every tick would close an open dropdown.
@@ -413,7 +447,7 @@ async function refresh() {
  */
 async function repaint(state) {
   const ticket = ++states;
-  const [settings, record] = await Promise.all([
+  const [settings, record, usage] = await Promise.all([
     chrome.storage.local.get({
       project: 'default',
       projects: [],
@@ -429,6 +463,7 @@ async function repaint(state) {
       serverFeatures: null,
     }),
     loadRecord(),
+    localUsage(),
   ]);
   const merged = state || {};
   const proposal = merged.recording || pagesChoice ? null : await proposedPages();
@@ -440,6 +475,7 @@ async function repaint(state) {
   paintPageNote(merged, record, settings);
   paintMaskNotice(settings);
   paintPrivacy(merged.recording && merged.settings ? merged.settings : settings);
+  paintLocal(merged, record, usage);
   if (!merged.recording) merged.project = settings.project;
   const known = settings.projects?.length ? settings.projects : [settings.project || 'default'];
   // While recording, show the project the capture is filed under even if it is

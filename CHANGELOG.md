@@ -280,7 +280,10 @@ project uses [Semantic Versioning](https://semver.org/).
   counts the blobs waiting to upload, and **Save .har** puts their bodies
   back. The extension holds the `unlimitedStorage` permission, which Chrome
   shows no warning for, so that what waits to upload is neither refused nor
-  evicted for Chrome's quota.
+  evicted for Chrome's quota; for a capture that keeps every body with no
+  limit the popup shows how much the extension keeps in this browser, and
+  past 2 GiB, whatever is recorded, warns that Save .har may fail and that
+  uploading does not.
 - The extension holds at most 128 MiB of response bodies at once, from when
   it asks Chrome for a body until the entry is stored: a body that does not
   fit beside those being read waits for them, and is kept as unavailable

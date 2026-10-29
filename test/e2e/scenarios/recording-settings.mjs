@@ -210,6 +210,13 @@ await h.scenario('recording-settings', async (t) => {
   const afterStop = await ext.waitForPopup((p) => !p.recording && p.record?.preset === 'network' && !p.record.disabled, { what: 'the stored choice after Stop' });
   t.check('after Stop the popup shows what Settings say again, enabled', Boolean(afterStop), JSON.stringify(afterStop.record));
   const net = await recordMix(page, 'network');
+  const netPopup = await ext.readPopup();
+  await ext.closePopup();
+  t.check(
+    'after a Network only capture the popup shows no size of what is kept in this browser, as before',
+    netPopup.local === null && netPopup.localWarning === false,
+    JSON.stringify([netPopup.local, netPopup.localWarning]),
+  );
   t.check(
     'Network only leaves out the JSON over 2,000,000 bytes, and the binary bodies',
     net.text?._bodySkipped === 'too-large' && net.binary?._bodySkipped === 'binary' && net.image?._bodySkipped === 'binary' &&

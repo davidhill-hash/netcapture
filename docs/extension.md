@@ -353,6 +353,14 @@ the server, do not change when the operator lists the feature.
   to upload refers to it; the popup counts those waiting (**blobs
   waiting**), with their size. **Save .har** puts each body back into its
   entry, as the server's download does, its `_blob` kept beside it.
+- **What this browser keeps**: for a capture that keeps every body with no
+  limit, the popup shows how much the extension keeps in this browser
+  (**in this browser**, as Chrome counts the extension's storage, every
+  capture's together), since with uploading off, or a server out of
+  reach, all of it stays here, and the `unlimitedStorage` permission lets
+  Chrome's quota refuse none of it. Past 2 GiB, whatever the capture
+  records, the popup warns that Save .har may fail to save so much, and
+  that uploading to the server does not.
 
 ## What is never recorded
 

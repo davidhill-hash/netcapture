@@ -438,6 +438,11 @@ export class Extension {
         recording: $('#dot').classList.contains('on'),
         // The blobs waiting to upload, "4 (12.1 MB)", for a capture whose server takes blobs; null when not shown.
         blobs: visible('#blobs') ? $('#blobs').textContent : null,
+        // What the extension keeps in this browser, "12.1 MB", shown for a
+        // capture that keeps every body with no limit, or past 2 GiB; null
+        // when not shown. And whether the warning past 2 GiB shows.
+        local: visible('#local') ? $('#local').textContent : null,
+        localWarning: visible('#localWarn'),
         toggle: $('#toggle').textContent,
         toggleDisabled: $('#toggle').disabled,
         project: $('#project').value,

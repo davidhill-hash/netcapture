@@ -171,6 +171,11 @@ await h.scenario('blobs-upload', async (t) => {
   );
   t.check('the popup counts the blobs waiting while it records', typeof first.popup.blobs === 'string' && /^\d+ \(/.test(first.popup.blobs), json(first.popup.blobs));
   t.check(
+    'and says how much the extension keeps in this browser, with no warning under 2 GiB',
+    typeof first.popup.local === 'string' && /^[\d.]+ (B|KB|MB|GB)$/.test(first.popup.local) && first.popup.localWarning === false,
+    json([first.popup.local, first.popup.localWarning]),
+  );
+  t.check(
     'each large body is uploaded once as a blob, the body fetched twice once, and the small one not',
     blobOps.length === 4 &&
       blobOps.every((r) => r.status === 200 && r.reply?.ok === true) &&
