@@ -359,6 +359,15 @@ check('a snapshot event refused alone by a smaller limit gives up its last resou
   assert.equal(event.detail.resources.length, 200, 'the event itself is unchanged');
 });
 
+check("a snapshot event that fits no chunk even without its resources is recorded as not taken, too large, never as one that names nothing", () => {
+  const parts = Array.from({ length: 50 }, (_, i) => ({ mimeType: 'image/webp', encoding: 'base64', _blob: { digest: D(i), bytes: 9 } }));
+  const event = { id: 'b.2', kind: 'snapshot', t: 5, tab: 7, top: true, url: 'https://blog.example.com/', page: 'p', reason: 'load', of: 'b.1', title: 'T', nodes: 4, bytes: 9, ms: 1, missing: 1, detail: { doc: { mimeType: 'text/html', _blob: { digest: D(1), bytes: 9 } }, parts, resources: [] } };
+  const cut = fitEvent(event, 2000);
+  assert.deepEqual(cut, { id: 'b.2', kind: 'snapshot', t: 5, tab: 7, top: true, url: 'https://blog.example.com/', page: 'p', reason: 'load', of: 'b.1', skipped: 'too-large' });
+  const shot = { id: 'b.3', kind: 'screenshot', t: 6, tab: 7, top: true, url: 'https://blog.example.com/'.padEnd(3000, 'x'), reason: 'load', w: 1, h: 1, detail: { image: { mimeType: 'image/webp', encoding: 'base64', _blob: { digest: D(2), bytes: 9 } } } };
+  assert.equal(fitEvent(shot, 2000).skipped, 'too-large');
+});
+
 // --- the recorder -------------------------------------------------------------------
 /** A page recorder as the snapshot recorder uses it, its events in `events`, each with the blobs it was emitted with. */
 function fakePage() {
@@ -644,6 +653,38 @@ const recorder = (deps, opts = {}) => {
       ['screenshot', 'stop', null],
     ]);
     assert.equal(quick.rec.closed, true);
+  });
+}
+
+{
+  // A dashboard of 3,000 small canvases: each a part of its own.
+  const deps = fakeDeps();
+  const many = 3000;
+  deps.serialize = async (tabId, frame, request) => ({
+    results: [
+      {
+        path: [],
+        html: Array.from({ length: many }, (_, i) => `<canvas data-nc-canvas="webp" style="background-image:url(&quot;../b/nc-part:${request.nonce}:${i}.webp&quot;)"></canvas>`).join(''),
+        url: 'https://blog.example.com/admin',
+        nodes: many,
+        urls: [],
+        parts: Array.from({ length: many }, (_, i) => ({ part: `nc-part:${request.nonce}:${i}`, mimeType: 'image/webp', encoding: 'base64', data: Buffer.from(`RIFF${i}WEBP`).toString('base64') })),
+        reused: [],
+      },
+    ],
+  });
+  deps.survey = async () => [{ frameId: 0, documentId: 'D0', path: [], url: 'https://blog.example.com/admin', top: true, visible: true, children: [] }];
+  const { page, rec } = recorder(deps);
+  rec.screenshots = false;
+  await rec.want(7, { reason: 'load', at: 1 });
+  const [{ event, blobs }] = page.events;
+  const doc = blobs.find((b) => b.digest === event.detail.doc._blob.digest).payload;
+  check('a snapshot names at most SNAPSHOT_LIMITS.parts parts, the rest missing in its document, so that its event fits 256 KiB with its documents', () => {
+    assert.ok(Buffer.byteLength(JSON.stringify(event)) <= SNAPSHOT_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(event))} bytes`);
+    assert.equal(SNAPSHOT_LIMITS.parts, 1000);
+    assert.equal(event.detail.parts.length, SNAPSHOT_LIMITS.parts);
+    assert.equal((doc.match(/\.\.\/b\/missing-\d+\.webp/g) ?? []).length, many - SNAPSHOT_LIMITS.parts);
+    assert.equal(blobs.length, 1 + SNAPSHOT_LIMITS.parts);
   });
 }
 

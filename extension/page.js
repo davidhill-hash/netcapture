@@ -438,7 +438,17 @@ export function fitEvent(event, maxBytes) {
       out.missing = (out.missing ?? 0) + 1;
     }
   }
+  // A snapshot or a screenshot is its detail: without it, it is one not taken.
+  if (bytesOf(out) > maxBytes && (out.kind === 'snapshot' || out.kind === 'screenshot')) return notTaken(out, 'too-large');
   if (bytesOf(out) > maxBytes) delete out.detail;
+  return out;
+}
+
+/** A snapshot or a screenshot event as one not taken, `why`: its envelope, what it followed, and why. */
+function notTaken(event, why) {
+  const out = {};
+  for (const key of ['id', 'kind', 't', 'tab', 'frame', 'top', 'url', 'page', 'reason', 'of']) if (event[key] !== undefined) out[key] = event[key];
+  out.skipped = why;
   return out;
 }
 

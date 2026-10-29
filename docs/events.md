@@ -466,12 +466,12 @@ recorded ([docs/extension.md](extension.md#snapshots-and-screenshots)).
 | `ms` | How long the top frame's walk took on the page's main thread, in milliseconds |
 | `missing` | How many resources its documents name that the capture stored no body for, as a stylesheet loaded before recording started, or that were left out of `detail.resources` to fit a server's request limit |
 | `truncated` | `elements`, `bytes` or `time`, when a frame's walk reached that budget and stopped there: 100,000 elements, 8 million characters, 250 ms. What is open is closed, and the document's `<html>` says so (`data-nc-truncated`) |
-| `skipped` | No detail: `rate`, a snapshot whose place a later one took, as one wanted less than 2 seconds after its tab's last; `cap`, past the capture's 600th, one of a tab a minute at most; `timeout`, the top frame did not answer, or Stop's snapshot was not done within the 3 seconds Stop waits; `too-large`, its document would not fit the server's request limit; `queue-full`, the blobs waiting in the browser were at their limit |
+| `skipped` | No detail: `rate`, a snapshot whose place a later one took, as one wanted less than 2 seconds after its tab's last; `cap`, past the capture's 600th, one of a tab a minute at most; `timeout`, the top frame did not answer, or Stop's snapshot was not done within the 3 seconds Stop waits; `too-large`, its document would not fit the server's request limit, or its event a chunk; `queue-full`, the blobs waiting in the browser were at their limit |
 | `detail.format` | `snapshot/1`, the rules its documents are written by |
 | `detail.viewport` | The top frame's viewport, as for an outline |
 | `detail.doc` | The top frame's document, a blob of HTML |
 | `detail.frames` | The frames taken in, each by its `path` (its index in `window.frames` of each frame above it, from the top), its masked URL and its document |
-| `detail.parts` | What the documents hold apart: stylesheets of more than 16 KB, and canvases, as WebP |
+| `detail.parts` | What the documents hold apart: stylesheets of more than 16 KB, and canvases, as WebP; at most 1,000, those past them named as `../b/missing-<n>` |
 | `detail.resources` | For each resource the documents name, and each stylesheet, font, image and media file the page loaded, the body the capture stored for it, through redirects: its URL, type and blob. At most 1,000 |
 
 A reference's `_blob` is a blob of the capture's project, which `view=blob`

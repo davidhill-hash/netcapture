@@ -850,7 +850,8 @@ snapshot's HTML: neither the extension nor the web UI renders it.
   documents name, and of each the page loaded, up to 1,000, through up to 5
   redirects, and how many it names that the capture has no body for
   (`missing`), as a stylesheet loaded before recording started. A
-  stylesheet larger than 16 KB is a part of its own; one the agent wrote
+  stylesheet larger than 16 KB is a part of its own, as a canvas is, at
+  most 1,000 a snapshot, so that its event always fits; one the agent wrote
   before in the capture, unchanged, is named by its digest and neither read
   nor sent again.
 - **Screenshots** are taken after each snapshot of a tab's top frame, or

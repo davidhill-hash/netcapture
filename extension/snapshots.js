@@ -35,11 +35,14 @@
 
 import { onPageSites, siteOf } from './policy.js';
 
-/** Snapshots: at most `perCapture` a capture, one a tab every `gapMs`, `frames` frames, `resources` resources of at most `redirects` hops, frames waited for `waitMs`, canvases of `canvasPixels` in all; a frame is shown when at least `frameW` x `frameH`. */
+/** Snapshots: at most `perCapture` a capture, one a tab every `gapMs`, `frames` frames, `parts` parts, `resources` resources of at most `redirects` hops, frames waited for `waitMs`, canvases of `canvasPixels` in all; a frame is shown when at least `frameW` x `frameH`. */
 export const SNAPSHOT_LIMITS = Object.freeze({
   perCapture: 600,
   gapMs: 2000,
   frames: 8,
+  // About 120 bytes each in the event: with 8 frames, a snapshot's event
+  // fits SNAPSHOT_MAX_BYTES whatever its resources, which go first.
+  parts: 1000,
   frameW: 200,
   frameH: 100,
   resources: 1000,
@@ -342,7 +345,9 @@ function withoutExcluded(html, frameUrl) {
  * replaced with `../s/<hex>` of the frame's own document, or about:blank
  * and data-nc-missing for one not taken, is masked, made well-formed and
  * hashed. A part or a frame's document too large for one upload is left
- * out as one not taken; a top document too large is no snapshot at all. A
+ * out as one not taken, as is each part past `maxParts`, so that the event
+ * that names them fits its size; a top document too large is no snapshot
+ * at all. A
  * frame whose placeholder the frame it is in did not write, as one inside
  * an element never described, is left out whole.
  *
@@ -353,7 +358,7 @@ function withoutExcluded(html, frameUrl) {
  * bytes }, for the agents' sheet cache — or null when the top document did
  * not fit.
  */
-export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text, frameUrl = () => true }) {
+export async function stitch(all, { nonce, hash, fits = () => true, maskText = (text) => text, frameUrl = () => true, maxParts = SNAPSHOT_LIMITS.parts }) {
   if (!NONCE.test(String(nonce))) throw new Error('a snapshot needs a nonce of 8 to 64 letters and digits');
   // Only frames the frame they are in wrote a placeholder for, from the top
   // down: one inside an element never described has none, and nothing of it
@@ -381,7 +386,7 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
       const blob = { digest, bytes: bytes.length, encoding: base64 ? 'base64' : 'text', payload, have: true };
       // Its placeholder whole, as ../b/<placeholder>.<ext> writes it: part 1's is the start of part 10's.
       const at = `../b/${part.part}.`;
-      if (!fits(blob)) {
+      if (!fits(blob) || (!parts.has(digest) && parts.size >= maxParts)) {
         html = html.split(at).join(`../b/missing-${part.part.split(':').pop()}.`);
         continue;
       }
@@ -392,6 +397,10 @@ export async function stitch(all, { nonce, hash, fits = () => true, maskText = (
     }
     for (const reused of Array.isArray(frame.reused) ? frame.reused : []) {
       if (isObject(reused) && DIGEST.test(String(reused.digest)) && Number.isSafeInteger(reused.bytes) && !parts.has(reused.digest)) {
+        if (parts.size >= maxParts) {
+          html = html.split(`../b/${reused.digest.slice(7)}.`).join(`../b/missing-${reused.digest.slice(7, 15)}.`);
+          continue;
+        }
         parts.set(reused.digest, { mimeType: 'text/css', _blob: { digest: reused.digest, bytes: reused.bytes } });
       }
     }
@@ -684,6 +693,7 @@ export class SnapshotRecorder {
     fitSnapshot(fields, this.page.boot, this.page.counter);
     // Stop gave up on it meanwhile (see final()), and said so.
     if (this.closed || !this.stillAt(tabId, document)) return null;
+    if (bytesOf({ id: `${this.page.boot}.${this.page.counter + 1}`, ...fields }) > SNAPSHOT_MAX_BYTES) return this.skipped(tabId, want, 'too-large');
     if (this.counts.snapshots >= this.limits.perCapture) return this.capped(tabId, tab, want);
     const event = this.page.emit(fields, stitched.blobs);
     if (!event) return null;
