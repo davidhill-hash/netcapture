@@ -855,7 +855,8 @@ snapshot's HTML: neither the extension nor the web UI renders it.
   nor sent again.
 - **Screenshots** are taken after each snapshot of a tab's top frame, or
   with Page snapshots off after each of its outlines, or with neither when
-  a snapshot would be: the debugger's `Page.captureScreenshot`, as WebP at
+  a snapshot would be, and once for Snapshot now and once for Stop, which
+  take their own whatever their outlines: the debugger's `Page.captureScreenshot`, as WebP at
   quality 60, of the visual viewport, at most 1,280 pixels across at one
   pixel per CSS pixel, which Chrome encodes. Only of the active tab of a
   window that is not minimised, whose page is visible, at most one a tab

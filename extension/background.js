@@ -1528,8 +1528,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
       snapshots: run.agentShots,
       // A snapshot a top frame's agent asked for, which the recorder takes, with its screenshot.
       onSnapshot: (tabId, want) => (live === run && run.shots ? run.shots.want(tabId, want) : null),
-      // A top frame's outline, which a screenshot follows when snapshots are off.
+      // A top frame's outline, which a screenshot follows when snapshots are
+      // off; but for Snapshot now's and Stop's, which take their own, once
+      // whether their outline is taken or not.
       onOutline: (event, visible) => {
+        if (event.reason === 'manual' || event.reason === 'stop') return;
         if (live === run && run.shots && !run.shots.snapshots && event.tab != null) run.shots.shot(event.tab, { reason: event.reason, of: event.of, visible, at: event.t }).catch(() => {});
       },
       // A route of a tab's page: its top frame's agent takes the new view's outline and snapshot.

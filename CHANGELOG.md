@@ -698,7 +698,8 @@ project uses [Semantic Versioning](https://semver.org/).
   docs/extension.md gives: a few milliseconds on pages with structure, 24
   ms for 20,000 cards, about 3 ms a thousand bare elements.
 - **Screenshots**, a switch beside Page snapshots: after each snapshot of a
-  tab's top frame, or with snapshots off after each of its outlines, a
+  tab's top frame, or with snapshots off after each of its outlines, and
+  once for Snapshot now and once for Stop, a
   `screenshot` event of what the tab showed, the debugger's
   `Page.captureScreenshot` as WebP at quality 60, of the visual viewport, at
   most 1,280 pixels across at one pixel per CSS pixel, only of the active

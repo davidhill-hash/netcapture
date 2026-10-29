@@ -6072,6 +6072,45 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   server.features = null;
 }
 {
+  // Outlines and Screenshots without snapshots: a screenshot follows each
+  // top-frame outline, and Snapshot now and Stop take one each, not one for
+  // their outline and another of their own.
+  storage.record = { ...ACTIONS, outlines: true, screenshots: true };
+  server.features = ['policy', 'events', 'blobs'];
+  const wasActive = tabs.map((tab) => tab.active);
+  tabs.forEach((tab) => (tab.active = tab.id === 7));
+  const capture = await send({ type: 'start', label: 'outline-shots', project: 'blog' });
+  const { captureId } = capture;
+  const port = await agentPortFrom(contentScript());
+  const viewport = { w: 800, h: 600, dpr: 1, x: 0, y: 0 };
+  port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', title: 'Example', viewport, total: 3, nodes: [{ d: 0, role: 'main' }] } });
+  await eventSeen(captureId, (e) => e.kind === 'screenshot' && e.reason === 'load', 'the screenshot of the load outline');
+  // Snapshot now: the agent answers the worker's ask with its outline.
+  const asked = tabMessages.length;
+  await send({ type: 'snapshot', text: 'here', windowId: 1 });
+  await until(() => tabMessages.slice(asked).some((m) => m.msg.t === 'outline'), 'Snapshot now asked the agents for their outlines');
+  port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'manual', title: 'Example', viewport, total: 4, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'button', name: 'Save' }] } });
+  await eventSeen(captureId, (e) => e.kind === 'outline' && e.reason === 'manual', 'the outline of Snapshot now');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  // Stop: the agent's last outline, then the worker's own Stop screenshot.
+  const answer = port.postMessage;
+  port.postMessage = (msg) => {
+    answer(msg);
+    if (msg?.t !== 'final') return;
+    port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'stop', title: 'Example', viewport, total: 5, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'heading', name: 'Done' }] } });
+    port.post({ t: 'flushed' });
+  };
+  await stopAndDrain();
+  const shots = sentEvents(captureId).filter((e) => e.kind === 'screenshot');
+  check('with Outlines and Screenshots and no snapshots, Snapshot now and Stop take one screenshot each, and an outline its own', () => {
+    const count = (reason) => shots.filter((e) => e.reason === reason && !e.skipped).length;
+    assert.deepEqual([count('load'), count('manual'), count('stop')], [1, 1, 1], JSON.stringify(shots.map((e) => [e.reason, e.skipped ?? null])));
+  });
+  tabs.forEach((tab, i) => (tab.active = wasActive[i]));
+  storage.record = null;
+  server.features = null;
+}
+{
   // The same on a server without blobs: snapshots and screenshots are
   // pinned off, and nothing is surveyed.
   storage.record = { ...ACTIONS, snapshots: true, screenshots: true };
