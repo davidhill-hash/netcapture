@@ -1138,19 +1138,28 @@ export class Extension {
    * on `server`, and the counters agree with the queue; resolves to the
    * state. For a page whose request count is not fixed, such as one in a tab
    * opened while recording: requests that finished before those are filed
-   * by then too.
+   * by then too. A timeout says which parts are still missing, and the
+   * worker's last warnings (a write or an event handler that failed is
+   * logged there, a body Chrome has not handed over is not).
    */
   async waitForAllRecorded(urlParts, { server = null, project = null, timeout = 15_000 } = {}) {
-    await waitFor(
-      async () => {
-        const urls = (await this.queuedEntries()).map((e) => e.url);
-        const state = await this.status();
-        if (server && state.captureId)
-          urls.push(...(await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project })).map((r) => r.url));
-        return urlParts.every((part) => urls.some((u) => u?.includes(part)));
-      },
-      { timeout, what: `requests matching ${urlParts.join(', ')} recorded` },
-    );
+    let missing = urlParts;
+    try {
+      await waitFor(
+        async () => {
+          const urls = (await this.queuedEntries()).map((e) => e.url);
+          const state = await this.status();
+          if (server && state.captureId)
+            urls.push(...(await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project })).map((r) => r.url));
+          missing = urlParts.filter((part) => !urls.some((u) => u?.includes(part)));
+          return missing.length === 0;
+        },
+        { timeout, what: `requests matching ${urlParts.join(', ')} recorded` },
+      );
+    } catch (err) {
+      err.message += `; missing: ${JSON.stringify(missing)}; the worker's last warnings: ${JSON.stringify(this.warnings().slice(-10).map((w) => w.slice(0, 300)))}`;
+      throw err;
+    }
     return this.waitForState((s) => s.pending === s.entries - s.uploaded, { timeout, what: 'the counters to agree with the queue' });
   }
 
