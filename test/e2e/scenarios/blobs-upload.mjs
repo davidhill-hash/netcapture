@@ -6,7 +6,8 @@
 //
 // Each capture records /blobs-page: two JSON bodies of 3,000,000 bytes that
 // do not compress, one of them fetched twice under two URLs, a binary body
-// of 300,000 bytes, a text/plain POST of 2,000,000 bytes (more than the
+// of 5 MiB (base64 of more than 4.4 million characters, which a check of
+// groups of four characters ran out of stack on), a text/plain POST of 2,000,000 bytes (more than the
 // 1,000,000 bytes of request body release 1.0 kept), a small JSON, and a
 // WebSocket frame of 200,000 characters (more than the 65,536 bytes 1.0 kept
 // of one), echoed back. The reference server offers the blobs feature,
@@ -22,7 +23,7 @@ import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
 const TEXT = 3_000_000;
-const BINARY = 300_000;
+const BINARY = 5 * 1024 * 1024;
 const POST = 2_000_000;
 const FRAME = 200_000;
 const json = (value) => JSON.stringify(value);

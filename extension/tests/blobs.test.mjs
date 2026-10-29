@@ -123,7 +123,22 @@ check('a body of 64 KiB or more is a blob, an op leaves 64 KiB of the limit, a h
     assert.equal(canonicalBase64('QUJD'), true);
     assert.equal(canonicalBase64('QUJ'), false);
     assert.equal(canonicalBase64('QU=J'), false);
+    assert.equal(canonicalBase64('Q==='), false);
+    assert.equal(canonicalBase64('===='), false);
+    assert.equal(canonicalBase64('QU I'), false);
     assert.equal(canonicalBase64(''), true);
+  });
+  // An image or a font of megabytes, as Bodies All keeps one: base64 of more
+  // than 4.4 million characters, on which a pattern of groups of four ran
+  // out of stack.
+  const large = randomBytes(8 * 1024 * 1024);
+  const largeText = large.toString('base64');
+  const largeBlob = await bodyBlob({ text: largeText, encoding: 'base64' }, true);
+  check('a base64 body of 8 MiB is a blob too, checked without running out of stack', () => {
+    assert.equal(canonicalBase64(largeText), true);
+    assert.equal(canonicalBase64(`${largeText.slice(0, -4)}QUJ=`), false);
+    assert.equal(canonicalBase64(`${largeText.slice(0, 1000)}*${largeText.slice(1001)}`), false);
+    assert.deepEqual([largeBlob?.digest, largeBlob?.bytes, largeBlob?.encoding], [digestOf(large), large.length, 'base64']);
   });
   const none = await Promise.all([bodyBlob(null, false), bodyBlob({}, false), bodyBlob({ text: 5 }, false), bodyBlob('text', false)]);
   check('what is not a body with a text is no blob', () => assert.deepEqual(none, [null, null, null, null]));

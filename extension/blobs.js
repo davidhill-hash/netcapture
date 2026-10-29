@@ -102,18 +102,27 @@ export async function sha256(bytes) {
 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** A character outside the alphabet: found in one pass, without backtracking. */
+const NOT_ALPHABET = /[^A-Za-z0-9+/]/;
 
 /**
  * Whether `text` is base64 as a server writes back the bytes it decodes to
  * (RFC 4648 section 4, padded, with the bits after the last byte zero), so
  * that a body read back is the text recorded. Chrome hands a binary body
  * over so; a body masking replaced is not base64 at all.
+ *
+ * Checked in one pass over the characters before the padding. A pattern of
+ * groups of four, /^(?:[A-Za-z0-9+/]{4})*...$/, keeps a backtrack entry for
+ * each group, and V8 runs out of stack on it from about 4.4 million
+ * characters, a body of 3.2 MiB: every larger binary body would have stayed
+ * in its entry.
  */
 export function canonicalBase64(text) {
-  if (text.length % 4 !== 0 || !BASE64.test(text)) return false;
-  if (text.endsWith('==')) return ALPHABET.indexOf(text[text.length - 3]) % 16 === 0;
-  if (text.endsWith('=')) return ALPHABET.indexOf(text[text.length - 2]) % 4 === 0;
+  if (text.length % 4 !== 0) return false;
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  if (NOT_ALPHABET.test(padding ? text.slice(0, -padding) : text)) return false;
+  if (padding === 2) return ALPHABET.indexOf(text[text.length - 3]) % 16 === 0;
+  if (padding === 1) return ALPHABET.indexOf(text[text.length - 2]) % 4 === 0;
   return true;
 }
 
