@@ -3768,8 +3768,24 @@ async function cookieRequest(capture, { id = 'ck.1', cookieHeader = 'session=abc
         ['theme', '[redacted]', '.example.com'],
       ],
     );
+    // Every cookie the response set, as the Set-Cookie lines Chrome reports give them, those it stored too.
+    assert.deepEqual(entry.response.cookies, [
+      { name: 'next', value: '[redacted]', path: '/', secure: true, sameSite: 'Strict' },
+      { name: 'cross', value: '[redacted]', secure: true, sameSite: 'None', partitionKey: { topLevelSite: 'https://example.com', hasCrossSiteAncestor: false } },
+      { name: 'refused', value: '[redacted]', sameSite: 'None', _blocked: ['SameSiteNoneInsecure'] },
+    ]);
+    assert.deepEqual(entry.response.headers.filter((h) => h.name === 'set-cookie').map((h) => h.value), ['[redacted]', '[redacted]', '[redacted]']);
+    for (const value of ['abc123', 'dark', 'withheld-value', 'next=1', 'cross=2', 'refused=3']) assert.ok(!JSON.stringify(entry).includes(value), value);
+  });
+}
+
+{
+  // Redacted, a response Chrome reports no Set-Cookie lines of, as without ExtraInfo: those it said it refused.
+  const { capture, entries } = makeCapture({ redactSecrets: true }, { 'ck.1': '{}' }, { cookies: true });
+  await cookieRequest(capture, { setCookie: [] });
+  const [entry] = entries;
+  check('with Redact on and no Set-Cookie line, the cookies a response set are those Chrome said it refused, values redacted', () => {
     assert.deepEqual(entry.response.cookies, [{ name: 'refused', value: '[redacted]', domain: 'blog.example.com', path: '/api', httpOnly: false, secure: false, sameSite: 'None', _blocked: ['SameSiteNoneInsecure'] }]);
-    for (const value of ['abc123', 'dark', 'withheld-value', 'next=1', 'cross=2']) assert.ok(!JSON.stringify(entry).includes(value), value);
   });
 }
 

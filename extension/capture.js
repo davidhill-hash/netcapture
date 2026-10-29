@@ -419,14 +419,17 @@ function sameSiteOf(line) {
  * A response's cookies with what Chrome said of them (`extra`): each one a
  * Set-Cookie line set gains its SameSite, its partition when the line is
  * Partitioned, and why Chrome refused to store it. With Set-Cookie
- * redacted, they are those Chrome said it refused or exempted, values
- * redacted: of the others nothing is left to say.
+ * redacted, they are those its lines set, as redactedSetCookies() read
+ * them before the lines were redacted, values redacted; without any line,
+ * those Chrome said it refused or exempted.
  */
 function detailResponseCookies(response, headers, extra, redact) {
   if (!isObject(extra)) return;
   const blocked = (Array.isArray(extra.blocked) ? extra.blocked : []).filter(isObject);
   const exempted = (Array.isArray(extra.exempted) ? extra.exempted : []).filter(isObject);
-  if (response.cookies.length) {
+  if (redact && Array.isArray(extra.redacted) && extra.redacted.length) {
+    response.cookies = extra.redacted.map((cookie) => ({ ...cookie }));
+  } else if (response.cookies.length) {
     const lines = headers.filter((h) => h.name.toLowerCase() === 'set-cookie' && h.value !== '[redacted]').map((h) => h.value);
     response.cookies.forEach((cookie, i) => {
       const line = lines[i] ?? '';
@@ -449,6 +452,23 @@ function detailResponseCookies(response, headers, extra, redact) {
         return { name: item.cookie.name, value: '[redacted]', ...cookieAttributes(item.cookie), ...(reasons.length ? { _blocked: reasons } : {}) };
       });
   }
+}
+
+/**
+ * With Redact cookies and auth headers on, what the Set-Cookie lines of a
+ * response's raw headers (`headers`, as Network.responseReceivedExtraInfo
+ * gives them) set, read before they are redacted: each cookie's name and
+ * attributes, as detailResponseCookies() gives them, its value redacted.
+ * Null without any line. Nothing of a value is kept.
+ */
+function redactedSetCookies(headers, extra) {
+  const lines = [];
+  for (const [name, raw] of Object.entries(headers || {})) if (name.toLowerCase() === 'set-cookie') lines.push(...String(raw).split('\n').filter((line) => line.trim()));
+  if (!lines.length) return null;
+  const list = lines.map((value) => ({ name: 'set-cookie', value }));
+  const response = { cookies: parseResponseCookies(list) };
+  detailResponseCookies(response, list, extra, false);
+  return response.cookies.map((cookie) => ({ ...cookie, value: '[redacted]' }));
 }
 
 function queryString(url) {
@@ -1574,10 +1594,16 @@ export class Capture {
 
   onResponseExtraInfo(source, params) {
     const req = this.request(this.key(source, params.requestId));
+    let cookies;
+    if (this.cookieDetails) {
+      cookies = { blocked: params.blockedCookies, exempted: params.exemptedCookies, partitionKey: params.cookiePartitionKey };
+      // Read from the lines before they are redacted, which leaves nothing of them.
+      if (this.config.redactSecrets) cookies.redacted = redactedSetCookies(params.headers, cookies);
+    }
     req.responseExtra.push({
       headers: headerArray(params.headers, this.config.redactSecrets),
       statusCode: params.statusCode,
-      cookies: this.cookieDetails ? { blocked: params.blockedCookies, exempted: params.exemptedCookies, partitionKey: params.cookiePartitionKey } : undefined,
+      cookies,
     });
     this.extraInfoArrived(req, req.responseExtra.length - 1);
   }
