@@ -489,11 +489,14 @@
   }
 
   // A subframe says hello on its first trusted interaction, and records it.
+  // A focus is one too, but not that a person acted in the frame: a script's
+  // focus() and an autofocus are trusted events as well, as a chat widget's
+  // input is focused with no one touching it. A pointer or a key is.
   const TRIGGERS = ['pointerdown', 'keydown', 'focusin'];
   function onTrigger(event) {
     if (!alive()) return dispose();
     if (!event.isTrusted || state !== 'dormant') return;
-    touched = true;
+    if (event.type !== 'focusin') touched = true;
     removeTriggers();
     state = 'pending';
     listen();
@@ -562,6 +565,7 @@
   }
 
   function onPointerDown(event) {
+    // Trusted: measured() lets no other through.
     touched = true;
     if (event.isPrimary === false) return;
     const point = [event.clientX, event.clientY];
@@ -662,6 +666,7 @@
   }
 
   function onKeyDown(event) {
+    touched = true;
     if (event.isComposing || event.repeat || MODIFIER_KEYS.has(event.key)) return;
     if (event.getModifierState?.('AltGraph')) return;
     const named = NAMED_KEYS.has(event.key) || /^F(?:[1-9]|1[0-2])$/.test(event.key);
@@ -787,7 +792,6 @@
   }
 
   function onFocusIn(event) {
-    touched = true;
     const el = describe.targetOf(event);
     watchRoots(el);
     noteField(el);

@@ -827,7 +827,8 @@ renders it.
   above it from the top, and the size and visibility of its own frames, and
   takes in at most 8: the top frame, then the frames on its site (its host
   without `www.`, and every name under that, as the page sites match),
-  those a person acted in, and the others shown at least 200 by 100 CSS
+  those a person clicked or typed in (a focus alone, which a script or an
+  autofocus can make, is not), and the others shown at least 200 by 100 CSS
   pixels, a frame only when the frame it is in is taken. A frame with no agent of its
   own, as some `about:blank` and sandboxed ones, is serialized by the frame
   it is in when that can read it. The others, small frames of other sites

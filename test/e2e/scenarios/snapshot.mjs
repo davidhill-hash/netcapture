@@ -463,4 +463,22 @@ await h.scenario('snapshot', async (t) => {
     JSON.stringify([hugeText, hugeAttr].map((r) => ({ error: r.error, truncated: r.truncated, chars: r.chars, end: r.htmlEnd?.slice(-80) }))),
   );
 
+  t.section('frames a person acted in');
+  await ext.evaluate((id, files) => chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files }), moreTab, ['page/outline.js', 'page/agent.js']);
+  await more.bringToFront();
+  const infoOf = async (i) =>
+    (await ext.evaluate(async (id) => (await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, func: () => globalThis.__netcapture?.snapInfo?.() ?? null })).map((r) => r.result), moreTab)).find((f) => f?.path?.length === 1 && f.path[0] === i) ?? null;
+  await more.evaluate(() => window.focusFrame());
+  await more.evaluate(() => document.getElementById('touch').contentDocument.getElementById('city').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+  const focused = await more.evaluate(() => document.getElementById('touch').contentDocument.activeElement?.id ?? null);
+  const byScript = await infoOf(0);
+  // Another frame, which no script touched: a person's click there.
+  const box = await (await more.$('#click')).boundingBox();
+  await more.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const byPerson = await infoOf(1);
+  t.check(
+    "a frame whose field a script focused, or in which a script dispatched a pointerdown, is not one a person acted in; one a person clicked in is",
+    focused === 'city' && byScript?.touched === false && byPerson?.touched === true,
+    JSON.stringify({ focused, byScript, byPerson }),
+  );
 });

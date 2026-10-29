@@ -515,9 +515,10 @@ every rule):
 
 **Which frames.** The top frame, then the frames on its site (its host
 without `www.`, and every name under that, as the page sites match), those a
-person acted in, and the others shown at least 200 by 100 CSS pixels, a
-frame only when the frame it is in is taken: at most 8. Small frames, as advertisements
-often are, stay placeholders.
+person clicked or typed in (a focus alone, which a script can make, is
+not), and the others shown at least 200 by 100 CSS pixels, a frame only
+when the frame it is in is taken: at most 8. Small frames, as
+advertisements often are, stay placeholders.
 
 **When.** After an action, a snapshot is taken only when the page shows
 something else: with Outlines on, when its outline differs from the one at
