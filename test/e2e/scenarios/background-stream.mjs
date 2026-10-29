@@ -73,6 +73,21 @@ await h.scenario('background-stream', async (t) => {
   await page.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
   await eventOf((e) => e.kind === 'idb' && e.db === 'blog', 'the schema of blog');
   await eventOf((e) => e.kind === 'storage' && e.key === 'authToken', 'the token stored');
+  // Design 18, risk 7: Chrome refuses an extension's debugger the domains
+  // that would report each write, which is why the agent reads storage.
+  // Should a Chrome allow them, this says so, and they are turned off again
+  // on the capture's session at once.
+  const domains = await ext.evaluate(async (tab) => {
+    const send = (method) => new Promise((resolve) => chrome.debugger.sendCommand({ tabId: tab }, method, {}, () => resolve(chrome.runtime.lastError?.message ?? 'ok')));
+    const said = { DOMStorage: await send('DOMStorage.enable'), IndexedDB: await send('IndexedDB.enable') };
+    for (const [domain, answer] of Object.entries(said)) if (answer === 'ok') await send(`${domain}.disable`);
+    return said;
+  }, tabId);
+  t.limitation(
+    "Chrome refuses an extension's debugger the DOMStorage and IndexedDB domains, so the agent reads storage (docs/extension.md, Limitations)",
+    domains.DOMStorage !== 'ok' && domains.IndexedDB !== 'ok',
+    JSON.stringify(domains),
+  );
   // A person acts in the card frame, which arms its agent, as one inside an element never described.
   const card = page.frames().find((f) => f.url().includes('/storage/frame'));
   await card.click('#in-frame');
