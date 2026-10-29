@@ -36,8 +36,10 @@
 // default is, with a request limit of 4,000,000 bytes: the popup says it
 // stores no snapshots or screenshots and the body limit that sets, and a
 // capture pins them off, records none, and marks a body over the limit too
-// large for the server; and the same with uploading off, its outlines kept
-// in this browser.
+// large for the server, and Snapshot now, clicked over the page while a
+// window opened after it is the current one, as every new window is on
+// Linux, takes the page's outline; and the same with uploading off, its
+// outlines kept in this browser.
 //
 //   FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs
 //
@@ -531,22 +533,36 @@ await h.scenario('full-site', async (t) => {
   /**
    * Start a capture of Full site, walk `path` in the tab until `settled`,
    * take Snapshot now, wait for its outline (`server` the one it reaches,
-   * or none) and stop: { policy, events, captureId }.
+   * or none) and stop: { policy, events, captureId, manual }, `manual` the
+   * event that outline followed and whether another window was current
+   * then. Start and Snapshot now are clicked in the toolbar popup over the
+   * page, as a person clicks them: the page the harness opened last, the
+   * web UI's, is closed, and a popup in a window of its own is over no tab.
    */
   const walkWithout = async (label, path, { server = null, recorded = [], settled = (p) => h.pageDone(p, { timeout: 60_000 }) } = {}) => {
-    const begun = await ext.startCapture({ label, project: PROJECT });
+    const begun = await ext.startCapture({ label, project: PROJECT, activePage: page });
     await ext.waitForAttached([tabId]);
     await page.goto(site.url(path));
     await settled(page);
     if (recorded.length) await ext.waitForAllRecorded(recorded, { server, project: PROJECT, timeout: 30_000 });
     const where = { server, project: PROJECT };
     await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'load' && e.tab === tabId, { ...where, what: 'the outline of the load', timeout: 30_000 });
-    // Snapshot now, which takes an outline where a snapshot cannot be taken.
-    await ext.snapshotNow();
-    await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'manual' && e.tab === tabId, { ...where, what: 'the outline of Snapshot now', timeout: 30_000 });
+    // Snapshot now, which takes an outline where a snapshot cannot be taken,
+    // while a window opened after the page's is the current one, as every
+    // new window is on Linux: it is taken of the tab the popup was clicked
+    // over, whichever window Chrome calls current. The window is one of the
+    // extension's pages, which no capture records.
+    const other = await ext.evaluate(async (id) => {
+      const opened = await chrome.windows.create({ url: chrome.runtime.getURL('icons/icon16.png'), type: 'popup', focused: true, width: 240, height: 240 });
+      const current = await chrome.windows.getLastFocused();
+      return { id: opened.id, current: current.id === opened.id && current.id !== (await chrome.tabs.get(id)).windowId };
+    }, tabId);
+    await ext.snapshotNow('', { page });
+    const manual = await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'manual' && e.tab === tabId, { ...where, what: 'the outline of Snapshot now', timeout: 30_000 });
+    await ext.evaluate((w) => chrome.windows.remove(w), other.id);
     await ext.stopCapture();
     const captureId = begun.state.captureId;
-    return { policy: begun.state.policy, captureId, events: await ext.capturedEvents({ server, project: PROJECT, captureId }) };
+    return { policy: begun.state.policy, captureId, manual: { elsewhere: other.current, of: manual.of ?? null }, events: await ext.capturedEvents({ server, project: PROJECT, captureId }) };
   };
   const plainToken = h.token('fs-plain');
   const bare = await walkWithout('full site, no blobs', `/blobs-page?token=${plainToken}&text=5000000&binary=100&post=100&frame=100`, { server: plain, recorded: [`${plainToken}-text`, `${plainToken}-small`] });
@@ -557,6 +573,11 @@ await h.scenario('full-site', async (t) => {
     'a Full-site Start against it pins snapshots and screenshots off for the server, with its request limit, every body with no limit and outlines on',
     pinnedOff(bare.policy) && bare.policy.server?.blobs === false && bare.policy.server.maxChunkBytes === 4_000_000,
     JSON.stringify(bare.policy),
+  );
+  t.check(
+    'Snapshot now, clicked over the page while a window opened after it is the current one, takes the outline of the page, after its mark of the moment',
+    bare.manual.elsewhere && bare.events.some((e) => e.kind === 'mark' && e.id === bare.manual.of && e.tab === tabId),
+    JSON.stringify({ manual: bare.manual, marks: bare.events.filter((e) => e.kind === 'mark').map(({ id, tab }) => ({ id, tab })) }),
   );
   t.check(
     'the capture records no snapshot or screenshot, its outlines reach the server, and a body over the limit is marked too large for it',
