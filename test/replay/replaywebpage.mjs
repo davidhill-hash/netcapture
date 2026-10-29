@@ -331,11 +331,20 @@ await h.scenario('replaywebpage', async (t) => {
       .catch(() => null);
     t.check('it replays the page, styled by its stylesheet and with its image, from the archive', replayed !== null, JSON.stringify(replayed));
 
-    // Found by the word only its snapshot's text holds, which pages.jsonl gives as the page's text.
+    // Found by the word only its snapshot's text holds, which pages.jsonl gives
+    // as the page's text. ReplayWeb.page's page list draws itself, "0 pages",
+    // before it has fetched that text (its /textIndex), indexed it and run the
+    // search, so its count is read only once the list says its search is done:
+    // its index built, neither initialising nor searching, for this query, and
+    // every result shown. The search runs on a page slowed down 4x, as on a
+    // slow CI runner, where the list is first seen before its search: a count
+    // read too early must fail here too.
     const searched = async (word) =>
       ui
         .waitForFunction(
-          (read, find) => {
+          (read, find, query) => {
+            const list = eval(find)('wr-page-view').find((el) => el.query === query);
+            if (!list?.flex || list.updatingSearch || list.loading) return null;
             const all = eval(read)(find);
             const count = all.find((text) => /^\d+ pages?$/.test(text));
             return count ? { count, text: all.find((text) => text.includes('Archived heading')) ?? null } : null;
@@ -343,12 +352,15 @@ await h.scenario('replaywebpage', async (t) => {
           { polling: 250, timeout: 30_000 },
           `(${texts})`,
           `(${deepAll})`,
+          word,
         )
         .then((handle) => handle.jsonValue(), () => null);
+    await ui.emulateCPUThrottling(4);
     await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(source)}#view=pages&query=${SNAPSHOT_WORD}`);
     const found = await searched(SNAPSHOT_WORD);
     await ui.goto(`${server.url}/index.html?source=${encodeURIComponent(source)}#view=pages&query=nosuchwordanywhere`);
     const none = await searched('nosuchwordanywhere');
+    await ui.emulateCPUThrottling(null);
     t.check(
       `a search of its pages for "${SNAPSHOT_WORD}", a word only the snapshot's text holds, finds the page and shows that text; a word in none finds none`,
       found?.count === '1 page' && found.text?.includes(SNAPSHOT_WORD) && none?.count === '0 pages',
