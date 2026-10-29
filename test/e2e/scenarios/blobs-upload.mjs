@@ -162,7 +162,9 @@ await h.scenario('blobs-upload', async (t) => {
   const haves = rows.filter((r) => r.op === 'have');
   const firstReferring = rows.findIndex((r) => r.op === 'chunk' && r.references?.length);
   const har = await h.cliGetHar(first.captureId, { url: ref.url, project: PROJECT });
-  const leftAfter = (await ext.queueCounts()).byCapture[first.captureId] ?? null;
+  const countsAfter = await ext.queueCounts();
+  const leftAfter = countsAfter.byCapture[first.captureId] ?? null;
+  const blobRowsAfter = countsAfter.blobRows?.[first.captureId] ?? 0;
 
   t.check(
     'the policy pins the blobs the server offered, and frames up to 1 MiB, request bodies handed over with their requests up to 1,000,000 bytes',
@@ -212,7 +214,11 @@ await h.scenario('blobs-upload', async (t) => {
       !('_blob' in (entryOf(har, `${token}-small`)?.response.content ?? {})),
     json(['text', 'binary', 'small'].map((part) => entryOf(har, `${token}-${part}`)?.response.content._blob ?? null)),
   );
-  t.check('once the capture is finished, nothing of it is kept in this browser, its blobs included', leftAfter === null, json(leftAfter));
+  t.check(
+    'once the capture is finished, nothing of it is kept in this browser, no blob record of it included',
+    leftAfter === null && blobRowsAfter === 0,
+    json({ leftAfter, blobRowsAfter }),
+  );
 
   // --- the same bodies again ------------------------------------------------------
   t.section('dedupe');
@@ -281,9 +287,9 @@ await h.scenario('blobs-upload', async (t) => {
   const counts = (await ext.queueCounts()).byCapture[held.captureId];
   const saved = await ext.saveHar({ captureId: held.captureId });
   t.check(
-    'a capture whose blobs the storage was too busy for waits, its blobs in this browser',
-    counts?.blobs === 4 && counts.entries > 0 && Boolean(waiting),
-    json(counts),
+    'a capture whose blobs the storage was too busy for waits, its blobs in this browser, which the popup counted while it recorded',
+    counts?.blobs === 4 && counts.entries > 0 && Boolean(waiting) && typeof held.popup.blobs === 'string' && held.popup.blobs.startsWith('4 ('),
+    json({ counts, popup: held.popup.blobs }),
   );
   t.check(
     "Save .har downloads an object URL of the file, as it was asked for",
@@ -298,10 +304,32 @@ await h.scenario('blobs-upload', async (t) => {
       entryOf(saved.har, `${heldToken}-post`)?.request.postData._blob?.digest === heldWant.digests.post,
     json(entryOf(saved.har, `${heldToken}-text`)?.response.content._blob ?? null),
   );
+  // The service worker restarted, and then the extension reloaded, while
+  // the blobs wait: their payloads, Blobs in IndexedDB, are still there, the
+  // bytes they take are counted again, and the upload goes on.
+  await ext.restartWorker();
+  const afterRestart = (await ext.queueCounts()).byCapture[held.captureId];
+  const restartedPopup = await ext.waitForPopup((p) => p.blobs !== null, { what: 'the blobs waiting after the restart' });
+  await ext.closePopup();
+  await ext.reloadExtension();
+  const afterReload = (await ext.queueCounts()).byCapture[held.captureId];
+  const reloadedPopup = await ext.waitForPopup((p) => p.blobs !== null, { what: 'the blobs waiting after the reload' });
+  await ext.closePopup();
+  t.check(
+    'a worker restart and an extension reload keep the blobs waiting, and the popup counts them again',
+    afterRestart?.blobs === 4 && afterReload?.blobs === 4 && restartedPopup.blobs.startsWith('4 (') && reloadedPopup.blobs.startsWith('4 ('),
+    json({ afterRestart, afterReload, restarted: restartedPopup.blobs, reloaded: reloadedPopup.blobs }),
+  );
   answers.busy = false;
   await ext.pushNow();
   await ext.waitForDrain(held.captureId, { timeout: 60_000 });
   const heldHar = await h.cliGetHar(held.captureId, { url: ref.url, project: PROJECT });
   const uploaded = whole(heldHar, heldToken, heldWant);
   t.check('once the storage takes blobs again, Push now uploads them, and the server gives the bodies whole', uploaded.ok, uploaded.detail);
+  const heldRows = held.rows();
+  t.check(
+    'each blob is uploaded once, after the restart and the reload, before the chunk that refers to it',
+    json(heldRows.filter((r) => r.op === 'blob' && r.status === 200).map((r) => r.digest).sort()) === json(Object.values(heldWant.digests).sort()),
+    json(heldRows.filter((r) => r.op === 'blob').map((r) => [r.digest, r.status])),
+  );
 });

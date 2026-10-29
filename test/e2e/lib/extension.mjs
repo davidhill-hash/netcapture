@@ -925,7 +925,13 @@ export class Extension {
         if (names.includes('entries')) out.entries = await wrap(t.objectStore('entries').count());
         if (names.includes('pages')) out.pages = await wrap(t.objectStore('pages').count());
         if (names.includes('events')) out.events = await wrap(t.objectStore('events').count());
-        if (names.includes('blobs')) out.blobs = await wrap(t.objectStore('blobs').count());
+        if (names.includes('blobs')) {
+          out.blobs = await wrap(t.objectStore('blobs').count());
+          // Every blob record by the capture it belongs to, whether or not the
+          // capture still has a record: none should outlive its capture.
+          out.blobRows = {};
+          for (const row of await wrap(t.objectStore('blobs').getAll())) out.blobRows[row.captureId] = (out.blobRows[row.captureId] ?? 0) + 1;
+        }
         if (names.includes('captures')) {
           for (const record of await wrap(t.objectStore('captures').getAll())) {
             const only = IDBKeyRange.only(record.captureId);

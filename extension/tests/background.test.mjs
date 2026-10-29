@@ -5245,6 +5245,52 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // A seq sent again inline after its reply did not count its references,
+    // whose entry is then too large for the server: two bodies, each a blob
+    // that fits a request, which together inline do not. The entry is cut
+    // down as one too large for the server, as fitBeforeSend() cuts one, and
+    // the chunk goes.
+    const limit = server.maxChunkBytes;
+    server.maxChunkBytes = 300_000;
+    const { captureId } = await send({ type: 'start', label: 'blobs-norefs-large', project: 'blog' });
+    const POSTED = `${'p'.repeat(150_000)}`;
+    const ANSWER = JSON.stringify({ answer: 'a'.repeat(150_000) });
+    const id = 'norefs-large';
+    bodies[id] = ANSWER;
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_763_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: 'https://blog.example.com/api/norefs-large', method: 'POST', headers: { 'Content-Type': 'text/plain' }, postData: POSTED, hasPostData: true },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.dataReceived', { requestId: id, dataLength: ANSWER.length, encodedDataLength: ANSWER.length });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.5, encodedDataLength: ANSWER.length });
+    for (const deadline = Date.now() + 5000; (await queuedFor(captureId)) === 0; ) {
+      if (Date.now() > deadline) throw new Error('the POST was not queued');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const [local] = await queuedEntries(captureId);
+    server.countRefs = false;
+    await send({ type: 'flush' });
+    server.countRefs = true;
+    const sent = chunks(captureId).filter((c) => c.entries.length);
+    await stopAndDrain();
+    server.maxChunkBytes = limit;
+    const resent = sent.at(-1)?.entries[0];
+    const skipped = [resent?.request.postData?._bodySkipped ?? null, resent?.response.content._bodySkipped ?? null];
+    check('an entry sent inline again after a reply that did not count its references is cut down when it is then too large for the server', () => {
+      assert.deepEqual([Boolean(local.request.postData._blob), Boolean(local.response.content._blob)], [true, true]);
+      assert.equal(sent.length, 2);
+      assert.equal(sent[0].seq, sent[1].seq);
+      assert.ok(skipped.includes('too-large-for-server'), JSON.stringify(skipped));
+      assert.ok(Buffer.byteLength(JSON.stringify(resent)) < 300_000);
+      assert.equal(JSON.stringify(resent).includes('"_blob"'), false);
+    });
+  }
+
+  {
     // The server lists blobs in its handshake, and then no longer knows
     // have, as one whose operator turned them off since.
     const { captureId } = await send({ type: 'start', label: 'blobs-gone', project: 'blog' });
