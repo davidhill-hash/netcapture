@@ -992,7 +992,9 @@ with the entries to any server.
   DOMStorage and IndexedDB domains, so the [page agent](#the-page-agent)
   reads storage from inside the page, in its isolated world, which shares
   the frame's origin, and so its storage, with none of the page's scripts.
-  It hooks nothing, and a page cannot tell it is read. Once armed, it
+  It hooks nothing, and a page cannot tell it is read. Nothing is read in
+  a frame inside an element **Never describe** keeps out, checked again
+  at each read, since a page can move a frame. Once armed, it
   reads its frame's `localStorage` and `sessionStorage` as a baseline, at
   most 1,000 keys of each, and then about once a second, sending what
   changed: less often where a read costs more, so that reading takes at

@@ -609,7 +609,8 @@ recorded. Local storage is the origin's in every tab: a change seen in two
 tabs is recorded once, and an area already known from another tab has its
 baseline as changes. A frame's own storage is read once its agent is
 armed: the page's top frame at once, a frame of another origin inside it
-once a person has acted in it.
+once a person has acted in it; never a frame inside an element **Never
+describe** keeps out, nor its databases.
 
 ```json
 {"id": "q7m2xa.44", "kind": "storage", "t": 1789208124001.0, "tab": 3, "frame": "7061181BC43B…",

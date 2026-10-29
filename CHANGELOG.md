@@ -754,7 +754,8 @@ project uses [Semantic Versioning](https://semver.org/).
   as `idb` events, their version, stores, key paths, indexes and how many
   records each holds, never the records, and a database deleted. Chrome
   refuses an extension's debugger the DOMStorage and IndexedDB domains, so
-  the page agent reads them, from its isolated world, hooking nothing: a
+  the page agent reads them, from its isolated world, hooking nothing,
+  never in a frame inside an element Never describe keeps out: a
   new file, `page/storage.js`, reads an area (at most 1,000 keys, a value
   over 1,000,000 characters by its length) once armed and then about once
   a second, less often where a read costs more, so that reading takes at

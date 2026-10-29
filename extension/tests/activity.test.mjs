@@ -94,7 +94,7 @@ function makeRecorder({ console: logs = true, storage = true, mask = MASK, asBlo
 }
 
 /** What a page agent's port is, as background.js binds it. */
-const agent = ({ tabId = 7, frameId = 0, url = 'https://blog.example.com/admin', origin = new URL(url).origin } = {}) => ({ tabId, frameId, url, origin });
+const agent = ({ tabId = 7, frameId = 0, url = 'https://blog.example.com/admin', origin = new URL(url).origin, frameIgnored } = {}) => ({ tabId, frameId, url, origin, ...(frameIgnored ? { frameIgnored } : {}) });
 const logEntry = (entry) => ({ entry: { level: 'error', source: 'javascript', text: 'Something failed', timestamp: 1_789_208_121_000, ...entry } });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Every string in `value`, its keys included. */
@@ -385,9 +385,14 @@ const strings = (value) => JSON.stringify(value);
   await activity.agentStorage(agent({ frameId: 3, url: 'https://blog.example.com/analytics/frame' }), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['a', 'b']] });
   await activity.agentStorage(agent(), { at: 1, area: 'cookies', op: 'baseline', total: 1, items: [['a', 'b']] });
   await activity.agentStorage(agent(), { at: 1, area: 'local', ops: [{ op: 'set', key: 7, value: 'b' }, { op: 'set', key: 'k', value: 7 }, { op: 'drop', key: 'k' }] });
+  // A card frame inside an element Never describe keeps out, armed as such.
+  const card = agent({ frameId: 4, url: 'https://pay.example.test/card', frameIgnored: true });
+  await activity.agentStorage(card, { at: 1, area: 'local', op: 'baseline', total: 1, items: [['session', 'card-frame-secret']] });
+  await activity.agentStorage(card, { at: 2, area: 'local', ops: [{ op: 'set', key: 'draft', value: 'card-frame-draft' }] });
+  await activity.agentSchema(card, { at: 1, total: 1, databases: [{ name: 'pay', version: 1, stores: [] }] });
   const off = makeRecorder({ storage: false });
   await off.activity.agentStorage(agent(), { at: 1, area: 'local', op: 'baseline', total: 1, items: [['a', 'b']] });
-  check('nothing is recorded from a tab not recorded, a page off the page sites, an excluded frame, an area or an op that is none, or with Storage off', () => {
+  check('nothing is recorded from a tab not recorded, a page off the page sites, an excluded frame, a frame inside an element never described, an area or an op that is none, or with Storage off', () => {
     assert.deepEqual(events, []);
     assert.deepEqual(off.events, []);
   });

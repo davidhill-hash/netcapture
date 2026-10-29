@@ -268,9 +268,14 @@ export class ActivityRecorder {
     };
   }
 
-  /** Whether what an agent reported from `source` is recorded: its tab recorded, on the sites, its frame neither excluded nor the server's. */
+  /**
+   * Whether what an agent reported from `source` is recorded: its tab
+   * recorded, on the sites, its frame neither excluded nor the server's,
+   * nor inside an element Never describe keeps out (`frameIgnored`, as it
+   * was armed), of which nothing is recorded (design 3.8).
+   */
   fromAgent(source) {
-    if (this.closed || !this.storage || !isObject(source) || !this.tabRecorded(source.tabId)) return false;
+    if (this.closed || !this.storage || !isObject(source) || source.frameIgnored === true || !this.tabRecorded(source.tabId)) return false;
     return this.page.frameMayArm({ frameUrl: source.url, frameOrigin: source.origin });
   }
 

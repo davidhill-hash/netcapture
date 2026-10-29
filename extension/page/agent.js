@@ -416,7 +416,8 @@
       snapshots: answer.policy?.snapshots === true && snapshotter !== null && isTop,
       // Web Storage and IndexedDB schemas, read here (page/storage.js);
       // the schemas only in the lowest armed frame of its origin in the tab.
-      storage: answer.policy?.storage === true && storageReader !== null,
+      // Not in a frame inside an element never described, of which nothing is recorded.
+      storage: answer.policy?.storage === true && storageReader !== null && answer.frameIgnored !== true,
       schemas: answer.schemas !== false,
       ignore: describe.ignoreSelectors(answer.ignore),
       // The worker found this frame inside an element never described, in a frame above it.
@@ -2338,12 +2339,16 @@
     watching = null;
   }
 
-  /** Read each area, and send its baseline, or what changed since the last read sent; then wait for the next. */
+  /**
+   * Read each area, and send its baseline, or what changed since the last
+   * read sent; then wait for the next. Not while the frame is inside an
+   * element never described, which a page can move it into.
+   */
   function readStorage() {
     if (!watching) return;
     clearTimeout(watching.timer);
     watching.timer = null;
-    if (port && portReady) {
+    if (port && portReady && !inIgnoredFrame()) {
       const started = performance.now();
       const at = Date.now();
       try {
@@ -2372,11 +2377,11 @@
     watching.timer = setTimeout(readStorage, wait);
   }
 
-  /** The schema reads of `w`, made when first wanted: each report sent while `w` is what is watched and the port is up. */
+  /** The schema reads of `w`, made when first wanted: each report sent while `w` is what is watched, the port is up, and the frame is not inside an element never described. */
   function schemaReadsOf(w) {
     w.reads ??= storageReader.schemaReads(
       (report) => {
-        if (watching === w && port && portReady) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
+        if (watching === w && port && portReady && !inIgnoredFrame()) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
       },
       { held: (ms) => sample('schema-hold', ms) },
     );
@@ -2385,7 +2390,7 @@
 
   /** Read the origin's schemas and send them: one read at a time, another after it when asked meanwhile. */
   function readSchemas() {
-    if (!watching) return Promise.resolve();
+    if (!watching || inIgnoredFrame()) return Promise.resolve();
     clearTimeout(watching.schemaTimer);
     watching.schemaTimer = null;
     return schemaReadsOf(watching).read();
@@ -2397,7 +2402,7 @@
    * databases before and may miss the last change.
    */
   function finalSchemas() {
-    if (!watching) return Promise.resolve();
+    if (!watching || inIgnoredFrame()) return Promise.resolve();
     clearTimeout(watching.schemaTimer);
     watching.schemaTimer = null;
     const reading = schemaReadsOf(watching).fresh();

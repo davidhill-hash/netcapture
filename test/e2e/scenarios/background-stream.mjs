@@ -25,7 +25,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import * as h from '../lib/index.mjs';
-import { storageCookie, storageSecrets } from '../../site/server.mjs';
+import { storageCookie, storageFrameSecret, storageSecrets } from '../../site/server.mjs';
 
 const PROJECT = 'blog';
 /** How long the agent reads a heavy page's storage for, in milliseconds. */
@@ -38,7 +38,8 @@ await h.scenario('background-stream', async (t) => {
   const ref = await h.startReferenceServer({ dataDir, env: { NETCAPTURE_FEATURES: 'policy,events' } });
   const site = await h.startFixtureSite();
   const { browser, ext } = await h.launchChrome();
-  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT });
+  // The page's card frame sits inside .card-frame, never described: nothing of it is recorded.
+  await ext.setSettings({ serverBase: ref.url, ingestSecret: h.SECRET, project: PROJECT, pageIgnore: ['.card-frame'] });
   const token = h.token('bg');
   const secrets = storageSecrets(token);
   const typed = `Typed-${token}-3k!`;
@@ -68,6 +69,19 @@ await h.scenario('background-stream', async (t) => {
   await page.waitForFunction(() => document.body?.dataset.ready === 'yes', { polling: 50, timeout: 20_000 });
   await eventOf((e) => e.kind === 'idb' && e.db === 'blog', 'the schema of blog');
   await eventOf((e) => e.kind === 'storage' && e.key === 'authToken', 'the token stored');
+  // A person acts in the card frame, which arms its agent, as one inside an element never described.
+  const card = page.frames().find((f) => f.url().includes('/storage/frame'));
+  await card.click('#in-frame');
+  const cardAgent = await h.waitFor(
+    async () => {
+      const found = await ext.evaluate(async (tab) => {
+        const all = await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, func: () => ({ url: location.href, agent: globalThis.__netcapture?.state?.() ?? null }) });
+        return all.map((r) => r.result).find((r) => r?.url.includes('/storage/frame')) ?? null;
+      }, tabId);
+      return found?.agent?.state === 'armed' ? found.agent : null;
+    },
+    { what: "the card frame's agent armed", timeout: 15_000 },
+  );
   // Typed as a person types, a character at a time: the page stores each state.
   await page.type('#pw', typed, { delay: 40 });
   await eventOf((e) => e.kind === 'storage' && e.key === 'remember', 'what was typed, stored');
@@ -149,6 +163,11 @@ await h.scenario('background-stream', async (t) => {
     JSON.stringify(schemas.map((e) => [e.op, e.db, e.version])),
   );
   t.check(
+    'the card frame, inside an element never described, is armed as such, and nothing of its storage or databases is recorded',
+    cardAgent.frameIgnored === true && cardAgent.storage === false && !mine.some((e) => (e.kind === 'storage' || e.kind === 'idb') && /cdn\.example\.test/.test(e.origin ?? '')),
+    JSON.stringify({ cardAgent, origins: [...new Set(mine.filter((e) => e.kind === 'storage' || e.kind === 'idb').map((e) => e.origin))] }),
+  );
+  t.check(
     "a page's upgrade that outlasts the agent's wait for its database is never held up after: the page's delete then goes through, unblocked",
     slow === 'deleted',
     String(slow),
@@ -205,7 +224,7 @@ await h.scenario('background-stream', async (t) => {
   const harText = JSON.stringify(har);
   const serverText = await storedOn(dataDir);
   const kept = await ext.storedText();
-  const masked = { password: secrets.password, draftPassword: secrets.draftPassword, card: secrets.card, blocked: secrets.blocked, typed };
+  const masked = { password: secrets.password, draftPassword: secrets.draftPassword, card: secrets.card, blocked: secrets.blocked, typed, cardFrame: storageFrameSecret(token) };
   const never = { record: secrets.record, console: secrets.console };
   const found = Object.entries({ ...masked, ...never }).filter(([, value]) => [harText, serverText, kept].some((text) => text.includes(value) || text.includes(encodeURIComponent(value))));
   t.check(

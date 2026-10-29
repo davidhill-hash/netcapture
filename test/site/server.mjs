@@ -143,6 +143,12 @@ export const storageSecrets = (token) => ({
   console: `CONSOLE-${token}-said`,
   blocked: `Cq-${token}-5z!`,
 });
+/**
+ * What the card frame of /storage stores, for a token: the frame sits inside
+ * an element the browser test's Settings say never to describe, so it is
+ * never recorded. Its source carries it only base64-encoded.
+ */
+export const storageFrameSecret = (token) => `Fr-${token}-2w!`;
 /** storageSecrets() as the page's source carries them. */
 export const storageEncoded = (token) => Buffer.from(JSON.stringify(storageSecrets(token))).toString('base64');
 /** The session cookie /storage/cookie sets, for a token: a class B value, recorded as it is. */
@@ -2405,7 +2411,9 @@ const pages = {
    * deletes it (data-dropped). Slow upgrade creates `slow`, upgrades it in
    * 4 s, longer than the agent waits to open a database it reads, and then
    * deletes it: data-slow is `deleted`, or `blocked` when a connection
-   * still open held the delete up. Ready when its body's data-ready is yes.
+   * still open held the delete up. A card frame of `cdn`, inside
+   * `.card-frame`, stores storageFrameSecret() and has a button to act in it
+   * (#in-frame). Ready when its body's data-ready is yes.
    */
   storagePage: ({ token, cdn }) =>
     html(
@@ -2417,6 +2425,7 @@ const pages = {
          <button type="button" id="db">New database</button>
          <button type="button" id="drop">Drop database</button>
          <button type="button" id="slow">Slow upgrade</button>
+         <div class="card-frame"><iframe id="card" src="${cdn}/storage/frame?token=${token}" width="300" height="80"></iframe></div>
        </main>`,
       `const S = JSON.parse(atob('${storageEncoded(token)}'));
        const idb = (name, version, upgrade, fill) => new Promise((resolve, reject) => {
@@ -2495,6 +2504,17 @@ const pages = {
          img.src = '${cdn}/image.png?password=' + encodeURIComponent(S.blocked);
          document.body.append(img);
          document.body.dataset.ready = 'yes';`)}`,
+    ),
+
+  /** The card frame of /storage: it stores storageFrameSecret() in its own localStorage, and in a database. */
+  storageFrame: ({ token }) =>
+    html(
+      `Card frame ${token}`,
+      `<button type="button" id="in-frame">Pay</button>`,
+      `localStorage.setItem('cardSession', atob('${Buffer.from(storageFrameSecret(token)).toString('base64')}'));
+       const req = indexedDB.open('pay', 1);
+       req.onupgradeneeded = () => req.result.createObjectStore('cards');
+       req.onsuccess = () => req.result.close();`,
     ),
 
   /**
@@ -2937,6 +2957,7 @@ function routes(site) {
   // Snapshots (see pages.snapshotCases and the pages it frames). Its <base> is /snapshot/.
   const storageToken = (url) => params(url).text('token', 'storage');
   r.set('/storage', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.storagePage({ token: storageToken(url), cdn: site.origin('cdn') }), { 'content-security-policy': "img-src 'self'" }));
+  r.set('/storage/frame', (req, res, url) => sendHtml(res, pages.storageFrame({ token: storageToken(url) })));
   r.set('/storage/heavy', (req, res, url) => {
     const p = params(url);
     sendHtml(

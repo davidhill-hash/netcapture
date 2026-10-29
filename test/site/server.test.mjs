@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, storageCookie, storageEncoded, storageSecrets, TYPED } from './server.mjs';
+import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, storageCookie, storageEncoded, storageFrameSecret, storageSecrets, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -777,6 +777,9 @@ try {
     ]) {
       assert.ok(page.includes(part), part);
     }
+    assert.ok(page.includes(`<div class="card-frame"><iframe id="card" src="${site.origin('cdn')}/storage/frame?token=st"`), 'the card frame');
+    const frame = await (await fetch(local('/storage/frame?token=st', 'cdn'))).text();
+    assert.ok(frame.includes(`localStorage.setItem('cardSession', atob('${Buffer.from(storageFrameSecret('st')).toString('base64')}'))`) && !frame.includes(storageFrameSecret('st')), frame);
     const cookie = await fetch(local('/storage/cookie?token=st'));
     assert.deepEqual(cookie.headers.getSetCookie(), [`nc_store=${storageCookie('st')}; Path=/; SameSite=Strict; HttpOnly`, 'nc_refused=1; Path=/; SameSite=None', 'nc_scoped=1; Path=/storage/scoped']);
     assert.deepEqual(await (await fetch(local('/storage/api?token=st'))).json(), { ok: true });

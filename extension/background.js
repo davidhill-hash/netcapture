@@ -1010,13 +1010,15 @@ function agentPort(port) {
         origin: sender.origin,
         parent: parentOrigin(msg),
         topUrl: sender.tab.url,
+        /** Inside an element Never describe keeps out, in a frame above: nothing of its storage is recorded. */
+        frameIgnored: answer.frameIgnored === true,
         flushed: null,
         /** The syncs asked of it and not answered yet, by number: what settles each. See syncAgents(). */
         syncs: new Map(),
       };
       // The schemas of an origin's databases are read by the lowest armed
       // frame of it in the tab alone: the others would read the same.
-      const below = run.storage && [...run.ports].some((b) => b.tabId === binding.tabId && b.origin === binding.origin && b.frameId < binding.frameId);
+      const below = run.storage && [...run.ports].some((b) => b.tabId === binding.tabId && b.origin === binding.origin && b.frameId < binding.frameId && !b.frameIgnored);
       run.ports.add(binding);
       port.postMessage({ t: 'arm', ...answer, ...(below ? { schemas: false } : {}) });
       // A sync asked from now on reaches it after the arm, on which it sends what it held.
@@ -1100,7 +1102,7 @@ function disarmTab(run, tabId) {
  */
 function askSchema(run, tabId, origin) {
   if (live !== run || run.agentsClosed) return;
-  const bindings = [...run.ports].filter((b) => b.tabId === tabId && b.origin === origin).sort((a, b) => a.frameId - b.frameId);
+  const bindings = [...run.ports].filter((b) => b.tabId === tabId && b.origin === origin && !b.frameIgnored).sort((a, b) => a.frameId - b.frameId);
   try {
     bindings[0]?.port.postMessage({ t: 'idb' });
   } catch {

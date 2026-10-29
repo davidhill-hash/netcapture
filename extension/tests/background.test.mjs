@@ -6211,6 +6211,9 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   // attributes; Stop waits for what the agents read last.
   server.features = ['policy', 'events'];
   storage.record = { ...ACTIONS, actions: false, storage: 'changes' };
+  // A card frame, the top frame's first, inside an element Never describe keeps out.
+  storage.pageIgnore = ['.card-frame'];
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [0] } }];
   bodies['ck.9'] = '{}';
   const sent = commands.length;
   const capture = await send({ type: 'start', label: 'storage', project: 'blog' });
@@ -6220,6 +6223,13 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   // A frame of the same origin, and one of another, armed after the top frame.
   const same = await agentPortFrom(contentScript({ frameId: 4, url: 'https://example.com/embed' }));
   const other = await agentPortFrom(contentScript({ frameId: 5, url: 'https://app.example.org/widget', tabUrl: 'https://example.com/' }));
+  const cardFrame = contentScript({ frameId: 6, url: 'https://pay.example.test/card', tabUrl: 'https://example.com/' });
+  const card = fakePort('netcapture-page', cardFrame);
+  listeners.connect(card);
+  card.post({ t: 'hello', url: cardFrame.url, top: false, path: [0], prerendering: false });
+  await until(() => card.sent.length > 0, 'the card frame armed');
+  card.post({ t: 'storage', item: { at: Date.now(), area: 'local', op: 'baseline', total: 1, items: [['cardSession', 'card-frame-secret']] } });
+  card.post({ t: 'idb', item: { at: Date.now(), total: 1, databases: [{ name: 'pay', version: 1, stores: [] }] } });
   await until(() => commands.slice(sent).some((c) => c.method === 'Storage.trackIndexedDBForStorageKey'), 'the databases tracked');
   port.post({ t: 'storage', item: { at: Date.now(), area: 'local', op: 'baseline', total: 2, items: [['theme', 'dark'], ['password', 'never-recorded']] } });
   port.post({ t: 'storage', item: { at: Date.now(), area: 'local', ops: [{ op: 'set', key: 'theme', value: 'light' }] } });
@@ -6258,6 +6268,11 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     assert.deepEqual(changes[0].detail.items, [{ key: 'theme', value: 'dark' }, { key: 'password', value: { masked: 'password' } }]);
     assert.ok(!JSON.stringify(events).includes('never-recorded'));
   });
+  check('a frame inside an element never described is armed as such, and nothing of its storage or its databases is recorded', () => {
+    assert.deepEqual([card.sent[0]?.t, card.sent[0]?.frameIgnored], ['arm', true]);
+    assert.ok(!JSON.stringify(events).includes('card-frame-secret'));
+    assert.ok(!events.some((e) => e.origin === 'https://pay.example.test'));
+  });
   check('the schemas of an origin are read by its lowest armed frame in the tab alone: a frame of the same origin as one below it is armed without them', () => {
     assert.deepEqual([port.sent[0]?.t, port.sent[0]?.schemas, other.sent[0]?.t, other.sent[0]?.schemas], ['arm', undefined, 'arm', undefined]);
     assert.deepEqual([same.sent[0]?.t, same.sent[0]?.schemas], ['arm', false]);
@@ -6271,6 +6286,8 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     assert.deepEqual(entry?.request.cookies, [{ name: 'session', value: 'abc', domain: 'example.com', path: '/', httpOnly: true, secure: true, sameSite: 'Lax' }]);
   });
   check('a capture with Storage finishes counting its storage events', () => assert.equal(finishOf(captureId)?.events, events.length));
+  delete storage.pageIgnore;
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [] } }];
   delete bodies['ck.9'];
   storage.record = null;
   server.features = null;
