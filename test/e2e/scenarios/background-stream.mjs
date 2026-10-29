@@ -78,6 +78,10 @@ await h.scenario('background-stream', async (t) => {
   await page.click('#drop');
   await page.waitForFunction(() => document.body.dataset.dropped === '1', { polling: 50, timeout: 10_000 });
   await eventOf((e) => e.kind === 'idb' && e.db === 'cache' && e.op === 'deleted', 'cache deleted');
+  // A page's upgrade longer than the agent waits to open the database, which the agent reads meanwhile.
+  await page.click('#slow');
+  await page.waitForFunction(() => document.body.dataset.slow, { polling: 50, timeout: 20_000 });
+  const slow = await page.evaluate(() => document.body.dataset.slow);
   await ext.stopCapture();
 
   t.section('read back');
@@ -141,6 +145,11 @@ await h.scenario('background-stream', async (t) => {
     'a database created and deleted while recording is recorded as each, its compound key path included',
     h.canonical(schemas.filter((e) => e.db === 'cache').map((e) => [e.op, e.detail?.stores?.[0]?.keyPath ?? null])) === h.canonical([['schema', ['kind', 'id']], ['deleted', null]]),
     JSON.stringify(schemas.map((e) => [e.op, e.db, e.version])),
+  );
+  t.check(
+    "a page's upgrade that outlasts the agent's wait for its database is never held up after: the page's delete then goes through, unblocked",
+    slow === 'deleted',
+    String(slow),
   );
   const logs = mine.filter((e) => e.kind === 'log');
   const refused = logs.find((e) => e.source === 'security' && /cdn\.example\.test.*image\.png/.test(e.text ?? ''));

@@ -772,6 +772,8 @@ try {
       "console.error(S.console);",
       `img.src = '${site.origin('cdn')}/image.png?password=' + encodeURIComponent(S.blocked);`,
       "indexedDB.deleteDatabase('cache')",
+      "indexedDB.open('slow', 2)",
+      "req.onblocked = () => (document.body.dataset.slow = 'blocked');",
     ]) {
       assert.ok(page.includes(part), part);
     }

@@ -1009,9 +1009,10 @@ with the entries to any server.
 - **IndexedDB schemas.** The agent lists its origin's databases and opens
   each without a version, which never upgrades it, for its stores, their
   key paths and indexes, and how many records each holds, in one read-only
-  transaction, never a record. It closes the database once read, and at
-  once should the page ask for a newer version, so that the page is never
-  held up. It reads them once armed, at Stop, and whenever the debugger's
+  transaction, never a record. It closes the database once read, at once
+  should the page ask for a newer version, and as soon as it opens when
+  the agent gave up waiting for it first (an open waits behind a page's
+  upgrade, at most 1.5 seconds here), so that the page is never held up. It reads them once armed, at Stop, and whenever the debugger's
   Storage domain, which the extension may use, says the list of the
   page's databases changed. A schema is recorded when it differs from the
   last recorded for that database, and a database no longer listed as

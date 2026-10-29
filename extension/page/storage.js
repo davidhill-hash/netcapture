@@ -17,8 +17,10 @@
 //     opens each without a version, which never upgrades it, for its object
 //     stores, their key paths and indexes, and how many records each holds,
 //     in one read-only transaction; never a record. The connection closes
-//     once read, and at once should the page ask for a newer version, so
-//     that it never holds the page up. A database gone between the listing
+//     once read, at once should the page ask for a newer version, and as
+//     soon as it opens when the read gave up on it first (an open waits
+//     behind a page's upgrade), so that it never holds the page up. A
+//     database gone between the listing
 //     and the open would be created by the open: that upgrade is aborted,
 //     which leaves it gone.
 
@@ -121,15 +123,18 @@
     return new Promise((resolve) => {
       let settled = false;
       let db = null;
+      const close = (connection) => {
+        try {
+          connection?.close();
+        } catch {
+          // Closed already.
+        }
+      };
       const finish = (value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        try {
-          db?.close();
-        } catch {
-          // Closed already.
-        }
+        close(db);
         resolve(value);
       };
       const timer = setTimeout(() => finish({ name, error: 'timeout' }), LIMITS.openMs);
@@ -154,9 +159,17 @@
       };
       request.onblocked = () => finish({ name, error: 'blocked' });
       request.onsuccess = () => {
-        db = request.result;
+        const connection = request.result;
+        // Open only after the read gave up on it, as behind a page's long
+        // upgrade: nothing waits for it, and kept, it would hold up the
+        // page's next upgrade or delete for as long as the frame lives.
+        if (settled) return close(connection);
+        db = connection;
         // The page asks for a newer version: let it have the database at once.
-        db.onversionchange = () => finish({ name, error: 'versionchange' });
+        db.onversionchange = () => {
+          close(connection);
+          finish({ name, error: 'versionchange' });
+        };
         const names = Array.from(db.objectStoreNames).slice(0, LIMITS.stores);
         const out = { name, version: db.version, stores: [] };
         if (!names.length) return finish(out);

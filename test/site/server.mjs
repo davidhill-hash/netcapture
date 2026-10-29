@@ -2402,7 +2402,10 @@ const pages = {
    * logs. What is typed into its password field is stored under `remember`.
    * Change sets `theme` to light, removes `draft` and clears sessionStorage
    * (data-changed); New database creates `cache` (data-db); Drop database
-   * deletes it (data-dropped). Ready when its body's data-ready is yes.
+   * deletes it (data-dropped). Slow upgrade creates `slow`, upgrades it in
+   * 4 s, longer than the agent waits to open a database it reads, and then
+   * deletes it: data-slow is `deleted`, or `blocked` when a connection
+   * still open held the delete up. Ready when its body's data-ready is yes.
    */
   storagePage: ({ token, cdn }) =>
     html(
@@ -2413,6 +2416,7 @@ const pages = {
          <button type="button" id="change">Change</button>
          <button type="button" id="db">New database</button>
          <button type="button" id="drop">Drop database</button>
+         <button type="button" id="slow">Slow upgrade</button>
        </main>`,
       `const S = JSON.parse(atob('${storageEncoded(token)}'));
        const idb = (name, version, upgrade, fill) => new Promise((resolve, reject) => {
@@ -2441,6 +2445,24 @@ const pages = {
        document.getElementById('drop').addEventListener('click', () => {
          const req = indexedDB.deleteDatabase('cache');
          req.onsuccess = () => (document.body.dataset.dropped = '1');
+       });
+       document.getElementById('slow').addEventListener('click', async () => {
+         await idb('slow', 1, (db) => db.createObjectStore('s'));
+         await new Promise((resolve) => {
+           const req = indexedDB.open('slow', 2);
+           req.onupgradeneeded = () => {
+             const store = req.transaction.objectStore('s');
+             const until = performance.now() + 4000;
+             const spin = () => { if (performance.now() < until) store.get(1).onsuccess = spin; };
+             spin();
+           };
+           req.onsuccess = () => { req.result.close(); resolve(); };
+           req.onerror = () => resolve();
+         });
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const req = indexedDB.deleteDatabase('slow');
+         req.onblocked = () => (document.body.dataset.slow = 'blocked');
+         req.onsuccess = () => (document.body.dataset.slow ??= 'deleted');
        });
        ${finish(`
          localStorage.setItem('theme', 'dark');
