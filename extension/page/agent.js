@@ -2323,7 +2323,9 @@
   // values in (a JSON leaf, escapes and all, a form's or a query's field,
   // XML, text), a JSON string read as JSON, has it masked there by the
   // masker itself (mask.maskStored()), the rest of its bytes as they were,
-  // and is sent as { text }. Either carries the fingerprint of what
+  // and is sent as { text }; one that still holds one of 6 characters or
+  // more as typed, where no reading reaches it (XML in a JSON leaf, JSON
+  // three deep, a key), is masked whole. Either carries the fingerprint of what
   // was stored (page/storage.js), so that the worker tells one state
   // written over another. The worker masks the rest as before, by the
   // values typed in other frames too.
@@ -2379,6 +2381,7 @@
     // for the values as they were typed, which misses one written encoded.
     if (!mask.mayHoldLive(value, typedLive)) return value;
     const r = mask.maskStored(value, typedLive);
+    if (r?.masked) return masked(r.masked);
     return r ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
   }
 

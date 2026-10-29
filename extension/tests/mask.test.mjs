@@ -1453,5 +1453,35 @@ check('the masker is a classic script that defines netcaptureMask and nothing el
   });
 }
 
+{
+  // A stored value that holds a typed value as typed where no reading of
+  // the masker reaches it: deeper than one level inside a string, or in a
+  // key. The masker reads a request body as deep, and leaves it there.
+  const typed = 'hunter22pw';
+  const live = M.liveValues([...typed].map((_, i) => ({ value: typed.slice(0, i + 1), reason: 'password' })));
+  const shapes = {
+    'XML in a JSON leaf': JSON.stringify({ x: `<r><v>${typed}</v></r>` }),
+    'JSON, URI-encoded whole': encodeURIComponent(JSON.stringify({ v: typed })),
+    'that in a JSON leaf': JSON.stringify({ s: encodeURIComponent(JSON.stringify({ v: typed })) }),
+    'a URL in a form field in a JSON leaf': JSON.stringify({ q: `next=${encodeURIComponent(`https://example.com/?v=${typed}`)}` }),
+    'JSON three deep': JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ c: typed }) }) }),
+    'a JSON key': JSON.stringify({ [typed]: 1 }),
+    'after a JSON escape': JSON.stringify({ note: `line\n${typed}` }),
+  };
+  check('a stored value that still holds a typed value of 6 characters or more as typed, where the masker reads none, is masked whole', () => {
+    for (const [how, text] of Object.entries(shapes)) {
+      assert.equal(M.maskText(text, '', live).text.includes(typed), true, `the masker leaves it, ${how}`);
+      same(M.maskStored(text, live), { masked: 'password' }, how);
+    }
+    // Read as what it holds, a JSON string that holds them so is too.
+    same(M.maskStored(JSON.stringify(shapes['XML in a JSON leaf']), live), { masked: 'password' });
+  });
+  check('but not one that holds it inside a word, nor one whose every hold of it the masker masked', () => {
+    assert.equal(M.maskStored(JSON.stringify({ x: '<v>hunters</v>', y: 'xhunter22' }), live), null);
+    same(M.maskStored(JSON.stringify({ v: typed, w: typed }), live), { text: JSON.stringify({ v: PW, w: PW }) });
+    assert.equal(M.maskStored(JSON.stringify({ x: `<v>${typed}</v>` }), M.liveValues([{ value: 'hunt', reason: 'password' }])), null);
+  });
+}
+
 console.log(results.join('\n'));
 console.log(process.exitCode ? '\nsome checks failed' : `\nall ${results.length} checks passed`);

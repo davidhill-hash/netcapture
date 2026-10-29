@@ -793,8 +793,10 @@ project uses [Semantic Versioning](https://semver.org/).
   quotes and all, and one inside in every form the masker finds them in a
   request body (URI-encoded, in a form's or a query's field, in JSON with
   its escapes, in XML), so that a restart of the service worker loses
-  none; otherwise leaf by leaf as a request body is, a JSON string by what
-  it holds; keys as free text. Values stored under other names,
+  none, and a value still holding one of 6 characters or more as typed
+  where the masker reads none, as XML inside a JSON leaf, whole;
+  otherwise leaf by leaf as a request body is, a JSON string by what it
+  holds; keys as free text. Values stored under other names,
   sign-in tokens among them, are kept, which the popup says beside the
   switch. Storage alone registers the agent, which records no action
   then. The `background-stream` browser test measures what reading costs,

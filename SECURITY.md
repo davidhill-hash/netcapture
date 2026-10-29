@@ -124,7 +124,9 @@ usually act as the recorded user until those sessions expire.
   JSON-escaped or as `JSON.stringify()` writes it, quotes and all, and one
   of 4 characters or more wherever the masker finds it in a request body,
   URI-encoded, in a form's or a query's field, in JSON with its escapes, or
-  in XML, and in what a stored JSON string holds. The worker masks the rest before
+  in XML, and in what a stored JSON string holds; and whole, a stored value
+  that still holds one of 6 characters or more as typed where the masker
+  reads it nowhere, as XML inside JSON. The worker masks the rest before
   anything is stored, once the agents have handed over the values typed
   before, a log message's text and URL, and a storage key, as
   free text, and a storage value whole by its key, as a card number or as

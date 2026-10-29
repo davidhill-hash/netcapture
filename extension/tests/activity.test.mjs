@@ -392,6 +392,16 @@ const strings = (value) => JSON.stringify(value);
 }
 
 {
+  // A rich-text draft kept in JSON, its markup holding what was typed.
+  const { activity, events, env } = makeRecorder();
+  env.typed = [{ value: PASSWORD, reason: 'password' }];
+  await activity.agentStorage(agent(), { at: 1_789_208_121_000, area: 'local', ops: [{ op: 'set', key: 'html', value: JSON.stringify({ body: `<p><b>${PASSWORD}</b></p>`, n: 1 }) }] });
+  check('a value that holds one as typed where no reading of the masker reaches it, as XML in a JSON leaf, is masked whole', () => {
+    assert.deepEqual(events.map((e) => e.value), [{ masked: 'password' }]);
+  });
+}
+
+{
   // What the agent masked already, by a value a credential field of its document held.
   const { activity, events } = makeRecorder();
   const fp = (text) => globalThis.netcaptureStorage.fingerprint(text);

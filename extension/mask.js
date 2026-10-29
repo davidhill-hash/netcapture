@@ -1964,13 +1964,52 @@
     return null;
   }
 
+  /** Where an escape ends that a reading takes as one character: %XX, \\uXXXX, or JSON's \\n and the like. */
+  const ESCAPE_END = /(?:%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\[bfnrt])$/;
+  /** By each `live` (liveValues()), its values of at least LIVE_TEXT_MIN characters, as they are and trimmed: { shortest, all }. */
+  const typedValues = new WeakMap();
+
+  /**
+   * A live value of at least LIVE_TEXT_MIN characters that `text` holds as
+   * typed between characters that are neither letters nor digits, an
+   * escape before it counting as neither (`%3D`, `\\n`), as text of no
+   * format is read (see liveTextEdits()), wherever it is: its hit, or null.
+   * Looked for only when the text holds one of the shortest, which each of
+   * the others holds, so that a text that holds none costs a look for each
+   * of those.
+   */
+  function liveLeft(text, live) {
+    let typed = typedValues.get(live);
+    if (!typed) {
+      const all = new Map();
+      for (const hit of live.exact.values()) for (const v of [hit.value, hit.value.trim()]) if (v.length >= LIVE_TEXT_MIN && !all.has(v)) all.set(v, hit);
+      const shortest = [];
+      for (const v of [...all.keys()].sort((a, b) => a.length - b.length)) if (!shortest.some((s) => v.includes(s))) shortest.push(v);
+      typed = { shortest, all: [...all] };
+      typedValues.set(live, typed);
+    }
+    const found = typed.shortest.filter((s) => text.includes(s));
+    if (!found.length) return null;
+    for (const [v, hit] of typed.all) {
+      if (!found.some((s) => v.includes(s))) continue;
+      for (let i = text.indexOf(v); i !== -1; i = text.indexOf(v, i + 1)) {
+        const end = i + v.length;
+        const before = i === 0 || !ALNUM.test(text[i - 1]) || ESCAPE_END.test(text.slice(Math.max(0, i - 6), i));
+        if (before && (end === text.length || !ALNUM.test(text[end]))) return hit;
+      }
+    }
+    return null;
+  }
+
   /**
    * A value a page stored, masked in parts as a request body of no type is
    * (see maskText()), by `live` (liveValues()) too; a JSON string, as
    * JSON.stringify() writes a value, by what it holds read so, JSON, a
    * form or text, where that is written in it. Returns { text }, what was
    * found masked and the rest of its bytes as they were, or null when
-   * nothing was.
+   * nothing was; or { masked: reason } when what is left still holds a live
+   * value as typed (see liveLeft()), deeper than the masker reads, in a
+   * key, or in XML inside a JSON leaf, where a request body would keep it.
    */
   function maskStored(value, live) {
     if (typeof value !== 'string') return null;
@@ -1981,6 +2020,8 @@
         ? textEdits(leaves[0].value, '', ready, false).map((e) => ({ ...e, ...viewEdit(leaves[0].view, e.start, e.end, e.text) }))
         : textEdits(value, '', ready, false);
     const out = splice(value, edits);
+    const left = ready && liveLeft(out.text, ready);
+    if (left) return { masked: left.reason };
     return out.changed ? { text: out.text } : null;
   }
 

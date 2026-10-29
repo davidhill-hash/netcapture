@@ -1071,7 +1071,11 @@ with the entries to any server.
   is, URI-encoded, JSON-escaped or as a JSON string, whole, and a JSON
   leaf, escapes and all, a field of a form or a query or XML that is one
   of 4 characters or more, and text that holds one of 6 or more, there,
-  in what a stored JSON string holds too; a value a page encodes
+  in what a stored JSON string holds too; and whole, a value still
+  holding one of 6 characters or more as typed after that, between
+  characters that are neither letters nor digits, where no reading of
+  the masker reaches it, as XML inside a JSON leaf, JSON three deep or a
+  key, which a request body would keep; a value a page encodes
   another way, in base64 or URI-encoded twice, is not recognised, in
   storage as in a request. A page that stores a password field at each input
   stores each state of it, its first characters too, which any read can

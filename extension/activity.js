@@ -393,7 +393,8 @@ export class ActivityRecorder {
    * field, as it is or written whole as a page writes one (URI-encoded, as
    * a JSON string; mask.storedReason()); a URL masked as one; otherwise
    * masked leaf by leaf (a JSON value, a JSON string's, urlencoded fields)
-   * or as text, the rest of its bytes as they were (mask.maskStored()).
+   * or as text, the rest of its bytes as they were, and whole when that
+   * leaves a value typed in it as typed (mask.maskStored()).
    */
   maskValue(key, value) {
     const { mask } = this;
@@ -406,7 +407,8 @@ export class ActivityRecorder {
     const typed = mask.storedReason(value, live);
     if (typed) return { masked: typed };
     if (ABSOLUTE.test(value) && !/\s/.test(trimmed)) return mask.maskUrl(value, live);
-    return mask.maskStored(value, live)?.text ?? value;
+    const r = mask.maskStored(value, live);
+    return r?.masked ? { masked: r.masked } : (r?.text ?? value);
   }
 
   // --- the browser's log ------------------------------------------------------------------
