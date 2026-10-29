@@ -1371,6 +1371,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
      * (ctx.blobsOff), bodies stay in their entries.
      */
     blobs: filesBlobs(prior),
+    /**
+     * The request limit its policy pinned, which its bodies are filed
+     * against until this worker's handshake answers (see fileBlobs()).
+     */
+    serverLimit: pinnedLimit(prior),
   };
   run.adopting = new Promise((resolve) => {
     run.adopted = () => {
@@ -1578,6 +1583,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
     // Recording starts, or resumes, with the policy pinned (see sendSession()).
     .then((record) => {
       run.blobs = filesBlobs(record);
+      run.serverLimit = pinnedLimit(record);
       sendSession(run, record?.policy ?? null, { t: startedAt });
     })
     .catch((err) => console.warn('[har] policy', String(err)))
@@ -1637,20 +1643,33 @@ function filesBlobs(record) {
   return Boolean(record?.uploadEnabled && usesBlobs(record.policy) && !record.blobsOff);
 }
 
+/** The request limit a capture's policy pinned from its server's handshake, or null. */
+function pinnedLimit(record) {
+  const limit = Number(record?.policy?.server?.maxChunkBytes);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : null;
+}
+
 /**
  * An entry as a capture whose server takes blobs stores it: its large bodies
  * hashed and made references, with the blobs to store beside it (see
  * toReferences() in blobs.js), within what one blob op may take of the
  * server's limit, and what the local queue has room for. A failure keeps the
  * entry as it is, its bodies inline, as for a server without the feature.
+ *
+ * The server's limit is what this worker's handshake said, or until it
+ * answers, what the capture's policy pinned from the handshake at Start: a
+ * worker restarted while the server is out of reach has only the uploader's
+ * conservative default, 20,000,000 bytes, and a body the server takes would
+ * be left out as too large for it, for good.
  */
 async function fileBlobs(run, entry) {
   const { ctx } = run;
+  const limit = !ctx.handshaken && run.serverLimit ? run.serverLimit : ctx.uploader.maxChunkBytes;
   try {
     return await toReferences(entry, {
       captureId: run.captureId,
       project: run.config.project,
-      maxOpBytes: ctx.uploader.maxChunkBytes - BLOB_OP_MARGIN,
+      maxOpBytes: limit - BLOB_OP_MARGIN,
       room: LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
     });
   } catch (err) {
@@ -1976,15 +1995,36 @@ function handshake(ctx) {
   if (!ctx.uploader.enabled || ctx.handshaken) return Promise.resolve();
   ctx.handshaking ??= ctx.uploader
     .handshake()
-    .then((caps) => {
+    .then(async (caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
       if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features);
+      if (caps && !ctx.uploader.features.includes('blobs')) await blobsWithdrawn(ctx);
     })
     .finally(() => {
       ctx.handshaking = null;
     });
   return ctx.handshaking;
+}
+
+/**
+ * Stop filing blobs for a capture whose policy uses them, when its server's
+ * handshake no longer lists the feature, as after a worker restart once its
+ * operator turned it off: its bodies would otherwise still be hashed into
+ * this browser's queue, against its 1 GiB, only to go inline at upload (see
+ * inlineBatch()). Best-effort: an upload finds the same, as a have it does
+ * not know.
+ */
+async function blobsWithdrawn(ctx) {
+  if (ctx.blobsOff) return;
+  try {
+    const record = await store.getCapture(ctx.captureId);
+    if (usesBlobs(record?.policy) && !record.blobsOff) {
+      await blobsRefused(ctx.captureId, ctx, 'handshake', 'the server no longer lists the blobs feature');
+    }
+  } catch (err) {
+    console.warn('[har] blobs', String(err));
+  }
 }
 
 /** How long the features a server last listed are taken to hold, for the popup's notes. */

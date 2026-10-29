@@ -260,7 +260,10 @@ project uses [Semantic Versioning](https://semver.org/).
   chunk's references, or a `have` the server does not know, as from a
   server whose operator turned the feature off since recording started, has
   that chunk sent again under its `seq` with its bodies inline, and the
-  capture's bodies inline from then on. Every other capture, Network only,
+  capture's bodies inline from then on, as does a handshake that no longer
+  lists the feature. A capture resumed after a service worker restart files
+  its bodies against the request limit its policy pinned until its server
+  answers. Every other capture, Network only,
   Light and Standard among them, keeps its bodies in its entries on such a
   server, so what it stores and what it costs the server do not change when
   the server lists the feature. Against a server without the feature, or

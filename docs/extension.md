@@ -328,7 +328,10 @@ the server, do not change when the operator lists the feature.
   chunk without counting its references. The extension then sends the
   capture's bodies inline from that chunk on, that chunk again under its
   sequence number with its bodies inline, and files no more blobs for the
-  capture. A capture whose server did not answer when recording started,
+  capture; so it does when a handshake, as after a service worker restart,
+  no longer lists the feature. Until the restarted worker's handshake
+  answers, its bodies are filed against the request limit the policy
+  pinned (`server.maxChunkBytes`). A capture whose server did not answer when recording started,
   or did not offer the feature, keeps its bodies in its entries throughout,
   as against a server of release 1.0.
 - **In this browser**, a blob waits in the extension's queue, beside the

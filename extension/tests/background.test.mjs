@@ -5295,6 +5295,71 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // A capture resumed after a worker restart, whose server does not
+    // answer the new worker's handshake: its bodies are filed against the
+    // request limit its policy pinned, here a server's of 30,000,000 bytes,
+    // not the 20,000,000 an uploader assumes until a handshake answers. A
+    // body the server takes is not left out as too large for it.
+    const limit = server.maxChunkBytes;
+    server.maxChunkBytes = 30_000_000;
+    const { captureId, policy } = await send({ type: 'start', label: 'blobs-resumed', project: 'blog' });
+    Object.assign(upload.TIMEOUTS, { get: 50 });
+    server.stalls = (init) => (init.method || 'GET') === 'GET';
+    const asked = server.requests;
+    await import('../background.js?blobs-resumed');
+    await until(() => server.requests > asked, "the restarted worker's handshake");
+    const LARGE = `${'L'.repeat(21_000_000)}`;
+    await respond(captureId, { url: 'https://blog.example.com/large.txt', body: LARGE, mime: 'text/plain' });
+    const local = await queuedEntries(captureId);
+    server.stalls = false;
+    answer();
+    Object.assign(upload.TIMEOUTS, defaultTimeouts);
+    await send({ type: 'flush' });
+    const sentOps = ops(captureId);
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    await stopAndDrain();
+    server.maxChunkBytes = limit;
+    check("a capture resumed before its server answers files its bodies against the request limit its policy pinned, not the uploader's default", () => {
+      assert.equal(policy.server.maxChunkBytes, 30_000_000);
+      assert.deepEqual(contentOf(local[0]), { size: LARGE.length, mimeType: 'text/plain', _blob: { digest: sha256(Buffer.from(LARGE)), bytes: LARGE.length } });
+      assert.equal(sentOps.includes('blob'), true);
+      assert.equal(contentOf(chunk.entries[0])._blob?.digest, sha256(Buffer.from(LARGE)));
+    });
+  }
+
+  {
+    // A capture resumed after a worker restart, whose server's handshake no
+    // longer lists blobs, as when its operator turned them off meanwhile:
+    // the capture files no more blobs, rather than keep hashing its bodies
+    // into this browser's queue only to put them back inline at upload.
+    const { captureId } = await send({ type: 'start', label: 'blobs-withdrawn', project: 'blog' });
+    server.features = ['policy', 'events'];
+    const handshakes = server.handshakes;
+    await import('../background.js?blobs-withdrawn');
+    await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+    let record = null;
+    for (const deadline = Date.now() + 5_000; !record?.blobsOff && Date.now() < deadline; ) {
+      record = await store.getCapture(captureId);
+      if (!record?.blobsOff) await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    await respond(captureId, { url: 'https://blog.example.com/api/big', body: BIG });
+    const local = await queuedEntries(captureId);
+    const waiting = await store.localBlobBytes();
+    await send({ type: 'flush' });
+    const sentOps = ops(captureId);
+    const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
+    await stopAndDrain();
+    server.features = ['policy', 'events', 'blobs'];
+    check('a capture resumed against a server that no longer lists blobs files no more of them, and sends its bodies inline', () => {
+      assert.equal(record?.blobsOff, 'handshake');
+      assert.deepEqual([contentOf(local[0]).text === BIG, '_blob' in contentOf(local[0])], [true, false]);
+      assert.equal(waiting, 0);
+      assert.equal(contentOf(chunk.entries[0]).text === BIG, true);
+      assert.deepEqual(sentOps.filter((op) => op === 'have' || op === 'blob'), []);
+    });
+  }
+
+  {
     // Network only, and a capping Custom, against a server that offers
     // blobs: neither keeps every body with no limit, the bodies of Full
     // site, the one preset that uses the feature (design 2.2). Their bodies
