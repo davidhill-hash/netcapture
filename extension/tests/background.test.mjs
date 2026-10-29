@@ -6045,6 +6045,33 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   server.features = null;
 }
 {
+  // Page snapshots alone, without Actions or Outlines: the agent is armed
+  // to ask for snapshots, and records no action.
+  storage.record = { ...ACTIONS, actions: false, snapshots: true };
+  server.features = ['policy', 'events', 'blobs'];
+  frameAnswers.reports = (tabId, injection) => {
+    if (injection.func.name === 'surveyFrame') return [{ frameId: 0, documentId: 'DOCA', result: { path: [], url: 'https://example.com/', top: true, visible: true, children: [] } }];
+    if (injection.func.name === 'serializeFrame') return [{ frameId: 0, documentId: 'DOCA', result: { results: [{ path: [], html: '<!DOCTYPE html><p>alone</p>', url: 'https://example.com/', nodes: 2, urls: [], parts: [], reused: [] }] } }];
+    return [{ frameId: 0, result: { path: [], ignored: [] } }];
+  };
+  const capture = await send({ type: 'start', label: 'snapshots-alone', project: 'blog' });
+  const top = await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), button: 0, count: 1, a: 'ab12cd:1', target: SAVE_BUTTON }] });
+  port.post({ t: 'snap', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', visible: true } });
+  const snapshot = await eventSeen(capture.captureId, (e) => e.kind === 'snapshot' && !e.skipped, 'the snapshot of snapshots alone');
+  await stopAndDrain();
+  const kinds = sentEvents(capture.captureId).map((e) => e.kind);
+  check('Page snapshots alone arm agents that ask for snapshots and record no action, and snapshot the page', () => {
+    assert.deepEqual(top.policy, { actions: false, outlines: false, snapshots: true, maskCredentials: true });
+    assert.equal(snapshot.reason, 'load');
+    assert.ok(!kinds.includes('click') && kinds.includes('session') && kinds.includes('snapshot'), kinds.join(','));
+  });
+  frameAnswers.reports = (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  storage.record = null;
+  server.features = null;
+}
+{
   // The same on a server without blobs: snapshots and screenshots are
   // pinned off, and nothing is surveyed.
   storage.record = { ...ACTIONS, snapshots: true, screenshots: true };

@@ -233,11 +233,12 @@ function paint(state) {
   const streams = state.policy ?? state.settings?.record;
   const actions = streams?.actions === true;
   const outlines = streams?.outlines === true;
-  const snapshots = streams?.snapshots === true;
+  // Snapshot now takes snapshots, and screenshots, too.
+  const snapshots = streams?.snapshots === true || streams?.screenshots === true;
   for (const el of document.querySelectorAll('.events')) el.classList.toggle('hidden', !pageStreamsOn(streams));
   $('#events').textContent = (state.events || 0).toLocaleString();
   // Counters only for the streams a capture records.
-  for (const el of document.querySelectorAll('.snapshots')) el.classList.toggle('hidden', !(on && snapshots));
+  for (const el of document.querySelectorAll('.snapshots')) el.classList.toggle('hidden', !(on && streams?.snapshots === true));
   for (const el of document.querySelectorAll('.screenshots')) el.classList.toggle('hidden', !(on && streams?.screenshots === true));
   $('#snapshotCount').textContent = (state.snapshots || 0).toLocaleString();
   $('#screenshotCount').textContent = (state.screenshots || 0).toLocaleString();

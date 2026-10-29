@@ -1507,7 +1507,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
     run.capture.stats.bytes = resume.bytes || 0;
   }
 
-  if (actions || outlines) {
+  // Every page stream records through the page recorder, snapshots and
+  // screenshots alone too: their events go through its envelope.
+  if (actions || outlines || snapshots || screenshots) {
     run.page = new PageRecorder({
       boot: BOOT,
       maskUrl: (url) => run.capture.maskUrl(url),
@@ -1664,6 +1666,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
         if (run.shots) {
           run.shots.snapshots = record.policy.snapshots === true;
           run.shots.screenshots = record.policy.screenshots === true;
+          // Agents armed from now on ask for snapshots only when they are recorded.
+          run.agentShots = run.shots.snapshots || (run.shots.screenshots && !run.outlines);
+          if (run.page) run.page.snapshots = run.agentShots;
         }
       }
       sendSession(run, record?.policy ?? null, { t: startedAt });
