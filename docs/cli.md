@@ -378,7 +378,12 @@ they compare unless exactly (`e6  form:post[title]  req 6120.311
 by request. An outline gives the page's title and how many nodes of how
 many elements it kept, and why it was taken and after what (`"Shipping -
 Acme Shop"  41 nodes of 1208  (action, after e12)`), `skipped (cap)` for one
-not recorded; `outline` prints its nodes.
+not recorded; `outline` prints its nodes. A snapshot gives the page's title,
+its elements and the size of its documents, why it was taken and after
+what, and what cut it short or is missing (`"Spring update – Blog admin"
+5210 nodes  402.6K  (action, after e31, 3 missing)`), and a screenshot its
+size (`1280x800  (action, after e31)`); one not taken says why, as
+`skipped (rate)`. `snapshot` and `screenshot` write them.
 
 - `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
   events of one tab; `--grep` the lines a case-insensitive regular expression

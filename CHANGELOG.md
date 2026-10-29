@@ -723,7 +723,9 @@ project uses [Semantic Versioning](https://semver.org/).
   original` writes a copy with the real URLs, for reading.
   `netcapture screenshot <id> <ref>` writes a screenshot's WebP. Both check
   every blob against its digest, and need the `events` and `blobs`
-  features. `cli/lib/snapshot-folder.mjs`, `cli/lib/css-urls.mjs` and
+  features. `events` and `timeline` print a snapshot by its title, nodes,
+  size and what it followed, a screenshot by its size, and one not taken
+  by why. `cli/lib/snapshot-folder.mjs`, `cli/lib/css-urls.mjs` and
   `cli/lib/zip-store.mjs` have hand-written `.d.mts`.
 - The web UI's capture view has a Snapshots tab for a capture that recorded
   snapshots: it lists them, and **Download folder** saves one as a ZIP of

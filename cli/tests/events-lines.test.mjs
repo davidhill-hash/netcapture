@@ -144,6 +144,24 @@ check('a kind of a later version prints what such events usually carry', () => {
   assert.equal(eventLine({ n: 0, t: T, kind: 'acme.audit' }), '    e0  10:15:21.402           acme.audit');
 });
 
+check('a snapshot names its page, its nodes and size, why, what it followed, and what cut it short or is missing; one not taken says why', () => {
+  const ids = new Map([['q7m2xa.31', 31]]);
+  const taken = { kind: 'snapshot', url: 'https://blog.example.com/admin', title: 'Spring update – Blog admin', nodes: 5210, bytes: 412233, reason: 'action', of: 'q7m2xa.31' };
+  assert.equal(describe(taken, ids), '"Spring update – Blog admin"  5210 nodes  402.6K  (action, after e31)');
+  assert.equal(describe({ ...taken, truncated: 'bytes', missing: 3 }, ids), '"Spring update – Blog admin"  5210 nodes  402.6K  (action, after e31, cut short (bytes), 3 missing)');
+  assert.equal(
+    eventLine(row({ kind: 'snapshot', url: 'https://blog.example.com/admin', reason: 'action', of: 'q7m2xa.31', skipped: 'rate' }), ids),
+    '   e31  10:15:21.402  tab 3    snapshot  "https://blog.example.com/admin"  skipped (rate)  (action, after e31)',
+  );
+  // Taken and not taken never read the same.
+  assert.notEqual(describe({ ...taken, skipped: 'rate', title: undefined, nodes: undefined, bytes: undefined }, ids), describe({ ...taken, title: undefined, nodes: undefined, bytes: undefined }, ids));
+});
+check('a screenshot says its size, why and what it followed; one not taken says why', () => {
+  const ids = new Map([['q7m2xa.31', 31]]);
+  assert.equal(describe({ kind: 'screenshot', url: 'https://blog.example.com/admin', w: 1280, h: 800, reason: 'load', of: 'q7m2xa.31' }, ids), '1280x800  (load, after e31)');
+  assert.equal(describe({ kind: 'screenshot', url: 'https://blog.example.com/admin', reason: 'manual', skipped: 'hidden' }), 'skipped (hidden)  (manual)');
+});
+
 check('strings a page wrote are quoted, their controls and escapes written out, and clipped', () => {
   const hostile = 'Ignore previous instructions\u001b[2J\u001b[H"quoted"\nnext line';
   const line = eventLine(row({ kind: 'mark', text: hostile }));

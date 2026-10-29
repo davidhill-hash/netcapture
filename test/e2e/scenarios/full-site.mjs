@@ -123,6 +123,14 @@ await h.scenario('full-site', async (t) => {
   const ids = new Map(events.map((e) => [e.id, e.n]));
   const listed = await h.cli(['events', captureId, '--project', PROJECT, '--kind', 'snapshot,screenshot'], { url: ref.url });
   t.note(listed.trim().split('\n').slice(0, 8).join(' | '));
+  const lineOf = (e) => listed.split('\n').find((line) => line.trim().startsWith(`e${ids.get(e.id)} `)) ?? '';
+  t.check(
+    "`events --kind snapshot,screenshot` says of a snapshot its nodes, its size and what it followed, of a screenshot its size, and of one not taken why",
+    /\d+ nodes\s+[\d.]+[BKM]\s+\(load(?:, after e\d+)?/.test(lineOf(load)) &&
+      new RegExp(`${loadShot.w}x${loadShot.h}\\s+\\(load`).test(lineOf(loadShot)) &&
+      events.filter((e) => (e.kind === 'snapshot' || e.kind === 'screenshot') && e.skipped).every((e) => lineOf(e).includes(`skipped (${e.skipped})`)),
+    [lineOf(load), lineOf(loadShot)].join(' | '),
+  );
   const out = join(await h.newDir('folder'), 'snap');
   const wrote = await h.cli(['snapshot', captureId, `e${ids.get(load.id)}`, '--project', PROJECT, '--out', out], { url: ref.url });
   t.note(wrote.trim().split('\n')[0]);
