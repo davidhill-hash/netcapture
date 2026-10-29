@@ -291,11 +291,13 @@ export function describe(row, ids = null) {
       break;
     }
     case 'log': {
-      // What the browser logged: its level and source, its text, and the URL and line it names.
+      // What the browser logged: its level and source, its text, the URL and line it names, and its request.
       parts.push([str(row.level) ? token(row.level) : 'log', str(row.source) ? token(row.source) : ''].filter(Boolean).join(' '));
       if (str(row.text)) parts.push(quote(row.text, TEXT_CHARS));
       if (str(row.url)) parts.push(`${quote(row.url, TEXT_CHARS)}${num(row.line) ? ` line ${token(row.line, 12)}` : ''}`);
       if (row.worker) parts.push('(worker)');
+      // The request it is about, as a link names it: its _requestId.
+      if (str(row.req)) parts.push(`req ${token(row.req, 64)}`);
       break;
     }
     case 'storage': {

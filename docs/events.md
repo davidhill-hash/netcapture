@@ -566,7 +566,8 @@ entries ([docs/extension.md](extension.md#what-is-recorded)). Recorded
 only in tabs whose page is on the page sites, the frames of such a page
 included. `netcapture events --kind log,storage,idb` lists them, and
 `timeline` with the requests; they are no action, and no request is listed
-under one.
+under one by when it started: a `log` event lists the request it names by
+its `req`, as `exact: log`.
 
 ### `log`
 

@@ -229,6 +229,7 @@ how many entries it joins (`3 entries`).
 | Label | The request is |
 |---|---|
 | `exact: navigation` | The document request of the navigation it is listed under, which the navigation names by its `req`: a recorded fact. A form's POST that was redirected is the navigation's request too, and is listed under the submit it started after; the page it was redirected to is the one `exact` |
+| `exact: log` | The request a browser's message it is listed under is about (a failure, a block by CORS or a Content-Security-Policy), which the `log` event names by its `req`: a recorded fact. It is listed there rather than under the action it started after |
 | `likely` | One that carries a value entered on the page (`carries e27 form:post[title]`, a recorded [value link](events.md#value-links)), or that scores at least 3 (below) and is no poll, or is a poll that started within 100 ms of the action it is listed under, in its frame, as a request a person repeats does |
 | `nearby` | One that scores less, or a poll that a timer could have sent |
 | `background` | A service worker's that carries no value |
@@ -1059,8 +1060,9 @@ for one of them, and `entry` for the evidence it names
   [docs/extension.md](extension.md#credential-masking)). An entry's
   `_masked` lists what was masked in it, and where.
 - **What the labels establish.** `exact` and `carries` are recorded facts:
-  the request a navigation loaded, and a value entered on the page that a
-  request sent ([value links](events.md#value-links)). `likely` and
+  the request a navigation loaded, the request a browser's message is
+  about, and a value entered on the page that a request sent
+  ([value links](events.md#value-links)). `likely` and
   `nearby` are read from when a request started and what it is: a request
   listed under an action started after it, which is not to say that the
   action caused it. Before concluding that a click sent a request, look for

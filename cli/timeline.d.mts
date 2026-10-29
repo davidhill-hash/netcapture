@@ -18,7 +18,7 @@ export declare const ACTIVITY: readonly string[];
 /** Whether a capture recorded page activity: by its policy, or by an event of ACTIVITY's kinds. */
 export declare function activityRecorded(capture: { policy?: unknown } | null | undefined, events: readonly unknown[] | null | undefined): boolean;
 
-/** exact: a navigation's document; likely and nearby by score or carried values; background: folded whatever its score. */
+/** exact: a navigation's document, or the request a browser's message is about; likely and nearby by score or carried values; background: folded whatever its score. */
 export type Label = 'exact' | 'likely' | 'nearby' | 'background';
 
 /** A value a request carries: the link event, and the n of the event the value was entered in. */
@@ -41,8 +41,8 @@ export interface TimelineRequest {
   ms: number;
   channel: boolean;
   links: Carried[];
-  /** Why it is exact: a navigation's document request. */
-  exact: 'navigation' | null;
+  /** Why it is exact: a navigation's document request, or the request a `log` event names. */
+  exact: 'navigation' | 'log' | null;
   anchor: TimelineEvent | null;
   /** Its start after its anchor's, in ms. */
   offset: number | null;

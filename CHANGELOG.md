@@ -811,7 +811,9 @@ project uses [Semantic Versioning](https://semver.org/).
   level, source, text, URL and line; a storage change by its area, what
   changed, the key and its value, masked or by its size, and the origin;
   a schema by its database, version, stores and records. They take no
-  requests in a timeline.
+  requests in a timeline by when those started, but a browser's message
+  names the request it is about (`req`), which the timeline lists under
+  it as `exact: log`.
 - `netcapture snapshot <id> <ref>` writes a snapshot, named or the next one
   after an event or a request in its tab, as a folder that opens from disk:
   `index.html`, the frames' documents in `s/`, every resource, stylesheet

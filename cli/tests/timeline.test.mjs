@@ -886,5 +886,24 @@ check("the background stream's events are lines of their own, which take no requ
   assert.equal(activityRecorded({ policy: { preset: 'custom', console: 'browser', storage: 'changes' } }, [log, stored]), false);
 });
 
+check('a log message about a request lists it under itself, as exact, by the request id it names: a recorded fact', () => {
+  let n = 0;
+  const at = (t, kind, fields) => ({ n: n, seq: 1, id: `lg.${++n}`, kind, t: T + t, tab: 3, ...fields });
+  const click = at(1000, 'click', { url: `${BLOG}/admin`, role: 'button', name: 'Load', button: 0, count: 1, top: true });
+  const blocked = at(1200, 'log', { level: 'error', source: 'network', category: 'cors', text: "Access to fetch at 'https://api.example.com/feed' has been blocked by CORS policy", url: 'https://api.example.com/feed', req: 'LG7' });
+  // Another tab's request of the same id, and a log naming no request.
+  const other = at(1300, 'log', { level: 'warning', source: 'deprecation', text: 'Deprecated API' });
+  const feed = { ...row(1050, 'GET', 'https://api.example.com/feed', 'Fetch', { req: 'LG7', status: 0, error: 'net::ERR_FAILED' }), n: 0 };
+  const elsewhere = { ...row(1060, 'GET', 'https://api.example.com/feed', 'Fetch', { req: 'LG7', tab: 4 }), n: 1 };
+  const timeline = buildTimeline([click, blocked, other], [feed, elsewhere]);
+  const request = timeline.byRow.get(0);
+  assert.equal(request.anchor?.e, blocked.n);
+  assert.deepEqual([request.label, request.exact], ['exact', 'log']);
+  assert.notEqual(timeline.byRow.get(1).anchor?.e, blocked.n);
+  const text = timelineLines(timeline).map((l) => l.text);
+  const i = text.findIndex((l) => /log\s+error network/.test(l));
+  assert.match(text[i + 1] ?? '', /r0\s+0\s+GET\s+\/feed\s+-150ms\s+fetch · exact: log/);
+});
+
 console.log('timeline');
 console.log(results.join('\n'));

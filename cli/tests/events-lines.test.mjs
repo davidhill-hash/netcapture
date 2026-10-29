@@ -162,10 +162,10 @@ check('a screenshot says its size, why and what it followed; one not taken says 
   assert.equal(describe({ kind: 'screenshot', url: 'https://blog.example.com/admin', reason: 'manual', skipped: 'hidden' }), 'skipped (hidden)  (manual)');
 });
 
-check("a log message says its level, its source, its text, the URL it names and its line", () => {
+check("a log message says its level, its source, its text, the URL it names and its line, and the request it is about", () => {
   assert.equal(
     eventLine(row({ kind: 'log', level: 'error', source: 'network', text: 'Failed to load resource: the server responded with a status of 404 (Not Found)', url: 'https://blog.example.com/missing.png', req: '44.3' })),
-    '   e31  10:15:21.402  tab 3    log       error network  "Failed to load resource: the server responded with a status of 404 (Not Found)"  "https://blog.example.com/missing.png"',
+    '   e31  10:15:21.402  tab 3    log       error network  "Failed to load resource: the server responded with a status of 404 (Not Found)"  "https://blog.example.com/missing.png"  req 44.3',
   );
   assert.equal(describe({ kind: 'log', level: 'warning', source: 'deprecation', text: 'Deprecated API', url: 'https://blog.example.com/app.js', line: 41, worker: true }), 'warning deprecation  "Deprecated API"  "https://blog.example.com/app.js" line 41  (worker)');
   assert.equal(describe({ kind: 'log', level: 'warning' }), 'warning');

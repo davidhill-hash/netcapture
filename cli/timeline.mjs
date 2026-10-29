@@ -25,10 +25,11 @@
 // opens at its document request, on the network's own clock, and which ends
 // the window of the action before it on that page, so that the requests of
 // a new page are listed with it. That says a request started after, never
-// that it was caused by. Two things are recorded facts, and say so: a
+// that it was caused by. Three things are recorded facts, and say so: a
 // navigation's document request (its `req`, the last hop of a redirect),
-// listed under it as `exact`, and the values a request carries (`link`
-// events), which make it `likely`. Otherwise a score only decides whether a
+// listed under it as `exact`, the request a browser's message is about
+// (a `log` event's `req`), listed under it as `exact` too, and the values a
+// request carries (`link` events), which make it `likely`. Otherwise a score only decides whether a
 // request is shown, `likely`, or folded into "+N background", `nearby`:
 //
 //   method other than GET, HEAD or OPTIONS     +3
@@ -345,6 +346,17 @@ export function buildTimeline(events, rows, { tab = null } = {}) {
     document.exact = 'navigation';
     document.anchor = item;
     item.from = Math.min(document.start, item.t);
+  }
+  // A browser's message names the request it is about by its id too (a
+  // failure, a block): the last hop of it, listed under the message, unless
+  // it is a navigation's document already.
+  for (const item of items) {
+    const log = item.row;
+    if (log.kind !== 'log' || !str(log.req) || item.t === null) continue;
+    const request = (byReq.get(reqKey(log.tab, log.req)) ?? []).filter((q) => q.start !== null).at(-1);
+    if (!request || request.exact) continue;
+    request.exact = 'log';
+    request.anchor = item;
   }
 
   countPolls(requests);
