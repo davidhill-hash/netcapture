@@ -8,6 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { ACTIVITY_EVENTS, ACTIVITY_KINDS, ACTIVITY_LIMITS, ActivityRecorder, STORAGE_LIMITS } from '../activity.js';
 import { EVENT_MAX_BYTES, EVENT_ROW_MAX_BYTES, PageRecorder } from '../page.js';
@@ -740,6 +741,19 @@ const DRAFTS = { name: 'drafts', keyPath: null, autoIncrement: false, count: 0, 
   });
   check('a storage key whose tracking failed is asked to be tracked again next time', () => {
     assert.equal(sent.filter((s) => s.method === 'Storage.trackIndexedDBForStorageKey' && s.params.storageKey === 'https://app.example.com/').length, 2);
+  });
+  // The protocol's readers learn from docs/events.md which gaps carry `kinds` and `tab`.
+  const rows = Object.fromEntries(
+    readFileSync(new URL('../../docs/events.md', import.meta.url), 'utf8')
+      .split('### `gap`')[1]
+      .split('\n#')[0]
+      .split('\n')
+      .map((line) => [/^\| `(\w+)` \|/.exec(line)?.[1], line])
+      .filter(([member]) => member),
+  );
+  check('docs/events.md names the untracked gap in its kinds and tab rows, which it carries', () => {
+    assert.match(rows.kinds, /`untracked`/);
+    assert.match(rows.tab, /`untracked`/);
   });
 }
 
